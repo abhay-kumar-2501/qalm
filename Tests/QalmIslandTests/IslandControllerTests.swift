@@ -9,19 +9,20 @@ import Testing
     let h = IslandHarness()
 
     var surface: FakeSurface { h.surfaces.live[0] }
+    var notch: CGRect { CGRect(x: 646, y: 924, width: 179, height: 32) }
 
     // MARK: Windows
 
-    @Test func startPlacesTheIslandOnTheNotchDisplay() throws {
+    @Test func startPlacesOnePanelExactlyOnTheNotch() throws {
         let controller = h.makeController()
         controller.start()
         #expect(h.surfaces.live.count == 1)
         let state = try #require(surface.last)
-        #expect(state.visible)
-        #expect(state.trayFrame == nil)
-        #expect(surface.display.geometry.core == CGRect(x: 646, y: 924, width: 179, height: 32))
+        #expect(state.visible && state.shown)
+        #expect(state.mode == .closed)
+        #expect(surface.panelFrame == notch)                    // nothing happening: exactly the notch
         let diagnostics = controller.diagnostics
-        #expect(diagnostics.windowsOnScreen == 2)
+        #expect(diagnostics.windowsOnScreen == 1)
         #expect(diagnostics.listenersInstalled > 0)
         let only = surface
         controller.stop()
@@ -30,50 +31,99 @@ import Testing
         #expect(controller.diagnostics == .off)
     }
 
-    @Test func idleCostsNoLiveOrFastTierAndTilesAreLiveOnlyWhileExpanded() {
+    @Test func idleCostsNoTimedTierAtAllAndOpeningAddsNone() {
         let controller = h.makeController()
         controller.start()
-        #expect(h.hub.load.timedTiers.isSubset(of: [.ambient]))
-        #expect(h.hub.activeDemand(for: "cpu.load.perCore") == .ambient)
-        #expect(h.hub.activeDemand(for: "battery.percent") == .passive)
+        #expect(h.hub.load.timedTiers.isEmpty)                  // no idle glyph polls anything
+        #expect(h.hub.activeDemand(for: "cpu.load.perCore") == nil)
         #expect(h.scheduler.pending == 0)                       // idle: not a single one-shot
-        surface.events.clicked()                                 // pin the tray
-        #expect(h.hub.activeDemand(for: "power.systemLoad") == .live)
-        #expect(h.hub.load.timedTiers.contains(.live))
-        #expect(surface.last?.trayFrame != nil)
+        surface.events.clicked()                                 // pin it open
+        #expect(surface.last?.mode.isExpanded == true)
+        #expect(h.hub.load.timedTiers.isEmpty)                  // the battery is only listened to
+        #expect(h.hub.activeDemand(for: "battery.percent") == .passive)
         surface.events.clicked()                                 // close it
-        #expect(h.hub.activeDemand(for: "power.systemLoad") == .passive)   // the power source only listens
-        #expect(!h.hub.load.timedTiers.contains(.live))
+        #expect(surface.last?.mode == .closed)
         controller.stop()
         #expect(h.hub.activeSubscriptions.isEmpty)
     }
 
-    @Test func hoverExpandsTheTrayAndLeavingCollapsesIt() throws {
+    @Test func hoverOpensFromTheTopOfTheScreenAndLeavingClosesIt() throws {
         let controller = h.makeController()
         controller.start()
-        surface.events.entered(.core)
-        h.scheduler.advance(by: 0.15)
-        let tray = try #require(surface.last?.trayFrame)
-        #expect(tray.maxY == 923)
-        #expect(tray.width == 380)
-        #expect(tray.height >= 96 && tray.height <= 188)
-        #expect(controller.content.tiles.map(\.label) == ["PWR", "SOC", "CPU", "NET"])
-        surface.events.exited(.core)
+        surface.events.entered()
+        h.scheduler.advance(by: 0.1)
+        let state = try #require(surface.last)
+        #expect(state.mode.isExpanded)
+        let frame = try #require(surface.panelFrame)
+        let shape = surface.display.geometry.rect(for: state.mode)
+        #expect(shape.maxY == 956)                              // the top edge is the screen's top
+        #expect(shape.contains(notch))                          // one shape, containing the notch
+        #expect(shape.width == 479)
+        #expect(shape.height >= IslandConstants.expandedMinHeight && shape.height <= IslandConstants.expandedMaxHeight)
+        #expect(frame.contains(shape))
+        surface.events.exited()
         h.scheduler.advance(by: 0.4)
-        #expect(surface.last?.trayFrame == nil)
+        #expect(surface.last?.mode == .closed)
+        #expect(surface.panelFrame == notch)
         controller.stop()
     }
 
-    @Test func activityDrivesTheWingsWithOneDeadline() throws {
+    @Test func activityMorphsTheShapeAndOneDeadlineClosesIt() throws {
+        h.system.addStatusItem(x: 1001)
+        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
         let controller = h.makeController()
         controller.start()
-        h.activities.post(islandActivity("audio.volume", .audio, .transient(seconds: 1.6), readout: .level(0.5)))
+        h.activities.post(islandActivity("audio.volume", .audio, .transient(seconds: 1.5), readout: .level(0.5)))
         #expect(controller.content.presentation.primary?.id == "audio.volume")
-        let plan = surface.display.plan
-        #expect(plan.left?.role == .content && plan.right?.role == .content)
-        h.scheduler.advance(by: 1.6)
+        guard case .wings(let wing, let strip) = surface.display.mode else {
+            Issue.record("expected wings, got \(surface.display.mode)")
+            return
+        }
+        #expect(strip == IslandConstants.barStrip)               // the level bar under the notch
+        let rect = surface.display.geometry.rect(for: surface.display.mode)
+        #expect(notch.minX - rect.minX == rect.maxX - notch.maxX)   // equal wings
+        #expect(wing >= IslandConstants.minimumWing)
+        h.scheduler.advance(by: 1.5)
         #expect(controller.content.presentation.isIdle)
+        #expect(surface.display.mode == .closed)
         #expect(h.scheduler.pending == 0)
+        controller.stop()
+    }
+
+    @Test func aHeldKeyUpdatesTheReadoutInPlaceWithoutResizing() throws {
+        h.system.addStatusItem(x: 1001)
+        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        let controller = h.makeController()
+        controller.start()
+        func volume(_ level: Double) -> Activity {
+            Activity(id: "audio.volume", kind: .audio, lifetime: .transient(seconds: 1.5),
+                     glyph: ActivityGlyph(symbol: "speaker.wave.2.fill"), readout: .level(level), title: "Volume",
+                     subtitle: IslandFace.percent(level))
+        }
+        h.activities.post(volume(0.62))
+        let first = surface.display.mode
+        for level in [0.68, 0.75, 0.81, 0.87, 0.93, 1.0, 0.06] {
+            h.scheduler.advance(by: 0.1)
+            h.activities.post(volume(level))
+            #expect(surface.display.mode == first, "\(level)")   // same shape: no re-animation per tick
+        }
+        h.scheduler.advance(by: 1.4)
+        #expect(controller.content.presentation.primary?.id == "audio.volume")   // 1.5 s after the last change
+        h.scheduler.advance(by: 0.1)
+        #expect(controller.content.presentation.isIdle)
+        controller.stop()
+    }
+
+    @Test func withoutRoomBesideTheNotchTheContentGoesUnderIt() {
+        h.system.menuEdge = IslandMenuEdge(maxX: 640, cgY: 0)   // a menu title right at the notch
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(islandActivity("power.plug", .power, .transient(seconds: 4), readout: .text("67 W")))
+        #expect(surface.display.mode == .below(ear: 0))
+        #expect(surface.display.visualState == .peek)
+        let rect = surface.display.geometry.rect(for: surface.display.mode)
+        #expect(rect.minX == notch.minX && rect.maxX == notch.maxX)   // clear of the menu title
+        #expect(rect.maxY == 956)
         controller.stop()
     }
 
@@ -108,39 +158,35 @@ import Testing
 
     // MARK: Occupancy
 
-    @Test func rightWingFollowsTheStatusItemsAndDropsWhenThereIsNoRoom() {
+    @Test func wingsFollowTheStatusItemsAndMoveUnderTheNotchWhenThereIsNoRoom() {
+        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
         h.system.addStatusItem(x: 1001)
         let controller = h.makeController()
         controller.start()
-        #expect(surface.display.plan.right?.width == 40)
+        h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
+        guard case .wings = surface.display.mode else {
+            Issue.record("expected wings, got \(surface.display.mode)")
+            return
+        }
         h.system.windows.removeAll()
         h.system.addStatusItem(x: 850)                   // 25 pt free: 17 pt after the margin
         h.system.send(.appsChanged)
-        #expect(surface.display.plan.right == nil)
+        #expect(surface.display.mode == .below(ear: 8))
         controller.stop()
     }
 
-    @Test func leftWingUsesTheFrontmostAppsMenuEdge() {
+    @Test func leftRoomComesFromTheFrontmostAppsMenuEdge() {
         h.system.menuEdge = IslandMenuEdge(maxX: 620, cgY: 0)   // 26 pt free: 18 after the margin
         h.system.addStatusItem(x: 1001)
         let controller = h.makeController()
         controller.start()
         #expect(h.system.menuReads == 1)
-        #expect(surface.display.plan.left == nil)
+        h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
+        #expect(surface.display.mode == .below(ear: 8))
         h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
         h.system.send(.appActivated)
         #expect(h.system.menuReads == 2)
-        #expect(surface.display.plan.left?.width == 40)
-        controller.stop()
-    }
-
-    @Test func transientWithoutRoomMovesToThePeekTab() {
-        h.system.menuEdge = IslandMenuEdge(maxX: 640, cgY: 0)
-        let controller = h.makeController()
-        controller.start()
-        h.activities.post(islandActivity("power.plug", .power, .transient(seconds: 4), readout: .text("67 W")))
-        #expect(surface.display.plan.peek)
-        #expect(surface.display.visualState == .peek)
+        if case .wings = surface.display.mode {} else { Issue.record("expected wings, got \(surface.display.mode)") }
         controller.stop()
     }
 
@@ -174,7 +220,6 @@ import Testing
         h.power.isScreenAsleepOrLocked = true
         #expect(surface.last?.visible == false)
         #expect(controller.diagnostics.oneShotsPending == 0)
-        #expect(h.hub.activeDemand(for: "cpu.load.perCore") == nil)
         h.activities.post(islandActivity("clipboard.captured", .clipboard, .transient(seconds: 1.2)))
         h.power.isScreenAsleepOrLocked = false
         #expect(surface.last?.visible == true)
@@ -196,9 +241,9 @@ import Testing
         // Idle: the pill is hidden, so nothing is on screen.
         #expect(controller.diagnostics.windowsOnScreen == 0)
         h.activities.post(islandActivity("audio.volume", .audio, .transient(seconds: 1.6)))
-        #expect(h.surfaces.live[0].last?.pillVisible == true)
+        #expect(h.surfaces.live[0].last?.shown == true)
         h.scheduler.advance(by: 1.6)
-        #expect(h.surfaces.live[0].last?.pillVisible == false)
+        #expect(h.surfaces.live[0].last?.shown == false)
         controller.stop()
     }
 
@@ -210,7 +255,7 @@ import Testing
         h.settings.set(.islandDisplay, .all)
         #expect(h.surfaces.live.count == 2)
         h.settings.set(.islandPillWhenIdle, true)
-        #expect(h.surfaces.live.first { $0.display.geometry.usesPill }?.last?.pillVisible == true)
+        #expect(h.surfaces.live.first { $0.display.geometry.usesPill }?.last?.shown == true)
         controller.stop()
     }
 
@@ -225,13 +270,13 @@ import Testing
 
     // MARK: Settings and content
 
-    @Test func noticeOpensTheTrayOnceAndClosesWhenItsTransientEnds() {
+    @Test func noticeOpensTheIslandOnceAndClosesWhenItsTransientEnds() {
         let controller = h.makeController()
         controller.start()
         h.activities.post(islandActivity("notice.readout.full", .notice, .ongoing))
-        #expect(surface.last?.trayFrame != nil)
+        #expect(surface.last?.mode.isExpanded == true)
         h.scheduler.advance(by: 8)
-        #expect(surface.last?.trayFrame == nil)
+        #expect(surface.last?.mode.isExpanded == false)
         #expect(controller.content.presentation.primary?.id == "notice.readout.full")   // a badge-only primary now
         controller.stop()
     }
@@ -240,46 +285,45 @@ import Testing
         let controller = h.makeController()
         controller.start()
         #expect(h.hub.activeDemand(for: "audio.output.volume") == .event)
+        #expect(h.hub.activeDemand(for: "display.brightnessEvents") == .event)
         h.settings.set(.islandKindEnabled(.audio), false)
         #expect(h.hub.activeDemand(for: "audio.output.volume") == nil)
         h.activities.post(islandActivity("audio.volume", .audio, .transient(seconds: 1.6)))
         #expect(controller.content.presentation.isIdle)
+        h.settings.set(.islandKindEnabled(.brightness), false)
+        #expect(h.hub.activeDemand(for: "display.brightnessEvents") == nil)   // the watch stops
         controller.stop()
     }
 
-    @Test func idleGlyphSettingsAndFallbackText() {
+    @Test func idleIsExactlyTheNotchAndTheFallbackTextShowsInWings() {
+        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.addStatusItem(x: 1150)
         let controller = h.makeController()
         controller.start()
-        h.hub.publish("cpu.load.perCore", .vector([10, 20, 30]))
-        #expect(controller.content.coreLoads == [10, 20, 30])
-        h.hub.publish("battery.percent", .number(64))
-        #expect(controller.content.batteryPercent == 64)
-        h.settings.set(.islandRightGlyph, .none)
-        #expect(h.hub.activeDemand(for: "cpu.load.perCore") == nil)
-        #expect(surface.display.plan.right == nil)
-        controller.fallbackText = "⚡21.6W 41°C 82%"
-        #expect(surface.display.plan.right != nil)
+        #expect(surface.display.mode == .closed)
+        controller.fallbackText = "21.6W 41°C 82%"
+        if case .wings = surface.display.mode {} else { Issue.record("expected wings, got \(surface.display.mode)") }
+        controller.fallbackText = nil
+        #expect(surface.display.mode == .closed)
         controller.stop()
     }
 
-    @Test func aPinnedMetricIsTheIdleGlyphAtTheAmbientTier() throws {
+    @Test func aPinnedMetricIsShownWhileIdleAtTheAmbientTier() throws {
         h.hub.publish("thermal.soc.max", .number(41.23))
         h.settings.set(.islandRightGlyph, .metric("thermal.soc.max"))   // what Telemetry's "Pin to Island" writes
         let controller = h.makeController()
         controller.start()
         #expect(h.hub.activeDemand(for: "thermal.soc.max") == .ambient)
-        #expect(h.hub.activeDemand(for: "cpu.load.perCore") == nil)       // the core bars are not shown
-        let glyph = try #require(controller.content.metricGlyphs["thermal.soc.max"])
+        let glyph = try #require(controller.content.pinnedMetric)
         #expect(glyph.text.contains("41"))
         #expect(glyph.state == .normal)
-        let right = try #require(surface.display.plan.right)
-        let before = right.width
+        #expect(surface.display.mode != .closed)
+        let before = surface.display.mode
         h.hub.publish("thermal.soc.max", .number(99.5))                  // a new value, same padded width
-        #expect(controller.content.metricGlyphs["thermal.soc.max"]?.text.contains("99") == true)
-        #expect(controller.content.metricGlyphs["thermal.soc.max"]?.text.count == glyph.text.count)   // padded
-        #expect(surface.display.plan.right?.width == before)
-        h.settings.set(.islandRightGlyph, .metric("no.such.metric"))     // a metric the hub lacks: no wing
-        #expect(surface.display.plan.right == nil)
+        #expect(controller.content.pinnedMetric?.text.contains("99") == true)
+        #expect(surface.display.mode == before)
+        h.settings.set(.islandRightGlyph, .metric("no.such.metric"))     // a metric the hub lacks: nothing
+        #expect(surface.display.mode == .closed)
         #expect(h.hub.activeDemand(for: "thermal.soc.max") == nil)
         controller.stop()
         #expect(h.hub.activeSubscriptions.isEmpty)
@@ -293,6 +337,18 @@ import Testing
         controller.start()
         surface.events.clicked()
         #expect(controller.content.quickActions.map(\.id) == ["time.startTimer", "island.settings"])
+        #expect(controller.content.actions.count <= IslandConstants.maxActions)
+        controller.stop()
+    }
+
+    @Test func expandedShowsTheBatteryWhileNothingElseHappens() {
+        h.hub.publish("battery.percent", .number(64))
+        let controller = h.makeController()
+        controller.start()
+        surface.events.clicked()
+        let face = controller.content.expandedFace
+        #expect(face?.title == "Battery")
+        #expect(face?.value == .text("64%"))
         controller.stop()
     }
 }

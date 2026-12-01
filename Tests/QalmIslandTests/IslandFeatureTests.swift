@@ -22,7 +22,7 @@ import Testing
         #expect(h.scheduler.pending == 0)
 
         h.settings.set(.islandVisible, true)
-        #expect(feature.diagnostics.windowsOnScreen == 2)
+        #expect(feature.diagnostics.windowsOnScreen == 1)      // one panel: the notch
         #expect(h.activities.observerCount == 1)
         h.settings.set(.islandVisible, false)
         #expect(feature.diagnostics == .off)
@@ -59,7 +59,7 @@ import Testing
         #expect(primary?.id == "ambient.alert")
         #expect(primary?.activity.subtitle == "Backup done")
         #expect(primary?.activity.lifetime == .transient(seconds: 8))
-        #expect(h.surfaces.live[0].last?.trayFrame != nil)       // a notice opens the tray once
+        #expect(h.surfaces.live[0].last?.mode.isExpanded == true)   // a notice opens the Island once
         #expect(h.verbs.effect(of: "ambient.alert", ["text": .text("x")]) == .benign)
         feature.stop()
     }

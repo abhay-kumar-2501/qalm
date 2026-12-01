@@ -82,11 +82,16 @@ import QalmCore
     func apply(_ state: IslandSurfaceState) { states.append(state) }
     func tearDown() { tornDown = true }
 
+    /// One panel per display, on screen while visible and shown.
     var windowsOnScreen: Int {
-        guard !tornDown, let state = last, state.visible else { return 0 }
-        let tray = state.trayFrame == nil ? 0 : 1
-        if display.geometry.usesPill { return (state.pillVisible ? 1 : 0) + tray }
-        return 2 + tray
+        guard !tornDown, let state = last, state.visible, state.shown else { return 0 }
+        return 1
+    }
+
+    /// The panel frame the live surface would settle on.
+    var panelFrame: CGRect? {
+        guard let state = last, state.visible, state.shown else { return nil }
+        return display.geometry.panelFrame(for: state.mode)
     }
 }
 

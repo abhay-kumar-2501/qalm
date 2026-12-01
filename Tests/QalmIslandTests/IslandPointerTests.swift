@@ -3,7 +3,7 @@ import QalmCore
 import Testing
 @testable import QalmIsland
 
-/// Pointer rules of 6.2: hover dwell, collapse delay, pin, pin timeout.
+/// Pointer rules of 6.2: 100 ms hover intent, 0.4 s collapse delay, pin, pin timeout.
 @MainActor @Suite struct IslandPointerTests {
     let scheduler = ManualScheduler()
 
@@ -11,20 +11,20 @@ import Testing
         IslandPointer(scheduler: scheduler, expandOn: expandOn)
     }
 
-    @Test func hoverExpandsAfter150msAndCollapses400msAfterLeaving() {
+    @Test func hoverExpandsAfter100msAndCollapses400msAfterLeaving() {
         let p = pointer()
         var changes: [Bool] = []
         p.onChange = { changes.append($0) }
-        p.entered(.core)
-        scheduler.advance(by: 0.1)
+        p.entered()
+        scheduler.advance(by: 0.09)
         #expect(!p.isExpanded)
-        scheduler.advance(by: 0.05)
+        scheduler.advance(by: 0.01)
         #expect(p.isExpanded && !p.isPinned)
-        p.exited(.core)
-        p.entered(.tray)                 // moving down into the tray keeps it open
+        p.exited()
+        p.entered()                 // back inside before the delay keeps it open
         scheduler.advance(by: 1)
         #expect(p.isExpanded)
-        p.exited(.tray)
+        p.exited()
         scheduler.advance(by: 0.39)
         #expect(p.isExpanded)
         scheduler.advance(by: 0.01)
@@ -35,9 +35,9 @@ import Testing
 
     @Test func leavingBeforeTheDwellDoesNotExpand() {
         let p = pointer()
-        p.entered(.core)
-        scheduler.advance(by: 0.1)
-        p.exited(.core)
+        p.entered()
+        scheduler.advance(by: 0.05)
+        p.exited()
         scheduler.advance(by: 1)
         #expect(!p.isExpanded)
         #expect(scheduler.pending == 0)
@@ -45,32 +45,32 @@ import Testing
 
     @Test func clickModeIgnoresHover() {
         let p = pointer(.click)
-        p.entered(.core)
+        p.entered()
         scheduler.advance(by: 1)
         #expect(!p.isExpanded)
-        p.clickedCore()
+        p.clicked()
         #expect(p.isExpanded && p.isPinned)
     }
 
     @Test func pinnedTrayClosesOnSecondClick() {
         let p = pointer()
-        p.entered(.core)
-        p.clickedCore()
+        p.entered()
+        p.clicked()
         #expect(p.isExpanded && p.isPinned)
-        p.clickedCore()
+        p.clicked()
         #expect(!p.isExpanded)
     }
 
     @Test func pinnedTrayClosesAfterTwentySecondsWithoutThePointer() {
         let p = pointer()
-        p.entered(.core)
-        p.clickedCore()
-        p.exited(.core)
+        p.entered()
+        p.clicked()
+        p.exited()
         scheduler.advance(by: 19)
         #expect(p.isExpanded)
-        p.entered(.tray)                 // back inside: the timeout restarts on the next exit
+        p.entered()                 // back inside: the timeout restarts on the next exit
         scheduler.advance(by: 5)
-        p.exited(.tray)
+        p.exited()
         scheduler.advance(by: 19.9)
         #expect(p.isExpanded)
         scheduler.advance(by: 0.1)
@@ -79,23 +79,23 @@ import Testing
 
     @Test func pinnedTrayClosesWhenTheFrontmostAppChanges() {
         let p = pointer()
-        p.clickedCore()
+        p.clicked()
         p.appActivated()
         #expect(!p.isExpanded)
         // An unpinned (hover) tray is not affected.
-        p.entered(.core)
-        scheduler.advance(by: 0.15)
+        p.entered()
+        scheduler.advance(by: 0.1)
         p.appActivated()
         #expect(p.isExpanded)
     }
 
     @Test func clickOnHoverExpandedTrayPinsIt() {
         let p = pointer()
-        p.entered(.core)
-        scheduler.advance(by: 0.15)
-        p.clickedCore()
+        p.entered()
+        scheduler.advance(by: 0.1)
+        p.clicked()
         #expect(p.isExpanded && p.isPinned)
-        p.exited(.core)
+        p.exited()
         scheduler.advance(by: 1)
         #expect(p.isExpanded)
     }
@@ -110,19 +110,19 @@ import Testing
         #expect(!p.isExpanded)
 
         p.autoOpen()
-        p.entered(.tray)
+        p.entered()
         p.autoOpenEnded()
         #expect(p.isExpanded)
-        p.exited(.tray)
+        p.exited()
         scheduler.advance(by: 0.4)
         #expect(!p.isExpanded)
     }
 
     @Test func resetCancelsEverything() {
         let p = pointer()
-        p.entered(.core)
-        p.clickedCore()
-        p.exited(.core)
+        p.entered()
+        p.clicked()
+        p.exited()
         p.reset()
         #expect(!p.isExpanded)
         #expect(scheduler.pending == 0)

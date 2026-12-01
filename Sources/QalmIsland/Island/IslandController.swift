@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Diagnostics counters (spec 6.6 item 13, section 12): with the Island off every one is zero.
 public struct IslandDiagnostics: Sendable, Equatable {
-    /// Island windows on screen (core, wings, tray, pill on every display).
+    /// Island panels on screen (one per display at most).
     public var windowsOnScreen: Int
     /// Activity-bus observers, sensor subscriptions and notification observers the Island holds.
     public var listenersInstalled: Int
@@ -35,10 +35,6 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let pointer: IslandPointer
     }
 
-    static let tileMetrics: [(label: String, id: MetricID)] = [
-        ("PWR", "power.systemLoad"), ("SOC", "thermal.soc.max"), ("CPU", "cpu.load.total"), ("NET", "network.down"),
-    ]
-    static let perCore: MetricID = "cpu.load.perCore"
     static let batteryPercent: MetricID = "battery.percent"
     static let batteryCharging: MetricID = "battery.isCharging"
 
@@ -56,7 +52,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
     private var systemToken: ObservationToken?
     private var hudToken: ObservationToken?
     private var glyphTokens: [ObservationToken] = []
-    private var tilesToken: ObservationToken?
+    /// The battery, read while an Island is open with nothing else to show.
+    private var batteryToken: ObservationToken?
     private var deadlineToken: ObservationToken?
     private var deadline: Date?
 
@@ -68,6 +65,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
     private var menuEdge: IslandMenuEdge?
     private var menuReadGeneration = 0
     private var notifiedUrgent: Set<String> = []
+    /// Widest value seen per activity while it shows, so a readout never narrows (no jitter).
+    private var widestValue: [String: CGFloat] = [:]
 
     init(context: AppContext, dependencies: Dependencies) {
         self.context = context
@@ -94,8 +93,6 @@ public struct IslandDiagnostics: Sendable, Equatable {
         guard !isRunning else { return }
         isRunning = true
         let settings = context.settings
-        content.leftGlyph = settings.get(.islandLeftGlyph)
-        content.rightGlyph = settings.get(.islandRightGlyph)
         content.rendering = context.hud.rendering
         arbiter = IslandArbiter(config: makeConfig())
         observeSettings()
@@ -127,7 +124,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         systemToken = nil
         hudToken = nil
         glyphTokens.removeAll()
-        tilesToken = nil
+        batteryToken = nil
         deadlineToken = nil
         deadline = nil
         sources.onFocusChange = nil
@@ -144,12 +141,14 @@ public struct IslandDiagnostics: Sendable, Equatable {
         fullScreenHidden.removeAll()
         spans.removeAll()
         notifiedUrgent.removeAll()
+        widestValue.removeAll()
+        content.pinnedMetric = nil
         menuReadGeneration += 1
     }
 
     var diagnostics: IslandDiagnostics {
         guard isRunning else { return .off }
-        let sensors = sources.subscriptionCount + glyphTokens.count + (tilesToken == nil ? 0 : 1)
+        let sensors = sources.subscriptionCount + glyphTokens.count + (batteryToken == nil ? 0 : 1)
         let listeners = (activityToken == nil ? 0 : 1) + sensors + deps.system.observerCount + (powerToken == nil ? 0 : 1)
         let oneShots = (deadlineToken == nil ? 0 : 1) + displays.values.reduce(0) { $0 + $1.pointer.pendingOneShots }
         return IslandDiagnostics(windowsOnScreen: displays.values.reduce(0) { $0 + $1.surface.windowsOnScreen },
@@ -189,14 +188,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             settings.observe(.islandExpandOn) { [weak self] mode in
                 self?.displays.values.forEach { $0.pointer.expandOn = mode }
             },
-            settings.observe(.islandLeftGlyph) { [weak self] glyph in
-                self?.content.leftGlyph = glyph
-                self?.glyphsChanged()
-            },
-            settings.observe(.islandRightGlyph) { [weak self] glyph in
-                self?.content.rightGlyph = glyph
-                self?.glyphsChanged()
-            },
+            settings.observe(.islandRightGlyph) { [weak self] _ in self?.glyphsChanged() },
             settings.observe(.islandPillWhenIdle) { [weak self] _ in self?.render() },
             settings.observe(.islandHideWhileSharing) { [weak self] _ in self?.render() },
             settings.observe(.islandQuietInFocus) { [weak self] _ in self?.configChanged() },
@@ -266,67 +258,48 @@ public struct IslandDiagnostics: Sendable, Equatable {
             if arbiter.consumeAutoOpen() {
                 for id in displayOrder where !fullScreenHidden.contains(id) { displays[id]?.pointer.autoOpen() }
             }
-            // The tray a notice opened closes when the notice's transient ends (it may stay as a badge).
+            // The Island a notice opened closes when the notice's transient ends (it may stay as a badge).
             let noticeShown = presentation.primary.map { $0.rank.isNotice && $0.rank.islandClass != .ongoing } ?? false
             if !noticeShown { displays.values.forEach { $0.pointer.autoOpenEnded() } }
         }
+        let shownKey = presentation.primary?.id ?? "idle"
+        widestValue = widestValue.filter { $0.key == shownKey }
         for id in displayOrder { layout(id) }
-        updateTiles()
+        updateBattery()
         scheduleDeadline()
     }
 
+    /// The mode of one display's shape: expanded while open; equal wings (or the strip under the
+    /// notch) for the primary or the idle readout; otherwise exactly the notch.
     private func layout(_ id: UInt32) {
         guard let entry = displays[id] else { return }
         let model = entry.model
-        let presentation = content.presentation
-        let span = spans[id] ?? (nil, nil)
-        let wingContent: WingPlanner.Content
-        if let primary = presentation.primary {
-            wingContent = .live(primary.rank.islandClass, leftWanted: WingPlanner.wantedLeftWidth,
-                                rightWanted: WingPlanner.wantedRightWidth(primary.activity.readout, count: primary.count,
-                                                                          badges: presentation.badges.count))
-        } else {
-            let left = idleWidth(content.leftGlyph)
-            let right: CGFloat?
-            if let text = content.fallbackText {
-                right = WingPlanner.wantedFallbackWidth(text)
-            } else {
-                right = idleWidth(content.rightGlyph)
-            }
-            wingContent = .idle(leftWanted: left, rightWanted: right)
-        }
-        let plan = WingPlanner.plan(wingContent, leftSpan: span.left, rightSpan: span.right)
-        if model.plan != plan { model.plan = plan }
-
-        let detail = presentation.primary.map { entry in
-            (entry.activity.subtitle?.isEmpty == false ? 1 : 0) + (entry.activity.rows.isEmpty ? 0 : 1)
-        } ?? 0
-        let trayLayout = IslandTrayLayout.make(detailLines: detail, hasOthers: !presentation.trayRows.isEmpty,
-                                               hasActions: !content.actions.isEmpty)
-        if model.trayLayout != trayLayout { model.trayLayout = trayLayout }
+        let geometry = model.geometry
         let expanded = entry.pointer.isExpanded && !isSuspended
-        if model.expanded != expanded { model.expanded = expanded }
-        let pillShown = model.geometry.usesPill
-            && (context.settings.get(.islandPillWhenIdle) || !presentation.isIdle || expanded)
-        if model.pillShown != pillShown { model.pillShown = pillShown }
-
-        let visible = !isSuspended && !fullScreenHidden.contains(id)
-        entry.surface.apply(IslandSurfaceState(
-            visible: visible,
-            trayFrame: visible && expanded ? model.geometry.tray(height: trayLayout.height) : nil,
-            pillVisible: pillShown,
-            hideWhileSharing: context.settings.get(.islandHideWhileSharing)))
-    }
-
-    /// The width an idle glyph wants; nil draws no wing (`none`, or a metric the hub lacks).
-    private func idleWidth(_ glyph: IslandIdleGlyph) -> CGFloat? {
-        switch glyph {
-        case .none: return nil
-        case .battery, .coreBars: return IslandConstants.idleWingWanted
-        case .metric(let id):
-            guard let text = content.metricGlyphs[id]?.text else { return nil }
-            return max(IslandConstants.idleWingWanted, WingPlanner.wantedFallbackWidth(text))
+        let mode: IslandMode
+        if expanded {
+            let face = content.expandedFace
+            mode = .expanded(height: IslandGeometry.expandedHeight(
+                notchHeight: geometry.notch?.height ?? 0, subtitle: face?.subtitle != nil,
+                bar: face?.level != nil, actions: !content.actions.isEmpty))
+        } else if let face = content.collapsedFace {
+            var wanted = IslandText.wingContent(face, badges: content.privacyBadges.count)
+            let key = content.presentation.primary?.id ?? "idle"
+            wanted.right = max(wanted.right, widestValue[key] ?? 0)
+            widestValue[key] = wanted.right
+            let span = spans[id] ?? (nil, nil)
+            mode = geometry.usesPill ? .below(ear: 0)
+                : IslandPlanner.collapsedMode(wanted, leftSpan: span.left, rightSpan: span.right)
+        } else {
+            mode = .closed
         }
+        if model.mode != mode { model.mode = mode }
+
+        // The pill shows only while something happens (or `island.pillWhenIdle`); the notch is always there.
+        let shown = !geometry.usesPill || !mode.isClosed || context.settings.get(.islandPillWhenIdle)
+        let visible = !isSuspended && !fullScreenHidden.contains(id)
+        entry.surface.apply(IslandSurfaceState(visible: visible, mode: mode, shown: shown,
+                                               hideWhileSharing: context.settings.get(.islandHideWhileSharing)))
     }
 
     private func scheduleDeadline() {
@@ -376,9 +349,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
                 self?.render()
             }
             let events = IslandSurfaceEvents(
-                entered: { [weak self] region in self?.displays[id]?.pointer.entered(region) },
-                exited: { [weak self] region in self?.displays[id]?.pointer.exited(region) },
-                clicked: { [weak self] in self?.displays[id]?.pointer.clickedCore() })
+                entered: { [weak self] in self?.displays[id]?.pointer.entered() },
+                exited: { [weak self] in self?.displays[id]?.pointer.exited() },
+                clicked: { [weak self] in self?.displays[id]?.pointer.clicked() })
             let surface = deps.surfaces.makeSurface(for: model, rendering: context.hud, events: events)
             displays[id] = DisplayEntry(model: model, surface: surface, pointer: pointer)
         }
@@ -458,10 +431,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
             deadlineToken = nil
             deadline = nil
             glyphTokens.removeAll()
-            tilesToken = nil
+            batteryToken = nil
             for entry in displays.values {
                 entry.pointer.reset()
-                entry.surface.apply(IslandSurfaceState(visible: false, trayFrame: nil, pillVisible: false,
+                entry.model.mode = .closed
+                entry.surface.apply(IslandSurfaceState(visible: false, mode: .closed, shown: false,
                                                        hideWhileSharing: context.settings.get(.islandHideWhileSharing)))
             }
             content.presentation = arbiter.presentation()
@@ -480,61 +454,35 @@ public struct IslandDiagnostics: Sendable, Equatable {
         }
     }
 
-    // MARK: Sensor-backed glyphs and tiles
+    // MARK: Pinned metric and battery
 
-    /// The idle glyphs' subscriptions: battery at `event`/`passive`, core bars and pinned metrics
-    /// at `ambient` (6.5), like the menu bar readout.
+    /// A metric pinned to the Island from Telemetry (`island.rightGlyph = .metric`) shows while
+    /// idle, at `ambient` (6.5). The built-in idle glyphs (battery ring, core bars) are not drawn:
+    /// while nothing happens the Island is exactly the notch and subscribes to nothing for it.
     private func updateGlyphSubscriptions() {
         glyphTokens.removeAll()
         guard isRunning, !isSuspended else { return }
         let hub = context.sensors
-        let glyphs = [content.leftGlyph, content.rightGlyph]
-        if glyphs.contains(.battery) {
-            content.batteryPercent = SensorValues.percent(hub.latest(Self.batteryPercent)?.value,
-                                                          unit: hub.descriptor(Self.batteryPercent)?.unit)
-            content.isCharging = SensorValues.flag(hub.latest(Self.batteryCharging)?.value) ?? false
-            if hub.descriptor(Self.batteryCharging) != nil {
-                glyphTokens.append(hub.subscribe([Self.batteryCharging], demand: .event) { [weak self] readings in
-                    self?.batteryReadings(readings)
-                })
-            }
-            if hub.descriptor(Self.batteryPercent) != nil {
-                glyphTokens.append(hub.subscribe([Self.batteryPercent], demand: .passive) { [weak self] readings in
-                    self?.batteryReadings(readings)
-                })
-            }
+        guard let metric = context.settings.get(.islandRightGlyph).metric, hub.descriptor(metric) != nil else {
+            content.pinnedMetric = nil
+            return
         }
-        if glyphs.contains(.coreBars) {
-            content.coreLoads = hub.latest(Self.perCore)?.value.vector ?? []
-            if hub.descriptor(Self.perCore) != nil {
-                glyphTokens.append(hub.subscribe([Self.perCore], demand: .ambient) { [weak self] readings in
-                    guard let loads = readings.last(where: { $0.id == Self.perCore })?.value.vector else { return }
-                    if self?.content.coreLoads != loads { self?.content.coreLoads = loads }
-                })
-            }
-        }
-        let metrics = Set(glyphs.compactMap(\.metric)).filter { hub.descriptor($0) != nil }
-        refreshMetricGlyphs(metrics)
-        if !metrics.isEmpty {
-            glyphTokens.append(hub.subscribe(metrics, demand: .ambient) { [weak self] _ in
-                self?.refreshMetricGlyphs(metrics)
-            })
-        }
+        refreshPinnedMetric(metric, rerender: false)
+        glyphTokens.append(hub.subscribe([metric], demand: .ambient) { [weak self] _ in
+            self?.refreshPinnedMetric(metric, rerender: true)
+        })
     }
 
-    /// Formats the pinned metrics as the readout does (compact, padded to the descriptor's width,
-    /// coloured only at caution and warning). Re-lays out the wings only when a text changed.
-    private func refreshMetricGlyphs(_ metrics: Set<MetricID>) {
+    /// Formats the pinned metric as the readout does (compact, padded to the descriptor's width).
+    /// Re-lays out only when the text's width may have changed.
+    private func refreshPinnedMetric(_ id: MetricID, rerender: Bool) {
         let hub = context.sensors
-        var next: [MetricID: IslandMetricGlyph] = [:]
-        for id in metrics {
-            guard let descriptor = hub.descriptor(id) else { continue }
-            next[id] = Self.metricGlyph(descriptor: descriptor, value: hub.latest(id)?.value)
-        }
-        guard next != content.metricGlyphs else { return }
-        let widthMayChange = next.mapValues(\.text.count) != content.metricGlyphs.mapValues(\.text.count)
-        content.metricGlyphs = next
-        if widthMayChange { render() }
+        guard let descriptor = hub.descriptor(id) else { return }
+        let next = Self.metricGlyph(descriptor: descriptor, value: hub.latest(id)?.value)
+        guard next != content.pinnedMetric else { return }
+        let widthMayChange = next.text.count != content.pinnedMetric?.text.count
+        content.pinnedMetric = next
+        if rerender, widthMayChange { render() }
     }
 
     static func metricGlyph(descriptor: MetricDescriptor, value: MetricValue?) -> IslandMetricGlyph {
@@ -543,6 +491,27 @@ public struct IslandDiagnostics: Sendable, Equatable {
                                              values: value.map { [id: $0] } ?? [:], isCharging: false,
                                              compact: true, colorByState: true, level: .full)
         return IslandMetricGlyph(text: output.text, state: output.runs.last?.state ?? .normal)
+    }
+
+    /// The battery shows in an open Island with nothing else to show: listened to (`passive`,
+    /// never a timer) only while an Island is open.
+    private func updateBattery() {
+        let open = !isSuspended && displays.values.contains { $0.pointer.isExpanded }
+        guard open else {
+            batteryToken = nil
+            return
+        }
+        guard batteryToken == nil else { return }
+        let hub = context.sensors
+        content.batteryPercent = SensorValues.percent(hub.latest(Self.batteryPercent)?.value,
+                                                      unit: hub.descriptor(Self.batteryPercent)?.unit)
+        content.isCharging = SensorValues.flag(hub.latest(Self.batteryCharging)?.value) ?? false
+        let ids = Set([Self.batteryPercent, Self.batteryCharging]).filter { hub.descriptor($0) != nil }
+        guard !ids.isEmpty else {
+            batteryToken = ObservationToken {}
+            return
+        }
+        batteryToken = hub.subscribe(ids, demand: .passive) { [weak self] readings in self?.batteryReadings(readings) }
     }
 
     private func batteryReadings(_ readings: [MetricReading]) {
@@ -556,35 +525,6 @@ public struct IslandDiagnostics: Sendable, Equatable {
                 if content.isCharging != charging { content.isCharging = charging }
             }
         }
-    }
-
-    /// The four tiles subscribe at `live` only while a tray is open, and release on collapse.
-    private func updateTiles() {
-        let open = !isSuspended && displays.values.contains { $0.pointer.isExpanded }
-        guard open else {
-            tilesToken = nil
-            return
-        }
-        guard tilesToken == nil else { return }
-        refreshTiles()
-        let ids = Set(Self.tileMetrics.map(\.id)).filter { context.sensors.descriptor($0) != nil }
-        guard !ids.isEmpty else {
-            tilesToken = ObservationToken {}
-            return
-        }
-        tilesToken = context.sensors.subscribe(ids, demand: .live) { [weak self] _ in self?.refreshTiles() }
-    }
-
-    private func refreshTiles() {
-        let hub = context.sensors
-        let tiles = Self.tileMetrics.map { tile -> IslandTile in
-            guard let descriptor = hub.descriptor(tile.id), let value = hub.latest(tile.id)?.value else {
-                return IslandTile(label: tile.label, value: "--", state: nil)
-            }
-            let state = SensorValues.number(value).map { descriptor.state(for: $0) }
-            return IslandTile(label: tile.label, value: HUDFormat.reading(value, descriptor: descriptor), state: state)
-        }
-        if content.tiles != tiles { content.tiles = tiles }
     }
 
     // MARK: Quick actions
@@ -603,21 +543,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
             })
         }
         verbAction("time.startTimer", "5 min", "timer", ["duration": .duration(seconds: IslandConstants.quickTimerSeconds)])
-        verbAction("control.keepAwake", "Awake", "cup.and.saucer", [:])
-        verbAction("control.setMicMute", "Mute mic", "mic.slash", ["muted": .flag(true)])
+        verbAction("control.keepAwake", "Keep awake", "cup.and.saucer", [:])
         let navigator = context.navigator
         actions.append(IslandQuickAction(id: "island.settings", title: "Settings", symbol: "slider.horizontal.3") {
             navigator.openSettings(.island)
         })
         content.quickActions = actions
-    }
-}
-
-extension WingPlanner {
-    /// Approximate width of one character of the readout's fallback text (micro font).
-    static let fallbackCharacterWidth: CGFloat = 5.5
-
-    static func wantedFallbackWidth(_ text: String) -> CGFloat {
-        min(CGFloat(text.count) * fallbackCharacterWidth + wingPadding, IslandConstants.activityWingWantedMax)
     }
 }

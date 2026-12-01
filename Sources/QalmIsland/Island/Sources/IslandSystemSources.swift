@@ -1,8 +1,8 @@
 import Foundation
 import QalmCore
 
-/// The small system activity sources the Island hosts (spec 6.4): power, audio, privacy,
-/// Bluetooth and Focus. Each is installed only while the Island is on and its kind is enabled,
+/// The small system activity sources the Island hosts (spec 6.4): power, audio (volume, output,
+/// microphone mute), brightness, privacy, Bluetooth and Focus. Each is installed only while the Island is on and its kind is enabled,
 /// reads data only through `context.sensors` and posts through `context.activities`.
 ///
 /// Demand: `.event` for listener-backed leaves (no timer is started), `.passive` for values a
@@ -37,6 +37,7 @@ import QalmCore
         var wanted: [ActivityKind: () -> IslandActivitySource] = [
             .power: { IslandPowerSource(env: self.env) },
             .audio: { IslandAudioSource(env: self.env) },
+            .brightness: { IslandBrightnessSource(env: self.env) },
             .privacy: { IslandPrivacySource(env: self.env) },
             .bluetooth: { IslandBluetoothSource(env: self.env) },
         ]
@@ -233,7 +234,7 @@ import QalmCore
         post(Activity(id: "power.plug", kind: .power, lifetime: .transient(seconds: IslandConstants.plugSeconds),
                       glyph: ActivityGlyph(symbol: external ? "bolt.fill" : "battery.75percent",
                                            tint: external ? .accent : .muted),
-                      readout: .text(external ? (wattsText ?? "AC") : "BATT"),
+                      readout: .text(external ? (wattsText ?? "AC") : "Battery"),
                       title: external ? "Charger connected" : "On battery",
                       subtitle: external ? SensorValues.text(value(Self.adapterName)) : nil,
                       rows: rows))
@@ -287,7 +288,10 @@ import QalmCore
 
 // MARK: - Audio
 
-/// `audio.volume` (transient 1.6 s, coalesced by id) and `audio.route` (transient 3 s).
+/// Readouts in the style of the system's own (which still shows; nothing is intercepted and
+/// nothing is written): `audio.volume` (speaker, level bar, "62%" or "Muted"; updated in place
+/// while the keys are held and gone 1.5 s after the last change), `audio.route` (the new output
+/// device, 3 s) and `audio.micMute` (the input muted or unmuted, 1.5 s).
 @MainActor final class IslandAudioSource: IslandActivitySource {
     static let volume: MetricID = "audio.output.volume"
     static let muted: MetricID = "audio.output.muted"
@@ -296,9 +300,11 @@ import QalmCore
     static let volumeDB: MetricID = "audio.output.volumeDB"
     static let sampleRate: MetricID = "audio.output.sampleRate"
     static let bitDepth: MetricID = "audio.output.bitDepth"
+    static let inputMuted: MetricID = "audio.input.muted"
 
     override var metrics: (event: Set<MetricID>, passive: Set<MetricID>) {
-        ([Self.volume, Self.muted, Self.device, Self.transport], [Self.volumeDB, Self.sampleRate, Self.bitDepth])
+        ([Self.volume, Self.muted, Self.device, Self.transport, Self.inputMuted],
+         [Self.volumeDB, Self.sampleRate, Self.bitDepth])
     }
 
     override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
@@ -308,6 +314,7 @@ import QalmCore
         } else if changed(Self.volume, batch, previous) || changed(Self.muted, batch, previous) {
             postVolume()
         }
+        if changed(Self.inputMuted, batch, previous) { postMicMute() }
     }
 
     private func formatText() -> String? {
@@ -316,18 +323,22 @@ import QalmCore
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    static func volumeSymbol(level: Double, muted: Bool) -> String {
+        if muted || level <= 0 { return "speaker.slash.fill" }
+        return level < 0.34 ? "speaker.wave.1.fill" : level < 0.67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
+    }
+
     private func postVolume() {
         let muted = SensorValues.flag(value(Self.muted)) ?? false
         let level = muted ? 0 : (percent(Self.volume) ?? 0) / 100
-        let symbol = muted || level == 0 ? "speaker.slash.fill"
-            : level < 0.34 ? "speaker.wave.1.fill" : level < 0.67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
         var rows: [(label: String, value: String)] = []
         if let device = SensorValues.text(value(Self.device)) { rows.append(("Device", device)) }
         if let db = formatted(Self.volumeDB, unit: .decibels, digits: 1) { rows.append(("Level", db)) }
         if let format = formatText() { rows.append(("Format", format)) }
         post(Activity(id: "audio.volume", kind: .audio, lifetime: .transient(seconds: IslandConstants.volumeSeconds),
-                      glyph: ActivityGlyph(symbol: symbol, tint: .accent), readout: .level(level),
-                      title: muted ? "Muted" : "Volume", rows: rows))
+                      glyph: ActivityGlyph(symbol: Self.volumeSymbol(level: level, muted: muted), tint: .primary),
+                      readout: .level(level), title: "Volume",
+                      subtitle: muted ? "Muted" : IslandFace.percent(level), rows: rows))
     }
 
     static func routeSymbol(transport: String?) -> String {
@@ -343,14 +354,58 @@ import QalmCore
     private func postRoute() {
         let name = SensorValues.text(value(Self.device)) ?? "Output"
         let transport = SensorValues.text(value(Self.transport))
-        var rows: [(label: String, value: String)] = [("Device", name)]
+        var rows: [(label: String, value: String)] = []
         if let transport { rows.append(("Transport", transport)) }
         if let format = formatText() { rows.append(("Format", format)) }
         post(Activity(id: "audio.route", kind: .audio, lifetime: .transient(seconds: IslandConstants.routeSeconds),
-                      glyph: ActivityGlyph(symbol: Self.routeSymbol(transport: transport), tint: .accent),
-                      readout: .text(SensorValues.truncated(name, to: IslandConstants.routeNameCharacters)),
-                      title: "Output", subtitle: name, rows: rows))
+                      glyph: ActivityGlyph(symbol: Self.routeSymbol(transport: transport), tint: .primary),
+                      readout: .none, title: "Output", subtitle: name, rows: rows))
     }
+
+    private func postMicMute() {
+        let muted = SensorValues.flag(value(Self.inputMuted)) ?? false
+        post(Activity(id: "audio.micMute", kind: .audio, lifetime: .transient(seconds: IslandConstants.micMuteSeconds),
+                      glyph: ActivityGlyph(symbol: muted ? "mic.slash.fill" : "mic.fill", tint: .primary),
+                      readout: .text(muted ? "Muted" : "On"), title: muted ? "Microphone muted" : "Microphone on"))
+    }
+}
+
+// MARK: - Brightness
+
+/// `display.brightness`: the built-in display's brightness as the system's own readout shows it
+/// (which still shows): sun, level bar and the exact luminance ("412 nits"), updated in place and
+/// gone 1.5 s after the last change. The trigger is `display.brightnessEvents`, a cheap
+/// change watch in QalmSensors that runs only while this source listens; its first value (and
+/// the value it holds when this source starts) is the current state, never a change. Read-only.
+@MainActor final class IslandBrightnessSource: IslandActivitySource {
+    static let events: MetricID = "display.brightnessEvents"
+    /// Used for the bar when the event carries no slider position.
+    static let referenceNits: Double = 500
+
+    override var metrics: (event: Set<MetricID>, passive: Set<MetricID>) { ([Self.events], []) }
+
+    override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
+        guard changed(Self.events, batch, previous), let reading = batch[Self.events] else { return }
+        guard let (nits, slider) = Self.decode(reading) else { return }
+        let level = slider.map { $0 / 100 } ?? min(nits / Self.referenceNits, 1)
+        var rows: [(label: String, value: String)] = []
+        if let slider { rows.append(("Brightness", IslandFace.percent(slider / 100))) }
+        post(Activity(id: "display.brightness", kind: .brightness,
+                      lifetime: .transient(seconds: IslandConstants.brightnessSeconds),
+                      glyph: ActivityGlyph(symbol: level < 0.5 ? "sun.min.fill" : "sun.max.fill", tint: .primary),
+                      readout: .level(min(max(level, 0), 1)), title: "Brightness",
+                      subtitle: Self.nitsText(nits), rows: rows))
+    }
+
+    /// `[nits]` or `[nits, slider %]`.
+    static func decode(_ value: MetricValue) -> (nits: Double, slider: Double?)? {
+        if let number = value.number { return (number, nil) }
+        guard let vector = value.vector, let nits = vector.first else { return nil }
+        return (nits, vector.count > 1 ? vector[1] : nil)
+    }
+
+    /// "412 nits".
+    static func nitsText(_ nits: Double) -> String { "\(Int(nits.rounded())) nits" }
 }
 
 // MARK: - Privacy
@@ -393,7 +448,7 @@ import QalmCore
                 })
             }
             let activity = Activity(id: "privacy.mic", kind: .privacy, lifetime: .ongoing,
-                                    glyph: ActivityGlyph(symbol: "mic.fill", tint: .caution), readout: .text("LIVE"),
+                                    glyph: ActivityGlyph(symbol: "mic.fill", tint: .caution), readout: .text("Live"),
                                     title: "Microphone in use", subtitle: apps.first, rows: rows, actions: actions)
             if !isPosted("privacy.mic") || batch[Self.clients] != nil || micStarted { post(activity) }
             if micStarted { post(startTransient(activity, id: "privacy.mic.started")) }
@@ -402,7 +457,7 @@ import QalmCore
         }
         if camOn {
             let activity = Activity(id: "privacy.camera", kind: .privacy, lifetime: .ongoing,
-                                    glyph: ActivityGlyph(symbol: "video.fill", tint: .normal), readout: .text("LIVE"),
+                                    glyph: ActivityGlyph(symbol: "video.fill", tint: .normal), readout: .text("Live"),
                                     title: "Camera in use")
             if !isPosted("privacy.camera") { post(activity) }
             if camStarted { post(startTransient(activity, id: "privacy.camera.started")) }

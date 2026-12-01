@@ -49,47 +49,33 @@ import Testing
         #expect(MenuBarOccupancy.leftSpan(notch: notch, lastMenuTitleMaxX: nil) == nil)
     }
 
-    @Test func wingWidthRule() {
-        #expect(MenuBarOccupancy.wingWidth(wanted: 40, span: 200) == 40)
-        #expect(MenuBarOccupancy.wingWidth(wanted: 120, span: 100) == 92)
-        #expect(MenuBarOccupancy.wingWidth(wanted: 120, span: nil) == 36)      // unknown counts as 44
-        #expect(MenuBarOccupancy.wingWidth(wanted: 40, span: 31) == nil)        // 23 pt: not drawn
-        #expect(MenuBarOccupancy.wingWidth(wanted: 40, span: 32) == 24)
-        #expect(MenuBarOccupancy.wingWidth(wanted: 20, span: 200) == nil)
+    @Test func freeRoomIsTheSpanMinusTheMarginAndUnknownCountsAs44() {
+        #expect(IslandPlanner.available(200) == 192)
+        #expect(IslandPlanner.available(nil) == 36)
+        #expect(IslandPlanner.available(5) == 0)
     }
 
-    @Test func idleGlyphIsDroppedWhenItDoesNotFit() {
-        let plan = WingPlanner.plan(.idle(leftWanted: 40, rightWanted: 40), leftSpan: 20, rightSpan: 300)
-        #expect(plan.left == nil)
-        #expect(plan.right == Wing(width: 40, role: .content))
-        #expect(!plan.peek)
-        let none = WingPlanner.plan(.idle(leftWanted: nil, rightWanted: 40), leftSpan: 300, rightSpan: 300)
-        #expect(none.left == nil)
+    @Test func wingsAreSymmetricAndFitTheWiderSide() {
+        // The wider side decides both wings: 40 pt of value + 2 × 7 pt padding = 54.
+        #expect(IslandPlanner.wing(for: IslandWingContent(left: 18, right: 40, bar: false)) == 54)
+        #expect(IslandPlanner.wing(for: IslandWingContent(left: 18, right: 0, bar: false)) == 32)
+        #expect(IslandPlanner.wing(for: IslandWingContent(left: 0, right: 0, bar: false)) == IslandConstants.minimumWing)
+        #expect(IslandPlanner.wing(for: IslandWingContent(left: 18, right: 400, bar: false)) == IslandConstants.maximumWing)
     }
 
-    @Test func transientMovesToPeekWhenAWingHasNoRoom() {
-        let fits = WingPlanner.plan(.live(.transient, leftWanted: 40, rightWanted: 100), leftSpan: 300, rightSpan: 300)
-        #expect(fits.left?.width == 40 && fits.right?.width == 100 && !fits.peek)
-        let tight = WingPlanner.plan(.live(.transient, leftWanted: 40, rightWanted: 100), leftSpan: 10, rightSpan: 300)
-        #expect(tight == WingPlan(left: nil, right: nil, peek: true))
-        let urgent = WingPlanner.plan(.live(.urgent, leftWanted: 40, rightWanted: 100), leftSpan: 300, rightSpan: 0)
-        #expect(urgent.peek)
-    }
-
-    @Test func ongoingKeepsABadgeDotOnTheOtherWingOrPeeks() {
-        let rightOnly = WingPlanner.plan(.live(.ongoing, leftWanted: 40, rightWanted: 100), leftSpan: 10, rightSpan: 300)
-        #expect(rightOnly == WingPlan(left: nil, right: Wing(width: 24, role: .badgeDot), peek: false))
-        let leftOnly = WingPlanner.plan(.live(.ongoing, leftWanted: 40, rightWanted: 100), leftSpan: 300, rightSpan: 10)
-        #expect(leftOnly == WingPlan(left: Wing(width: 24, role: .badgeDot), right: nil, peek: false))
-        let neither = WingPlanner.plan(.live(.ongoing, leftWanted: 40, rightWanted: 100), leftSpan: 10, rightSpan: 10)
-        #expect(neither.peek)
-    }
-
-    @MainActor @Test func wantedReadoutWidthStaysBetween24And120() {
-        #expect(WingPlanner.wantedRightWidth(.text("67 W"), count: 1, badges: 0) == CGFloat(48))
-        #expect(WingPlanner.wantedRightWidth(.none, count: 1, badges: 0) == 24)
-        #expect(WingPlanner.wantedRightWidth(.level(0.5), count: 1, badges: 2) == 113)
-        #expect(WingPlanner.wantedRightWidth(.text("TXT 1.2k"), count: 5, badges: 2) == 120)
+    @Test func wingsWhenBothSidesHaveRoomElseTheStripUnderTheNotch() {
+        let content = IslandWingContent(left: 18, right: 40, bar: true)
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 200, rightSpan: 200) == .wings(wing: 54, strip: 12))
+        // 54 + the 8 pt ear = 62 must fit the narrower side (span − 8).
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 70, rightSpan: 300) == .wings(wing: 54, strip: 12))
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 69, rightSpan: 300) == .below(ear: 8))
+        // Unknown spans (no Accessibility) count as 44: too narrow for these wings.
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: nil, rightSpan: nil) == .below(ear: 8))
+        // A menu title right at the notch: the ears shrink so the shape stays clear of it.
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 12, rightSpan: 300) == .below(ear: 4))
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 0, rightSpan: 300) == .below(ear: 0))
+        let noBar = IslandWingContent(left: 18, right: 10, bar: false)
+        #expect(IslandPlanner.collapsedMode(noBar, leftSpan: 100, rightSpan: 100) == .wings(wing: 32, strip: 0))
     }
 
     @Test func fullScreenWindowOfTheFrontmostAppHidesTheIsland() {

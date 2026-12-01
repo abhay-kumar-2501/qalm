@@ -25,59 +25,125 @@ let defaultBuiltIn = notchedScreen(width: 1470, height: 956, notchMinX: 646, not
 let moreSpace = notchedScreen(width: 1710, height: 1112, notchMinX: 751, notchWidth: 208, safeTop: 37, band: 38)
 let largerText = notchedScreen(width: 1280, height: 832, notchMinX: 562, notchWidth: 156, safeTop: 28, band: 29)
 
-/// Spec 6.6 items 1 and 2.
+/// Every mode the shape can be in, at the sizes the planner produces.
+let everyMode: [IslandMode] = [
+    .closed, .wings(wing: IslandConstants.minimumWing, strip: 0), .wings(wing: 60, strip: IslandConstants.barStrip),
+    .wings(wing: IslandConstants.maximumWing, strip: 0), .below(ear: 0), .below(ear: IslandConstants.peekTopRadius),
+    .expanded(height: IslandConstants.expandedMinHeight), .expanded(height: IslandConstants.expandedMaxHeight),
+]
+
+/// Spec 6.6 items 1 and 2, and the one-shape rule: the Island is one continuous shape whose top
+/// edge is the top of the screen and which contains the notch, in every mode.
 @Suite struct IslandGeometryTests {
-    @Test func coreIsExactlyTheNotchRectangle() throws {
+    @Test(arguments: [defaultBuiltIn, moreSpace, largerText])
+    func closedShapeIsExactlyTheNotch(screen: IslandScreen) throws {
+        let geometry = IslandGeometry(screen: screen)
+        let notch = try #require(geometry.core)
+        #expect(geometry.rect(for: .closed) == notch)
+        #expect(geometry.panelFrame(for: .closed) == notch)
+        #expect(geometry.shape(for: .closed).size == notch.size)
+        #expect(!geometry.shape(for: .closed).shadow)          // no shadow while closed
+    }
+
+    @Test func thisMacsNotch() throws {
         let geometry = IslandGeometry(screen: defaultBuiltIn)
-        let core = try #require(geometry.core)
-        #expect(core == CGRect(x: 646, y: 924, width: 179, height: 32))
+        #expect(geometry.core == CGRect(x: 646, y: 924, width: 179, height: 32))
         #expect(geometry.bandBottom == 923)
-        #expect(geometry.peek == CGRect(x: 646, y: 902, width: 179, height: 22))
-        #expect(geometry.tray(height: 120) == CGRect(x: 545, y: 803, width: 380, height: 120))
         #expect(geometry.pill == nil)
+        // Expanded: 479 wide (the 480 wanted, kept centred on whole points), top at the screen top.
+        let open = geometry.rect(for: .expanded(height: 160))
+        #expect(open == CGRect(x: 496, y: 796, width: 479, height: 160))
+        #expect(geometry.panelFrame(for: .expanded(height: 160)) == CGRect(x: 496, y: 782, width: 479, height: 174))
+        // Wings of 50 pt: the notch, 50 pt of content and the 8 pt ear each side.
+        #expect(geometry.rect(for: .wings(wing: 50, strip: 0)) == CGRect(x: 588, y: 924, width: 295, height: 32))
+        #expect(geometry.rect(for: .wings(wing: 50, strip: 12)) == CGRect(x: 588, y: 912, width: 295, height: 44))
+        #expect(geometry.rect(for: .below(ear: 8)) == CGRect(x: 638, y: 898, width: 195, height: 58))
+    }
+
+    @Test(arguments: [defaultBuiltIn, moreSpace, largerText])
+    func everyModeHangsFromTheTopOfTheScreenAndContainsTheNotch(screen: IslandScreen) throws {
+        let geometry = IslandGeometry(screen: screen)
+        let notch = try #require(geometry.core)
+        for mode in everyMode {
+            let rect = geometry.rect(for: mode)
+            #expect(rect.maxY == screen.frame.maxY, "\(mode): top edge \(rect.maxY)")
+            #expect(rect.contains(notch), "\(mode)")
+            #expect(rect.midX == notch.midX, "\(mode): centred on the notch")
+            #expect(rect.minX == rect.minX.rounded(), "\(mode): whole points")
+            #expect(geometry.panelFrame(for: mode).maxY == screen.frame.maxY, "\(mode): the panel too")
+            let shape = geometry.shape(for: mode)
+            #expect(shape.concaveTop)
+            #expect(shape.size == rect.size)
+            #expect(shape.shadow == mode.isExpanded)
+        }
+    }
+
+    @Test func radiiFollowTheSpec() {
+        let geometry = IslandGeometry(screen: defaultBuiltIn)
+        let closed = geometry.shape(for: .closed)
+        #expect(closed.topRadius == 6 && closed.bottomRadius == 10)
+        let peek = geometry.shape(for: .wings(wing: 40, strip: 0))
+        #expect(peek.topRadius == 8 && peek.bottomRadius == 14)
+        let open = geometry.shape(for: .expanded(height: 160))
+        #expect(open.topRadius == 14 && open.bottomRadius == 24)
+    }
+
+    /// The shape's path: the top edge is the screen top across the whole width (the ears flare
+    /// into the menu bar), the body under the ears is inset by the top radius, and the closed
+    /// shape stays inside the notch.
+    @Test func outlineTouchesTheTopEdgeAcrossItsWidth() {
+        let rect = CGRect(x: 0, y: 0, width: 300, height: 44)
+        let path = IslandShape(topRadius: 8, bottomRadius: 14, concaveTop: true).path(in: rect)
+        #expect(path.boundingRect.minY == 0)
+        #expect(abs(path.boundingRect.width - 300) < 0.01)
+        #expect(path.contains(CGPoint(x: 150, y: 0.5)))           // the top edge itself
+        #expect(path.contains(CGPoint(x: 3, y: 0.2)))             // the ear meets the top edge
+        #expect(!path.contains(CGPoint(x: 3, y: 20)))             // the body below the ear is inset
+        #expect(path.contains(CGPoint(x: 150, y: 43)))
+        let closed = IslandShape(topRadius: 6, bottomRadius: 10, concaveTop: true)
+            .path(in: CGRect(x: 0, y: 0, width: 179, height: 32))
+        #expect(CGRect(x: 0, y: 0, width: 179, height: 32).contains(closed.boundingRect))
     }
 
     /// For every point of a 1 pt grid across the menu bar band, `acceptsMouse` is true only inside
-    /// the notch, in every state and with the smallest and largest tray.
+    /// the Island's visible shape: exactly the notch while closed.
     @Test(arguments: [defaultBuiltIn, moreSpace, largerText])
-    func bandGridAcceptsOnlyInsideTheNotch(screen: IslandScreen) throws {
+    func bandGridAcceptsOnlyInsideTheShape(screen: IslandScreen) throws {
         let geometry = IslandGeometry(screen: screen)
         let notch = try #require(geometry.core)
-        for state in IslandVisualState.allCases {
-            for trayHeight in [IslandConstants.trayMinHeight, IslandConstants.trayMaxHeight] {
-                var y = geometry.bandBottom
-                while y <= geometry.frame.maxY {
-                    var x = geometry.frame.minX
-                    while x <= geometry.frame.maxX {
-                        let point = CGPoint(x: x, y: y)
-                        let accepts = geometry.acceptsMouse(point, state: state, trayHeight: trayHeight)
-                        #expect(accepts == notch.contains(point), "\(state) at \(point)")
-                        if accepts != notch.contains(point) { return }
-                        x += 1
-                    }
-                    y += 1
+        for mode in everyMode {
+            let shape = geometry.rect(for: mode)
+            var y = geometry.bandBottom
+            while y <= geometry.frame.maxY {
+                var x = geometry.frame.minX
+                while x <= geometry.frame.maxX {
+                    let point = CGPoint(x: x, y: y)
+                    let accepts = geometry.acceptsMouse(point, mode: mode)
+                    let expected = mode.isClosed ? notch.contains(point) : shape.contains(point)
+                    #expect(accepts == expected, "\(mode) at \(point)")
+                    if accepts != expected { return }
+                    x += 1
                 }
+                y += 1
             }
         }
     }
 
-    @Test(arguments: [defaultBuiltIn, moreSpace, largerText,
-                      plainScreen(CGRect(x: -1920, y: 0, width: 1920, height: 1080)),
-                      plainScreen(CGRect(x: 1470, y: -200, width: 2560, height: 1440)),
-                      plainScreen(CGRect(x: -300, y: 956, width: 2560, height: 1440), band: 24)])
-    func noInteractiveRectIntersectsTheBandOutsideTheNotch(screen: IslandScreen) {
-        let geometry = IslandGeometry(screen: screen)
-        for state in IslandVisualState.allCases {
-            for pillVisible in [false, true] {
-                for rect in geometry.interactiveRects(state: state, trayHeight: IslandConstants.trayMaxHeight,
-                                                      pillVisible: pillVisible) {
-                    let overlap = rect.intersection(geometry.band)
-                    let inBand = !overlap.isNull && overlap.width > 0 && overlap.height > 0
-                    if inBand {
-                        #expect(geometry.core.map { $0.contains(overlap) } == true, "\(rect) in the band")
-                    }
-                    #expect(geometry.frame.contains(rect), "\(rect) off the display")
-                }
+    /// The collapsed shape never reaches a menu title or status item the occupancy rule knows
+    /// about: whatever the free spans, its band footprint stays within them (minus the margin).
+    @Test(arguments: [CGFloat?.none, 20, 44, 80, 200])
+    func collapsedShapeStaysInsideTheFreeSpans(leftSpan: CGFloat?) throws {
+        let geometry = IslandGeometry(screen: defaultBuiltIn)
+        let notch = try #require(geometry.core)
+        for rightSpan: CGFloat? in [nil, 10, 60, 300] {
+            for right: CGFloat in [10, 40, 90, 200] {
+                let content = IslandWingContent(left: 18, right: right, bar: right > 50)
+                let mode = IslandPlanner.collapsedMode(content, leftSpan: leftSpan, rightSpan: rightSpan)
+                let footprint = geometry.rect(for: mode).intersection(geometry.band)
+                let leftRoom = IslandPlanner.available(leftSpan)
+                let rightRoom = IslandPlanner.available(rightSpan)
+                #expect(notch.minX - footprint.minX <= leftRoom, "\(mode) left")
+                #expect(footprint.maxX - notch.maxX <= rightRoom, "\(mode) right")
             }
         }
     }
@@ -88,12 +154,16 @@ let largerText = notchedScreen(width: 1280, height: 832, notchMinX: 562, notchWi
     func externalDisplayGridNeverAcceptsInTheBand(screen: IslandScreen) {
         let geometry = IslandGeometry(screen: screen)
         #expect(geometry.usesPill)
-        for state in IslandVisualState.allCases {
+        for mode in everyMode {
+            for rect in geometry.interactiveRects(mode: mode) {
+                #expect(!rect.intersects(geometry.band), "\(mode): \(rect)")
+                #expect(geometry.frame.contains(rect), "\(mode): \(rect) off the display")
+            }
             var y = geometry.bandBottom
             while y <= geometry.frame.maxY {
                 var x = geometry.frame.minX
                 while x <= geometry.frame.maxX {
-                    #expect(!geometry.acceptsMouse(CGPoint(x: x, y: y), state: state, pillVisible: true))
+                    #expect(!geometry.acceptsMouse(CGPoint(x: x, y: y), mode: mode))
                     x += 4
                 }
                 y += 1
@@ -108,11 +178,12 @@ let largerText = notchedScreen(width: 1280, height: 832, notchMinX: 562, notchWi
         #expect(pill.height == 28)
         #expect(pill.maxY == CGFloat(1049))
         #expect(pill.midX == screen.frame.midX)
-        // The tray hangs from the pill.
-        #expect(geometry.tray(height: 100).maxY == pill.minY)
+        #expect(geometry.rect(for: .below(ear: 0)) == pill)
+        // The expanded pill opens downward from the pill's top edge.
+        #expect(geometry.rect(for: .expanded(height: 140)).maxY == pill.maxY)
         // Hidden while idle: nothing accepts the mouse.
-        #expect(geometry.interactiveRects(state: .idle, trayHeight: 100, pillVisible: false).isEmpty)
-        #expect(geometry.acceptsMouse(CGPoint(x: pill.midX, y: pill.midY), state: .live, pillVisible: true))
+        #expect(geometry.interactiveRects(mode: .closed, shown: false).isEmpty)
+        #expect(geometry.acceptsMouse(CGPoint(x: pill.midX, y: pill.midY), mode: .below(ear: 0)))
     }
 
     @Test func autoHiddenMenuBarUsesTheNotchHeight() {
@@ -120,20 +191,9 @@ let largerText = notchedScreen(width: 1280, height: 832, notchMinX: 562, notchWi
         screen.visibleFrame = screen.frame
         let geometry = IslandGeometry(screen: screen)
         #expect(geometry.bandBottom == 924)
-        #expect(geometry.tray(height: 100).maxY == 924)
         var plain = plainScreen(CGRect(x: 0, y: 0, width: 1920, height: 1080))
         plain.visibleFrame = plain.frame
         #expect(IslandGeometry(screen: plain).bandHeight == IslandConstants.fallbackBandHeight)
-    }
-
-    @Test func wingsWindowCoversWidestWingsAndPeek() throws {
-        let geometry = IslandGeometry(screen: defaultBuiltIn)
-        let window = try #require(geometry.wingsWindowFrame)
-        let widest = try #require(geometry.wingSpan(left: IslandConstants.activityWingWantedMax,
-                                                    right: IslandConstants.activityWingWantedMax))
-        #expect(window.contains(widest))
-        #expect(window.contains(try #require(geometry.peek)))
-        #expect(window.maxY == 956)
     }
 
     @Test func localCoordinatesFlipToTopLeft() {
@@ -142,13 +202,12 @@ let largerText = notchedScreen(width: 1280, height: 832, notchMinX: 562, notchWi
                 == CGRect(x: 10, y: 0, width: 20, height: 10))
     }
 
-    @Test func traySizeStaysWithinBounds() {
-        let smallest = IslandTrayLayout.make(detailLines: 0, hasOthers: false, hasActions: false)
-        let largest = IslandTrayLayout.make(detailLines: 5, hasOthers: true, hasActions: true)
-        #expect(smallest.height >= IslandConstants.trayMinHeight)
-        #expect(largest.height <= IslandConstants.trayMaxHeight)
-        #expect(largest.detailLines == 2)
-        #expect(largest.showsOthers)
+    @Test func expandedHeightStaysWithinBounds() {
+        let smallest = IslandGeometry.expandedHeight(notchHeight: 32, subtitle: false, bar: false, actions: false)
+        let largest = IslandGeometry.expandedHeight(notchHeight: 32, subtitle: true, bar: true, actions: true)
+        #expect(smallest >= IslandConstants.expandedMinHeight)
+        #expect(largest <= IslandConstants.expandedMaxHeight)
+        #expect(largest > smallest)
     }
 
     @Test func displaySelectionFollowsTheSetting() {
