@@ -14,9 +14,6 @@ import SwiftUI
 /// ```
 /// Closing hides the panel (`orderOut`); it does not release it. Call `setContent(nil as EmptyView?)`
 /// or drop the panel to free the SwiftUI tree when it will not be shown again soon.
-/// Panel background style (spec 3.5). `system` is the v1 material look.
-public enum PanelChrome: Sendable, Equatable { case hud, system }
-
 @MainActor open class FloatingPanel: NSPanel {
     public enum Placement {
         /// Centred on the screen that contains the mouse, a little above the middle.
@@ -68,60 +65,24 @@ public enum PanelChrome: Sendable, Equatable { case hud, system }
     open override var canBecomeKey: Bool { true }
     open override var canBecomeMain: Bool { false }
 
-    /// The chrome `setContent(_:)` uses: the `appearance.style` setting, kept current by
-    /// `HUDEnvironment` (the shell's instance). Default `.hud`, the setting's default.
-    public static var defaultChrome: PanelChrome = .hud
-
-    /// Hosts a SwiftUI view with the current `appearance.style` chrome (v1 entry point).
+    /// Hosts a SwiftUI view on the panel background: Liquid Glass on macOS 26 (the `.popover`
+    /// material before) at the standard panel radius, no tint and no custom edge. The window's
+    /// own shadow is re-shaped to the rounded corners (`invalidateShadow`).
     public func setContent<Content: View>(_ view: Content?) {
-        setContent(view, chrome: Self.defaultChrome)
-    }
-
-    /// Hosts a SwiftUI view on the given chrome (spec 3.5):
-    /// - `.system`: the v1 look, a rounded `.popover` material.
-    /// - `.hud`: follows the system appearance; the `.popover` material under `panel` at
-    ///   `panelBackgroundOpacity` (`panelBackgroundOpacityDark` in dark) with a 1 pt `hairline`
-    ///   edge and `radiusPanel` continuous corners; opaque `panel` with an `hcLine` edge under
-    ///   Reduce Transparency or Increase Contrast (spec 5.5). The shadow is the window's own,
-    ///   re-shaped to the rounded corners (`invalidateShadow`): a layer shadow drawn with the
-    ///   shadow tokens would be clipped by the borderless window's frame.
-    public func setContent<Content: View>(_ view: Content?, chrome: PanelChrome) {
         guard let view else {
             contentView = nil
+            hostingView = nil
             return
         }
+        appearance = nil
         let host = NSHostingView(rootView: view)
-        host.translatesAutoresizingMaskIntoConstraints = false
-        let container: NSView
-        switch chrome {
-        case .system:
-            appearance = nil
-            let effect = NSVisualEffectView()
-            effect.material = .popover
-            effect.blendingMode = .behindWindow
-            effect.state = .active
-            effect.wantsLayer = true
-            effect.layer?.cornerRadius = 12
-            effect.layer?.masksToBounds = true
-            container = effect
-        case .hud:
-            appearance = nil
-            container = HUDPanelBackgroundView(accessibility: HUDAccessibility.current())
-        }
-        container.addSubview(host)
-        NSLayoutConstraint.activate([
-            host.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            host.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            host.topAnchor.constraint(equalTo: container.topAnchor),
-            host.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-        ])
-        contentView = container
-        currentChrome = chrome
+        contentView = GlassBackground.make(containing: host)
+        hostingView = host
         invalidateShadow()
     }
 
-    /// The chrome of the content set last.
-    public private(set) var currentChrome: PanelChrome?
+    /// The SwiftUI host set by `setContent(_:)`, inside the glass background.
+    public private(set) var hostingView: NSView?
 
     /// Positions, shows and makes the panel key without activating qalm.
     public func show(_ placement: Placement = .centeredOnMouseScreen) {
@@ -157,74 +118,6 @@ public enum PanelChrome: Sendable, Equatable { case hud, system }
         let wasVisible = isVisible
         orderOut(nil)
         if wasVisible { onClose?() }
-    }
-}
-
-/// The AppKit background of a HUD panel (spec 5.5): the `.popover` material with the `panel`
-/// tint over it and a `hairline` edge, or opaque `panel` with an `hcLine` edge under Reduce
-/// Transparency or Increase Contrast. Follows the window's appearance: the dynamic colours are
-/// resolved again whenever the effective appearance changes (a CGColor is a fixed value).
-@MainActor final class HUDPanelBackgroundView: NSView {
-    let accessibility: HUDAccessibility
-    private let tint = NSView()
-
-    var isOpaqueBackground: Bool { accessibility.reduceTransparency || accessibility.increaseContrast }
-
-    init(accessibility: HUDAccessibility) {
-        self.accessibility = accessibility
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = HUDMetrics.radiusPanel
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
-        layer?.borderWidth = HUDMetrics.hairline
-        if !isOpaqueBackground {
-            let effect = NSVisualEffectView()
-            effect.material = .popover
-            effect.blendingMode = .behindWindow
-            effect.state = .active
-            effect.autoresizingMask = [.width, .height]
-            addSubview(effect)
-            tint.wantsLayer = true
-            tint.autoresizingMask = [.width, .height]
-            addSubview(tint)
-        }
-        applyColors()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override var wantsUpdateLayer: Bool { true }
-
-    override func updateLayer() { applyColors() }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyColors()
-    }
-
-    /// The edge: `hairline`, or `hcLine` under Increase Contrast.
-    var edgeColor: NSColor { HUDColor.nsColor(accessibility.increaseContrast ? \.hcLine : \.hairline) }
-
-    /// The tint over the material: `panel` at `panelBackgroundOpacity` (light) or
-    /// `panelBackgroundOpacityDark` (dark).
-    static var tintColor: NSColor {
-        let theme = HUDTheme.current
-        return HUDColor.nsColor(light: theme.palette.panel, dark: theme.darkPalette.panel,
-                                lightAlpha: HUDMetrics.panelBackgroundOpacity,
-                                darkAlpha: HUDMetrics.panelBackgroundOpacityDark)
-    }
-
-    private func applyColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.borderColor = edgeColor.cgColor
-            if isOpaqueBackground {
-                layer?.backgroundColor = HUDColor.nsColor(\.panel).cgColor
-            } else {
-                tint.layer?.backgroundColor = Self.tintColor.cgColor
-            }
-        }
     }
 }
 

@@ -121,7 +121,6 @@ public struct HUDRendering: Sendable, Equatable {
         self.readFlags = readFlags
         rendering = HUDRendering(accessibility: readFlags())
         rendering = compute()
-        if settings != nil { FloatingPanel.defaultChrome = rendering.style == .hud ? .hud : .system }
         if let settings {
             tokens.append(settings.observe(.appearanceStyle) { [weak self] _ in self?.refresh() })
             tokens.append(settings.observe(.appearanceGlow) { [weak self] _ in self?.refresh() })
@@ -144,7 +143,6 @@ public struct HUDRendering: Sendable, Equatable {
         let next = compute()
         guard next != rendering else { return }
         rendering = next
-        if settings != nil { FloatingPanel.defaultChrome = next.style == .hud ? .hud : .system }
         observers.all.forEach { $0(next) }
     }
 
