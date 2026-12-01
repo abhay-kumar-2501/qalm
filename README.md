@@ -1,5 +1,7 @@
 # MACE
 
+[![CI](https://github.com/abhay-kumar-2501/avionics/actions/workflows/ci.yml/badge.svg)](https://github.com/abhay-kumar-2501/avionics/actions/workflows/ci.yml)
+
 MACE is a macOS menu bar app that adds four things to your Mac: a command bar, Claude, keyboard window snapping with a window switcher, and clipboard history. It adds to macOS and replaces nothing: it changes no system setting, and ⌘Tab, ⌘Space, Mission Control and macOS window tiling work as before. Each feature has its own switch.
 
 Requires macOS 15 or later on Apple silicon. Swift 6.2 with the Command Line Tools is enough to build it; Xcode is not needed.
