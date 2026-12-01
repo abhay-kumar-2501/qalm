@@ -19,36 +19,43 @@ import UserNotifications
 
 /// App shell: builds the context, migrates hotkey bindings, installs the sensor hub, constructs
 /// the features, wires their command providers, starts the enabled ones, and owns the status
-/// item, Settings, onboarding and a clean quit.
+/// item, Settings, onboarding, the cheat sheet, the v2 notice and a clean quit.
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var context: AppContext?
     private var env: ShellEnvironment?
-    private var features: [any FeatureModule] = []
-    /// Running modules. Keyed by object, not `FeatureID`: the three Autopilot targets share one ID.
-    private var running: Set<ObjectIdentifier> = []
-    private var runningIDs: Set<FeatureID> {
-        Set(features.filter { running.contains(ObjectIdentifier($0)) }.map { type(of: $0).id })
-    }
+    /// Starts and stops the feature modules; nil until they are built.
+    private var runner: FeatureRunner?
+    private var runningIDs: Set<FeatureID> { runner?.runningIDs ?? [] }
     private var sensorHub: LiveSensorHub?
     private var sensorsToken: ObservationToken?
     private var inputSourceWatcher: InputSourceWatcher?
     private var statusItem: NSStatusItem?
+    private var statusBadge: StatusBadgeView?
     private var enablementTokens: [ObservationToken] = []
     private var hotkeyToken: ObservationToken?
     private var settingsController: SettingsController?
     private var onboardingController: OnboardingController?
+    private var cheatSheetController: CheatSheetController?
+    private var v2NoticeController: V2NoticeController?
+    /// The v2 notice is due but waits for the user's first use of the menu bar menu: qalm never
+    /// takes focus at launch.
+    private var v2NoticePending = false
     #if DEBUG
     private var diagnosticsController: DiagnosticsController?
     #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let settingsExisted = FileManager.default.fileExists(
-            atPath: SettingsStore.defaultDirectory.appendingPathComponent("settings.json").path)
         let context = AppContext.live()
         self.context = context
+        // Saves are debounced, so nothing has written settings.json yet: this still tells a first launch.
+        let settingsExisted = FileManager.default.fileExists(
+            atPath: context.settingsDirectory.appendingPathComponent("settings.json").path)
+
+        // Autopilot settings stored under their earlier names or shapes.
+        if let store = context.settings as? SettingsStore { AutopilotSettingsMigration.run(on: store) }
 
         // v1 -> v2 bindings (spec 2.8), before any feature declares a hotkey.
-        HotkeyMigration.migrateIfNeeded(
+        let migration = HotkeyMigration.migrateIfNeeded(
             settings: context.settings,
             isExistingInstall: settingsExisted || context.settings.get(.onboardingCompleted))
 
@@ -58,13 +65,25 @@ import UserNotifications
             self?.installSensors(enabled: enabled)
         }
 
+        // The cheat sheet (spec 2.7): its hotkey has no default binding. It belongs to the command
+        // bar's feature, whose switch also removes the sheet's command-bar row.
+        let cheatSheet = CheatSheetController(context: context)
+        cheatSheetController = cheatSheet
+        context.hotkeys.declare(
+            HotkeyDescriptor(id: CheatSheet.hotkeyID, title: "Shortcut cheat sheet", feature: .launcher, defaultCombo: nil),
+            handler: { [weak cheatSheet] in cheatSheet?.toggle() })
+        context.commandBar.register(CheatSheetCommandProvider(open: { [weak cheatSheet] in cheatSheet?.show() }))
+        if let bar = context.commandBar as? CommandBarController {
+            bar.emptyQueryKeys = { [unowned context] in CheatSheet.prefixKeys(context.hotkeys.all) }
+        }
+
         let featureTypes: [any FeatureModule.Type] = [
             LauncherFeature.self, ClaudeFeature.self, WindowsFeature.self, ClipboardFeature.self,
             SensorsFeature.self, IslandFeature.self, TelemetryFeature.self, ScaleFeature.self, CaptureFeature.self,
             ControlFeature.self, TimeFeature.self, AutopilotFeature.self, AutopilotToolsFeature.self,
             AutopilotUIFeature.self, AutomationsFeature.self,
         ]
-        features = featureTypes.map { $0.init(context: context) }
+        let features = featureTypes.map { $0.init(context: context) }
 
         let env = ShellEnvironment(context: context, features: features)
         self.env = env
@@ -72,20 +91,36 @@ import UserNotifications
         let onboarding = OnboardingController(env: env)
         settingsController = settings
         onboardingController = onboarding
+        v2NoticeController = V2NoticeController(env: env)
         env.showSettings = { settings.show(tab: $0) }
         env.showOnboarding = { onboarding.show(step: $0) }
-        context.navigator = ShellNavigator(settings: settings, onboarding: onboarding)
+        env.showCheatSheet = { [weak cheatSheet] in cheatSheet?.show() }
+        context.navigator = ShellNavigator(settings: settings, onboarding: onboarding,
+                                           telemetry: features.lazy.compactMap { $0 as? TelemetryFeature }.first)
         #if DEBUG
         diagnosticsController = DiagnosticsController(env: env) { [weak self] in self?.runningIDs ?? [] }
         #endif
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.setAccessibilityLabel("qalm")
+        if let button = item.button {
+            let badge = StatusBadgeView()
+            button.addSubview(badge)
+            NSLayoutConstraint.activate([
+                badge.widthAnchor.constraint(equalToConstant: StatusBadgeView.diameter),
+                badge.heightAnchor.constraint(equalToConstant: StatusBadgeView.diameter),
+                badge.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -StatusBadgeView.inset),
+                badge.topAnchor.constraint(equalTo: button.topAnchor, constant: StatusBadgeView.inset),
+            ])
+            statusBadge = badge
+        }
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
         statusItem = item
 
+        let runner = FeatureRunner(modules: features, commandBar: context.commandBar)
+        self.runner = runner
         for feature in features {
             let id = type(of: feature).id
             setFeature(feature, enabled: context.settings.get(.featureEnabled(id)))
@@ -108,7 +143,11 @@ import UserNotifications
         hotkeyToken = context.hotkeys.observeStates { [weak self] _, _ in self?.updateStatusIcon() }
         notifyOfConflictsOnce()
 
-        if !context.settings.get(.onboardingCompleted) { onboarding.show(step: .welcome) }
+        if !context.settings.get(.onboardingCompleted) {
+            onboarding.show(step: .welcome)
+        } else if V2NoticeController.isDue(settings: context.settings, migratedNow: migration.migratedFromV1) {
+            v2NoticePending = true   // shown after the user first opens the menu bar menu, not now
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -120,12 +159,13 @@ import UserNotifications
         sensorsToken?.cancel()
         sensorHub?.shutDown()
         settingsController?.close()
+        v2NoticeController?.close()
+        cheatSheetController?.close()
         #if DEBUG
         diagnosticsController?.close()
         #endif
         context?.commandBar.hide()
-        for feature in features where running.contains(ObjectIdentifier(feature)) { feature.stop() }
-        running.removeAll()
+        runner?.stopAll()
         env?.center?.releaseAll()
         (context?.settings as? SettingsStore)?.flush()
         if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
@@ -134,33 +174,36 @@ import UserNotifications
 
     // MARK: Features
 
+    /// Installs the live hub or `NoSensors`. A swap after launch restarts the running features
+    /// that captured the old hub when they started (`FeatureRunner.sensorConsumers`): `stop()`
+    /// closes their dashboards and panels and drops their subscriptions, and `start()` picks up
+    /// the new hub, so nothing keeps showing or reading a hub that was shut down.
     private func installSensors(enabled: Bool) {
-        guard let context else { return }
-        if enabled, sensorHub == nil {
-            let hub = LiveSensorHub(power: context.power, settings: context.settings, log: context.log)
-            sensorHub = hub
-            context.sensors = hub
-            context.force = hub.force
-        } else if !enabled, let hub = sensorHub {
-            hub.shutDown()
-            sensorHub = nil
-            context.sensors = NoSensors()
-            context.force = NoTrackpadForce()
+        guard let context, enabled != (sensorHub != nil) else { return }
+        let swap = { [self] in
+            if enabled {
+                let hub = LiveSensorHub(power: context.power, settings: context.settings, log: context.log,
+                                        directory: context.settingsDirectory)
+                sensorHub = hub
+                context.sensors = hub
+                context.force = hub.force
+            } else {
+                sensorHub?.shutDown()
+                sensorHub = nil
+                context.sensors = NoSensors()
+                context.force = NoTrackpadForce()
+            }
+        }
+        if let runner {
+            runner.restart(FeatureRunner.sensorConsumers, around: swap)
+            updateStatusIcon()
+        } else {
+            swap()   // at launch, before any feature exists
         }
     }
 
     private func setFeature(_ feature: any FeatureModule, enabled: Bool) {
-        guard let context else { return }
-        let id = ObjectIdentifier(feature)
-        if enabled, !running.contains(id) {
-            feature.commandProviders.forEach { context.commandBar.register($0) }
-            feature.start()
-            running.insert(id)
-        } else if !enabled, running.contains(id) {
-            feature.stop()
-            feature.commandProviders.forEach { context.commandBar.unregister(providerID: $0.id) }
-            running.remove(id)
-        }
+        runner?.setEnabled(feature, enabled)
         updateStatusIcon()
     }
 
@@ -168,23 +211,37 @@ import UserNotifications
 
     private var conflictCount: Int { env?.center?.conflicts.count ?? 0 }
 
+    /// The ripple mark as a template image (BRAND.md 8); a conflict adds the 4 pt `caution` dot
+    /// (spec 5.8), and the description and tooltip say so.
     private func updateStatusIcon() {
         guard let button = statusItem?.button else { return }
-        let conflicted = conflictCount > 0
-        let name = conflicted ? "exclamationmark.triangle.fill" : "command.square"
-        button.image = NSImage(systemSymbolName: name, accessibilityDescription: conflicted ? "qalm, shortcut conflicts" : "qalm")
-        button.toolTip = conflicted ? "qalm: \(conflictCount) shortcut conflict\(conflictCount == 1 ? "" : "s")" : "qalm"
+        let count = conflictCount
+        let conflicted = count > 0
+        let image = HUDBrandMark.menuBarTemplateImage()
+        image.accessibilityDescription = conflicted ? "qalm, \(count) shortcut conflict\(count == 1 ? "" : "s")" : "qalm"
+        button.image = image
+        button.setAccessibilityLabel(image.accessibilityDescription)
+        statusBadge?.isHidden = !conflicted
+        button.toolTip = conflicted ? "qalm: \(count) shortcut conflict\(count == 1 ? "" : "s")" : "qalm"
     }
 
     /// Rebuilt every time it opens, so feature items and warnings are always current.
+    func menuDidClose(_ menu: NSMenu) {
+        // The user opened the menu themselves: now the notice may come forward.
+        guard v2NoticePending else { return }
+        v2NoticePending = false
+        v2NoticeController?.show()
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        guard let context else { return }
+        guard let context, let runner else { return }
 
         if runningIDs.contains(.launcher) {
             menu.addItem(item("Open Command Bar", #selector(openCommandBar)))
         }
-        for feature in features where running.contains(ObjectIdentifier(feature)) {
+        menu.addItem(item("Shortcuts…", #selector(openCheatSheet)))
+        for feature in runner.runningModules {
             let items = feature.menuItems()
             if !items.isEmpty {
                 if menu.items.count > 0 { menu.addItem(.separator()) }
@@ -222,6 +279,7 @@ import UserNotifications
     }
 
     @objc private func openCommandBar() { context?.commandBar.show(prefill: nil) }
+    @objc private func openCheatSheet() { cheatSheetController?.show() }
     @objc private func openSettings() { settingsController?.show(tab: .general) }
     @objc private func openShortcuts() { settingsController?.show(tab: .shortcuts) }
     @objc private func openOnboarding() { onboardingController?.show(step: .accessibility) }
@@ -244,4 +302,38 @@ import UserNotifications
             try? await center.add(UNNotificationRequest(identifier: "qalm.conflicts", content: content, trigger: nil))
         }
     }
+}
+
+/// The status item's conflict badge (spec 5.8): a 4 pt dot in `caution`, beside the template mark,
+/// so the mark itself stays a template that macOS tints for every menu bar state.
+@MainActor final class StatusBadgeView: NSView {
+    static let diameter: CGFloat = 4
+    static let inset: CGFloat = 2
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: Self.diameter, height: Self.diameter))
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = Self.diameter / 2
+        isHidden = true
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = HUDColor.nsColor(\.caution).cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

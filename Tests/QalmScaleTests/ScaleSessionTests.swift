@@ -85,7 +85,7 @@ import Testing
 
     @Test func relativeCaptionNamesTheSettingWhenUndocumentedReadsAreOff() {
         let rig = SessionRig(available: false)
-        rig.settings.set(ScaleSettings.undocumentedReads, false)
+        rig.settings.set(SettingKey<Bool>.sensorsUndocumented, false)
         rig.session.open()
         #expect(rig.session.relativeCaption == "Relative only. Weighing needs undocumented sensors.")
     }
@@ -201,6 +201,20 @@ import Testing
         #expect(abs((rig.session.heroGrams ?? 0) - 10) < 0.5)        // 20 raw at gain 0.5
         #expect(!rig.session.isRelative)
         #expect(rig.session.plusMinus != nil)
+    }
+
+    @Test func aNewCalibrationIsStampedWithTheForceDevice() {
+        let rig = SessionRig()
+        rig.force.deviceFamilyID = 110
+        rig.force.surface = TrackpadSurface(isBuiltIn: true, widthMillimeters: 121.94, heightMillimeters: 74.08)
+        let calibration = ScaleCalibration(engine: .contactForce, gain: 0.5,
+                                           points: [CalibrationPoint(known: 5, raw: 10)], date: Date(), osBuild: "25F84")
+        rig.session.applyCalibration(calibration)
+        let stored = rig.settings.get(ScaleSettings.calibration)
+        #expect(stored?.deviceFamilyID == 110)
+        #expect(stored?.surface == "built-in trackpad, 121.9 × 74.1 mm")
+        rig.session.applyCalibration(nil)
+        #expect(rig.settings.get(ScaleSettings.calibration) == nil)
     }
 
     @Test func aCalibrationFromAnotherEngineIsNotApplied() {

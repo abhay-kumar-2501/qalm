@@ -2,21 +2,8 @@ import Foundation
 import Observation
 import QalmCore
 
-/// The source classes of spec 4.5 and 7.3: P public (APIs and command-line tools), U undocumented
-/// keys, X private frameworks. A different axis from the V/U/N status of 0A.
-public enum SourceClass: String, Sendable, Equatable {
-    case publicAPI = "P"
-    case undocumented = "U"
-    case privateFramework = "X"
-
-    public init(_ source: MetricSource) {
-        switch source {
-        case .publicAPI, .commandLine, .derived: self = .publicAPI
-        case .undocumentedKey: self = .undocumented
-        case .privateFramework: self = .privateFramework
-        }
-    }
-}
+/// The P, U and X source classes (spec 4.5, 7.3), now in Core next to the snapshot encoder.
+public typealias SourceClass = MetricSourceClass
 
 /// Plain text and numbers derived from a descriptor and a reading. Pure, so it is tested without UI.
 public enum MetricPresentation {
@@ -69,12 +56,7 @@ public enum MetricPresentation {
 
     /// State of a reading: numbers against thresholds, a vector by its worst element, the rest normal.
     public static func state(_ reading: MetricReading?, descriptor: MetricDescriptor) -> MetricState {
-        guard let reading else { return .normal }
-        switch reading.value {
-        case .number(let v): return descriptor.state(for: v)
-        case .vector(let values): return values.map(descriptor.state(for:)).max() ?? .normal
-        case .text, .flag: return .normal
-        }
+        reading.map { descriptor.state(of: $0.value) } ?? .normal
     }
 
     /// 0...1 position of a number inside the descriptor's gauge range; nil without a range.
@@ -191,11 +173,6 @@ public struct SeriesStats: Sendable, Equatable {
             samples.removeAll { $0.date < cutoff }
         }
     }
-}
-
-extension MetricModel {
-    /// The hub's ring buffer holds 720 samples per metric (12 minutes at 1 Hz; the dashboard shows 10).
-    nonisolated static let bufferCapacity = 720
 }
 
 extension MetricPresentation {

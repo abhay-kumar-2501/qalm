@@ -28,7 +28,8 @@ import Foundation
 /// The activity bus (spec 3.4): Core's always-present `ActivityPosting`.
 ///
 /// - `post` with an id already present replaces that activity in place (keeping its position)
-///   and restarts a transient's clock; a transient ends itself when its time is up.
+///   and restarts a transient's clock; a transient ends itself when its time is up, which
+///   observers see as `.expired(id:)` (an explicit `end(id:)` is `.ended(id:)`).
 /// - With no observer attached (the Island is off) a post schedules nothing and keeps nothing,
 ///   except that an `ongoing` activity is remembered so an Island switched on later can show it.
 ///   No timers, no work: the zero-cost rule of section 12.
@@ -36,6 +37,8 @@ import Foundation
 @MainActor public final class ActivityCenter: ActivityPosting {
     private var activities: [Activity] = []
     private var expiries: [String: ObservationToken] = [:]
+    /// Visible surfaces by name (no echo, 6.4 rule 8).
+    private var surfaces: [String: ActivityKind] = [:]
     private let observers = ObserverList<(ActivityEvent) -> Void>()
     private let scheduler: any OneShotScheduling
 
@@ -81,16 +84,30 @@ import Foundation
         observers.add(onChange)
     }
 
-    private func expire(_ id: String) {
-        expiries.removeValue(forKey: id)
-        remove(id, notify: true)
+    /// Kept while nobody listens too (it is one small dictionary), so an Island switched on later
+    /// starts with the right suppression.
+    public func setSurface(_ surface: String, of kind: ActivityKind, visible: Bool) {
+        let before = visibleSurfaces.contains(kind)
+        if visible { surfaces[surface] = kind } else if surfaces[surface] == kind { surfaces.removeValue(forKey: surface) }
+        let after = visibleSurfaces.contains(kind)
+        guard before != after, !observers.isEmpty else { return }
+        observers.all.forEach { $0(.surfaceChanged(kind, visible: after)) }
     }
 
-    private func remove(_ id: String, notify: Bool) {
+    public var visibleSurfaces: Set<ActivityKind> { Set(surfaces.values) }
+
+    private func expire(_ id: String) {
+        expiries.removeValue(forKey: id)
+        remove(id, notify: true, expired: true)
+    }
+
+    private func remove(_ id: String, notify: Bool, expired: Bool = false) {
         expiries.removeValue(forKey: id)?.cancel()
         guard let index = activities.firstIndex(where: { $0.id == id }) else { return }
         activities.remove(at: index)
-        if notify { observers.all.forEach { $0(.ended(id: id)) } }
+        guard notify else { return }
+        let event: ActivityEvent = expired ? .expired(id: id) : .ended(id: id)
+        observers.all.forEach { $0(event) }
     }
 
     private func dropTransients() {

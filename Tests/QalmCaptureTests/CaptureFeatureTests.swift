@@ -33,6 +33,7 @@ import Testing
         feature.start()
         let ids = rig.context.verbs.verbs(of: .capture).map(\.id)
         #expect(ids == ["capture.ocr", "capture.pickColor", "capture.copySnippet"])
+        try VerbSignatureSync.check(rig.context.verbs.verbs(of: .capture), prefix: "capture.")
         #expect(rig.context.verbs.effect(of: "capture.ocr", [:]) == .benign)
         #expect(rig.context.verbs.effect(of: "capture.copySnippet", ["name": .text("sig")]) == .destructive)
         feature.stop()

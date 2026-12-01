@@ -210,7 +210,7 @@ import Testing
         _ = await service(rig, grabber: grabber, selector: selector, recognizer: recognizer).run()
         let activity = rig.activities.current.first { $0.id == "capture.ocr" }
         #expect(activity?.title == "OCR 214 ch")
-        #expect(activity?.kind == .clipboard)
+        #expect(activity?.kind == .capture)
     }
 
     @Test func cancellingLeavesThePasteboardAndReadsNothing() async {

@@ -47,7 +47,7 @@ enum TriggerSignal: Equatable {
                 primed = true
             }
         case .appeared, .disappeared:
-            if let leaf = kind.leaves.first, let items = LeafValue.items(values[leaf]) {
+            if let leaf = kind.leaves.first, let items = LeafValue.items(values[leaf], leaf: leaf) {
                 known = Set(items)
                 primed = true
             }
@@ -93,7 +93,7 @@ enum TriggerSignal: Equatable {
     }
 
     private func processList(_ reading: MetricReading) -> TriggerSignal {
-        guard let items = LeafValue.items(reading.value) else { return .none }
+        guard let items = LeafValue.items(reading.value, leaf: reading.id) else { return .none }
         let now = Set(items)
         defer { known = now; primed = true }
         guard primed else { return .none }

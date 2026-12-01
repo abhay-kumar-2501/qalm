@@ -34,84 +34,6 @@ public struct SnapshotOptions: Sendable, Equatable {
     }
 }
 
-/// A JSON value as the schema writes it: a number, a list of numbers, text or a boolean.
-public enum SnapshotValue: Codable, Equatable, Sendable {
-    case number(Double)
-    case vector([Double])
-    case text(String)
-    case flag(Bool)
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        if let v = try? c.decode(Bool.self) { self = .flag(v); return }
-        if let v = try? c.decode(Double.self) { self = .number(v); return }
-        if let v = try? c.decode([Double].self) { self = .vector(v); return }
-        self = .text(try c.decode(String.self))
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var c = encoder.singleValueContainer()
-        switch self {
-        case .number(let v): try c.encode(v)
-        case .vector(let v): try c.encode(v)
-        case .text(let v): try c.encode(v)
-        case .flag(let v): try c.encode(v)
-        }
-    }
-
-    /// Converts a hub value; non-finite numbers cannot be JSON, so they become text.
-    public init(_ value: MetricValue) {
-        switch value {
-        case .number(let v): self = v.isFinite ? .number(v) : .text("n/a")
-        case .vector(let v): self = .vector(v.filter(\.isFinite))
-        case .text(let v): self = .text(v)
-        case .flag(let v): self = .flag(v)
-        }
-    }
-}
-
-/// The document of spec 7.5. Schema name `qalm.snapshot/1` (the spec's `avionics.snapshot/1`,
-/// renamed with the product).
-public struct SnapshotDocument: Codable, Equatable, Sendable {
-    public static let schema = "qalm.snapshot/1"
-
-    public struct Host: Codable, Equatable, Sendable {
-        public var model: String?
-        public var chip: String?
-        public var os: String?
-        public var build: String?
-    }
-
-    public struct Source: Codable, Equatable, Sendable {
-        /// `P`, `U` or `X` (spec 7.3).
-        public var `class`: String
-        public var detail: String
-    }
-
-    public struct History: Codable, Equatable, Sendable {
-        public var stepSeconds: Double
-        public var values: [Double]
-    }
-
-    public struct Metric: Codable, Equatable, Sendable {
-        public var id: String
-        public var title: String
-        public var category: String
-        public var value: SnapshotValue
-        public var unit: String
-        public var state: String
-        public var quality: String
-        public var source: Source
-        public var sampledAt: String
-        public var history: History?
-    }
-
-    public var schema: String
-    public var takenAt: String
-    public var host: Host
-    public var metrics: [Metric]
-}
-
 /// One printed row of the Markdown table.
 public struct SnapshotRow: Sendable, Equatable {
     public var category: MetricCategory
@@ -127,52 +49,31 @@ public struct SnapshotResult: Sendable, Equatable {
     public var rows: [SnapshotRow]
 }
 
+/// The export's document and Markdown rows. The document comes from Core's `SnapshotEncoder`,
+/// the same encoder `read_telemetry` uses, so both produce the same JSON for the same readings.
 public enum SnapshotBuilder {
     /// Builds the document and its table rows from fresh readings.
     ///
     /// Identifying metrics (`isIdentifying`) are left out unless the option says otherwise.
     @MainActor public static func build(readings: [MetricReading], hub: any SensorHubProviding,
                                         options: SnapshotOptions, takenAt: Date) -> SnapshotResult {
-        let latestByID = Dictionary(readings.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        let host = SnapshotDocument.Host(
-            model: latestByID["system.model"]?.value.text, chip: latestByID["system.chip"]?.value.text,
-            os: latestByID["system.osVersion"]?.value.text, build: latestByID["system.build"]?.value.text)
-
-        let categoryOrder = Dictionary(uniqueKeysWithValues: MetricCategory.allCases.enumerated().map { ($1, $0) })
-        var entries: [(descriptor: MetricDescriptor, reading: MetricReading)] = []
-        for reading in latestByID.values {
-            guard let descriptor = hub.descriptor(reading.id) else { continue }
-            if descriptor.isIdentifying && !options.includeIdentifiers { continue }
-            if MetricTaxonomy.leaf(descriptor.id)?.status == .notAvailable { continue }
-            entries.append((descriptor, reading))
-        }
-        entries.sort {
-            let a = categoryOrder[$0.descriptor.category] ?? 0, b = categoryOrder[$1.descriptor.category] ?? 0
-            return a != b ? a < b : $0.descriptor.id < $1.descriptor.id
-        }
-
+        let entries = SnapshotEncoder.entries(readings: readings, descriptor: { hub.descriptor($0) },
+                                              includeIdentifiers: options.includeIdentifiers)
         var metrics: [SnapshotDocument.Metric] = []
         var rows: [SnapshotRow] = []
-        for (descriptor, reading) in entries {
-            let state = MetricPresentation.state(reading, descriptor: descriptor)
-            let source = SnapshotDocument.Source(class: SourceClass(descriptor.source).rawValue,
-                                                 detail: descriptor.source.detail)
-            var history: SnapshotDocument.History?
-            if options.includeHistory, descriptor.keepsHistory {
-                history = historyBlock(hub.history(descriptor.id), takenAt: takenAt)
-            }
-            metrics.append(.init(
-                id: descriptor.id.rawValue, title: descriptor.title, category: descriptor.category.rawValue,
-                value: SnapshotValue(reading.value), unit: descriptor.unit.symbol, state: state.rawValue,
-                quality: quality(reading.quality), source: source, sampledAt: iso(reading.date, fractional: true),
-                history: history))
+        for entry in entries {
+            let descriptor = entry.descriptor
+            let history = options.includeHistory && descriptor.keepsHistory ? hub.history(descriptor.id) : nil
+            let metric = SnapshotEncoder.metric(entry, history: history, takenAt: takenAt)
+            metrics.append(metric)
             rows.append(SnapshotRow(
                 category: descriptor.category, metric: descriptor.title,
-                value: valueText(reading, descriptor: descriptor), unit: descriptor.unit.symbol,
-                state: state.word, source: "\(source.class) \(descriptor.source.detail)"))
+                value: valueText(entry.reading, descriptor: descriptor), unit: descriptor.unit.symbol,
+                state: descriptor.state(of: entry.reading.value).word,
+                source: "\(metric.source.class) \(descriptor.source.detail)"))
         }
-        let document = SnapshotDocument(schema: SnapshotDocument.schema, takenAt: iso(takenAt, fractional: false),
-                                        host: host, metrics: metrics)
+        let document = SnapshotDocument(takenAt: SnapshotEncoder.iso(takenAt, fractional: false),
+                                        host: SnapshotEncoder.host(readings: readings), metrics: metrics)
         return SnapshotResult(document: document, rows: rows)
     }
 
@@ -189,42 +90,11 @@ public enum SnapshotBuilder {
         case .text(let s): return s
         }
     }
-
-    static func quality(_ q: MetricReading.Quality) -> String {
-        switch q {
-        case .measured: "measured"
-        case .estimated: "estimated"
-        case .stale: "stale"
-        }
-    }
-
-    /// Last ten minutes as a regular series: the step is the median gap between samples, whole
-    /// seconds from 1 up (the hub keeps 1 Hz history).
-    static func historyBlock(_ samples: [MetricSample], takenAt: Date) -> SnapshotDocument.History? {
-        let cutoff = takenAt.addingTimeInterval(-MetricModel.window)
-        let recent = samples.filter { $0.date >= cutoff && $0.value.isFinite }
-        guard !recent.isEmpty else { return nil }
-        var step = 1.0
-        if recent.count > 1 {
-            let gaps = zip(recent, recent.dropFirst()).map { $1.date.timeIntervalSince($0.date) }.sorted()
-            step = max(1, gaps[gaps.count / 2].rounded())
-        }
-        return .init(stepSeconds: step, values: recent.map(\.value))
-    }
-
-    static func iso(_ date: Date, fractional: Bool) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.formatOptions = fractional ? [.withInternetDateTime, .withFractionalSeconds] : [.withInternetDateTime]
-        return formatter.string(from: date)
-    }
 }
 
 public enum SnapshotRenderer {
     public static func json(_ document: SnapshotDocument) throws -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return String(decoding: try encoder.encode(document), as: UTF8.self)
+        try SnapshotEncoder.json(document)
     }
 
     /// One `##` section per category and a table `| Metric | Value | Unit | State | Source |`.
@@ -293,8 +163,6 @@ public enum SnapshotRenderer {
         let result = SnapshotBuilder.build(readings: [reading], hub: hub,
                                            options: SnapshotOptions(includeIdentifiers: true), takenAt: now())
         guard let metric = result.document.metrics.first else { return nil }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return String(decoding: try encoder.encode(metric), as: UTF8.self)
+        return try SnapshotEncoder.json(metric)
     }
 }

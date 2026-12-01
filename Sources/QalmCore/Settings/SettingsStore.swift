@@ -20,6 +20,10 @@ import Foundation
     private var observers: [String: ObserverList<() -> Void>] = [:]
     private var saveTask: Task<Void, Never>?
     private var terminationObserver: (any NSObjectProtocol)?
+    /// Keys already reported as having an unexpected type, so a bad value logs once, not on every read.
+    private var reportedBadKeys: Set<String> = []
+    /// How many "unexpected type" lines were logged (tests).
+    private(set) var unexpectedTypeLogCount = 0
 
     /// Uses `<directory>/settings.json`.
     public convenience init(directory: URL = SettingsStore.defaultDirectory, log: Log = Log()) {
@@ -49,7 +53,10 @@ import Foundation
             cache[key.name] = value
             return value
         } catch {
-            log.error("Setting \(key.name) has an unexpected type; using the default", category: "settings")
+            if reportedBadKeys.insert(key.name).inserted {
+                unexpectedTypeLogCount += 1
+                log.error("Setting \(key.name) has an unexpected type; using the default", category: "settings")
+            }
             return key.defaultValue
         }
     }
@@ -63,6 +70,7 @@ import Foundation
             return
         }
         cache[key.name] = value
+        reportedBadKeys.remove(key.name)
         scheduleSave()
         observers[key.name]?.all.forEach { $0() }
     }
@@ -85,8 +93,20 @@ import Foundation
     public func reset<V>(_ key: SettingKey<V>) {
         guard values.removeValue(forKey: key.name) != nil else { return }
         cache.removeValue(forKey: key.name)
+        reportedBadKeys.remove(key.name)
         scheduleSave()
         observers[key.name]?.all.forEach { $0() }
+    }
+
+    /// The stored value under `name`, whatever its type (for migrations of renamed keys).
+    func rawValue(_ name: String) -> JSONValue? { values[name] }
+
+    /// Drops the stored value under `name` without notifying observers (for migrations of renamed keys).
+    func removeRaw(_ name: String) {
+        guard values.removeValue(forKey: name) != nil else { return }
+        cache.removeValue(forKey: name)
+        reportedBadKeys.remove(name)
+        scheduleSave()
     }
 
     /// Writes pending changes now. Does nothing when nothing changed, so quitting qalm without

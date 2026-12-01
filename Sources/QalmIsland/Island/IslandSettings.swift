@@ -30,15 +30,15 @@ enum IslandDisplayMode: String, Codable, Sendable, CaseIterable {
     }
 }
 
-/// `island.leftGlyph` / `island.rightGlyph`: the idle glyph in a wing.
-enum IslandIdleGlyph: String, Codable, Sendable, CaseIterable {
-    case battery, coreBars, none
-
-    var title: String {
+extension IslandIdleGlyph {
+    /// The name Settings shows; a pinned metric is named by `metricTitle` (its descriptor's title)
+    /// or, without one, its ID.
+    func title(metricTitle: String? = nil) -> String {
         switch self {
         case .battery: "Battery ring"
         case .coreBars: "Core bars"
         case .none: "None"
+        case .metric(let id): metricTitle ?? id.rawValue
         }
     }
 }
@@ -68,18 +68,13 @@ extension SettingKey where Value == IslandDisplayMode {
     static var islandDisplay: SettingKey<IslandDisplayMode> { SettingKey("island.display", default: .notch) }
 }
 
-extension SettingKey where Value == IslandIdleGlyph {
-    static var islandLeftGlyph: SettingKey<IslandIdleGlyph> { SettingKey("island.leftGlyph", default: .battery) }
-    static var islandRightGlyph: SettingKey<IslandIdleGlyph> { SettingKey("island.rightGlyph", default: .coreBars) }
-}
-
 /// The activity kinds that get a switch in Settings, in the order shown. Now Playing (open
 /// point 4) and brightness (open point 3) are cut from v2.0; notices always show (they are
 /// Core's route for one-time messages); Focus is listed only when `system.focus` exists.
 enum IslandKinds {
     static func switchable(focusAvailable: Bool) -> [ActivityKind] {
         var kinds: [ActivityKind] = [.power, .audio, .privacy, .timer, .claude, .autopilot, .automation,
-                                     .clipboard, .windowSnap, .bluetooth, .calendar, .keepAwake, .network]
+                                     .clipboard, .capture, .windowSnap, .bluetooth, .calendar, .keepAwake, .network]
         if focusAvailable { kinds.append(.focus) }
         return kinds
     }
@@ -96,6 +91,7 @@ enum IslandKinds {
         case .autopilot: "Autopilot"
         case .automation: "Automations"
         case .clipboard: "Clipboard captures"
+        case .capture: "Text from screen"
         case .windowSnap: "Window snaps"
         case .bluetooth: "Bluetooth"
         case .calendar: "Calendar"

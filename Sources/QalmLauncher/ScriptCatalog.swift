@@ -55,8 +55,8 @@ enum ScriptInspector {
 @MainActor final class ScriptCatalog {
     static let maxFilesPerFolder = 200
 
-    static var defaultFolder: URL {
-        SettingsStore.defaultDirectory.appendingPathComponent("Scripts", isDirectory: true)
+    static func defaultFolder(in settingsDirectory: URL) -> URL {
+        settingsDirectory.appendingPathComponent("Scripts", isDirectory: true)
     }
 
     private struct Scan {
@@ -77,10 +77,10 @@ enum ScriptInspector {
     }
 
     /// The default folder plus `launcher.scriptFolders`, `~` expanded, duplicates removed.
-    static func folders(settings: any SettingsStoring) -> [URL] {
+    static func folders(settings: any SettingsStoring, settingsDirectory: URL) -> [URL] {
         var seen = Set<String>()
         var result: [URL] = []
-        for path in [defaultFolder.path] + settings.get(.launcherScriptFolders) {
+        for path in [defaultFolder(in: settingsDirectory).path] + settings.get(.launcherScriptFolders) {
             let expanded = (path as NSString).expandingTildeInPath
             let url = URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
             if seen.insert(url.path).inserted { result.append(url) }
@@ -132,4 +132,8 @@ enum ScriptInspector {
         }
         return result
     }
+}
+
+extension ScriptCatalog: ScriptResolving {
+    func scriptFileURL(named name: String) -> URL? { find(name)?.url }
 }

@@ -32,9 +32,9 @@ struct IslandPresentation {
 /// so the feature drives it with a single one-shot.
 ///
 /// Transient timing is the arbiter's own: a queued transient's clock starts when it is shown, so
-/// the activity bus's expiry (`ActivityCenter` ends a transient `seconds` after its post) is
-/// ignored when it arrives at the natural expiry time. An `end` well before that is an explicit
-/// dismissal and is honoured.
+/// the activity bus's expiry (`ActivityEvent.expired`, `seconds` after the post) is ignored for a
+/// transient still showing or queued. An `end` (`ActivityEvent.ended`) is an explicit dismissal
+/// and is always honoured.
 struct IslandArbiter {
     /// Inputs besides the activities (rules 8, 9 and 11).
     struct Config {
@@ -44,10 +44,12 @@ struct IslandArbiter {
         var focusActive = false
         /// Kinds switched off in Settings (`island.kind.<kind>` false).
         var disabledKinds: Set<ActivityKind> = []
-        /// No-echo hook (rule 8): true while the activity's own surface is visible (the Claude chat
-        /// panel, the clipboard history panel, Qalm's own audio control). Evaluated at post time
-        /// for transients and whenever the presentation is computed for ongoing activities.
-        var isSurfaceVisible: (Activity) -> Bool = { _ in false }
+        /// No echo (rule 8): kinds whose own surface is on screen (`ActivityPosting.visibleSurfaces`:
+        /// the Claude chat panel, the clipboard history, the Autopilot task panel). Applied at post
+        /// time for transients and whenever the presentation is computed for ongoing activities.
+        var visibleSurfaces: Set<ActivityKind> = []
+
+        func isSurfaceVisible(_ activity: Activity) -> Bool { visibleSurfaces.contains(activity.kind) }
     }
 
     private struct Ongoing {
@@ -163,11 +165,17 @@ struct IslandArbiter {
             if showing?.id == id { showing = nil }
             queue.removeAll { $0.id == id }
         } else {
-            if let current = showing, current.id == id, !Self.isNaturalExpiry(current, now: now) {
-                showing = nil
-            }
-            queue.removeAll { $0.id == id && !Self.isNaturalExpiry($0, now: now) }
+            if showing?.id == id { showing = nil }
+            queue.removeAll { $0.id == id }
         }
+        evaluate(now: now)
+    }
+
+    /// The bus's own clock ran out (`ActivityEvent.expired`). Transients keep the arbiter's
+    /// timing (a queued one has not had its turn yet), so only urgent and ongoing records go.
+    mutating func expire(id: String, now: Date) {
+        ongoing.removeValue(forKey: id)
+        urgents.removeValue(forKey: id)
         evaluate(now: now)
     }
 
@@ -275,10 +283,6 @@ struct IslandArbiter {
         if config.quietInFocus, config.focusActive, rank.isQuietInFocus { return true }        // rule 9
         if rank.islandClass == .transient, config.isSurfaceVisible(activity) { return true }   // rule 8
         return false
-    }
-
-    private static func isNaturalExpiry(_ record: Transient, now: Date) -> Bool {
-        now.timeIntervalSince(record.lastPosted) >= record.duration - IslandConstants.naturalExpiryTolerance
     }
 
     /// Rule 7, coalescing, then show or queue.

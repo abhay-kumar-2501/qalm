@@ -34,11 +34,12 @@ import SwiftUI
         self.context = context
         self.workspace = workspace
         let appIndex = AppIndex(fileSearch: context.fileSearch, scopes: appScopes)
-        let store = LiveQueryStore(log: context.log)
+        let directory = context.settingsDirectory
+        let store = LiveQueryStore(fileURL: directory.appendingPathComponent("live-queries.json"), log: context.log)
         let windows = LiveQueryWindows(fileSearch: context.fileSearch)
         let settings = context.settings
         let history = CalcHistoryStore(settings: settings)
-        let catalog = ScriptCatalog(folders: scriptFolders ?? { ScriptCatalog.folders(settings: settings) })
+        let catalog = ScriptCatalog(folders: scriptFolders ?? { ScriptCatalog.folders(settings: settings, settingsDirectory: directory) })
         let scripts = ScriptsController(catalog: catalog, runner: scriptRunner, settings: settings,
                                         confirm: context.confirm, activities: context.activities,
                                         presenter: outputPresenter, pasteboardGuard: context.pasteboardGuard)
@@ -80,10 +81,12 @@ import SwiftUI
         for verb in LauncherVerbs.all(scripts: scripts, quicklinks: quicklinks, apps: appIndex, workspace: workspace) {
             context.verbs.register(verb)
         }
+        context.scriptResolver = scripts.catalog
     }
 
     public func stop() {
         context.verbs.unregisterAll(for: Self.id)
+        if context.scriptResolver === scripts.catalog { context.scriptResolver = nil }
         appIndex.stop()
         windows.closeAll()
         scripts.stopAll()
@@ -95,7 +98,9 @@ import SwiftUI
 
     public func makeSettingsView() -> AnyView? {
         AnyView(LauncherSettingsView(store: store, windows: windows, settings: context.settings,
-                                     catalog: scripts.catalog, history: calcHistory)
+                                     catalog: scripts.catalog,
+                                     scriptsFolder: ScriptCatalog.defaultFolder(in: context.settingsDirectory),
+                                     history: calcHistory)
             .hudEnvironment(context.hud))
     }
 

@@ -176,11 +176,7 @@ struct FakeSecrets: SecretStoring {
 @MainActor @Suite struct ToolsFeatureTests {
     private func makeFeature(_ h: ToolHarness) -> (AutopilotToolsFeature, AppContext) {
         let context = makeTestContext(settings: h.settings)
-        let feature = AutopilotToolsFeature(context: context) { _, origin in
-            var deps = h.dependencies
-            deps.origin = origin
-            return deps
-        }
+        let feature = AutopilotToolsFeature(context: context) { _ in h.dependencies }
         return (feature, context)
     }
 
@@ -220,20 +216,5 @@ struct FakeSecrets: SecretStoring {
         let (feature, _) = makeFeature(h)
         #expect(AutopilotToolsFeature.id == .autopilot)
         #expect(feature.commandProviders.isEmpty && feature.menuItems().isEmpty && feature.makeSettingsView() == nil)
-    }
-
-    @Test func theOriginNotificationNameMatchesTheOneTheUIPosts() {
-        // QalmAutopilotUI posts "dev.qalm.autopilot.taskOrigin"; the two targets share only Core, so each pins the string.
-        #expect(TaskOriginTracker.notificationName.rawValue == "dev.qalm.autopilot.taskOrigin")
-    }
-
-    @Test func theOriginNotificationIsOnlyHeardWhileRunning() {
-        let h = ToolHarness()
-        let (feature, _) = makeFeature(h)
-        feature.start()
-        NotificationCenter.default.post(name: TaskOriginTracker.notificationName, object: nil, userInfo: ["pid": 99, "bundleID": "x"])
-        feature.stop()
-        NotificationCenter.default.post(name: TaskOriginTracker.notificationName, object: nil, userInfo: ["pid": 100])
-        #expect(h.origin.origin == nil)
     }
 }

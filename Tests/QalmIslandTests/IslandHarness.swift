@@ -19,7 +19,7 @@ import QalmCore
         let id = next
         observers[id] = onChange
         return ObservationToken { [weak self] in
-            islandOnMain { self?.observers.removeValue(forKey: id) }
+            performOnMain { self?.observers.removeValue(forKey: id) }
         }
     }
 }
@@ -49,7 +49,7 @@ import QalmCore
         let id = next
         handlers[id] = handler
         return ObservationToken { [weak self] in
-            islandOnMain { self?.handlers.removeValue(forKey: id) }
+            performOnMain { self?.handlers.removeValue(forKey: id) }
         }
     }
 
@@ -122,7 +122,7 @@ import QalmCore
     init(catalog: [MetricDescriptor] = islandDescriptors()) {
         activities = ActivityCenter(scheduler: scheduler)
         base = ReadoutContextHarness(catalog: catalog, power: power, activities: activities, verbs: verbs)
-        base.settings.set(.readoutEnabled, false)
+        base.settings.set(.islandReadoutEnabled, false)
     }
 
     var context: AppContext { base.context }

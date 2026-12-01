@@ -39,7 +39,7 @@ import SwiftUI
                   layoutEnumerator: enumerator,
                   presenter: SwitcherPanelPresenter(hud: context.hud),
                   modifiers: LiveModifierState(),
-                  layoutStore: WindowLayoutStore(),
+                  layoutStore: WindowLayoutStore(directory: context.settingsDirectory),
                   namePrompter: AlertLayoutNamePrompter(),
                   beep: { NSSound.beep() })
     }

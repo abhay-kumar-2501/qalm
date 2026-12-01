@@ -28,12 +28,12 @@ public struct PolicyCall: Sendable {
     /// File URLs the call names.
     public var paths: [URL]
     /// The access the call needs on each app.
-    public var requiredAccess: AppAccessLevel
+    public var requiredAccess: AutopilotAppAccessLevel
     /// A hard refusal found earlier (the AX classifier's Send rule).
     public var refusal: String?
 
     public init(toolName: String, input: JSON, effect: ToolEffect, apps: [String], paths: [URL],
-                requiredAccess: AppAccessLevel, refusal: String? = nil) {
+                requiredAccess: AutopilotAppAccessLevel, refusal: String? = nil) {
         self.toolName = toolName
         self.input = input
         self.effect = effect
@@ -177,7 +177,7 @@ public struct CallInspector: Sendable {
         return out
     }
 
-    public func requiredAccess(toolName: String, effect: ToolEffect) -> AppAccessLevel {
+    public func requiredAccess(toolName: String, effect: ToolEffect) -> AutopilotAppAccessLevel {
         if Self.launchTools.contains(toolName) { return .launch }
         return effect == .read ? .read : .act
     }

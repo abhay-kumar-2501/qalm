@@ -5,11 +5,9 @@ import QalmCore
 
 /// Apps the tools refuse to open whatever the settings say (10A.5 App access: `deny`).
 enum DeniedApps {
-    static let bundleIDs: Set<String> = [
-        "com.apple.systempreferences", "com.apple.Passwords", "com.apple.keychainaccess",
-        "com.1password.1password", "com.1password.1password7", "com.agilebits.onepassword7",
-        "com.bitwarden.desktop", "org.keepassxc.keepassxc", "com.lastpass.LastPass", "com.dashlane.dashlanephonefinal",
-    ]
+    /// The default-deny bundle IDs of 10A.5 (Core). The engine also enforces them; this only
+    /// lets the tools refuse early with a plain reason.
+    static var bundleIDs: Set<String> { Set(AutopilotAppAccessDefaults.deny.keys) }
     static let names: Set<String> = [
         "system settings", "system preferences", "passwords", "keychain access", "1password", "bitwarden",
         "keepassxc", "lastpass", "dashlane",

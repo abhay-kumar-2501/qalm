@@ -178,6 +178,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         config.quietInFocus = context.settings.get(.islandQuietInFocus)
         config.focusActive = sources.focusActive
         config.disabledKinds = Set(ActivityKind.allCases).subtracting(enabledKinds)
+        config.visibleSurfaces = context.activities.visibleSurfaces
         return config
     }
 
@@ -237,6 +238,13 @@ public struct IslandDiagnostics: Sendable, Equatable {
         case .ended(let id):
             notifiedUrgent.remove(id)
             arbiter.end(id: id, now: now)
+        case .expired(let id):
+            notifiedUrgent.remove(id)
+            arbiter.expire(id: id, now: now)
+        case .surfaceChanged:
+            // No echo (rule 8): what is showing for that kind goes, and comes back when it closes
+            // only if it is ongoing (a suppressed transient is not replayed).
+            arbiter.update(config: makeConfig(), now: now)
         }
         render()
     }
@@ -278,12 +286,12 @@ public struct IslandDiagnostics: Sendable, Equatable {
                                 rightWanted: WingPlanner.wantedRightWidth(primary.activity.readout, count: primary.count,
                                                                           badges: presentation.badges.count))
         } else {
-            let left: CGFloat? = content.leftGlyph == .none ? nil : IslandConstants.idleWingWanted
+            let left = idleWidth(content.leftGlyph)
             let right: CGFloat?
             if let text = content.fallbackText {
                 right = WingPlanner.wantedFallbackWidth(text)
             } else {
-                right = content.rightGlyph == .none ? nil : IslandConstants.idleWingWanted
+                right = idleWidth(content.rightGlyph)
             }
             wingContent = .idle(leftWanted: left, rightWanted: right)
         }
@@ -308,6 +316,17 @@ public struct IslandDiagnostics: Sendable, Equatable {
             trayFrame: visible && expanded ? model.geometry.tray(height: trayLayout.height) : nil,
             pillVisible: pillShown,
             hideWhileSharing: context.settings.get(.islandHideWhileSharing)))
+    }
+
+    /// The width an idle glyph wants; nil draws no wing (`none`, or a metric the hub lacks).
+    private func idleWidth(_ glyph: IslandIdleGlyph) -> CGFloat? {
+        switch glyph {
+        case .none: return nil
+        case .battery, .coreBars: return IslandConstants.idleWingWanted
+        case .metric(let id):
+            guard let text = content.metricGlyphs[id]?.text else { return nil }
+            return max(IslandConstants.idleWingWanted, WingPlanner.wantedFallbackWidth(text))
+        }
     }
 
     private func scheduleDeadline() {
@@ -463,7 +482,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
 
     // MARK: Sensor-backed glyphs and tiles
 
-    /// The idle glyphs' subscriptions: battery at `event`/`passive`, core bars at `ambient` (6.5).
+    /// The idle glyphs' subscriptions: battery at `event`/`passive`, core bars and pinned metrics
+    /// at `ambient` (6.5), like the menu bar readout.
     private func updateGlyphSubscriptions() {
         glyphTokens.removeAll()
         guard isRunning, !isSuspended else { return }
@@ -493,6 +513,36 @@ public struct IslandDiagnostics: Sendable, Equatable {
                 })
             }
         }
+        let metrics = Set(glyphs.compactMap(\.metric)).filter { hub.descriptor($0) != nil }
+        refreshMetricGlyphs(metrics)
+        if !metrics.isEmpty {
+            glyphTokens.append(hub.subscribe(metrics, demand: .ambient) { [weak self] _ in
+                self?.refreshMetricGlyphs(metrics)
+            })
+        }
+    }
+
+    /// Formats the pinned metrics as the readout does (compact, padded to the descriptor's width,
+    /// coloured only at caution and warning). Re-lays out the wings only when a text changed.
+    private func refreshMetricGlyphs(_ metrics: Set<MetricID>) {
+        let hub = context.sensors
+        var next: [MetricID: IslandMetricGlyph] = [:]
+        for id in metrics {
+            guard let descriptor = hub.descriptor(id) else { continue }
+            next[id] = Self.metricGlyph(descriptor: descriptor, value: hub.latest(id)?.value)
+        }
+        guard next != content.metricGlyphs else { return }
+        let widthMayChange = next.mapValues(\.text.count) != content.metricGlyphs.mapValues(\.text.count)
+        content.metricGlyphs = next
+        if widthMayChange { render() }
+    }
+
+    static func metricGlyph(descriptor: MetricDescriptor, value: MetricValue?) -> IslandMetricGlyph {
+        let id = descriptor.id
+        let output = ReadoutFormatter.output(fields: [ReadoutPin(metric: id)], descriptors: [id: descriptor],
+                                             values: value.map { [id: $0] } ?? [:], isCharging: false,
+                                             compact: true, colorByState: true, level: .full)
+        return IslandMetricGlyph(text: output.text, state: output.runs.last?.state ?? .normal)
     }
 
     private func batteryReadings(_ readings: [MetricReading]) {

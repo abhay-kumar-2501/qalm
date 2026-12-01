@@ -9,13 +9,16 @@ struct SettingToggle: View {
     var detail: String?
     let key: SettingKey<Bool>
     let settings: any SettingsStoring
+    var onChange: ((Bool) -> Void)?
     @State private var value: Bool
 
-    init(title: String, detail: String? = nil, key: SettingKey<Bool>, settings: any SettingsStoring) {
+    init(title: String, detail: String? = nil, key: SettingKey<Bool>, settings: any SettingsStoring,
+         onChange: ((Bool) -> Void)? = nil) {
         self.title = title
         self.detail = detail
         self.key = key
         self.settings = settings
+        self.onChange = onChange
         _value = State(initialValue: settings.get(key))
     }
 
@@ -24,6 +27,7 @@ struct SettingToggle: View {
             Toggle(title, isOn: Binding(get: { value }, set: { newValue in
                 value = newValue
                 settings.set(key, newValue)
+                onChange?(newValue)
             }))
             if let detail {
                 Text(detail).font(.caption).foregroundStyle(.secondary)
@@ -150,6 +154,16 @@ struct LoginItemToggle: View {
 struct ShortcutRow: View {
     let row: ShortcutsModel.Row
     @Bindable var model: ShortcutsModel
+    let settings: any SettingsStoring
+    @State private var passthrough: [String]
+    @State private var editingPassthrough = false
+
+    init(row: ShortcutsModel.Row, model: ShortcutsModel, settings: any SettingsStoring) {
+        self.row = row
+        self.model = model
+        self.settings = settings
+        _passthrough = State(initialValue: settings.get(.hotkeyPassthrough)[row.id.rawValue] ?? [])
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -161,6 +175,16 @@ struct ShortcutRow: View {
                                onClear: { model.clear(row.id) })
                     .frame(width: 160, height: 24)
                 Button {
+                    editingPassthrough = true
+                } label: {
+                    Image(systemName: passthrough.isEmpty ? "arrow.uturn.forward.square" : "arrow.uturn.forward.square.fill")
+                }
+                .help("Pass through in…")
+                .accessibilityLabel("Pass through in…")
+                .popover(isPresented: $editingPassthrough, arrowEdge: .trailing) {
+                    PassthroughEditor(hotkeyID: row.id, title: row.descriptor.title, bundleIDs: $passthrough, settings: settings)
+                }
+                Button {
                     model.reset(row.id)
                 } label: {
                     Image(systemName: "arrow.counterclockwise")
@@ -170,10 +194,14 @@ struct ShortcutRow: View {
             }
             if let rejection = model.rejections[row.id] {
                 Label("Not changed. \(rejection)", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(.red)
+                    .font(.caption).foregroundStyle(HUDColor.caution)
             } else if let note = Self.note(for: row.state) {
                 Label(note.text, systemImage: note.symbol)
-                    .font(.caption).foregroundStyle(note.isProblem ? Color.red : Color.secondary)
+                    .font(.caption).foregroundStyle(note.isProblem ? HUDColor.caution : Color.secondary)
+            }
+            if !passthrough.isEmpty {
+                Text("Passed through in " + passthrough.map(AppNames.name(for:)).joined(separator: ", ") + ".")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -206,21 +234,8 @@ struct ExclusionList: View {
             if bundleIDs.isEmpty {
                 Text("No excluded apps.").foregroundStyle(.secondary)
             }
-            ForEach(bundleIDs, id: \.self) { id in
-                HStack {
-                    Text(Self.name(for: id))
-                    Text(id).font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button {
-                        update(bundleIDs.filter { $0 != id })
-                    } label: {
-                        Image(systemName: "minus.circle")
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Remove \(id)")
-                }
-            }
-            Button("Add App…", action: addApp)
+            AppIDList(bundleIDs: bundleIDs, remove: { id in update(bundleIDs.filter { $0 != id }) })
+            Button("Add App…") { update(AppNames.pick(adding: bundleIDs, prompt: "Exclude")) }
         }
     }
 
@@ -228,24 +243,82 @@ struct ExclusionList: View {
         bundleIDs = ids
         settings.set(.hotkeyExcludedBundleIDs, ids)
     }
+}
 
-    private func addApp() {
+/// The "Pass through in…" popover of one Shortcuts row (spec 2.4): the apps in which this one
+/// hotkey is released, edited in `hotkeys.passthrough`. `HotkeyCenter` applies a change at once.
+struct PassthroughEditor: View {
+    let hotkeyID: HotkeyID
+    let title: String
+    @Binding var bundleIDs: [String]
+    let settings: any SettingsStoring
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Pass through “\(title)” in…").font(.headline)
+            Text("While one of these apps is in front, this shortcut goes to the app instead of qalm. Your other shortcuts keep working there.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if bundleIDs.isEmpty {
+                Text("No apps.").foregroundStyle(.secondary)
+            }
+            AppIDList(bundleIDs: bundleIDs, remove: { id in update(bundleIDs.filter { $0 != id }) })
+            Button("Add App…") { update(AppNames.pick(adding: bundleIDs, prompt: "Pass Through")) }
+        }
+        .padding(14)
+        .frame(width: 320)
+    }
+
+    private func update(_ ids: [String]) {
+        bundleIDs = ids
+        var map = settings.get(.hotkeyPassthrough)
+        map[hotkeyID.rawValue] = ids.isEmpty ? nil : ids
+        settings.set(.hotkeyPassthrough, map)
+    }
+}
+
+/// Apps by bundle ID, each with a remove button.
+struct AppIDList: View {
+    let bundleIDs: [String]
+    let remove: (String) -> Void
+
+    var body: some View {
+        ForEach(bundleIDs, id: \.self) { id in
+            HStack {
+                Text(AppNames.name(for: id))
+                Text(id).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    remove(id)
+                } label: {
+                    Image(systemName: "minus.circle")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Remove \(id)")
+            }
+        }
+    }
+}
+
+@MainActor enum AppNames {
+    static func name(for bundleID: String) -> String {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return bundleID }
+        return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+    }
+
+    /// Asks for apps in /Applications; returns `ids` with the chosen bundle IDs appended.
+    static func pick(adding ids: [String], prompt: String) -> [String] {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.application]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        panel.prompt = "Exclude"
-        guard panel.runModal() == .OK else { return }
-        var ids = bundleIDs
+        panel.prompt = prompt
+        guard panel.runModal() == .OK else { return ids }
+        var result = ids
         for url in panel.urls {
-            if let id = Bundle(url: url)?.bundleIdentifier, !ids.contains(id) { ids.append(id) }
+            if let id = Bundle(url: url)?.bundleIdentifier, !result.contains(id) { result.append(id) }
         }
-        update(ids)
-    }
-
-    private static func name(for bundleID: String) -> String {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return bundleID }
-        return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+        return result
     }
 }

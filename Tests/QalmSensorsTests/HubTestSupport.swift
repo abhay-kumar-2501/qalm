@@ -96,7 +96,11 @@ class ScriptedProbe: SensorProbe, @unchecked Sendable {
     var events: Bool
     var slowRead: (() -> Void)?
     var minInterval: TimeInterval = 0
+    var onDemandModes: [MetricID: OnDemandRead] = [:]
+    var onDemandValues: () -> [MetricReading] = { [] }
+    var revealed: [MetricID: MetricReading] = [:]
     private(set) var samples = 0
+    private(set) var onDemandReads = 0
     private(set) var eventStarts = 0
     private(set) var eventStops = 0
     private(set) var emit: (@Sendable ([MetricReading]) -> Void)?
@@ -123,6 +127,17 @@ class ScriptedProbe: SensorProbe, @unchecked Sendable {
         eventStops += 1
         emit = nil
     }
+    var onDemand: [MetricID: OnDemandRead] { onDemandModes }
+    func readOnDemand() -> [MetricReading] {
+        onDemandReads += 1
+        return onDemandValues()
+    }
+    func reveal(_ id: MetricID) -> MetricReading? { revealed[id] }
+}
+
+final class OnDemandProbe: ScriptedProbe, @unchecked Sendable {
+    override class var id: String { "test.onDemand" }
+    override class var metricIDs: [MetricID] { ["system.powerLog", "network.quality"] }
 }
 
 final class PublicProbe: ScriptedProbe, @unchecked Sendable {
@@ -164,8 +179,8 @@ func temporaryDirectory() -> URL {
     let directory = temporaryDirectory()
 
     init(backgroundHistory: Bool = false, undocumented: Bool = true) {
-        settings.set(SensorSettings.backgroundHistory, backgroundHistory)
-        settings.set(SensorSettings.undocumented, undocumented)
+        settings.set(SettingKey<Bool>.telemetryKeepHistory, backgroundHistory)
+        settings.set(SettingKey<Bool>.sensorsUndocumented, undocumented)
     }
 
     func hub(_ factories: [ProbeFactory], build: String = "25F84", osMajor: Int = 26) -> LiveSensorHub {

@@ -298,15 +298,12 @@ import Testing
         #expect(none.isError && none.content.contains("NO_DOCUMENT"))
     }
 
-    @Test func theTaskOriginComesFromTheUINotification() async {
-        let center = NotificationCenter()
-        let tracker = TaskOriginTracker()
-        tracker.start(center: center)
-        center.post(name: TaskOriginTracker.notificationName, object: nil, userInfo: ["pid": 4242, "bundleID": "com.apple.TextEdit"])
-        #expect(tracker.origin?.pid == 4242 && tracker.origin?.bundleID == "com.apple.TextEdit")
-        tracker.stop(center: center)
-        #expect(tracker.origin == nil)
-        center.post(name: TaskOriginTracker.notificationName, object: nil, userInfo: ["pid": 1])
-        #expect(tracker.origin == nil)
+    @Test func theTaskOriginComesWithTheCall() async {
+        let inside = h.area.write("notes.pdf", in: h.area.documents)
+        h.frontmost = .found(inside, appName: "TextEdit")
+        let origin = AutopilotTaskOrigin(pid: 4242, bundleID: "com.apple.TextEdit")
+        _ = await h.tool("frontmost_document").run(input: [:], scope: callContext(h.area.scope, originApp: origin))
+        _ = await h.run("frontmost_document", [:])                    // no origin: the frontmost app
+        #expect(h.frontmostAsked.all == [4242, nil])
     }
 }

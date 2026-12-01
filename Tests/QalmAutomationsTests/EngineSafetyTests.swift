@@ -45,8 +45,8 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
         let h = Harness()
         registerScriptVerb(h)
         h.engine.start()
-        let safe = rule(h, verb: "launcher.runScript", params: ["danger": .flag(false), "script": .file(URL(fileURLWithPath: "/tmp/s.sh"))])
-        let risky = rule(h, verb: "launcher.runScript", params: ["danger": .flag(true), "script": .file(URL(fileURLWithPath: "/tmp/s.sh"))])
+        let safe = rule(h, verb: "launcher.runScript", params: ["danger": .flag(false), "script": .text("s")])
+        let risky = rule(h, verb: "launcher.runScript", params: ["danger": .flag(true), "script": .text("s")])
         #expect(h.engine.setEnabled(safe.id, true) == .enabled)
         #expect(h.engine.setEnabled(risky.id, true) == .needsTrust)
     }
@@ -79,7 +79,7 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
         registerScriptVerb(h)
         h.publish("lid.closed", .flag(false))
         h.engine.start()
-        let r = rule(h, verb: "launcher.runScript", params: ["danger": .flag(true), "script": .file(URL(fileURLWithPath: "/tmp/s.sh"))])
+        let r = rule(h, verb: "launcher.runScript", params: ["danger": .flag(true), "script": .text("s")])
         #expect(h.engine.trust(r.id) == .enabled)
         h.script.digest = "v2"                               // the file changed on disk
         h.publish("lid.closed", .flag(true))
@@ -248,7 +248,7 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
         let r = h.engine.add(Rule(name: "Script", trigger: Trigger(type: "battery.below", params: ["percent": .number(20)]),
                                   conditions: [.leaf("power.source", .equal, .string("battery"))],
                                   actions: [ActionSpec(verb: "launcher.runScript",
-                                                       params: ["danger": .flag(true), "script": .file(URL(fileURLWithPath: "/tmp/s.sh")),
+                                                       params: ["danger": .flag(true), "script": .text("s"),
                                                                 "note": .text("level {battery.percent}")])]))
         let sheet = await h.engine.trustSheet(for: r)
         #expect(sheet.trigger == "Battery below 20%")
@@ -261,8 +261,14 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
 
     // MARK: Autopilot
 
-    @Test func runAutopilotTaskGoesThroughCoreAutopilotAndNeedsTrust() async {
+    private func addAutopilotVerb(_ h: Harness) {
+        h.addVerb("autopilot.runSaved", feature: .autopilot, effect: .outward,
+                  parameters: [VerbParameter(name: "task", title: "Task", kind: .text)])
+    }
+
+    @Test func runAutopilotTaskGoesThroughTheVerbAndNeedsTrust() async {
         let h = Harness()
+        addAutopilotVerb(h)
         h.publish("lid.closed", .flag(false))
         h.engine.start()
         let r = rule(h, verb: "autopilot.runSaved", params: ["task": .text("Tidy the Downloads folder")])
@@ -271,12 +277,29 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
         #expect(h.engine.trust(r.id) == .enabled)
         h.publish("lid.closed", .flag(true))
         await h.settle()
-        #expect(h.autopilot.submitted == ["Tidy the Downloads folder"])
-        #expect(h.autopilot.approved.count == 1)
+        // The registered verb ran, with the rule as the initiator. The engine itself neither
+        // submits to Autopilot nor approves a plan: the plan card is Autopilot's to show.
+        #expect(h.recorder.calls.map(\.verb) == ["autopilot.runSaved"])
+        #expect(h.recorder.calls[0].params["task"] == .text("Tidy the Downloads folder"))
+        #expect(h.autopilot.submitted.isEmpty)
+        #expect(h.autopilot.approved.isEmpty)
         #expect(h.engine.runLog.last?.result == .ran)
         let report = await h.engine.testRun(h.engine.rule(r.id)!)
-        #expect(report.actions[0].description.contains("Autopilot still asks before risky steps"))
-        #expect(h.autopilot.submitted.count == 1)                          // Test run submitted nothing
+        #expect(report.actions[0].description.contains("autopilot.runSaved"))
+        #expect(h.recorder.calls.count == 1)                               // Test run ran nothing
+    }
+
+    @Test func withAutopilotOffTheActionIsUnavailableAndTheRuleCannotBeEnabled() {
+        let h = Harness()
+        h.engine.start()
+        let r = rule(h, verb: "autopilot.runSaved", params: ["task": .text("Tidy")])
+        #expect(!h.engine.availableActions().contains { $0.id == "autopilot.runSaved" })
+        guard case .needsSetup(let problems) = h.engine.setEnabled(r.id, true) else {
+            Issue.record("expected needsSetup")
+            return
+        }
+        #expect(problems.contains { $0.contains("autopilot.runSaved is not available") })
+        #expect(h.autopilot.approved.isEmpty)
     }
 
     // MARK: Templates
@@ -298,7 +321,7 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
     @Test func aTemplateAsksForItsMissingPiecesWhenSwitchedOn() {
         let h = Harness()
         h.registry.register(Verb(id: "windows.applyLayout", title: "Apply layout", feature: .windows,
-                                 parameters: [VerbParameter(name: "layout", title: "Layout", kind: .text)], effect: .benign,
+                                 parameters: [VerbParameter(name: "name", title: "Layout name", kind: .text)], effect: .benign,
                                  describe: { _ in "" }, run: { _, _ in .done(nil) }))
         h.engine.start()
         let rule = h.engine.addTemplate(RuleTemplates.template("deskMode")!)
@@ -306,22 +329,22 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
             Issue.record("expected needsSetup")
             return
         }
-        #expect(problems.contains { $0.contains("Layout is needed") })
+        #expect(problems.contains { $0.contains("Layout name is needed") })
         var filled = h.engine.rule(rule.id)!
-        filled.actions[0].params["layout"] = .text("Desk")
+        filled.actions[0].params["name"] = .text("Desk")
         h.engine.update(filled)
         #expect(h.engine.setEnabled(rule.id, true) == .enabled)
     }
 
     @Test func theWiFiTemplateNeedsLocationAndAsksForIt() {
         let h = Harness()
-        h.addVerb("launcher.open", feature: .launcher, parameters: [VerbParameter(name: "target", title: "Target", kind: .text)])
+        h.addVerb("launcher.openApp", feature: .launcher, parameters: [VerbParameter(name: "app", title: "App name", kind: .text)])
         h.permissions.statuses[.location] = .notDetermined
         h.engine.start()
         let rule = h.engine.addTemplate(RuleTemplates.template("homeWiFi")!)
         var filled = rule
         filled.trigger.params["ssid"] = .string("Home")
-        filled.actions[0].params["target"] = .text("Safari")
+        filled.actions[0].params["app"] = .text("Safari")
         h.engine.update(filled)
         guard case .needsSetup(let problems) = h.engine.setEnabled(rule.id, true) else {
             Issue.record("expected needsSetup")
@@ -392,14 +415,127 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
         #expect(h.recorder.calls.count == 2)
     }
 
+    @Test func aRuleIsTrustedAgainstTheFileItsScriptNameResolvesTo() async throws {
+        let h = Harness()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("qalm-scripts-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let script = folder.appendingPathComponent("cleanup.sh")
+        try "#!/bin/sh\necho one\n".write(to: script, atomically: true, encoding: .utf8)
+        registerScriptVerb(h, files: ["Cleanup": script])
+        h.useLiveScriptInspector()
+        h.publish("lid.closed", .flag(false))
+        h.engine.start()
+        let r = rule(h, verb: "launcher.runScript", params: ["script": .text("Cleanup"), "danger": .flag(true)])
+        let first = h.engine.scriptDigests(of: r)
+        #expect(first.count == 1 && first[0] != "unresolved" && first[0] != "missing")
+        #expect(h.engine.trust(r.id) == .enabled)
+        #expect(h.engine.isTrusted(h.engine.rule(r.id)!))
+
+        try "#!/bin/sh\nrm -rf ~\n".write(to: script, atomically: true, encoding: .utf8)
+        #expect(h.engine.scriptDigests(of: r) != first)
+        #expect(!h.engine.isTrusted(h.engine.rule(r.id)!))
+        h.publish("lid.closed", .flag(true))
+        await h.settle()
+        #expect(h.recorder.runs.isEmpty)
+        #expect(h.engine.rule(r.id)?.enabled == false)
+    }
+
+    @Test func aScriptNameThatResolvesToNothingDigestsAsUnresolved() {
+        let h = Harness()
+        registerScriptVerb(h, files: [:])
+        h.engine.start()
+        let r = rule(h, verb: "launcher.runScript", params: ["script": .text("nope")])
+        #expect(h.engine.scriptDigests(of: r) == ["unresolved"])
+    }
+
+    @Test func aTrustedScriptRuleSurvivesTheLauncherBeingOff() async throws {
+        let h = Harness()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("qalm-scripts-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let script = folder.appendingPathComponent("cleanup.sh")
+        try "#!/bin/sh\necho one\n".write(to: script, atomically: true, encoding: .utf8)
+        registerScriptVerb(h, files: ["Cleanup": script])
+        h.useLiveScriptInspector()
+        h.publish("lid.closed", .flag(false))
+        h.engine.start()
+        let r = rule(h, verb: "launcher.runScript", params: ["script": .text("Cleanup"), "danger": .flag(true)])
+        #expect(h.engine.trust(r.id) == .enabled)
+
+        // Quit and relaunch with the Launcher off: trust and the enabled flag stay.
+        h.engine.stop()
+        h.context.scriptResolver = nil
+        h.engine.start()
+        let stored = try #require(h.engine.rule(r.id))
+        #expect(stored.enabled && stored.trust != nil)
+        #expect(h.engine.trustVerdict(stored) == .unverifiable)
+        #expect(h.engine.status(of: stored) == .unavailable("its script cannot be found"))
+        h.publish("lid.closed", .flag(true))
+        await h.settle()
+        #expect(h.recorder.runs.isEmpty)
+        #expect(h.engine.runLog.last?.result == .skipped && h.engine.runLog.last?.actions.first?.detail?.contains("cannot run now") == true)
+        #expect(h.engine.rule(r.id)?.enabled == true && h.engine.rule(r.id)?.trust != nil)
+        // Saving the rule unchanged keeps trust as well.
+        h.engine.update(try #require(h.engine.rule(r.id)))
+        #expect(h.engine.rule(r.id)?.trust != nil && h.engine.rule(r.id)?.enabled == true)
+
+        // The Launcher comes back: the same file is trusted again and the rule runs.
+        h.context.scriptResolver = FakeScriptResolver(files: ["Cleanup": script])
+        #expect(h.engine.isTrusted(try #require(h.engine.rule(r.id))))
+        h.publish("lid.closed", .flag(false))
+        h.publish("lid.closed", .flag(true))
+        await h.settle()
+        #expect(h.recorder.runs.count == 1)
+    }
+
+    @Test func aChangedScriptStillWithdrawsTrustAtStart() async throws {
+        let h = Harness()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("qalm-scripts-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let script = folder.appendingPathComponent("cleanup.sh")
+        try "#!/bin/sh\necho one\n".write(to: script, atomically: true, encoding: .utf8)
+        registerScriptVerb(h, files: ["Cleanup": script])
+        h.useLiveScriptInspector()
+        h.engine.start()
+        let r = rule(h, verb: "launcher.runScript", params: ["script": .text("Cleanup"), "danger": .flag(true)])
+        #expect(h.engine.trust(r.id) == .enabled)
+        h.engine.stop()
+        try "#!/bin/sh\nrm -rf ~\n".write(to: script, atomically: true, encoding: .utf8)
+        h.engine.start()
+        #expect(h.engine.rule(r.id)?.enabled == false)
+    }
+
+    @Test func scriptDigestsAreCachedUntilTheFileChanges() throws {
+        let h = Harness()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("qalm-scripts-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let script = folder.appendingPathComponent("cleanup.sh")
+        try "#!/bin/sh\necho one\n".write(to: script, atomically: true, encoding: .utf8)
+        let calls = Counter()
+        h.useScriptInspector(ScriptInspector(digest: { _ in calls.bump(); return "d\(calls.value)" }, firstLines: { _ in nil }))
+        registerScriptVerb(h, files: ["Cleanup": script])
+        h.engine.start()
+        let r = rule(h, verb: "launcher.runScript", params: ["script": .text("Cleanup")])
+        let first = h.engine.scriptDigests(of: r)
+        for _ in 0..<5 { _ = h.engine.scriptDigests(of: r) }
+        #expect(calls.value == 1)
+        try "#!/bin/sh\necho changed, longer\n".write(to: script, atomically: true, encoding: .utf8)
+        #expect(h.engine.scriptDigests(of: r) != first)
+        #expect(calls.value == 2)
+    }
+
     // MARK: Helpers
 
-    private func registerScriptVerb(_ h: Harness) {
+    private func registerScriptVerb(_ h: Harness, files: [String: URL] = ["s": URL(fileURLWithPath: "/tmp/s.sh")]) {
         let recorder = h.recorder
+        h.context.scriptResolver = FakeScriptResolver(files: files)
         h.registry.register(Verb(
             id: "launcher.runScript", title: "Run script", feature: .launcher,
             parameters: [VerbParameter(name: "danger", title: "Dangerous", kind: .flag, isRequired: false),
-                         VerbParameter(name: "script", title: "Script", kind: .file),
+                         VerbParameter(name: "script", title: "Script", kind: .text),
                          VerbParameter(name: "note", title: "Note", kind: .text, isRequired: false)],
             effect: { params in params["danger"]?.flag == true ? .destructive : .benign },
             describe: { _ in "Would run the script" },
@@ -408,4 +544,17 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
                 return .done(nil)
             }))
     }
+}
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func bump() { lock.withLock { count += 1 } }
+}
+
+@MainActor private final class FakeScriptResolver: ScriptResolving {
+    let files: [String: URL]
+    init(files: [String: URL]) { self.files = files }
+    func scriptFileURL(named name: String) -> URL? { files[name] }
 }

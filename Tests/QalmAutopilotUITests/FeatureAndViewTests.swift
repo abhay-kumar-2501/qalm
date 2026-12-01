@@ -45,30 +45,21 @@ import Testing
         feature.stop()
     }
 
-    @Test func aSubmittedTaskTellsTheToolsWhichAppWasInFront() async {
+    @Test func aSubmittedTaskCarriesTheAppThatWasInFront() {
         let h = UIHarness()
         h.settings.set(AutopilotSettingKeys.firstRunAcknowledged, true)
         let feature = AutopilotUIFeature(context: h.context)
         feature.headlessPanels = true
         feature.start()
-        final class Box: @unchecked Sendable { var info: [AnyHashable: Any]? }
-        let box = Box()
-        let observer = NotificationCenter.default.addObserver(forName: AutopilotUIFeature.originNotification, object: nil, queue: nil) { box.info = $0.userInfo }
-        defer { NotificationCenter.default.removeObserver(observer) }
-        feature.run(instruction: "open my standup setup now", targetApp: NSRunningApplication.current)
-        #expect(box.info == nil)        // qalm itself is never "the app in front"
         let other = NSWorkspace.shared.runningApplications.first { $0.processIdentifier != NSRunningApplication.current.processIdentifier && $0.bundleIdentifier != nil }
         if let other {
             feature.run(instruction: "open my standup setup now", targetApp: other)
-            #expect(box.info?["pid"] as? Int == Int(other.processIdentifier) && box.info?["bundleID"] as? String == other.bundleIdentifier)
+            #expect(h.engine.origins.last == AutopilotTaskOrigin(pid: other.processIdentifier, bundleID: other.bundleIdentifier))
         }
+        // qalm itself is never "the app in front".
+        #expect(AutopilotUIFeature.origin(of: NSRunningApplication.current, frontmost: nil) == nil)
+        #expect(AutopilotUIFeature.origin(of: nil, frontmost: NSRunningApplication.current) == nil)
         feature.stop()
-    }
-
-    @Test func theNotificationNameMatchesTheOneTheToolsListenFor() {
-        // QalmAutopilotTools cannot be imported here (targets share only Core); its constant is
-        // "dev.qalm.autopilot.taskOrigin" and the tools tests pin it from their side.
-        #expect(AutopilotUIFeature.originNotification.rawValue == "dev.qalm.autopilot.taskOrigin")
     }
 
     @Test func snapshotsReachTheIslandAndStopClearsIt() {
@@ -103,7 +94,7 @@ import Testing
 
     @Test func theSkipPlanCardSettingStartsAnEasyPlanByItself() {
         let h = UIHarness()
-        h.settings.set(AutopilotSettingKeys.skipPlanCard, true)
+        h.settings.set(.autopilotSkipPlanCard, true)
         let feature = AutopilotUIFeature(context: h.context)
         feature.headlessPanels = true
         feature.start()

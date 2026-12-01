@@ -6,7 +6,15 @@ import QalmCore
 // asks before a rule that uses it runs.
 //
 // Inside an automation no tool runs silently: the tool box is built with `alwaysConfirm`, so even
-// `read_telemetry` and `open_app`, which run without asking in chat, ask each time.
+// `read_telemetry` and `open_app`, which run without asking in chat, ask each time. That holds for
+// every caller, not only an automation, so there is no path that skips it. The verb itself is
+// `outward`: an Automation needs the rule's trust (or "ask every time") before it runs at all.
+//
+// One output path. The answer is shown by the Ambient verbs of the Island (`ambient.alert` for "On
+// the Island", `ambient.notify` for "As a notification"), the same verbs a rule can call, so there
+// is no second notification mechanism here. Only when those verbs are not registered (the Island
+// feature is off) does the answer fall back to a Core notice, which Core routes and the user can
+// dismiss, so it is never lost.
 
 enum AskOutput: String, CaseIterable, Sendable {
     case island, notification
@@ -37,7 +45,7 @@ extension Prompts {
         self.context = context
     }
 
-    func run(prompt: String, model: ClaudeModel, output: AskOutput) async -> VerbOutcome {
+    func run(prompt: String, model: ClaudeModel, output: AskOutput, initiator: Initiator = .user) async -> VerbOutcome {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .failed("The prompt is empty.") }
         guard text.count <= Self.maxPromptCharacters else {
@@ -61,7 +69,7 @@ extension Prompts {
         case .completed, .cutOff, .roundLimit:
             let final = answer.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !final.isEmpty else { return .failed("Claude returned no text.") }
-            show(final, output: output)
+            await show(final, output: output, initiator: initiator)
             return .done(final)
         case .refused: return .failed("Claude declined to answer this prompt.")
         case .cancelled: return .declined
@@ -74,15 +82,18 @@ extension Prompts {
         return flat.count > maxDisplayCharacters ? String(flat.prefix(maxDisplayCharacters)) + "…" : flat
     }
 
-    private func show(_ answer: String, output: AskOutput) {
+    static let alertVerb = "ambient.alert"
+    static let notifyVerb = "ambient.notify"
+    static let noticeID = "claude.ask"
+
+    private func show(_ answer: String, output: AskOutput, initiator: Initiator) async {
         let shown = Self.shortened(answer)
-        switch output {
-        case .island:
-            context.activities.post(Activity(
-                id: "claude.ask", kind: .claude, lifetime: .transient(seconds: 15),
-                glyph: ActivityGlyph(symbol: "sparkle", tint: .accent), title: "Claude", subtitle: shown))
-        case .notification:
-            context.notices.show(Notice(id: "claude.ask", title: "Claude", message: shown, symbol: "sparkle"))
-        }
+        let verb = output == .island ? Self.alertVerb : Self.notifyVerb
+        let delivered = await context.verbs.run(verb, ["text": .text(shown), "title": .text("Claude")],
+                                                context: VerbContext(initiator: initiator))
+        if case .done = delivered { return }
+        context.notices.show(Notice(
+            id: Self.noticeID, title: "Claude", message: shown, symbol: "sparkle",
+            actions: [Notice.Action(id: "dismiss", title: "Dismiss", role: .primary)]))
     }
 }

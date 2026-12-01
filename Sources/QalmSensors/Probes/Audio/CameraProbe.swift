@@ -18,7 +18,8 @@ final class CameraProbe: SensorProbe, @unchecked Sendable {
     private var emit: (@Sendable ([MetricReading]) -> Void)?
 
     func discover() -> [MetricDescriptor] {
-        // A Mac without any camera has nothing to report; one appearing later needs a relaunch.
+        // A Mac without any camera has nothing to report; one appearing later is found when the
+        // hub rediscovers on Core's hardware-change hook.
         guard !Self.devices().isEmpty else { return [] }
         return [
             .leaf("camera.inUse", "Camera in use", short: "CAM", unit: .none,

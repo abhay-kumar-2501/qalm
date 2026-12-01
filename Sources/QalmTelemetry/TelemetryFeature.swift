@@ -118,6 +118,14 @@ import SwiftUI
 
     func toggleDashboard() { windows?.toggle() }
 
+    /// Brings the dashboard up (the shell's `AppNavigating.openTelemetryDashboard`). False while
+    /// the feature is off, so the caller can fall back to Settings > Telemetry.
+    @discardableResult public func showDashboard() -> Bool {
+        guard let windows else { return false }
+        windows.show()
+        return true
+    }
+
     func runNetworkTest() {
         guard let network else { return }
         Task { @MainActor in await network.start() }
@@ -245,16 +253,19 @@ import SwiftUI
     }
 }
 
-/// Settings > Telemetry: the window level and the charge advisor's "Tell me at" level.
+/// Settings > Telemetry (spec 11.1): the window level, background history and the charge
+/// advisor's "Tell me at" level.
 struct TelemetrySettingsView: View {
     var settings: any SettingsStoring
     @State private var level: TelemetryWindowLevel
+    @State private var keepHistory: Bool
     @State private var notify: Bool
     @State private var notifyLevel: Int
 
     init(settings: any SettingsStoring) {
         self.settings = settings
         _level = State(initialValue: settings.get(.telemetryLevel))
+        _keepHistory = State(initialValue: settings.get(.telemetryKeepHistory))
         _notify = State(initialValue: settings.get(.advisorNotify))
         _notifyLevel = State(initialValue: settings.get(.advisorLevel))
     }
@@ -264,6 +275,12 @@ struct TelemetrySettingsView: View {
             Picker("Dashboard window", selection: Binding(get: { level }, set: { level = $0; settings.set(.telemetryLevel, $0) })) {
                 Text("Floats above other windows").tag(TelemetryWindowLevel.floating)
                 Text("Behaves like a normal window").tag(TelemetryWindowLevel.normal)
+            }
+            Section("History") {
+                Toggle("Keep history in the background",
+                       isOn: Binding(get: { keepHistory }, set: { keepHistory = $0; settings.set(.telemetryKeepHistory, $0) }))
+                Text("Reads 16 core metrics every few seconds while the dashboard is closed, so it opens with 10 minutes of context. Kept in memory only.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Charge advisor") {
                 Toggle("Tell me when charging reaches a level", isOn: Binding(get: { notify }, set: { notify = $0; settings.set(.advisorNotify, $0) }))

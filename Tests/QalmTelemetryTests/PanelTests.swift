@@ -185,6 +185,18 @@ import Testing
         #expect(h.activities.posted.last?.id == NetworkTestModel.activityID + ".result")
     }
 
+    @Test func aResultIsRecordedInTheHub() async {
+        let runner = FakeRunner(.output(ProcessOutput(status: 0, standardOutput: Data(Self.sample.utf8))))
+        let (model, h) = make(runner)
+        h.hub.catalog.append(Catalog.descriptor("network.quality", .none, history: false))
+        h.hub.onDemand["network.quality"] = .recorded
+        await model.start()
+        #expect(h.hub.recorded.map(\.id) == ["network.quality"])
+        #expect(h.hub.latest("network.quality")?.value == .vector([142, 21.5, 1120, 18.4]))
+        #expect(NetworkTestModel.metricValue(NetworkQualityResult(date: Date(), downloadMbps: 1, uploadMbps: 2,
+                                                                  baseRTTMilliseconds: 9)) == [1, 2])
+    }
+
     @Test func aMeteredPathAsksFirstAndDeclineRunsNothing() async {
         let runner = FakeRunner(.output(ProcessOutput(status: 0, standardOutput: Data(Self.sample.utf8))))
         let (model, h) = make(runner, metered: (true, false))

@@ -55,6 +55,15 @@ import QalmCore
     @ObservationIgnored private var globalRuns: [Date] = []
     @ObservationIgnored var rateLimitedAt: [String: Date] = [:]
     @ObservationIgnored private(set) var generation = 0
+    /// Script digests by file path, valid while the file's modification date and size hold, so a
+    /// trust check (the editor's view body, every trigger) does not re-read and re-hash the file.
+    @ObservationIgnored var digestCache: [String: CachedDigest] = [:]
+
+    struct CachedDigest {
+        var modified: Date
+        var size: Int
+        var digest: String
+    }
 
     struct GuardWindow {
         var leaves: Set<MetricID>
@@ -64,13 +73,14 @@ import QalmCore
         func isActive(_ now: Date) -> Bool { until.map { $0 > now } ?? true }
     }
 
-    public init(context: AppContext, store: RuleStore = RuleStore(),
+    /// `store` defaults to `automations.json` and `automation-log.json` in `context.settingsDirectory`.
+    public init(context: AppContext, store: RuleStore? = nil,
                 scheduler: any OneShotScheduling = RunLoopScheduler(),
                 now: @escaping @MainActor () -> Date = { Date() },
                 idleSeconds: @escaping @MainActor () -> TimeInterval? = { AutomationEngine.systemIdleSeconds() },
                 scripts: ScriptInspector = .live) {
         self.context = context
-        self.store = store
+        self.store = store ?? RuleStore(directory: context.settingsDirectory, log: context.log)
         self.scheduler = scheduler
         self.now = now
         self.idleSeconds = idleSeconds
@@ -386,10 +396,18 @@ import QalmCore
         }
 
         // Trust.
-        if requiresTrust(rule), rule.confirm == .none, !isTrusted(rule) {
-            record(rule, trigger: value, result: .skipped, detail: "trust withdrawn: the rule or its script changed")
-            disable(ruleID)
-            return
+        if requiresTrust(rule), rule.confirm == .none {
+            switch trustVerdict(rule) {
+            case .trusted: break
+            case .unverifiable:
+                record(rule, trigger: value, result: .skipped,
+                       detail: "cannot run now: its script cannot be found (the Launcher may be off); trust is kept")
+                return
+            case .untrusted:
+                record(rule, trigger: value, result: .skipped, detail: "trust withdrawn: the rule or its script changed")
+                disable(ruleID)
+                return
+            }
         }
         if running.contains(ruleID) || waiters[ruleID] != nil {
             record(rule, trigger: value, result: .skipped, detail: "already running or waiting for an answer")
@@ -498,11 +516,8 @@ import QalmCore
         }
     }
 
-    /// The registry's verb, or the built-in "Run Autopilot task" action.
-    func verb(for id: String) -> Verb? {
-        if let verb = context.verbs.verb(id) { return verb }
-        return id == AutopilotAction.id ? AutopilotAction.verb(context: context) : nil
-    }
+    /// The registry's verb. An action whose feature is off has none and fails visibly.
+    func verb(for id: String) -> Verb? { context.verbs.verb(id) }
 
     func templateResolver(trigger: String) -> TemplateResolver {
         TemplateResolver(triggerValue: trigger, leafText: { [weak self] leaf in self?.leafText(leaf) }, now: now())

@@ -7,7 +7,15 @@ import QalmCore
 /// a method on this type so it can be tested without a window.
 @MainActor @Observable public final class TelemetryModel {
     public private(set) var page: TelemetryPage = .overview
-    public private(set) var selection: MetricID?
+    public private(set) var selection: MetricID? {
+        didSet { if selection != oldValue { revealedText = nil } }
+    }
+    /// The unmasked value of the selected metric after "Reveal" (spec 4.5, `system.serial`).
+    /// Shown in the inspector only; never copied, exported or kept. Cleared when the selection
+    /// changes or the panel closes.
+    public private(set) var revealedText: String?
+    /// An on-demand read for the selection is running.
+    public private(set) var onDemandBusy = false
     public var filter = ""
     public var inspectorVisible = true
     public var exportPresented = false
@@ -46,6 +54,9 @@ import QalmCore
     private let isOnBattery: @MainActor () -> Bool
     private let isLowPower: @MainActor () -> Bool
     @ObservationIgnored private var catalogToken: ObservationToken?
+    @ObservationIgnored private var pinTokens: [ObservationToken] = []
+    /// Bumped when either pin setting changes (here or in the Island's pane).
+    private var pinVersion = 0
     @ObservationIgnored private var toastGeneration = 0
 
     public init(sampler: TelemetrySampler, network: NetworkTestModel, advisor: ChargeTracker,
@@ -83,6 +94,10 @@ import QalmCore
             self.catalogVersion += 1
             self.resubscribe()
         }
+        pinTokens = [
+            settings.observe(.readoutPinnedFields) { [weak self] _ in self?.pinVersion += 1 },
+            settings.observe(.islandRightGlyph) { [weak self] _ in self?.pinVersion += 1 },
+        ]
         resubscribe()
     }
 
@@ -90,8 +105,11 @@ import QalmCore
     public func shutDown() {
         catalogToken?.cancel()
         catalogToken = nil
+        pinTokens.forEach { $0.cancel() }
+        pinTokens = []
         sampler.close()
         selection = nil
+        revealedText = nil
         filter = ""
         exportPresented = false
     }
@@ -164,6 +182,83 @@ import QalmCore
 
     /// The model the inspector shows: the selected metric's.
     public var selectedModel: MetricModel? { selection.flatMap { sampler.model(for: $0) } }
+
+    // MARK: On-demand reads (spec 4.5)
+
+    /// How the selected metric is read on request, or nil for an ordinary one.
+    public var selectedOnDemand: OnDemandRead? { selection.flatMap { hub.onDemandRead($0) } }
+
+    /// The inspector button's title for the selection's on-demand read.
+    public var onDemandTitle: String? {
+        guard let id = selection, let mode = selectedOnDemand else { return nil }
+        switch mode {
+        case .load: return "Load \(hub.descriptor(id)?.title.lowercased() ?? id.rawValue)"
+        case .reveal: return revealedText == nil ? "Reveal" : "Hide"
+        case .recorded: return id == "network.quality" ? "Run network test" : nil
+        }
+    }
+
+    /// The inspector button: loads a slow metric, reveals (or hides again) a masked one, or runs
+    /// the network test that records `network.quality`. Only ever on the user's click.
+    public func runOnDemand() async {
+        guard let id = selection, let mode = hub.onDemandRead(id), !onDemandBusy else { return }
+        onDemandBusy = true
+        defer { onDemandBusy = false }
+        switch mode {
+        case .load:
+            let got = await hub.refresh([id])
+            if got.isEmpty { showToast("Could not read \(hub.descriptor(id)?.title ?? id.rawValue)") }
+        case .reveal:
+            if revealedText != nil { revealedText = nil; return }
+            let reading = await hub.reveal(id)
+            guard selection == id else { return }
+            if let reading, let descriptor = hub.descriptor(id) {
+                revealedText = MetricPresentation.preciseText(reading, descriptor: descriptor)
+            } else {
+                showToast("Could not read \(hub.descriptor(id)?.title ?? id.rawValue)")
+            }
+        case .recorded:
+            if id == "network.quality" { await network.start() }
+        }
+    }
+
+    // MARK: Pins (spec 7.3, 8.1, 6.1)
+
+    /// The selection can go in the menu bar readout or be an Island idle glyph (numbers only).
+    public var canPinSelection: Bool {
+        guard let id = selection, let d = hub.descriptor(id) else { return false }
+        return TelemetryPins.canPin(d, latest: hub.latest(id))
+    }
+
+    public var selectionPinnedToReadout: Bool {
+        _ = pinVersion
+        guard let id = selection else { return false }
+        return TelemetryPins.isPinnedToReadout(id, stored: settings.get(.readoutPinnedFields))
+    }
+
+    public var selectionPinnedToIsland: Bool {
+        _ = pinVersion
+        guard let id = selection else { return false }
+        return TelemetryPins.isPinnedToIsland(id, right: settings.get(.islandRightGlyph))
+    }
+
+    /// "Pin to menu bar": adds the selection to the readout, or takes it out again.
+    public func toggleReadoutPin() {
+        guard canPinSelection, let id = selection else { return }
+        let pinned = selectionPinnedToReadout
+        settings.set(.readoutPinnedFields, TelemetryPins.togglingReadout(id, stored: settings.get(.readoutPinnedFields)))
+        pinVersion += 1
+        showToast(pinned ? "Removed from the menu bar readout" : "Pinned to the menu bar readout")
+    }
+
+    /// "Pin to Island": makes the selection the right idle glyph, or restores the default.
+    public func toggleIslandPin() {
+        guard canPinSelection, let id = selection else { return }
+        let pinned = selectionPinnedToIsland
+        settings.set(.islandRightGlyph, TelemetryPins.togglingIsland(id, right: settings.get(.islandRightGlyph)))
+        pinVersion += 1
+        showToast(pinned ? "Island glyph back to its default" : "Pinned as the Island's right glyph")
+    }
 
     // MARK: Copy (spec 7.4, 7.7 item 4)
 

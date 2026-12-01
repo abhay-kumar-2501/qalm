@@ -40,6 +40,54 @@ import Testing
         }
     }
 
+    /// The app the task was typed in front of reaches every tool call (`frontmost_document`).
+    @Test func theOriginAppReachesTheTools() async {
+        final class Probe: AutopilotTool, @unchecked Sendable {
+            let name = "frontmost_document"
+            let description = "probe"
+            let inputSchema: JSON = ["type": "object", "properties": [:], "required": [], "additionalProperties": false]
+            let tier = AutopilotTier.directAPI
+            let effect = ToolEffect.read
+            var seen: [AutopilotTaskOrigin?] = []
+            func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput {
+                seen.append(scope.originApp)
+                return AutopilotToolOutput(content: "ok")
+            }
+        }
+        let probe = Probe()
+        let h = Harness(model: TestModel([Turns.plan(), Turns.call("frontmost_document"), Turns.finish()]), tools: [probe])
+        let origin = AutopilotTaskOrigin(pid: 77, bundleID: "com.apple.Preview")
+        let id = h.engine.submit(instruction: "summarise this document", originApp: origin)
+        await h.until("plan card") { h.state(id) == .awaitingStart }
+        h.engine.approvePlan(id)
+        await h.until("done") { h.state(id) == .done(.succeeded) }
+        #expect(probe.seen == [origin])
+        #expect(h.log(id).first?["origin_app"]?.stringValue == "com.apple.Preview")
+    }
+
+    /// `verb_run` reads the verb registry (main actor) from `effect(for:)`, `describe(input:)` and
+    /// `previewLines(input:)`: the engine must call all three on the main thread.
+    @Test func classificationHooksRunOnTheMainThread() async {
+        final class Probe: AutopilotTool, @unchecked Sendable {
+            let name = "verb_run"
+            let description = "probe"
+            let inputSchema: JSON = ["type": "object", "properties": [:], "required": [], "additionalProperties": false]
+            let tier = AutopilotTier.directAPI
+            let effect = ToolEffect.localReversible
+            var onMain: [Bool] = []
+            func effect(for input: JSON) -> ToolEffect { onMain.append(Thread.isMainThread); return .outward }
+            func describe(input: JSON) -> String { onMain.append(Thread.isMainThread); return "probe" }
+            func previewLines(input: JSON) -> [String] { onMain.append(Thread.isMainThread); return ["probe"] }
+            func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput { AutopilotToolOutput(content: "ok") }
+        }
+        let probe = Probe()
+        let h = Harness(model: TestModel([Turns.plan(effects: [.outward]), Turns.call("verb_run"), Turns.finish()]), tools: [probe])
+        let id = await h.startApproved()
+        await h.until("confirmation") { h.state(id) == .awaitingUser(.confirmation) }
+        #expect(probe.onMain.count >= 3 && probe.onMain.allSatisfy { $0 })
+        h.engine.stop(id)
+    }
+
     @Test func noActingToolBeforeAPlan() async {
         let list = FakeTool("files_list")
         let h = Harness(model: TestModel([Turns.call("files_list"), Turns.plan(), Turns.finish()]), tools: [list])
@@ -177,7 +225,7 @@ import Testing
             let list = FakeTool("files_list")
             let h = Harness(model: TestModel([Turns.plan(), .hang, Turns.call("files_list")]), tools: [list])
             let id = await h.startApproved()
-            await h.until("streaming") { h.model.script.remainingSteps == 1 }
+            await h.until("streaming") { h.model.actRequests.count == 2 }
             #expect(measureStop(h, id) < .milliseconds(500))
             try? await Task.sleep(for: .milliseconds(20))
             #expect(list.runs == 0)
@@ -220,13 +268,27 @@ import Testing
         #expect(trash.runs == 0)
     }
 
+    /// C17: a confirmation shows the exact content of the call, from the tool's previewLines.
+    @Test func confirmationsShowTheToolsPreviewLines() async {
+        let draft = FakeTool("shortcuts_run", effect: .outward, preview: { input in
+            ["Run the Shortcut: \(input["name"]?.stringValue ?? "")", "Input: \(input["input"]?.stringValue ?? "")"]
+        })
+        let h = Harness(model: TestModel([Turns.plan(effects: [.outward]), Turns.call("shortcuts_run", ["name": "Post", "input": "Hello\nworld"])]),
+                        tools: [draft])
+        let id = await h.startApproved()
+        await h.until("confirmation") { h.state(id) == .awaitingUser(.confirmation) }
+        #expect(h.snapshot(id)?.pending?.details == ["Run the Shortcut: Post", "Input: Hello\nworld"])
+        h.engine.stop(id)
+    }
+
     @Test func stopDuringAFileBatchLetsTheOperationInProgressFinishJournaled() async {
-        // A tool that ignores cancellation for its current item, as one file move would.
+        // A tool that ignores cancellation for its current item, as one file move would. The
+        // gate holds that item until after the stop, whatever the timing.
         let dir = TempDir()
         let src = dir.file("a.txt")
         let dst = dir.url.appendingPathComponent("b.txt")
-        let move = FakeTool("files_move", effect: .localReversible) { _ in
-            Thread.sleep(forTimeInterval: 0.05)
+        let inProgress = Latch()
+        let move = FakeTool("files_move", effect: .localReversible, gate: inProgress) { _ in
             try? FileManager.default.moveItem(at: src, to: dst)
             return AutopilotToolOutput(content: "moved")
         }
@@ -234,9 +296,12 @@ import Testing
         let id = await h.startApproved()
         await h.until("moving") { move.runs == 1 }
         #expect(measureStop(h, id) < .milliseconds(500))
-        try? await Task.sleep(for: .milliseconds(100))
+        inProgress.open()
+        await h.until("the move in progress finished") { move.finished == 1 }
+        try? await Task.sleep(for: .milliseconds(20))   // a second item would start now if the stop did not hold
         #expect(move.runs == 1)
-        #expect(FileManager.default.fileExists(atPath: dst.path) != FileManager.default.fileExists(atPath: src.path))
+        #expect(FileManager.default.fileExists(atPath: dst.path))
+        #expect(!FileManager.default.fileExists(atPath: src.path))
     }
 
     @Test func stopDiscardsAPlanAwaitingStartAndStartsTheNextTask() async {
@@ -253,7 +318,7 @@ import Testing
         let h = Harness(model: TestModel([Turns.plan(), .hang, Turns.call("files_list")]), tools: [list])
         let id = await h.startApproved()
         let queued = h.engine.submit(instruction: "later")
-        await h.until("streaming") { h.model.script.remainingSteps == 1 }
+        await h.until("streaming") { h.model.actRequests.count == 2 }
         h.engine.interruptAll()
         #expect(h.state(id) == .done(.interrupted))
         #expect(h.state(queued) == .done(.interrupted))
@@ -263,10 +328,9 @@ import Testing
     }
 
     @Test func pauseFinishesTheCallInFlightThenHolds() async {
-        let first = FakeTool("files_stat") { _ in
-            Thread.sleep(forTimeInterval: 0.05)
-            return AutopilotToolOutput(content: "ok")
-        }
+        // The gate keeps the first call in flight until the pause is in, whatever the timing.
+        let inFlight = Latch()
+        let first = FakeTool("files_stat", gate: inFlight)
         let second = FakeTool("files_list")
         let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_stat"), Turns.call("files_list"), Turns.finish()]),
                         tools: [first, second])
@@ -274,8 +338,11 @@ import Testing
         await h.until("first running") { first.runs == 1 }
         h.engine.pause(id)
         #expect(h.state(id) == .paused)
-        try? await Task.sleep(for: .milliseconds(150))
+        inFlight.open()
+        await h.until("the call in flight finished") { first.finished == 1 }
+        try? await Task.sleep(for: .milliseconds(50))   // the next turn would start now if the pause did not hold
         #expect(second.runs == 0)
+        #expect(h.model.actRequests.count == 2)
         #expect(h.state(id) == .paused)
         h.engine.resume(id)
         await h.until("done") { h.state(id) == .done(.succeeded) }
@@ -285,6 +352,25 @@ import Testing
 
 /// Budgets (10A.4, 10A.7 item 9).
 @MainActor @Suite struct BudgetTests {
+    /// The Settings pane writes the budgets under these exact names (QalmAutopilotUITests
+    /// `theBudgetControlsWriteTheNamesTheEngineReads`); the engine must read the same ones.
+    @Test func budgetsComeFromTheSharedSettingNames() async {
+        let list = FakeTool("files_list")
+        let h = Harness(model: TestModel([Turns.plan()], whenExhausted: { _ in
+            ScriptedAutopilotModel.toolTurn("files_list", [:])
+        }), tools: [list])
+        h.settings.set(SettingKey<Int>("autopilot.budget.toolRounds", default: 0), 6)
+        h.settings.set(SettingKey<Double>("autopilot.budget.activeSeconds", default: 0), 600)
+        h.settings.set(SettingKey<Double>("autopilot.budget.taskUSD", default: 0), 2)
+        h.settings.set(SettingKey<Double>("autopilot.budget.dailyUSD", default: 0), 20)
+        #expect(h.engine.budgetRounds == 6 && h.engine.budgetSeconds == 600)
+        #expect(h.engine.budgetTaskUSD == 2 && h.engine.budgetDailyUSD == 20)
+        let id = await h.startApproved()
+        await h.until("budget pause") { h.state(id) == .awaitingUser(.budget) }
+        #expect(h.snapshot(id)?.toolRounds == 6)
+        h.engine.stop(id)
+    }
+
     @Test func aLoopingModelPausesAtTwentyFiveRoundsAndCostMatchesUsage() async {
         let list = FakeTool("files_list")
         let model = TestModel([Turns.plan()], whenExhausted: { _ in
@@ -300,7 +386,7 @@ import Testing
         #expect(snap.pending?.prompt == "Continue for 10 more steps?")
 
         // Cost = sum of usage x the price table, per model.
-        let prices = PriceTable.defaults
+        let prices = AutopilotPriceTable.defaults
         let act = h.model.actRequests.count
         let plan = prices.cost(of: Usage(inputTokens: 100, outputTokens: 20), model: "claude-opus-5-5")
         let loop = prices.cost(of: Usage(inputTokens: 1000, outputTokens: 200, cacheReadInputTokens: 5000, cacheCreationInputTokens: 300),

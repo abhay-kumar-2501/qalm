@@ -27,36 +27,6 @@ public struct ScriptInspector: Sendable {
         })
 }
 
-/// "Run a saved Autopilot task" (10B.3) goes through Core's `AutopilotControlling`, not a verb:
-/// nobody else registers `autopilot.runSaved`, and the engine may not own verbs. It is treated
-/// like a verb everywhere (listed in the editor, classed `outward`, described by Test run), so it
-/// always needs the rule's trust confirmation; inside the run every Autopilot confirmation of
-/// 10A.5 still applies because the task is submitted, planned and approved by Autopilot itself.
-enum AutopilotAction {
-    static let id = "autopilot.runSaved"
-
-    @MainActor static func verb(context: AppContext) -> Verb {
-        Verb(id: id, title: "Run Autopilot task", feature: .autopilot,
-             parameters: [VerbParameter(name: "task", title: "Task", kind: .text)],
-             effect: .outward,
-             describe: { params in
-                 "Would ask Autopilot to: \(params["task"]?.text ?? "") (Autopilot still asks before risky steps)"
-             },
-             run: { params, _ in
-                 guard let task = params["task"]?.text, !task.trimmingCharacters(in: .whitespaces).isEmpty else {
-                     return .failed("the task is empty")
-                 }
-                 let autopilot = context.autopilot
-                 let taskID = autopilot.submit(instruction: task)
-                 if let snapshot = autopilot.tasks.first(where: { $0.id == taskID }), snapshot.state.isFinished {
-                     return .failed(snapshot.summary ?? "Autopilot could not start the task")
-                 }
-                 autopilot.approvePlan(taskID)
-                 return .done("Autopilot task started")
-             })
-    }
-}
-
 public enum EnableResult: Equatable {
     case enabled
     /// The rule needs the trust sheet (or "ask every time") first.
@@ -116,10 +86,16 @@ extension AutomationEngine {
     public func update(_ edited: Rule) {
         guard let index = rules.firstIndex(where: { $0.id == edited.id }) else { return }
         var rule = edited
-        if let trust = rule.trust, trust.hash != rule.trustHash(scriptDigests: scriptDigests(of: rule)) {
-            rule.trust = nil
+        if rule.trust != nil {
+            switch trustVerdict(rule) {
+            case .trusted: break
+            case .untrusted: rule.trust = nil
+            case .unverifiable:
+                // Its script cannot be read now: trust stays unless something besides the script changed.
+                if rules[index].trustHash(scriptDigests: []) != rule.trustHash(scriptDigests: []) { rule.trust = nil }
+            }
         }
-        if rule.enabled, requiresTrust(rule), rule.confirm == .none, !isTrusted(rule) { rule.enabled = false }
+        if rule.enabled, requiresTrust(rule), rule.confirm == .none, trustVerdict(rule) == .untrusted { rule.enabled = false }
         rules[index] = rule
         persist()
         reconcile()
@@ -163,7 +139,7 @@ extension AutomationEngine {
             }
             return .needsSetup(problems)
         }
-        if requiresTrust(rule), rule.confirm == .none, !isTrusted(rule) { return .needsTrust }
+        if requiresTrust(rule), rule.confirm == .none, trustVerdict(rule) == .untrusted { return .needsTrust }
         rules[index].enabled = true
         persist()
         reconcile()
@@ -174,6 +150,8 @@ extension AutomationEngine {
     @discardableResult
     public func trust(_ id: String) -> EnableResult {
         guard let index = rules.firstIndex(where: { $0.id == id }) else { return .notFound }
+        // Trust binds to the script's content: there is nothing to trust while it cannot be read.
+        if hasUnresolvedScript(rules[index]) { return .needsSetup(["Its script cannot be found (the Launcher must be on)"]) }
         rules[index].trust = Trust(hash: rules[index].trustHash(scriptDigests: scriptDigests(of: rules[index])), date: now())
         persist()
         return setEnabled(id, true)
@@ -197,27 +175,58 @@ extension AutomationEngine {
         }
     }
 
-    public func isTrusted(_ rule: Rule) -> Bool {
-        guard let trust = rule.trust else { return false }
-        return trust.hash == rule.trustHash(scriptDigests: scriptDigests(of: rule))
+    public func isTrusted(_ rule: Rule) -> Bool { trustVerdict(rule) == .trusted }
+
+    /// Whether the user's trust still covers the rule. `unverifiable`: the rule has trust, a script
+    /// it runs cannot be resolved right now (the Launcher is off, or the file is gone) and the
+    /// hash differs only for that reason; the rule cannot run, but its trust is neither withdrawn
+    /// nor is the rule switched off.
+    public enum TrustVerdict: Equatable { case trusted, untrusted, unverifiable }
+
+    public func trustVerdict(_ rule: Rule) -> TrustVerdict {
+        guard let trust = rule.trust else { return .untrusted }
+        if trust.hash == rule.trustHash(scriptDigests: scriptDigests(of: rule)) { return .trusted }
+        return hasUnresolvedScript(rule) ? .unverifiable : .untrusted
     }
 
-    /// SHA-256 of every script file the rule runs. Script verbs are those that take a file.
+    func hasUnresolvedScript(_ rule: Rule) -> Bool {
+        rule.actions.contains { $0.verb == "launcher.runScript" && scriptFile(of: $0) == nil }
+    }
+
+    /// The file `launcher.runScript` runs for an action: its `script` parameter is a script's name,
+    /// resolved by the Launcher through `AppContext.scriptResolver`. Nil when it names nothing.
+    func scriptFile(of action: ActionSpec) -> URL? {
+        guard action.verb == "launcher.runScript", case .text(let name)? = action.params["script"] else { return nil }
+        return context.scriptResolver?.scriptFileURL(named: name)
+    }
+
+    /// SHA-256 of the script file behind every `launcher.runScript` action, in action order. A name
+    /// that resolves to no file digests as unresolved, so trust ends when a file appears or goes.
     func scriptDigests(of rule: Rule) -> [String] {
-        var digests: [String] = []
-        for action in rule.actions where action.verb == "launcher.runScript" {
-            for key in action.params.keys.sorted() {
-                if case .file(let url) = action.params[key] { digests.append(scripts.digest(url)) }
-            }
+        rule.actions.filter { $0.verb == "launcher.runScript" }.map { action in
+            scriptFile(of: action).map(cachedDigest) ?? "unresolved"
         }
-        return digests
+    }
+
+    /// `scripts.digest` for `url`, reused while the file's modification date and size are unchanged.
+    private func cachedDigest(_ url: URL) -> String {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        guard let modified = attributes?[.modificationDate] as? Date, let size = (attributes?[.size] as? NSNumber)?.intValue else {
+            return scripts.digest(url)
+        }
+        if let hit = digestCache[url.path], hit.modified == modified, hit.size == size { return hit.digest }
+        let digest = scripts.digest(url)
+        digestCache[url.path] = CachedDigest(modified: modified, size: size, digest: digest)
+        return digest
     }
 
     func withdrawInvalidTrust() {
         var changed = false
         for index in rules.indices where rules[index].enabled {
             let rule = rules[index]
-            if requiresTrust(rule), rule.confirm == .none, !isTrusted(rule) {
+            // Only a rule whose trust is gone or whose resolved script changed is switched off; one whose
+            // script cannot be resolved now (Launcher off) keeps its trust and is skipped when it fires.
+            if requiresTrust(rule), rule.confirm == .none, trustVerdict(rule) == .untrusted {
                 rules[index].enabled = false
                 changed = true
             }
@@ -296,7 +305,13 @@ extension AutomationEngine {
            context.permissions.status(permission) != .granted {
             return .needsPermission(Self.permissionName(permission))
         }
-        if requiresTrust(rule), rule.confirm == .none, !isTrusted(rule) { return .needsTrust }
+        if requiresTrust(rule), rule.confirm == .none {
+            switch trustVerdict(rule) {
+            case .trusted: break
+            case .untrusted: return .needsTrust
+            case .unverifiable: return .unavailable("its script cannot be found")
+            }
+        }
         if let at = rateLimitedAt[rule.id], now().timeIntervalSince(at) < 600 { return .rateLimited }
         return .active
     }
@@ -326,16 +341,11 @@ extension AutomationEngine {
         sensors.catalog.sorted { $0.id < $1.id }
     }
 
-    /// The verbs of every feature that is on, plus "Run Autopilot task".
+    /// The verbs of every feature that is on (including `autopilot.runSaved` while Autopilot is on).
     public func availableActions() -> [ActionEntry] {
-        var entries = context.verbs.all.map {
+        context.verbs.all.map {
             ActionEntry(id: $0.id, title: $0.title, parameters: $0.parameters, effect: $0.effect([:]))
         }
-        if !entries.contains(where: { $0.id == AutopilotAction.id }) {
-            let verb = AutopilotAction.verb(context: context)
-            entries.append(ActionEntry(id: verb.id, title: verb.title, parameters: verb.parameters, effect: .outward))
-        }
-        return entries
     }
 
     // MARK: Import and export

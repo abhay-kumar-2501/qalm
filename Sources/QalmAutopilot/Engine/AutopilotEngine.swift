@@ -17,6 +17,10 @@ import QalmCore
     private var nextObserverID: UInt64 = 0
     private var lifecycleInstalled = false
     let inspector: CallInspector
+    /// Queued and running tasks, for housekeeping off the main actor.
+    let liveTasks = LiveTaskIDs()
+    /// The most recent log pruning, so a caller (or a test) can await it rather than poll.
+    var lastPruning: Task<[String], Never>?
 
     public init(environment: AutopilotEnvironment) {
         env = environment
@@ -25,11 +29,18 @@ import QalmCore
 
     // MARK: - AutopilotControlling
 
-    public func submit(instruction: String) -> TaskID {
+    public func submit(instruction: String) -> TaskID { submit(instruction: instruction, originApp: nil) }
+
+    /// Queues a task and records the app it was typed in front of; every tool call of the task
+    /// gets it (`frontmost_document`).
+    public func submit(instruction: String, originApp: AutopilotTaskOrigin?) -> TaskID {
         let id = TaskID()
         let record = makeRecord(id: id, instruction: instruction)
+        record.originApp = originApp
         records.append(record)
-        record.log.write("instruction", ["instruction": .string(instruction)])
+        liveTasks.insert(id)
+        record.log.write("instruction", ["instruction": .string(instruction),
+                                         "origin_app": originApp.map { .string($0.bundleID ?? "pid \($0.pid)") } ?? .null])
         let queued = records.filter { $0.state == .queued }.count
         if queued > Self.maxQueued {
             finalize(record, .failed, summary: "Autopilot already has \(Self.maxQueued) tasks queued. Try again when one finishes.")
@@ -148,6 +159,13 @@ import QalmCore
     /// The audit log of a task, for the panel's step log and export.
     public func auditRecords(_ id: TaskID) -> [[String: JSON]] { record(id)?.log.records() ?? [] }
 
+    /// The typed step log (Core), built from the audit log. The file is read off the main actor;
+    /// a task no longer in memory is read from its folder while the log is kept.
+    public func stepLog(for id: TaskID) async -> [AutopilotStepLogEntry] {
+        let log = record(id)?.log ?? env.auditStore.log(for: id)
+        return await Task.detached(priority: .utility) { AuditStepLog.entries(from: log.records()) }.value
+    }
+
     // MARK: - Records and state
 
     func record(_ id: TaskID) -> TaskRecord? { records.first { $0.id == id } }
@@ -156,10 +174,16 @@ import QalmCore
         TaskRecord(id: id, instruction: instruction,
                    journal: UndoJournal(fileURL: env.auditStore.journalURL(for: id)),
                    log: env.auditStore.log(for: id, now: env.now),
-                   maxRounds: env.settings.get(AutopilotSettings.maxRounds),
-                   maxActiveSeconds: env.settings.get(AutopilotSettings.maxActiveSeconds),
-                   maxUSD: env.settings.get(AutopilotSettings.maxTaskUSD))
+                   maxRounds: budgetRounds,
+                   maxActiveSeconds: budgetSeconds,
+                   maxUSD: budgetTaskUSD)
     }
+
+    // The budgets from Settings, clamped to the ranges the pane offers.
+    var budgetRounds: Int { env.settings.get(.autopilotToolRounds).clamped(to: AutopilotSettingRanges.toolRounds) }
+    var budgetSeconds: Double { env.settings.get(.autopilotActiveSeconds).clamped(to: AutopilotSettingRanges.activeSeconds) }
+    var budgetTaskUSD: Double { env.settings.get(.autopilotTaskUSD).clamped(to: AutopilotSettingRanges.taskUSD) }
+    var budgetDailyUSD: Double { env.settings.get(.autopilotDailyUSD).clamped(to: AutopilotSettingRanges.dailyUSD) }
 
     func publish() {
         // Keep the finished list bounded.
@@ -213,13 +237,17 @@ import QalmCore
         r.snapshot.canUndo = !r.journal.isEmpty
         r.snapshot.currentActivity = nil
         r.snapshot.state = .done(outcome)
+        liveTasks.remove(r.id)
         r.log.write("finished", ["outcome": .string(outcome.rawValue), "summary": .string(summary),
                                  "cost_usd": .double(r.snapshot.costUSD), "rounds": .int(Int64(r.snapshot.toolRounds)),
                                  "elapsed_s": .double(r.snapshot.elapsed)])
         if let w = r.waiter { r.waiter = nil; w.resume(returning: .decline) }
         if let w = r.pauseWaiter { r.pauseWaiter = nil; w.resume() }
         publish()
-        if pumpNext { pump() }
+        if pumpNext {
+            pump()
+            pruneLogs()
+        }
     }
 
     /// Starts the oldest queued task when none is active.
@@ -290,14 +318,13 @@ import QalmCore
 
     private func start(_ r: TaskRecord) {
         r.userApp = env.frontmostApp()
-        let roots = AutopilotSettings.resolvedRoots(env.settings.get(AutopilotSettings.allowedRoots))
+        let roots = AutopilotRoots.resolved(env.settings.get(.autopilotAllowedRoots))
         r.system = Prompts.actSystem(roots: roots, today: env.now())
         buildToolList(r)
         r.messages = [["role": "user", "content": .string(r.snapshot.instruction)]]
         r.snapshot.startedAt = env.now()
         startActiveClock(r)
         setState(r, .planning)
-        env.auditStore.prune(now: env.now(), keep: [r.id.rawValue])
         r.runner = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.runLoop(r)
@@ -327,7 +354,7 @@ import QalmCore
     }
 
     var visionAvailable: Bool {
-        env.screenRecordingGranted() && !env.settings.get(AutopilotSettings.neverSendScreenshots)
+        env.screenRecordingGranted() && !env.settings.get(.autopilotNeverSendScreenshots)
     }
 
     private func engineTools() -> [any EngineTool] {
@@ -477,7 +504,7 @@ import QalmCore
     }
 
     private func account(_ r: TaskRecord, usage: Usage, purpose: AutopilotModelRequest.Purpose) {
-        let cost = env.settings.get(AutopilotSettings.prices).cost(of: usage, model: modelID(for: purpose))
+        let cost = env.settings.get(.autopilotPriceTable).cost(of: usage, model: modelID(for: purpose))
         r.snapshot.usage = r.snapshot.usage + usage
         r.snapshot.costUSD += cost
         r.snapshot.elapsed = r.elapsed(now: env.now())
@@ -526,7 +553,7 @@ import QalmCore
             return String(format: "It has cost $%.2f of its $%.2f budget.", r.snapshot.costUSD, r.maxUSD)
         }
         let daily = env.settings.get(AutopilotSettings.dailySpend)
-        let cap = env.settings.get(AutopilotSettings.maxDailyUSD) + r.dailyExtraUSD
+        let cap = budgetDailyUSD + r.dailyExtraUSD
         if daily.day == DailySpend.dayKey(for: env.now()), daily.usd >= cap {
             return String(format: "Autopilot has spent $%.2f today (limit $%.2f).", daily.usd, cap)
         }
@@ -534,12 +561,12 @@ import QalmCore
     }
 
     private func extendBudgets(_ r: TaskRecord) {
-        let fraction = Double(AutopilotSettings.extraRounds) / Double(max(1, env.settings.get(AutopilotSettings.maxRounds)))
+        let fraction = Double(AutopilotSettings.extraRounds) / Double(budgetRounds)
         r.maxRounds = max(r.maxRounds, r.snapshot.toolRounds) + AutopilotSettings.extraRounds
-        r.maxActiveSeconds = max(r.maxActiveSeconds, r.elapsed(now: env.now())) + fraction * env.settings.get(AutopilotSettings.maxActiveSeconds)
-        r.maxUSD = max(r.maxUSD, r.snapshot.costUSD) + fraction * env.settings.get(AutopilotSettings.maxTaskUSD)
+        r.maxActiveSeconds = max(r.maxActiveSeconds, r.elapsed(now: env.now())) + fraction * budgetSeconds
+        r.maxUSD = max(r.maxUSD, r.snapshot.costUSD) + fraction * budgetTaskUSD
         let daily = env.settings.get(AutopilotSettings.dailySpend).usd
-        let cap = env.settings.get(AutopilotSettings.maxDailyUSD)
+        let cap = budgetDailyUSD
         r.dailyExtraUSD = max(r.dailyExtraUSD, daily - cap) + fraction * cap
         r.log.write("budget_extended", ["rounds": .int(Int64(r.maxRounds)), "seconds": .double(r.maxActiveSeconds),
                                         "usd": .double(r.maxUSD)])
@@ -576,4 +603,8 @@ import QalmCore
         case .rememberAndApprove: "rememberAndApprove"
         }
     }
+}
+
+extension Comparable {
+    func clamped(to range: ClosedRange<Self>) -> Self { min(max(self, range.lowerBound), range.upperBound) }
 }

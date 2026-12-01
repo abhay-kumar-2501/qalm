@@ -156,6 +156,19 @@ public enum NetworkTestState: Equatable, Sendable {
     public static let executable = "/usr/bin/networkQuality"
     public static let arguments = ["-c"]
     public static let activityID = "telemetry.networkTest"
+    /// The leaf the test produces (spec 0A), recorded in the hub after each run.
+    public static let metricID: MetricID = "network.quality"
+
+    /// `[download Mbit/s, upload Mbit/s, responsiveness RPM, base RTT ms]`; a missing value ends
+    /// the list there, so every element keeps its position.
+    static func metricValue(_ result: NetworkQualityResult) -> [Double] {
+        var values = [result.downloadMbps, result.uploadMbps]
+        if let rpm = result.responsivenessRPM {
+            values.append(rpm)
+            if let rtt = result.baseRTTMilliseconds { values.append(rtt) }
+        }
+        return values
+    }
 
     public private(set) var state: NetworkTestState = .idle
     public private(set) var results: [NetworkQualityResult] = []
@@ -250,6 +263,9 @@ public enum NetworkTestState: Equatable, Sendable {
             results.insert(stamped, at: 0)
             if results.count > Self.historyLimit { results.removeLast(results.count - Self.historyLimit) }
             state = .idle
+            // Hand the result to the hub (spec 0A: the test produces `network.quality`), so the
+            // drill-down, export, automations and read_telemetry see the latest run too.
+            hub().record([MetricReading(id: Self.metricID, value: .vector(Self.metricValue(stamped)), date: stamped.date)])
             postResult(stamped)
         case .success:
             state = .cancelled

@@ -198,28 +198,7 @@ struct VerbRunTool: AutopilotTool {
 
 // MARK: Named places
 
-public struct AutopilotPlace: Codable, Sendable, Equatable, Identifiable {
-    public enum Kind: String, Codable, Sendable, CaseIterable {
-        case folder, file, url, playlist, app, contact
-    }
-
-    public var name: String
-    public var kind: Kind
-    /// A path, an address, a playlist name or URI, a bundle identifier or an email address.
-    public var target: String
-    public var id: String { name.lowercased() }
-
-    public init(name: String, kind: Kind, target: String) {
-        self.name = name
-        self.kind = kind
-        self.target = target
-    }
-}
-
-public extension SettingKey where Value == [AutopilotPlace] {
-    /// `autopilot.places`: the user-editable alias list (10A.3 Named places).
-    static var autopilotPlaces: SettingKey<[AutopilotPlace]> { SettingKey("autopilot.places", default: []) }
-}
+// `AutopilotPlace` and the `autopilotPlaces` key live in Core.
 
 public enum PlaceResolution: Equatable, Sendable {
     case match(AutopilotPlace)

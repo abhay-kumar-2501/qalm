@@ -130,6 +130,73 @@ import Testing
         #expect(signals == [.none, .fire("Sam's AirPods Pro connected"), .none, .fire("Sam's AirPods Pro connected")])
     }
 
+    /// The strings the real probes in `QalmSensors` emit (`SENSORS` probes: PowerSourcesProbe, ThermalStateProbes,
+    /// DisplayFormat, AudioProbe, SystemAppsProbe, StorageVolumesProbe, BluetoothConnectProbe,
+    /// SystemSleepSessionProbe), not the shapes the engine was first written against.
+    @Test func triggersReadTheProbesRealValueFormats() {
+        let cases: [Case] = [
+            Case(name: "AC after Battery", trigger: Trigger(type: "power.pluggedIn"),
+                 prime: [("power.source", .text("Battery"))], steps: [("power.source", .text("AC"))], expected: [.fire("AC")]),
+            Case(name: "Battery after AC", trigger: Trigger(type: "power.unplugged"),
+                 prime: [("power.source", .text("AC"))], steps: [("power.source", .text("Battery"))], expected: [.fire("Battery")]),
+            Case(name: "Unknown is not unplugged", trigger: Trigger(type: "power.unplugged"),
+                 prime: [("power.source", .text("AC"))], steps: [("power.source", .text("Unknown"))], expected: [.none]),
+            Case(name: "thermal Serious", trigger: Trigger(type: "thermal.reaches", params: ["level": .string("serious")]),
+                 prime: [("thermal.state", .text("Nominal"))], steps: [("thermal.state", .text("Fair")), ("thermal.state", .text("Serious"))],
+                 expected: [.none, .fire("Serious")]),
+            Case(name: "display none then one", trigger: Trigger(type: "display.externalConnected"),
+                 prime: [("display.external.list", .text("None connected"))],
+                 steps: [("display.external.list", .text("1 · LG UltraFine 3840 × 2160 @ 60 Hz"))],
+                 expected: [.fire("1 · LG UltraFine 3840 × 2160 @ 60 Hz")]),
+            Case(name: "display one then none", trigger: Trigger(type: "display.externalDisconnected"),
+                 prime: [("display.external.list", .text("2 · A 1920 × 1080; B 2560 × 1440 (looks like 1280 × 720) @ 60 Hz"))],
+                 steps: [("display.external.list", .text("None connected"))], expected: [.fire("None connected")]),
+            Case(name: "audio devices comma-joined", trigger: Trigger(type: "audio.outputConnected", params: ["name": .string("AirPods")]),
+                 prime: [("audio.devices", .text("MacBook Pro Speakers, MacBook Pro Microphone"))],
+                 steps: [("audio.devices", .text("MacBook Pro Speakers, MacBook Pro Microphone, Sam's AirPods Pro"))],
+                 expected: [.fire("Sam's AirPods Pro")]),
+            Case(name: "app launched in the count-prefixed list", trigger: Trigger(type: "app.launched", params: ["app": .string("Xcode")]),
+                 prime: [("system.runningApps", .text("2 apps: Finder, Safari"))],
+                 steps: [("system.runningApps", .text("3 apps: Finder, Safari, Xcode"))], expected: [.fire("Xcode")]),
+            Case(name: "a changed count alone is not a launch", trigger: Trigger(type: "app.launched"),
+                 prime: [("system.runningApps", .text("2 apps: Finder, Safari"))],
+                 steps: [("system.runningApps", .text("2 apps: Finder, Safari")), ("system.runningApps", .text("1 app: Finder"))],
+                 expected: [.none, .none]),
+            Case(name: "app quit", trigger: Trigger(type: "app.quit", params: ["app": .string("Safari")]),
+                 prime: [("system.runningApps", .text("2 apps: Finder, Safari"))],
+                 steps: [("system.runningApps", .text("1 app: Finder"))], expected: [.fire("Safari")]),
+            Case(name: "the +N more tail is not an app", trigger: Trigger(type: "app.launched"),
+                 prime: [("system.runningApps", .text("27 apps: A, B, +2 more"))],
+                 steps: [("system.runningApps", .text("28 apps: A, B, +3 more"))], expected: [.none]),
+            Case(name: "volume mounted", trigger: Trigger(type: "storage.mounted"),
+                 prime: [("storage.volumes", .text("Macintosh HD (245 GB)"))],
+                 steps: [("storage.volumes", .text("Macintosh HD (245 GB) · Backup (1 TB)"))], expected: [.fire("Backup")]),
+            Case(name: "volume unmounted", trigger: Trigger(type: "storage.unmounted", params: ["name": .string("Backup")]),
+                 prime: [("storage.volumes", .text("Macintosh HD (245 GB) · Backup (1 TB)"))],
+                 steps: [("storage.volumes", .text("Macintosh HD (245 GB)"))], expected: [.fire("Backup")]),
+            Case(name: "sleep", trigger: Trigger(type: "system.sleep"),
+                 prime: [("system.sleepState", .text("Awake"))], steps: [("system.sleepState", .text("Asleep"))], expected: [.fire("Asleep")]),
+            Case(name: "display off is neither asleep nor awake", trigger: Trigger(type: "system.sleep"),
+                 prime: [("system.sleepState", .text("Awake"))], steps: [("system.sleepState", .text("Display off"))], expected: [.none]),
+            Case(name: "wake", trigger: Trigger(type: "system.wake"),
+                 prime: [("system.sleepState", .text("Asleep"))], steps: [("system.sleepState", .text("Awake"))], expected: [.fire("Awake")]),
+            Case(name: "AirPods connect event", trigger: Trigger(type: "audio.airpodsConnected"),
+                 prime: [], steps: [("bluetooth.connectEvents", .text("connected: Beats Flex")),
+                                    ("bluetooth.connectEvents", .text("connected: Sam's AirPods Pro")),
+                                    ("bluetooth.connectEvents", .text("disconnected: Sam's AirPods Pro"))],
+                 expected: [.none, .fire("connected: Sam's AirPods Pro"), .none]),
+        ]
+        for c in cases {
+            #expect(run(c.trigger, prime: c.prime, steps: c.steps) == c.expected, Comment(rawValue: c.name))
+        }
+    }
+
+    @Test func calendarValueIsEpochTitleCalendar() throws {
+        let event = try #require(AutomationEngine.parseEvent(.text("1796124000\tStandup\tWork")))
+        #expect(event.start == Date(timeIntervalSince1970: 1_796_124_000) && event.title == "Standup")
+        #expect(AutomationEngine.parseEvent(.text("No events in the next 7 days")) == nil)
+    }
+
     @Test func anEventAlreadyInTheHubAtPrimeTimeDoesNotFire() throws {
         let trigger = Trigger(type: "audio.airpodsConnected")
         let evaluator = try #require(TriggerEvaluator(trigger: trigger))

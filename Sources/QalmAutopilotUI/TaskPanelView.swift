@@ -317,7 +317,7 @@ private struct ResultCard: View {
 private struct StepLog: View {
     let location: TaskLogLocation
     let taskID: TaskID
-    let entries: [TaskLogEntry]
+    let entries: [AutopilotStepLogEntry]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -335,7 +335,7 @@ private struct StepLog: View {
 private struct LogRow: View {
     let location: TaskLogLocation
     let taskID: TaskID
-    let entry: TaskLogEntry
+    let entry: AutopilotStepLogEntry
     @Environment(\.hudRendering) private var rendering
 
     var body: some View {

@@ -127,16 +127,31 @@ public struct AutopilotScope: Sendable, Equatable {
     }
 }
 
+/// The app that was frontmost when the task was typed: what "this document" and "this window"
+/// mean (10A.3 `frontmost_document`). Never qalm itself.
+public struct AutopilotTaskOrigin: Sendable, Equatable, Codable {
+    public var pid: Int32
+    public var bundleID: String?
+
+    public init(pid: Int32, bundleID: String? = nil) {
+        self.pid = pid
+        self.bundleID = bundleID
+    }
+}
+
 /// What a tool gets for one call besides its input.
 public struct AutopilotToolCallContext: Sendable {
     public let taskID: TaskID
     public let scope: AutopilotScope
     public let journal: any UndoJournaling
+    /// The app the task was typed in front of, when the submitter knew it.
+    public let originApp: AutopilotTaskOrigin?
 
-    public init(taskID: TaskID, scope: AutopilotScope, journal: any UndoJournaling) {
+    public init(taskID: TaskID, scope: AutopilotScope, journal: any UndoJournaling, originApp: AutopilotTaskOrigin? = nil) {
         self.taskID = taskID
         self.scope = scope
         self.journal = journal
+        self.originApp = originApp
     }
 }
 
@@ -157,6 +172,11 @@ public protocol AutopilotTool: Sendable {
     /// One sentence in plain words for the plan card, the log and confirmations ("Move 14 files
     /// from Desktop to Desktop/Screenshots/2026-11"). Changes nothing.
     func describe(input: JSON) -> String
+    /// The exact content a confirmation shows for this call, one line each (10A.5: destructive and
+    /// outward confirmations show exactly what will happen or be sent): every recipient, the
+    /// subject and full body of a draft, each source and destination of a move, the input of a
+    /// Shortcut. Changes nothing. Default: `[describe(input:)]`.
+    func previewLines(input: JSON) -> [String]
     /// Runs the call. Never throws: failures are `AutopilotToolOutput.error`. Must honour task
     /// cancellation promptly (Stop: under 500 ms).
     func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput
@@ -165,6 +185,7 @@ public protocol AutopilotTool: Sendable {
 public extension AutopilotTool {
     func effect(for input: JSON) -> ToolEffect { effect }
     func describe(input: JSON) -> String { name }
+    func previewLines(input: JSON) -> [String] { [describe(input: input)] }
 
     /// The definition sent to the Messages API: name, description, strict input schema.
     var definition: JSON {
@@ -361,6 +382,10 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
     /// Queues a task from a typed instruction (or a saved task's text). Planning starts when it
     /// is the task's turn; the plan then waits in `awaitingStart` for `approvePlan`.
     func submit(instruction: String) -> TaskID
+    /// The same, recording the app that was frontmost when the task was typed; the engine passes
+    /// it to every tool call (`AutopilotToolCallContext.originApp`). Default (protocol
+    /// extension): forwards to `submit(instruction:)`.
+    func submit(instruction: String, originApp: AutopilotTaskOrigin?) -> TaskID
     /// Starts the task with its current plan; fixes the scope.
     func approvePlan(_ id: TaskID)
     /// Re-plans with an edited instruction ("…but only PNGs"); back to `planning`.
@@ -374,6 +399,9 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
     /// Undoes the task's journal, newest entry first.
     func undo(_ id: TaskID)
     /// Running, then queued (up to 5), then finished (last 50), newest first within each group.
+    /// The step log of a task (running or finished, while its log is kept), oldest first. Reads
+    /// files off the main actor. Default (protocol extension): empty.
+    func stepLog(for id: TaskID) async -> [AutopilotStepLogEntry]
     var tasks: [AutopilotTaskSnapshot] { get }
     func observe(_ onChange: @escaping @MainActor ([AutopilotTaskSnapshot]) -> Void) -> ObservationToken
 }

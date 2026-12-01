@@ -1,19 +1,6 @@
 import Foundation
 import QalmCore
 
-/// Settings owned by the sensors feature (Settings > Sensors, spec 11.1).
-enum SensorSettings {
-    /// "Undocumented sensors" (default on). Off: probes with `isUndocumented` are never constructed.
-    static let undocumented = SettingKey<Bool>("sensors.undocumented", default: true)
-    /// "Show Wi-Fi network name" (opt-in, needs Location).
-    static let showWiFiName = SettingKey<Bool>("sensors.showWiFiName", default: false)
-    /// "All Bluetooth devices" (opt-in, needs the Bluetooth permission and the plist key).
-    static let allBluetoothDevices = SettingKey<Bool>("sensors.allBluetoothDevices", default: false)
-    /// Telemetry's "Keep history in the background" (default on, spec 4.2 and 4.3). The key is the
-    /// one Telemetry's pane writes; see the Core change requests in the PR.
-    static let backgroundHistory = SettingKey<Bool>("telemetry.keepHistory", default: true)
-}
-
 /// The live sensor hub (spec 4.1). One of the two public things in this target.
 ///
 /// ```
@@ -51,6 +38,7 @@ enum SensorSettings {
     private var probeOfMetric: [MetricID: String] = [:]
     private var metricsOfProbe: [String: [MetricID]] = [:]
     private var eventProbes: Set<String> = []
+    private var onDemandByID: [MetricID: OnDemandRead] = [:]
     private(set) var quarantine: Quarantine?
     /// Probes found `inflight` at launch and quarantined now, until the feature shows its notice.
     private(set) var pendingQuarantineNotice: [String] = []
@@ -93,16 +81,16 @@ enum SensorSettings {
     ]
 
     /// The shell's initializer: the real probes on the "dev.qalm.sensors" queue, the quarantine
-    /// file next to `settings.json`.
-    public convenience init(power: any PowerStateProviding, settings: any SettingsStoring, log: Log) {
+    /// file in `directory` (pass `context.settingsDirectory`), next to `settings.json`.
+    public convenience init(power: any PowerStateProviding, settings: any SettingsStoring, log: Log,
+                            directory: URL) {
         let queue = DispatchQueue(label: "dev.qalm.sensors", qos: .utility)
-        let directory = SettingsStore.defaultDirectory
         self.init(power: power, settings: settings, log: log,
                   factories: ProbeRegistry.all,
                   executor: SerialQueueExecutor(queue: queue),
                   timers: DispatchTimerScheduler(queue: queue),
                   quarantine: { Quarantine(directory: directory) },
-                  force: nil)
+                  force: nil, hardware: HardwareChangeMonitor())
     }
 
     init(power: any PowerStateProviding, settings: any SettingsStoring, log: Log,
@@ -111,7 +99,8 @@ enum SensorSettings {
          clock: @escaping SensorClock = monotonicClock,
          now: @escaping @Sendable () -> Date = { Date() },
          osMajor: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
-         force: (any TrackpadForceProviding)?) {
+         force: (any TrackpadForceProviding)?,
+         hardware: any HardwareChangeObserving = NoHardwareChanges()) {
         self.power = power
         self.settings = settings
         self.log = log
@@ -127,20 +116,23 @@ enum SensorSettings {
         self.force = force ?? LiveTrackpadForce(enabled: Self.readOptions(settings).undocumented, quarantine: { shared.get() })
 
         tokens.append(power.observe { [weak self] in self?.recompute() })
-        for key in [SensorSettings.undocumented, SensorSettings.showWiFiName, SensorSettings.allBluetoothDevices] {
+        for key: SettingKey<Bool> in [.sensorsUndocumented, .sensorsShowWiFiName, .sensorsAllBluetoothDevices] {
             tokens.append(settings.observe(key) { [weak self] _ in self?.optionsChanged() })
         }
-        tokens.append(settings.observe(SensorSettings.backgroundHistory) { [weak self] _ in
+        tokens.append(settings.observe(.telemetryKeepHistory) { [weak self] _ in
             self?.updateBackgroundHistory()
         })
+        // A display or camera connected after launch: discover again, keeping the values and
+        // history of the metrics that are still there.
+        tokens.append(hardware.observe { [weak self] _ in self?.rediscover() })
         rebuild()
         updateBackgroundHistory()
     }
 
     private static func readOptions(_ settings: any SettingsStoring) -> SensorOptions {
-        SensorOptions(undocumented: settings.get(SensorSettings.undocumented),
-                      showWiFiName: settings.get(SensorSettings.showWiFiName),
-                      allBluetoothDevices: settings.get(SensorSettings.allBluetoothDevices))
+        SensorOptions(undocumented: settings.get(.sensorsUndocumented),
+                      showWiFiName: settings.get(.sensorsShowWiFiName),
+                      allBluetoothDevices: settings.get(.sensorsAllBluetoothDevices))
     }
 
     // MARK: SensorHubProviding
@@ -174,6 +166,63 @@ enum SensorSettings {
         }
         deliver(tick, generation: generation)
         return ids.compactMap { latestByID[$0] }
+    }
+
+    public func onDemandRead(_ id: MetricID) -> OnDemandRead? { onDemandByID[id] }
+
+    /// Scheduled probes are read once on the hub's queue, ignoring `minimumInterval`; `.load`
+    /// probes run their slow read on a utility queue so the timers never wait for it.
+    public func refresh(_ ids: Set<MetricID>) async -> [MetricReading] {
+        guard isDiscovered, !isShutDown else { return [] }
+        let known = ids.filter { descriptors[$0] != nil && onDemandByID[$0] != .recorded }
+        guard !known.isEmpty else { return [] }
+        let loadProbes = orderedProbes(for: known.filter { onDemandByID[$0] == .load })
+        let scheduled = orderedProbes(for: known.filter { onDemandByID[$0] != .load })
+            .filter { !loadProbes.contains($0) }
+        let engine = self.engine
+        let executor = self.executor
+        let generation = self.generation
+        if !scheduled.isEmpty {
+            let tick: SensorEngine.Tick = await withCheckedContinuation { continuation in
+                executor.run { continuation.resume(returning: engine.sample(scheduled, fresh: true)) }
+            }
+            deliver(tick, generation: generation)
+        }
+        for probeID in loadProbes {
+            let accepted: [MetricReading] = await withCheckedContinuation { continuation in
+                executor.run {
+                    guard let probe = engine.probeForRequest(probeID) else { return continuation.resume(returning: []) }
+                    DispatchQueue.global(qos: .utility).async {
+                        let raw = probe.readOnDemand()
+                        executor.run { continuation.resume(returning: engine.acceptOnDemand(probeID, raw)) }
+                    }
+                }
+            }
+            deliver(SensorEngine.Tick(readings: accepted), generation: generation)
+        }
+        guard generation == self.generation else { return [] }
+        return known.sorted().compactMap { latestByID[$0] }
+    }
+
+    /// Read on a utility queue and handed back; the hub keeps nothing of it.
+    public func reveal(_ id: MetricID) async -> MetricReading? {
+        guard onDemandByID[id] == .reveal, let probeID = probeOfMetric[id], !isShutDown else { return nil }
+        let engine = self.engine
+        return await withCheckedContinuation { continuation in
+            executor.run {
+                guard let probe = engine.probeForRequest(probeID) else { return continuation.resume(returning: nil) }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let reading = probe.reveal(id)
+                    continuation.resume(returning: reading?.id == id ? reading : nil)
+                }
+            }
+        }
+    }
+
+    public func record(_ readings: [MetricReading]) {
+        let accepted = readings.filter { onDemandByID[$0.id] == .recorded && descriptors[$0.id] != nil }
+        guard !accepted.isEmpty else { return }
+        deliver(SensorEngine.Tick(readings: accepted), generation: generation)
     }
 
     public func observeCatalog(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken {
@@ -242,10 +291,16 @@ enum SensorSettings {
         rebuild()
     }
 
-    /// Drops every probe and discovers again (start, an option changed, "Try again").
-    private func rebuild() {
+    /// Hardware appeared or went away: discovers again without dropping the latest values and
+    /// history of metrics that remain in the catalogue.
+    func rediscover() {
+        rebuild(keepValues: true)
+    }
+
+    /// Drops every probe and discovers again (start, an option changed, "Try again", hardware).
+    private func rebuild(keepValues: Bool = false) {
         guard !isShutDown else { return }
-        teardownProbes()
+        teardownProbes(keepValues: keepValues)
         generation += 1
         let generation = self.generation
         let engine = self.engine
@@ -277,7 +332,11 @@ enum SensorSettings {
             }
         }
         catalogOrder = order
+        // After a rediscovery, values of metrics that went away (an unplugged display) go too.
+        latestByID = latestByID.filter { descriptors[$0.key] != nil }
+        historyStore.retain(Set(descriptors.keys))
         eventProbes = discovery.eventProbes
+        onDemandByID = discovery.onDemand
         isDiscovered = true
         if !discovery.failedSelfTest.isEmpty {
             pendingQuarantineNotice += discovery.failedSelfTest
@@ -290,7 +349,7 @@ enum SensorSettings {
         catalogObservers.values.forEach { $0() }
     }
 
-    private func teardownProbes() {
+    private func teardownProbes(keepValues: Bool = false) {
         for (_, t) in tierTimers { t.timer.cancel() }
         tierTimers.removeAll()
         runningEvents.removeAll()
@@ -302,10 +361,12 @@ enum SensorSettings {
         probeOfMetric.removeAll()
         metricsOfProbe.removeAll()
         eventProbes.removeAll()
+        onDemandByID.removeAll()
         demotions.removeAll()
+        isDiscovered = false
+        guard !keepValues else { return }   // the catalogue observers hear from apply()
         latestByID.removeAll()
         historyStore.removeAll()
-        isDiscovered = false
         if hadCatalog { catalogObservers.values.forEach { $0() } }
     }
 
@@ -317,7 +378,7 @@ enum SensorSettings {
     }
 
     private func updateBackgroundHistory() {
-        let on = settings.get(SensorSettings.backgroundHistory)
+        let on = settings.get(.telemetryKeepHistory)
         if on, backgroundHistoryToken == nil, !isShutDown {
             backgroundHistoryToken = subscribe(Self.backgroundHistoryMetrics, demand: .ambient) { _ in }
         } else if !on, let token = backgroundHistoryToken {

@@ -26,8 +26,9 @@ public enum BalanceGeometry {
     }
 }
 
-/// A centred scale: charging fills to the right, discharging to the left. The calm stand-in for
-/// an attitude indicator.
+/// A centred level: charging fills to the right, discharging to the left. The calm stand-in for an
+/// attitude indicator (BRAND.md 10.8 levels): one continuous capsule on an `inset` bed, filled in
+/// the accent either way (the direction is a word, not a state colour), a hairline at zero.
 struct BalanceGauge: View {
     var value: Double
     var halfRange: Double
@@ -40,29 +41,36 @@ struct BalanceGauge: View {
     var body: some View {
         let a11y = rendering.accessibility
         let span = BalanceGeometry.span(value: value, halfRange: halfRange)
-        let tint: HUDTint = value >= 0 ? .accent : .caution
         VStack(spacing: 6) {
             Canvas { context, size in
-                let h: CGFloat = 8
+                let h = HUDBarGauge.height
                 let y = (size.height - h) / 2
                 let track = CGRect(x: 0, y: y, width: size.width, height: h)
-                context.fill(Path(roundedRect: track, cornerRadius: h / 2), with: .color(HUDColor.divider(a11y)))
-                let fill = CGRect(x: size.width * span.start, y: y, width: max(size.width * (span.end - span.start), 0), height: h)
-                context.fill(Path(roundedRect: fill, cornerRadius: h / 2), with: .color(tint.color))
+                context.fill(Path(roundedRect: track, cornerRadius: h / 2), with: .color(HUDColor.inset))
+                if a11y.increaseContrast {
+                    context.stroke(Path(roundedRect: track, cornerRadius: h / 2), with: .color(HUDColor.hcLine),
+                                   lineWidth: HUDMetrics.hairline)
+                }
+                let width = size.width * (span.end - span.start)
+                if width > 0 {
+                    let fill = CGRect(x: size.width * span.start, y: y, width: max(width, h), height: h)
+                    context.fill(Path(roundedRect: fill, cornerRadius: h / 2), with: .color(HUDColor.accent))
+                }
                 var mid = Path()
                 mid.move(to: CGPoint(x: size.width / 2, y: y - 4))
                 mid.addLine(to: CGPoint(x: size.width / 2, y: y + h + 4))
-                context.stroke(mid, with: .color(HUDColor.secondaryText(a11y)), lineWidth: HUDMetrics.hairline)
+                context.stroke(mid, with: .color(HUDColor.line(a11y)), style: StrokeStyle(lineWidth: HUDMetrics.hairline, lineCap: .round))
             }
             .frame(height: 20)
             HStack {
                 Text(HUDFormat.value(-halfRange, unit: unit, fractionDigits: 0))
                 Spacer()
-                Text(value >= 0 ? positiveWord : negativeWord).foregroundStyle(tint.color)
+                Text(value >= 0 ? positiveWord : negativeWord).foregroundStyle(HUDColor.textSecondary)
                 Spacer()
                 Text(HUDFormat.value(halfRange, unit: unit, fractionDigits: 0))
             }
             .font(HUDFont.micro)
+            .monospacedDigit()
             .foregroundStyle(HUDColor.textTertiary)
         }
         .animation(HUDMotion.resolved(.sweep, for: a11y), value: value)
@@ -72,23 +80,28 @@ struct BalanceGauge: View {
     }
 }
 
-/// The annunciator as a calm grid of quiet lamps: a dot, a label, and ▲ or ✕ when something needs
-/// attention, so colour is never the only signal.
+/// The annunciator as a calm grid of status lights (BRAND.md 10.8): a hollow ring is off, a drop
+/// is on, a drop with one ring is caution, with two rings warning, so state never rests on colour.
+/// The ▲ ✕ glyph is added only with Differentiate Without Colour; VoiceOver reads the state word.
 struct StatusGrid: View {
     var lamps: [AnnunciatorLamp]
     @Environment(\.hudRendering) private var rendering
 
+    static func light(_ lamp: AnnunciatorLamp) -> HUDStatusLight {
+        guard let level = lamp.level else { return HUDStatusLight(lit: false, size: 12) }
+        switch level {
+        case .normal: return HUDStatusLight(rings: 0, tint: .accent, size: 12)
+        case .caution, .warning: return HUDStatusLight(state: level, size: 12)
+        }
+    }
+
     var body: some View {
         let a11y = rendering.accessibility
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 8, alignment: .leading)], alignment: .leading, spacing: 8) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8, alignment: .leading)], alignment: .leading, spacing: 10) {
             ForEach(lamps) { lamp in
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(lamp.isLit ? HUDColor.state(lamp.level ?? .normal) : Color.clear)
-                        .overlay(Circle().strokeBorder(lamp.isLit ? HUDColor.state(lamp.level ?? .normal) : HUDColor.line(a11y),
-                                                       lineWidth: HUDMetrics.hairline))
-                        .frame(width: 8, height: 8)
-                    if let glyph = lamp.level?.glyph, lamp.isLit {
+                    Self.light(lamp)
+                    if a11y.differentiateWithoutColor, lamp.isLit, let glyph = lamp.level?.glyph {
                         Text(glyph).font(HUDFont.micro).foregroundStyle(HUDColor.state(lamp.level ?? .normal))
                     }
                     Text(lamp.label)
@@ -97,20 +110,23 @@ struct StatusGrid: View {
                         .lineLimit(1)
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(lamp.label.capitalized), \(lamp.isLit ? "on" : "off")")
+                .accessibilityLabel("\(lamp.label.capitalized), \(lamp.level.map { $0 == .normal ? "on" : $0.word } ?? "off")")
             }
         }
         .animation(HUDMotion.resolved(.value, for: a11y), value: lamps)
     }
 }
 
-/// A segmented bar with named parts that add up to the whole (memory: app, wired, compressed, cached, free).
+/// The parts of a whole (memory: app, wired, compressed, cached, free) as one continuous capsule
+/// on an `inset` bed (BRAND.md 10.8: no segmented bars). Parts are told apart by the series
+/// colours in their fixed order and by the legend; a part without a colour shows as bed (free).
 struct SegmentedBar: View {
     struct Part: Identifiable, Equatable {
         var id: String
         var label: String
         var value: Double
-        var tint: HUDTint
+        /// nil draws no fill: the part shows as the bed (free space).
+        var color: Color?
     }
     var parts: [Part]
     @Environment(\.hudRendering) private var rendering
@@ -120,20 +136,24 @@ struct SegmentedBar: View {
         let total = max(parts.map(\.value).filter { $0.isFinite && $0 > 0 }.reduce(0, +), 1)
         VStack(alignment: .leading, spacing: 6) {
             GeometryReader { proxy in
-                HStack(spacing: 1) {
+                HStack(spacing: 0) {
                     ForEach(parts) { part in
-                        Rectangle().fill(part.tint.color)
-                            .frame(width: max(proxy.size.width * CGFloat(max(part.value, 0) / total) - 1, 0))
+                        Rectangle().fill(part.color ?? Color.clear)
+                            .frame(width: max(proxy.size.width * CGFloat(max(part.value, 0) / total), 0))
                     }
                     Spacer(minLength: 0)
                 }
+                .background(HUDColor.inset)
+                .clipShape(Capsule())
+                .overlay { if a11y.increaseContrast { Capsule().strokeBorder(HUDColor.hcLine, lineWidth: HUDMetrics.hairline) } }
             }
-            .frame(height: 10)
-            .background(HUDColor.divider(a11y))
+            .frame(height: HUDBarGauge.height)
             HStack(spacing: 10) {
                 ForEach(parts) { part in
                     HStack(spacing: 4) {
-                        Circle().fill(part.tint.color).frame(width: 6, height: 6)
+                        Circle().fill(part.color ?? HUDColor.inset)
+                            .overlay(Circle().strokeBorder(part.color == nil ? HUDColor.line(a11y) : Color.clear, lineWidth: HUDMetrics.hairline))
+                            .frame(width: 6, height: 6)
                         Text(part.label).font(HUDFont.micro).foregroundStyle(HUDColor.textSecondary)
                     }
                 }
@@ -145,7 +165,8 @@ struct SegmentedBar: View {
     }
 }
 
-/// Small vertical bars, one per element of a vector reading (per-core load, cell voltages).
+/// Reeds: one soft, round-capped stem per element of a vector reading (per-core load, cell
+/// voltages), rising from a hairline bed.
 struct VectorBars: View {
     var values: [Double]
     var range: ClosedRange<Double>?
@@ -168,11 +189,11 @@ struct VectorBars: View {
         GeometryReader { proxy in
             HStack(alignment: .bottom, spacing: 2) {
                 ForEach(Array(heights.enumerated()), id: \.offset) { _, h in
-                    Rectangle().fill(tint.color).frame(height: max(proxy.size.height * CGFloat(h), 1))
+                    Capsule().fill(tint.color).frame(maxWidth: 6).frame(height: max(proxy.size.height * CGFloat(h), 2))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-            .background(alignment: .bottom) { Rectangle().fill(HUDColor.divider(a11y)).frame(height: HUDMetrics.hairline) }
+            .background(alignment: .bottom) { Capsule().fill(HUDColor.divider(a11y)).frame(height: HUDMetrics.hairline) }
         }
         .frame(height: 36)
         .animation(HUDMotion.resolved(.value, for: a11y), value: values)

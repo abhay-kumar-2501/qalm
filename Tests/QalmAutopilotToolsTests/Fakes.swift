@@ -63,8 +63,9 @@ final class RecordingJournal: UndoJournaling {
     var all: [UndoEntry] { entries.withLock { $0 } }
 }
 
-func callContext(_ scope: AutopilotScope, journal: RecordingJournal = RecordingJournal(), taskID: TaskID = TaskID()) -> AutopilotToolCallContext {
-    AutopilotToolCallContext(taskID: taskID, scope: scope, journal: journal)
+func callContext(_ scope: AutopilotScope, journal: RecordingJournal = RecordingJournal(), taskID: TaskID = TaskID(),
+                 originApp: AutopilotTaskOrigin? = nil) -> AutopilotToolCallContext {
+    AutopilotToolCallContext(taskID: taskID, scope: scope, journal: journal, originApp: originApp)
 }
 
 // MARK: Fakes
@@ -201,7 +202,18 @@ final class FakeProcesses: ProcessRunning {
 
 struct FakeFrontmost: FrontmostDocumentLocating {
     var answer: FrontmostDocument
-    func document(forPID pid: Int32?) async -> FrontmostDocument { answer }
+    var asked = AskedPIDs()
+    func document(forPID pid: Int32?) async -> FrontmostDocument {
+        asked.record(pid)
+        return answer
+    }
+}
+
+/// The pid each lookup asked for (nil: the frontmost app).
+final class AskedPIDs: Sendable {
+    private let state = Mutex<[Int32?]>([])
+    func record(_ pid: Int32?) { state.withLock { $0.append(pid) } }
+    var all: [Int32?] { state.withLock { $0 } }
 }
 
 @MainActor final class StubSearch {
@@ -226,7 +238,6 @@ extension AutopilotToolOutput {
     let apps = FakeAppleEvents()
     let workspace = FakeWorkspace()
     let processes = FakeProcesses()
-    let origin = TaskOriginTracker()
     let journal = RecordingJournal()
     let verbs = VerbRegistry()
     let settings: SettingsStore
@@ -234,6 +245,7 @@ extension AutopilotToolOutput {
     var searchHits: [FileHit] = []
     var searchPredicates: [String] = []
     var frontmost: FrontmostDocument = .none(reason: "none")
+    let frontmostAsked = AskedPIDs()
     var registry = AutopilotToolRegistry()
     private var realProcesses = false
 
@@ -250,7 +262,7 @@ extension AutopilotToolOutput {
             calendar: calendar, reminders: reminders, contacts: contacts, appleEvents: apps, workspace: workspace,
             processes: realProcesses ? SystemProcessRunner() : processes, trash: trash,
             search: { predicate, _, limit in await hits.search(predicate, limit) },
-            frontmost: FakeFrontmost(answer: frontmost), origin: origin, verbs: VerbBridge(verbs),
+            frontmost: FakeFrontmost(answer: frontmost, asked: frontmostAsked), verbs: VerbBridge(verbs),
             places: PlacesAccess(all: { [settings] in await MainActor.run { settings.get(.autopilotPlaces) } },
                                  save: { [settings] places in await MainActor.run { settings.set(.autopilotPlaces, places) } }),
             mailDrafts: .saveOnly)

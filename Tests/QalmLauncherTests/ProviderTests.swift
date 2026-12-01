@@ -10,14 +10,6 @@ private func app(_ name: String, _ path: String? = nil, id: String? = nil) -> Ap
     AppEntry(name: name, path: path ?? "/Applications/\(name).app", bundleID: id ?? "test.\(name)")
 }
 
-@MainActor func waitUntil(timeout: Duration = .seconds(3), _ condition: @MainActor () -> Bool) async throws {
-    let deadline = ContinuousClock.now.advanced(by: timeout)
-    while !condition() {
-        if ContinuousClock.now > deadline { Issue.record("condition not met in time"); return }
-        try await Task.sleep(for: .milliseconds(10))
-    }
-}
-
 struct RankingTests {
     private let apps = ["Safari", "Safari Technology Preview", "Software Update", "Photo Booth", "System Settings", "Calendar", "Activity Monitor"]
         .map { app($0) }
@@ -78,7 +70,10 @@ struct RankingTests {
     }
 }
 
-@MainActor struct AppIndexTests {
+/// The live query is a `FakeLiveFeed`: the tests await its explicit signals (snapshot handled,
+/// consumer ended) instead of polling with a deadline, which failed whenever another test held
+/// the shared main actor for longer than the deadline. The time limit only bounds a hang.
+@MainActor @Suite(.timeLimit(.minutes(2))) struct AppIndexTests {
     @Test func buildsFromSpotlightHits() {
         let index = AppIndex(fileSearch: MockFileSearch(), scopes: [])
         index.apply([
@@ -97,11 +92,11 @@ struct RankingTests {
         let index = AppIndex(fileSearch: search, scopes: [])
         index.start()
         #expect(search.liveStarted == 1)
-        search.liveContinuations[0].yield([hit("/Applications/Safari.app", name: "Safari")])
-        try await waitUntil { index.apps.count == 1 }
-        search.liveContinuations[0].yield([hit("/Applications/Safari.app", name: "Safari"),
-                                           hit("/Applications/Brand New.app", name: "Brand New")])
-        try await waitUntil { index.apps.count == 2 }
+        await search.liveFeeds[0].send([hit("/Applications/Safari.app", name: "Safari")])
+        #expect(index.apps.count == 1)
+        await search.liveFeeds[0].send([hit("/Applications/Safari.app", name: "Safari"),
+                                        hit("/Applications/Brand New.app", name: "Brand New")])
+        #expect(index.apps.count == 2)
         let provider = AppsProvider(index: index)
         let items = await collect(provider, "brand").first ?? []
         #expect(items.first?.title == "Brand New")
@@ -117,7 +112,8 @@ struct RankingTests {
         #expect(index.isRunning)
         index.stop()
         #expect(!index.isRunning)
-        try await waitUntil { search.liveRunning == 0 }
+        await search.liveFeeds[0].ended()
+        #expect(search.liveRunning == 0)
         #expect(index.apps.isEmpty)
     }
 
@@ -176,9 +172,13 @@ struct RankingTests {
         #expect(await collect(provider(MockFileSearch()), "nothing").isEmpty)
     }
 
-    @Test func cancellingTheConsumerStopsTheWork() async {
+    @Test(.timeLimit(.minutes(2)))
+    func cancellingTheConsumerStopsTheWork() async {
         let search = MockFileSearch()
-        let provider = FilesProvider(fileSearch: search, pasteboardGuard: PasteboardGuard(), debounce: .seconds(5), home: home)
+        // A debounce no stall of the shared main actor can outlast: with 5 s, a test that held
+        // the main actor longer let the debounce run out before the cancel, and the search ran.
+        // A cancel that does not end the debounce now hangs and hits the time limit.
+        let provider = FilesProvider(fileSearch: search, pasteboardGuard: PasteboardGuard(), debounce: .seconds(3600), home: home)
         let task = Task { @MainActor in await collect(provider, "slow") }
         try? await Task.sleep(for: .milliseconds(30))
         task.cancel()
@@ -237,7 +237,8 @@ struct RankingTests {
     }
 }
 
-@MainActor struct LiveQueryWindowTests {
+/// See `AppIndexTests`: explicit signals from `FakeLiveFeed`, no polling deadline.
+@MainActor @Suite(.timeLimit(.minutes(2))) struct LiveQueryWindowTests {
     @Test func closingTheWindowStopsTheQuery() async throws {
         _ = NSApplication.shared
         let search = MockFileSearch()
@@ -248,9 +249,10 @@ struct RankingTests {
         #expect(search.liveStarted == 1)
         #expect(search.liveRunning == 1)
         #expect(windows.openCount == 1)
-        search.liveContinuations[0].yield([hit("/Users/tester/new.pdf")])
+        search.liveFeeds[0].push([hit("/Users/tester/new.pdf")])
         windows.close(query.id)
-        try await waitUntil { search.liveRunning == 0 }
+        await search.liveFeeds[0].ended()
+        #expect(search.liveRunning == 0)
         #expect(windows.openCount == 0)
     }
 
@@ -262,6 +264,7 @@ struct RankingTests {
         windows.open(LiveQuery(name: "B", predicate: "kMDItemDisplayName == \"*b*\"cd"))
         #expect(search.liveRunning == 2)
         windows.closeAll()
-        try await waitUntil { search.liveRunning == 0 }
+        for feed in search.liveFeeds { await feed.ended() }
+        #expect(search.liveRunning == 0)
     }
 }

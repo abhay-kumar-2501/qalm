@@ -30,7 +30,7 @@ func makePublicProbe(_ ids: [MetricID], maxDemand: SampleDemand = .fast, value: 
         let hub = f.hub([ProbeFactory(PublicProbe.self) { _ in makePublicProbe([MetricID("cpu.load.total"), "network.vpn"]) }])
         #expect(hub.load.timedTiers == [.ambient])
         #expect(hub.timerIntervals == [.ambient: 5])
-        f.settings.set(SensorSettings.backgroundHistory, false)
+        f.settings.set(SettingKey<Bool>.telemetryKeepHistory, false)
         #expect(hub.load.timers == 0)
     }
 
@@ -137,10 +137,10 @@ func makePublicProbe(_ ids: [MetricID], maxDemand: SampleDemand = .fast, value: 
         #expect(made.count == 0)
         #expect(hub.catalog.map(\.id) == [cpu])
         #expect(!hub.catalog.contains { $0.source.isUndocumented })
-        f.settings.set(SensorSettings.undocumented, true)
+        f.settings.set(SettingKey<Bool>.sensorsUndocumented, true)
         #expect(made.count == 1)
         #expect(hub.catalog.map(\.id).contains(mem))
-        f.settings.set(SensorSettings.undocumented, false)
+        f.settings.set(SettingKey<Bool>.sensorsUndocumented, false)
         #expect(hub.catalog.map(\.id) == [cpu])           // removed at once
     }
 

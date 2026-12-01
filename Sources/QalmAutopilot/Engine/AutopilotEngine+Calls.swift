@@ -38,7 +38,7 @@ extension AutopilotEngine {
             r.plan = plan
             r.snapshot.plan = plan
             r.stepPointer = 0
-            let skip = env.settings.get(AutopilotSettings.skipPlanCard)
+            let skip = env.settings.get(.autopilotSkipPlanCard)
                 && plan.steps.allSatisfy { $0.tier == .directAPI && !$0.asksConfirmation }
             if skip {
                 r.approved = true
@@ -120,7 +120,7 @@ extension AutopilotEngine {
         guard rawSteps.count <= AutopilotPlan.maxSteps else {
             return .failure(PlanError(text: "The plan has \(rawSteps.count) steps; at most \(AutopilotPlan.maxSteps) are allowed. Merge steps."))
         }
-        let roots = AutopilotSettings.resolvedRoots(env.settings.get(AutopilotSettings.allowedRoots))
+        let roots = AutopilotRoots.resolved(env.settings.get(.autopilotAllowedRoots))
         let rootScope = AutopilotScope(allowedRoots: roots)
         var steps: [AutopilotPlanStep] = []
         var apps = Set<String>()
@@ -189,8 +189,8 @@ extension AutopilotEngine {
     }
 
     func accessPolicy() -> AppAccessPolicy {
-        AppAccessPolicy(userChoices: env.settings.get(AutopilotSettings.appAccess),
-                        deniedOverrides: Set(env.settings.get(AutopilotSettings.deniedAppOverrides)),
+        AppAccessPolicy(userChoices: env.settings.get(.autopilotAppAccess),
+                        deniedOverrides: Set(env.settings.get(.autopilotDeniedAppOverrides)),
                         category: env.appCategory)
     }
 
@@ -250,6 +250,8 @@ extension AutopilotEngine {
             loggedInput = .object(o)
             describe = "Type into a field of \(appName(prep?.app ?? "an app")) (text withheld)"
         }
+        // What a confirmation shows: the exact content of the call (10A.5), never a withheld value.
+        let preview = prep?.handover != nil ? [describe] : tool.previewLines(input: input)
         r.log.write("tool_call", ["name": .string(call.name), "input": loggedInput, "describe": .string(describe),
                                   "tier": .int(Int64(tool.tier.rawValue)), "effect": .string(effect.rawValue),
                                   "verdict": .string(Self.describe(verdict))])
@@ -274,19 +276,19 @@ extension AutopilotEngine {
                                                       details: [describe], choices: ["Act", "Read only", "Open only", "Deny"])
                 let answer = await waitForUser(r, request, state: .awaitingUser(.question))
                 if r.stopped { return .halt }
-                let level: AppAccessLevel = switch answer {
+                let level: AutopilotAppAccessLevel = switch answer {
                 case .choice("Act"), .approve, .rememberAndApprove: .act
                 case .choice("Read only"): .read
                 case .choice("Open only"): .launch
                 default: .deny
                 }
-                var choices = env.settings.get(AutopilotSettings.appAccess)
+                var choices = env.settings.get(.autopilotAppAccess)
                 choices[app] = level
-                env.settings.set(AutopilotSettings.appAccess, choices)
+                env.settings.set(.autopilotAppAccess, choices)
                 r.log.write("app_access", ["app": .string(app), "level": .string(level.rawValue)])
                 verdict = PolicyGate.evaluate(policyCall, scope: plan.scope, access: accessPolicy(), appName: appName)
             case .outOfScope(let reason):
-                let request = AutopilotPendingRequest(reason: .outOfScope, prompt: reason, details: [describe],
+                let request = AutopilotPendingRequest(reason: .outOfScope, prompt: reason, details: preview,
                                                       choices: ["Allow once", "Stop"], tainted: r.taint.isTainted,
                                                       flaggedProvenance: r.taint.flagged(in: input))
                 let answer = await waitForUser(r, request, state: .awaitingUser(.outOfScope))
@@ -307,7 +309,7 @@ extension AutopilotEngine {
                 }
                 return .ok("The user did this step themselves. Continue with the rest of the plan; do not try it again.")
             case .confirm(let reason):
-                var details = [describe] + (prep?.details ?? [])
+                var details = preview + (prep?.details ?? [])
                 if r.taint.isTainted {
                     details.append("This task has read content from: \(r.taint.sources.joined(separator: ", ")).")
                 }
@@ -338,7 +340,7 @@ extension AutopilotEngine {
         if let engineTool {
             result = await engineTool.execute(input: input, state: r.toolState)
         } else {
-            let context = AutopilotToolCallContext(taskID: r.id, scope: plan.scope, journal: r.journal)
+            let context = AutopilotToolCallContext(taskID: r.id, scope: plan.scope, journal: r.journal, originApp: r.originApp)
             result = EngineToolResult(output: await tool.run(input: input, scope: context))
         }
         let ms = env.now().timeIntervalSince(started) * 1000

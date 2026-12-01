@@ -7,11 +7,8 @@ import QalmCore
 /// foreground colour, so the status button draws it in the menu bar's own colour and it follows
 /// light and dark bars.
 enum ReadoutStyle {
-    /// SF Mono 11 pt medium (digits are fixed-width in the monospaced design).
-    /// CORE CHANGE REQUEST: `HUDTheme.typography` has no AppKit font token for the menu bar
-    /// readout. This is the only font defined outside the theme; replace it with the token when
-    /// Core adds one.
-    static var font: NSFont { NSFont.monospacedSystemFont(ofSize: 11, weight: .medium) }
+    /// SF Mono 11 pt medium (digits are fixed-width in the monospaced design), from the theme.
+    static var font: NSFont { HUDFont.menuBarReadout }
 
     /// Side of the single ring glyph used at the `glyph` level.
     static let ringSize: CGFloat = 16

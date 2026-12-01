@@ -6,11 +6,11 @@ import Testing
 
 @MainActor @Suite struct ReadoutFormatterTests {
     private let descriptors = defaultDescriptors()
-    private var defaults: [ReadoutField] {
+    private var defaults: [ReadoutPin] {
         ReadoutDefaults.fields(available: Set(descriptors.keys))
     }
 
-    private func output(_ values: [String: Double], fields: [ReadoutField]? = nil, charging: Bool = false,
+    private func output(_ values: [String: Double], fields: [ReadoutPin]? = nil, charging: Bool = false,
                         compact: Bool = true, colour: Bool = true,
                         level: ReadoutLadder.Level = .full) -> ReadoutOutput {
         ReadoutFormatter.output(fields: fields ?? defaults, descriptors: descriptors,
@@ -100,9 +100,9 @@ import Testing
     }
 
     @Test func formatsGlyphShortLabelAndBare() {
-        let fields = [ReadoutField(metric: "thermal.soc.max", format: .glyph),
-                      ReadoutField(metric: "battery.percent", format: .shortLabel),
-                      ReadoutField(metric: "cpu.load.total", format: .bare)]
+        let fields = [ReadoutPin(metric: "thermal.soc.max", format: .glyph),
+                      ReadoutPin(metric: "battery.percent", format: .shortLabel),
+                      ReadoutPin(metric: "cpu.load.total", format: .bare)]
         let runs = output(["thermal.soc.max": 41, "battery.percent": 82, "cpu.load.total": 7], fields: fields).runs
         #expect(runs[0].text == "T\(HUDFormat.figureSpace)41°C")
         #expect(runs[2].text == "BAT \(HUDFormat.figureSpace)82%")
@@ -114,7 +114,7 @@ import Testing
     }
 
     @Test func fieldsWithoutADescriptorAreSkipped() {
-        let fields = [ReadoutField(metric: "no.such"), ReadoutField(metric: "battery.percent")]
+        let fields = [ReadoutPin(metric: "no.such"), ReadoutPin(metric: "battery.percent")]
         let result = output(sample, fields: fields)
         #expect(result.runs.count == 1)
         #expect(result.text.hasSuffix("82%"))
@@ -152,8 +152,8 @@ import Testing
     // MARK: Ladder levels
 
     @Test func compactLevelDropsGlyphsAndSpaces() {
-        let fields = [ReadoutField(metric: "thermal.soc.max", format: .glyph),
-                      ReadoutField(metric: "battery.percent", format: .shortLabel)]
+        let fields = [ReadoutPin(metric: "thermal.soc.max", format: .glyph),
+                      ReadoutPin(metric: "battery.percent", format: .shortLabel)]
         let values: [String: Double] = ["thermal.soc.max": 41, "battery.percent": 82]
         let full = output(values, fields: fields, compact: false)
         let compact = output(values, fields: fields, compact: false, level: .compact)

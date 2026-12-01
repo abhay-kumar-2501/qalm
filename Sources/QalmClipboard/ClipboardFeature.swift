@@ -22,7 +22,7 @@ import SwiftUI
 
     public convenience init(context: AppContext) {
         self.init(context: context, pasteboard: SystemPasteboard(),
-                  storeDirectory: SettingsStore.defaultDirectory.appendingPathComponent("Clipboard", isDirectory: true))
+                  storeDirectory: context.settingsDirectory.appendingPathComponent("Clipboard", isDirectory: true))
     }
 
     init(context: AppContext, pasteboard: any PasteboardAccess, storeDirectory: URL) {

@@ -133,7 +133,7 @@ struct IslandMenuEdge: Sendable, Equatable {
         let count = entries.count
         nonisolated(unsafe) let installed = entries
         return ObservationToken { [weak self] in
-            islandOnMain {
+            performOnMain {
                 for (nc, token) in installed { nc.removeObserver(token) }
                 self?.observerCount -= count
             }
@@ -146,15 +146,5 @@ struct IslandMenuEdge: Sendable, Equatable {
             return name
         }
         return bundleID.split(separator: ".").last.map(String.init) ?? bundleID
-    }
-}
-
-/// Runs `body` on the main actor: at once on the main thread, else asynchronously (a token may be
-/// released on any thread).
-func islandOnMain(_ body: @escaping @MainActor @Sendable () -> Void) {
-    if Thread.isMainThread {
-        MainActor.assumeIsolated { body() }
-    } else {
-        DispatchQueue.main.async { MainActor.assumeIsolated { body() } }
     }
 }

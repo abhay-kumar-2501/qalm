@@ -46,6 +46,8 @@ import Testing
             switch event {
             case .posted(let a): events.append("posted \(a.id) \(a.title)")
             case .ended(let id): events.append("ended \(id)")
+            case .expired(let id): events.append("expired \(id)")
+            case .surfaceChanged: break
             }
         }
         center.post(activity("a", .ongoing))
@@ -56,7 +58,46 @@ import Testing
         #expect(scheduler.scheduledCount == 1)   // the first clock was cancelled
         scheduler.fireAll()
         #expect(center.current.map(\.id) == ["a"])
-        #expect(events == ["posted a t", "posted audio.volume 30%", "posted audio.volume 40%", "ended audio.volume"])
+        #expect(events == ["posted a t", "posted audio.volume 30%", "posted audio.volume 40%", "expired audio.volume"])
+        _ = token
+    }
+
+    @Test func anExplicitEndIsEndedAndTheClockIsExpired() {
+        let scheduler = ManualScheduler()
+        let center = ActivityCenter(scheduler: scheduler)
+        var events: [String] = []
+        let token = center.observe { event in
+            switch event {
+            case .ended(let id): events.append("ended \(id)")
+            case .expired(let id): events.append("expired \(id)")
+            default: break
+            }
+        }
+        center.post(activity("a", .transient(seconds: 2)))
+        center.post(activity("b", .transient(seconds: 2)))
+        center.end(id: "a")
+        scheduler.fireAll()
+        #expect(events == ["ended a", "expired b"])
+        #expect(center.current.isEmpty)
+        _ = token
+    }
+
+    @Test func surfacesCountPerKindAndNotifyOnlyOnAFlip() {
+        let center = ActivityCenter(scheduler: ManualScheduler())
+        center.setSurface("claude.chat", of: .claude, visible: true)   // before anyone listens: kept
+        #expect(center.visibleSurfaces == [.claude])
+        var events: [String] = []
+        let token = center.observe { event in
+            if case .surfaceChanged(let kind, let visible) = event { events.append("\(kind.rawValue) \(visible)") }
+        }
+        center.setSurface("claude.selection", of: .claude, visible: true)
+        center.setSurface("claude.chat", of: .claude, visible: false)
+        #expect(center.visibleSurfaces == [.claude])
+        center.setSurface("claude.selection", of: .claude, visible: false)
+        center.setSurface("clipboard.history", of: .clipboard, visible: true)
+        center.setSurface("clipboard.history", of: .clipboard, visible: true)
+        #expect(center.visibleSurfaces == [.clipboard])
+        #expect(events == ["claude false", "clipboard true"])
         _ = token
     }
 
@@ -193,3 +234,38 @@ import Testing
 
 /// Mutable box for counting from a `@Sendable` main-actor closure.
 @MainActor final class Counter { var value = 0 }
+
+@Suite struct IslandIdleGlyphTests {
+    @Test func storedStringsFromBeforeMetricsStillDecodeAndMetricsRoundTrip() throws {
+        // `island.leftGlyph` / `island.rightGlyph` were stored as the raw values of the Island's enum.
+        let old = Data(#"["battery","coreBars","none"]"#.utf8)
+        #expect(try JSONDecoder().decode([IslandIdleGlyph].self, from: old) == [.battery, .coreBars, .none])
+        let glyphs: [IslandIdleGlyph] = [.coreBars, .metric("thermal.soc.max")]
+        let data = try JSONEncoder().encode(glyphs)
+        #expect(String(decoding: data, as: UTF8.self) == #"["coreBars","metric:thermal.soc.max"]"#)
+        #expect(try JSONDecoder().decode([IslandIdleGlyph].self, from: data) == glyphs)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode([IslandIdleGlyph].self, from: Data(#"["metric:"]"#.utf8)) }
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode([IslandIdleGlyph].self, from: Data(#"["sparkle"]"#.utf8)) }
+        #expect(IslandIdleGlyph.metric("a.b").metric == "a.b" && IslandIdleGlyph.battery.metric == nil)
+        #expect(SettingKey<IslandIdleGlyph>.islandRightGlyph.name == "island.rightGlyph")
+        #expect(SettingKey<IslandIdleGlyph>.islandRightGlyph.defaultValue == .coreBars)
+        #expect(SettingKey<IslandIdleGlyph>.islandLeftGlyph.defaultValue == .battery)
+    }
+}
+
+@MainActor @Suite struct NavigationTests {
+    @MainActor private final class PanesOnly: AppNavigating {
+        var panes: [SettingsPane] = []
+        func openSettings(_ pane: SettingsPane) { panes.append(pane) }
+        func openOnboarding(at step: OnboardingStep) {}
+    }
+
+    @Test func theDashboardRouteFallsBackToTheTelemetryPane() {
+        let navigator = PanesOnly()
+        navigator.openTelemetryDashboard()
+        #expect(navigator.panes == [.telemetry])
+        let recording = NoAppNavigation()
+        recording.openTelemetryDashboard()
+        #expect(recording.telemetryDashboardRequests == 1 && recording.settingsRequests.isEmpty)
+    }
+}

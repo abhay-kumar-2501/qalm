@@ -49,6 +49,25 @@ import Testing
 
     // MARK: Bar gauge
 
+    @Test func coreBarHeightsAndGroups() {
+        #expect(HUDCoreBars.heights([0, 50, 100, 150, -5, .nan], count: 7, height: 10) == [0, 5, 10, 10, 0, 0, 0])
+        #expect(HUDCoreBars.heights([], count: 0, height: 10).isEmpty)
+        let split = HUDCoreBars.groups(count: 10, performanceCores: 4)
+        #expect(split.performance == 0..<4 && split.efficiency == 4..<10)
+        let unknown = HUDCoreBars.groups(count: 10, performanceCores: nil)
+        #expect(unknown.performance == 0..<10 && unknown.efficiency.isEmpty)
+        #expect(HUDCoreBars.groups(count: 3, performanceCores: 8).performance == 0..<3)
+        #expect(HUDCoreBars.Style.compact.height == 10)
+        #expect(HUDCoreBars.spokenValue([10, 30]) == "2 cores, average 20 percent")
+        #expect(HUDCoreBars.spokenValue([]) == "unknown")
+    }
+
+    @Test func menuBarReadoutFontIsElevenPointMono() {
+        let font = HUDFont.menuBarReadout
+        #expect(font.pointSize == 11)
+        #expect(font.fontDescriptor.symbolicTraits.contains(.monoSpace))
+    }
+
     @Test func barGaugeLitSegments() {
         #expect(HUDBarGauge.litSegments(level: 0) == 0)
         #expect(HUDBarGauge.litSegments(level: 1) == 20)

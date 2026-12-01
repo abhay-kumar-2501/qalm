@@ -45,9 +45,9 @@ struct HistoryRing: Sendable {
 /// (10 minutes at 4 Hz). Vector metrics keep one ring per element, addressed as `"<id>[<n>]"`.
 /// Samples older than 10 minutes are skipped when read.
 @MainActor final class HistoryStore {
-    static let slots = 720
-    static let fastSlots = 2_400
-    static let window: TimeInterval = 600
+    static let slots = MetricHistory.slots
+    static let fastSlots = MetricHistory.fastSlots
+    static let window: TimeInterval = MetricHistory.window
 
     let start: Date
     private let now: @Sendable () -> Date
@@ -60,12 +60,12 @@ struct HistoryRing: Sendable {
 
     /// The ID of one element of a vector metric's history, `cpu.load.perCore[3]`.
     nonisolated static func elementID(_ id: MetricID, _ index: Int) -> MetricID {
-        MetricID("\(id.rawValue)[\(index)]")
+        MetricHistory.elementID(id, index)
     }
 
     func record(_ reading: MetricReading, descriptor: MetricDescriptor) {
         guard descriptor.keepsHistory, reading.quality != .stale else { return }
-        let capacity = descriptor.maxDemand == .fast ? Self.fastSlots : Self.slots
+        let capacity = MetricHistory.capacity(for: descriptor)
         let ms = milliseconds(reading.date)
         switch reading.value {
         case .number(let v):
@@ -89,6 +89,17 @@ struct HistoryRing: Sendable {
     }
 
     func removeAll() { rings.removeAll() }
+
+    /// Drops the rings of metrics not in `ids` (vector elements follow their metric).
+    func retain(_ ids: Set<MetricID>) {
+        rings = rings.filter { key, _ in
+            let raw = key.rawValue
+            if let bracket = raw.firstIndex(of: "["), raw.hasSuffix("]") {
+                return ids.contains(MetricID(String(raw[..<bracket])))
+            }
+            return ids.contains(key)
+        }
+    }
 
     var bytes: Int { rings.values.reduce(0) { $0 + $1.bytes } }
     var bufferCount: Int { rings.count }

@@ -65,7 +65,7 @@ enum ConditionEvaluator {
             case .equal: holds = matches(have, want) || (LeafValue.number(value).map { $0 == Double(want) } ?? false)
             case .notEqual: holds = !matches(have, want)
             case .contains:
-                holds = (LeafValue.items(value) ?? [have]).contains { $0.localizedCaseInsensitiveContains(want) }
+                holds = (LeafValue.items(value, leaf: leaf) ?? [have]).contains { $0.localizedCaseInsensitiveContains(want) }
             case .less, .lessOrEqual, .greater, .greaterOrEqual:
                 if let a = LeafValue.number(value), let b = Double(want) {
                     holds = op == .less ? a < b : op == .lessOrEqual ? a <= b : op == .greater ? a > b : a >= b

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// A finite run of breaths: `count` cycles, each `decay` times as deep as the last, then stillness
@@ -75,6 +76,10 @@ public struct HUDTheme: Sendable {
         public var micro: Font
         public var prose: Font
         public var keycap: Font
+        /// The menu bar readout (spec 8.1) is AppKit text on a status button: SF Mono at this size
+        /// and weight (`HUDFont.menuBarReadout`).
+        public var menuBarReadoutSize: CGFloat
+        public var menuBarReadoutWeight: NSFont.Weight
         public var labelTracking: CGFloat
         public var displayTracking: CGFloat
         public var heroTracking: CGFloat
@@ -190,6 +195,7 @@ public struct HUDTheme: Sendable {
             micro: .system(size: 9, weight: .medium, design: .monospaced),
             prose: .system(size: 13, weight: .regular, design: .default),
             keycap: .system(size: 12, weight: .semibold, design: .rounded),
+            menuBarReadoutSize: 11, menuBarReadoutWeight: .medium,
             labelTracking: 0.3, displayTracking: -0.4, heroTracking: -0.3, microTracking: 0.2,
             labelCase: .lowercase),
         shape: Shape(

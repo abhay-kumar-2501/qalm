@@ -77,6 +77,20 @@ import Testing
         controller.stop()
     }
 
+    @Test func aVisibleSurfaceSilencesItsKindUntilItCloses() {
+        h.activities.setSurface("claude.chat", of: .claude, visible: true)   // open before the Island starts
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(islandActivity("claude.streaming", .claude, .ongoing))
+        h.activities.post(islandActivity("claude.done", .claude, .transient(seconds: 4)))
+        #expect(controller.content.presentation.isIdle)
+        h.activities.setSurface("claude.chat", of: .claude, visible: false)
+        #expect(controller.content.presentation.primary?.id == "claude.streaming")   // the ongoing one returns
+        h.activities.setSurface("claude.chat", of: .claude, visible: true)
+        #expect(controller.content.presentation.isIdle)
+        controller.stop()
+    }
+
     @Test func snapDuringVolumeShowsAfterItThroughTheBus() {
         let controller = h.makeController()
         controller.start()
@@ -246,6 +260,29 @@ import Testing
         controller.fallbackText = "⚡21.6W 41°C 82%"
         #expect(surface.display.plan.right != nil)
         controller.stop()
+    }
+
+    @Test func aPinnedMetricIsTheIdleGlyphAtTheAmbientTier() throws {
+        h.hub.publish("thermal.soc.max", .number(41.23))
+        h.settings.set(.islandRightGlyph, .metric("thermal.soc.max"))   // what Telemetry's "Pin to Island" writes
+        let controller = h.makeController()
+        controller.start()
+        #expect(h.hub.activeDemand(for: "thermal.soc.max") == .ambient)
+        #expect(h.hub.activeDemand(for: "cpu.load.perCore") == nil)       // the core bars are not shown
+        let glyph = try #require(controller.content.metricGlyphs["thermal.soc.max"])
+        #expect(glyph.text.contains("41"))
+        #expect(glyph.state == .normal)
+        let right = try #require(surface.display.plan.right)
+        let before = right.width
+        h.hub.publish("thermal.soc.max", .number(99.5))                  // a new value, same padded width
+        #expect(controller.content.metricGlyphs["thermal.soc.max"]?.text.contains("99") == true)
+        #expect(controller.content.metricGlyphs["thermal.soc.max"]?.text.count == glyph.text.count)   // padded
+        #expect(surface.display.plan.right?.width == before)
+        h.settings.set(.islandRightGlyph, .metric("no.such.metric"))     // a metric the hub lacks: no wing
+        #expect(surface.display.plan.right == nil)
+        #expect(h.hub.activeDemand(for: "thermal.soc.max") == nil)
+        controller.stop()
+        #expect(h.hub.activeSubscriptions.isEmpty)
     }
 
     @Test func quickActionsOfferOnlyRegisteredVerbs() {

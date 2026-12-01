@@ -24,4 +24,5 @@ enum CommandBarLayout {
     static let fieldHeight: CGFloat = 56
     static let rowHeight: CGFloat = 44
     static let listPadding: CGFloat = 6
+    static let footerHeight: CGFloat = 30
 }

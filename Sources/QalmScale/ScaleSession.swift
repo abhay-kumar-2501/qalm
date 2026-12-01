@@ -8,8 +8,6 @@ enum ScaleSettings {
     static let unit = SettingKey<ScaleUnit>("scale.unit", default: .grams)
     /// The over-range limit in raw grams. 300 until the day-1 spike measures saturation.
     static let maxRaw = SettingKey<Double>("scale.maxRaw", default: ScaleConfig().maxRaw)
-    /// Owned by the sensors pane (engineer A); read here only to explain why the scale is relative.
-    static let undocumentedReads = SettingKey<Bool>("sensors.undocumented", default: true)
 }
 
 /// Which engine feeds the panel (9.1).
@@ -332,7 +330,14 @@ public enum ScaleMode: Sendable, Equatable {
 
     // MARK: Calibration
 
+    /// Saves a calibration (nil deletes it). A new one is stamped with the force device's family
+    /// ID and surface (spec 9.5) when the force path reports them.
     public func applyCalibration(_ calibration: ScaleCalibration?) {
+        var calibration = calibration
+        if calibration != nil {
+            if calibration?.deviceFamilyID == nil { calibration?.deviceFamilyID = force.deviceFamilyID }
+            if let surface = force.surface { calibration?.surface = surface.label }
+        }
         self.calibration = calibration
         settings.set(ScaleSettings.calibration, calibration)
         let wasRunning = isOpen
@@ -364,7 +369,7 @@ public enum ScaleMode: Sendable, Equatable {
     public var relativeCaption: String? {
         guard isRelative else { return nil }
         if mode == .pressureEvent {
-            return settings.get(ScaleSettings.undocumentedReads)
+            return settings.get(.sensorsUndocumented)
                 ? "Relative only. The force stream is not available (a macOS update may have changed it)."
                 : "Relative only. Weighing needs undocumented sensors."
         }

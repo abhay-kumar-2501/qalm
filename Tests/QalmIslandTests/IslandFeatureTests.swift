@@ -107,4 +107,15 @@ import Testing
         model.setDisplay(.all)
         #expect(model.display == .all)
     }
+
+    @Test func aPinnedMetricJoinsTheGlyphPickerUnderItsTitle() {
+        let model = IslandSettingsModel(context: h.context)
+        #expect(model.glyphOptions(model.rightGlyph) == [.battery, .coreBars, .none])
+        h.settings.set(.islandRightGlyph, .metric("thermal.soc.max"))
+        #expect(model.rightGlyph == .metric("thermal.soc.max"))
+        #expect(model.glyphOptions(model.rightGlyph) == [.battery, .coreBars, .none, .metric("thermal.soc.max")])
+        #expect(model.title(.metric("thermal.soc.max")) == h.hub.descriptor("thermal.soc.max")?.title)
+        #expect(model.title(.metric("no.such")) == "no.such")
+        #expect(model.title(.coreBars) == "Core bars")
+    }
 }

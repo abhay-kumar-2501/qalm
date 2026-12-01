@@ -56,24 +56,41 @@ struct InspectorView: View {
         fact("SRC", d.source.detail)
         HStack(spacing: 6) {
             HUDChip("Class \(SourceClass(d.source).rawValue)", tint: .primary)
-            HUDChip(MetricPresentation.sourceChip(d.source), tint: d.source.isUndocumented ? .caution : .primary)
+            HUDChip(MetricPresentation.sourceChip(d.source), tint: d.source.isUndocumented ? .muted : .primary)
             if let leafStatus {
                 switch leafStatus {
                 case .verified: HUDChip("Verified", tint: .normal)
-                case .unverified: HUDChip("Unverified", tint: .caution)
+                case .unverified: HUDChip("Unverified", tint: .muted)
                 case .notAvailable: EmptyView()
                 }
             }
-            if metric.reading?.quality == .estimated { HUDChip("Estimated", tint: .caution) }
+            if metric.reading?.quality == .estimated { HUDChip("Estimated", tint: .muted) }
         }
         .fixedSize(horizontal: false, vertical: true)
         fact("RATE", "\(model.rateLabel(for: metric)) · AGE \(model.age(of: metric).map(MetricPresentation.ageLabel) ?? "--")")
-        fact("BUF", "\(model.hub.history(d.id).count)/\(MetricModel.bufferCapacity)")
+        if d.keepsHistory { fact("BUF", "\(model.hub.history(d.id).count)/\(model.hub.historyCapacity(d.id))") }
         if let thresholds = thresholdText(d) { fact("LIMITS", thresholds) }
         if let note = d.note { fact("NOTE", note) }
         HStack(spacing: 8) {
             Button("Copy value") { model.copyFocusedValue() }.buttonStyle(.hudPrimary)
             Button("Copy JSON") { model.copyFocusedJSON() }.buttonStyle(.hudSecondary)
+        }
+        if model.canPinSelection {
+            HStack(spacing: 8) {
+                Button(model.selectionPinnedToReadout ? "Pinned to menu bar" : "Pin to menu bar",
+                       systemImage: model.selectionPinnedToReadout ? "pin.fill" : "pin") { model.toggleReadoutPin() }
+                    .buttonStyle(.hudSecondary)
+                    .accessibilityValue(model.selectionPinnedToReadout ? "Pinned" : "Not pinned")
+                Button(model.selectionPinnedToIsland ? "Pinned to Island" : "Pin to Island",
+                       systemImage: model.selectionPinnedToIsland ? "pin.fill" : "pin") { model.toggleIslandPin() }
+                    .buttonStyle(.hudSecondary)
+                    .accessibilityValue(model.selectionPinnedToIsland ? "Pinned" : "Not pinned")
+            }
+        }
+        if let title = model.onDemandTitle {
+            Button(title) { Task { await model.runOnDemand() } }
+                .buttonStyle(.hudSecondary)
+                .disabled(model.onDemandBusy || model.network.isRunning)
         }
     }
 
@@ -87,6 +104,7 @@ struct InspectorView: View {
     }
 
     private func preciseValue(_ metric: MetricModel) -> String {
+        if let revealed = model.revealedText, model.selection == metric.id { return revealed }
         guard let reading = metric.reading else { return "--" }
         return MetricPresentation.preciseText(reading, descriptor: metric.descriptor)
     }

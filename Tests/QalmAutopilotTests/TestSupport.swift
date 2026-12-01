@@ -63,6 +63,8 @@ final class TestModel: AutopilotModel {
     private let verifyReply: @Sendable (AutopilotModelRequest) -> String
     private let classifyReply: @Sendable (AutopilotModelRequest) -> String
     private let helperRequests = Mutex<[AutopilotModelRequest]>([])
+    private let actLog = Mutex<[AutopilotModelRequest]>([])
+    let changes = Listeners()
 
     init(_ steps: [ScriptedAutopilotModel.Step],
          whenExhausted: (@Sendable (AutopilotModelRequest) -> AutopilotModelTurn)? = nil,
@@ -76,12 +78,16 @@ final class TestModel: AutopilotModel {
         classifyReply = classify
     }
 
-    var actRequests: [AutopilotModelRequest] { script.requests }
+    /// Recorded (and signalled) before the script plays the step, so a test can wait for the
+    /// request of a `.hang` step, which never returns.
+    var actRequests: [AutopilotModelRequest] { actLog.withLock { $0 } }
     var helpers: [AutopilotModelRequest] { helperRequests.withLock { $0 } }
 
     func turn(_ request: AutopilotModelRequest) async throws -> AutopilotModelTurn {
         switch request.purpose {
         case .act:
+            actLog.withLock { $0.append(request) }
+            changes.signal()
             return try await script.turn(request)
         case .verify:
             helperRequests.withLock { $0.append(request) }
@@ -95,7 +101,7 @@ final class TestModel: AutopilotModel {
 
 // MARK: - Tools
 
-/// A configurable tier 1 tool that counts its runs.
+/// A configurable tier 1 tool that counts its runs and signals each run, finish and cancel.
 final class FakeTool: AutopilotTool {
     let name: String
     let description = "A test tool."
@@ -104,32 +110,121 @@ final class FakeTool: AutopilotTool {
     let effect: ToolEffect
     private let output: @Sendable (JSON) -> AutopilotToolOutput
     private let hangs: Bool
-    private let state = Mutex<(runs: Int, inputs: [JSON], cancelled: Bool)>((0, [], false))
+    private let gate: Latch?
+    private let preview: (@Sendable (JSON) -> [String])?
+    private let state = Mutex<(runs: Int, finished: Int, inputs: [JSON], cancelled: Bool)>((0, 0, [], false))
+    let changes = Listeners()
 
-    init(_ name: String, effect: ToolEffect = .read, tier: AutopilotTier = .directAPI, hangs: Bool = false,
-         output: @escaping @Sendable (JSON) -> AutopilotToolOutput = { _ in AutopilotToolOutput(content: "ok") }) {
+    /// `hangs`: runs until its task is cancelled (a long operation that honours the stop).
+    /// `gate`: holds each run, ignoring cancellation, until the test opens it (an operation in
+    /// progress that completes whatever happens); then `output` runs.
+    init(_ name: String, effect: ToolEffect = .read, tier: AutopilotTier = .directAPI, hangs: Bool = false, gate: Latch? = nil,
+         output: @escaping @Sendable (JSON) -> AutopilotToolOutput = { _ in AutopilotToolOutput(content: "ok") },
+         preview: (@Sendable (JSON) -> [String])? = nil) {
         self.name = name
         self.effect = effect
         self.tier = tier
         self.hangs = hangs
+        self.gate = gate
+        self.preview = preview
         self.output = output
     }
 
     var runs: Int { state.withLock { $0.runs } }
+    /// Runs that returned their output.
+    var finished: Int { state.withLock { $0.finished } }
     var inputs: [JSON] { state.withLock { $0.inputs } }
     var sawCancellation: Bool { state.withLock { $0.cancelled } }
 
     func describe(input: JSON) -> String { "\(name) \(input.encodedString)" }
+    func previewLines(input: JSON) -> [String] { preview?(input) ?? [describe(input: input)] }
 
     func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput {
         state.withLock { $0.runs += 1; $0.inputs.append(input) }
+        changes.signal()
+        if let gate { await gate.wait() }
         if hangs {
-            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+            let cancelled = Latch()
+            await withTaskCancellationHandler { await cancelled.wait() } onCancel: { cancelled.open() }
             state.withLock { $0.cancelled = true }
+            changes.signal()
             return .error("cancelled")
         }
-        return output(input)
+        let result = output(input)
+        state.withLock { $0.finished += 1 }
+        changes.signal()
+        return result
     }
+}
+
+// MARK: - Signals
+
+/// A one-way latch: `wait()` returns once `open()` was called (at once if it already was). It
+/// ignores cancellation.
+final class Latch: Sendable {
+    private let state = Mutex<(open: Bool, waiters: [CheckedContinuation<Void, Never>])>((false, []))
+
+    var isOpen: Bool { state.withLock { $0.open } }
+
+    func open() {
+        let waiters = state.withLock { s in
+            s.open = true
+            defer { s.waiters = [] }
+            return s.waiters
+        }
+        waiters.forEach { $0.resume() }
+    }
+
+    func wait() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let isOpen = state.withLock { s in
+                if !s.open { s.waiters.append(c) }
+                return s.open
+            }
+            if isOpen { c.resume() }
+        }
+    }
+}
+
+/// A change counter that waiters sleep on: `signal()` bumps it and wakes them. A waiter that
+/// read the generation before checking its condition cannot miss a change.
+final class Changes: Sendable {
+    private let state = Mutex<(generation: Int, waiters: [CheckedContinuation<Void, Never>])>((0, []))
+
+    var generation: Int { state.withLock { $0.generation } }
+
+    func signal() {
+        let waiters = state.withLock { s in
+            s.generation += 1
+            defer { s.waiters = [] }
+            return s.waiters
+        }
+        waiters.forEach { $0.resume() }
+    }
+
+    /// Returns once something changed after `generation` (at once if it already did), or when
+    /// the waiting task is cancelled.
+    func wait(after generation: Int) async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                let changed = state.withLock { s in
+                    let changed = s.generation != generation || Task.isCancelled
+                    if !changed { s.waiters.append(c) }
+                    return changed
+                }
+                if changed { c.resume() }
+            }
+        } onCancel: {
+            signal()
+        }
+    }
+}
+
+/// The harnesses a fake reports its changes to.
+final class Listeners: Sendable {
+    private let list = Mutex<[Changes]>([])
+    func add(_ changes: Changes) { list.withLock { $0.append(changes) } }
+    func signal() { list.withLock { $0 }.forEach { $0.signal() } }
 }
 
 // MARK: - AX and capture
@@ -205,12 +300,22 @@ struct FakeCapture: WindowCapturing {
     let model: TestModel
     private(set) var engine: AutopilotEngine!
     let roots: URL
+    /// Signalled by every engine publish and by the fakes (model requests, tool runs).
+    let changes = Changes()
+    private var observation: ObservationToken?
 
-    init(model: TestModel, tools: [any AutopilotTool] = [], screenRecording: Bool = true, courtesyTimeout: TimeInterval = 300) {
+    /// `courtesyTimeout` defaults to never: a test that is not about the timeout must not depend
+    /// on how many one-second courtesy waits (scaled to 10 ms here) run before it looks.
+    init(model: TestModel, tools: [any AutopilotTool] = [], screenRecording: Bool = true,
+         courtesyTimeout: TimeInterval = .infinity) {
         self.model = model
         roots = dir.folder("Root")
-        settings.set(AutopilotSettings.allowedRoots, [roots.path])
-        for tool in tools { registry.register(tool) }
+        settings.set(.autopilotAllowedRoots, [roots.path])
+        model.changes.add(changes)
+        for tool in tools {
+            registry.register(tool)
+            (tool as? FakeTool)?.changes.add(changes)
+        }
         let store = AuditStore(root: dir.folder("tasks"), trash: fakeTrash(dir))
         engine = AutopilotEngine(environment: AutopilotEnvironment(
             model: model, tools: registry, settings: settings, notices: notices, ax: ax, capture: FakeCapture(),
@@ -223,6 +328,7 @@ struct FakeCapture: WindowCapturing {
             sleep: { try await Task.sleep(for: $0 / 100) },
             courtesyTimeout: courtesyTimeout,
             lifecycle: lifecycle))
+        observation = engine.observe { [changes] _ in changes.signal() }
     }
 
     var task: AutopilotTaskSnapshot? { engine.tasks.first }
@@ -230,17 +336,27 @@ struct FakeCapture: WindowCapturing {
     func state(_ id: TaskID) -> AutopilotTaskState? { engine.tasks.first { $0.id == id }?.state }
     func snapshot(_ id: TaskID) -> AutopilotTaskSnapshot? { engine.tasks.first { $0.id == id } }
 
-    /// Polls until `condition` holds; fails the test after `timeout`.
-    func until(_ what: String = "condition", timeout: Duration = .seconds(5),
+    /// Waits until `condition` holds, re-checking it on every engine publish and every fake's
+    /// signal: no polling, so nothing depends on how soon the shared main actor gets here.
+    /// `timeout` only bounds a wait for something that never happens; a passing test returns as
+    /// soon as the condition holds.
+    func until(_ what: String = "condition", timeout: Duration = .seconds(30),
                _ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-        while !condition() {
-            if clock.now > deadline {
+        let expired = Latch()
+        let timer = Task { [changes] in
+            try? await Task.sleep(for: timeout)
+            expired.open()
+            changes.signal()
+        }
+        defer { timer.cancel() }
+        while true {
+            let generation = changes.generation
+            if condition() { return }
+            if expired.isOpen || Task.isCancelled {
                 Issue.record("Timed out waiting for \(what)", sourceLocation: sourceLocation)
                 return
             }
-            try? await Task.sleep(for: .milliseconds(2))
+            await changes.wait(after: generation)
         }
     }
 

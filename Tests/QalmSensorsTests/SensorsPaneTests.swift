@@ -44,7 +44,7 @@ import Testing
         #expect(model.quarantinedRows.isEmpty)
         #expect(model.rows.first { $0.id == "test.undocumented" }?.state == .active)
         model.undocumented = false
-        #expect(f.settings.get(SensorSettings.undocumented) == false)
+        #expect(f.settings.get(SettingKey<Bool>.sensorsUndocumented) == false)
         #expect(model.rows.first { $0.id == "test.undocumented" }?.state == .off)
         #expect(hub.catalog.isEmpty)
     }

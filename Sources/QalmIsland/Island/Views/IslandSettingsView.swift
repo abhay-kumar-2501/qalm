@@ -54,6 +54,16 @@ import SwiftUI
 
     var switchableKinds: [ActivityKind] { IslandKinds.switchable(focusAvailable: focusAvailable) }
 
+    /// The built-in glyphs, plus the side's pinned metric while one is set (pinned from the
+    /// Telemetry inspector), so the picker shows it and can switch away from it.
+    func glyphOptions(_ current: IslandIdleGlyph) -> [IslandIdleGlyph] {
+        IslandIdleGlyph.builtIn + (current.metric == nil ? [] : [current])
+    }
+
+    func title(_ glyph: IslandIdleGlyph) -> String {
+        glyph.title(metricTitle: glyph.metric.flatMap { context.sensors.descriptor($0)?.title })
+    }
+
     func setVisible(_ on: Bool) { context.settings.set(.islandVisible, on) }
     func setDisplay(_ mode: IslandDisplayMode) { context.settings.set(.islandDisplay, mode) }
     func setExpandOn(_ mode: IslandExpandOn) { context.settings.set(.islandExpandOn, mode) }
@@ -87,9 +97,9 @@ struct IslandSettingsSection: View {
                 picker("Open the tray on", selection: binding(model.expandOn, model.setExpandOn),
                        IslandExpandOn.allCases, \.title)
                 picker("Left idle glyph", selection: binding(model.leftGlyph, model.setLeftGlyph),
-                       IslandIdleGlyph.allCases, \.title)
+                       model.glyphOptions(model.leftGlyph), model.title)
                 picker("Right idle glyph", selection: binding(model.rightGlyph, model.setRightGlyph),
-                       IslandIdleGlyph.allCases, \.title)
+                       model.glyphOptions(model.rightGlyph), model.title)
                 Toggle("Keep the pill on screen while idle (displays without a notch)",
                        isOn: binding(model.pillWhenIdle, model.setPillWhenIdle))
                     .toggleStyle(HUDToggleStyle())
@@ -125,8 +135,13 @@ struct IslandSettingsSection: View {
 
     private func picker<V: Hashable>(_ title: String, selection: Binding<V>, _ options: [V],
                                      _ name: KeyPath<V, String>) -> some View {
+        picker(title, selection: selection, options) { $0[keyPath: name] }
+    }
+
+    private func picker<V: Hashable>(_ title: String, selection: Binding<V>, _ options: [V],
+                                     _ name: @escaping (V) -> String) -> some View {
         Picker(title, selection: selection) {
-            ForEach(options, id: \.self) { Text($0[keyPath: name]).tag($0) }
+            ForEach(options, id: \.self) { Text(name($0)).tag($0) }
         }
         .pickerStyle(.menu)
         .fixedSize()

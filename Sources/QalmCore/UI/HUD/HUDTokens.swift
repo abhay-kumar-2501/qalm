@@ -95,6 +95,20 @@ public enum HUDColor {
         }
     }
 
+    /// `nsColor(light:dark:)` with a different opacity per appearance (the panel tint over the
+    /// material: `panelBackgroundOpacity` and `panelBackgroundOpacityDark`).
+    public static func nsColor(light: UInt32, dark: UInt32, lightAlpha: CGFloat, darkAlpha: CGFloat) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return nsColor(hex: isDark ? dark : light).withAlphaComponent(isDark ? darkAlpha : lightAlpha)
+        }
+    }
+
+    /// An AppKit colour for a palette token, following the appearance it is resolved in.
+    public static func nsColor(_ keyPath: KeyPath<HUDTheme.Palette, UInt32>) -> NSColor {
+        nsColor(light: HUDTheme.current.palette[keyPath: keyPath], dark: HUDTheme.current.darkPalette[keyPath: keyPath])
+    }
+
     static func nsColor(hex: UInt32) -> NSColor {
         NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
                 blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
@@ -201,6 +215,10 @@ public enum HUDFont {
     public static var micro: Font { t.micro }      // ticks, captions; the minimum size
     public static var prose: Font { t.prose }      // long text: Claude answers, previews, notices
     public static var keycap: Font { t.keycap }
+    /// The menu bar readout's AppKit font: SF Mono, tabular by design (spec 8.1).
+    public static var menuBarReadout: NSFont {
+        NSFont.monospacedSystemFont(ofSize: t.menuBarReadoutSize, weight: t.menuBarReadoutWeight)
+    }
     public static var labelTracking: CGFloat { t.labelTracking }
     public static var displayTracking: CGFloat { t.displayTracking }
     public static var heroTracking: CGFloat { t.heroTracking }

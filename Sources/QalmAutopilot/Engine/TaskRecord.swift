@@ -43,6 +43,8 @@ import QalmCore
     var pauseTurnContinuations = 0
     /// The app the user was in when the task started; restored once if a target activates itself.
     var userApp: String?
+    /// The app the task was typed in front of (from `submit(instruction:originApp:)`).
+    var originApp: AutopilotTaskOrigin?
     var reactivatedOnce = false
     var stepPointer = 0
 

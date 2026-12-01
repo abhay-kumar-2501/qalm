@@ -274,6 +274,27 @@ public struct SensorLoad: Sendable, Equatable {
     func observeCatalog(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken
     /// Diagnostics: running probes, current timers, samples per second.
     var load: SensorLoad { get }
+
+    // Additions after the v2 freeze. Each has a default in the extension in
+    // `SensorHubRequests.swift`, so existing hubs and fakes compile unchanged.
+
+    /// Ring-buffer slots the hub keeps for `id`; 0 when the metric keeps no history.
+    func historyCapacity(_ id: MetricID) -> Int
+    /// History of one element of a vector metric (`cpu.load.perCore` core 3), oldest first.
+    func history(_ id: MetricID, element: Int) -> [MetricSample]
+    /// How `id` is read on request, or nil for a metric the timers and events keep current.
+    func onDemandRead(_ id: MetricID) -> OnDemandRead?
+    /// One explicit, fresh read of the metrics, including `OnDemandRead.load` metrics that no
+    /// timer, prime read or snapshot ever runs. The readings are stored, kept in history and
+    /// delivered to subscribers like a tick; the call starts no timer. User-initiated only.
+    func refresh(_ ids: Set<MetricID>) async -> [MetricReading]
+    /// The unmasked value of an `OnDemandRead.reveal` metric, for the caller alone: never stored,
+    /// delivered, kept in history, exported or sent anywhere by the hub. nil when not revealable.
+    func reveal(_ id: MetricID) async -> MetricReading?
+    /// Hands the hub readings a feature measured itself on the user's request (the network test
+    /// produces `network.quality`). Accepted only for metrics whose `onDemandRead` is `.recorded`;
+    /// stored, kept in history and delivered like a tick.
+    func record(_ readings: [MetricReading])
 }
 
 public struct ForceFrame: Sendable, Equatable {
@@ -295,6 +316,14 @@ public struct ForceFrame: Sendable, Equatable {
     /// Frames are delivered only while the token lives. Only QalmScale may call this, and only
     /// while its panel is on screen.
     func start(_ onFrame: @escaping @MainActor (ForceFrame) -> Void) -> ObservationToken
+
+    // Additions after the v2 freeze, with defaults (nil) in the extension in `TrackpadSurface.swift`.
+
+    /// The force device's MultitouchSupport family ID, once a `start` has resolved the device;
+    /// nil before that or when the path does not report it. The scale stores it with a calibration.
+    var deviceFamilyID: Int? { get }
+    /// The force device's sensor surface, once resolved; nil when unknown.
+    var surface: TrackpadSurface? { get }
 }
 
 // MARK: - Defaults installed before the shell replaces them

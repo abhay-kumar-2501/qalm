@@ -55,6 +55,12 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
     public let hud: HUDEnvironment
     /// One-time notices, routed to the Island or a HUD panel (3.6).
     public var notices: any NoticePresenting
+    /// The folder that holds `settings.json` and every other file the app keeps
+    /// (`~/Library/Application Support/qalm` in the app, a temporary folder in tests). Features
+    /// put their files here instead of a hard-coded path; `ensureDirectory(_:)` creates it.
+    public let settingsDirectory: URL
+    /// Default nil; the Launcher installs itself while it runs. Addition to 3.2.
+    public var scriptResolver: (any ScriptResolving)?
 
     public init(hotkeys: any HotkeyRegistering,
                 settings: any SettingsStoring,
@@ -75,7 +81,8 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
                 autopilot: (any AutopilotControlling)? = nil,
                 autopilotTools: (any AutopilotToolRegistering)? = nil,
                 hud: HUDEnvironment? = nil,
-                notices: (any NoticePresenting)? = nil) {
+                notices: (any NoticePresenting)? = nil,
+                settingsDirectory: URL = SettingsStore.defaultDirectory) {
         self.hotkeys = hotkeys
         self.settings = settings
         self.secrets = secrets
@@ -97,6 +104,7 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
         self.autopilotTools = autopilotTools ?? AutopilotToolRegistry()
         self.hud = hud ?? HUDEnvironment(settings: settings, observeSystem: false)
         self.notices = notices ?? NoticeCenter(activities: activities)
+        self.settingsDirectory = settingsDirectory
     }
 
     /// Builds the production context: settings in Application Support, the login Keychain,
@@ -117,7 +125,8 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
             fileSearch: FileSearch(),
             power: PowerState(),
             log: log,
-            hud: HUDEnvironment(settings: settings))
+            hud: HUDEnvironment(settings: settings),
+            settingsDirectory: settingsDirectory)
     }
 }
 

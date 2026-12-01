@@ -28,8 +28,10 @@ public struct CalibrationPoint: Codable, Sendable, Equatable {
 /// Stored under `scale.calibration` (9.5).
 public struct ScaleCalibration: Codable, Sendable, Equatable {
     public var engine: ScaleEngine
-    /// MultitouchSupport device family; nil while Core's force protocol does not report it.
+    /// MultitouchSupport device family (`TrackpadForceProviding.deviceFamilyID`); nil when the
+    /// force path did not report it.
     public var deviceFamilyID: Int?
+    /// `TrackpadSurface.label` of the force device, or "built-in trackpad" when unknown.
     public var surface: String
     public var gain: Double
     public var points: [CalibrationPoint]

@@ -103,7 +103,7 @@ enum IslandRanking {
         case .nowPlaying: 4
         case .timer: 5
         case .claude, .autopilot, .automation: 6
-        case .clipboard: 7
+        case .clipboard, .capture: 7
         case .windowSnap: 8
         case .bluetooth, .network: 9
         case .calendar: 10
