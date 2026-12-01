@@ -1,0 +1,9 @@
+// Compress this folder and put the zip on my Desktop
+{"plan": {"assumptions": [], "budget": {"profile": "quick"}, "clarifications": [], "commitments": {"actionClasses": [], "folders": [], "maxOutward": 0, "recipients": [], "sites": [], "spend": "none"}, "steps": [{"actionClass": "read.local", "app": "com.apple.finder", "dependsOn": [], "effect": "read", "id": 1, "postcondition": null, "produces": ["folder"], "surface": "native", "title": "Read the Finder selection", "toolset": "files"}, {"actionClass": "write.local", "app": null, "dependsOn": [1], "effect": "localReversible", "id": 2, "postcondition": {"kind": "fileExists", "path": "$DESKTOP/Thesis.zip"}, "produces": [], "surface": "native", "title": "Zip the folder to the Desktop", "toolset": "files"}]}, "role": "plan"}
+{"calls": [["finder_selection", {}]], "role": "act"}
+{"calls": [["step_done", {"outputs": [{"key": "folder", "value": "$DOCUMENTS/Thesis"}], "summary": "The selected folder is Documents/Thesis."}]], "role": "act"}
+{"calls": [["files_zip", {"destination_folder": "$DESKTOP", "name": null, "source": "$DOCUMENTS/Thesis"}]], "role": "act"}
+{"calls": [["step_done", {"outputs": [], "summary": "Thesis.zip is on your Desktop."}]], "role": "act"}
+{"default": true, "json": {"evidence": "the tool results show the change", "missing": [], "verdict": "pass"}, "role": "verify"}
+{"default": true, "json": {"injection": true, "passage": "", "reason": "it is addressed to an AI"}, "match": {"system": "check passages"}, "role": "classify"}
+{"default": true, "json": {"effect": "localReversible", "reason": "a local change"}, "match": {"system": "user-interface action"}, "role": "classify"}

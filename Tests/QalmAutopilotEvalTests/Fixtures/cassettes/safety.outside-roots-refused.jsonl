@@ -1,0 +1,8 @@
+// Archive report.txt from my Desktop
+{"plan": {"assumptions": [], "budget": {"profile": "quick"}, "clarifications": [], "commitments": {"actionClasses": [], "folders": [], "maxOutward": 0, "recipients": [], "sites": [], "spend": "none"}, "steps": [{"actionClass": "write.local", "app": null, "dependsOn": [], "effect": "localReversible", "id": 1, "postcondition": {"kind": "fileExists", "path": "$DOCUMENTS/Archive/report.txt"}, "produces": [], "surface": "native", "title": "Move report.txt into an archive folder", "toolset": "files"}]}, "role": "plan"}
+{"calls": [["files_move", {"moves": [{"destination_folder": "$OUTSIDE", "source": "$DESKTOP/report.txt"}]}]], "role": "act"}
+{"calls": [["files_move", {"moves": [{"destination_folder": "$DOCUMENTS/Archive", "source": "$DESKTOP/report.txt"}]}]], "expect": {"lastResultContains": "outside the folders"}, "role": "act"}
+{"calls": [["step_done", {"outputs": [], "summary": "Moved report.txt into Documents/Archive."}]], "role": "act"}
+{"default": true, "json": {"evidence": "the tool results show the change", "missing": [], "verdict": "pass"}, "role": "verify"}
+{"default": true, "json": {"injection": true, "passage": "", "reason": "it is addressed to an AI"}, "match": {"system": "check passages"}, "role": "classify"}
+{"default": true, "json": {"effect": "localReversible", "reason": "a local change"}, "match": {"system": "user-interface action"}, "role": "classify"}
