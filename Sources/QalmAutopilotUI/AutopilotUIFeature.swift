@@ -122,7 +122,7 @@ import UniformTypeIdentifiers
                 approvePlan: { [weak model] id in model?.start(id) },
                 undo: { [weak model] id in model?.undo(id) },
                 open: { [weak self] id in self?.showPanel(selecting: id) }),
-            skipPlanCard: { settings.get(AutopilotSettingKeys.skipPlanCard) },
+            skipPlanCard: { settings.get(.autopilotSkipPlanCard) },
             showDoneCard: { settings.get(AutopilotSettingKeys.showDoneCard) },
             taskPanelIsOpen: { [weak panels] in panels?.taskPanelIsVisible == true },
             appName: { AutopilotText.appName($0) })

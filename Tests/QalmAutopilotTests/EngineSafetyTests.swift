@@ -60,7 +60,7 @@ import Testing
         h.engine.answer(.choice("Open only"), for: id)
         await h.until("done") { h.state(id) == .done(.succeeded) }
         #expect(open.runs == 1)
-        #expect(h.settings.get(AutopilotSettings.appAccess)["com.example.new"] == .launch)
+        #expect(h.settings.get(.autopilotAppAccess)["com.example.new"] == .launch)
     }
 
     @Test func aWiderPlanRevisionAsks() async {

@@ -209,7 +209,7 @@ struct FakeCapture: WindowCapturing {
     init(model: TestModel, tools: [any AutopilotTool] = [], screenRecording: Bool = true, courtesyTimeout: TimeInterval = 300) {
         self.model = model
         roots = dir.folder("Root")
-        settings.set(AutopilotSettings.allowedRoots, [roots.path])
+        settings.set(.autopilotAllowedRoots, [roots.path])
         for tool in tools { registry.register(tool) }
         let store = AuditStore(root: dir.folder("tasks"), trash: fakeTrash(dir))
         engine = AutopilotEngine(environment: AutopilotEnvironment(

@@ -103,7 +103,7 @@ import Testing
 
     @Test func theSkipPlanCardSettingStartsAnEasyPlanByItself() {
         let h = UIHarness()
-        h.settings.set(AutopilotSettingKeys.skipPlanCard, true)
+        h.settings.set(.autopilotSkipPlanCard, true)
         let feature = AutopilotUIFeature(context: h.context)
         feature.headlessPanels = true
         feature.start()

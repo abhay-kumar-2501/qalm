@@ -24,46 +24,51 @@ public enum AllowedFolderRules {
     }
 }
 
-/// What the Autopilot pane edits. Every property writes through to the settings store at once;
-/// the engine and the tools read the same keys.
+/// What the pane edits. Every property writes through to the settings store at once, under the
+/// Core keys the engine and the tools read (`QalmCore/Autopilot/AutopilotSettings.swift`).
 @MainActor @Observable public final class AutopilotSettingsModel {
     @ObservationIgnored private let settings: any SettingsStoring
 
     public var firstRunAcknowledged: Bool { didSet { settings.set(AutopilotSettingKeys.firstRunAcknowledged, firstRunAcknowledged) } }
-    public var neverSendScreenshots: Bool { didSet { settings.set(AutopilotSettingKeys.neverSendScreenshots, neverSendScreenshots) } }
-    public var skipPlanCard: Bool { didSet { settings.set(AutopilotSettingKeys.skipPlanCard, skipPlanCard) } }
+    public var neverSendScreenshots: Bool { didSet { settings.set(.autopilotNeverSendScreenshots, neverSendScreenshots) } }
+    public var skipPlanCard: Bool { didSet { settings.set(.autopilotSkipPlanCard, skipPlanCard) } }
     public var showDoneCard: Bool { didSet { settings.set(AutopilotSettingKeys.showDoneCard, showDoneCard) } }
-    public var contactsEnabled: Bool { didSet { settings.set(AutopilotSettingKeys.contactsEnabled, contactsEnabled) } }
-    public var openMailDrafts: Bool { didSet { settings.set(AutopilotSettingKeys.openMailDrafts, openMailDrafts) } }
-    public var roots: [String] { didSet { settings.set(AutopilotSettingKeys.allowedRoots, roots) } }
-    public var access: [String: String] { didSet { settings.set(AutopilotSettingKeys.appAccess, access) } }
-    public var places: [PlaceEntry] { didSet { settings.set(AutopilotSettingKeys.places, places) } }
-    public var toolRounds: Int { didSet { settings.set(AutopilotSettingKeys.maxToolRounds, toolRounds) } }
-    public var activeMinutes: Int { didSet { settings.set(AutopilotSettingKeys.maxActiveMinutes, activeMinutes) } }
-    public var costCeiling: Double { didSet { settings.set(AutopilotSettingKeys.costCeilingUSD, costCeiling) } }
-    public var dailyCeiling: Double { didSet { settings.set(AutopilotSettingKeys.dailyCeilingUSD, dailyCeiling) } }
-    public var prices: [ModelPrice] { didSet { settings.set(AutopilotSettingKeys.priceTable, prices) } }
-    public var logRetentionDays: Int { didSet { settings.set(AutopilotSettingKeys.logRetentionDays, logRetentionDays) } }
-    public var logMaxMegabytes: Int { didSet { settings.set(AutopilotSettingKeys.logMaxMegabytes, logMaxMegabytes) } }
+    public var contactsEnabled: Bool { didSet { settings.set(.autopilotContactsEnabled, contactsEnabled) } }
+    public var openMailDrafts: Bool { didSet { settings.set(.autopilotOpenMailDrafts, openMailDrafts) } }
+    public var roots: [String] { didSet { settings.set(.autopilotAllowedRoots, roots) } }
+    /// The user's own choices only; the defaults come from `AutopilotAppAccessDefaults`.
+    public var access: [String: AutopilotAppAccessLevel] { didSet { settings.set(.autopilotAppAccess, access) } }
+    /// Default-deny apps the user lifted after the warning.
+    public var deniedOverrides: [String] { didSet { settings.set(.autopilotDeniedAppOverrides, deniedOverrides) } }
+    public var places: [AutopilotPlace] { didSet { settings.set(.autopilotPlaces, places) } }
+    public var toolRounds: Int { didSet { settings.set(.autopilotToolRounds, toolRounds) } }
+    /// Shown in minutes; stored as `autopilot.budget.activeSeconds`.
+    public var activeMinutes: Int { didSet { settings.set(.autopilotActiveSeconds, Double(activeMinutes) * 60) } }
+    public var costCeiling: Double { didSet { settings.set(.autopilotTaskUSD, costCeiling) } }
+    public var dailyCeiling: Double { didSet { settings.set(.autopilotDailyUSD, dailyCeiling) } }
+    public var prices: [AutopilotModelPrice] { didSet { settings.set(.autopilotPriceTable, AutopilotPriceTable(rows: prices)) } }
+    public var logRetentionDays: Int { didSet { settings.set(.autopilotLogRetentionDays, logRetentionDays) } }
+    public var logMaxMegabytes: Int { didSet { settings.set(.autopilotLogMaxMegabytes, logMaxMegabytes) } }
 
     public init(settings: any SettingsStoring) {
         self.settings = settings
         firstRunAcknowledged = settings.get(AutopilotSettingKeys.firstRunAcknowledged)
-        neverSendScreenshots = settings.get(AutopilotSettingKeys.neverSendScreenshots)
-        skipPlanCard = settings.get(AutopilotSettingKeys.skipPlanCard)
+        neverSendScreenshots = settings.get(.autopilotNeverSendScreenshots)
+        skipPlanCard = settings.get(.autopilotSkipPlanCard)
         showDoneCard = settings.get(AutopilotSettingKeys.showDoneCard)
-        contactsEnabled = settings.get(AutopilotSettingKeys.contactsEnabled)
-        openMailDrafts = settings.get(AutopilotSettingKeys.openMailDrafts)
-        roots = settings.get(AutopilotSettingKeys.allowedRoots)
-        access = settings.get(AutopilotSettingKeys.appAccess)
-        places = settings.get(AutopilotSettingKeys.places)
-        toolRounds = settings.get(AutopilotSettingKeys.maxToolRounds)
-        activeMinutes = settings.get(AutopilotSettingKeys.maxActiveMinutes)
-        costCeiling = settings.get(AutopilotSettingKeys.costCeilingUSD)
-        dailyCeiling = settings.get(AutopilotSettingKeys.dailyCeilingUSD)
-        prices = settings.get(AutopilotSettingKeys.priceTable)
-        logRetentionDays = settings.get(AutopilotSettingKeys.logRetentionDays)
-        logMaxMegabytes = settings.get(AutopilotSettingKeys.logMaxMegabytes)
+        contactsEnabled = settings.get(.autopilotContactsEnabled)
+        openMailDrafts = settings.get(.autopilotOpenMailDrafts)
+        roots = settings.get(.autopilotAllowedRoots)
+        access = settings.get(.autopilotAppAccess)
+        deniedOverrides = settings.get(.autopilotDeniedAppOverrides)
+        places = settings.get(.autopilotPlaces)
+        toolRounds = settings.get(.autopilotToolRounds)
+        activeMinutes = max(1, Int((settings.get(.autopilotActiveSeconds) / 60).rounded()))
+        costCeiling = settings.get(.autopilotTaskUSD)
+        dailyCeiling = settings.get(.autopilotDailyUSD)
+        prices = settings.get(.autopilotPriceTable).rows
+        logRetentionDays = settings.get(.autopilotLogRetentionDays)
+        logMaxMegabytes = settings.get(.autopilotLogMaxMegabytes)
     }
 
     // MARK: Folders
@@ -73,47 +78,70 @@ public enum AllowedFolderRules {
     public func addRoot(_ url: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
         if let problem = AllowedFolderRules.problem(for: url, home: home) { return problem }
         let path = url.standardizedFileURL.path
-        if !roots.contains(path) { roots.append(path) }
+        if !resolvedRoots.contains(where: { $0.path == path }) { roots.append(path) }
         return nil
     }
 
     public func removeRoot(_ path: String) { roots.removeAll { $0 == path } }
-    public func resetRoots() { roots = AutopilotSettingKeys.defaultRoots }
+    public func resetRoots() { roots = AutopilotRoots.defaults }
+    private var resolvedRoots: [URL] { AutopilotRoots.resolved(roots) }
 
     // MARK: App access
 
     public struct AccessRow: Identifiable, Equatable, Sendable {
         public var bundleID: String
-        public var level: AppAccessLevel
+        public var level: AutopilotAppAccessLevel
         public var isOverride: Bool
-        public var defaultLevel: AppAccessLevel?
+        public var defaultLevel: AutopilotAppAccessLevel?
         public var id: String { bundleID }
     }
 
-    /// The defaults, plus every app the user set explicitly, by name.
+    /// The defaults, plus every app the user set explicitly.
     public var accessRows: [AccessRow] {
-        let known = Set(AppAccessDefaults.act + AppAccessDefaults.launch + AppAccessDefaults.deny).union(access.keys)
+        let known = AutopilotAppAccessDefaults.act.union(AutopilotAppAccessDefaults.launch)
+            .union(AutopilotAppAccessDefaults.deny.keys).union(access.keys)
         return known.sorted().compactMap { bundleID in
-            let defaultLevel = AppAccessDefaults.level(for: bundleID, category: Self.category(of: bundleID))
-            guard let level = AppAccessDefaults.effective(bundleID, overrides: access, category: Self.category(of: bundleID)) else { return nil }
+            guard bundleID != AutopilotAppAccessDefaults.ownBundleID else { return nil }
+            let defaultLevel = AutopilotAppAccessDefaults.level(for: bundleID, category: Self.category(of: bundleID))
+            guard let level = effectiveLevel(bundleID, defaultLevel: defaultLevel) else { return nil }
             return AccessRow(bundleID: bundleID, level: level, isOverride: access[bundleID] != nil, defaultLevel: defaultLevel)
         }
     }
 
-    /// Whether moving `bundleID` to `level` must be warned about first (a default `deny` being lifted).
-    public func needsWarning(_ bundleID: String, to level: AppAccessLevel) -> Bool {
-        AppAccessDefaults.needsWarning(bundleID: bundleID, to: level, category: Self.category(of: bundleID))
+    /// What the engine applies: a default `deny` holds unless it was lifted here.
+    private func effectiveLevel(_ bundleID: String, defaultLevel: AutopilotAppAccessLevel?) -> AutopilotAppAccessLevel? {
+        if defaultLevel == .deny, !deniedOverrides.contains(bundleID) { return .deny }
+        return access[bundleID] ?? defaultLevel
     }
 
-    public func setAccess(_ bundleID: String, to level: AppAccessLevel) {
-        if level == AppAccessDefaults.level(for: bundleID, category: Self.category(of: bundleID)) {
+    /// Whether moving `bundleID` to `level` must be warned about first (a default `deny` being lifted).
+    public func needsWarning(_ bundleID: String, to level: AutopilotAppAccessLevel) -> Bool {
+        AutopilotAppAccessDefaults.needsWarning(bundleID: bundleID, to: level, category: Self.category(of: bundleID))
+    }
+
+    /// Stores the user's choice. Lifting a default `deny` (after the warning) also lists the app
+    /// in `autopilot.deniedAppOverrides`, which the engine requires before it honours the choice.
+    public func setAccess(_ bundleID: String, to level: AutopilotAppAccessLevel) {
+        guard bundleID != AutopilotAppAccessDefaults.ownBundleID else { return }
+        let defaultLevel = AutopilotAppAccessDefaults.level(for: bundleID, category: Self.category(of: bundleID))
+        if defaultLevel == .deny {
+            if level == .deny {
+                resetAccess(bundleID)
+            } else {
+                access[bundleID] = level
+                if !deniedOverrides.contains(bundleID) { deniedOverrides.append(bundleID) }
+            }
+        } else if level == defaultLevel {
             access.removeValue(forKey: bundleID)
         } else {
-            access[bundleID] = level.rawValue
+            access[bundleID] = level
         }
     }
 
-    public func resetAccess(_ bundleID: String) { access.removeValue(forKey: bundleID) }
+    public func resetAccess(_ bundleID: String) {
+        access.removeValue(forKey: bundleID)
+        if deniedOverrides.contains(bundleID) { deniedOverrides.removeAll { $0 == bundleID } }
+    }
 
     static func category(of bundleID: String) -> String? {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
@@ -123,26 +151,30 @@ public enum AllowedFolderRules {
     // MARK: Places
 
     /// Adds or replaces a place by name (case-insensitive). An empty name or target is ignored.
-    public func savePlace(_ place: PlaceEntry) {
+    public func savePlace(_ place: AutopilotPlace) {
         let name = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let target = place.target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !target.isEmpty else { return }
-        let entry = PlaceEntry(name: name, kind: place.kind, target: target)
+        let entry = AutopilotPlace(name: name, kind: place.kind, target: target)
         if let index = places.firstIndex(where: { $0.id == entry.id }) { places[index] = entry } else { places.append(entry) }
     }
 
-    public func removePlace(_ place: PlaceEntry) { places.removeAll { $0.id == place.id } }
+    public func removePlace(_ place: AutopilotPlace) { places.removeAll { $0.id == place.id } }
 
     // MARK: Prices
 
-    public func savePrice(_ price: ModelPrice) {
+    /// Adds or replaces a model's row. Cache rates follow from the input rate.
+    public func savePrice(_ price: AutopilotModelPrice) {
         let model = price.model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !model.isEmpty, price.inputPerMTok >= 0, price.outputPerMTok >= 0 else { return }
-        let entry = ModelPrice(model: model, inputPerMTok: price.inputPerMTok, outputPerMTok: price.outputPerMTok)
-        if let index = prices.firstIndex(where: { $0.id == entry.id }) { prices[index] = entry } else { prices.append(entry) }
+        let entry = AutopilotModelPrice(model: model, inputPerMTok: price.inputPerMTok, outputPerMTok: price.outputPerMTok)
+        prices = AutopilotPriceTable(rows: prices).upserting(entry).rows
     }
 
-    public func removePrice(_ price: ModelPrice) { prices.removeAll { $0.id == price.id } }
+    /// Removes a row. A model with no row is charged at the built-in price, never free.
+    public func removePrice(_ price: AutopilotModelPrice) { prices.removeAll { $0.id == price.id } }
+
+    public func resetPrices() { prices = AutopilotPriceTable.defaults.rows }
 }
 
 // MARK: View
@@ -157,8 +189,8 @@ struct AutopilotSettingsView: View {
     let chooseApp: () -> (bundleID: String, name: String)?
     let revealLogs: () -> Void
     @State private var folderProblem: String?
-    @State private var newPlace = PlaceEntry(name: "", kind: .folder, target: "")
-    @State private var newPrice = ModelPrice(model: "", inputPerMTok: 0, outputPerMTok: 0)
+    @State private var newPlace = AutopilotPlace(name: "", kind: .folder, target: "")
+    @State private var newPrice = AutopilotModelPrice(model: "", inputPerMTok: 0, outputPerMTok: 0)
 
     var body: some View {
         Form {
@@ -176,13 +208,13 @@ struct AutopilotSettingsView: View {
                     .font(.callout).foregroundStyle(.secondary)
                 ForEach(model.accessRows) { row in accessRow(row) }
                 Button("Add an app…") {
-                    if let app = chooseApp() { model.setAccess(app.bundleID, to: model.access[app.bundleID].flatMap(AppAccessLevel.init(rawValue:)) ?? .read) }
+                    if let app = chooseApp() { model.setAccess(app.bundleID, to: model.access[app.bundleID] ?? .read) }
                 }
             }
             Section("Folders Autopilot may use") {
                 ForEach(model.roots, id: \.self) { path in
                     HStack {
-                        Text(AutopilotText.shortPath(URL(fileURLWithPath: path)))
+                        Text(AutopilotText.shortPath(AutopilotRoots.resolved([path])[0]))
                         Spacer()
                         Button("Remove") { model.removeRoot(path) }
                     }
@@ -210,10 +242,10 @@ struct AutopilotSettingsView: View {
                 }
                 HStack {
                     TextField("Name", text: $newPlace.name)
-                    Picker("Kind", selection: $newPlace.kind) { ForEach(PlaceEntry.Kind.allCases, id: \.self) { Text($0.title).tag($0) } }
+                    Picker("Kind", selection: $newPlace.kind) { ForEach(AutopilotPlace.Kind.allCases, id: \.self) { Text($0.title).tag($0) } }
                         .labelsHidden().frame(width: 130)
                     TextField("Path, address, playlist, bundle ID or email", text: $newPlace.target)
-                    Button("Add") { model.savePlace(newPlace); newPlace = PlaceEntry(name: "", kind: newPlace.kind, target: "") }
+                    Button("Add") { model.savePlace(newPlace); newPlace = AutopilotPlace(name: "", kind: newPlace.kind, target: "") }
                         .disabled(newPlace.name.trimmingCharacters(in: .whitespaces).isEmpty || newPlace.target.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
@@ -226,15 +258,15 @@ struct AutopilotSettingsView: View {
                 Text("Autopilot never sends email or messages. It prepares drafts and tells you.").font(.callout).foregroundStyle(.secondary)
             }
             Section("Budgets per task") {
-                Stepper("Tool rounds: \(model.toolRounds)", value: $model.toolRounds, in: AutopilotSettingKeys.toolRoundsRange)
-                Stepper("Active time: \(model.activeMinutes) min", value: $model.activeMinutes, in: AutopilotSettingKeys.activeMinutesRange)
-                Stepper("Cost ceiling: \(AutopilotText.cost(model.costCeiling))", value: $model.costCeiling, in: AutopilotSettingKeys.costRange, step: 0.05)
-                Stepper("Per day across tasks: \(AutopilotText.cost(model.dailyCeiling))", value: $model.dailyCeiling, in: AutopilotSettingKeys.dailyRange, step: 0.5)
+                Stepper("Tool rounds: \(model.toolRounds)", value: $model.toolRounds, in: AutopilotSettingRanges.toolRounds)
+                Stepper("Active time: \(model.activeMinutes) min", value: $model.activeMinutes, in: Int(AutopilotSettingRanges.activeSeconds.lowerBound / 60)...Int(AutopilotSettingRanges.activeSeconds.upperBound / 60))
+                Stepper("Cost ceiling: \(AutopilotText.cost(model.costCeiling))", value: $model.costCeiling, in: AutopilotSettingRanges.taskUSD, step: 0.05)
+                Stepper("Per day across tasks: \(AutopilotText.cost(model.dailyCeiling))", value: $model.dailyCeiling, in: AutopilotSettingRanges.dailyUSD, step: 0.5)
                 Text("Reaching one pauses the task and asks “Continue for 10 more steps?”. Time spent waiting for you does not count.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             Section("Price table") {
-                Text("US dollars per million tokens. Leave it empty to use the built-in table.").font(.callout).foregroundStyle(.secondary)
+                Text("US dollars per million tokens. A model with no row is charged at the built-in price.").font(.callout).foregroundStyle(.secondary)
                 ForEach(model.prices) { price in
                     HStack {
                         Text(price.model)
@@ -247,13 +279,14 @@ struct AutopilotSettingsView: View {
                     TextField("Model", text: $newPrice.model)
                     TextField("Input", value: $newPrice.inputPerMTok, format: .number).frame(width: 70)
                     TextField("Output", value: $newPrice.outputPerMTok, format: .number).frame(width: 70)
-                    Button("Add") { model.savePrice(newPrice); newPrice = ModelPrice(model: "", inputPerMTok: 0, outputPerMTok: 0) }
+                    Button("Add") { model.savePrice(newPrice); newPrice = AutopilotModelPrice(model: "", inputPerMTok: 0, outputPerMTok: 0) }
                         .disabled(newPrice.model.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
+                Button("Reset to the built-in prices") { model.resetPrices() }
             }
             Section("Logs") {
-                Stepper("Keep for \(model.logRetentionDays) days", value: $model.logRetentionDays, in: 1...90)
-                Stepper("At most \(model.logMaxMegabytes) MB", value: $model.logMaxMegabytes, in: 20...1000, step: 20)
+                Stepper("Keep for \(model.logRetentionDays) days", value: $model.logRetentionDays, in: AutopilotSettingRanges.logRetentionDays)
+                Stepper("At most \(model.logMaxMegabytes) MB", value: $model.logMaxMegabytes, in: AutopilotSettingRanges.logMaxMegabytes, step: 20)
                 Button("Reveal logs", action: revealLogs)
             }
         }
@@ -273,7 +306,7 @@ struct AutopilotSettingsView: View {
                 } else {
                     model.setAccess(row.bundleID, to: level)
                 }
-            })) { ForEach(AppAccessLevel.allCases, id: \.self) { Text($0.title).tag($0) } }
+            })) { ForEach(AutopilotAppAccessLevel.allCases, id: \.self) { Text($0.title).tag($0) } }
                 .labelsHidden().frame(width: 120)
             if row.isOverride { Button("Reset") { model.resetAccess(row.bundleID) } }
         }

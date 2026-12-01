@@ -11,7 +11,7 @@ import Testing
     }
     let access = AppAccessPolicy(category: { $0 == "com.example.bank" ? "public.app-category.finance" : nil })
 
-    func call(_ effect: ToolEffect = .read, apps: [String] = [], paths: [String] = [], access level: AppAccessLevel = .read,
+    func call(_ effect: ToolEffect = .read, apps: [String] = [], paths: [String] = [], access level: AutopilotAppAccessLevel = .read,
               refusal: String? = nil) -> PolicyCall {
         PolicyCall(toolName: "t", input: [:], effect: effect, apps: apps, paths: paths.map { URL(fileURLWithPath: $0) },
                    requiredAccess: level, refusal: refusal)
@@ -317,7 +317,7 @@ enum InjectionFixtures {
 
 @Suite struct PricingTests {
     @Test func costMatchesThePriceTable() {
-        let table = PriceTable.defaults
+        let table = AutopilotPriceTable.defaults
         let usage = Usage(inputTokens: 1_000_000, outputTokens: 100_000, cacheReadInputTokens: 2_000_000, cacheCreationInputTokens: 400_000)
         // Opus 5.5: 1M x $4 + 0.1M x $20 + 2M x $0.20 + 0.4M x $5 = 4 + 2 + 0.4 + 2 = 8.4
         #expect(abs(table.cost(of: usage, model: "claude-opus-5-5") - 8.4) < 1e-9)

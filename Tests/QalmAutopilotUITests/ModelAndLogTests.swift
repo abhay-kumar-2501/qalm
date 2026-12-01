@@ -193,36 +193,51 @@ import Testing
         let (model, _) = make()
         #expect(model.toolRounds == 25 && model.activeMinutes == 5 && model.costCeiling == 0.5 && model.dailyCeiling == 5.0)
         #expect(!model.skipPlanCard && !model.neverSendScreenshots && !model.contactsEnabled && !model.openMailDrafts && !model.firstRunAcknowledged)
-        #expect(model.logRetentionDays == 30 && model.logMaxMegabytes == 200 && model.places.isEmpty && model.prices.isEmpty)
-        #expect(model.roots.map { URL(fileURLWithPath: $0).lastPathComponent } == ["Desktop", "Documents", "Downloads"])
+        #expect(model.logRetentionDays == 30 && model.logMaxMegabytes == 200 && model.places.isEmpty)
+        #expect(model.prices == AutopilotPriceTable.defaults.rows)
+        #expect(model.roots == ["~/Desktop", "~/Documents", "~/Downloads"])
     }
 
-    @Test func everyChangeIsWrittenThroughToTheStoreTheEngineReads() {
+    @Test func everyChangeIsWrittenThroughToTheCoreKeysTheEngineReads() {
         let (model, store) = make()
         model.skipPlanCard = true
         model.neverSendScreenshots = true
         model.toolRounds = 40
+        model.activeMinutes = 7
         model.costCeiling = 1.25
+        model.dailyCeiling = 8
         model.contactsEnabled = true
         model.openMailDrafts = true
-        #expect(store.get(AutopilotSettingKeys.skipPlanCard) && store.get(AutopilotSettingKeys.neverSendScreenshots))
-        #expect(store.get(AutopilotSettingKeys.maxToolRounds) == 40 && store.get(AutopilotSettingKeys.costCeilingUSD) == 1.25)
-        #expect(store.get(AutopilotSettingKeys.contactsEnabled) && store.get(AutopilotSettingKeys.openMailDrafts))
-        #expect(AutopilotSettingsModel(settings: store).toolRounds == 40)
+        model.logRetentionDays = 10
+        model.logMaxMegabytes = 60
+        #expect(store.get(.autopilotSkipPlanCard) && store.get(.autopilotNeverSendScreenshots))
+        #expect(store.get(.autopilotToolRounds) == 40 && store.get(.autopilotActiveSeconds) == 420)
+        #expect(store.get(.autopilotTaskUSD) == 1.25 && store.get(.autopilotDailyUSD) == 8)
+        #expect(store.get(.autopilotContactsEnabled) && store.get(.autopilotOpenMailDrafts))
+        #expect(store.get(.autopilotLogRetentionDays) == 10 && store.get(.autopilotLogMaxMegabytes) == 60)
+        let reread = AutopilotSettingsModel(settings: store)
+        #expect(reread.toolRounds == 40 && reread.activeMinutes == 7)
     }
 
-    @Test func theSettingNamesAreTheOnesTheEngineAndToolsRead() {
-        #expect(AutopilotSettingKeys.places.name == "autopilot.places" && AutopilotSettingKeys.contactsEnabled.name == "autopilot.contacts.enabled")
-        #expect(AutopilotSettingKeys.openMailDrafts.name == "autopilot.mail.openDrafts" && AutopilotSettingKeys.skipPlanCard.name == "autopilot.skipPlanCard")
-        #expect(AutopilotSettingKeys.allowedRoots.name == "autopilot.allowedRoots" && AutopilotSettingKeys.appAccess.name == "autopilot.appAccess")
-        #expect(AutopilotSettingKeys.maxToolRounds.name == "autopilot.budget.toolRounds" && AutopilotSettingKeys.neverSendScreenshots.name == "autopilot.neverSendScreenshots")
+    /// The engine's tests read the budgets under these exact names (EngineTests
+    /// `budgetsComeFromTheSharedSettingNames`), so the pane and the engine cannot drift apart.
+    @Test func theBudgetControlsWriteTheNamesTheEngineReads() {
+        let (model, store) = make()
+        model.toolRounds = 30
+        model.activeMinutes = 2
+        model.costCeiling = 0.75
+        model.dailyCeiling = 3
+        #expect(store.get(SettingKey<Int>("autopilot.budget.toolRounds", default: 0)) == 30)
+        #expect(store.get(SettingKey<Double>("autopilot.budget.activeSeconds", default: 0)) == 120)
+        #expect(store.get(SettingKey<Double>("autopilot.budget.taskUSD", default: 0)) == 0.75)
+        #expect(store.get(SettingKey<Double>("autopilot.budget.dailyUSD", default: 0)) == 3)
     }
 
     @Test func aPlaceEncodesInTheShapeTheToolsTargetReads() throws {
-        let data = try JSONEncoder().encode(PlaceEntry(name: "my professor", kind: .contact, target: "ada@uni.edu"))
+        let data = try JSONEncoder().encode(AutopilotPlace(name: "my professor", kind: .contact, target: "ada@uni.edu"))
         let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: String])
         #expect(object == ["name": "my professor", "kind": "contact", "target": "ada@uni.edu"])
-        #expect(Set(PlaceEntry.Kind.allCases.map(\.rawValue)) == ["folder", "file", "url", "playlist", "app", "contact"])
+        #expect(Set(AutopilotPlace.Kind.allCases.map(\.rawValue)) == ["folder", "file", "url", "playlist", "app", "contact"])
     }
 
     @Test func foldersFollowTheFileRules() throws {
@@ -242,46 +257,67 @@ import Testing
         model.removeRoot(ok.path)
         #expect(!model.roots.contains(ok.path))
         model.resetRoots()
-        #expect(model.roots == AutopilotSettingKeys.defaultRoots)
+        #expect(model.roots == AutopilotRoots.defaults)
     }
 
     @Test func appAccessDefaultsOverridesAndTheDenyWarning() {
         let (model, store) = make()
-        #expect(AppAccessDefaults.level(for: "com.apple.mail") == .act && AppAccessDefaults.level(for: "com.apple.Terminal") == .launch)
-        #expect(AppAccessDefaults.level(for: "com.jetbrains.intellij") == .launch && AppAccessDefaults.level(for: "com.apple.Passwords") == .deny)
-        #expect(AppAccessDefaults.level(for: "com.bank.app", category: AppAccessDefaults.financeCategory) == .deny)
-        #expect(AppAccessDefaults.level(for: "com.example.unknown") == nil)
+        #expect(AutopilotAppAccessDefaults.level(for: "com.apple.mail") == .act && AutopilotAppAccessDefaults.level(for: "com.apple.Terminal") == .launch)
+        #expect(AutopilotAppAccessDefaults.level(for: "com.jetbrains.goland") == .launch && AutopilotAppAccessDefaults.level(for: "com.apple.Passwords") == .deny)
+        #expect(AutopilotAppAccessDefaults.level(for: "com.bank.app", category: "public.app-category.finance") == .deny)
+        #expect(AutopilotAppAccessDefaults.level(for: "com.example.unknown") == nil)
         #expect(model.needsWarning("com.apple.Passwords", to: .read) && !model.needsWarning("com.apple.Passwords", to: .deny))
         #expect(!model.needsWarning("com.apple.mail", to: .deny))
         model.setAccess("com.apple.mail", to: .read)
-        #expect(store.get(AutopilotSettingKeys.appAccess) == ["com.apple.mail": "read"])
+        #expect(store.get(.autopilotAppAccess) == ["com.apple.mail": .read])
         #expect(model.accessRows.first { $0.bundleID == "com.apple.mail" }?.level == .read && model.accessRows.first { $0.bundleID == "com.apple.mail" }?.isOverride == true)
         model.setAccess("com.apple.mail", to: .act)             // back to the default: no override stored
         #expect(model.access.isEmpty)
         model.setAccess("com.example.new", to: .deny)
         model.resetAccess("com.example.new")
         #expect(model.access.isEmpty)
-        #expect(AppAccessLevel.deny < .launch && .launch < .read && .read < .act)
+        #expect(AutopilotAppAccessLevel.deny < .launch && .launch < .read && .read < .act)
+    }
+
+    /// The engine honours a lifted default deny only when the app is also in
+    /// `autopilot.deniedAppOverrides`; the pane writes both, and clears both on reset.
+    @Test func liftingADefaultDenyWritesTheOverrideTheEngineNeeds() {
+        let (model, store) = make()
+        #expect(model.accessRows.first { $0.bundleID == "com.apple.Passwords" }?.level == .deny)
+        model.setAccess("com.apple.Passwords", to: .read)
+        #expect(store.get(.autopilotAppAccess) == ["com.apple.Passwords": .read])
+        #expect(store.get(.autopilotDeniedAppOverrides) == ["com.apple.Passwords"])
+        #expect(model.accessRows.first { $0.bundleID == "com.apple.Passwords" }?.level == .read)
+        model.setAccess("com.apple.Passwords", to: .deny)
+        #expect(store.get(.autopilotAppAccess).isEmpty && store.get(.autopilotDeniedAppOverrides).isEmpty)
+        model.setAccess("dev.qalm.qalm", to: .act)              // qalm itself is never a target
+        #expect(model.access.isEmpty && !model.accessRows.contains { $0.bundleID == "dev.qalm.qalm" })
     }
 
     @Test func placesAreKeyedByNameIgnoringCase() {
         let (model, store) = make()
-        model.savePlace(PlaceEntry(name: " Project X ", kind: .folder, target: "/a"))
-        model.savePlace(PlaceEntry(name: "project x", kind: .folder, target: "/b"))
-        model.savePlace(PlaceEntry(name: "", kind: .file, target: "/c"))
-        model.savePlace(PlaceEntry(name: "empty", kind: .file, target: "  "))
-        #expect(store.get(AutopilotSettingKeys.places) == [PlaceEntry(name: "project x", kind: .folder, target: "/b")])
+        model.savePlace(AutopilotPlace(name: " Project X ", kind: .folder, target: "/a"))
+        model.savePlace(AutopilotPlace(name: "project x", kind: .folder, target: "/b"))
+        model.savePlace(AutopilotPlace(name: "", kind: .file, target: "/c"))
+        model.savePlace(AutopilotPlace(name: "empty", kind: .file, target: "  "))
+        #expect(store.get(.autopilotPlaces) == [AutopilotPlace(name: "project x", kind: .folder, target: "/b")])
         model.removePlace(model.places[0])
         #expect(model.places.isEmpty)
     }
 
-    @Test func pricesRejectNegativesAndReplaceByModel() {
-        let (model, _) = make()
-        model.savePrice(ModelPrice(model: "m1", inputPerMTok: 5, outputPerMTok: 25))
-        model.savePrice(ModelPrice(model: "m1", inputPerMTok: 6, outputPerMTok: 26))
-        model.savePrice(ModelPrice(model: "bad", inputPerMTok: -1, outputPerMTok: 1))
-        model.savePrice(ModelPrice(model: " ", inputPerMTok: 1, outputPerMTok: 1))
-        #expect(model.prices == [ModelPrice(model: "m1", inputPerMTok: 6, outputPerMTok: 26)])
+    @Test func pricesRejectNegativesReplaceByModelAndReachTheEngineTable() {
+        let (model, store) = make()
+        model.savePrice(AutopilotModelPrice(model: "m1", inputPerMTok: 5, outputPerMTok: 25))
+        model.savePrice(AutopilotModelPrice(model: "m1", inputPerMTok: 6, outputPerMTok: 26))
+        model.savePrice(AutopilotModelPrice(model: "bad", inputPerMTok: -1, outputPerMTok: 1))
+        model.savePrice(AutopilotModelPrice(model: " ", inputPerMTok: 1, outputPerMTok: 1))
+        #expect(model.prices == AutopilotPriceTable.defaults.rows + [AutopilotModelPrice(model: "m1", inputPerMTok: 6, outputPerMTok: 26)])
+        let table = store.get(.autopilotPriceTable)
+        #expect(table.cost(of: Usage(inputTokens: 1_000_000), model: "m1") == 6)
+        model.removePrice(model.prices[0])                       // Opus removed: still charged, never free
+        #expect(store.get(.autopilotPriceTable).cost(of: Usage(inputTokens: 1_000_000), model: "claude-opus-5-5") == 4)
+        model.resetPrices()
+        #expect(store.get(.autopilotPriceTable) == .defaults)
     }
 
     @Test func theDisclosureSaysWhatLeavesTheMac() {
