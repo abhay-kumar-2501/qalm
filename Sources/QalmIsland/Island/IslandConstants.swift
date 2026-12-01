@@ -77,7 +77,6 @@ enum IslandConstants {
     // MARK: Glyphs
 
     static let coreBarCount = 10
-    static let coreBarHeight: CGFloat = 10
     static let batteryRingSize: CGFloat = 12
     static let glyphSize: CGFloat = 14
 

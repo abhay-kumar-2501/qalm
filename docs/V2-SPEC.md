@@ -2268,5 +2268,6 @@ The section 3 contracts are frozen as merged in `feat/v2-core-foundation`. Where
 - **`ActivityKind.capture` (3.4): not added yet.** `IslandRanking.defaultRank(for:)` and `IslandSettings.title(_:)` on `feat/island-and-time` switch exhaustively over `ActivityKind`, so a new case would break that branch. Add the case together with those two arms once it has merged; OCR posts `.clipboard` until then.
 
 - **`performOnMain` (support).** Public: runs a closure on the main actor, at once on the main thread, else asynchronously. For features' own `ObservationToken` cancel closures, which may run on any thread; the Island's private copy is gone.
+- **`HUDCoreBars` (5.6).** In Core (`UI/HUD/Components/HUDCoreBars.swift`): `init(loads:performanceCores:maxBars:style:)`, styles `.compact` (the Island wing: 2 pt reeds, 10 pt tall) and `.full` (4 pt, captions), pure `heights(_:count:height:)` and `groups(count:performanceCores:)`. P-cores `accent`, E-cores `muted` when the P count is known. The Island's private copy is gone.
 
 **Fixed in passing.** `SettingsStore.get` returned nil for any `Optional`-typed setting after a relaunch: casting an absent cache entry to an `Optional` type succeeds. It now unwraps the entry before casting.
