@@ -142,7 +142,7 @@ import SwiftUI
         panel.onClose = { [weak self] in self?.panelClosed() }
         self.panel = panel
         // A first guess from the fixed layout; the zone reports its real centre once laid out.
-        placeUnderPointer(zoneCenter: CGPoint(x: ScalePanelView.panelSize.width / 2, y: 104))
+        placeUnderPointer(zoneCenter: ScalePanelView.firstGuessZoneCenter)
         panel.makeKeyAndOrderFront(nil)
         powerToken = context.power.observe { [weak self] in
             guard let self, self.context.power.isScreenAsleepOrLocked else { return }
@@ -177,7 +177,7 @@ import SwiftUI
                                            panelSize: panel.frame.size, visible: visible)
         panel.setFrameOrigin(origin)
         // The first call is the guess; a real measurement (any other centre) is final.
-        if zoneCenter != CGPoint(x: ScalePanelView.panelSize.width / 2, y: 104) { placedExactly = true }
+        if zoneCenter != ScalePanelView.firstGuessZoneCenter { placedExactly = true }
     }
 
     private func copy(_ text: String) {
@@ -196,6 +196,7 @@ struct ScaleSettingsView: View {
     @State private var calibration: ScaleCalibration?
     @State private var unit: ScaleUnit = .grams
     @State private var maxRaw: Double = ScaleConfig().maxRaw
+    @State private var historyCount = 0
 
     var body: some View {
         Form {
@@ -218,7 +219,7 @@ struct ScaleSettingsView: View {
             }
             Section("Display") {
                 Picker("Unit", selection: $unit) {
-                    ForEach(ScaleUnit.allCases, id: \.self) { Text($0 == .grams ? "Grams" : "Ounces").tag($0) }
+                    ForEach(ScaleUnit.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .onChange(of: unit) { _, new in settings.set(ScaleSettings.unit, new) }
                 Stepper(value: $maxRaw, in: 50...1000, step: 50) {
@@ -228,10 +229,20 @@ struct ScaleSettingsView: View {
                 Text("Conservative until the sensor's saturation is measured with a known weight.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("History") {
+                LabeledContent("Logged readings", value: "\(historyCount)")
+                Button("Clear history") {
+                    settings.set(ScaleSettings.history, [])
+                    historyCount = 0
+                }
+                .disabled(historyCount == 0)
+                Text("Kept on this Mac only, up to \(ScaleSession.historyLimit) readings. Written only when you log, rename, delete or clear.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Testing it with a known weight") {
-                Text("1. Open the scale (⌃⌥S) and press Sensors, then rest a finger on a corner of the trackpad: frames should arrive and report grams.")
+                Text("1. Open the scale (⌃⌥S), choose More > Sensor check, then rest a finger on a corner of the trackpad: frames should arrive and report grams.")
                 Text("2. Press C and calibrate with a coin from the list (a US nickel is 5 g). Place it twice when asked.")
-                Text("3. Press Check, pick the coin, place it, and compare. Two nickels should read 10 g within 1.5 g; four, 20 g within 2.5 g.")
+                Text("3. Choose More > Check with a known mass, pick the coin, place it, and compare. Two nickels should read 10 g within 1.5 g; four, 20 g within 2.5 g.")
                 Text("4. Compare 50 g, 100 g and 200 g against a kitchen scale and note the error in the release check.")
             }
             .font(.caption)
@@ -244,6 +255,7 @@ struct ScaleSettingsView: View {
             calibration = settings.get(ScaleSettings.calibration)
             unit = settings.get(ScaleSettings.unit)
             maxRaw = settings.get(ScaleSettings.maxRaw)
+            historyCount = settings.get(ScaleSettings.history).count
         }
     }
 }
