@@ -132,6 +132,34 @@ enum LeafValue {
         }
     }
 
+    /// The members of a list leaf by its real probe format (`items` is the generic reader):
+    /// - `system.runningApps`: `"12 apps: A, B, +3 more"` or `"0 apps"`; the count prefix and the
+    ///   `+N more` tail are not apps.
+    /// - `storage.volumes`: `"Macintosh HD (245 GB) · Backup (1 TB)"`; the names, without capacities.
+    /// - `audio.devices` is comma-joined and takes the generic reader.
+    static func items(_ value: MetricValue?, leaf: MetricID) -> [String]? {
+        guard case .text(let text)? = value, !text.contains("\n") else { return items(value) }
+        switch leaf.rawValue {
+        case "system.runningApps":
+            var body = Substring(text)
+            if let colon = text.firstIndex(of: ":"), text[..<colon].hasSuffix("apps") || text[..<colon].hasSuffix("app") {
+                body = text[text.index(after: colon)...]
+            } else if text.trimmingCharacters(in: .whitespaces).hasSuffix("apps") || text.hasPrefix("0 ") {
+                return []
+            }
+            return body.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty && !($0.hasPrefix("+") && $0.hasSuffix("more")) }
+        case "storage.volumes":
+            return text.components(separatedBy: " · ").map { entry in
+                var name = entry.trimmingCharacters(in: .whitespaces)
+                if name.hasSuffix(")"), let open = name.range(of: " (", options: .backwards) { name = String(name[..<open.lowerBound]) }
+                return name
+            }.filter { !$0.isEmpty }
+        default:
+            return items(value)
+        }
+    }
+
     static func count(_ value: MetricValue?) -> Int? {
         switch value {
         case .vector(let v): return v.count
@@ -139,8 +167,10 @@ enum LeafValue {
         case .flag(let b): return b ? 1 : 0
         case .text(let s):
             let t = s.trimmingCharacters(in: .whitespaces).lowercased()
-            if t.isEmpty || t == "none" { return 0 }
+            if t.isEmpty || t.hasPrefix("none") { return 0 }
             if let n = Int(t) { return n }
+            // `display.external.list`: "2 · LG 3840 × 2160 @ 60 Hz; Dell ...": the count leads.
+            if let lead = t.components(separatedBy: " ").first, let n = Int(lead), t.dropFirst(lead.count).hasPrefix(" ·") { return n }
             return items(value)?.count
         case nil: return nil
         }
@@ -183,9 +213,9 @@ public enum TriggerCatalog {
     public static let all: [TriggerKind] = [
         // Power
         simple("power.pluggedIn", .power, "Plugged in", "power.source",
-               "Power adapter connected") { LeafValue.text($0).map { isAC($0) } },
+               "Power adapter connected") { isOnAdapter($0) },
         simple("power.unplugged", .power, "Unplugged", "power.source",
-               "Power adapter disconnected") { LeafValue.text($0).map { !isAC($0) } },
+               "Power adapter disconnected") { isOnAdapter($0).map { !$0 } },
         threshold("battery.below", .power, "Battery below", "battery.percent", key: "percent", title: "Percent",
                   range: 1...99, defaultValue: 20, below: true, unit: "%"),
         threshold("battery.above", .power, "Battery above", "battery.percent", key: "percent", title: "Percent",
@@ -384,6 +414,13 @@ public enum TriggerCatalog {
     }
 
     // MARK: Value rules
+
+    /// `power.source` is "Battery", "AC", "UPS" or "Unknown". Unknown is neither plugged nor unplugged.
+    private static func isOnAdapter(_ value: MetricValue?) -> Bool? {
+        guard let text = LeafValue.text(value) else { return nil }
+        if text.lowercased().contains("unknown") { return nil }
+        return isAC(text)
+    }
 
     private static func isAC(_ text: String) -> Bool {
         let t = text.lowercased()
