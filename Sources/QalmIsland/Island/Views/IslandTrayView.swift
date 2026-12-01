@@ -47,6 +47,24 @@ struct IslandTrayView: View {
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Island tray")
+        // The morph: the tray grows down from the notch with the Island spring; under Reduce
+        // Motion `resolved` gives a fade and there is no scale. It runs once per opening.
+        .opacity(shown ? 1 : 0)
+        .scaleEffect(x: 1, y: shown || a11y.reduceMotion ? 1 : Self.collapsedScale, anchor: .top)
+        .onAppear { reveal(display.expanded) }
+        .onChange(of: display.expanded) { _, expanded in reveal(expanded) }
+    }
+
+    /// Vertical scale the tray starts from when it opens.
+    static let collapsedScale: CGFloat = 0.85
+    @State private var shown = false
+
+    private func reveal(_ expanded: Bool) {
+        guard expanded else {
+            shown = false   // the window is ordered out at once; nothing to animate
+            return
+        }
+        withAnimation(HUDMotion.resolved(.island, for: rendering.accessibility)) { shown = true }
     }
 
     /// The primary's subtitle, then its rows joined into one line.
