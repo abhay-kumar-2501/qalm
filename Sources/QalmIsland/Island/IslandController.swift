@@ -539,7 +539,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
 
     static func metricGlyph(descriptor: MetricDescriptor, value: MetricValue?) -> IslandMetricGlyph {
         let id = descriptor.id
-        let output = ReadoutFormatter.output(fields: [ReadoutField(metric: id)], descriptors: [id: descriptor],
+        let output = ReadoutFormatter.output(fields: [ReadoutPin(metric: id)], descriptors: [id: descriptor],
                                              values: value.map { [id: $0] } ?? [:], isCharging: false,
                                              compact: true, colorByState: true, level: .full)
         return IslandMetricGlyph(text: output.text, state: output.runs.last?.state ?? .normal)

@@ -122,7 +122,7 @@ import QalmCore
     init(catalog: [MetricDescriptor] = islandDescriptors()) {
         activities = ActivityCenter(scheduler: scheduler)
         base = ReadoutContextHarness(catalog: catalog, power: power, activities: activities, verbs: verbs)
-        base.settings.set(.readoutEnabled, false)
+        base.settings.set(.islandReadoutEnabled, false)
     }
 
     var context: AppContext { base.context }

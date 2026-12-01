@@ -41,7 +41,7 @@ import SwiftUI
     private var checkToken: ObservationToken?
     private var holdToken: ObservationToken?
 
-    private var fields: [ReadoutField] = []
+    private var fields: [ReadoutPin] = []
     private var ladder = ReadoutLadder(fieldCount: 0)
     private var lastDisplay: Display?
     private var lastEvaluation: Date?
@@ -70,11 +70,11 @@ import SwiftUI
     func start() {
         guard !started else { return }
         started = true
-        enabledToken = context.settings.observe(.readoutEnabled) { [weak self] on in
+        enabledToken = context.settings.observe(.islandReadoutEnabled) { [weak self] on in
             guard let self, self.started else { return }
             if on { self.activate() } else { self.deactivate() }
         }
-        if context.settings.get(.readoutEnabled) { activate() }
+        if context.settings.get(.islandReadoutEnabled) { activate() }
     }
 
     /// Removes the status item and every subscription, observer and one-shot.
@@ -137,7 +137,7 @@ import SwiftUI
     private func observeSettings() {
         let settings = context.settings
         settingTokens = [
-            settings.observe(.readoutFields) { [weak self] _ in self?.fieldsMayHaveChanged() },
+            settings.observe(.readoutPinnedFields) { [weak self] _ in self?.fieldsMayHaveChanged() },
             settings.observe(.readoutCompact) { [weak self] _ in self?.apply(widthMayChange: true) },
             settings.observe(.readoutColorByState) { [weak self] _ in self?.apply() },
             context.sensors.observeCatalog { [weak self] in self?.fieldsMayHaveChanged() },
@@ -162,7 +162,7 @@ import SwiftUI
     private func reloadFields() {
         let hub = context.sensors
         let available = Set(hub.catalog.map(\.id))
-        fields = ReadoutDefaults.effectiveFields(stored: context.settings.get(.readoutFields), available: available)
+        fields = ReadoutDefaults.effectiveFields(stored: context.settings.get(.readoutPinnedFields), available: available)
             .filter { hub.descriptor($0.metric) != nil }
     }
 

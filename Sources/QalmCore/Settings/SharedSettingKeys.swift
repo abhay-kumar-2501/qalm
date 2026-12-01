@@ -20,9 +20,9 @@ public extension SettingKey where Value == Bool {
     static var islandReadoutEnabled: SettingKey<Bool> { SettingKey("island.readout.enabled", default: true) }
 }
 
-/// One field of the menu bar readout (spec 8.1). Encodes exactly like the Island's own field
-/// type (`metric`, `format`, optional `chargingSubstitute`), so a pin written from another
-/// feature is read by the readout unchanged.
+/// One field of the menu bar readout (spec 8.1): the readout's own field type, also written by
+/// the Telemetry inspector's "Pin to menu bar". Stored as `metric`, `format` and an optional
+/// `chargingSubstitute`.
 public struct ReadoutPin: Codable, Sendable, Equatable, Hashable {
     /// The readout's formats: `glyph`, `shortLabel` or `bare`.
     public enum Format: String, Codable, Sendable, CaseIterable { case glyph, shortLabel, bare }

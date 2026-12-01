@@ -19,7 +19,7 @@ import Testing
         let model = ReadoutSettingsModel(context: harness.context)
         model.add("cpu.load.total")
         #expect(!model.usesDefaults)
-        #expect(harness.settings.get(.readoutFields).map(\.metric.rawValue)
+        #expect(harness.settings.get(.readoutPinnedFields).map(\.metric.rawValue)
                 == ["power.systemLoad", "thermal.soc.max", "battery.percent", "cpu.load.total"])
         #expect(!model.canAdd)                                       // four is the maximum
         model.add("memory.pressure")
@@ -27,17 +27,17 @@ import Testing
         model.move(at: 3, by: -3)
         #expect(model.fields.first?.metric == "cpu.load.total")
         model.setFormat(.shortLabel, at: 0)
-        #expect(harness.settings.get(.readoutFields)[0].format == .shortLabel)
+        #expect(harness.settings.get(.readoutPinnedFields)[0].format == .shortLabel)
         model.remove(at: 0)
         #expect(model.fields.count == 3)
         model.resetToDefaults()
         #expect(model.usesDefaults)
-        #expect(harness.settings.get(.readoutFields).isEmpty)
+        #expect(harness.settings.get(.readoutPinnedFields).isEmpty)
     }
 
     @Test func theLastFieldCannotBeRemoved() {
         let harness = ReadoutContextHarness()
-        harness.settings.set(.readoutFields, [ReadoutField(metric: "battery.percent")])
+        harness.settings.set(.readoutPinnedFields, [ReadoutPin(metric: "battery.percent")])
         let model = ReadoutSettingsModel(context: harness.context)
         model.remove(at: 0)
         #expect(model.fields.count == 1)   // an empty list would silently mean "defaults"
@@ -49,7 +49,7 @@ import Testing
         model.setEnabled(false)
         model.setCompact(false)
         model.setColorByState(false)
-        #expect(!harness.settings.get(.readoutEnabled))
+        #expect(!harness.settings.get(.islandReadoutEnabled))
         #expect(!harness.settings.get(.readoutCompact))
         #expect(!harness.settings.get(.readoutColorByState))
         #expect(!model.enabled && !model.compact && !model.colorByState)
@@ -58,9 +58,9 @@ import Testing
     @Test func followsSettingChangesMadeElsewhere() {
         let harness = ReadoutContextHarness()
         let model = ReadoutSettingsModel(context: harness.context)
-        harness.settings.set(.readoutFields, [ReadoutField(metric: "cpu.load.total", format: .glyph)])
-        #expect(model.fields == [ReadoutField(metric: "cpu.load.total", format: .glyph)])
-        harness.settings.set(.readoutEnabled, false)
+        harness.settings.set(.readoutPinnedFields, [ReadoutPin(metric: "cpu.load.total", format: .glyph)])
+        #expect(model.fields == [ReadoutPin(metric: "cpu.load.total", format: .glyph)])
+        harness.settings.set(.islandReadoutEnabled, false)
         #expect(!model.enabled)
     }
 
