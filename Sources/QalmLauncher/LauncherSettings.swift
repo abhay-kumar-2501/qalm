@@ -1,13 +1,22 @@
 import Foundation
 import QalmCore
 
-// Setting keys of the launcher (v2 sections 10.13, 10.14, 10.16, 10.17).
+// Setting keys of the launcher (v2 sections 10.13, 10.14, 10.16, 10.17; design spec 10).
+
+extension SettingKey where Value == Bool {
+    /// `launcher.currency.enabled`, default off: no request is ever made while it is off (spec 3.11).
+    static var launcherCurrencyEnabled: SettingKey<Bool> { SettingKey<Bool>("launcher.currency.enabled", default: false) }
+}
 
 extension SettingKey where Value == [String] {
     /// Extra script folders (10.13), as absolute or `~` paths. The default folder is always scanned.
     static var launcherScriptFolders: SettingKey<[String]> { SettingKey<[String]>("launcher.scriptFolders", default: []) }
     /// Emoji and symbol recents, most recent first (10.16).
     static var launcherEmojiRecents: SettingKey<[String]> { SettingKey<[String]>("launcher.emojiRecents", default: []) }
+    /// `launcher.currency.pinned`: currencies offered as "Copy as …" alternates (spec 3.11).
+    static var launcherCurrencyPinned: SettingKey<[String]> {
+        SettingKey<[String]>("launcher.currency.pinned", default: ["USD", "EUR", "GBP", "INR", "JPY"])
+    }
 }
 
 extension SettingKey where Value == [String: String] {

@@ -2,8 +2,8 @@ import AppKit
 import QalmCore
 import SwiftUI
 
-/// The command bar feature: calculator (with history), units, quicklinks, script commands, emoji
-/// and symbols, apps, live queries and files. `commandProviders` are registered by the shell;
+/// The command bar feature: calculator (with history), units, time zones, date maths, currency
+/// (opt-in), quicklinks, script commands, emoji and symbols, apps, live queries and files. `commandProviders` are registered by the shell;
 /// "Ask Claude" comes from `QalmClaude`. System commands live in `QalmControl`.
 @MainActor public final class LauncherFeature: FeatureModule {
     public static let id: FeatureID = .launcher
@@ -20,6 +20,8 @@ import SwiftUI
     let quicklinks: QuicklinksProvider
     let emoji: EmojiProvider
     let calcHistory: CalcHistoryStore
+    private let timeZones: TimeZonesProvider
+    private let currencyRates: CurrencyRateStore
     private let providers: [any CommandProvider]
 
     public convenience init(context: AppContext) {
@@ -53,17 +55,27 @@ import SwiftUI
         self.quicklinks = quicklinks
         self.emoji = emoji
         self.calcHistory = history
+        let guardian = context.pasteboardGuard
+        let paster = ResultPaster(keystrokes: context.keystrokes, pasteboardGuard: guardian,
+                                  activities: context.activities, log: context.log)
+        let timeZones = TimeZonesProvider(pasteboardGuard: guardian, paster: paster)
+        let currencyRates = CurrencyRateStore(fileURL: directory.appendingPathComponent("currency-rates.json"),
+                                              fetcher: ECBRateFetcher())
+        self.timeZones = timeZones
+        self.currencyRates = currencyRates
         // Registration order breaks score ties.
         self.providers = [
-            CalculatorProvider(pasteboardGuard: context.pasteboardGuard, history: history),
-            UnitsProvider(pasteboardGuard: context.pasteboardGuard, history: history),
+            CalculatorProvider(pasteboardGuard: guardian, history: history, paster: paster),
+            UnitsProvider(pasteboardGuard: guardian, history: history, paster: paster),
+            timeZones,
+            DateMathProvider(pasteboardGuard: guardian, paster: paster),
+            CurrencyProvider(settings: settings, store: currencyRates, pasteboardGuard: guardian, paster: paster),
             quicklinks,
             ScriptsProvider(controller: scripts),
             emoji,
             AppsProvider(index: appIndex),
-            LiveQueryProvider(store: store, fileSearch: context.fileSearch, windows: windows,
-                              prompter: AlertNamePrompter(), pasteboardGuard: context.pasteboardGuard),
-            FilesProvider(fileSearch: context.fileSearch, pasteboardGuard: context.pasteboardGuard),
+            LiveQueryProvider(store: store, fileSearch: context.fileSearch, windows: windows, pasteboardGuard: guardian),
+            FilesProvider(fileSearch: context.fileSearch, pasteboardGuard: guardian),
         ]
 
         let commandBar = context.commandBar
@@ -91,6 +103,8 @@ import SwiftUI
         windows.closeAll()
         scripts.stopAll()
         emoji.stop()
+        timeZones.drop()
+        currencyRates.drop()
         if context.commandBar.isVisible { context.commandBar.hide() }
     }
 
