@@ -193,11 +193,6 @@ public struct SeriesStats: Sendable, Equatable {
     }
 }
 
-extension MetricModel {
-    /// The hub's ring buffer holds 720 samples per metric (12 minutes at 1 Hz; the dashboard shows 10).
-    nonisolated static let bufferCapacity = 720
-}
-
 extension MetricPresentation {
     /// `WARN ≥ 80 · CRIT ≥ 95 · WARN ≤ 20`: the thresholds a descriptor defines; nil when it has none.
     static func thresholdText(_ d: MetricDescriptor) -> String? {

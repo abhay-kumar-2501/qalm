@@ -4,8 +4,8 @@ import QalmCore
 /// The Network probe group (also holds the Wi-Fi probes: Connectivity page). Every factory here is
 /// listed in `ProbeRegistry.all`.
 ///
-/// `network.quality` is not produced: it runs `/usr/bin/networkQuality` on demand only and the hub has
-/// no trigger API for that, so it stays hidden. Neither is `wifi.txPower` (implausible value).
+/// `network.quality` is listed by `NetworkQualityProbe` but never sampled: the network test records
+/// it (`OnDemandRead.recorded`). `wifi.txPower` is not produced (implausible value).
 enum NetworkProbes {
     static let factories: [ProbeFactory] = [
         ProbeFactory(NetworkLinkProbe.self) { _ in NetworkLinkProbe() },
@@ -13,5 +13,6 @@ enum NetworkProbes {
         ProbeFactory(NetworkAddressesProbe.self) { _ in NetworkAddressesProbe() },
         ProbeFactory(WiFiRadioProbe.self) { _ in WiFiRadioProbe() },
         ProbeFactory(WiFiIdentityProbe.self) { WiFiIdentityProbe(options: $0) },
+        ProbeFactory(NetworkQualityProbe.self) { _ in NetworkQualityProbe() },
     ]
 }

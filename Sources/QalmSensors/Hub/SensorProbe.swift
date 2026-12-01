@@ -35,6 +35,16 @@ protocol SensorProbe: AnyObject, Sendable {
     /// The hub reuses the last readings instead of calling `sample()` more often than this
     /// (SMART once an hour, Bluetooth once a minute, security posture every 10 minutes).
     var minimumInterval: TimeInterval { get }
+    /// Metrics of this probe that are read only on request (spec 4.5). A probe whose metrics are
+    /// all `.load` or `.recorded` is never sampled by a timer, a prime read or a snapshot;
+    /// `.reveal` metrics are sampled masked as usual. Default: none.
+    var onDemand: [MetricID: OnDemandRead] { get }
+    /// The `.load` read (`SensorHubProviding.refresh`). Runs on a utility queue, NOT the hub's
+    /// queue, so a slow command cannot stall the timers: it must not touch mutable probe state.
+    func readOnDemand() -> [MetricReading]
+    /// The unmasked value of a `.reveal` metric (`SensorHubProviding.reveal`). Same threading
+    /// rule as `readOnDemand`. The hub hands it to the caller only and never stores it.
+    func reveal(_ id: MetricID) -> MetricReading?
 }
 
 extension SensorProbe {
@@ -45,6 +55,14 @@ extension SensorProbe {
     var minimumInterval: TimeInterval { 0 }
     func startEvents(_ emit: @escaping @Sendable ([MetricReading]) -> Void) {}
     func stopEvents() {}
+    var onDemand: [MetricID: OnDemandRead] { [:] }
+    func readOnDemand() -> [MetricReading] { [] }
+    func reveal(_ id: MetricID) -> MetricReading? { nil }
+    /// True when every metric is `.load` or `.recorded`: nothing to sample on a schedule.
+    var isOnDemandOnly: Bool {
+        let modes = onDemand
+        return !Self.metricIDs.isEmpty && Self.metricIDs.allSatisfy { modes[$0] == .load || modes[$0] == .recorded }
+    }
 }
 
 /// What probes may depend on besides the system: the user's opt-ins (spec 11.1).

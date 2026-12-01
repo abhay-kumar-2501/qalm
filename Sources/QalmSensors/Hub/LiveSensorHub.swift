@@ -38,6 +38,7 @@ import QalmCore
     private var probeOfMetric: [MetricID: String] = [:]
     private var metricsOfProbe: [String: [MetricID]] = [:]
     private var eventProbes: Set<String> = []
+    private var onDemandByID: [MetricID: OnDemandRead] = [:]
     private(set) var quarantine: Quarantine?
     /// Probes found `inflight` at launch and quarantined now, until the feature shows its notice.
     private(set) var pendingQuarantineNotice: [String] = []
@@ -163,6 +164,63 @@ import QalmCore
         return ids.compactMap { latestByID[$0] }
     }
 
+    public func onDemandRead(_ id: MetricID) -> OnDemandRead? { onDemandByID[id] }
+
+    /// Scheduled probes are read once on the hub's queue, ignoring `minimumInterval`; `.load`
+    /// probes run their slow read on a utility queue so the timers never wait for it.
+    public func refresh(_ ids: Set<MetricID>) async -> [MetricReading] {
+        guard isDiscovered, !isShutDown else { return [] }
+        let known = ids.filter { descriptors[$0] != nil && onDemandByID[$0] != .recorded }
+        guard !known.isEmpty else { return [] }
+        let loadProbes = orderedProbes(for: known.filter { onDemandByID[$0] == .load })
+        let scheduled = orderedProbes(for: known.filter { onDemandByID[$0] != .load })
+            .filter { !loadProbes.contains($0) }
+        let engine = self.engine
+        let executor = self.executor
+        let generation = self.generation
+        if !scheduled.isEmpty {
+            let tick: SensorEngine.Tick = await withCheckedContinuation { continuation in
+                executor.run { continuation.resume(returning: engine.sample(scheduled, fresh: true)) }
+            }
+            deliver(tick, generation: generation)
+        }
+        for probeID in loadProbes {
+            let accepted: [MetricReading] = await withCheckedContinuation { continuation in
+                executor.run {
+                    guard let probe = engine.probeForRequest(probeID) else { return continuation.resume(returning: []) }
+                    DispatchQueue.global(qos: .utility).async {
+                        let raw = probe.readOnDemand()
+                        executor.run { continuation.resume(returning: engine.acceptOnDemand(probeID, raw)) }
+                    }
+                }
+            }
+            deliver(SensorEngine.Tick(readings: accepted), generation: generation)
+        }
+        guard generation == self.generation else { return [] }
+        return known.sorted().compactMap { latestByID[$0] }
+    }
+
+    /// Read on a utility queue and handed back; the hub keeps nothing of it.
+    public func reveal(_ id: MetricID) async -> MetricReading? {
+        guard onDemandByID[id] == .reveal, let probeID = probeOfMetric[id], !isShutDown else { return nil }
+        let engine = self.engine
+        return await withCheckedContinuation { continuation in
+            executor.run {
+                guard let probe = engine.probeForRequest(probeID) else { return continuation.resume(returning: nil) }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let reading = probe.reveal(id)
+                    continuation.resume(returning: reading?.id == id ? reading : nil)
+                }
+            }
+        }
+    }
+
+    public func record(_ readings: [MetricReading]) {
+        let accepted = readings.filter { onDemandByID[$0.id] == .recorded && descriptors[$0.id] != nil }
+        guard !accepted.isEmpty else { return }
+        deliver(SensorEngine.Tick(readings: accepted), generation: generation)
+    }
+
     public func observeCatalog(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken {
         nextObserverID += 1
         let key = nextObserverID
@@ -265,6 +323,7 @@ import QalmCore
         }
         catalogOrder = order
         eventProbes = discovery.eventProbes
+        onDemandByID = discovery.onDemand
         isDiscovered = true
         if !discovery.failedSelfTest.isEmpty {
             pendingQuarantineNotice += discovery.failedSelfTest
@@ -289,6 +348,7 @@ import QalmCore
         probeOfMetric.removeAll()
         metricsOfProbe.removeAll()
         eventProbes.removeAll()
+        onDemandByID.removeAll()
         demotions.removeAll()
         latestByID.removeAll()
         historyStore.removeAll()

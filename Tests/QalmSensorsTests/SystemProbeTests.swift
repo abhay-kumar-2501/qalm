@@ -26,6 +26,9 @@ struct SystemProbeTests {
         #expect(d.count == 1 && d[0].isIdentifying)
         #expect(d[0].source == .undocumentedKey("IOPlatformExpertDevice.IOPlatformSerialNumber"))
         #expect(probe.sample().first?.value.text == "•••••••••• (hidden)")
+        #expect(probe.onDemand["system.serial"] == .reveal)
+        #expect(!probe.isOnDemandOnly)                  // the mask is still sampled
+        #expect(probe.reveal("system.model") == nil)
     }
 
     // MARK: Uptime
@@ -99,8 +102,12 @@ struct SystemProbeTests {
         #expect(SystemPowerLogProbe.tail("nothing useful\n") == nil)
     }
 
-    @Test func powerLogStaysHiddenBecauseItIsOverBudget() {
-        #expect(SystemPowerLogProbe().discover().isEmpty)
+    @Test func powerLogIsReadOnlyOnDemand() {
+        let probe = SystemPowerLogProbe()
+        #expect(probe.isOnDemandOnly)
+        #expect(probe.onDemand["system.powerLog"] == .load)
+        #expect(probe.sample().isEmpty)                  // never on a schedule
+        if let d = probe.discover().first { #expect(d.maxDemand == .event) }
     }
 
     // MARK: Sleep log and state

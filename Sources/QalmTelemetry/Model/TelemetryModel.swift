@@ -7,7 +7,15 @@ import QalmCore
 /// a method on this type so it can be tested without a window.
 @MainActor @Observable public final class TelemetryModel {
     public private(set) var page: TelemetryPage = .overview
-    public private(set) var selection: MetricID?
+    public private(set) var selection: MetricID? {
+        didSet { if selection != oldValue { revealedText = nil } }
+    }
+    /// The unmasked value of the selected metric after "Reveal" (spec 4.5, `system.serial`).
+    /// Shown in the inspector only; never copied, exported or kept. Cleared when the selection
+    /// changes or the panel closes.
+    public private(set) var revealedText: String?
+    /// An on-demand read for the selection is running.
+    public private(set) var onDemandBusy = false
     public var filter = ""
     public var inspectorVisible = true
     public var exportPresented = false
@@ -92,6 +100,7 @@ import QalmCore
         catalogToken = nil
         sampler.close()
         selection = nil
+        revealedText = nil
         filter = ""
         exportPresented = false
     }
@@ -164,6 +173,45 @@ import QalmCore
 
     /// The model the inspector shows: the selected metric's.
     public var selectedModel: MetricModel? { selection.flatMap { sampler.model(for: $0) } }
+
+    // MARK: On-demand reads (spec 4.5)
+
+    /// How the selected metric is read on request, or nil for an ordinary one.
+    public var selectedOnDemand: OnDemandRead? { selection.flatMap { hub.onDemandRead($0) } }
+
+    /// The inspector button's title for the selection's on-demand read.
+    public var onDemandTitle: String? {
+        guard let id = selection, let mode = selectedOnDemand else { return nil }
+        switch mode {
+        case .load: return "Load \(hub.descriptor(id)?.title.lowercased() ?? id.rawValue)"
+        case .reveal: return revealedText == nil ? "Reveal" : "Hide"
+        case .recorded: return id == "network.quality" ? "Run network test" : nil
+        }
+    }
+
+    /// The inspector button: loads a slow metric, reveals (or hides again) a masked one, or runs
+    /// the network test that records `network.quality`. Only ever on the user's click.
+    public func runOnDemand() async {
+        guard let id = selection, let mode = hub.onDemandRead(id), !onDemandBusy else { return }
+        onDemandBusy = true
+        defer { onDemandBusy = false }
+        switch mode {
+        case .load:
+            let got = await hub.refresh([id])
+            if got.isEmpty { showToast("Could not read \(hub.descriptor(id)?.title ?? id.rawValue)") }
+        case .reveal:
+            if revealedText != nil { revealedText = nil; return }
+            let reading = await hub.reveal(id)
+            guard selection == id else { return }
+            if let reading, let descriptor = hub.descriptor(id) {
+                revealedText = MetricPresentation.preciseText(reading, descriptor: descriptor)
+            } else {
+                showToast("Could not read \(hub.descriptor(id)?.title ?? id.rawValue)")
+            }
+        case .recorded:
+            if id == "network.quality" { await network.start() }
+        }
+    }
 
     // MARK: Copy (spec 7.4, 7.7 item 4)
 
