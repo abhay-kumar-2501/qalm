@@ -122,6 +122,7 @@ final class FakeTool: AutopilotTool {
     private let hangs: Bool
     private let gate: Latch?
     private let preview: (@Sendable (JSON) -> [String])?
+    private let declaredClass: ActionClass?
     private let state = Mutex<(runs: Int, finished: Int, inputs: [JSON], cancelled: Bool)>((0, 0, [], false))
     let changes = Listeners()
 
@@ -130,7 +131,8 @@ final class FakeTool: AutopilotTool {
     /// progress that completes whatever happens); then `output` runs.
     init(_ name: String, effect: ToolEffect = .read, tier: AutopilotTier = .directAPI, hangs: Bool = false, gate: Latch? = nil,
          output: @escaping @Sendable (JSON) -> AutopilotToolOutput = { _ in AutopilotToolOutput(content: "ok") },
-         preview: (@Sendable (JSON) -> [String])? = nil) {
+         preview: (@Sendable (JSON) -> [String])? = nil, actionClass: ActionClass? = nil) {
+        self.declaredClass = actionClass
         self.name = name
         self.effect = effect
         self.tier = tier
@@ -147,6 +149,7 @@ final class FakeTool: AutopilotTool {
     var sawCancellation: Bool { state.withLock { $0.cancelled } }
 
     func describe(input: JSON) -> String { "\(name) \(input.encodedString)" }
+    func actionClass(for input: JSON) -> ActionClass? { declaredClass }
     func previewLines(input: JSON) -> [String] { preview?(input) ?? [describe(input: input)] }
 
     func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput {
@@ -320,7 +323,8 @@ struct FakeCapture: WindowCapturing {
     /// every checkpoint write and write-ahead point.
     init(model: TestModel, tools: [any AutopilotTool] = [], screenRecording: Bool = true,
          courtesyTimeout: TimeInterval = .infinity, dir: TempDir = TempDir(),
-         writeProbe: (@Sendable (String) -> Void)? = nil, models: (any AutopilotModel)? = nil) {
+         writeProbe: (@Sendable (String) -> Void)? = nil, models: (any AutopilotModel)? = nil,
+         grants: GrantStore? = nil) {
         self.dir = dir
         self.model = model
         roots = dir.folder("Root")
@@ -341,7 +345,7 @@ struct FakeCapture: WindowCapturing {
             appCategory: { _ in nil },
             sleep: { try await Task.sleep(for: $0 / 100) },
             courtesyTimeout: courtesyTimeout,
-            lifecycle: lifecycle))
+            lifecycle: lifecycle, grants: grants))
         observation = engine.observe { [changes] _ in changes.signal() }
     }
 
