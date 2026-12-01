@@ -11,7 +11,20 @@ extension SettingKey where Value == TimerBook {
     static var timeTimers: SettingKey<TimerBook> { SettingKey<TimerBook>("time.timers", default: TimerBook()) }
 }
 
+extension SettingKey where Value == FocusLedger {
+    /// Focus time per day, the last 90 days (Plan & time, Focus tab).
+    static var timeFocusLedger: SettingKey<FocusLedger> { SettingKey<FocusLedger>("time.focusLedger", default: FocusLedger()) }
+}
+
+extension SettingKey where Value == [Double] {
+    /// The last six custom timer lengths in seconds, newest first (Plan & time, Timers tab).
+    static var timeRecentDurations: SettingKey<[Double]> { SettingKey<[Double]>("time.recentDurations", default: []) }
+}
+
 extension SettingKey where Value == String {
+    /// The Plan & time tab shown last: `timers`, `stopwatch`, `focus` or `schedule`.
+    static var timePanelTab: SettingKey<String> { SettingKey<String>("time.panel.tab", default: "timers") }
+
     /// System sound played when a timer finishes; `""` is none.
     static var timeSound: SettingKey<String> { SettingKey<String>("time.sound", default: "Glass") }
 }
@@ -26,6 +39,23 @@ extension SettingKey where Value == Int {
 extension SettingKey where Value == Bool {
     /// Opt-in `calendar.next` activity (default off, spec C14).
     static var timeCalendarActivity: SettingKey<Bool> { SettingKey<Bool>("time.calendarActivity", default: false) }
+}
+
+/// Calendar colours as `#RRGGBB` strings, so `CalendarEvent` stays a plain value.
+enum CalendarColor {
+    static func hex(from color: CGColor) -> String? {
+        guard let rgb = NSColor(cgColor: color)?.usingColorSpace(.sRGB) else { return nil }
+        func byte(_ v: CGFloat) -> Int { Int((min(max(v, 0), 1) * 255).rounded()) }
+        return String(format: "#%02X%02X%02X", byte(rgb.redComponent), byte(rgb.greenComponent), byte(rgb.blueComponent))
+    }
+
+    /// Parses `#RRGGBB` (or `RRGGBB`); nil for anything else.
+    static func rgb(_ hex: String?) -> (red: Double, green: Double, blue: Double)? {
+        guard var text = hex?.trimmingCharacters(in: .whitespaces) else { return nil }
+        if text.hasPrefix("#") { text.removeFirst() }
+        guard text.count == 6, let value = UInt32(text, radix: 16) else { return nil }
+        return (Double((value >> 16) & 0xFF) / 255, Double((value >> 8) & 0xFF) / 255, Double(value & 0xFF) / 255)
+    }
 }
 
 // MARK: Seams
@@ -138,7 +168,8 @@ enum TimeSounds {
             return CalendarEvent(id: id, title: event.title ?? "Untitled", start: start,
                                  end: event.endDate ?? start, isAllDay: event.isAllDay,
                                  calendarName: event.calendar?.title ?? "", location: event.location,
-                                 notes: event.notes, url: event.url)
+                                 notes: event.notes, url: event.url,
+                                 colorHex: event.calendar?.cgColor.flatMap(CalendarColor.hex(from:)))
         }
     }
 

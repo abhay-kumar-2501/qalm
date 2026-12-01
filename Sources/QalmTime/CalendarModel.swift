@@ -12,9 +12,12 @@ struct CalendarEvent: Equatable, Sendable, Identifiable {
     var location: String?
     var notes: String?
     var url: URL?
+    /// The calendar's colour as `#RRGGBB`, nil when unknown.
+    var colorHex: String?
 
     init(id: String, title: String, start: Date, end: Date, isAllDay: Bool = false,
-         calendarName: String = "", location: String? = nil, notes: String? = nil, url: URL? = nil) {
+         calendarName: String = "", location: String? = nil, notes: String? = nil, url: URL? = nil,
+         colorHex: String? = nil) {
         self.id = id
         self.title = title
         self.start = start
@@ -24,6 +27,7 @@ struct CalendarEvent: Equatable, Sendable, Identifiable {
         self.location = location
         self.notes = notes
         self.url = url
+        self.colorHex = colorHex
     }
 
     var meetingLink: URL? { MeetingLinks.link(url: url, location: location, notes: notes) }

@@ -49,6 +49,8 @@ enum ScheduleAccess: Equatable {
     private var events: [CalendarEvent] = []
     private var eventsFetchedAt: Date?
     private var firedSoon: Set<CalendarWindow.SoonMark> = []
+    private var changeObservers: [Int: @MainActor () -> Void] = [:]
+    private var nextObserverID = 0
 
     init(context: AppContext, dependencies: TimeDependencies) {
         self.context = context
@@ -56,6 +58,27 @@ enum ScheduleAccess: Equatable {
     }
 
     func now() -> Date { deps.clock() }
+
+    // MARK: Observation
+
+    /// Calls `onChange` after anything in the book or the finished list changed (a command, an
+    /// action, a timer running out, a phase ending). The Plan & time panel holds one of these
+    /// only while it is open.
+    func observe(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken {
+        let id = nextObserverID
+        nextObserverID += 1
+        changeObservers[id] = onChange
+        return ObservationToken { [weak self] in
+            performOnMain { _ = self?.changeObservers.removeValue(forKey: id) }
+        }
+    }
+
+    /// How many change observers are attached (tests: the panel holds none while closed).
+    var changeObserverCount: Int { changeObservers.count }
+
+    private func notifyChanged() {
+        for handler in changeObservers.values { handler() }
+    }
 
     // MARK: Lifecycle
 
@@ -125,6 +148,7 @@ enum ScheduleAccess: Equatable {
         syncRunningActivities(t)
         syncCalendar(t, refetch: refetchCalendar)
         rearm(t)
+        if changed { notifyChanged() }
     }
 
     private func commit() {
@@ -132,6 +156,7 @@ enum ScheduleAccess: Equatable {
         let t = now()
         syncRunningActivities(t)
         rearm(t)
+        notifyChanged()
     }
 
     private func persist() {
@@ -231,6 +256,14 @@ enum ScheduleAccess: Equatable {
         commit()
     }
 
+    /// Records a lap on the running stopwatch (at most 99).
+    @discardableResult
+    func lapStopwatch() -> Bool {
+        guard isRunning, book.lapStopwatch(now: now()) else { return false }
+        commit()
+        return true
+    }
+
     // MARK: Pomodoro
 
     var pomodoroConfig: PomodoroConfig {
@@ -248,18 +281,38 @@ enum ScheduleAccess: Equatable {
     }
 
     func stopPomodoro() {
-        guard isRunning, book.stopPomodoro() else { return }
+        guard isRunning, let phase = book.pomodoro else { return }
+        recordInterruption(phase, at: now())
+        book.stopPomodoro()
         commit()
     }
 
     /// Moves to the next phase now, without a sound.
     func skipPomodoroPhase() {
         guard isRunning, let phase = book.pomodoro else { return }
-        book.pomodoro = phase.advanced(config: pomodoroConfig, now: now())
+        let t = now()
+        recordInterruption(phase, at: t)
+        book.pomodoro = phase.advanced(config: pomodoroConfig, now: t)
         commit()
     }
 
+    /// A focus phase cut short by Skip or Stop: the part that ran, one interrupted session.
+    private func recordInterruption(_ phase: PomodoroState, at t: Date) {
+        guard phase.phase == .focus else { return }
+        let ran = phase.duration - phase.remaining(at: t)
+        updateLedger { $0.recordInterrupted(seconds: ran, at: t, calendar: deps.calendarSystem) }
+    }
+
+    private func updateLedger(_ change: (inout FocusLedger) -> Void) {
+        var ledger = context.settings.get(.timeFocusLedger)
+        change(&ledger)
+        context.settings.set(.timeFocusLedger, ledger)
+    }
+
     private func phaseEnded(_ phase: PomodoroState, now t: Date) {
+        if phase.phase == .focus {
+            updateLedger { $0.recordCompleted(seconds: phase.duration, at: phase.end, calendar: deps.calendarSystem) }
+        }
         let next = phase.advanced(config: pomodoroConfig, now: t)
         book.pomodoro = next
         playSound()
@@ -309,8 +362,20 @@ enum ScheduleAccess: Equatable {
     }
 
     func dismissFinished(_ id: String) {
+        let before = finished.count
         finished.removeAll { $0.id == id }
         end("timer.finished.\(id)")
+        if finished.count != before { notifyChanged() }
+    }
+
+    // MARK: Recent lengths
+
+    /// The last six custom lengths, newest first (`time.recentDurations`).
+    var recentDurations: [Double] { context.settings.get(.timeRecentDurations) }
+
+    /// Remembers a custom length typed or dialled in the panel.
+    func rememberDuration(_ seconds: Double) {
+        context.settings.set(.timeRecentDurations, RecentDurations.adding(seconds, to: recentDurations))
     }
 
     private func playSound() {
@@ -371,7 +436,7 @@ enum ScheduleAccess: Equatable {
         return Activity(
             id: timerActivityID(id), kind: .timer, lifetime: .ongoing,
             glyph: ActivityGlyph(symbol: "timer", tint: paused ? .muted : .accent, progress: timer.fractionLeft(at: t)),
-            readout: paused ? .text("PAUSED") : .countdown(until: timer.end),
+            readout: paused ? .text("Paused") : .countdown(until: timer.end),
             title: timer.displayName,
             subtitle: paused ? "\(DurationFormat.clock(timer.remaining(at: t))) left" : nil,
             rows: [("Length", DurationFormat.clock(timer.total))],
@@ -600,11 +665,24 @@ enum ScheduleAccess: Equatable {
             lines.append("\(timer.displayName)  \(left)\(timer.isPaused ? " (paused)" : "")")
         }
         if let phase = book.pomodoro {
-            lines.append("\(phase.phase.title.capitalized)  \(DurationFormat.clock(phase.remaining(at: t)))")
+            lines.append("\(phase.phase.title)  \(DurationFormat.clock(phase.remaining(at: t)))")
         }
         if let stopwatch = book.stopwatch {
             lines.append("Stopwatch  \(DurationFormat.clock(stopwatch.elapsed(at: t)))\(stopwatch.isPaused ? " (paused)" : "")")
         }
         return lines
+    }
+}
+
+/// The last six custom timer lengths, newest first.
+enum RecentDurations {
+    static let limit = 6
+    /// Lengths the preset chips already offer, which are not remembered.
+    static let presetMinutes = [1, 3, 5, 10, 15, 25, 45]
+
+    static func adding(_ seconds: Double, to list: [Double]) -> [Double] {
+        guard seconds > 0, seconds.isFinite else { return list }
+        if seconds.truncatingRemainder(dividingBy: 60) == 0, presetMinutes.contains(Int(seconds / 60)) { return list }
+        return Array(([seconds] + list.filter { $0 != seconds }).prefix(limit))
     }
 }

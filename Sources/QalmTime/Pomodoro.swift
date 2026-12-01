@@ -21,8 +21,14 @@ struct PomodoroConfig: Equatable, Sendable {
 enum PomodoroPhase: String, Codable, Sendable {
     case focus, shortBreak, longBreak
 
-    /// What the Island shows as the title.
-    var title: String { self == .focus ? "FOCUS" : "BREAK" }
+    /// What the Island and the panel show as the title, in sentence case.
+    var title: String {
+        switch self {
+        case .focus: "Focus"
+        case .shortBreak: "Short break"
+        case .longBreak: "Long break"
+        }
+    }
     var isBreak: Bool { self != .focus }
 }
 

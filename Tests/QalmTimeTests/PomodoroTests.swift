@@ -9,7 +9,7 @@ import Testing
     @Test func startsWithTwentyFiveMinutesOfFocus() {
         let state = PomodoroState.start(config: config, now: t0)
         #expect(state.phase == .focus)
-        #expect(state.phase.title == "FOCUS")
+        #expect(state.phase.title == "Focus")
         #expect(state.end == t0.addingTimeInterval(1500))
         #expect(state.duration == 1500)
         #expect(state.focusCompleted == 0)
@@ -41,9 +41,9 @@ import Testing
     }
 
     @Test func titlesAndBreakFlag() {
-        #expect(PomodoroPhase.focus.title == "FOCUS")
-        #expect(PomodoroPhase.shortBreak.title == "BREAK")
-        #expect(PomodoroPhase.longBreak.title == "BREAK")
+        #expect(PomodoroPhase.focus.title == "Focus")
+        #expect(PomodoroPhase.shortBreak.title == "Short break")
+        #expect(PomodoroPhase.longBreak.title == "Long break")
         #expect(!PomodoroPhase.focus.isBreak)
         #expect(PomodoroPhase.longBreak.isBreak)
     }
