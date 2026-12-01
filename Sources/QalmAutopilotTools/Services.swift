@@ -1,0 +1,274 @@
+import AppKit
+import Foundation
+import QalmCore
+import Synchronization
+
+// The seams between the tools and the system. Each is a small protocol with one live
+// implementation, so every tool can be tested against a fake in a temp directory.
+
+// MARK: Trash
+
+/// Moves an item to the Trash and says where it went. There is no delete service: the
+/// isolation script forbids `removeItem(` in every Autopilot target (10A.5).
+public protocol TrashService: Sendable {
+    func trash(_ url: URL) throws -> URL
+}
+
+public struct SystemTrash: TrashService {
+    public init() {}
+
+    public func trash(_ url: URL) throws -> URL {
+        var result: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &result)
+        return (result as URL?) ?? url
+    }
+}
+
+// MARK: Processes
+
+public struct ProcessResult: Sendable, Equatable {
+    public var status: Int32
+    public var standardOutput: String
+    public var standardError: String
+
+    public init(status: Int32, standardOutput: String = "", standardError: String = "") {
+        self.status = status
+        self.standardOutput = standardOutput
+        self.standardError = standardError
+    }
+}
+
+/// Runs a command-line tool (`/usr/bin/ditto`, `/usr/bin/shortcuts`). Cancelling the calling
+/// task terminates the process (Stop, 10A.4).
+public protocol ProcessRunning: Sendable {
+    func run(_ executable: String, _ arguments: [String], standardInput: Data?) async throws -> ProcessResult
+}
+
+public struct SystemProcessRunner: ProcessRunning {
+    public init() {}
+
+    private final class Box: @unchecked Sendable {
+        let process = Process()
+        let out = Mutex(Data())
+        let err = Mutex(Data())
+    }
+
+    public func run(_ executable: String, _ arguments: [String], standardInput: Data?) async throws -> ProcessResult {
+        try Task.checkCancellation()
+        let box = Box()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ProcessResult, any Error>) in
+                let process = box.process
+                process.executableURL = URL(fileURLWithPath: executable)
+                process.arguments = arguments
+                let outPipe = Pipe(), errPipe = Pipe(), inPipe = Pipe()
+                process.standardOutput = outPipe
+                process.standardError = errPipe
+                process.standardInput = inPipe
+                outPipe.fileHandleForReading.readabilityHandler = { handle in
+                    let chunk = handle.availableData
+                    if !chunk.isEmpty { box.out.withLock { $0.append(chunk) } }
+                }
+                errPipe.fileHandleForReading.readabilityHandler = { handle in
+                    let chunk = handle.availableData
+                    if !chunk.isEmpty { box.err.withLock { $0.append(chunk) } }
+                }
+                process.terminationHandler = { finished in
+                    outPipe.fileHandleForReading.readabilityHandler = nil
+                    errPipe.fileHandleForReading.readabilityHandler = nil
+                    if let rest = try? outPipe.fileHandleForReading.readToEnd() { box.out.withLock { $0.append(rest) } }
+                    if let rest = try? errPipe.fileHandleForReading.readToEnd() { box.err.withLock { $0.append(rest) } }
+                    let out = String(decoding: box.out.withLock { $0 }, as: UTF8.self)
+                    let err = String(decoding: box.err.withLock { $0 }, as: UTF8.self)
+                    continuation.resume(returning: ProcessResult(status: finished.terminationStatus,
+                                                                 standardOutput: out, standardError: err))
+                }
+                do {
+                    try process.run()
+                    if let standardInput { try? inPipe.fileHandleForWriting.write(contentsOf: standardInput) }
+                    try? inPipe.fileHandleForWriting.close()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        } onCancel: {
+            if box.process.isRunning { box.process.terminate() }
+        }
+    }
+}
+
+// MARK: Apple events
+
+public struct AppleEventError: Error, Sendable, Equatable {
+    public var number: Int?
+    public var message: String
+    public init(number: Int? = nil, message: String) {
+        self.number = number
+        self.message = message
+    }
+
+    /// Plain words for the model and the log; -1743 is the missing Automation permission.
+    public func explained(app: String) -> String {
+        switch number {
+        case -1743:
+            return "Autopilot is not allowed to control \(app). Allow it in System Settings > Privacy & Security > Automation."
+        case -600, -609:
+            return "\(app) is not running and could not be opened."
+        case -1712:
+            return "\(app) did not answer in time."
+        default:
+            return message
+        }
+    }
+}
+
+/// Sends one AppleScript to an app and returns its text result.
+public protocol AppleEventRunning: Sendable {
+    func run(_ script: String) async throws -> String
+}
+
+/// `NSAppleScript` on one serial queue (it is not thread safe). Compiling and running never
+/// activate the target app; a script must not say `activate`.
+public final class SystemAppleEventRunner: AppleEventRunning, Sendable {
+    private let queue = DispatchQueue(label: "dev.qalm.autopilot.appleevents", qos: .userInitiated)
+    public init() {}
+
+    public func run(_ script: String) async throws -> String {
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                var errorInfo: NSDictionary?
+                guard let compiled = NSAppleScript(source: script) else {
+                    continuation.resume(throwing: AppleEventError(message: "The script could not be compiled."))
+                    return
+                }
+                let descriptor = compiled.executeAndReturnError(&errorInfo)
+                if let errorInfo {
+                    let number = (errorInfo[NSAppleScript.errorNumber] as? NSNumber)?.intValue
+                    let message = (errorInfo[NSAppleScript.errorMessage] as? String) ?? "The script failed."
+                    continuation.resume(throwing: AppleEventError(number: number, message: message))
+                } else {
+                    continuation.resume(returning: descriptor.stringValue ?? "")
+                }
+            }
+        }
+    }
+}
+
+/// Safe AppleScript text. Every value the model supplies goes through `literal`.
+enum AppleScriptText {
+    /// A string expression for `value`: quotes and backslashes escaped, line breaks as
+    /// `linefeed` concatenations, so no input can end the literal and add script.
+    static func literal(_ value: String) -> String {
+        let normalised = value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let pieces = normalised.split(separator: "\n", omittingEmptySubsequences: false).map { piece -> String in
+            let escaped = piece.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            return "\"\(escaped)\""
+        }
+        return pieces.count == 1 ? pieces[0] : "(" + pieces.joined(separator: " & linefeed & ") + ")"
+    }
+
+    /// Field and record separators in script results (ASCII unit and record separators).
+    static let fieldSeparator = "\u{1F}"
+    static let recordSeparator = "\u{1E}"
+
+    /// The two separator definitions every result-building script starts with.
+    static let separatorPreamble = """
+    set US to character id 31
+    set RS to character id 30
+    """
+
+    static func records(_ text: String) -> [[String]] {
+        text.split(separator: Character(recordSeparator), omittingEmptySubsequences: true)
+            .map { $0.split(separator: Character(fieldSeparator), omittingEmptySubsequences: false).map(String.init) }
+    }
+
+    /// AppleScript lines that build `variable` as a date from `date` (locale independent).
+    static func dateAssignment(_ variable: String, _ date: Date, calendar: Calendar = .current) -> String {
+        let c = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        return """
+        set \(variable) to current date
+        set day of \(variable) to 1
+        set year of \(variable) to \(c.year ?? 2000)
+        set month of \(variable) to \(c.month ?? 1)
+        set day of \(variable) to \(c.day ?? 1)
+        set time of \(variable) to \((c.hour ?? 0) * 3600 + (c.minute ?? 0) * 60 + (c.second ?? 0))
+        """
+    }
+}
+
+// MARK: Workspace
+
+public struct OpenedApp: Sendable, Equatable {
+    public var name: String
+    public var bundleID: String?
+    public init(name: String, bundleID: String?) {
+        self.name = name
+        self.bundleID = bundleID
+    }
+}
+
+/// Opens things without activating them (`NSWorkspace` with `activates = false`).
+public protocol WorkspaceOpening: Sendable {
+    func openApp(named nameOrBundleID: String) async throws -> OpenedApp
+    func openDocument(_ file: URL, withAppBundleID: String?) async throws
+    func openURL(_ url: URL) async throws
+    func isInstalled(bundleID: String) -> Bool
+}
+
+public struct SystemWorkspace: WorkspaceOpening {
+    public init() {}
+
+    private static var configuration: NSWorkspace.OpenConfiguration {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.addsToRecentItems = false
+        return configuration
+    }
+
+    static let applicationFolders = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
+                                     "/Applications/Utilities", NSHomeDirectory() + "/Applications"]
+
+    /// A bundle ID, or an app name looked up in the usual application folders.
+    static func applicationURL(for nameOrBundleID: String) -> URL? {
+        let workspace = NSWorkspace.shared
+        if nameOrBundleID.contains("."), let url = workspace.urlForApplication(withBundleIdentifier: nameOrBundleID) {
+            return url
+        }
+        let wanted = nameOrBundleID.hasSuffix(".app") ? String(nameOrBundleID.dropLast(4)) : nameOrBundleID
+        for folder in applicationFolders {
+            let url = URL(fileURLWithPath: folder).appendingPathComponent(wanted + ".app")
+            if FileManager.default.fileExists(atPath: url.path) { return url }
+        }
+        return nil
+    }
+
+    public func openApp(named nameOrBundleID: String) async throws -> OpenedApp {
+        guard let url = Self.applicationURL(for: nameOrBundleID) else {
+            throw AppleEventError(message: "No app named \(nameOrBundleID) is installed.")
+        }
+        _ = try await NSWorkspace.shared.openApplication(at: url, configuration: Self.configuration)
+        let bundle = Bundle(url: url)
+        let name = (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? url.deletingPathExtension().lastPathComponent
+        return OpenedApp(name: name, bundleID: bundle?.bundleIdentifier)
+    }
+
+    public func openDocument(_ file: URL, withAppBundleID bundleID: String?) async throws {
+        if let bundleID {
+            guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+                throw AppleEventError(message: "No app with the identifier \(bundleID) is installed.")
+            }
+            _ = try await NSWorkspace.shared.open([file], withApplicationAt: appURL, configuration: Self.configuration)
+        } else {
+            _ = try await NSWorkspace.shared.open(file, configuration: Self.configuration)
+        }
+    }
+
+    public func openURL(_ url: URL) async throws {
+        _ = try await NSWorkspace.shared.open(url, configuration: Self.configuration)
+    }
+
+    public func isInstalled(bundleID: String) -> Bool {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil
+    }
+}
