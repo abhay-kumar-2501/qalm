@@ -36,7 +36,8 @@ import Testing
         for leaf in MetricTaxonomy.leaves where leaf.status == .notAvailable {
             #expect(!declared.contains(leaf.id), "\(leaf.id) is N and must never be produced")
         }
-        #expect(!declared.contains("display.brightnessEvents"))   // no probe per 4.5
+        // The Island's brightness readout: a change watch that runs only while listened to.
+        #expect(factories.filter { $0.metricIDs.contains("display.brightnessEvents") }.map(\.id) == ["display.brightnessWatch"])
     }
 
     @Test func everyCategoryHasAPage() {
