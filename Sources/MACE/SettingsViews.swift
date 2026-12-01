@@ -66,7 +66,7 @@ struct GeneralPane: View {
                               optional: true,
                               grant: { permissions.request(.screenRecording) },
                               openSettings: { permissions.openSettings(.screenRecording) })
-                Button("Show Setup Guide…") { env.showOnboarding() }
+                Button("Show Setup Guide…") { env.showOnboarding(.welcome) }
             }
         }
         .formStyle(.grouped)

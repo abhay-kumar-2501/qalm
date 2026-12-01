@@ -73,17 +73,17 @@ import Testing
         #expect(window.calls.isEmpty)
     }
 
-    @Test func withoutAccessibilityShowsOnePromptAndDoesNothingElse() async {
+    @Test func withoutAccessibilityOpensOnboardingOnceAndDoesNothingElse() async {
         harness.permissions.accessibility = .denied
-        harness.confirm.answer = true
         let feature = makeFeature()
         feature.start()
         harness.hotkeys.fire("windows.leftHalf")
         harness.hotkeys.fire("windows.switcher")
         harness.hotkeys.fire("windows.maximize")
         for _ in 0..<5 { await Task.yield() }
-        #expect(harness.confirm.requests.count == 1)
-        #expect(harness.permissions.requests == [.accessibility])
+        #expect(harness.navigator.onboardingRequests == [.accessibility])
+        #expect(harness.navigator.settingsRequests.isEmpty)
+        #expect(harness.confirm.requests.isEmpty)
         #expect(beeps.count == 2)                       // later presses beep instead of prompting again
         #expect(window.calls.isEmpty)
         #expect(presenter.showCount == 0)

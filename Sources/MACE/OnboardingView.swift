@@ -4,13 +4,18 @@ import SwiftUI
 /// First-run walkthrough. Every step can be skipped; each feature degrades as its spec says.
 struct OnboardingView: View {
     let env: ShellEnvironment
+    @Bindable var nav: OnboardingNav
     let permissions: PermissionsModel
     let shortcuts: ShortcutsModel
     let loginItem: LoginItemModel
     let finish: () -> Void
 
-    @State private var step = 0
-    private let lastStep = 5
+    private var step: Int { nav.step.rawValue }
+    private let lastStep = OnboardingStep.allCases.count - 1
+
+    private func go(_ offset: Int) {
+        nav.step = OnboardingStep(rawValue: min(max(step + offset, 0), lastStep)) ?? .welcome
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -25,10 +30,10 @@ struct OnboardingView: View {
             HStack {
                 Text("Step \(step + 1) of \(lastStep + 1)").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                if step > 0 { Button("Back") { step -= 1 } }
+                if step > 0 { Button("Back") { go(-1) } }
                 if step < lastStep {
-                    Button("Skip") { step += 1 }
-                    Button("Continue") { step += 1 }.keyboardShortcut(.defaultAction)
+                    Button("Skip") { go(1) }
+                    Button("Continue") { go(1) }.keyboardShortcut(.defaultAction)
                 } else {
                     Button("Finish", action: finish).keyboardShortcut(.defaultAction)
                 }
@@ -39,13 +44,13 @@ struct OnboardingView: View {
     }
 
     @ViewBuilder private var content: some View {
-        switch step {
-        case 0: welcome
-        case 1: accessibility
-        case 2: screenRecording
-        case 3: apiKey
-        case 4: shortcutList
-        default: launchAtLogin
+        switch nav.step {
+        case .welcome: welcome
+        case .accessibility: accessibility
+        case .screenRecording: screenRecording
+        case .apiKey: apiKey
+        case .shortcuts: shortcutList
+        case .launchAtLogin: launchAtLogin
         }
     }
 

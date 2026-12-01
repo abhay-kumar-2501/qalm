@@ -158,7 +158,7 @@ import Observation
     }
 
     func openSettings() {
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        context.navigator.openSettings(.claude)
     }
 
     // MARK: Private

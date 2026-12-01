@@ -214,13 +214,15 @@ struct FakeSecrets: SecretStoring {
     let hotkeys = FakeHotkeys()
     let permissions = FakePermissions()
     let confirm = FakeConfirm()
+    let navigator = NoAppNavigation()
     let context: AppContext
 
     init() {
         context = AppContext(hotkeys: hotkeys, settings: FakeSettings(), secrets: FakeSecrets(),
                              permissions: permissions, commandBar: FakeCommandBar(), confirm: confirm,
                              keystrokes: FakeKeystrokes(), pasteboardGuard: PasteboardGuard(),
-                             fileSearch: FakeFileSearch(), power: FakePower(), log: Log())
+                             fileSearch: FakeFileSearch(), power: FakePower(), log: Log(),
+                             navigator: navigator)
     }
 }
 

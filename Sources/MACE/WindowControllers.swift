@@ -81,14 +81,23 @@ import SwiftUI
 
 @MainActor final class OnboardingController: HostedWindowController {
     private let env: ShellEnvironment
+    private var nav: OnboardingNav?
 
     init(env: ShellEnvironment) {
         self.env = env
     }
 
-    func show() {
-        if let window { NSApp.activate(); window.makeKeyAndOrderFront(nil); return }
-        let root = OnboardingView(env: env,
+    func show(step: OnboardingStep) {
+        if let nav, let window {
+            nav.step = step
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        let nav = OnboardingNav()
+        nav.step = step
+        self.nav = nav
+        let root = OnboardingView(env: env, nav: nav,
                                   permissions: PermissionsModel(env.context.permissions),
                                   shortcuts: ShortcutsModel(hotkeys: env.context.hotkeys, center: env.center),
                                   loginItem: LoginItemModel(),
@@ -97,6 +106,7 @@ import SwiftUI
     }
 
     override func tearDown() {
+        nav = nil
         // Closing by any route (Finish, Skip, the close button) counts as done.
         env.context.settings.set(.onboardingCompleted, true)
     }

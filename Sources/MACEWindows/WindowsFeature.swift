@@ -93,8 +93,9 @@ import SwiftUI
         if !switcher.hotkeyPressed(forward: forward) { beep() }
     }
 
-    /// Without Accessibility the keys do nothing but show one prompt per launch that leads to
-    /// the Accessibility pane; later presses just beep.
+    /// Without Accessibility the keys do nothing but, once per launch, open onboarding's
+    /// Accessibility step (which explains what needs it, has the Grant button and a live status
+    /// dot); later presses just beep.
     private func ensureAccessibility() -> Bool {
         if context.permissions.status(.accessibility) == .granted { return true }
         guard !accessibilityPrompted else {
@@ -102,18 +103,7 @@ import SwiftUI
             return false
         }
         accessibilityPrompted = true
-        let request = ConfirmationRequest(
-            title: "MACE needs Accessibility access",
-            message: "Window snapping and the window switcher use Accessibility to move and focus "
-                + "windows. MACE acts on a window only when you press one of its shortcuts.",
-            confirmTitle: "Open Accessibility Settings",
-            style: .normal)
-        let context = self.context
-        Task { @MainActor in
-            if await context.confirm.confirm(request) {
-                context.permissions.request(.accessibility)
-            }
-        }
+        context.navigator.openOnboarding(at: .accessibility)
         return false
     }
 }

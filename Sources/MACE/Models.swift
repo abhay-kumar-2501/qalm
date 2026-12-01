@@ -107,3 +107,7 @@ import ServiceManagement
 @MainActor @Observable final class SettingsNav {
     var tab: SettingsTab = .general
 }
+
+@MainActor @Observable final class OnboardingNav {
+    var step: OnboardingStep = .welcome
+}

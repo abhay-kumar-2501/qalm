@@ -30,6 +30,9 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
     public let fileSearch: any FileSearching
     public let power: any PowerStateProviding
     public let log: Log
+    /// Opens Settings or onboarding. The app shell replaces the default (which opens nothing)
+    /// right after building the context, before any feature starts.
+    public var navigator: any AppNavigating
 
     public init(hotkeys: any HotkeyRegistering,
                 settings: any SettingsStoring,
@@ -41,7 +44,8 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
                 pasteboardGuard: PasteboardGuard,
                 fileSearch: any FileSearching,
                 power: any PowerStateProviding,
-                log: Log) {
+                log: Log,
+                navigator: (any AppNavigating)? = nil) {
         self.hotkeys = hotkeys
         self.settings = settings
         self.secrets = secrets
@@ -53,6 +57,7 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
         self.fileSearch = fileSearch
         self.power = power
         self.log = log
+        self.navigator = navigator ?? NoAppNavigation()
     }
 
     /// Builds the production context: settings in Application Support, the login Keychain,

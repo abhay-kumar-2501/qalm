@@ -38,7 +38,8 @@ import UserNotifications
         settingsController = settings
         onboardingController = onboarding
         env.showSettings = { settings.show(tab: $0) }
-        env.showOnboarding = { onboarding.show() }
+        env.showOnboarding = { onboarding.show(step: $0) }
+        context.navigator = ShellNavigator(settings: settings, onboarding: onboarding)
         #if DEBUG
         diagnosticsController = DiagnosticsController(env: env) { [weak self] in self?.running ?? [] }
         #endif
@@ -63,7 +64,7 @@ import UserNotifications
         hotkeyToken = context.hotkeys.observeStates { [weak self] _, _ in self?.updateStatusIcon() }
         notifyOfConflictsOnce()
 
-        if !context.settings.get(.onboardingCompleted) { onboarding.show() }
+        if !context.settings.get(.onboardingCompleted) { onboarding.show(step: .welcome) }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -161,7 +162,7 @@ import UserNotifications
     @objc private func openCommandBar() { context?.commandBar.show(prefill: nil) }
     @objc private func openSettings() { settingsController?.show(tab: .general) }
     @objc private func openShortcuts() { settingsController?.show(tab: .shortcuts) }
-    @objc private func openOnboarding() { onboardingController?.show() }
+    @objc private func openOnboarding() { onboardingController?.show(step: .accessibility) }
     #if DEBUG
     @objc private func openDiagnostics() { diagnosticsController?.show() }
     #endif
