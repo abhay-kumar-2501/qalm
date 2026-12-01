@@ -11,6 +11,7 @@ typealias SettingsTab = SettingsPane
     let features: [any FeatureModule]
     var showOnboarding: (OnboardingStep) -> Void = { _ in }
     var showSettings: (SettingsTab) -> Void = { _ in }
+    var showCheatSheet: () -> Void = {}
 
     init(context: AppContext, features: [any FeatureModule]) {
         self.context = context
