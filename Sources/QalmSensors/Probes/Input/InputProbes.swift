@@ -8,5 +8,6 @@ enum InputProbes {
         ProbeFactory(TrackpadPressureProbe.self) { _ in TrackpadPressureProbe() },
         ProbeFactory(KeyboardBacklightProbe.self) { _ in KeyboardBacklightProbe() },
         ProbeFactory(InputSourceProbe.self) { _ in InputSourceProbe() },
+        ProbeFactory(LidProbe.self) { _ in LidProbe() },
     ]
 }
