@@ -27,7 +27,18 @@ import SwiftUI
 
     public var commandProviders: [any CommandProvider] { [provider] }
 
-    public func makeSettingsView() -> AnyView? { nil }
+    public func makeSettingsView() -> AnyView? {
+        AnyView(TimeSettingsView(settings: context.settings, permissions: context.permissions,
+                                 sound: controller.deps.sound)
+            .hudEnvironment(context.hud))
+    }
 
-    public func menuItems() -> [NSMenuItem] { [] }
+    /// Running timers, the stopwatch and the Pomodoro, one line each; none when nothing runs.
+    public func menuItems() -> [NSMenuItem] {
+        controller.menuLines().map { line in
+            let item = NSMenuItem(title: line, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            return item
+        }
+    }
 }
