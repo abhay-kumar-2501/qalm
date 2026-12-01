@@ -302,12 +302,44 @@ public struct ForceFrame: Sendable, Equatable {
     public let normalized: Double                    // 0...1 of the path's range
     public let contacts: Int                         // fingers or conductive contacts on the pad
     public let timestamp: TimeInterval
+    /// The touching contacts of this frame when the path reports them, empty otherwise. Used only
+    /// to draw the current frame: never stored, never turned into gestures.
+    public let touches: [ForceContact]
 
-    public init(grams: Double?, normalized: Double, contacts: Int, timestamp: TimeInterval) {
+    public init(grams: Double?, normalized: Double, contacts: Int, timestamp: TimeInterval,
+                touches: [ForceContact] = []) {
         self.grams = grams
         self.normalized = normalized
         self.contacts = contacts
         self.timestamp = timestamp
+        self.touches = touches
+    }
+}
+
+/// One touching contact of a force frame.
+public struct ForceContact: Sendable, Equatable, Hashable {
+    /// The driver's contact identifier, stable while the contact stays on the pad.
+    public var id: Int
+    /// Position normalised 0...1, origin bottom-left of the sensing surface.
+    public var x: Double
+    public var y: Double
+    /// This contact's pressure (roughly grams on the contact path, uncalibrated).
+    public var pressure: Double
+    /// Ellipse axes in millimetres.
+    public var majorAxis: Double
+    public var minorAxis: Double
+    /// Ellipse angle in radians.
+    public var angle: Double
+
+    public init(id: Int, x: Double, y: Double, pressure: Double,
+                majorAxis: Double = 0, minorAxis: Double = 0, angle: Double = 0) {
+        self.id = id
+        self.x = x
+        self.y = y
+        self.pressure = pressure
+        self.majorAxis = majorAxis
+        self.minorAxis = minorAxis
+        self.angle = angle
     }
 }
 
