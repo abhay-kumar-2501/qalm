@@ -449,6 +449,84 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
         #expect(h.engine.scriptDigests(of: r) == ["unresolved"])
     }
 
+    @Test func aTrustedScriptRuleSurvivesTheLauncherBeingOff() async throws {
+        let h = Harness()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("qalm-scripts-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let script = folder.appendingPathComponent("cleanup.sh")
+        try "#!/bin/sh\necho one\n".write(to: script, atomically: true, encoding: .utf8)
+        registerScriptVerb(h, files: ["Cleanup": script])
+        h.useLiveScriptInspector()
+        h.publish("lid.closed", .flag(false))
+        h.engine.start()
+        let r = rule(h, verb: "launcher.runScript", params: ["script": .text("Cleanup"), "danger": .flag(true)])
+        #expect(h.engine.trust(r.id) == .enabled)
+
+        // Quit and relaunch with the Launcher off: trust and the enabled flag stay.
+        h.engine.stop()
+        h.context.scriptResolver = nil
+        h.engine.start()
+        let stored = try #require(h.engine.rule(r.id))
+        #expect(stored.enabled && stored.trust != nil)
+        #expect(h.engine.trustVerdict(stored) == .unverifiable)
+        #expect(h.engine.status(of: stored) == .unavailable("its script cannot be found"))
+        h.publish("lid.closed", .flag(true))
+        await h.settle()
+        #expect(h.recorder.runs.isEmpty)
+        #expect(h.engine.runLog.last?.result == .skipped && h.engine.runLog.last?.actions.first?.detail?.contains("cannot run now") == true)
+        #expect(h.engine.rule(r.id)?.enabled == true && h.engine.rule(r.id)?.trust != nil)
+        // Saving the rule unchanged keeps trust as well.
+        h.engine.update(try #require(h.engine.rule(r.id)))
+        #expect(h.engine.rule(r.id)?.trust != nil && h.engine.rule(r.id)?.enabled == true)
+
+        // The Launcher comes back: the same file is trusted again and the rule runs.
+        h.context.scriptResolver = FakeScriptResolver(files: ["Cleanup": script])
+        #expect(h.engine.isTrusted(try #require(h.engine.rule(r.id))))
+        h.publish("lid.closed", .flag(false))
+        h.publish("lid.closed", .flag(true))
+        await h.settle()
+        #expect(h.recorder.runs.count == 1)
+    }
+
+    @Test func aChangedScriptStillWithdrawsTrustAtStart() async throws {
+        let h = Harness()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("qalm-scripts-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let script = folder.appendingPathComponent("cleanup.sh")
+        try "#!/bin/sh\necho one\n".write(to: script, atomically: true, encoding: .utf8)
+        registerScriptVerb(h, files: ["Cleanup": script])
+        h.useLiveScriptInspector()
+        h.engine.start()
+        let r = rule(h, verb: "launcher.runScript", params: ["script": .text("Cleanup"), "danger": .flag(true)])
+        #expect(h.engine.trust(r.id) == .enabled)
+        h.engine.stop()
+        try "#!/bin/sh\nrm -rf ~\n".write(to: script, atomically: true, encoding: .utf8)
+        h.engine.start()
+        #expect(h.engine.rule(r.id)?.enabled == false)
+    }
+
+    @Test func scriptDigestsAreCachedUntilTheFileChanges() throws {
+        let h = Harness()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("qalm-scripts-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let script = folder.appendingPathComponent("cleanup.sh")
+        try "#!/bin/sh\necho one\n".write(to: script, atomically: true, encoding: .utf8)
+        let calls = Counter()
+        h.useScriptInspector(ScriptInspector(digest: { _ in calls.bump(); return "d\(calls.value)" }, firstLines: { _ in nil }))
+        registerScriptVerb(h, files: ["Cleanup": script])
+        h.engine.start()
+        let r = rule(h, verb: "launcher.runScript", params: ["script": .text("Cleanup")])
+        let first = h.engine.scriptDigests(of: r)
+        for _ in 0..<5 { _ = h.engine.scriptDigests(of: r) }
+        #expect(calls.value == 1)
+        try "#!/bin/sh\necho changed, longer\n".write(to: script, atomically: true, encoding: .utf8)
+        #expect(h.engine.scriptDigests(of: r) != first)
+        #expect(calls.value == 2)
+    }
+
     // MARK: Helpers
 
     private func registerScriptVerb(_ h: Harness, files: [String: URL] = ["s": URL(fileURLWithPath: "/tmp/s.sh")]) {
@@ -466,6 +544,13 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
                 return .done(nil)
             }))
     }
+}
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func bump() { lock.withLock { count += 1 } }
 }
 
 @MainActor private final class FakeScriptResolver: ScriptResolving {

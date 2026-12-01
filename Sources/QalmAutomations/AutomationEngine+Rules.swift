@@ -86,10 +86,16 @@ extension AutomationEngine {
     public func update(_ edited: Rule) {
         guard let index = rules.firstIndex(where: { $0.id == edited.id }) else { return }
         var rule = edited
-        if let trust = rule.trust, trust.hash != rule.trustHash(scriptDigests: scriptDigests(of: rule)) {
-            rule.trust = nil
+        if rule.trust != nil {
+            switch trustVerdict(rule) {
+            case .trusted: break
+            case .untrusted: rule.trust = nil
+            case .unverifiable:
+                // Its script cannot be read now: trust stays unless something besides the script changed.
+                if rules[index].trustHash(scriptDigests: []) != rule.trustHash(scriptDigests: []) { rule.trust = nil }
+            }
         }
-        if rule.enabled, requiresTrust(rule), rule.confirm == .none, !isTrusted(rule) { rule.enabled = false }
+        if rule.enabled, requiresTrust(rule), rule.confirm == .none, trustVerdict(rule) == .untrusted { rule.enabled = false }
         rules[index] = rule
         persist()
         reconcile()
@@ -133,7 +139,7 @@ extension AutomationEngine {
             }
             return .needsSetup(problems)
         }
-        if requiresTrust(rule), rule.confirm == .none, !isTrusted(rule) { return .needsTrust }
+        if requiresTrust(rule), rule.confirm == .none, trustVerdict(rule) == .untrusted { return .needsTrust }
         rules[index].enabled = true
         persist()
         reconcile()
@@ -144,6 +150,8 @@ extension AutomationEngine {
     @discardableResult
     public func trust(_ id: String) -> EnableResult {
         guard let index = rules.firstIndex(where: { $0.id == id }) else { return .notFound }
+        // Trust binds to the script's content: there is nothing to trust while it cannot be read.
+        if hasUnresolvedScript(rules[index]) { return .needsSetup(["Its script cannot be found (the Launcher must be on)"]) }
         rules[index].trust = Trust(hash: rules[index].trustHash(scriptDigests: scriptDigests(of: rules[index])), date: now())
         persist()
         return setEnabled(id, true)
@@ -167,9 +175,22 @@ extension AutomationEngine {
         }
     }
 
-    public func isTrusted(_ rule: Rule) -> Bool {
-        guard let trust = rule.trust else { return false }
-        return trust.hash == rule.trustHash(scriptDigests: scriptDigests(of: rule))
+    public func isTrusted(_ rule: Rule) -> Bool { trustVerdict(rule) == .trusted }
+
+    /// Whether the user's trust still covers the rule. `unverifiable`: the rule has trust, a script
+    /// it runs cannot be resolved right now (the Launcher is off, or the file is gone) and the
+    /// hash differs only for that reason; the rule cannot run, but its trust is neither withdrawn
+    /// nor is the rule switched off.
+    public enum TrustVerdict: Equatable { case trusted, untrusted, unverifiable }
+
+    public func trustVerdict(_ rule: Rule) -> TrustVerdict {
+        guard let trust = rule.trust else { return .untrusted }
+        if trust.hash == rule.trustHash(scriptDigests: scriptDigests(of: rule)) { return .trusted }
+        return hasUnresolvedScript(rule) ? .unverifiable : .untrusted
+    }
+
+    func hasUnresolvedScript(_ rule: Rule) -> Bool {
+        rule.actions.contains { $0.verb == "launcher.runScript" && scriptFile(of: $0) == nil }
     }
 
     /// The file `launcher.runScript` runs for an action: its `script` parameter is a script's name,
@@ -183,15 +204,29 @@ extension AutomationEngine {
     /// that resolves to no file digests as unresolved, so trust ends when a file appears or goes.
     func scriptDigests(of rule: Rule) -> [String] {
         rule.actions.filter { $0.verb == "launcher.runScript" }.map { action in
-            scriptFile(of: action).map(scripts.digest) ?? "unresolved"
+            scriptFile(of: action).map(cachedDigest) ?? "unresolved"
         }
+    }
+
+    /// `scripts.digest` for `url`, reused while the file's modification date and size are unchanged.
+    private func cachedDigest(_ url: URL) -> String {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        guard let modified = attributes?[.modificationDate] as? Date, let size = (attributes?[.size] as? NSNumber)?.intValue else {
+            return scripts.digest(url)
+        }
+        if let hit = digestCache[url.path], hit.modified == modified, hit.size == size { return hit.digest }
+        let digest = scripts.digest(url)
+        digestCache[url.path] = CachedDigest(modified: modified, size: size, digest: digest)
+        return digest
     }
 
     func withdrawInvalidTrust() {
         var changed = false
         for index in rules.indices where rules[index].enabled {
             let rule = rules[index]
-            if requiresTrust(rule), rule.confirm == .none, !isTrusted(rule) {
+            // Only a rule whose trust is gone or whose resolved script changed is switched off; one whose
+            // script cannot be resolved now (Launcher off) keeps its trust and is skipped when it fires.
+            if requiresTrust(rule), rule.confirm == .none, trustVerdict(rule) == .untrusted {
                 rules[index].enabled = false
                 changed = true
             }
@@ -270,7 +305,13 @@ extension AutomationEngine {
            context.permissions.status(permission) != .granted {
             return .needsPermission(Self.permissionName(permission))
         }
-        if requiresTrust(rule), rule.confirm == .none, !isTrusted(rule) { return .needsTrust }
+        if requiresTrust(rule), rule.confirm == .none {
+            switch trustVerdict(rule) {
+            case .trusted: break
+            case .untrusted: return .needsTrust
+            case .unverifiable: return .unavailable("its script cannot be found")
+            }
+        }
         if let at = rateLimitedAt[rule.id], now().timeIntervalSince(at) < 600 { return .rateLimited }
         return .active
     }

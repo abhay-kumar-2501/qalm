@@ -194,10 +194,13 @@ struct RecordedCall: Equatable {
     }
 
     /// Replaces the engine with one that reads real script files (`ScriptInspector.live`).
-    func useLiveScriptInspector() {
+    func useLiveScriptInspector() { useScriptInspector(.live) }
+
+    /// Replaces the engine with one that uses `inspector`.
+    func useScriptInspector(_ inspector: ScriptInspector) {
         engine = AutomationEngine(context: context, store: store, scheduler: scheduler,
                                   now: { [unowned self] in self.clock }, idleSeconds: { [unowned self] in self.idle },
-                                  scripts: .live)
+                                  scripts: inspector)
     }
 
     /// Registers a recording verb.

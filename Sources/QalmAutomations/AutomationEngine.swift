@@ -55,6 +55,15 @@ import QalmCore
     @ObservationIgnored private var globalRuns: [Date] = []
     @ObservationIgnored var rateLimitedAt: [String: Date] = [:]
     @ObservationIgnored private(set) var generation = 0
+    /// Script digests by file path, valid while the file's modification date and size hold, so a
+    /// trust check (the editor's view body, every trigger) does not re-read and re-hash the file.
+    @ObservationIgnored var digestCache: [String: CachedDigest] = [:]
+
+    struct CachedDigest {
+        var modified: Date
+        var size: Int
+        var digest: String
+    }
 
     struct GuardWindow {
         var leaves: Set<MetricID>
@@ -387,10 +396,18 @@ import QalmCore
         }
 
         // Trust.
-        if requiresTrust(rule), rule.confirm == .none, !isTrusted(rule) {
-            record(rule, trigger: value, result: .skipped, detail: "trust withdrawn: the rule or its script changed")
-            disable(ruleID)
-            return
+        if requiresTrust(rule), rule.confirm == .none {
+            switch trustVerdict(rule) {
+            case .trusted: break
+            case .unverifiable:
+                record(rule, trigger: value, result: .skipped,
+                       detail: "cannot run now: its script cannot be found (the Launcher may be off); trust is kept")
+                return
+            case .untrusted:
+                record(rule, trigger: value, result: .skipped, detail: "trust withdrawn: the rule or its script changed")
+                disable(ruleID)
+                return
+            }
         }
         if running.contains(ruleID) || waiters[ruleID] != nil {
             record(rule, trigger: value, result: .skipped, detail: "already running or waiting for an answer")
