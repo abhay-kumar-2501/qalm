@@ -81,6 +81,15 @@ enum IslandRanking {
         Row("mic.muted", badgeOnlyRank, badgeOnly: true),
         Row("dim.active", badgeOnlyRank, badgeOnly: true),
         Row("automations.paused", badgeOnlyRank, badgeOnly: true),
+        // The IDs the merged feature targets actually post, where they differ from the spec's names.
+        Row("autopilot.plan", 3, urgent: true),                // QalmAutopilotUI: plan card awaiting approval
+        Row("claude.ask", 6),                                  // QalmClaude `claude.ask` verb result
+        Row("windows.layout", 8),                              // QalmWindows: a layout was applied
+        Row("telemetry.networkTest", 6),                       // QalmTelemetry: network test progress
+        Row("control.keepAwake", badgeOnlyRank, badgeOnly: true),
+        Row("control.micMuted", badgeOnlyRank, badgeOnly: true),
+        Row("control.dim", badgeOnlyRank, badgeOnly: true),
+        Row("automation.paused", badgeOnlyRank, badgeOnly: true),
     ]
 
     static let rateLimitedPrefixes = ["clipboard.captured", "windows.snapped"]
