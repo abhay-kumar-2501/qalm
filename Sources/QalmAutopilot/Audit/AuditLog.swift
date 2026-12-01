@@ -113,7 +113,11 @@ public struct AuditStore: Sendable {
             let log = AuditLog(directory: dir, now: { now })
             let records = log.records()
             guard !records.isEmpty, !records.contains(where: { $0["type"]?.stringValue == "finished" }) else { continue }
+            // Marking a crashed task must not start a fresh retention window: put the dates back.
+            let fm = FileManager.default
+            let dates = [dir, log.fileURL].map { ($0, (try? fm.attributesOfItem(atPath: $0.path)[.modificationDate]) as? Date) }
             log.write("finished", ["outcome": "interrupted", "reason": "qalm quit during the task"])
+            for case let (url, date?) in dates { try? fm.setAttributes([.modificationDate: date], ofItemAtPath: url.path) }
             marked.append(dir.lastPathComponent)
         }
         return marked
@@ -152,10 +156,12 @@ public struct AuditStore: Sendable {
         var trashed: [String] = []
         while let (dir, date, bytes) = dirs.first, now.timeIntervalSince(date) > retention.maxAge || total > retention.maxBytes {
             dirs.removeFirst()
+            // A log that stays (live, or the Trash refused it) no longer counts against the size
+            // limit in this pass, so newer logs are not trashed to make up for it.
+            total -= bytes
             guard !isLive(dir.lastPathComponent) else { continue }
             do {
                 try trash(dir)
-                total -= bytes
                 trashed.append(dir.lastPathComponent)
             } catch {
                 continue                             // left in place; the next pass tries again

@@ -23,9 +23,16 @@ public extension FileManager {
 
 public extension AppContext {
     /// `settingsDirectory` itself, or a folder inside it, created (0700) when missing.
-    /// Returns the folder's URL.
+    /// Returns the folder's URL. An absolute path or one with a `..` component is refused
+    /// (`CocoaError.fileWriteInvalidFileName`): the folder must stay inside the settings directory.
     @discardableResult
     func ensureDirectory(_ relativePath: String? = nil) throws -> URL {
+        if let relativePath {
+            let components = relativePath.split(separator: "/", omittingEmptySubsequences: false)
+            if relativePath.hasPrefix("/") || relativePath.hasPrefix("~") || components.contains("..") {
+                throw CocoaError(.fileWriteInvalidFileName, userInfo: [NSFilePathErrorKey: relativePath])
+            }
+        }
         let url = relativePath.map { settingsDirectory.appendingPathComponent($0, isDirectory: true) } ?? settingsDirectory
         try FileManager.default.ensureDirectory(at: url)
         return url

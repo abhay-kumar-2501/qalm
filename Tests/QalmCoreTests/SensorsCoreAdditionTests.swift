@@ -42,6 +42,18 @@ import Testing
         #expect(mode?.intValue == 0o755)
     }
 
+    @Test func ensureDirectoryStaysInsideTheSettingsDirectory() throws {
+        let base = makeTempDirectory()
+        let root = base.appendingPathComponent("qalm", isDirectory: true)
+        let context = makeContext(root)
+        for bad in ["..", "../escape", "Sub/../../escape", "/tmp/escape", "~/escape"] {
+            #expect(throws: (any Error).self) { try context.ensureDirectory(bad) }
+        }
+        #expect(!FileManager.default.fileExists(atPath: base.appendingPathComponent("escape").path))
+        #expect(try context.ensureDirectory("Autopilot/tasks") == root.appendingPathComponent("Autopilot/tasks", isDirectory: true))
+        #expect(try context.ensureDirectory("v1..v2") == root.appendingPathComponent("v1..v2", isDirectory: true))
+    }
+
     @Test func ensureDirectoryRefusesAFile() throws {
         let file = makeTempDirectory().appendingPathComponent("plain")
         try Data("x".utf8).write(to: file)

@@ -72,6 +72,37 @@ func age(_ folder: URL, to date: Date) throws {
         #expect(Set(store.taskDirectories().map(\.lastPathComponent)) == [kept, live])
     }
 
+    @Test func aSkippedLogStillCountsAsGoneSoNewerOnesAreNotTrashedInItsPlace() throws {
+        let (_, root, store) = make()
+        let mb = 1024 * 1024
+        let live = try task(store, root, daysAgo: 3, bytes: mb, from: now)
+        let middle = try task(store, root, daysAgo: 2, bytes: mb, from: now)
+        let newest = try task(store, root, daysAgo: 1, bytes: mb, from: now)
+        let limit = AuditStore.Retention(maxAge: 30 * day, maxBytes: Int64(2 * mb + mb / 2))
+        #expect(store.prune(now: now, retention: limit, isLive: { $0 == live }).isEmpty)
+        #expect(Set(store.taskDirectories().map(\.lastPathComponent)) == [live, middle, newest])
+
+        // The same when the Trash refuses the oldest one.
+        struct Refused: Error {}
+        let refusing = AuditStore(root: root, trash: { _ in throw Refused() })
+        #expect(refusing.prune(now: now, retention: limit).isEmpty)
+        #expect(Set(store.taskDirectories().map(\.lastPathComponent)) == [live, middle, newest])
+    }
+
+    @Test func markingATaskInterruptedKeepsItsModificationDates() throws {
+        let (_, root, store) = make()
+        let id = try task(store, root, daysAgo: 25, from: now)
+        let folder = root.appendingPathComponent(id)
+        let aged = now.addingTimeInterval(-25 * day)
+        #expect(store.markUnfinishedAsInterrupted(now: now) == [id])
+        for url in [folder, folder.appendingPathComponent("log.jsonl")] {
+            let date = try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
+            #expect(date == aged)
+        }
+        // A crashed task has no fresh retention window: it still ages out on schedule.
+        #expect(store.prune(now: now, retention: AuditStore.Retention(days: 20, megabytes: 200)) == [id])
+    }
+
     @Test func aLogWrittenRecentlyCountsAsRecentEvenInAnOldFolder() throws {
         let (_, root, store) = make()
         let id = try task(store, root, daysAgo: 40, from: now)
