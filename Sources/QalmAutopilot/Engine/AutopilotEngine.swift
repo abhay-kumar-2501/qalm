@@ -482,29 +482,38 @@ import QalmCore
         return turn
     }
 
-    /// A `verify` or `classify` turn with a strict JSON reply; nil when it failed.
-    func askJSON(_ r: TaskRecord, purpose: AutopilotModelRequest.Purpose, system: String, text: String) async -> [String: JSON]? {
-        let request = AutopilotModelRequest(purpose: purpose, system: system,
-                                            messages: [["role": "user", "content": .string(text)]])
+    /// One helper turn (verify, classify): accounted and logged, errors thrown to the caller.
+    func helperTurn(_ r: TaskRecord, _ request: AutopilotModelRequest) async throws -> AutopilotModelTurn {
         do {
             let turn = try await env.model.turn(request)
-            account(r, usage: turn.usage, purpose: purpose)
-            let reply = JSONReply.object(from: turn.text)
-            r.log.write(purpose.rawValue, ["reply": .string(AuditLog.truncated(turn.text)), "usage": Self.usageJSON(turn.usage)])
-            return reply
+            account(r, usage: turn.usage, purpose: request.purpose, escalated: request.escalated)
+            r.log.write(request.purpose.rawValue, ["reply": .string(AuditLog.truncated(turn.text)), "stop_reason": .string(turn.stopReason),
+                                                   "escalated": .bool(request.escalated), "usage": Self.usageJSON(turn.usage)])
+            return turn
         } catch {
-            r.log.write(purpose.rawValue, ["error": .string(String(describing: error))])
-            return nil
+            r.log.write(request.purpose.rawValue, ["error": .string(String(describing: error)), "escalated": .bool(request.escalated)])
+            throw error
         }
     }
 
-    func modelID(for purpose: AutopilotModelRequest.Purpose) -> String {
-        if let identifying = env.model as? any ModelIdentifying { return identifying.modelID(for: purpose) }
-        return purpose == .act ? ClaudeModel.opus.rawValue : ClaudeModel.haiku.rawValue
+    /// A `classify` turn with structured output (r3). Nil when it failed in any way: an error, a
+    /// refusal, or a reply that is not a JSON object with exactly the schema's keys. Callers
+    /// treat nil as the more cautious answer (fail closed).
+    func askStructured(_ r: TaskRecord, purpose: AutopilotModelRequest.Purpose, system: String, text: String,
+                       schema: JSON) async -> [String: JSON]? {
+        let request = AutopilotModelRequest(purpose: purpose, system: system,
+                                            messages: [["role": "user", "content": .string(text)]], outputSchema: schema)
+        guard let turn = try? await helperTurn(r, request), turn.stopReason != "refusal" else { return nil }
+        return StructuredReply.object(from: turn.text, schema: schema)
     }
 
-    private func account(_ r: TaskRecord, usage: Usage, purpose: AutopilotModelRequest.Purpose) {
-        let cost = env.settings.get(.autopilotPriceTable).cost(of: usage, model: modelID(for: purpose))
+    func modelID(for purpose: AutopilotModelRequest.Purpose, escalated: Bool = false) -> String {
+        if let identifying = env.model as? any ModelIdentifying { return identifying.modelID(for: purpose, escalated: escalated) }
+        return LiveAutopilotModel.defaultModel(for: purpose, escalated: escalated).rawValue
+    }
+
+    private func account(_ r: TaskRecord, usage: Usage, purpose: AutopilotModelRequest.Purpose, escalated: Bool = false) {
+        let cost = env.settings.get(.autopilotPriceTable).cost(of: usage, model: modelID(for: purpose, escalated: escalated))
         r.snapshot.usage = r.snapshot.usage + usage
         r.snapshot.costUSD += cost
         r.snapshot.elapsed = r.elapsed(now: env.now())
@@ -590,6 +599,7 @@ import QalmCore
         case .running: "running"
         case .paused: "paused"
         case .awaitingUser(let why): "awaitingUser(\(why.rawValue))"
+        case .waiting(let hold): "waiting(\(hold.rawValue))"
         case .done(let outcome): "done(\(outcome.rawValue))"
         }
     }
@@ -599,9 +609,9 @@ import QalmCore
         case .approve: "approve"
         case .decline: "decline"
         case .choice(let c): "choice: \(c)"
-        case .waiting(let hold): "waiting(\(hold.rawValue))"
         case .text(let t): "text: \(t)"
         case .rememberAndApprove: "rememberAndApprove"
+        case .grant(let g): "grant: \(g.actionClass.rawValue)"
         }
     }
 }
@@ -609,4 +619,3 @@ import QalmCore
 extension Comparable {
     func clamped(to range: ClosedRange<Self>) -> Self { min(max(self, range.lowerBound), range.upperBound) }
 }
-        case .grant(let g): "grant: \(g.actionClass.rawValue)"

@@ -11,18 +11,20 @@ extension AnthropicClient: MessagesStreaming {}
 
 /// Which model ID served a purpose, for pricing. Models that do not say are priced by purpose.
 protocol ModelIdentifying: Sendable {
-    func modelID(for purpose: AutopilotModelRequest.Purpose) -> String
+    func modelID(for purpose: AutopilotModelRequest.Purpose, escalated: Bool) -> String
 }
 
-/// The live `AutopilotModel` over Core's `AnthropicClient` (10A.4, open point 21).
+/// The live `AutopilotModel` over Core's `AnthropicClient` (10A.4, open point 21; r3 PRD 4.5).
 ///
 /// Request shape, from the `claude-api` skill and Core's `MessagesRequest` (v1 §5.2):
 /// - `act`: `claude-opus-5-5`, streaming, `max_tokens` 64000, adaptive thinking, effort
 ///   `medium` (Opus 5.5's default, set explicitly), the strict tool list in its fixed order,
 ///   top-level `cache_control`, and the server-side refusal fallback (`fallbacks: "default"`,
-///   beta `server-side-fallback-2026-07-01`).
-/// - `verify` and `classify`: `claude-haiku-5-5`, no tools, `max_tokens` 4096, effort `low`, a
-///   strict JSON reply asked for in the system prompt (structured outputs need a Core change).
+///   beta `server-side-fallback-2026-07-01`). `plan` (r3) is the same without tools.
+/// - `verify`, `classify`, `read`, `bind`: `claude-haiku-5-5`, no tools, `max_tokens` 4096,
+///   effort `low`, and structured output (`output_config.format`) when the engine passes a
+///   schema (r3). An escalated `verify` goes to `claude-sonnet-5-5` at effort `medium`, with the
+///   refusal fallback (Haiku 5.5 has none). `induce` uses Sonnet.
 ///   If Haiku is unavailable (404 or `not_found_error`) the default model answers instead, and
 ///   keeps answering for the rest of the session.
 /// - Never sent: `temperature`, `top_p`, `top_k`, `budget_tokens`, a forced `tool_choice` (a 400
@@ -37,24 +39,38 @@ public final class LiveAutopilotModel: AutopilotModel, ModelIdentifying {
         self.client = client
     }
 
-    public func modelID(for purpose: AutopilotModelRequest.Purpose) -> String {
-        model(for: purpose).rawValue
+    public func modelID(for purpose: AutopilotModelRequest.Purpose, escalated: Bool) -> String {
+        model(for: purpose, escalated: escalated).rawValue
     }
 
-    func model(for purpose: AutopilotModelRequest.Purpose) -> ClaudeModel {
-        if purpose == .act { return .opus }
-        return haikuUnavailable.withLock { $0 } ? .opus : .haiku
+    /// The model each purpose uses while Haiku is available (PRD 4.5 routing table).
+    static func defaultModel(for purpose: AutopilotModelRequest.Purpose, escalated: Bool) -> ClaudeModel {
+        switch purpose {
+        case .act, .plan: .opus
+        case .verify: escalated ? .sonnet : .haiku
+        case .induce: .sonnet
+        case .classify, .read, .bind: .haiku
+        }
+    }
+
+    func model(for purpose: AutopilotModelRequest.Purpose, escalated: Bool = false) -> ClaudeModel {
+        let chosen = Self.defaultModel(for: purpose, escalated: escalated)
+        if chosen == .haiku, haikuUnavailable.withLock({ $0 }) { return .opus }
+        return chosen
     }
 
     /// The exact Core request for an engine request.
     static func messagesRequest(_ request: AutopilotModelRequest, model: ClaudeModel) -> MessagesRequest {
-        MessagesRequest(model: model, purpose: request.purpose == .act ? .chat : .quick,
-                        system: request.system, messages: request.messages,
-                        tools: request.purpose == .act ? request.tools : [])
+        let withTools = request.purpose == .act
+        let long = withTools || request.purpose == .plan
+        return MessagesRequest(model: model, purpose: long ? .chat : .quick,
+                               system: request.system, messages: request.messages,
+                               tools: withTools ? request.tools : [], outputFormat: request.outputSchema,
+                               effortOverride: !long && model == .sonnet ? "medium" : nil)
     }
 
     public func turn(_ request: AutopilotModelRequest) async throws -> AutopilotModelTurn {
-        let model = model(for: request.purpose)
+        let model = model(for: request.purpose, escalated: request.escalated)
         do {
             return try await run(request, model: model)
         } catch AutopilotModelError.api(let error) where model == .haiku && Self.isModelUnavailable(error) {
@@ -94,11 +110,28 @@ public final class LiveAutopilotModel: AutopilotModel, ModelIdentifying {
     }
 }
 
-/// Parses the strict JSON reply of a `verify` or `classify` turn. Tolerates prose or a code
-/// fence around the object, since structured outputs are not available through Core yet.
-enum JSONReply {
-    static func object(from text: String) -> [String: JSON]? {
-        guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end else { return nil }
-        return (try? JSON.parse(String(text[start...end])))?.objectValue
+/// Parses a structured-output reply strictly (r3): the whole text must be one JSON object whose
+/// keys are exactly the schema's `required` keys, each of the schema's type and, for a string
+/// with an `enum`, one of its values. Anything else is nil. v2 tolerated prose and code fences
+/// around the object; with structured outputs a reply that is not exactly the schema is a
+/// failure, which callers treat as the cautious answer.
+enum StructuredReply {
+    static func object(from text: String, schema: JSON) -> [String: JSON]? {
+        guard let object = (try? JSON.parse(text.trimmingCharacters(in: .whitespacesAndNewlines)))?.objectValue else { return nil }
+        let required = Set(schema["required"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+        guard Set(object.keys) == required else { return nil }
+        for (key, value) in object {
+            guard let property = schema["properties"]?[key] else { return nil }
+            switch property["type"]?.stringValue {
+            case "string":
+                guard let s = value.stringValue else { return nil }
+                if let allowed = property["enum"]?.arrayValue?.compactMap(\.stringValue), !allowed.contains(s) { return nil }
+            case "boolean": guard value.boolValue != nil else { return nil }
+            case "array": guard value.arrayValue != nil else { return nil }
+            case "integer": guard value.intValue != nil else { return nil }
+            default: break
+            }
+        }
+        return object
     }
 }

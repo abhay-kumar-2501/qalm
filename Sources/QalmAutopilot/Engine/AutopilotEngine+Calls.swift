@@ -452,8 +452,9 @@ extension AutopilotEngine {
 
     // MARK: - Classifiers
 
-    /// The Haiku second opinion on an AX action (10A.5). It may raise the class, never lower it;
-    /// if it fails, the lexicon's class stands.
+    /// The Haiku second opinion on an AX action (10A.5), as structured output. It may raise the
+    /// class, never lower it. Fail closed (r3): when the classification fails (an error, a
+    /// refusal, a reply that is not the schema) the action counts as outward, so it asks first.
     private func classifyAction(_ r: TaskRecord, _ target: AXTargetInfo) async -> ToolEffect {
         let text = """
         App: \(target.appBundleID)
@@ -464,8 +465,13 @@ extension AutopilotEngine {
         Default button: \(target.isDefaultButton)
         Action: press
         """
-        let reply = await askJSON(r, purpose: .classify, system: Prompts.classifyActionSystem, text: text)
-        return reply?["effect"]?.stringValue.flatMap(ToolEffect.init(rawValue:)) ?? .read
+        let reply = await askStructured(r, purpose: .classify, system: Prompts.classifyActionSystem, text: text,
+                                        schema: Prompts.classifyActionSchema)
+        guard let effect = reply?["effect"]?.stringValue.flatMap(ToolEffect.init(rawValue:)) else {
+            r.log.write("classification_failed", ["tool": "ax", "assumed": .string(ToolEffect.outward.rawValue)])
+            return .outward
+        }
+        return effect
     }
 
     /// Scans untrusted content (10A.5 Scanner). A confirmed hit pauses the task with a notice
@@ -474,8 +480,8 @@ extension AutopilotEngine {
         let hits = InjectionScanner.scan(content)
         guard !hits.isEmpty else { return true }
         let passages = hits.prefix(8).map { "- [\($0.kind.rawValue)] \($0.passage)" }.joined(separator: "\n")
-        let reply = await askJSON(r, purpose: .classify, system: Prompts.classifyInjectionSystem,
-                                  text: "Source: \(source)\nPassages:\n\(passages)")
+        let reply = await askStructured(r, purpose: .classify, system: Prompts.classifyInjectionSystem,
+                                        text: "Source: \(source)\nPassages:\n\(passages)", schema: Prompts.classifyInjectionSchema)
         if r.stopped { return false }
         let confirmed = reply?["injection"]?.boolValue ?? true
         let quote = reply?["passage"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? hits[0].passage
@@ -508,34 +514,52 @@ extension AutopilotEngine {
         case halt
     }
 
-    /// Deterministic checks first (result paths exist); otherwise one Haiku turn with the
-    /// intent and fresh evidence. A failed step is retried at most twice, then the user is asked.
+    /// Two layers (PRD 4.3 "Verify"): the tool's deterministic post-condition (or, for a v2 tool
+    /// without one, "every result path exists"); where code cannot read the state, the
+    /// independent verifier with fresh evidence. Fail closed: only a holding post-condition or a
+    /// parsed `pass` verifies. A step that verifiably failed is retried at most twice, then the
+    /// user is asked; a step that could not be confirmed is never retried blind (it may have
+    /// landed): the evidence is re-read once where it can be, then the user is asked.
     private func verify(_ r: TaskRecord, tool: any AutopilotTool, engineTool: (any EngineTool)?, input: JSON,
                         output: AutopilotToolOutput, describe: String, app: String?) async -> VerifyOutcome {
-        var ok = true
-        var evidence = ""
-        let paths = output.resultLinks.filter { $0.hasPrefix("/") || $0.hasPrefix("~/") || $0.hasPrefix("file://") }
-        if !paths.isEmpty {
-            let missing = paths.filter { link in
-                let path = link.hasPrefix("file://") ? (URL(string: link)?.path ?? link) : (link as NSString).expandingTildeInPath
-                return !FileManager.default.fileExists(atPath: path)
-            }
-            ok = missing.isEmpty
-            evidence = ok ? "every result path exists" : "missing: \(missing.joined(separator: ", "))"
-            r.log.write("verify", ["mode": "deterministic", "ok": .bool(ok), "evidence": .string(evidence)])
-        } else {
-            var material = output.content
-            if engineTool?.actsOnApp == true, let app, let snap = try? await env.ax.snapshot(app: app, window: nil) {
-                material = snap.text
-            }
+        var result: VerificationResult?
+        if let condition = tool.postcondition(input: input, output: output) ?? PostconditionChecker.resultPaths(output.resultLinks) {
+            let checker = PostconditionChecker(evaluators: env.tools.evaluators, ax: env.ax)
+            let found = await checker.evaluate(condition)
             if r.stopped { return .halt }
-            let reply = await askJSON(r, purpose: .verify, system: Prompts.verifySystem,
-                                      text: "Intent: \(describe)\n\nEvidence (untrusted):\n\(AuditLog.truncated(material))")
-            if r.stopped { return .halt }
-            ok = reply?["ok"]?.boolValue ?? true
-            evidence = reply?["evidence"]?.stringValue ?? (reply == nil ? "verification unavailable" : "")
+            let verdict: String
+            switch found {
+            case .holds(let why): result = .verified(evidence: why); verdict = "holds"
+            case .fails(let why): result = .failed(evidence: why, missing: []); verdict = "fails"
+            case .unknown: verdict = "unknown"
+            }
+            r.log.write("verify", ["mode": "deterministic", "kind": .string(condition.kind), "result": .string(verdict),
+                                   "ok": .bool(result?.isVerified ?? false), "evidence": .string(found.evidence)])
         }
-        guard !ok else { return .ok }
+        let canRefresh = engineTool?.actsOnApp == true && app != nil
+        if result == nil {
+            let material = await verificationMaterial(output: output, refresh: canRefresh, app: app)
+            if r.stopped { return .halt }
+            result = await independentVerdict(r, goal: describe, material: material)
+            if r.stopped { return .halt }
+            // Unconfirmed with evidence that can be re-read: read it again and judge once more.
+            if case .unverified = result, canRefresh {
+                let fresh = await verificationMaterial(output: output, refresh: true, app: app)
+                if r.stopped { return .halt }
+                result = await independentVerdict(r, goal: describe, material: fresh)
+                if r.stopped { return .halt }
+            }
+        }
+
+        let evidence: String
+        switch result ?? .unverified(reason: "nothing checked the step") {
+        case .verified:
+            return .ok
+        case .unverified(let reason):
+            return await askUnverified(r, describe: describe, reason: reason)
+        case .failed(let why, let missing):
+            evidence = missing.isEmpty ? why : "\(why) (missing: \(missing.joined(separator: ", ")))"
+        }
 
         let key = tool.name + "|" + input.encodedString
         let failures = (r.verifyFailures[key] ?? 0) + 1
@@ -554,6 +578,54 @@ extension AutopilotEngine {
             return .retry("The step did not verify (\(evidence)). The user asked you to try once more.")
         case .choice("Skip it"):
             return .skip("The step did not verify (\(evidence)); the user said to skip it and go on.")
+        default:
+            stop(r.id)
+            return .halt
+        }
+    }
+
+    /// What the verifier sees: a fresh AX snapshot of the target app where there is one, else the
+    /// tool's result (untrusted either way).
+    private func verificationMaterial(output: AutopilotToolOutput, refresh: Bool, app: String?) async -> String {
+        if refresh, let app, let snap = try? await env.ax.snapshot(app: app, window: nil) { return AuditLog.truncated(snap.text) }
+        return AuditLog.truncated(output.content)
+    }
+
+    /// One fail-closed verification (a retry and a Sonnet escalation inside), logged with the
+    /// verifier's version and every attempt.
+    private func independentVerdict(_ r: TaskRecord, goal: String, material: String) async -> VerificationResult {
+        let verifier = IndependentVerifier(call: { [weak self] request in
+            guard let self else { throw CancellationError() }
+            return try await self.helperTurn(r, request)
+        }, timeout: env.verifierTimeout)
+        let (result, attempts) = await verifier.verify(goal: goal, evidence: material)
+        let (verdict, evidence): (String, String) = switch result {
+        case .verified(let e): ("verified", e)
+        case .failed(let e, let missing): ("failed", missing.isEmpty ? e : "\(e) (missing: \(missing.joined(separator: ", ")))")
+        case .unverified(let why): ("unverified", why)
+        }
+        r.log.write("verify", ["mode": "model", "version": .string(IndependentVerifier.version), "result": .string(verdict),
+                               "ok": .bool(result.isVerified), "evidence": .string(evidence),
+                               "attempts": .array(attempts.map { ["escalated": .bool($0.escalated), "outcome": .string($0.outcome)] })])
+        return result
+    }
+
+    /// A step that ran but could not be confirmed (PRD 6.3 "Unverifiable"): never counted as done
+    /// and never retried blind; the user says what happened.
+    private func askUnverified(_ r: TaskRecord, describe: String, reason: String) async -> VerifyOutcome {
+        let request = AutopilotPendingRequest(reason: .question,
+                                              prompt: "Autopilot could not confirm \u{201C}\(describe)\u{201D}. Check it, then choose.",
+                                              details: ["Why: \(reason)"],
+                                              choices: ["It worked", "Try again", "Stop"], tainted: r.taint.isTainted,
+                                              requestKind: .unverified)
+        let answer = await waitForUser(r, request, state: .awaitingUser(.question))
+        if r.stopped { return .halt }
+        switch answer {
+        case .choice("It worked"), .approve, .rememberAndApprove, .grant:
+            r.log.write("verify", ["mode": "user", "result": "verified", "ok": true])
+            return .ok
+        case .choice("Try again"):
+            return .retry("The step could not be confirmed (\(reason)). The user asked you to try again: first check whether it already took effect, so nothing is done twice.")
         default:
             stop(r.id)
             return .halt

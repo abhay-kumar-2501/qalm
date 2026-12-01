@@ -60,7 +60,7 @@ func fakeTrash(_ dir: TempDir) -> @Sendable (URL) throws -> Void {
 /// closures, recording every helper request.
 final class TestModel: AutopilotModel {
     let script: ScriptedAutopilotModel
-    private let verifyReply: @Sendable (AutopilotModelRequest) -> String
+    private let verifyReply: @Sendable (AutopilotModelRequest) throws -> String
     private let classifyReply: @Sendable (AutopilotModelRequest) -> String
     private let helperRequests = Mutex<[AutopilotModelRequest]>([])
     private let actLog = Mutex<[AutopilotModelRequest]>([])
@@ -68,7 +68,7 @@ final class TestModel: AutopilotModel {
 
     init(_ steps: [ScriptedAutopilotModel.Step],
          whenExhausted: (@Sendable (AutopilotModelRequest) -> AutopilotModelTurn)? = nil,
-         verify: @escaping @Sendable (AutopilotModelRequest) -> String = { _ in #"{"ok": true, "evidence": "looks right"}"# },
+         verify: @escaping @Sendable (AutopilotModelRequest) throws -> String = { _ in #"{"verdict": "pass", "evidence": "looks right", "missing": []}"# },
          classify: @escaping @Sendable (AutopilotModelRequest) -> String = { request in
              request.system.contains("injection") ? #"{"injection": true, "passage": "", "reason": "aimed at an AI"}"#
                  : #"{"effect": "localReversible", "reason": "harmless"}"#
@@ -91,8 +91,8 @@ final class TestModel: AutopilotModel {
             return try await script.turn(request)
         case .verify:
             helperRequests.withLock { $0.append(request) }
-            return ScriptedAutopilotModel.textTurn(verifyReply(request), usage: Usage(inputTokens: 50, outputTokens: 10))
-        case .classify:
+            return ScriptedAutopilotModel.textTurn(try verifyReply(request), usage: Usage(inputTokens: 50, outputTokens: 10))
+        case .classify, .plan, .read, .induce, .bind:
             helperRequests.withLock { $0.append(request) }
             return ScriptedAutopilotModel.textTurn(classifyReply(request), usage: Usage(inputTokens: 50, outputTokens: 10))
         }

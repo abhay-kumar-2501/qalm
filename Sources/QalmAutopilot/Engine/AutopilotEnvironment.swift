@@ -32,6 +32,8 @@ import QalmCore
     public var courtesyTimeout: TimeInterval
     public var lifecycle: (any LifecycleObserving)?
     public var log: Log
+    /// Per verifier call; a slower call is cancelled and counts as unverified (r3, fail closed).
+    public var verifierTimeout: Duration
 
     public init(model: any AutopilotModel, tools: any AutopilotToolRegistering, settings: any SettingsStoring,
                 notices: any NoticePresenting, ax: any AXDriving, capture: any WindowCapturing,
@@ -42,7 +44,8 @@ import QalmCore
                 appCategory: @escaping @Sendable (String) -> String? = AppAccessPolicy.liveCategory,
                 now: @escaping @Sendable () -> Date = Date.init,
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-                courtesyTimeout: TimeInterval = 60, lifecycle: (any LifecycleObserving)? = nil, log: Log = Log()) {
+                courtesyTimeout: TimeInterval = 60, lifecycle: (any LifecycleObserving)? = nil, log: Log = Log(),
+                verifierTimeout: Duration = .seconds(30)) {
         self.model = model
         self.tools = tools
         self.settings = settings
@@ -61,5 +64,6 @@ import QalmCore
         self.courtesyTimeout = courtesyTimeout
         self.lifecycle = lifecycle
         self.log = log
+        self.verifierTimeout = verifierTimeout
     }
 }

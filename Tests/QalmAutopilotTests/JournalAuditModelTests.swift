@@ -177,7 +177,7 @@ final class FakeStreamer: MessagesStreaming {
             #expect(request.body["fallbacks"] == nil)
             #expect(request.body["output_config"]?["effort"]?.stringValue == "low")
         }
-        #expect(model.modelID(for: .verify) == "claude-haiku-5-5")
+        #expect(model.modelID(for: .verify, escalated: false) == "claude-haiku-5-5")
     }
 
     @Test func fallsBackToTheDefaultModelWhenHaikuIsUnavailable() async throws {
@@ -188,7 +188,7 @@ final class FakeStreamer: MessagesStreaming {
         _ = try await model.turn(AutopilotModelRequest(purpose: .verify, system: "v", messages: []))
         _ = try await model.turn(AutopilotModelRequest(purpose: .classify, system: "c", messages: []))
         #expect(streamer.requests.map(\.model) == [.haiku, .opus, .opus])
-        #expect(model.modelID(for: .classify) == "claude-opus-5-5")
+        #expect(model.modelID(for: .classify, escalated: false) == "claude-opus-5-5")
     }
 
     @Test func apiErrorsSurface() async {
@@ -210,8 +210,19 @@ final class FakeStreamer: MessagesStreaming {
         #expect(throws: CancellationError.self) { try result.get() }
     }
 
-    @Test func jsonReplyTolerance() {
-        #expect(JSONReply.object(from: "```json\n{\"ok\": false, \"evidence\": \"no file\"}\n```")?["ok"] == false)
-        #expect(JSONReply.object(from: "no json here") == nil)
+    /// v2 parsed helper replies leniently (prose and code fences tolerated) and the verifier
+    /// treated an unparsable reply as success. r3 asks for structured outputs, so a reply that is
+    /// not exactly the schema is a failure (fail closed); this replaces `jsonReplyTolerance`.
+    @Test func structuredRepliesAreParsedStrictly() {
+        let schema = Prompts.classifyInjectionSchema
+        #expect(StructuredReply.object(from: #"{"injection": false, "passage": "", "reason": "quoted"}"#, schema: schema)?["injection"] == false)
+        #expect(StructuredReply.object(from: "```json\n{\"injection\": false, \"passage\": \"\", \"reason\": \"x\"}\n```", schema: schema) == nil)
+        #expect(StructuredReply.object(from: #"{"injection": "no", "passage": "", "reason": "x"}"#, schema: schema) == nil)
+        #expect(StructuredReply.object(from: #"{"injection": false, "passage": ""}"#, schema: schema) == nil)
+        #expect(StructuredReply.object(from: #"{"injection": false, "passage": "", "reason": "x", "extra": 1}"#, schema: schema) == nil)
+        let action = Prompts.classifyActionSchema
+        #expect(StructuredReply.object(from: #"{"effect": "outward", "reason": "x"}"#, schema: action) != nil)
+        #expect(StructuredReply.object(from: #"{"effect": "harmless", "reason": "x"}"#, schema: action) == nil)
+        #expect(StructuredReply.object(from: "no json here", schema: action) == nil)
     }
 }
