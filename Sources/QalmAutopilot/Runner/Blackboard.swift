@@ -5,7 +5,7 @@ import QalmCore
 /// shared conversation or the pasteboard. A later step's brief carries only the keys produced by
 /// the steps it declared in `dependsOn`. Every value carries taint labels (PRD 8.5).
 ///
-/// In memory for now; persisting it with the task folder is Phase 1d (resume).
+/// Persisted as `blackboard.json` after every step (PRD 4.9), so a resumed task reuses it.
 struct Blackboard: Sendable, Equatable {
     struct Value: Sendable, Equatable {
         var value: JSON

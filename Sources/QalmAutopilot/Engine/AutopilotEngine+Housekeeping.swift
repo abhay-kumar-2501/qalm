@@ -22,11 +22,14 @@ extension AutopilotEngine {
                              megabytes: env.settings.get(.autopilotLogMaxMegabytes).clamped(to: AutopilotSettingRanges.logMaxMegabytes))
     }
 
-    /// At engine start: marks logs of tasks that were running when qalm last quit or crashed as
-    /// interrupted (10A.4 Lifecycle; nothing resumes), then prunes. Off the main actor.
+    /// At engine start: v3 tasks that were running when qalm last quit or crashed become
+    /// interrupted and offer Resume (PRD 4.9 rule 1, the V2-SPEC 10A.4 amendment: nothing resumes
+    /// by itself); v2 logs without an end are marked interrupted (history only); then logs past
+    /// the retention are pruned. File reads off the main actor.
     @discardableResult
     public func startHousekeeping() -> Task<[String], Never> {
-        pruneLogs(markingInterrupted: true)
+        lastRestore = Task { @MainActor [weak self] in await self?.restoreInterrupted() ?? [] }
+        return pruneLogs(markingInterrupted: true)
     }
 
     /// Moves logs past the retention to the Trash, off the main actor. Never a queued or running

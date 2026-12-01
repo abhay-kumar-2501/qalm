@@ -144,6 +144,14 @@ import Testing
         #expect(engine.calls == [.pause(running.id), .resume(paused.id)])
     }
 
+    @Test func resumeOnAnInterruptedTaskReachesTheEngine() {
+        var task = Snap.task(.done(.interrupted))
+        task.canResume = true
+        let (model, engine, _) = make([task])
+        model.resumeInterrupted(task.id)
+        #expect(engine.calls == [.resumeInterrupted(task.id)])
+    }
+
     @Test func respondRoutesStopsAndAnswers() {
         let task = Snap.task(.awaitingUser(.handover))
         let (model, engine, _) = make([task])

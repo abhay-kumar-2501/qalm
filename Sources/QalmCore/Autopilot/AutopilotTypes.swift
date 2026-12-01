@@ -138,6 +138,19 @@ public enum UndoEntry: Sendable, Equatable, Codable {
 /// The task's undo journal, owned by the engine (F) and written by tools (G).
 public protocol UndoJournaling: Sendable {
     func record(_ entry: UndoEntry)
+    /// Write-ahead (r3, PRD 4.9, 6.6): records `entry` as pending before `effect` runs, then marks
+    /// it applied; an effect that throws leaves it abandoned. A crash between the two leaves a
+    /// pending entry the engine reconciles against the disk at resume. Default: runs `effect`,
+    /// then `record(entry)`.
+    func journaled<T>(_ entry: UndoEntry, _ effect: () throws -> T) rethrows -> T
+}
+
+public extension UndoJournaling {
+    func journaled<T>(_ entry: UndoEntry, _ effect: () throws -> T) rethrows -> T {
+        let result = try effect()
+        record(entry)
+        return result
+    }
 }
 
 /// What the plan the user approved allows (10A.5 scope lock). Tools check paths against

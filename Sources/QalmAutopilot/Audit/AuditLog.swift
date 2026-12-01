@@ -66,7 +66,7 @@ public final class AuditLog: Sendable {
         text.count > limit ? String(text.prefix(limit)) + "\u{2026} [truncated]" : text
     }
 
-    private static func redacted(_ value: JSON) -> JSON {
+    static func redacted(_ value: JSON) -> JSON {
         switch value {
         case .string(let s): .string(CredentialFilter.redact(s))
         case .array(let a): .array(a.map(redacted))
@@ -85,10 +85,15 @@ public struct AuditStore: Sendable {
     public let root: URL
     /// Old logs leave by the Trash: the isolation rules forbid deleting from an Autopilot target.
     public var trash: @Sendable (URL) throws -> Void
+    /// Called after each checkpoint write and at each write-ahead point of the journal (PRD 4.9),
+    /// with the point's name. Nil in the app; tests copy the disk there to simulate a crash.
+    public var writeProbe: (@Sendable (String) -> Void)?
 
-    public init(root: URL, trash: @escaping @Sendable (URL) throws -> Void = FileUndoPerformer.liveTrash) {
+    public init(root: URL, trash: @escaping @Sendable (URL) throws -> Void = FileUndoPerformer.liveTrash,
+                writeProbe: (@Sendable (String) -> Void)? = nil) {
         self.root = root
         self.trash = trash
+        self.writeProbe = writeProbe
     }
 
     /// `~/Library/Application Support/qalm/Autopilot/tasks`.
@@ -104,12 +109,15 @@ public struct AuditStore: Sendable {
         root.appendingPathComponent(id.rawValue, isDirectory: true).appendingPathComponent("journal.jsonl")
     }
 
-    /// Marks every log without a `finished` record as interrupted (a quit or crash during a
-    /// task: 10A.4 Lifecycle). Nothing resumes. Returns the IDs it marked.
+    /// Marks every v2 log (no `task.json`) without a `finished` record as interrupted (a quit or
+    /// crash during a task: 10A.4 Lifecycle). Such folders are history, not resumable (PRD 4.9).
+    /// Returns the IDs it marked.
     @discardableResult
     public func markUnfinishedAsInterrupted(now: Date = Date(), isLive: @Sendable (String) -> Bool = { _ in false }) -> [String] {
         var marked: [String] = []
         for dir in taskDirectories() where !isLive(dir.lastPathComponent) {
+            // A v3 folder (task.json) is settled by the engine's restore, which offers Resume.
+            if FileManager.default.fileExists(atPath: dir.appendingPathComponent("task.json").path) { continue }
             let log = AuditLog(directory: dir, now: { now })
             let records = log.records()
             guard !records.isEmpty, !records.contains(where: { $0["type"]?.stringValue == "finished" }) else { continue }
