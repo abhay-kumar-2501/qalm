@@ -11,12 +11,12 @@
 | IPC | Synchronous call/reply endpoints with direct thread switch, asynchronous notifications, shared-memory rings for bulk data | Asynchronous channels only | Synchronous call is the fast path for the many small request/response exchanges a microkernel makes; rings avoid per-operation IPC for block I/O, network packets and display buffers |
 | Interface definition | One IDL (MIDL) with generated Rust and C bindings | Hand-written message structs | Every service, every Port and every Claude tool schema comes from the same source |
 | Paths | Resolved in user space against a per-process namespace table | Kernel VFS | The kernel has no notion of files. Sandboxing is the absence of a table entry |
-| Native API | Avionics' own, not POSIX | POSIX as the native API | POSIX assumes ambient authority (global paths, uid). A POSIX library exists as a port layer (spec 09) |
+| Native API | qalm' own, not POSIX | POSIX as the native API | POSIX assumes ambient authority (global paths, uid). A POSIX library exists as a port layer (spec 09) |
 | Drivers | User-space processes | In-kernel | Reverse-engineered drivers will be wrong often. Isolation and restart turn a hang or crash into a log line |
 
 ## 2. Why a microkernel, and what "hybrid" would have meant
 
-A hybrid kernel would put drivers, the filesystem and the network stack in kernel mode for speed. Avionics does not, for three reasons specific to this project:
+A hybrid kernel would put drivers, the filesystem and the network stack in kernel mode for speed. qalm does not, for three reasons specific to this project:
 
 1. **Driver quality.** Apple hardware drivers are written from observation, not documentation. They will hang, misprogram devices and misread firmware messages. In user space each one is restartable and holds only its own MMIO, interrupt and IOMMU capabilities.
 2. **The agent.** The Claude integration needs fine-grained, revocable authority over files, apps and settings. A capability kernel provides that mechanism for free. In a monolithic design it would be a second, parallel permission system.
@@ -112,9 +112,9 @@ All service interfaces are defined in MIDL (`.midl` files, one per protocol). Th
 ## 8. Source tree
 
 ```
-avionics/
+qalm/
   kernel/          mk
-  lib/             avionics-sys (raw syscalls), avionics-rt (runtime), avionics-idl, avionics-std port, avionics-ui, avionics-render
+  lib/             qalm-sys (raw syscalls), qalm-rt (runtime), qalm-idl, qalm-std port, qalm-ui, qalm-render
   idl/             *.midl protocol definitions
   services/        init, devmgr, mfs, netd, inputd, compositor, ...
   drivers/         virtio/*, apple/*, usb/*
