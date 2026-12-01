@@ -37,6 +37,9 @@ import Synchronization
     private var pendingOK = false
 
     var subscriberCount: Int { subscribers.count }
+    /// Known once a `start` has resolved the device.
+    var deviceFamilyID: Int? { backend.deviceFamilyID }
+    var surface: TrackpadSurface? { backend.surface }
     var isRunning: Bool { relay != nil }
 
     init(enabled: Bool, quarantine: @escaping @Sendable () -> Quarantine?) {

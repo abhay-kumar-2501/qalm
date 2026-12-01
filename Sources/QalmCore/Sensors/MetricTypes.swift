@@ -316,6 +316,14 @@ public struct ForceFrame: Sendable, Equatable {
     /// Frames are delivered only while the token lives. Only QalmScale may call this, and only
     /// while its panel is on screen.
     func start(_ onFrame: @escaping @MainActor (ForceFrame) -> Void) -> ObservationToken
+
+    // Additions after the v2 freeze, with defaults (nil) in the extension in `TrackpadSurface.swift`.
+
+    /// The force device's MultitouchSupport family ID, once a `start` has resolved the device;
+    /// nil before that or when the path does not report it. The scale stores it with a calibration.
+    var deviceFamilyID: Int? { get }
+    /// The force device's sensor surface, once resolved; nil when unknown.
+    var surface: TrackpadSurface? { get }
 }
 
 // MARK: - Defaults installed before the shell replaces them

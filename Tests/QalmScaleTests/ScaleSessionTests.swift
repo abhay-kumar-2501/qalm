@@ -203,6 +203,20 @@ import Testing
         #expect(rig.session.plusMinus != nil)
     }
 
+    @Test func aNewCalibrationIsStampedWithTheForceDevice() {
+        let rig = SessionRig()
+        rig.force.deviceFamilyID = 110
+        rig.force.surface = TrackpadSurface(isBuiltIn: true, widthMillimeters: 121.94, heightMillimeters: 74.08)
+        let calibration = ScaleCalibration(engine: .contactForce, gain: 0.5,
+                                           points: [CalibrationPoint(known: 5, raw: 10)], date: Date(), osBuild: "25F84")
+        rig.session.applyCalibration(calibration)
+        let stored = rig.settings.get(ScaleSettings.calibration)
+        #expect(stored?.deviceFamilyID == 110)
+        #expect(stored?.surface == "built-in trackpad, 121.9 × 74.1 mm")
+        rig.session.applyCalibration(nil)
+        #expect(rig.settings.get(ScaleSettings.calibration) == nil)
+    }
+
     @Test func aCalibrationFromAnotherEngineIsNotApplied() {
         let rig = SessionRig()
         rig.settings.set(ScaleSettings.calibration, ScaleCalibration(

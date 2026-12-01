@@ -10,6 +10,14 @@ import Synchronization
     func start(_ onFrame: @escaping @Sendable (ForceFrame) -> Void) -> Bool
     /// Stops the device and unregisters. Afterwards `onFrame` is never called again.
     func stop()
+    /// The device's family ID and surface, once `start` has found it (nil before, or unknown).
+    var deviceFamilyID: Int? { get }
+    var surface: TrackpadSurface? { get }
+}
+
+extension ForceDeviceBackend {
+    var deviceFamilyID: Int? { nil }
+    var surface: TrackpadSurface? { nil }
 }
 
 // Signatures verified on this Mac (docs/SENSORS.md, "Signatures verified on this Mac").
@@ -18,6 +26,9 @@ typealias MTDeviceBoolFn = @convention(c) (UnsafeMutableRawPointer) -> Bool
 typealias MTContactFrameCallback = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, Int32, Double, Int32) -> Int32
 typealias MTRegisterContactFrameCallbackFn = @convention(c) (UnsafeMutableRawPointer, MTContactFrameCallback) -> Void
 typealias MTDeviceStartStopFn = @convention(c) (UnsafeMutableRawPointer, Int32) -> Int32
+// Optional, as in TrackpadInfoProbe: (device, int32 *) -> status; (device, int32 *, int32 *) -> status, 1/100 mm.
+typealias MTDeviceIntFn = @convention(c) (UnsafeMutableRawPointer, UnsafeMutablePointer<Int32>) -> Int32
+typealias MTDeviceDimensionsFn = @convention(c) (UnsafeMutableRawPointer, UnsafeMutablePointer<Int32>, UnsafeMutablePointer<Int32>) -> Int32
 
 /// The C callback cannot capture context, so it finds its handler here by device pointer
 /// (as a `UInt` bit pattern). Set before `MTDeviceStart`, removed before `MTDeviceStop`.
@@ -85,6 +96,8 @@ let contactFrameCallback: MTContactFrameCallback = { device, touches, count, tim
     private(set) var isRunning = false
     /// Built-in, force-capable devices found (for the live test).
     private(set) var forceDeviceCount = 0
+    private(set) var deviceFamilyID: Int?
+    private(set) var surface: TrackpadSurface?
 
     init(osMajor: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion) {
         self.osMajor = osMajor
@@ -125,6 +138,17 @@ let contactFrameCallback: MTContactFrameCallback = { device, touches, count, tim
         }
         forceDeviceCount = found
         guard let chosen else { return false }
+        if let familyFn = PrivateSymbol.load(framework: fw, symbol: "MTDeviceGetFamilyID", as: MTDeviceIntFn.self) {
+            var family: Int32 = 0
+            if familyFn(chosen, &family) == 0 { deviceFamilyID = Int(family) }
+        }
+        var width: Int32 = 0, height: Int32 = 0
+        if let dims = PrivateSymbol.load(framework: fw, symbol: "MTDeviceGetSensorSurfaceDimensions", as: MTDeviceDimensionsFn.self),
+           dims(chosen, &width, &height) != 0 {
+            width = 0
+            height = 0
+        }
+        surface = TrackpadSurface(isBuiltIn: true, widthMillimeters: Double(width) / 100, heightMillimeters: Double(height) / 100)
         symbols = Symbols(createList: createList, isBuiltIn: isBuiltIn, supportsForce: supportsForce,
                           register: register, unregister: unregister, start: start, stop: stop)
         self.layout = layout
