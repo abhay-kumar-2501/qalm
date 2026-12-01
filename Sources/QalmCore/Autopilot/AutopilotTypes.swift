@@ -157,6 +157,11 @@ public protocol AutopilotTool: Sendable {
     /// One sentence in plain words for the plan card, the log and confirmations ("Move 14 files
     /// from Desktop to Desktop/Screenshots/2026-11"). Changes nothing.
     func describe(input: JSON) -> String
+    /// The exact content a confirmation shows for this call, one line each (10A.5: destructive and
+    /// outward confirmations show exactly what will happen or be sent): every recipient, the
+    /// subject and full body of a draft, each source and destination of a move, the input of a
+    /// Shortcut. Changes nothing. Default: `[describe(input:)]`.
+    func previewLines(input: JSON) -> [String]
     /// Runs the call. Never throws: failures are `AutopilotToolOutput.error`. Must honour task
     /// cancellation promptly (Stop: under 500 ms).
     func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput
@@ -165,6 +170,7 @@ public protocol AutopilotTool: Sendable {
 public extension AutopilotTool {
     func effect(for input: JSON) -> ToolEffect { effect }
     func describe(input: JSON) -> String { name }
+    func previewLines(input: JSON) -> [String] { [describe(input: input)] }
 
     /// The definition sent to the Messages API: name, description, strict input schema.
     var definition: JSON {
