@@ -7,6 +7,9 @@ import Foundation
     /// The command bar's own feature: the row lives and dies with the bar.
     public let feature: FeatureID = .launcher
     private let open: @MainActor () -> Void
+    /// The sheet's bound shortcut glyphs, drawn as the row's accessory (nil: no accessory). The
+    /// shell sets it from the hotkey registry; asked per query, so it follows rebinding.
+    public var shortcut: @MainActor () -> [String]? = { nil }
 
     public init(open: @escaping @MainActor () -> Void) {
         self.open = open
@@ -23,7 +26,8 @@ import Foundation
                 context.host.hide()
                 open()
                 return .dismiss
-            })
+            },
+            accessory: shortcut().map { .shortcut($0) })
     }
 
     public func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
