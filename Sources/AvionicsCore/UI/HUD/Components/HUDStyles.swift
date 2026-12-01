@@ -1,21 +1,21 @@
 import SwiftUI
 
-// Controls (spec 5.6). Focus is a 1 pt cyan border plus the reticle, never a glow alone.
+// Controls (spec 5.6). Focus is a 1 pt accent border plus the corner brackets, never a glow alone.
 
-/// Focus treatment shared by the controls: a 1 pt cyan border and reticle brackets just outside it.
+/// Focus treatment shared by the controls: a 1 pt accent border and corner brackets just outside it.
 private struct HUDFocusMark: View {
     let radius: CGFloat
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(HUDColor.cyan, lineWidth: HUDMetrics.hairline)
-            HUDReticleBrackets(focused: true, inset: -4)
+            RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(HUDColor.accent, lineWidth: HUDMetrics.hairline)
+            HUDCornerBrackets(focused: true, inset: -4)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 }
 
-/// Button style: `.primary` is a cyan-outlined filled key, `.secondary` a quiet bordered one.
+/// Button style: `.primary` is a accent-outlined filled key, `.secondary` a quiet bordered one.
 /// Label text is uppercase in the label font.
 public struct HUDButtonStyle: ButtonStyle {
     public enum Kind: Sendable, Equatable { case primary, secondary }
@@ -42,12 +42,12 @@ public struct HUDButtonStyle: ButtonStyle {
                 .font(HUDFont.label)
                 .tracking(HUDFont.labelTracking)
                 .textCase(.uppercase)
-                .foregroundStyle(primary ? HUDColor.cyan : HUDColor.textPrimary)
+                .foregroundStyle(primary ? HUDColor.accent : HUDColor.textPrimary)
                 .padding(.horizontal, 12)
                 .frame(minHeight: 24)
-                .background(primary ? HUDColor.cyan.opacity(configuration.isPressed ? 0.28 : 0.14)
+                .background(primary ? HUDColor.accent.opacity(configuration.isPressed ? 0.28 : 0.14)
                                     : (configuration.isPressed ? HUDColor.raised : HUDColor.inset), in: shape)
-                .overlay(shape.strokeBorder(primary ? HUDColor.cyan : HUDColor.line(a11y), lineWidth: HUDMetrics.hairline))
+                .overlay(shape.strokeBorder(primary ? HUDColor.accent : HUDColor.line(a11y), lineWidth: HUDMetrics.hairline))
                 .overlay { if isFocused { HUDFocusMark(radius: HUDMetrics.radiusCard) } }
                 .opacity(isEnabled ? 1 : 0.4)
                 .animation(HUDMotion.resolved(.snap, for: a11y), value: configuration.isPressed)
@@ -81,7 +81,7 @@ public struct HUDToggleStyle: ToggleStyle {
                     Spacer(minLength: 8)
                     Text(on ? "ON" : "OFF")
                         .font(HUDFont.micro)
-                        .foregroundStyle(on ? HUDColor.cyan : HUDColor.secondaryText(a11y))
+                        .foregroundStyle(on ? HUDColor.accent : HUDColor.secondaryText(a11y))
                     track(on: on, a11y: a11y)
                 }
                 .contentShape(Rectangle())
@@ -95,11 +95,11 @@ public struct HUDToggleStyle: ToggleStyle {
         private func track(on: Bool, a11y: HUDAccessibility) -> some View {
             let shape = RoundedRectangle(cornerRadius: HUDMetrics.radiusChip, style: .continuous)
             return shape
-                .fill(on ? HUDColor.cyan.opacity(0.18) : HUDColor.inset)
-                .overlay(shape.strokeBorder(on ? HUDColor.cyan : HUDColor.line(a11y), lineWidth: HUDMetrics.hairline))
+                .fill(on ? HUDColor.accent.opacity(0.18) : HUDColor.inset)
+                .overlay(shape.strokeBorder(on ? HUDColor.accent : HUDColor.line(a11y), lineWidth: HUDMetrics.hairline))
                 .overlay(alignment: on ? .trailing : .leading) {
                     Rectangle()
-                        .fill(on ? HUDColor.cyan : HUDColor.textTertiary)
+                        .fill(on ? HUDColor.accent : HUDColor.textTertiary)
                         .frame(width: 8, height: 8)
                         .padding(2)
                 }
@@ -110,7 +110,7 @@ public struct HUDToggleStyle: ToggleStyle {
 }
 
 /// Text field style: an `inset` well with a 1 pt border. The system draws the focus ring; add
-/// `.hudFocusBorder(isFocused)` with a `@FocusState` for the cyan border and reticle.
+/// `.hudFocusBorder(isFocused)` with a `@FocusState` for the accent border and corner brackets.
 public struct HUDTextFieldStyle: @preconcurrency TextFieldStyle {
     public init() {}
 
@@ -136,7 +136,7 @@ public struct HUDTextFieldStyle: @preconcurrency TextFieldStyle {
     }
 }
 
-/// Row treatment for lists: padding, and on selection the `raised` background plus reticle brackets.
+/// Row treatment for lists: padding, and on selection the `raised` background plus corner brackets.
 public struct HUDListRowStyle: ViewModifier {
     public var selected: Bool
     @Environment(\.hudRendering) private var rendering
@@ -150,17 +150,17 @@ public struct HUDListRowStyle: ViewModifier {
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(selected ? HUDColor.raised : Color.clear)
-            .overlay { if selected { HUDReticleBrackets(focused: true, inset: 2) } }
+            .overlay { if selected { HUDCornerBrackets(focused: true, inset: 2) } }
             .animation(HUDMotion.resolved(.snap, for: a11y), value: selected)
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
 public extension View {
-    /// A list row in HUD style; `selected` raises it and adds the reticle.
+    /// A list row in HUD style; `selected` raises it and adds the corner brackets.
     func hudListRow(selected: Bool) -> some View { modifier(HUDListRowStyle(selected: selected)) }
 
-    /// A 1 pt cyan border and the reticle while `focused`, for controls that track focus themselves.
+    /// A 1 pt accent border and the corner brackets while `focused`, for controls that track focus themselves.
     func hudFocusBorder(_ focused: Bool, radius: CGFloat = HUDMetrics.radiusCard) -> some View {
         overlay { if focused { HUDFocusMark(radius: radius) } }
     }

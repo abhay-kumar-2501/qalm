@@ -16,7 +16,7 @@ public enum ActivityUrgency: Sendable { case normal, urgent }   // urgent: timer
 
 public struct ActivityGlyph: Sendable, Equatable {
     public var symbol: String                        // SF Symbol
-    public var tint: HUDTint                         // .primary, .accent, .amber, .ice, .normal, .warning
+    public var tint: HUDTint                         // .primary, .accent, .caution, .muted, .normal, .warning
     public var progress: Double?                     // 0...1 draws a ring round the glyph
 
     public init(symbol: String, tint: HUDTint = .accent, progress: Double? = nil) {

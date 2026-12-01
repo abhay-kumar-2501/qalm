@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The brand mark (spec 5.5): an attitude-indicator glyph. A circle with its lower half shaded,
+/// The brand mark (spec 5.5): an glyph (provisional). A circle with its lower half shaded,
 /// a level horizon line, and a small fixed aircraft symbol (a short bar with a centre dot).
 /// Static: the horizon is always level.
 public struct HUDBrandMark: View {

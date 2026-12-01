@@ -78,7 +78,7 @@ public struct HUDRendering: Sendable, Equatable {
     /// Opaque `panel` instead of blur: under Reduce Transparency or Increase Contrast.
     public var opaqueBackground: Bool { accessibility.reduceTransparency || accessibility.increaseContrast }
     /// State glyphs (▲ ✕) are always shown; this adds them in places that would otherwise use
-    /// colour alone, such as annunciator lamps (5.7, Differentiate Without Colour).
+    /// colour alone, such as status lights (5.7, Differentiate Without Colour).
     public var forcesStateGlyphs: Bool { accessibility.differentiateWithoutColor }
 }
 

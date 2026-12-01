@@ -16,11 +16,11 @@ public struct HUDStateChip: Sendable, Equatable {
     }
 }
 
-/// Static scanlines (spec 5.5): 1 pt lines every 3 pt, white at 0.025 opacity. Only drawn when
+/// Static scanlines (spec 5.5): 1 pt lines at the theme spacing and opacity. Only drawn when
 /// the rendering allows it; never animated; hidden from VoiceOver.
 public struct HUDScanlines: View {
-    public static let spacing: CGFloat = 3
-    public static let opacity: Double = 0.025
+    public static var spacing: CGFloat { HUDMetrics.scanlineSpacing }
+    public static var opacity: Double { HUDMetrics.scanlineOpacity }
     @Environment(\.hudRendering) private var rendering
 
     public init() {}

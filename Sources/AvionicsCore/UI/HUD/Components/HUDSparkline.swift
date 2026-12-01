@@ -66,7 +66,7 @@ public enum HUDSparklineGeometry {
 }
 
 /// A `Canvas` line (2 pt) with a 0.12-opacity gradient below it, min and max captions, a glowing
-/// end-point and an optional second series (always dashed, amber). Redraws only when its input
+/// end-point and an optional second series (always dashed, caution colour). Redraws only when its input
 /// changes: no timers, no `TimelineView`. One accessibility element.
 public struct HUDSparkline: View {
     public var samples: [MetricSample]
@@ -131,7 +131,7 @@ public struct HUDSparkline: View {
             if p2.count > 1 {
                 var line = Path()
                 line.addLines(p2)
-                context.stroke(line, with: .color(HUDColor.amber),
+                context.stroke(line, with: .color(HUDColor.caution),
                                style: StrokeStyle(lineWidth: HUDMetrics.dataStroke, lineCap: .round, lineJoin: .round,
                                                   dash: [4, 3]))
             }

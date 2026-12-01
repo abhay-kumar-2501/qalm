@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The four L-shaped bracket strokes (10 pt arms) inset from the rect's corners.
 /// With `focused`, also a 4 pt tick at the centre of each edge.
-public struct HUDBracketShape: Shape {
+public struct HUDCornerBracketShape: Shape {
     public var focused: Bool
     public var inset: CGFloat
     public var arm: CGFloat
@@ -47,9 +47,9 @@ public struct HUDBracketShape: Shape {
     }
 }
 
-/// Reticle brackets (spec 5.5): fill the parent, 1 pt, `HUDColor.line`; `focused` turns them cyan
+/// Corner brackets (spec 5.5): fill the parent, 1 pt, `HUDColor.line`; `focused` turns them accent
 /// and adds the centre ticks. Decorative: hidden from VoiceOver, never intercepts clicks.
-public struct HUDReticleBrackets: View {
+public struct HUDCornerBrackets: View {
     public var focused: Bool
     public var inset: CGFloat
     @Environment(\.hudRendering) private var rendering
@@ -60,8 +60,8 @@ public struct HUDReticleBrackets: View {
     }
 
     public var body: some View {
-        HUDBracketShape(focused: focused, inset: inset)
-            .stroke(focused ? HUDColor.cyan : HUDColor.line(rendering.accessibility),
+        HUDCornerBracketShape(focused: focused, inset: inset)
+            .stroke(focused ? HUDColor.accent : HUDColor.line(rendering.accessibility),
                     style: StrokeStyle(lineWidth: HUDMetrics.hairline, lineCap: .square, lineJoin: .miter))
             .allowsHitTesting(false)
             .accessibilityHidden(true)

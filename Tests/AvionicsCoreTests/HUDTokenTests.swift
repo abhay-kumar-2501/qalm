@@ -26,7 +26,7 @@ import Testing
         #expect(MetricState.normal.glyph == nil)
         #expect(MetricState.caution.glyph == "▲")
         #expect(MetricState.warning.glyph == "✕")
-        #expect(MetricState.caution.tint == .amber)
+        #expect(MetricState.caution.tint == .caution)
     }
 }
 

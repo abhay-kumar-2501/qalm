@@ -99,7 +99,7 @@ public struct Notice: Sendable, Identifiable {
     /// The Island form of a notice: an ongoing `.notice` activity whose actions dismiss it.
     static func activity(for notice: Notice, dismiss: @escaping @MainActor @Sendable () -> Void) -> Activity {
         Activity(id: activityID(notice.id), kind: .notice, lifetime: .ongoing, urgency: notice.urgency,
-                 glyph: ActivityGlyph(symbol: notice.symbol, tint: .amber), readout: .none,
+                 glyph: ActivityGlyph(symbol: notice.symbol, tint: .caution), readout: .none,
                  title: notice.title, subtitle: notice.message,
                  actions: notice.actions.map { action in
                      ActivityAction(id: action.id, title: action.title, symbol: "") {
@@ -140,7 +140,7 @@ struct NoticeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: notice.symbol).foregroundStyle(HUDColor.amber)
+                Image(systemName: notice.symbol).foregroundStyle(HUDColor.caution)
                 Text(HUDFormat.label(notice.title))
                     .font(HUDFont.label).tracking(HUDFont.labelTracking)
                     .foregroundStyle(HUDColor.textPrimary)
