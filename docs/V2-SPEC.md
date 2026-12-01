@@ -2269,5 +2269,6 @@ The section 3 contracts are frozen as merged in `feat/v2-core-foundation`. Where
 
 - **`performOnMain` (support).** Public: runs a closure on the main actor, at once on the main thread, else asynchronously. For features' own `ObservationToken` cancel closures, which may run on any thread; the Island's private copy is gone.
 - **`HUDCoreBars` (5.6).** In Core (`UI/HUD/Components/HUDCoreBars.swift`): `init(loads:performanceCores:maxBars:style:)`, styles `.compact` (the Island wing: 2 pt reeds, 10 pt tall) and `.full` (4 pt, captions), pure `heights(_:count:height:)` and `groups(count:performanceCores:)`. P-cores `accent`, E-cores `muted` when the P count is known. The Island's private copy is gone.
+- **Menu bar readout font (5.3, 8.1).** `HUDTheme.Typography` has `menuBarReadoutSize` (11) and `menuBarReadoutWeight` (`.medium`); `HUDFont.menuBarReadout` is the AppKit `NSFont` (SF Mono) the readout's status button uses, so no font is defined outside the theme.
 
 **Fixed in passing.** `SettingsStore.get` returned nil for any `Optional`-typed setting after a relaunch: casting an absent cache entry to an `Optional` type succeeds. It now unwraps the entry before casting.

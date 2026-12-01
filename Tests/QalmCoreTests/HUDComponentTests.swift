@@ -62,6 +62,12 @@ import Testing
         #expect(HUDCoreBars.spokenValue([]) == "unknown")
     }
 
+    @Test func menuBarReadoutFontIsElevenPointMono() {
+        let font = HUDFont.menuBarReadout
+        #expect(font.pointSize == 11)
+        #expect(font.fontDescriptor.symbolicTraits.contains(.monoSpace))
+    }
+
     @Test func barGaugeLitSegments() {
         #expect(HUDBarGauge.litSegments(level: 0) == 0)
         #expect(HUDBarGauge.litSegments(level: 1) == 20)
