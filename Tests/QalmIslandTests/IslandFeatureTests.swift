@@ -108,14 +108,25 @@ import Testing
         #expect(model.display == .all)
     }
 
-    @Test func aPinnedMetricJoinsTheGlyphPickerUnderItsTitle() {
+    @Test func aPinnedMetricShowsUnderItsTitleAndCanBeUnpinned() {
         let model = IslandSettingsModel(context: h.context)
-        #expect(model.glyphOptions(model.rightGlyph) == [.battery, .coreBars, .none])
+        #expect(model.pinnedMetric == nil)
         h.settings.set(.islandRightGlyph, .metric("thermal.soc.max"))
-        #expect(model.rightGlyph == .metric("thermal.soc.max"))
-        #expect(model.glyphOptions(model.rightGlyph) == [.battery, .coreBars, .none, .metric("thermal.soc.max")])
+        #expect(model.pinnedMetric == "thermal.soc.max")
         #expect(model.title(.metric("thermal.soc.max")) == h.hub.descriptor("thermal.soc.max")?.title)
         #expect(model.title(.metric("no.such")) == "no.such")
-        #expect(model.title(.coreBars) == "Core bars")
+        model.unpinMetric()
+        #expect(model.pinnedMetric == nil)
+        #expect(h.settings.get(.islandRightGlyph) == IslandIdleGlyph.none)
+    }
+
+    @Test func brightnessIsASwitchableReadoutOnByDefault() {
+        let model = IslandSettingsModel(context: h.context)
+        #expect(model.switchableKinds.contains(.brightness))
+        #expect(model.isEnabled(.brightness))
+        #expect(IslandSettingsModel.readoutKinds == [.audio, .brightness])
+        #expect(!model.activityKinds.contains(.brightness))
+        model.setEnabled(.brightness, false)
+        #expect(h.settings.get(.islandKindEnabled(.brightness)) == false)
     }
 }
