@@ -20,7 +20,7 @@ import SwiftUI
 
     public func start() {
         guard engine == nil else { return }
-        let auditStore = AuditStore()
+        let auditStore = AuditStore(root: AuditStore.root(in: context.settingsDirectory))
         let engine = AutopilotEngine(environment: AutopilotEnvironment(
             model: LiveAutopilotModel(client: AnthropicClient(secrets: context.secrets)),
             tools: context.autopilotTools,

@@ -62,7 +62,7 @@ struct RunLogFile: Codable {
     public let logURL: URL
     private let log: Log
 
-    public convenience init(directory: URL = SettingsStore.defaultDirectory, log: Log = Log()) {
+    public convenience init(directory: URL, log: Log = Log()) {
         self.init(rulesURL: directory.appendingPathComponent("automations.json"),
                   logURL: directory.appendingPathComponent("automation-log.json"), log: log)
     }

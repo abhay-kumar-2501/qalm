@@ -17,7 +17,7 @@ public struct TaskLogLocation: Sendable {
     public var baseDirectory: URL
 
     /// `<base>/Autopilot/tasks`, with `base` the qalm Application Support folder by default.
-    public init(baseDirectory: URL = SettingsStore.defaultDirectory) { self.baseDirectory = baseDirectory }
+    public init(baseDirectory: URL) { self.baseDirectory = baseDirectory }
 
     public var tasksDirectory: URL { baseDirectory.appendingPathComponent("Autopilot/tasks", isDirectory: true) }
     public func directory(for id: TaskID) -> URL { tasksDirectory.appendingPathComponent(id.rawValue, isDirectory: true) }

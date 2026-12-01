@@ -9,13 +9,14 @@ struct LauncherSettingsView: View {
     let windows: LiveQueryWindows
     let settings: any SettingsStoring
     let catalog: ScriptCatalog
+    let scriptsFolder: URL
     let history: CalcHistoryStore
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: HUDMetrics.grid * 2) {
                 HUDHeader(title: "Launcher")
-                ScriptSettingsSection(settings: settings, catalog: catalog)
+                ScriptSettingsSection(settings: settings, catalog: catalog, scriptsFolder: scriptsFolder)
                 QuicklinkSettingsSection(settings: settings)
                 ExtrasSettingsSection(settings: settings, history: history)
                 LiveQuerySettingsSection(store: store, windows: windows)
@@ -83,6 +84,7 @@ private struct HUDDivider: View {
 private struct ScriptSettingsSection: View {
     let settings: any SettingsStoring
     let catalog: ScriptCatalog
+    let scriptsFolder: URL
     @State private var folders: [String] = []
     @State private var refused: [ScriptEntry] = []
     @State private var runnableCount = 0
@@ -90,7 +92,7 @@ private struct ScriptSettingsSection: View {
     var body: some View {
         HUDSection(title: "Script commands",
                    caption: "Executable files you own, not writable by group or others. Tags such as @qalm.title, @qalm.mode and @qalm.argument1 (or their @raycast. forms) go in comments in the first 30 lines.") {
-            folderRow(ScriptCatalog.defaultFolder.path, removable: false)
+            folderRow(scriptsFolder.path, removable: false)
             ForEach(folders, id: \.self) { folderRow($0, removable: true) }
             HStack(spacing: HUDMetrics.grid) {
                 Button("Add Folder…") { addFolder() }.buttonStyle(.hudSecondary)

@@ -20,7 +20,7 @@ import QalmCore
     @ObservationIgnored private var logGeneration = 0
     @ObservationIgnored private var loggedKey: String?
 
-    public init(control: any AutopilotControlling, location: TaskLogLocation = TaskLogLocation()) {
+    public init(control: any AutopilotControlling, location: TaskLogLocation) {
         self.control = control
         self.location = location
         apply(control.tasks)

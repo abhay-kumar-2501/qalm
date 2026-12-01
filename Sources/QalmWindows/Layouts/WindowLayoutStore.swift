@@ -41,7 +41,7 @@ import QalmCore
     /// Bumped on every change so SwiftUI views reading `layouts` refresh.
     private var revision = 0
 
-    init(directory: URL = SettingsStore.defaultDirectory) {
+    init(directory: URL) {
         fileURL = directory.appendingPathComponent(Self.fileName)
     }
 

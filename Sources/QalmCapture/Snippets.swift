@@ -104,9 +104,7 @@ public struct SnippetExpander: Sendable {
     @ObservationIgnored private let fileURL: URL
     @ObservationIgnored private let log: Log
 
-    public static var defaultFileURL: URL { SettingsStore.defaultDirectory.appendingPathComponent("snippets.json") }
-
-    public init(fileURL: URL = SnippetStore.defaultFileURL, log: Log = Log()) {
+    public init(fileURL: URL, log: Log = Log()) {
         self.fileURL = fileURL
         self.log = log
     }
