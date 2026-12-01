@@ -157,8 +157,10 @@ import Testing
 }
 
 @MainActor @Suite struct OCRServiceTests {
-    private func service(_ rig: Rig, grabber: FakeGrabber, selector: FakeSelector, recognizer: FakeRecognizer) -> OCRService {
-        OCRService(context: rig.context, grabber: grabber, selector: selector, recognizer: recognizer, pasteboard: rig.pasteboard)
+    private func service(_ rig: Rig, grabber: FakeGrabber, selector: FakeSelector, recognizer: FakeRecognizer,
+                         analyzer: FakeAnalyzer = FakeAnalyzer()) -> OCRService {
+        OCRService(context: rig.context, grabber: grabber, selector: selector, recognizer: recognizer, analyzer: analyzer,
+                   pasteboard: rig.pasteboard)
     }
 
     private func readyRig() -> (Rig, FakeGrabber, FakeSelector, FakeRecognizer) {
@@ -167,7 +169,7 @@ import Testing
         let grabber = FakeGrabber()
         grabber.image = makeImage(width: 2000, height: 1200)
         let selector = FakeSelector()
-        selector.result = (CGRect(x: 100, y: 100, width: 400, height: 200), CGSize(width: 1000, height: 600))
+        selector.result = OCRSelection(region: CGRect(x: 100, y: 100, width: 400, height: 200), viewSize: CGSize(width: 1000, height: 600))
         return (rig, grabber, selector, FakeRecognizer())
     }
 

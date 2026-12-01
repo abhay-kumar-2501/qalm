@@ -8,6 +8,8 @@ struct CaptureSettingsView: View {
     @State private var editing: Snippet?
     @State private var isNew = false
     @State private var recent: [String] = []
+    @State private var ocrInstant = OCRSettings.instant.defaultValue
+    @State private var ocrKeepLineBreaks = OCRSettings.keepLineBreaks.defaultValue
 
     var body: some View {
         Form {
@@ -57,12 +59,20 @@ struct CaptureSettingsView: View {
                 }
             }
             Section("Text from screen") {
-                Text("Type ocr in the command bar, drag over text, and it is copied. It needs Screen Recording. The captured image is held in memory only until the text is read: never saved, never sent.")
+                Toggle("Copy as soon as the selection ends", isOn: $ocrInstant)
+                    .onChange(of: ocrInstant) { _, value in settings.set(OCRSettings.instant, value) }
+                Toggle("Keep line breaks", isOn: $ocrKeepLineBreaks)
+                    .onChange(of: ocrKeepLineBreaks) { _, value in settings.set(OCRSettings.keepLineBreaks, value) }
+                Text("Type ocr in the command bar. Detected text lights up: click a line, drag over text or press A, then Return copies what the card shows. It needs Screen Recording. The frozen frame is held in memory only while you pick: never saved, never sent.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .onAppear { recent = settings.get(RecentColors.key) }
+        .onAppear {
+            recent = settings.get(RecentColors.key)
+            ocrInstant = settings.get(OCRSettings.instant)
+            ocrKeepLineBreaks = settings.get(OCRSettings.keepLineBreaks)
+        }
         .sheet(item: $editing) { snippet in
             SnippetEditor(draft: snippet, isNew: isNew, store: store) { editing = nil }
         }

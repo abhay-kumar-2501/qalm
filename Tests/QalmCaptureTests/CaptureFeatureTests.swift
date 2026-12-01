@@ -121,7 +121,10 @@ import Testing
         #expect(items.count == 2)
         let match = try #require(provider.items(for: ";sig").first)
         #expect(match.title == "Email signature")
-        #expect(match.subtitle?.hasPrefix(";sig") == true)
+        #expect(match.subtitle == "Best, A")
+        #expect(match.accessory == .shortcut([";sig"]))
+        #expect(match.group == .snippets)
+        #expect(match.resolvedGroup == .snippets)
         let host = FakeCommandBar()
         _ = await match.action(makeCommandContext(host: host))
         #expect(calls.inserts.count == 1)
@@ -136,8 +139,42 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         let item = try #require(provider.items(for: ";sig").first)
         #expect(item.secondary.first?.title == "Copy without pasting")
+        #expect(item.secondaryInfo.first?.shortcut == ["⌘", "↩"])
         _ = await item.secondary[0].action(makeCommandContext(host: FakeCommandBar()))
         #expect(calls.inserts.first?.1 == false)
+        // The second entry is the paste, marked with the bar's paste key.
+        #expect(item.secondaryInfo[1].shortcut == ["⇧", "↩"])
+        _ = await item.secondary[1].action(makeCommandContext(host: FakeCommandBar()))
+        #expect(calls.inserts.last?.1 == true)
+    }
+
+    @Test func snippetPreviewFillsDateAndTimeButNotTheClipboard() throws {
+        let calls = Calls()
+        let dir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = SnippetStore(fileURL: dir.appendingPathComponent("snippets.json"))
+        try store.save(Snippet(name: "Stamp", keyword: "st", text: "On {date}: {clipboard} {uuid}"))
+        let fixed = Date(timeIntervalSince1970: 1_772_874_300)
+        let provider = CaptureCommandProvider(
+            store: store, recentColors: { [] }, runOCR: {}, pickColor: { _ in }, copyColor: { _, _ in },
+            insert: { snippet, _, paste in calls.inserts.append((snippet.keyword, paste)) }, now: { fixed })
+        let item = try #require(provider.items(for: ";st").first)
+        guard case .text(let text, let language) = item.preview else {
+            Issue.record("expected a text preview")
+            return
+        }
+        #expect(language == "")
+        #expect(text.contains("{clipboard} {uuid}"))
+        #expect(!text.contains("{date}"))
+        #expect(calls.inserts.isEmpty)
+    }
+
+    @Test func snippetPreviewTextIsPure() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let date = Date(timeIntervalSince1970: 1_772_874_300)
+        #expect(SnippetExpander.previewText("{date} {time} {clipboard}", now: date, calendar: calendar) == "2026-03-07 09:05 {clipboard}")
+        #expect(SnippetExpander.previewText("plain", now: date, calendar: calendar) == "plain")
     }
 
     @Test func plainQueriesNeverShowSnippets() throws {
@@ -155,7 +192,13 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         for query in ["ocr", "text from", "screen text"] {
             let item = try #require(provider.items(for: query).first { $0.id == "capture:ocr" }, "query \(query)")
-            #expect(item.title == "Text from Screen")
+            #expect(item.title == "Text from screen")
+            if case .facts(let title, _, let rows) = item.preview {
+                #expect(title == "Text from screen")
+                #expect(rows.contains { $0.value == "Screen Recording" })
+            } else {
+                Issue.record("expected a facts preview")
+            }
         }
         let item = try #require(provider.items(for: "ocr").first)
         let host = FakeCommandBar()
@@ -170,6 +213,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         let items = provider.items(for: "color")
         let pick = try #require(items.first { $0.id == "capture:color" })
+        #expect(pick.title == "Pick colour")
         #expect(pick.secondary.map(\.title) == ["Pick as rgb()", "Pick as HSL", "Pick as SwiftUI Color", "Pick as Display P3"])
         _ = await pick.action(makeCommandContext(host: FakeCommandBar()))
         _ = await pick.secondary[1].action(makeCommandContext(host: FakeCommandBar()))
@@ -177,11 +221,29 @@ import Testing
 
         let recents = items.filter { $0.id.hasPrefix("capture:color:") }
         #expect(recents.map(\.title) == ["#336699", "#FF0000"])
+        #expect(recents[0].accessory == .swatch("#336699"))
+        if case .color(let hex) = recents[0].preview { #expect(hex == "#336699") } else { Issue.record("expected a colour preview") }
+        #expect(recents[0].secondary.last?.title == "Show in the colour card")
+        let card = try #require(items.first { $0.id == "capture:colors" })
+        #expect(card.title == "Recent colours")
+        #expect(card.accessory == .swatch("#336699"))
         #expect(recents[0].score > recents[1].score)
         _ = await recents[0].action(makeCommandContext(host: FakeCommandBar()))
         _ = await recents[0].secondary[0].action(makeCommandContext(host: FakeCommandBar()))
         #expect(calls.copies.map(\.0) == ["#336699", "#336699"])
         #expect(calls.copies.map(\.1) == [.hex, .rgb])
+    }
+
+    @Test func boundHotkeysShowAsAccessories() throws {
+        let dir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let provider = CaptureCommandProvider(
+            store: SnippetStore(fileURL: dir.appendingPathComponent("snippets.json")), recentColors: { [] },
+            runOCR: {}, pickColor: { _ in }, copyColor: { _, _ in }, insert: { _, _, _ in },
+            shortcut: { $0 == "capture.ocr" ? ["⌃⌥O"] : nil })
+        #expect(provider.items(for: "ocr").first?.accessory == .shortcut(["⌃⌥O"]))
+        #expect(provider.items(for: "color").first { $0.id == "capture:color" }?.accessory == nil)
+        #expect(provider.items(for: "color").contains { $0.id == "capture:colors" } == false)     // no recents yet
     }
 
     @Test func unrelatedQueriesShowNothing() throws {
@@ -190,5 +252,20 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         #expect(provider.items(for: "safari").isEmpty)
         #expect(provider.items(for: "zq").isEmpty)
+    }
+}
+
+@MainActor @Suite struct OCRSnippetSavingTests {
+    @Test func savedTextGetsAFreeKeywordAndANameFromItsFirstWords() throws {
+        let dir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = SnippetStore(fileURL: dir.appendingPathComponent("snippets.json"))
+        let first = CaptureFeature.saveOCRSnippet("The quick brown fox jumps over the lazy dog\nand more", in: store)
+        #expect(first == "Saved as snippet ;ocr")
+        #expect(store.snippets.first?.name == "The quick brown fox jumps over")
+        #expect(store.snippets.first?.text.contains("\n") == true)
+        #expect(CaptureFeature.saveOCRSnippet("again", in: store) == "Saved as snippet ;ocr2")
+        #expect(CaptureFeature.freeKeyword(among: store.snippets) == "ocr3")
+        #expect(CaptureFeature.saveOCRSnippet("", in: store) == SnippetValidationError.emptyText.message)
     }
 }

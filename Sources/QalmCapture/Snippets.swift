@@ -69,6 +69,17 @@ public struct SnippetExpander: Sendable {
 
     public static let placeholders = ["{date}", "{time}", "{clipboard}", "{uuid}"]
 
+    /// The command bar preview: `{date}` and `{time}` filled from `now`; `{clipboard}` and `{uuid}`
+    /// stay as typed (the pasteboard is never read for a preview, and a UUID would change on
+    /// every keystroke).
+    public static func previewText(_ text: String, now: Date, calendar: Calendar = .current) -> String {
+        guard text.contains("{") else { return text }
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: now)
+        return text
+            .replacingOccurrences(of: "{date}", with: String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0))
+            .replacingOccurrences(of: "{time}", with: String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0))
+    }
+
     /// `date` is `yyyy-MM-dd` and `time` is `HH:mm` (24 hours), whatever the locale, so a snippet
     /// pastes the same text everywhere.
     @MainActor public static func expand(_ text: String, sources: Sources) -> String {

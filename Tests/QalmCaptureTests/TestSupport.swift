@@ -139,10 +139,29 @@ func makeTempDirectory() -> URL {
 }
 
 @MainActor final class FakeSelector: RegionSelecting {
-    var result: (selection: CGRect, viewSize: CGSize)?
+    var result: OCRSelection?
     private(set) var cancelled = false
-    func select(in captured: CapturedScreen) async -> (selection: CGRect, viewSize: CGSize)? { result }
+    /// What the selector saw of pass 1 (it reads the stream to the end when `readsAnalysis`).
+    var readsAnalysis = false
+    private(set) var analyses: [OCRAnalysis] = []
+    func select(in captured: CapturedScreen, analysis: AsyncStream<OCRAnalysis>) async -> OCRSelection? {
+        if readsAnalysis { for await a in analysis { analyses.append(a) } }
+        return result
+    }
     func cancel() { cancelled = true }
+}
+
+@MainActor final class FakeAnalyzer: OCRAnalyzing {
+    var snapshots: [OCRAnalysis] = []
+    private(set) var analysed = 0
+    func analyze(_ image: CGImage) -> AsyncStream<OCRAnalysis> {
+        analysed += 1
+        let snapshots = self.snapshots
+        return AsyncStream { continuation in
+            for s in snapshots { continuation.yield(s) }
+            continuation.finish()
+        }
+    }
 }
 
 func makeImage(width: Int, height: Int) -> CGImage {
