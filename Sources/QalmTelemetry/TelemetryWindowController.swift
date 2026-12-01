@@ -1,0 +1,242 @@
+import AppKit
+import QalmCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// `telemetry.level` (spec 7.1): `floating` stays above other windows, `normal` behaves like an
+/// ordinary window that others can cover.
+public enum TelemetryWindowLevel: String, Codable, Sendable, CaseIterable, Equatable {
+    case floating, normal
+
+    var windowLevel: NSWindow.Level { self == .floating ? .floating : .normal }
+}
+
+public extension SettingKey where Value == TelemetryWindowLevel {
+    static var telemetryLevel: SettingKey<TelemetryWindowLevel> { SettingKey<TelemetryWindowLevel>("telemetry.level", default: .floating) }
+}
+
+public extension SettingKey where Value == [Double] {
+    /// `telemetry.frame`: x, y, width, height of the dashboard window; empty until it has been moved or resized.
+    static var telemetryFrame: SettingKey<[Double]> { SettingKey<[Double]>("telemetry.frame", default: []) }
+}
+
+/// Owns the dashboard panel (spec 7.1): 960 × 620 pt, resizable down to 760 × 480, non-activating,
+/// stays up while the user works. Closing cancels every subscription and releases the SwiftUI tree.
+@MainActor final class TelemetryWindowController {
+    static let defaultSize = NSSize(width: 960, height: 620)
+    static let minimumSize = NSSize(width: 760, height: 480)
+    /// Covered for this long before the hub drops to `ambient` (spec 7.6).
+    static let coveredDelay: Duration = .seconds(2)
+
+    private let context: AppContext
+    private let makeModel: () -> TelemetryModel
+    private var panel: FloatingPanel?
+    private var model: TelemetryModel?
+    private var observers: [any NSObjectProtocol] = []
+    private var coveredTask: Task<Void, Never>?
+
+    init(context: AppContext, makeModel: @escaping () -> TelemetryModel) {
+        self.context = context
+        self.makeModel = makeModel
+    }
+
+    var isVisible: Bool { panel?.isVisible ?? false }
+
+    func toggle() {
+        if isVisible { hide() } else { show() }
+    }
+
+    func show() {
+        if let panel, panel.isVisible {
+            panel.makeKeyAndOrderFront(nil)
+            return
+        }
+        let model = makeModel()
+        model.close = { [weak self] in self?.hide() }
+        model.save = { [weak self] text, name in self?.save(text: text, suggestedName: name) }
+        self.model = model
+
+        let panel = FloatingPanel(size: Self.defaultSize, resizable: true)
+        panel.minSize = Self.minimumSize
+        panel.closesOnResignKey = false
+        panel.closesOnEscape = false   // the view handles Esc: export sheet, then filter, then close
+        panel.level = context.settings.get(.telemetryLevel).windowLevel
+        panel.setContent(TelemetryRootView(model: model).hudEnvironment(context.hud))
+        restoreFrame(panel)
+        panel.onClose = { [weak self] in self?.didClose() }
+        self.panel = panel
+        observe(panel)
+        model.open()
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func hide() {
+        panel?.close()
+    }
+
+    /// Stops everything and drops the window (feature `stop()`).
+    func tearDown() {
+        hide()
+        didClose()
+    }
+
+    private func didClose() {
+        guard let panel else { return }
+        saveFrame(panel)
+        coveredTask?.cancel()
+        coveredTask = nil
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers = []
+        model?.shutDown()
+        model = nil
+        panel.setContent(nil as EmptyView?)
+        panel.orderOut(nil)
+        self.panel = nil
+    }
+
+    // MARK: Frame
+
+    private func restoreFrame(_ panel: FloatingPanel) {
+        let stored = context.settings.get(.telemetryFrame)
+        if stored.count == 4 {
+            let frame = NSRect(x: stored[0], y: stored[1], width: max(stored[2], Self.minimumSize.width),
+                               height: max(stored[3], Self.minimumSize.height))
+            if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
+                panel.setFrame(frame, display: false)
+                return
+            }
+        }
+        panel.position(.centeredOnMouseScreen)
+    }
+
+    private func saveFrame(_ panel: NSWindow) {
+        let f = panel.frame
+        context.settings.set(.telemetryFrame, [f.origin.x, f.origin.y, f.size.width, f.size.height].map { Double($0) })
+    }
+
+    // MARK: Occlusion (spec 7.6)
+
+    private func observe(_ panel: FloatingPanel) {
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: panel, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let panel = self.panel else { return }
+                self.occlusionChanged(visible: panel.occlusionState.contains(.visible))
+            }
+        })
+        observers.append(center.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: panel, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let panel = self.panel else { return }
+                self.saveFrame(panel)
+            }
+        })
+    }
+
+    func occlusionChanged(visible: Bool) {
+        coveredTask?.cancel()
+        coveredTask = nil
+        if visible {
+            model?.sampler.setCovered(false)
+        } else {
+            coveredTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: Self.coveredDelay)
+                guard !Task.isCancelled else { return }
+                self?.model?.sampler.setCovered(true)
+            }
+        }
+    }
+
+    // MARK: Save
+
+    private func save(text: String, suggestedName: String) {
+        let savePanel = NSSavePanel()
+        savePanel.nameFieldStringValue = suggestedName
+        savePanel.canCreateDirectories = true
+        let isJSON = suggestedName.hasSuffix(".json")
+        if let type = UTType(filenameExtension: isJSON ? "json" : "md") { savePanel.allowedContentTypes = [type] }
+        let log = context.log
+        savePanel.begin { response in
+            guard response == .OK, let url = savePanel.url else { return }
+            do {
+                try text.write(to: url, atomically: true, encoding: .utf8)
+            } catch {
+                log.error("Snapshot save failed: \(error.localizedDescription)", category: "telemetry")
+            }
+        }
+    }
+}
+
+/// The spec card window (spec 10.9): a preview of the PNG with Copy and Save.
+@MainActor final class SpecCardController {
+    private let context: AppContext
+    private let pasteboard: any PasteboardWriting
+    private var panel: FloatingPanel?
+
+    init(context: AppContext, pasteboard: any PasteboardWriting) {
+        self.context = context
+        self.pasteboard = pasteboard
+    }
+
+    func show(data: SpecCardData) {
+        hide()
+        guard let png = SpecCardRenderer.png(for: data, rendering: context.hud.rendering) else {
+            context.notices.show(Notice(id: "telemetry.specCardFailed", title: "Spec card",
+                                        message: "qalm could not render the card.", actions: []))
+            return
+        }
+        let panel = FloatingPanel(size: NSSize(width: 880, height: 600))
+        panel.closesOnResignKey = false
+        panel.setContent(SpecCardPanelView(
+            png: png,
+            copy: { [pasteboard] in pasteboard.write(png: png) },
+            save: { [weak self] in self?.save(png) },
+            close: { [weak self] in self?.hide() }).hudEnvironment(context.hud))
+        panel.onClose = { [weak self] in self?.panel = nil }
+        self.panel = panel
+        panel.show(.centeredOnMouseScreen)
+    }
+
+    func hide() {
+        panel?.setContent(nil as EmptyView?)
+        panel?.close()
+        panel = nil
+    }
+
+    private func save(_ png: Data) {
+        let savePanel = NSSavePanel()
+        savePanel.nameFieldStringValue = SpecCardRenderer.fileName(date: Date())
+        savePanel.allowedContentTypes = [.png]
+        let log = context.log
+        savePanel.begin { response in
+            guard response == .OK, let url = savePanel.url else { return }
+            do { try png.write(to: url, options: .atomic) } catch {
+                log.error("Spec card save failed: \(error.localizedDescription)", category: "telemetry")
+            }
+        }
+    }
+}
+
+struct SpecCardPanelView: View {
+    var png: Data
+    var copy: () -> Void
+    var save: () -> Void
+    var close: () -> Void
+
+    var body: some View {
+        HUDPanel(title: "Spec card", status: HUDStatusLine(context: "1600 × 900 PNG · no identifiers")) {
+            VStack(spacing: 12) {
+                if let image = NSImage(data: png) {
+                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                        .accessibilityLabel("Preview of the spec card")
+                }
+                HStack {
+                    Button("Close") { close() }.buttonStyle(.hudSecondary)
+                    Spacer()
+                    Button("Copy") { copy() }.buttonStyle(.hudSecondary)
+                    Button("Save…") { save() }.buttonStyle(.hudPrimary)
+                }
+            }
+            .padding(HUDMetrics.cardPadding)
+        }
+    }
+}
