@@ -64,7 +64,7 @@ struct MetricCard: View {
                     Text("--").font(HUDFont.value).foregroundStyle(HUDColor.textTertiary)
                 }
                 if model.reading?.quality == .estimated {
-                    HUDChip("Estimated", tint: .caution)
+                    HUDChip("Estimated", tint: .muted)
                 }
             }
         }
@@ -117,7 +117,7 @@ struct GaugeCard: View {
             label: label, value: number.map { HUDFormat.value($0, unit: .none, fractionDigits: d.fractionDigits) } ?? "no reading",
             unit: HUDAccessibilityText.spokenUnit(d.unit), state: model.state), onSelect: onSelect) {
             VStack(spacing: 8) {
-                RingGauge(fraction: fraction, tint: tint, lineWidth: 6)
+                RingGauge(fraction: fraction, tint: tint)
                     .frame(width: 72, height: 72)
                     .overlay {
                         Text(model.text).font(HUDFont.value).monospacedDigit().foregroundStyle(HUDColor.textPrimary)

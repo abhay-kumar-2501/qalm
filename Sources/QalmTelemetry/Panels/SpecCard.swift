@@ -85,14 +85,15 @@ public struct SpecCardData: Equatable, Sendable {
 struct RingGauge: View {
     var fraction: Double
     var tint: HUDTint = .accent
-    var lineWidth: CGFloat = 6
+    /// BRAND.md 10.8 arcs: a 3 pt round-capped stroke over a `lineStrong` track.
+    var lineWidth: CGFloat = 3
     @Environment(\.hudRendering) private var rendering
 
     var body: some View {
         let a11y = rendering.accessibility
         let clamped = min(max(fraction.isFinite ? fraction : 0, 0), 1)
         ZStack {
-            Circle().stroke(HUDColor.divider(a11y), lineWidth: lineWidth)
+            Circle().stroke(HUDColor.line(a11y), lineWidth: lineWidth)
             Circle()
                 .trim(from: 0, to: clamped)
                 .stroke(tint.color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
@@ -126,7 +127,7 @@ struct SpecCardView: View {
             HStack(spacing: 28) {
                 ForEach(data.gauges) { gauge in
                     VStack(spacing: 8) {
-                        RingGauge(fraction: gauge.fraction, lineWidth: 8)
+                        RingGauge(fraction: gauge.fraction, lineWidth: 4)
                             .frame(width: 96, height: 96)
                             .overlay { Text(gauge.text).font(HUDFont.value).foregroundStyle(HUDColor.textPrimary) }
                         Text(HUDFormat.label(gauge.label)).font(HUDFont.label).tracking(HUDFont.labelTracking)

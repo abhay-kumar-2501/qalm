@@ -56,15 +56,15 @@ struct InspectorView: View {
         fact("SRC", d.source.detail)
         HStack(spacing: 6) {
             HUDChip("Class \(SourceClass(d.source).rawValue)", tint: .primary)
-            HUDChip(MetricPresentation.sourceChip(d.source), tint: d.source.isUndocumented ? .caution : .primary)
+            HUDChip(MetricPresentation.sourceChip(d.source), tint: d.source.isUndocumented ? .muted : .primary)
             if let leafStatus {
                 switch leafStatus {
                 case .verified: HUDChip("Verified", tint: .normal)
-                case .unverified: HUDChip("Unverified", tint: .caution)
+                case .unverified: HUDChip("Unverified", tint: .muted)
                 case .notAvailable: EmptyView()
                 }
             }
-            if metric.reading?.quality == .estimated { HUDChip("Estimated", tint: .caution) }
+            if metric.reading?.quality == .estimated { HUDChip("Estimated", tint: .muted) }
         }
         .fixedSize(horizontal: false, vertical: true)
         fact("RATE", "\(model.rateLabel(for: metric)) · AGE \(model.age(of: metric).map(MetricPresentation.ageLabel) ?? "--")")

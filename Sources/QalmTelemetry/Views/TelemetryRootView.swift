@@ -69,7 +69,7 @@ struct TelemetryRootView: View {
                 .focused($filterFocused)
                 .onSubmit { rootFocused = true }
                 .accessibilityLabel("Filter metrics by name")
-            if model.isFrozen { HUDChip("Frozen", tint: .caution) }
+            if model.isFrozen { HUDChip("Frozen", tint: .muted) }
             Text(model.page.title).font(HUDFont.micro).foregroundStyle(HUDColor.textTertiary)
         }
         .padding(.horizontal, HUDMetrics.cardPadding)
