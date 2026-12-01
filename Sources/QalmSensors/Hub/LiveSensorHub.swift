@@ -40,7 +40,7 @@ enum SensorSettings {
     private let executor: any SensorExecutor
     private let timerScheduler: any SensorTimerScheduling
     private let engine: SensorEngine
-    private let makeQuarantine: @Sendable () -> Quarantine?
+    private let sharedQuarantine: SharedQuarantine
     private let wallClock: @Sendable () -> Date
 
     // Catalogue
@@ -119,11 +119,12 @@ enum SensorSettings {
         self.executor = executor
         self.timerScheduler = timers
         self.engine = SensorEngine(clock: clock, log: log, osMajor: osMajor)
-        self.makeQuarantine = quarantine
+        let shared = SharedQuarantine(quarantine)
+        self.sharedQuarantine = shared
         self.wallClock = now
         self.historyStore = HistoryStore(start: now(), now: now)
         self.options = Self.readOptions(settings)
-        self.force = force ?? LiveTrackpadForce(enabled: Self.readOptions(settings).undocumented, quarantine: quarantine)
+        self.force = force ?? LiveTrackpadForce(enabled: Self.readOptions(settings).undocumented, quarantine: { shared.get() })
 
         tokens.append(power.observe { [weak self] in self?.recompute() })
         for key in [SensorSettings.undocumented, SensorSettings.showWiFiName, SensorSettings.allBluetoothDevices] {
@@ -250,10 +251,9 @@ enum SensorSettings {
         let engine = self.engine
         let factories = self.factories
         let options = self.options
-        let makeQuarantine = self.makeQuarantine
-        let existing = self.quarantine
+        let shared = self.sharedQuarantine
         executor.run {
-            let quarantine = existing ?? makeQuarantine()
+            let quarantine = shared.get()
             let discovery = engine.discover(factories, options: options, quarantine: quarantine)
             onMain { [weak self] in self?.apply(discovery, quarantine: quarantine, generation: generation) }
         }

@@ -119,3 +119,24 @@ final class Quarantine: Sendable {
         }
     }
 }
+
+/// Hands out ONE `Quarantine` per hub, created on first use: a second instance would convert the
+/// first one's `inflight` entries to `quarantined` and both would overwrite each other's file.
+/// The engine (on the sensor queue) and the force stream (on the main actor) share it.
+final class SharedQuarantine: Sendable {
+    private let make: @Sendable () -> Quarantine?
+    private let slot = Mutex<(made: Bool, value: Quarantine?)>((false, nil))
+
+    init(_ make: @escaping @Sendable () -> Quarantine?) {
+        self.make = make
+    }
+
+    func get() -> Quarantine? {
+        slot.withLock { state in
+            if !state.made {
+                state = (true, make())
+            }
+            return state.value
+        }
+    }
+}

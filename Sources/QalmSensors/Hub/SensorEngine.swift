@@ -42,6 +42,8 @@ final class SensorEngine: @unchecked Sendable {
     static let knownMajorVersions: Set<Int> = [26]
     /// Consecutive overruns before a probe is demoted one tier (spec 4.1).
     static let overrunLimit = 3
+    /// Seconds before the second self-test sample of a probe whose first sample was empty.
+    static let selfTestRetryDelay: TimeInterval = 1.1
 
     private var runners: [String: Runner] = [:]
     private let clock: SensorClock
@@ -80,7 +82,13 @@ final class SensorEngine: @unchecked Sendable {
                 continue
             }
             if checked || selfTest {
-                let first = probe.sample()
+                var first = probe.sample()
+                // Rate probes (IOReport, tick deltas) have nothing to report right after
+                // discover(); give them one interval before judging the self-test.
+                if selfTest && first.isEmpty {
+                    Thread.sleep(forTimeInterval: Self.selfTestRetryDelay)
+                    first = probe.sample()
+                }
                 let accepted = filter(first, runner)
                 if selfTest && (first.isEmpty || accepted.count != first.count) {
                     quarantine?.markQuarantined(factory.id)
