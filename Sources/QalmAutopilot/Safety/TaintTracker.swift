@@ -13,6 +13,22 @@ public struct TaintTracker: Sendable {
 
     public init(instruction: String) { trustedText = instruction.lowercased() }
 
+    /// What a checkpoint keeps (PRD 4.9, 8.5): the trusted text, each untrusted entity with its
+    /// source, and the sources, so a resumed task flags the same values.
+    public struct Saved: Codable, Sendable, Equatable {
+        public var trustedText: String
+        public var untrustedEntities: [String: String]
+        public var sources: [String]
+    }
+
+    public var saved: Saved { Saved(trustedText: trustedText, untrustedEntities: untrustedEntities, sources: sources) }
+
+    public init(saved: Saved) {
+        trustedText = saved.trustedText
+        untrustedEntities = saved.untrustedEntities
+        sources = saved.sources
+    }
+
     public var isTainted: Bool { !sources.isEmpty }
 
     /// Adds text the user typed or picked.

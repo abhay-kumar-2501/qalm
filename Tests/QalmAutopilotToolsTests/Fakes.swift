@@ -48,6 +48,7 @@ final class TempTrash: TrashService {
     let folder: URL
     let trashed = Mutex<[URL]>([])
     init(folder: URL) { self.folder = folder }
+    func directory(for url: URL) -> URL? { folder }
 
     func trash(_ url: URL) throws -> URL {
         let target = UniqueName.url(for: folder.appendingPathComponent(url.lastPathComponent))

@@ -17,12 +17,23 @@ public final class UndoJournal: UndoJournaling {
         var seq: Int
         var phase: Phase
         var entry: UndoEntry?
+        /// A move to the Trash written ahead: `entry` holds the original and the Trash folder's
+        /// predicted path until the applied line carries the real one.
+        var trash: Bool?
+
+        init(seq: Int, phase: Phase, entry: UndoEntry?, trash: Bool? = nil) {
+            self.seq = seq
+            self.phase = phase
+            self.entry = entry
+            self.trash = trash
+        }
     }
 
     struct Item: Equatable {
         var seq: Int
         var entry: UndoEntry
         var applied: Bool
+        var trash = false
     }
 
     private let state = Mutex<(items: [Item], next: Int)>(([], 0))
@@ -51,10 +62,11 @@ public final class UndoJournal: UndoJournaling {
                 next = max(next, line.seq + 1)
                 switch line.phase {
                 case .pending:
-                    if let entry = line.entry { items.append(Item(seq: line.seq, entry: entry, applied: false)) }
+                    if let entry = line.entry { items.append(Item(seq: line.seq, entry: entry, applied: false, trash: line.trash ?? false)) }
                 case .applied:
                     if let i = items.firstIndex(where: { $0.seq == line.seq }) {
                         items[i].applied = true
+                        if let entry = line.entry { items[i].entry = entry }
                     } else if let entry = line.entry {
                         items.append(Item(seq: line.seq, entry: entry, applied: true))
                     }
@@ -79,14 +91,7 @@ public final class UndoJournal: UndoJournaling {
     }
 
     public func journaled<T>(_ entry: UndoEntry, _ effect: () throws -> T) rethrows -> T {
-        let seq = state.withLock { s -> Int in
-            let seq = s.next
-            s.next += 1
-            s.items.append(Item(seq: seq, entry: entry, applied: false))
-            write(Line(seq: seq, phase: .pending, entry: entry))
-            return seq
-        }
-        probe?("journal.pending")
+        let seq = begin(entry)
         do {
             let result = try effect()
             probe?("journal.effected")
@@ -99,11 +104,57 @@ public final class UndoJournal: UndoJournaling {
         }
     }
 
-    private func settle(_ seq: Int, _ phase: Phase) {
+    public func journaledAsync<T>(_ entry: UndoEntry, _ effect: () async throws -> T) async rethrows -> T {
+        let seq = begin(entry)
+        do {
+            let result = try await effect()
+            probe?("journal.effected")
+            settle(seq, .applied)
+            probe?("journal.applied")
+            return result
+        } catch {
+            settle(seq, .abandoned)
+            throw error
+        }
+    }
+
+    public func journaledTrash(_ original: URL, trashDirectory: URL?, _ effect: () throws -> URL) rethrows -> URL {
+        let predicted = trashDirectory?.appendingPathComponent(original.lastPathComponent) ?? original
+        let seq = begin(.moved(from: original, to: predicted), trash: true)
+        do {
+            let destination = try effect()
+            probe?("journal.effected")
+            settle(seq, .applied, entry: .moved(from: original, to: destination))
+            probe?("journal.applied")
+            return destination
+        } catch {
+            settle(seq, .abandoned)
+            throw error
+        }
+    }
+
+    private func begin(_ entry: UndoEntry, trash: Bool = false) -> Int {
+        let seq = state.withLock { s -> Int in
+            let seq = s.next
+            s.next += 1
+            s.items.append(Item(seq: seq, entry: entry, applied: false, trash: trash))
+            write(Line(seq: seq, phase: .pending, entry: entry, trash: trash ? true : nil))
+            return seq
+        }
+        probe?("journal.pending")
+        return seq
+    }
+
+    private func settle(_ seq: Int, _ phase: Phase, entry: UndoEntry? = nil) {
         state.withLock { s in
             guard let i = s.items.firstIndex(where: { $0.seq == seq }) else { return }
-            if phase == .applied { s.items[i].applied = true } else { s.items.remove(at: i) }
-            write(Line(seq: seq, phase: phase, entry: nil))
+            if phase == .applied {
+                s.items[i].applied = true
+                if let entry { s.items[i].entry = entry }
+            } else {
+                s.items.remove(at: i)
+            }
+            write(Line(seq: seq, phase: phase, entry: entry))
         }
     }
 
@@ -121,11 +172,41 @@ public final class UndoJournal: UndoJournaling {
         let open = state.withLock { $0.items.filter { !$0.applied } }
         var settled = 0
         for item in open {
+            if item.trash, case .moved(let original, let predicted) = item.entry {
+                // Original still there: the move never ran. Gone, and in the Trash: it landed.
+                if FileManager.default.fileExists(atPath: original.path) {
+                    settle(item.seq, .abandoned)
+                } else if original != predicted,
+                          let found = Self.trashed(original.lastPathComponent, in: predicted.deletingLastPathComponent()) {
+                    settle(item.seq, .applied, entry: .moved(from: original, to: found))
+                } else {
+                    continue
+                }
+                settled += 1
+                continue
+            }
             guard let did = landed(item.entry) else { continue }
             settle(item.seq, did ? .applied : .abandoned)
             settled += 1
         }
         return settled
+    }
+
+    /// The item named `name` in a Trash folder, or the newest one the Trash renamed from it
+    /// (`name 2.ext`, `name 10.31.22.ext`).
+    static func trashed(_ name: String, in folder: URL) -> URL? {
+        let fm = FileManager.default
+        let exact = folder.appendingPathComponent(name)
+        if fm.fileExists(atPath: exact.path) { return exact }
+        let base = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
+        let candidates = ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix(base + " ") && $0.pathExtension == ext }
+        let newest = candidates.max { a, b in
+            let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return da < db
+        }
+        return newest.map { folder.appendingPathComponent($0.lastPathComponent) }
     }
 
     /// Whether a file entry's effect is on disk: a move or rename landed when the item is at its
@@ -191,7 +272,8 @@ public final class UndoJournal: UndoJournaling {
         guard let fileURL else { return }
         var data = Data()
         for item in items {
-            if let line = try? JSONEncoder().encode(Line(seq: item.seq, phase: item.applied ? .applied : .pending, entry: item.entry)) {
+            if let line = try? JSONEncoder().encode(Line(seq: item.seq, phase: item.applied ? .applied : .pending, entry: item.entry,
+                                                         trash: item.trash && !item.applied ? true : nil)) {
                 data.append(line)
                 data.append(UInt8(ascii: "\n"))
             }

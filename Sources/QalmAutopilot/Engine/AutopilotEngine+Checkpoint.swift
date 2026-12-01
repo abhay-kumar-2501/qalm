@@ -50,6 +50,7 @@ extension AutopilotEngine {
                                       maxRounds: r.maxRounds, maxActiveSeconds: r.maxActiveSeconds, maxUSD: r.maxUSD,
                                       dailyExtraUSD: r.dailyExtraUSD),
             clarifications: r.clarifications, replans: r.replans, userSkipped: r.userSkipped, taintSources: r.taint.sources,
+            taint: r.taint.saved,
             summary: r.snapshot.summary, resultLinks: r.snapshot.resultLinks, startedAt: r.snapshot.startedAt, updatedAt: env.now())
     }
 
@@ -217,13 +218,16 @@ extension AutopilotEngine {
         r.journalStart = Dictionary(uniqueKeysWithValues: file.journalStart.compactMap { k, v in Int(k).map { ($0, v) } })
         r.conversationCount = Dictionary(uniqueKeysWithValues: file.conversations.compactMap { k, v in Int(k).map { ($0, v) } })
         r.clarifications = file.clarifications
-        for c in file.clarifications { r.taint.trust(c) }
         r.replans = file.replans
         r.userSkipped = file.userSkipped
         r.grantsUsed = file.grantsUsed
-        // The sources are kept; the entities seen in them are not (confirmations still say the
-        // task read untrusted content).
-        for source in file.taintSources { r.taint.recordUntrusted("", source: source) }
+        // Per-value taint survives: confirmations flag the same untrusted values (PRD 8.5).
+        if let saved = file.taint {
+            r.taint = TaintTracker(saved: saved)
+        } else {
+            for c in file.clarifications { r.taint.trust(c) }
+            for source in file.taintSources { r.taint.recordUntrusted("", source: source) }
+        }
         r.blackboard = store.loadBlackboard(id) ?? Blackboard()
         r.resumeNotified = file.resumeNotified
         let b = file.budgets

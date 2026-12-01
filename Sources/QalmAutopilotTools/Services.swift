@@ -12,10 +12,21 @@ import Synchronization
 /// isolation script forbids `removeItem(` in every Autopilot target (10A.5).
 public protocol TrashService: Sendable {
     func trash(_ url: URL) throws -> URL
+    /// The Trash folder `url` would go to, so a crash between journaling and trashing can be
+    /// settled by looking there (PRD 4.9). Default: nil (unknown).
+    func directory(for url: URL) -> URL?
+}
+
+public extension TrashService {
+    func directory(for url: URL) -> URL? { nil }
 }
 
 public struct SystemTrash: TrashService {
     public init() {}
+
+    public func directory(for url: URL) -> URL? {
+        try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: url, create: false)
+    }
 
     public func trash(_ url: URL) throws -> URL {
         var result: NSURL?

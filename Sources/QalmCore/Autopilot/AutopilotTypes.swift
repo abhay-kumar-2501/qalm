@@ -143,6 +143,14 @@ public protocol UndoJournaling: Sendable {
     /// pending entry the engine reconciles against the disk at resume. Default: runs `effect`,
     /// then `record(entry)`.
     func journaled<T>(_ entry: UndoEntry, _ effect: () throws -> T) rethrows -> T
+    /// The same for an effect that awaits (a child process). Default: runs `effect`, then
+    /// `record(entry)`.
+    func journaledAsync<T>(_ entry: UndoEntry, _ effect: () async throws -> T) async rethrows -> T
+    /// Write-ahead for a move to the Trash, whose destination is known only afterwards: the
+    /// original path is recorded as pending first (with the Trash folder, when known), then the
+    /// URL `effect` returns is recorded as `.moved(from: original, to:)` when applied. Default:
+    /// runs `effect`, then records the move.
+    func journaledTrash(_ original: URL, trashDirectory: URL?, _ effect: () throws -> URL) rethrows -> URL
 }
 
 public extension UndoJournaling {
@@ -150,6 +158,18 @@ public extension UndoJournaling {
         let result = try effect()
         record(entry)
         return result
+    }
+
+    func journaledAsync<T>(_ entry: UndoEntry, _ effect: () async throws -> T) async rethrows -> T {
+        let result = try await effect()
+        record(entry)
+        return result
+    }
+
+    func journaledTrash(_ original: URL, trashDirectory: URL?, _ effect: () throws -> URL) rethrows -> URL {
+        let destination = try effect()
+        record(.moved(from: original, to: destination))
+        return destination
     }
 }
 
