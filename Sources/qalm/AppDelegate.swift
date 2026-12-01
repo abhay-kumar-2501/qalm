@@ -19,16 +19,13 @@ import UserNotifications
 
 /// App shell: builds the context, migrates hotkey bindings, installs the sensor hub, constructs
 /// the features, wires their command providers, starts the enabled ones, and owns the status
-/// item, Settings, onboarding and a clean quit.
+/// item, Settings, onboarding, the cheat sheet, the v2 notice and a clean quit.
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var context: AppContext?
     private var env: ShellEnvironment?
-    private var features: [any FeatureModule] = []
-    /// Running modules. Keyed by object, not `FeatureID`: the three Autopilot targets share one ID.
-    private var running: Set<ObjectIdentifier> = []
-    private var runningIDs: Set<FeatureID> {
-        Set(features.filter { running.contains(ObjectIdentifier($0)) }.map { type(of: $0).id })
-    }
+    /// Starts and stops the feature modules; nil until they are built.
+    private var runner: FeatureRunner?
+    private var runningIDs: Set<FeatureID> { runner?.runningIDs ?? [] }
     private var sensorHub: LiveSensorHub?
     private var sensorsToken: ObservationToken?
     private var inputSourceWatcher: InputSourceWatcher?
@@ -37,6 +34,8 @@ import UserNotifications
     private var hotkeyToken: ObservationToken?
     private var settingsController: SettingsController?
     private var onboardingController: OnboardingController?
+    private var cheatSheetController: CheatSheetController?
+    private var v2NoticeController: V2NoticeController?
     #if DEBUG
     private var diagnosticsController: DiagnosticsController?
     #endif
@@ -48,7 +47,7 @@ import UserNotifications
         self.context = context
 
         // v1 -> v2 bindings (spec 2.8), before any feature declares a hotkey.
-        HotkeyMigration.migrateIfNeeded(
+        let migration = HotkeyMigration.migrateIfNeeded(
             settings: context.settings,
             isExistingInstall: settingsExisted || context.settings.get(.onboardingCompleted))
 
@@ -58,13 +57,25 @@ import UserNotifications
             self?.installSensors(enabled: enabled)
         }
 
+        // The cheat sheet (spec 2.7): its hotkey has no default binding. It belongs to the command
+        // bar's feature, whose switch also removes the sheet's command-bar row.
+        let cheatSheet = CheatSheetController(context: context)
+        cheatSheetController = cheatSheet
+        context.hotkeys.declare(
+            HotkeyDescriptor(id: CheatSheet.hotkeyID, title: "Shortcut cheat sheet", feature: .launcher, defaultCombo: nil),
+            handler: { [weak cheatSheet] in cheatSheet?.toggle() })
+        context.commandBar.register(CheatSheetCommandProvider(open: { [weak cheatSheet] in cheatSheet?.show() }))
+        if let bar = context.commandBar as? CommandBarController {
+            bar.emptyQueryKeys = { [unowned context] in CheatSheet.prefixKeys(context.hotkeys.all) }
+        }
+
         let featureTypes: [any FeatureModule.Type] = [
             LauncherFeature.self, ClaudeFeature.self, WindowsFeature.self, ClipboardFeature.self,
             SensorsFeature.self, IslandFeature.self, TelemetryFeature.self, ScaleFeature.self, CaptureFeature.self,
             ControlFeature.self, TimeFeature.self, AutopilotFeature.self, AutopilotToolsFeature.self,
             AutopilotUIFeature.self, AutomationsFeature.self,
         ]
-        features = featureTypes.map { $0.init(context: context) }
+        let features = featureTypes.map { $0.init(context: context) }
 
         let env = ShellEnvironment(context: context, features: features)
         self.env = env
@@ -72,8 +83,10 @@ import UserNotifications
         let onboarding = OnboardingController(env: env)
         settingsController = settings
         onboardingController = onboarding
+        v2NoticeController = V2NoticeController(env: env)
         env.showSettings = { settings.show(tab: $0) }
         env.showOnboarding = { onboarding.show(step: $0) }
+        env.showCheatSheet = { [weak cheatSheet] in cheatSheet?.show() }
         context.navigator = ShellNavigator(settings: settings, onboarding: onboarding)
         #if DEBUG
         diagnosticsController = DiagnosticsController(env: env) { [weak self] in self?.runningIDs ?? [] }
@@ -86,6 +99,8 @@ import UserNotifications
         item.menu = menu
         statusItem = item
 
+        let runner = FeatureRunner(modules: features, commandBar: context.commandBar)
+        self.runner = runner
         for feature in features {
             let id = type(of: feature).id
             setFeature(feature, enabled: context.settings.get(.featureEnabled(id)))
@@ -108,7 +123,11 @@ import UserNotifications
         hotkeyToken = context.hotkeys.observeStates { [weak self] _, _ in self?.updateStatusIcon() }
         notifyOfConflictsOnce()
 
-        if !context.settings.get(.onboardingCompleted) { onboarding.show(step: .welcome) }
+        if !context.settings.get(.onboardingCompleted) {
+            onboarding.show(step: .welcome)
+        } else if V2NoticeController.isDue(settings: context.settings, migratedNow: migration.migratedFromV1) {
+            v2NoticeController?.show()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -120,12 +139,13 @@ import UserNotifications
         sensorsToken?.cancel()
         sensorHub?.shutDown()
         settingsController?.close()
+        v2NoticeController?.close()
+        cheatSheetController?.close()
         #if DEBUG
         diagnosticsController?.close()
         #endif
         context?.commandBar.hide()
-        for feature in features where running.contains(ObjectIdentifier(feature)) { feature.stop() }
-        running.removeAll()
+        runner?.stopAll()
         env?.center?.releaseAll()
         (context?.settings as? SettingsStore)?.flush()
         if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
@@ -150,17 +170,7 @@ import UserNotifications
     }
 
     private func setFeature(_ feature: any FeatureModule, enabled: Bool) {
-        guard let context else { return }
-        let id = ObjectIdentifier(feature)
-        if enabled, !running.contains(id) {
-            feature.commandProviders.forEach { context.commandBar.register($0) }
-            feature.start()
-            running.insert(id)
-        } else if !enabled, running.contains(id) {
-            feature.stop()
-            feature.commandProviders.forEach { context.commandBar.unregister(providerID: $0.id) }
-            running.remove(id)
-        }
+        runner?.setEnabled(feature, enabled)
         updateStatusIcon()
     }
 
@@ -179,12 +189,13 @@ import UserNotifications
     /// Rebuilt every time it opens, so feature items and warnings are always current.
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        guard let context else { return }
+        guard let context, let runner else { return }
 
         if runningIDs.contains(.launcher) {
             menu.addItem(item("Open Command Bar", #selector(openCommandBar)))
         }
-        for feature in features where running.contains(ObjectIdentifier(feature)) {
+        menu.addItem(item("Shortcuts…", #selector(openCheatSheet)))
+        for feature in runner.runningModules {
             let items = feature.menuItems()
             if !items.isEmpty {
                 if menu.items.count > 0 { menu.addItem(.separator()) }
@@ -222,6 +233,7 @@ import UserNotifications
     }
 
     @objc private func openCommandBar() { context?.commandBar.show(prefill: nil) }
+    @objc private func openCheatSheet() { cheatSheetController?.show() }
     @objc private func openSettings() { settingsController?.show(tab: .general) }
     @objc private func openShortcuts() { settingsController?.show(tab: .shortcuts) }
     @objc private func openOnboarding() { onboardingController?.show(step: .accessibility) }
