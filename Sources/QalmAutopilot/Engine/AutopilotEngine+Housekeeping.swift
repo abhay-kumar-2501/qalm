@@ -39,7 +39,7 @@ extension AutopilotEngine {
         let now = env.now()
         let retention = logRetention
         let log = env.log
-        return Task.detached(priority: .utility) {
+        let task = Task.detached(priority: .utility) {
             if markingInterrupted {
                 let marked = store.markUnfinishedAsInterrupted(now: now, isLive: { live.contains($0) })
                 if !marked.isEmpty { log.info("Marked \(marked.count) unfinished task(s) interrupted", category: "autopilot") }
@@ -48,5 +48,7 @@ extension AutopilotEngine {
             if !trashed.isEmpty { log.info("Moved \(trashed.count) old Autopilot task log(s) to the Trash", category: "autopilot") }
             return trashed
         }
+        lastPruning = task
+        return task
     }
 }

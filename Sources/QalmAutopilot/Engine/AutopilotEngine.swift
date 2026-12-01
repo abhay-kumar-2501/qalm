@@ -19,6 +19,8 @@ import QalmCore
     let inspector: CallInspector
     /// Queued and running tasks, for housekeeping off the main actor.
     let liveTasks = LiveTaskIDs()
+    /// The most recent log pruning, so a caller (or a test) can await it rather than poll.
+    var lastPruning: Task<[String], Never>?
 
     public init(environment: AutopilotEnvironment) {
         env = environment

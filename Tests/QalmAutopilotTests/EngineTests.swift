@@ -225,7 +225,7 @@ import Testing
             let list = FakeTool("files_list")
             let h = Harness(model: TestModel([Turns.plan(), .hang, Turns.call("files_list")]), tools: [list])
             let id = await h.startApproved()
-            await h.until("streaming") { h.model.script.remainingSteps == 1 }
+            await h.until("streaming") { h.model.actRequests.count == 2 }
             #expect(measureStop(h, id) < .milliseconds(500))
             try? await Task.sleep(for: .milliseconds(20))
             #expect(list.runs == 0)
@@ -282,12 +282,13 @@ import Testing
     }
 
     @Test func stopDuringAFileBatchLetsTheOperationInProgressFinishJournaled() async {
-        // A tool that ignores cancellation for its current item, as one file move would.
+        // A tool that ignores cancellation for its current item, as one file move would. The
+        // gate holds that item until after the stop, whatever the timing.
         let dir = TempDir()
         let src = dir.file("a.txt")
         let dst = dir.url.appendingPathComponent("b.txt")
-        let move = FakeTool("files_move", effect: .localReversible) { _ in
-            Thread.sleep(forTimeInterval: 0.05)
+        let inProgress = Latch()
+        let move = FakeTool("files_move", effect: .localReversible, gate: inProgress) { _ in
             try? FileManager.default.moveItem(at: src, to: dst)
             return AutopilotToolOutput(content: "moved")
         }
@@ -295,9 +296,12 @@ import Testing
         let id = await h.startApproved()
         await h.until("moving") { move.runs == 1 }
         #expect(measureStop(h, id) < .milliseconds(500))
-        try? await Task.sleep(for: .milliseconds(100))
+        inProgress.open()
+        await h.until("the move in progress finished") { move.finished == 1 }
+        try? await Task.sleep(for: .milliseconds(20))   // a second item would start now if the stop did not hold
         #expect(move.runs == 1)
-        #expect(FileManager.default.fileExists(atPath: dst.path) != FileManager.default.fileExists(atPath: src.path))
+        #expect(FileManager.default.fileExists(atPath: dst.path))
+        #expect(!FileManager.default.fileExists(atPath: src.path))
     }
 
     @Test func stopDiscardsAPlanAwaitingStartAndStartsTheNextTask() async {
@@ -314,7 +318,7 @@ import Testing
         let h = Harness(model: TestModel([Turns.plan(), .hang, Turns.call("files_list")]), tools: [list])
         let id = await h.startApproved()
         let queued = h.engine.submit(instruction: "later")
-        await h.until("streaming") { h.model.script.remainingSteps == 1 }
+        await h.until("streaming") { h.model.actRequests.count == 2 }
         h.engine.interruptAll()
         #expect(h.state(id) == .done(.interrupted))
         #expect(h.state(queued) == .done(.interrupted))
@@ -324,10 +328,9 @@ import Testing
     }
 
     @Test func pauseFinishesTheCallInFlightThenHolds() async {
-        let first = FakeTool("files_stat") { _ in
-            Thread.sleep(forTimeInterval: 0.05)
-            return AutopilotToolOutput(content: "ok")
-        }
+        // The gate keeps the first call in flight until the pause is in, whatever the timing.
+        let inFlight = Latch()
+        let first = FakeTool("files_stat", gate: inFlight)
         let second = FakeTool("files_list")
         let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_stat"), Turns.call("files_list"), Turns.finish()]),
                         tools: [first, second])
@@ -335,8 +338,11 @@ import Testing
         await h.until("first running") { first.runs == 1 }
         h.engine.pause(id)
         #expect(h.state(id) == .paused)
-        try? await Task.sleep(for: .milliseconds(150))
+        inFlight.open()
+        await h.until("the call in flight finished") { first.finished == 1 }
+        try? await Task.sleep(for: .milliseconds(50))   // the next turn would start now if the pause did not hold
         #expect(second.runs == 0)
+        #expect(h.model.actRequests.count == 2)
         #expect(h.state(id) == .paused)
         h.engine.resume(id)
         await h.until("done") { h.state(id) == .done(.succeeded) }

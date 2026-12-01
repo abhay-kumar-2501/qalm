@@ -124,8 +124,8 @@ func age(_ folder: URL, to date: Date) throws {
         h.engine.answer(.approve, for: id)
         await h.until("done") { h.state(id) == .done(.succeeded) }
         #expect(!h.engine.liveTasks.contains(id.rawValue))
-        await h.until("pruned after the task ended") {
-            !FileManager.default.fileExists(atPath: root.appendingPathComponent(older.rawValue).path)
-        }
+        let pruning = try #require(h.engine.lastPruning, "the task's end starts a pruning")
+        #expect(await pruning.value.contains(older.rawValue))
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(older.rawValue).path))
     }
 }
