@@ -57,12 +57,6 @@ enum MenuBarOccupancy {
         return max(0, notch.minX - maxX)
     }
 
-    /// `min(wanted, span − 8)`, an unknown span counting as 44 pt; nil when under 24 pt (not drawn).
-    static func wingWidth(wanted: CGFloat, span: CGFloat?) -> CGFloat? {
-        let width = min(wanted, (span ?? IslandConstants.unknownSpan) - IslandConstants.occupancyMargin)
-        return width >= IslandConstants.minimumWing ? width : nil
-    }
-
     // MARK: Full screen (6.3)
 
     /// True when the frontmost app owns a layer-0 window whose bounds equal the display's full
@@ -77,87 +71,34 @@ enum MenuBarOccupancy {
     }
 }
 
-/// What a wing draws.
-enum WingRole: Sendable, Equatable {
-    /// The idle glyph, the primary's glyph (left) or its readout (right).
-    case content
-    /// Only the primary's badge dot: the other wing had no room (6.2 drop rules).
-    case badgeDot
+/// What the collapsed Island wants to show beside the notch: the widths of its left content (a
+/// symbol) and right content (a value), measured, and whether a level bar goes under the notch.
+struct IslandWingContent: Sendable, Equatable {
+    var left: CGFloat
+    var right: CGFloat
+    var bar: Bool
 }
 
-struct Wing: Sendable, Equatable {
-    var width: CGFloat
-    var role: WingRole
-}
-
-/// The wings for one display after the drop rules of 6.2.
-struct WingPlan: Sendable, Equatable {
-    var left: Wing?
-    var right: Wing?
-    /// The primary moved to the Peek tab.
-    var peek: Bool
-
-    static let none = WingPlan(left: nil, right: nil, peek: false)
-
-    /// Widths the wings window must reserve beside the notch.
-    var leftWidth: CGFloat { left?.width ?? 0 }
-    var rightWidth: CGFloat { right?.width ?? 0 }
-}
-
-enum WingPlanner {
-    /// What the wings would like to show.
-    enum Content: Sendable, Equatable {
-        /// Idle glyphs; nil where a wing has none configured.
-        case idle(leftWanted: CGFloat?, rightWanted: CGFloat?)
-        /// A primary activity: its glyph left, its readout right.
-        case live(IslandClass, leftWanted: CGFloat, rightWanted: CGFloat)
+/// Picks the collapsed mode (spec 6.2 drop rules, with symmetric wings): equal wings centred on the
+/// notch when both sides have room for the wider content, otherwise a strip under the notch.
+enum IslandPlanner {
+    /// One wing's width for `content`: the wider side plus padding, in whole points, 26 to 116.
+    static func wing(for content: IslandWingContent) -> CGFloat {
+        let wanted = (max(content.left, content.right) + 2 * IslandConstants.wingPadding).rounded(.up)
+        return min(max(wanted, IslandConstants.minimumWing), IslandConstants.maximumWing)
     }
 
-    /// The drop rules: an idle glyph that does not fit is dropped; a transient (or urgent)
-    /// activity that does not fit moves to the Peek tab; an ongoing one keeps only its badge dot on
-    /// the wing that fits, or goes to the Peek tab if neither does.
-    static func plan(_ content: Content, leftSpan: CGFloat?, rightSpan: CGFloat?) -> WingPlan {
-        switch content {
-        case .idle(let leftWanted, let rightWanted):
-            let left = leftWanted.flatMap { MenuBarOccupancy.wingWidth(wanted: $0, span: leftSpan) }
-            let right = rightWanted.flatMap { MenuBarOccupancy.wingWidth(wanted: $0, span: rightSpan) }
-            return WingPlan(left: left.map { Wing(width: $0, role: .content) },
-                            right: right.map { Wing(width: $0, role: .content) }, peek: false)
-        case .live(let cls, let leftWanted, let rightWanted):
-            let left = MenuBarOccupancy.wingWidth(wanted: leftWanted, span: leftSpan)
-            let right = MenuBarOccupancy.wingWidth(wanted: rightWanted, span: rightSpan)
-            if let left, let right {
-                return WingPlan(left: Wing(width: left, role: .content), right: Wing(width: right, role: .content), peek: false)
-            }
-            guard cls == .ongoing else { return WingPlan(left: nil, right: nil, peek: true) }
-            let dot = IslandConstants.minimumWing
-            if right != nil { return WingPlan(left: nil, right: Wing(width: dot, role: .badgeDot), peek: false) }
-            if left != nil { return WingPlan(left: Wing(width: dot, role: .badgeDot), right: nil, peek: false) }
-            return WingPlan(left: nil, right: nil, peek: true)
+    /// Free room one side of the notch: `span − 8`, an unknown span counting as 44 pt.
+    static func available(_ span: CGFloat?) -> CGFloat {
+        max(0, (span ?? IslandConstants.unknownSpan) - IslandConstants.occupancyMargin)
+    }
+
+    static func collapsedMode(_ content: IslandWingContent, leftSpan: CGFloat?, rightSpan: CGFloat?) -> IslandMode {
+        let wing = wing(for: content)
+        let room = min(available(leftSpan), available(rightSpan))
+        if wing + IslandConstants.peekTopRadius <= room {
+            return .wings(wing: wing, strip: content.bar ? IslandConstants.barStrip : 0)
         }
+        return .below(ear: min(IslandConstants.peekTopRadius, room).rounded(.down))
     }
-
-    /// Approximate width of one monospaced readout character in the collapsed wing.
-    static let readoutCharacterWidth: CGFloat = 8
-    /// Inner padding of a wing (both sides together).
-    static let wingPadding: CGFloat = 16
-    /// Room for one badge dot and its gap.
-    static let badgeSlot: CGFloat = IslandConstants.badgeDiameter + 4
-
-    /// Wanted width of the right wing for a readout, an `×N` counter and badge dots, 24 to 120 pt.
-    @MainActor static func wantedRightWidth(_ readout: ActivityReadout, count: Int, badges: Int) -> CGFloat {
-        var width: CGFloat
-        switch readout {
-        case .none: width = 0
-        case .text(let text): width = CGFloat(min(text.count, Activity.maxReadoutCharacters)) * readoutCharacterWidth
-        case .level: width = HUDBarGauge.totalWidth
-        case .countdown, .stopwatch: width = 7 * readoutCharacterWidth   // "1:04:12"
-        }
-        if count > 1 { width += CGFloat("×\(count)".count + 1) * readoutCharacterWidth }
-        width += CGFloat(min(badges, IslandConstants.maxBadges)) * badgeSlot
-        return min(max(width + wingPadding, IslandConstants.minimumWing), IslandConstants.activityWingWantedMax)
-    }
-
-    /// Wanted width of the left wing for a glyph.
-    static var wantedLeftWidth: CGFloat { IslandConstants.idleWingWanted }
 }

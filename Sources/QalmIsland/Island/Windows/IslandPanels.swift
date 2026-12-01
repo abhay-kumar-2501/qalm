@@ -1,27 +1,30 @@
 import AppKit
+import Observation
 import QalmCore
 import SwiftUI
 
-/// What a display's windows should look like right now.
+/// What a display's Island should look like right now.
 struct IslandSurfaceState: Equatable {
-    /// False while locked, asleep, hidden for a full-screen app, or with no Island on this display.
+    /// False while locked, asleep, hidden for a full-screen app, or with no Island on this display:
+    /// the panel is ordered out at once.
     var visible: Bool
-    /// The tray's exact frame while expanded; nil otherwise (ordered out).
-    var trayFrame: CGRect?
-    /// The no-notch pill is on screen.
-    var pillVisible: Bool
+    /// The mode the shape morphs to.
+    var mode: IslandMode
+    /// False when the shape has nothing to show and the panel leaves after it fades (the idle
+    /// pill on a display without a notch). Always true on a notched display: closed is the notch.
+    var shown: Bool
     /// `island.hideWhileSharing`: `sharingType = .none`.
     var hideWhileSharing: Bool
 }
 
-/// Pointer events from one display's windows.
+/// Pointer events from one display's panel.
 struct IslandSurfaceEvents {
-    var entered: @MainActor (IslandPointer.Region) -> Void
-    var exited: @MainActor (IslandPointer.Region) -> Void
+    var entered: @MainActor () -> Void
+    var exited: @MainActor () -> Void
     var clicked: @MainActor () -> Void
 }
 
-/// One display's Island windows. The live one is `IslandWindowSurface`; tests use a fake.
+/// One display's Island panel. The live one is `IslandWindowSurface`; tests use a fake.
 @MainActor protocol IslandSurface: AnyObject {
     func apply(_ state: IslandSurfaceState)
     func tearDown()
@@ -33,21 +36,69 @@ struct IslandSurfaceEvents {
     func makeSurface(for display: IslandDisplayModel, rendering: HUDEnvironment, events: IslandSurfaceEvents) -> any IslandSurface
 }
 
-// MARK: - Live windows
+// MARK: - Presented state
 
-/// A borderless, non-activating panel at `.statusBar + 1` that never becomes key or main and
-/// joins every Space without following apps into full screen (spec 6.2, 6.3).
+/// What the panel's SwiftUI content draws: the mode and shape it has been told to show, set with
+/// the animation that morphs to it. Only the panel writes it, so a panel resize and the start of a
+/// morph never land in the same transaction.
+@MainActor @Observable final class IslandStage {
+    private(set) var mode: IslandMode
+    private(set) var shape: IslandShapeSpec
+    private(set) var shown: Bool
+    /// Bumped on every present; keys the cross-fade under Reduce Motion.
+    private(set) var revision = 0
+    @ObservationIgnored var onTap: (@MainActor () -> Void)?
+
+    init(mode: IslandMode, shape: IslandShapeSpec, shown: Bool) {
+        self.mode = mode
+        self.shape = shape
+        self.shown = shown
+    }
+
+    /// The motion for a change from `old` to `new` (spec: open, close and peek springs; Reduce
+    /// Motion: a plain cross-fade).
+    static func animation(from old: IslandMode, to new: IslandMode, reduceMotion: Bool) -> Animation {
+        typealias C = IslandConstants
+        if reduceMotion { return .easeInOut(duration: C.crossFade) }
+        if new.isExpanded { return .spring(response: C.openResponse, dampingFraction: C.openDamping) }
+        if old.isExpanded || (new.isClosed && !old.isClosed) {
+            // The content fades out first (0.1 s), then the shape closes.
+            return .spring(response: C.closeResponse, dampingFraction: C.closeDamping).delay(C.contentFadeOut / 2)
+        }
+        return .spring(response: C.peekResponse, dampingFraction: C.peekDamping)
+    }
+
+    func present(mode: IslandMode, shape: IslandShapeSpec, shown: Bool, animation: Animation?) {
+        guard mode != self.mode || shape != self.shape || shown != self.shown else { return }
+        let apply = {
+            self.mode = mode
+            self.shape = shape
+            self.shown = shown
+            self.revision += 1
+        }
+        if let animation { withAnimation(animation, apply) } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction, apply)
+        }
+    }
+}
+
+// MARK: - Live window
+
+/// The one borderless, non-activating panel per display: level `.statusBar + 1`, never key or
+/// main, never activates qalm, on every Space and beside full-screen apps (spec 6.2, 6.3).
 final class IslandPanel: NSPanel {
-    init(acceptsMouse: Bool, shadow: Bool) {
+    init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 10, height: 10),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         hidesOnDeactivate = false
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = shadow
-        ignoresMouseEvents = !acceptsMouse
+        hasShadow = false   // the expanded shape draws its own shadow; none while closed
+        ignoresMouseEvents = false
         isReleasedWhenClosed = false
         animationBehavior = .none
         isMovable = false
@@ -57,159 +108,211 @@ final class IslandPanel: NSPanel {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
-
-    func place(_ frame: CGRect) {
-        if self.frame != frame { setFrame(frame, display: true) }
-    }
 }
 
-/// The core's and the tray's view: tracking area `[.mouseEnteredAndExited, .activeAlways]`,
-/// clicks without activating qalm (`acceptsFirstMouse`). Draws nothing itself.
-final class IslandTrackingView: NSView {
+/// The panel's content view: hover through one tracking area (no global monitor) that covers the
+/// shape being shown, not the whole panel (which may still be the larger frame of a shape that
+/// is closing, or hold the expanded shape's shadow), and a SwiftUI host whose controls work on
+/// the first click without activating qalm.
+final class IslandRootView: NSView {
     var onEnter: (@MainActor () -> Void)?
     var onExit: (@MainActor () -> Void)?
-    var onClick: (@MainActor () -> Void)?
-    /// The pill: every click inside goes to this view (and so to the pointer model), not to SwiftUI.
-    var capturesClicks = false
     private var area: NSTrackingArea?
+    private var pointerInside = false
+
+    /// The size of the shape the panel shows, laid out from its top centre (as SwiftUI draws it).
+    var shapeSize: CGSize = .zero {
+        didSet { if shapeSize != oldValue { updateTrackingAreas() } }
+    }
+
+    /// The shape's rectangle in this view's coordinates (origin bottom-left).
+    var shapeRect: CGRect {
+        CGRect(x: ((bounds.width - shapeSize.width) / 2).rounded(), y: bounds.height - shapeSize.height,
+               width: shapeSize.width, height: shapeSize.height)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateTrackingAreas()
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let area { removeTrackingArea(area) }
-        let tracking = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+        let rect = shapeRect
+        guard rect.width > 0, rect.height > 0 else {
+            area = nil
+            setInside(false)
+            return
+        }
+        let tracking = NSTrackingArea(rect: rect, options: [.mouseEnteredAndExited, .activeAlways],
                                       owner: self, userInfo: nil)
         addTrackingArea(tracking)
         area = tracking
+        // A new area sends no event for where the pointer already is: settle it from the
+        // pointer's position in this window (our own window; no global monitor).
+        if let window {
+            setInside(rect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)))
+        }
     }
 
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        if capturesClicks, frame.contains(point) { return self }   // `point` is in the superview's coordinates
-        return super.hitTest(point)
+    private func setInside(_ inside: Bool) {
+        guard inside != pointerInside else { return }
+        pointerInside = inside
+        if inside { onEnter?() } else { onExit?() }
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseEntered(with event: NSEvent) { onEnter?() }
-    override func mouseExited(with event: NSEvent) { onExit?() }
-    override func mouseDown(with event: NSEvent) { onClick?() }
+    override func mouseEntered(with event: NSEvent) { setInside(true) }
+    override func mouseExited(with event: NSEvent) { setInside(false) }
 }
 
-/// A hosting view whose buttons work on the first click in a non-activating panel.
+/// A hosting view whose buttons work on the first click in a non-activating panel, and which never
+/// sizes its window (the surface owns the frame).
 final class IslandHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-/// The three windows of spec 6.2 on one display (`IslandCore`, `IslandWings`, `IslandTray`), or
-/// the pill and the tray on a display without a notch.
+/// One display's Island: a single panel whose frame is the visible shape's bounding box. The shape
+/// itself animates in SwiftUI; the panel is never resized while it animates. When the shape grows,
+/// the panel takes the larger frame first and the morph starts on the next runloop turn; when it
+/// shrinks, the morph runs inside the old frame and the panel takes the smaller one once it has
+/// settled. The shape is laid out from the top centre, and every frame is centred on the notch with
+/// its top on the top of the screen, so a resize never moves what is drawn.
 @MainActor final class IslandWindowSurface: IslandSurface {
     private let display: IslandDisplayModel
-    private var core: IslandPanel?
-    private var wings: IslandPanel?
-    private var pill: IslandPanel?
-    private let tray: IslandPanel
+    private let panel = IslandPanel()
+    private let stage: IslandStage
+    private let root = IslandRootView()
+    private let hud: HUDEnvironment
+    private var last: IslandSurfaceState?
+    private var generation = 0
+    private var pendingShrink: DispatchWorkItem?
 
     init(display: IslandDisplayModel, hud: HUDEnvironment, events: IslandSurfaceEvents) {
         self.display = display
-        let usesPill = display.geometry.usesPill
-
-        tray = IslandPanel(acceptsMouse: true, shadow: true)
-        let trayRoot = IslandTrackingView()
-        trayRoot.onEnter = { events.entered(.tray) }
-        trayRoot.onExit = { events.exited(.tray) }
-        Self.embed(IslandHostingView(rootView: IslandTrayView(display: display).islandEnvironment(hud)), in: trayRoot)
-        tray.contentView = trayRoot
-
-        if usesPill {
-            let panel = IslandPanel(acceptsMouse: true, shadow: false)
-            let root = IslandTrackingView()
-            root.onEnter = { events.entered(.core) }
-            root.onExit = { events.exited(.core) }
-            root.onClick = { events.clicked() }
-            let host = IslandHostingView(rootView: IslandPillView(display: display).islandEnvironment(hud))
-            Self.embed(host, in: root)
-            root.capturesClicks = true
-            panel.contentView = root
-            pill = panel
-        } else {
-            let corePanel = IslandPanel(acceptsMouse: true, shadow: false)
-            let root = IslandTrackingView()
-            root.onEnter = { events.entered(.core) }
-            root.onExit = { events.exited(.core) }
-            root.onClick = { events.clicked() }
-            corePanel.contentView = root
-            core = corePanel
-
-            let wingsPanel = IslandPanel(acceptsMouse: false, shadow: false)
-            wingsPanel.contentView = IslandHostingView(rootView: IslandWingsView(display: display).islandEnvironment(hud))
-            wings = wingsPanel
-        }
-    }
-
-    private static func embed(_ view: NSView, in root: NSView) {
-        view.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(view)
+        self.hud = hud
+        let geometry = display.geometry
+        stage = IslandStage(mode: .closed, shape: geometry.shape(for: .closed), shown: !geometry.usesPill)
+        stage.onTap = { events.clicked() }
+        let root = self.root
+        root.onEnter = { events.entered() }
+        root.onExit = { events.exited() }
+        let host = IslandHostingView(rootView: IslandView(display: display, stage: stage).islandEnvironment(hud))
+        host.sizingOptions = []
+        host.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(host)
         NSLayoutConstraint.activate([
-            view.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            view.topAnchor.constraint(equalTo: root.topAnchor),
-            view.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            host.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            host.topAnchor.constraint(equalTo: root.topAnchor),
+            host.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
+        panel.contentView = root
     }
 
-    private var panels: [IslandPanel] { [core, wings, pill, tray].compactMap { $0 } }
+    private var reduceMotion: Bool { hud.rendering.accessibility.reduceMotion }
 
     func apply(_ state: IslandSurfaceState) {
-        for panel in panels { panel.sharingType = state.hideWhileSharing ? .none : .readOnly }
+        panel.sharingType = state.hideWhileSharing ? .none : .readOnly
+        guard state != last else { return }
+        let previous = last
+        last = state
+        generation += 1
+        pendingShrink?.cancel()
+        pendingShrink = nil
+        let geometry = display.geometry
+        let shape = geometry.shape(for: state.mode)
+
         guard state.visible else {
-            panels.forEach { $0.orderOut(nil) }
+            panel.orderOut(nil)
+            present(mode: state.mode, shape: shape, shown: state.shown, animation: nil)
             return
         }
-        let geometry = display.geometry
-        if let core, let rect = geometry.core {
-            core.place(rect)
-            if !core.isVisible { core.orderFrontRegardless() }
+        let animation = IslandStage.animation(from: stage.mode, to: state.mode, reduceMotion: reduceMotion)
+        guard state.shown else {
+            // Fade away, then leave (the idle pill).
+            present(mode: state.mode, shape: shape, shown: false, animation: panel.isVisible ? animation : nil)
+            schedule(after: IslandConstants.shrinkSettle) { [weak self] in self?.panel.orderOut(nil) }
+            return
         }
-        if let wings, let rect = geometry.wingsWindowFrame {
-            wings.place(rect)
-            if !wings.isVisible { wings.orderFrontRegardless() }
+        let target = geometry.panelFrame(for: state.mode)
+        if !panel.isVisible || previous?.visible == false {
+            // Appear: place the panel, show the current shape, then morph on the next turn.
+            let appearing = !panel.isVisible && geometry.usesPill
+            present(mode: appearing ? .closed : stage.mode, shape: stage.shape, shown: !appearing, animation: nil)
+            place(target)
+            panel.orderFrontRegardless()
+            nextTurn { [weak self] in
+                self?.present(mode: state.mode, shape: shape, shown: true, animation: animation)
+            }
+            return
         }
-        if let pill, let rect = geometry.pill {
-            if state.pillVisible {
-                pill.place(rect)
-                if !pill.isVisible { pill.orderFrontRegardless() }
-            } else {
-                pill.orderOut(nil)
+        let current = panel.frame
+        if current.contains(target) {
+            present(mode: state.mode, shape: shape, shown: true, animation: animation)
+            if target != current {
+                schedule(after: IslandConstants.shrinkSettle) { [weak self] in self?.place(target) }
+            }
+        } else {
+            let grown = current.union(target)
+            place(grown)
+            nextTurn { [weak self] in
+                self?.present(mode: state.mode, shape: shape, shown: true, animation: animation)
+            }
+            if grown != target {
+                schedule(after: IslandConstants.shrinkSettle) { [weak self] in self?.place(target) }
             }
         }
-        if let frame = state.trayFrame {
-            tray.place(frame)
-            if !tray.isVisible { tray.orderFrontRegardless() }
-        } else {
-            tray.orderOut(nil)
+    }
+
+    /// Shows `mode` and moves the hover area onto that shape (nothing while hidden).
+    private func present(mode: IslandMode, shape: IslandShapeSpec, shown: Bool, animation: Animation?) {
+        stage.present(mode: mode, shape: shape, shown: shown, animation: animation)
+        root.shapeSize = shown && last?.visible != false ? shape.size : .zero
+    }
+
+    private func place(_ frame: CGRect) {
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
+    }
+
+    /// Runs `body` on the next runloop turn unless another state arrived first.
+    private func nextTurn(_ body: @escaping @MainActor () -> Void) {
+        let generation = self.generation
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == generation else { return }
+                body()
+            }
         }
+    }
+
+    private func schedule(after seconds: Double, _ body: @escaping @MainActor () -> Void) {
+        let generation = self.generation
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == generation else { return }
+                body()
+            }
+        }
+        pendingShrink = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
     }
 
     func tearDown() {
-        for panel in panels {
-            panel.orderOut(nil)
-            panel.contentView = nil
-            panel.close()
-        }
-        core = nil
-        wings = nil
-        pill = nil
+        generation += 1
+        pendingShrink?.cancel()
+        pendingShrink = nil
+        stage.onTap = nil
+        panel.orderOut(nil)
+        panel.contentView = nil
+        panel.close()
     }
 
-    var windowsOnScreen: Int { panels.filter(\.isVisible).count }
+    var windowsOnScreen: Int { panel.isVisible ? 1 : 0 }
 
-    /// Frames of the windows on screen, for the day-1 harness and Diagnostics.
-    var frames: [String: CGRect] {
-        var out: [String: CGRect] = [:]
-        if let core, core.isVisible { out["core"] = core.frame }
-        if let wings, wings.isVisible { out["wings"] = wings.frame }
-        if let pill, pill.isVisible { out["pill"] = pill.frame }
-        if tray.isVisible { out["tray"] = tray.frame }
-        return out
-    }
+    /// The panel's frame while on screen, for Diagnostics.
+    var frame: CGRect? { panel.isVisible ? panel.frame : nil }
 }
 
 @MainActor final class IslandWindowSurfaceFactory: IslandSurfaceMaking {

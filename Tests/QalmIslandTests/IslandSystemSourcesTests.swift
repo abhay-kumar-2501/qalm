@@ -3,7 +3,7 @@ import QalmCore
 import Testing
 @testable import QalmIsland
 
-/// The Island-hosted sources of 6.4: power, audio, privacy, Bluetooth, Focus.
+/// The Island-hosted sources of 6.4: power, audio, brightness, privacy, Bluetooth, Focus.
 @MainActor @Suite struct IslandSystemSourcesTests {
     let hub: FakeSensorHub
     let log = ActivityLog()
@@ -23,14 +23,15 @@ import Testing
     // MARK: Cost
 
     @Test func listenersUseEventAndPassiveDemandOnly() {
-        install([.power, .audio, .privacy, .bluetooth, .focus])
+        install([.power, .audio, .brightness, .privacy, .bluetooth, .focus])
         #expect(!hub.activeSubscriptions.isEmpty)
         #expect(hub.activeSubscriptions.allSatisfy { $0.demand == .event || $0.demand == .passive })
         #expect(hub.load.timedTiers.isEmpty)
         let eventIDs = Set(hub.activeSubscriptions.filter { $0.demand == .event }.flatMap(\.ids))
         #expect(eventIDs.isSuperset(of: ["audio.output.volume", "audio.output.muted", "audio.output.device",
                                          "audio.input.inUse", "camera.inUse", "bluetooth.connectEvents",
-                                         "power.source", "battery.isCharging"]))
+                                         "power.source", "battery.isCharging", "display.brightnessEvents",
+                                         "audio.input.muted"]))
         let passiveIDs = Set(hub.activeSubscriptions.filter { $0.demand == .passive }.flatMap(\.ids))
         #expect(passiveIDs.isSuperset(of: ["power.adapter.watts", "battery.percent", "audio.clients",
                                            "bluetooth.device.battery"]))
@@ -66,7 +67,7 @@ import Testing
         #expect(plug.lifetime == .transient(seconds: 4))
         #expect(plug.glyph.symbol == "bolt.fill")
         hub.publish("power.source", .text("Battery"))
-        #expect(log.posts("power.plug").last?.readout == .text("BATT"))
+        #expect(log.posts("power.plug").last?.readout == .text("Battery"))
     }
 
     @Test func chargingIsOngoingBelowFullWithAProgressRing() throws {
@@ -122,19 +123,84 @@ import Testing
         install([.audio])
         hub.publish("audio.output.volume", .number(40))          // unchanged: nothing
         #expect(log.posts("audio.volume").isEmpty)
-        hub.publish("audio.output.volume", .number(50))
+        hub.publish("audio.output.volume", .number(62))
         let volume = try #require(log.posts("audio.volume").last)
-        #expect(volume.readout == .level(0.5))
-        #expect(volume.lifetime == .transient(seconds: 1.6))
+        #expect(volume.readout == .level(0.62))
+        #expect(volume.subtitle == "62%")                         // the exact value, as macOS writes it
+        #expect(volume.glyph.symbol == "speaker.wave.2.fill")
+        #expect(volume.lifetime == .transient(seconds: 1.5))      // 1.5 s after the last change
+        #expect(IslandFace(volume).value == .text("62%"))
+        #expect(IslandFace(volume).level == 0.62)
         hub.publish("audio.output.muted", .flag(true))
-        #expect(log.posts("audio.volume").last?.readout == .level(0))
+        let muted = try #require(log.posts("audio.volume").last)
+        #expect(muted.readout == .level(0))
+        #expect(muted.subtitle == "Muted")
+        #expect(muted.glyph.symbol == "speaker.slash.fill")
         hub.publish([MetricReading(id: "audio.output.device", value: .text("AirPods Pro of Someone")),
                      MetricReading(id: "audio.output.transport", value: .text("Bluetooth")),
                      MetricReading(id: "audio.output.volume", value: .number(30))])
         let route = try #require(log.posts("audio.route").last)
-        #expect(route.readout == .text("AirPods "))
+        #expect(route.readout == .none)
+        #expect(route.subtitle == "AirPods Pro of Someone")
+        #expect(IslandFace(route).value == .text("AirPods Pro of Someone"))   // the name reads as the value
         #expect(route.glyph.symbol == "headphones")
         #expect(log.posts("audio.volume").count == 2)            // the new device's volume is not a change
+    }
+
+    @Test func heldVolumeKeysCoalesceIntoOneReadout() {
+        hub.publish("audio.output.volume", .number(50))
+        install([.audio])
+        for v in stride(from: 56.25, through: 100, by: 6.25) { hub.publish("audio.output.volume", .number(v)) }
+        let posts = log.posts("audio.volume")
+        #expect(posts.count == 8)
+        #expect(Set(posts.map(\.id)) == ["audio.volume"])        // one id: the arbiter updates it in place
+        #expect(posts.last?.subtitle == "100%")
+    }
+
+    @Test func micMuteTogglesShowAReadout() throws {
+        hub.publish("audio.input.muted", .flag(false))
+        install([.audio])
+        #expect(log.posts("audio.micMute").isEmpty)              // the current state is not a change
+        hub.publish("audio.input.muted", .flag(true))
+        let muted = try #require(log.posts("audio.micMute").last)
+        #expect(muted.readout == .text("Muted"))
+        #expect(muted.glyph.symbol == "mic.slash.fill")
+        hub.publish("audio.input.muted", .flag(false))
+        #expect(log.posts("audio.micMute").last?.readout == .text("On"))
+    }
+
+    // MARK: Brightness
+
+    @Test func brightnessChangeShowsExactNitsAndALevelBar() throws {
+        install([.brightness])
+        #expect(hub.activeDemand(for: "display.brightnessEvents") == .event)   // listened to, never polled here
+        hub.publish("display.brightnessEvents", .vector([242.36, 76.3]))     // first value: the current state
+        #expect(log.posts("display.brightness").isEmpty)
+        hub.publish("display.brightnessEvents", .vector([412.4, 87.5]))
+        let brightness = try #require(log.posts("display.brightness").last)
+        #expect(brightness.kind == .brightness)
+        #expect(brightness.readout == .level(0.875))
+        #expect(brightness.subtitle == "412 nits")
+        #expect(brightness.glyph.symbol == "sun.max.fill")
+        #expect(brightness.lifetime == .transient(seconds: 1.5))
+        let face = IslandFace(brightness)
+        #expect(face.value == .text("412 nits"))
+        #expect(face.level == 0.875)
+        #expect(face.subtitle == "88%")
+        hub.publish("display.brightnessEvents", .vector([80, 25]))
+        #expect(log.posts("display.brightness").last?.glyph.symbol == "sun.min.fill")
+        #expect(log.posts("display.brightness").last?.subtitle == "80 nits")
+    }
+
+    @Test func brightnessSeededAtInstallIsNotEchoed() {
+        hub.publish("display.brightnessEvents", .vector([300, 60]))
+        install([.brightness])
+        hub.publish("display.brightnessEvents", .vector([300, 60]))          // the same value again
+        #expect(log.posts("display.brightness").isEmpty)
+        hub.publish("display.brightnessEvents", .vector([250]))              // no slider: level from nits
+        #expect(log.posts("display.brightness").last?.readout == .level(0.5))
+        install([])
+        #expect(hub.activeDemand(for: "display.brightnessEvents") == nil)    // switched off: the watch stops
     }
 
     // MARK: Privacy

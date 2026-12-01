@@ -2,19 +2,17 @@ import Foundation
 import QalmCore
 
 /// Pointer handling of one Island (spec 6.2), with no global monitor: it hears only the
-/// tracking areas of its own core (or pill) and tray windows, and clicks on the core.
+/// tracking area of its own panel (the visible shape; exactly the notch while closed) and clicks on it.
 ///
-/// - Hover: 150 ms inside the core expands (when `island.expandOn` is `hover`).
-/// - Collapse: 400 ms after the pointer has left both the core and the tray.
-/// - A click on the core pins the tray; a pinned tray closes on a second click, when the
-///   frontmost app changes, or after 20 s without the pointer inside.
-/// - A notice may open the tray by itself; it closes again when the notice's transient ends,
-///   unless the pointer went in.
+/// - Hover: 100 ms of intent inside the Island opens it (when `island.expandOn` is `hover`).
+/// - Collapse: 400 ms after the pointer has left it.
+/// - A click pins it open; a pinned Island closes on a second click, when the frontmost app
+///   changes, or after 20 s without the pointer inside.
+/// - A notice may open it by itself; it closes again when the notice's transient ends, unless the
+///   pointer went in.
 ///
 /// Every delay is a one-shot from the injected scheduler; nothing repeats.
 @MainActor final class IslandPointer {
-    enum Region: Hashable { case core, tray }
-
     private(set) var isExpanded = false
     private(set) var isPinned = false
     private(set) var isAutoOpened = false
@@ -25,7 +23,7 @@ import QalmCore
     var onChange: (@MainActor (Bool) -> Void)?
 
     private let scheduler: any OneShotScheduling
-    private var inside: Set<Region> = []
+    private var inside = false
     private var dwellToken: ObservationToken?
     private var collapseToken: ObservationToken?
     private var pinToken: ObservationToken?
@@ -38,24 +36,24 @@ import QalmCore
     /// One-shots pending (diagnostics and tests).
     var pendingOneShots: Int { [dwellToken, collapseToken, pinToken].compactMap { $0 }.count }
 
-    func entered(_ region: Region) {
-        inside.insert(region)
+    func entered() {
+        inside = true
         collapseToken = nil
         pinToken = nil
-        if region == .tray { isAutoOpened = false }
-        if region == .core, !isExpanded, expandOn == .hover, dwellToken == nil {
+        if isExpanded { isAutoOpened = false }
+        if !isExpanded, expandOn == .hover, dwellToken == nil {
             dwellToken = scheduler.schedule(after: IslandConstants.hoverDwell) { [weak self] in
                 guard let self else { return }
                 self.dwellToken = nil
-                if self.inside.contains(.core), !self.isExpanded { self.expand(pinned: false, auto: false) }
+                if self.inside, !self.isExpanded { self.expand(pinned: false, auto: false) }
             }
         }
     }
 
-    func exited(_ region: Region) {
-        inside.remove(region)
-        if region == .core { dwellToken = nil }
-        guard inside.isEmpty, isExpanded else { return }
+    func exited() {
+        inside = false
+        dwellToken = nil
+        guard isExpanded else { return }
         if isPinned {
             pinToken = scheduler.schedule(after: IslandConstants.pinTimeout) { [weak self] in
                 self?.pinToken = nil
@@ -65,12 +63,12 @@ import QalmCore
             collapseToken = scheduler.schedule(after: IslandConstants.collapseDelay) { [weak self] in
                 guard let self else { return }
                 self.collapseToken = nil
-                if self.inside.isEmpty { self.collapse() }
+                if !self.inside { self.collapse() }
             }
         }
     }
 
-    func clickedCore() {
+    func clicked() {
         dwellToken = nil
         if isExpanded, isPinned {
             collapse()
@@ -92,13 +90,13 @@ import QalmCore
 
     /// The notice that opened the tray is no longer shown.
     func autoOpenEnded() {
-        guard isAutoOpened, !isPinned, inside.isEmpty else { return }
+        guard isAutoOpened, !isPinned, !inside else { return }
         collapse()
     }
 
     /// Collapses and cancels every one-shot (lock, rebuild, Island off).
     func reset() {
-        inside.removeAll()
+        inside = false
         dwellToken = nil
         collapseToken = nil
         pinToken = nil

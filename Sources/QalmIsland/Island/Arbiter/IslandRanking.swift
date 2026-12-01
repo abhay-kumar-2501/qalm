@@ -56,9 +56,11 @@ enum IslandRanking {
         Row("automation.confirm", 3, urgent: true),            // U3
         Row("power.plug", 1),
         Row("power.charging", 1),
+        Row("power.lowPower", 1),
         Row("audio.volume", 2),
         Row("audio.route", 2),
-        Row("display.brightness", 2),                          // off in v2.0 (open point 3); nobody posts it
+        Row("display.brightness", 2),                          // IslandBrightnessSource (passive readout)
+        Row("audio.micMute", 2),
         Row("privacy.mic", 3),
         Row("privacy.camera", 3),
         // Rank 4 is `media.nowPlaying`, cut from v2.0 (open point 4): nothing posts it and the

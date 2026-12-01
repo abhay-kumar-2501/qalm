@@ -22,7 +22,7 @@ import Testing
         #expect(h.scheduler.pending == 0)
 
         h.settings.set(.islandVisible, true)
-        #expect(feature.diagnostics.windowsOnScreen == 2)
+        #expect(feature.diagnostics.windowsOnScreen == 1)      // one panel: the notch
         #expect(h.activities.observerCount == 1)
         h.settings.set(.islandVisible, false)
         #expect(feature.diagnostics == .off)
@@ -59,7 +59,7 @@ import Testing
         #expect(primary?.id == "ambient.alert")
         #expect(primary?.activity.subtitle == "Backup done")
         #expect(primary?.activity.lifetime == .transient(seconds: 8))
-        #expect(h.surfaces.live[0].last?.trayFrame != nil)       // a notice opens the tray once
+        #expect(h.surfaces.live[0].last?.mode.isExpanded == true)   // a notice opens the Island once
         #expect(h.verbs.effect(of: "ambient.alert", ["text": .text("x")]) == .benign)
         feature.stop()
     }
@@ -108,14 +108,25 @@ import Testing
         #expect(model.display == .all)
     }
 
-    @Test func aPinnedMetricJoinsTheGlyphPickerUnderItsTitle() {
+    @Test func aPinnedMetricShowsUnderItsTitleAndCanBeUnpinned() {
         let model = IslandSettingsModel(context: h.context)
-        #expect(model.glyphOptions(model.rightGlyph) == [.battery, .coreBars, .none])
+        #expect(model.pinnedMetric == nil)
         h.settings.set(.islandRightGlyph, .metric("thermal.soc.max"))
-        #expect(model.rightGlyph == .metric("thermal.soc.max"))
-        #expect(model.glyphOptions(model.rightGlyph) == [.battery, .coreBars, .none, .metric("thermal.soc.max")])
+        #expect(model.pinnedMetric == "thermal.soc.max")
         #expect(model.title(.metric("thermal.soc.max")) == h.hub.descriptor("thermal.soc.max")?.title)
         #expect(model.title(.metric("no.such")) == "no.such")
-        #expect(model.title(.coreBars) == "Core bars")
+        model.unpinMetric()
+        #expect(model.pinnedMetric == nil)
+        #expect(h.settings.get(.islandRightGlyph) == IslandIdleGlyph.none)
+    }
+
+    @Test func brightnessIsASwitchableReadoutOnByDefault() {
+        let model = IslandSettingsModel(context: h.context)
+        #expect(model.switchableKinds.contains(.brightness))
+        #expect(model.isEnabled(.brightness))
+        #expect(IslandSettingsModel.readoutKinds == [.audio, .brightness])
+        #expect(!model.activityKinds.contains(.brightness))
+        model.setEnabled(.brightness, false)
+        #expect(h.settings.get(.islandKindEnabled(.brightness)) == false)
     }
 }

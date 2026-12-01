@@ -1,174 +1,149 @@
 import QalmCore
 import SwiftUI
 
-/// An activity's SF Symbol in its tint, with a progress ring when the glyph carries one.
-struct IslandActivityGlyphView: View {
-    let glyph: ActivityGlyph
-    var size: CGFloat = IslandConstants.glyphSize
-    @Environment(\.hudRendering) private var rendering
+/// The Island's local tokens: pure black, white and secondary white, SF Pro with monospaced digits.
+enum IslandStyle {
+    static let fill = Color.black
+    static let primary = Color.white
+    static let secondary = Color.white.opacity(0.6)
+    static let track = Color.white.opacity(0.22)
+    static let symbolBackground = Color.white.opacity(0.12)
+
+    static func color(_ tone: IslandTone) -> Color {
+        switch tone {
+        case .plain: primary
+        case .caution: .orange
+        case .warning: .red
+        case .camera: .green
+        }
+    }
+
+    /// The wing face: SF Pro semibold, monospaced digits (what `IslandText` measures).
+    static func valueFont(_ size: CGFloat = IslandConstants.wingFontSize) -> Font {
+        .system(size: size, weight: .semibold).monospacedDigit()
+    }
+}
+
+/// An activity's SF Symbol, white unless its meaning has a colour, with a ring when it carries progress.
+struct IslandSymbolView: View {
+    let face: IslandFace
+    var size: CGFloat = IslandConstants.wingFontSize
 
     var body: some View {
+        if let battery = face.battery {
+            IslandBatteryGlyph(state: battery, height: max(11, size * 0.92), sparkOnAppear: face.sparks)
+        } else {
+            symbol
+        }
+    }
+
+    private var symbol: some View {
         ZStack {
-            if let progress = glyph.progress {
-                Circle()
-                    .stroke(HUDColor.divider(rendering.accessibility), lineWidth: HUDMetrics.gaugeStroke)
+            if let progress = face.progress {
+                Circle().stroke(IslandStyle.track, lineWidth: 1.5)
                 Circle()
                     .trim(from: 0, to: min(max(progress, 0), 1))
-                    .stroke(glyph.tint.color, style: StrokeStyle(lineWidth: HUDMetrics.gaugeStroke, lineCap: .round))
+                    .stroke(IslandStyle.color(face.tone), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
                     .rotationEffect(.degrees(-90))
-                    .animation(HUDMotion.resolved(.sweep, for: rendering.accessibility), value: progress)
-                Image(systemName: glyph.symbol)
-                    .font(HUDFont.micro).imageScale(.small)
-                    .foregroundStyle(glyph.tint.color)
+                Image(systemName: face.symbol)
+                    .font(.system(size: size * 0.62, weight: .bold))
+                    .foregroundStyle(IslandStyle.color(face.tone))
             } else {
-                Image(systemName: glyph.symbol)
-                    .font(HUDFont.body)
-                    .foregroundStyle(glyph.tint.color)
+                Image(systemName: face.symbol)
+                    .font(.system(size: size, weight: .semibold))
+                    .foregroundStyle(IslandStyle.color(face.tone))
+                    .contentTransition(.symbolEffect(.replace))
             }
         }
-        .frame(width: size + 4, height: size + 4)
+        .frame(width: size + 5, height: size + 5)
         .accessibilityHidden(true)
     }
 }
 
-/// The idle battery glyph: a 12 pt ring filled to the charge, with a bolt while charging.
-/// Accent while fine, caution at 20 % and below, warning at 10 % and below (with ▲ / ✕ under
-/// Differentiate Without Colour through the ring's accessibility value).
-struct IslandBatteryRing: View {
-    let percent: Double?
-    let charging: Bool
-    @Environment(\.hudRendering) private var rendering
-
-    static func tint(percent: Double?) -> HUDTint {
-        guard let percent else { return .muted }
-        if percent <= 10 { return .warning }
-        if percent <= 20 { return .caution }
-        return .accent
-    }
-
-    var body: some View {
-        let size = IslandConstants.batteryRingSize
-        let fraction = (percent ?? 0) / 100
-        let tint = Self.tint(percent: percent)
-        ZStack {
-            Circle().stroke(HUDColor.divider(rendering.accessibility), lineWidth: HUDMetrics.gaugeStroke)
-            Circle()
-                .trim(from: 0, to: min(max(fraction, 0), 1))
-                .stroke(tint.color, style: StrokeStyle(lineWidth: HUDMetrics.gaugeStroke, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-            if charging {
-                Image(systemName: "bolt.fill")
-                    .font(HUDFont.micro).imageScale(.small)
-                    .foregroundStyle(HUDColor.textPrimary)
-            }
-        }
-        .frame(width: size, height: size)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Battery")
-        .accessibilityValue(percent.map { "\(Int($0.rounded())) percent\(charging ? ", charging" : "")" } ?? "unknown")
-    }
-}
-
-/// A collapsed readout: text, level bar, countdown, stopwatch. Countdowns use
-/// `Text(timerInterval:)` and `Text(_:style: .timer)`, which the system updates without an app timer.
-struct IslandReadoutView: View {
-    let readout: ActivityReadout
-    var count: Int = 1
-    var font: Font = HUDFont.body
+/// A face's value: text (rolling digits), or a countdown or stopwatch the system updates without
+/// an app timer.
+struct IslandValueView: View {
+    let value: IslandFace.Value
+    var size: CGFloat = IslandConstants.wingFontSize
+    var color: Color = IslandStyle.primary
     @Environment(\.hudRendering) private var rendering
 
     var body: some View {
-        HStack(spacing: 4) {
-            switch readout {
+        Group {
+            switch value {
             case .none:
                 EmptyView()
             case .text(let text):
-                Text(String(text.prefix(Activity.maxReadoutCharacters)))
-                    .font(font).monospacedDigit()
-                    .foregroundStyle(HUDColor.textPrimary)
-                    .contentTransition(HUDMotion.allowsDecorativeMotion(rendering.accessibility) ? .numericText() : .identity)
-            case .level(let level):
-                HUDBarGauge(level: level)
+                Text(text)
+                    .contentTransition(rendering.accessibility.reduceMotion ? .identity : .numericText())
             case .countdown(let until):
-                let start = min(Date(), until)
-                Text(timerInterval: start...until, countsDown: true)
-                    .font(font).monospacedDigit()
-                    .foregroundStyle(HUDColor.textPrimary)
+                Text(timerInterval: min(Date(), until)...until, countsDown: true)
             case .stopwatch(let since):
                 Text(since, style: .timer)
-                    .font(font).monospacedDigit()
-                    .foregroundStyle(HUDColor.textPrimary)
-            }
-            if count > 1 {
-                Text("×\(count)")
-                    .font(HUDFont.micro).monospacedDigit()
-                    .foregroundStyle(HUDColor.secondaryText(rendering.accessibility))
             }
         }
+        .font(IslandStyle.valueFont(size))
+        .foregroundStyle(color)
         .lineLimit(1)
-        .minimumScaleFactor(0.6)
+        .truncationMode(.tail)
     }
 }
 
-/// A 5 pt badge dot in the activity's tint.
-struct IslandBadgeDot: View {
-    let tint: HUDTint
-    var body: some View {
-        Circle().fill(tint.color)
-            .frame(width: IslandConstants.badgeDiameter, height: IslandConstants.badgeDiameter)
-            .accessibilityHidden(true)
-    }
-}
-
-/// The idle glyph for one wing.
-struct IslandIdleGlyphView: View {
-    let glyph: IslandIdleGlyph
-    let content: IslandContentModel
+/// A thin level bar, like the system's volume and brightness readouts. It fills the width it is given.
+struct IslandLevelBar: View {
+    let level: Double
+    var height: CGFloat = 4
 
     var body: some View {
-        switch glyph {
-        case .battery: IslandBatteryRing(percent: content.batteryPercent, charging: content.isCharging)
-        case .coreBars:
-            HUDCoreBars(loads: content.coreLoads, maxBars: IslandConstants.coreBarCount, style: .compact)
-        case .none: EmptyView()
-        case .metric(let id):
-            if let metric = content.metricGlyphs[id] {
-                IslandMetricGlyphView(glyph: metric)
+        let fraction = min(max(level, 0), 1)
+        Capsule()
+            .fill(IslandStyle.track)
+            .overlay(alignment: .leading) {
+                GeometryReader { proxy in
+                    Capsule().fill(IslandStyle.primary)
+                        .frame(width: max(height, proxy.size.width * fraction))
+                        .opacity(fraction > 0 ? 1 : 0)
+                }
             }
-        }
+            .frame(height: height)
+            .accessibilityElement()
+            .accessibilityLabel("Level")
+            .accessibilityValue(IslandFace.percent(fraction))
     }
 }
 
-/// A pinned metric in a wing: its compact text in the micro face, in the state's tint at caution
-/// and warning, otherwise primary text.
-struct IslandMetricGlyphView: View {
-    let glyph: IslandMetricGlyph
-
+/// A 5 pt dot for the mic or camera while another activity is the primary (6.4 rule 4).
+struct IslandBadgeDot: View {
+    let tone: IslandTone
     var body: some View {
-        Text(glyph.text)
-            .font(HUDFont.micro).monospacedDigit()
-            .foregroundStyle(glyph.state == .normal ? HUDColor.textPrimary : glyph.state.tint.color)
-            .lineLimit(1).minimumScaleFactor(0.6)
+        Circle().fill(IslandStyle.color(tone)).frame(width: 5, height: 5).accessibilityHidden(true)
     }
 }
 
-// MARK: - Island environment and motion
+/// Content fades in from an 8 pt blur shortly after the shape starts, and fades out quickly
+/// before it closes. Reduce Motion: a plain cross-fade.
+struct IslandBlurFade: ViewModifier {
+    let hidden: Bool
+    func body(content: Content) -> some View {
+        content.opacity(hidden ? 0 : 1).blur(radius: hidden ? IslandConstants.contentBlur : 0)
+    }
+}
+
+extension AnyTransition {
+    static func islandContent(reduceMotion: Bool) -> AnyTransition {
+        typealias C = IslandConstants
+        if reduceMotion { return .opacity.animation(.easeInOut(duration: C.crossFade)) }
+        return .asymmetric(
+            insertion: .modifier(active: IslandBlurFade(hidden: true), identity: IslandBlurFade(hidden: false))
+                .animation(.easeOut(duration: 0.22).delay(C.contentDelay)),
+            removal: .opacity.animation(.easeIn(duration: C.contentFadeOut)))
+    }
+}
 
 extension View {
-    /// The root environment of every Island surface: the HUD rendering state, and a pinned dark
-    /// colour scheme. `HUDColor` follows the colour scheme, and the Island must stay dark so it
-    /// merges with the notch whatever the system appearance.
+    /// The root environment of every Island surface: the HUD rendering state (Reduce Motion), and
+    /// a pinned dark colour scheme so it merges with the notch whatever the system appearance.
     func islandEnvironment(_ hud: HUDEnvironment) -> some View {
         hudEnvironment(hud).environment(\.colorScheme, .dark)
-    }
-
-    /// Finite motion for the primary activity's glyph: one ripple when a new activity takes the
-    /// Island (two rings when urgent), then a bounded breath group. Both come from the HUD kit,
-    /// so Reduce Motion and the breathing setting apply and nothing repeats forever.
-    func islandPresence(_ entry: IslandEntry) -> some View {
-        let urgent = entry.activity.urgency == .urgent
-        let kind: HUDMotion.BreathKind = urgent ? .waiting : (entry.activity.lifetime == .ongoing ? .working : .resting)
-        return hudRipple(trigger: entry.id, rings: urgent ? 2 : 1, tint: entry.activity.glyph.tint)
-            .hudBreath(kind, trigger: entry.id)
     }
 }

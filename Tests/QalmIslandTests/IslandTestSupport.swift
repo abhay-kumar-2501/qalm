@@ -78,7 +78,7 @@ func islandDescriptors(including extra: [MetricDescriptor] = []) -> [MetricDescr
         d("power.systemLoad", .watts, range: 0...100),
         d("audio.output.volume", .percent, range: 0...100), d("audio.output.muted"), d("audio.output.device"),
         d("audio.output.transport"), d("audio.output.volumeDB", .decibels),
-        d("audio.input.inUse"), d("camera.inUse"), d("audio.clients"),
+        d("audio.input.inUse"), d("audio.input.muted"), d("display.brightnessEvents", .nits), d("camera.inUse"), d("audio.clients"),
         d("bluetooth.connectEvents"), d("bluetooth.device.battery"),
         d("cpu.load.perCore", .percent, range: 0...100), d("cpu.load.total", .percent, range: 0...100),
         d("thermal.soc.max", .celsius, range: 0...120), d("network.down", .bitsPerSecond),
