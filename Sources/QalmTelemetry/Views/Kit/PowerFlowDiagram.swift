@@ -280,7 +280,7 @@ struct PowerFlowDiagram: View {
                 .font(.title3).foregroundStyle(.secondary).opacity(data.onAC ? 1 : 0.4)
             if data.onAC {
                 Text(data.adapterName ?? (data.adapterWatts.map { "\(Int($0.rounded())) W adapter" } ?? "Adapter"))
-                    .font(.caption.weight(.medium)).lineLimit(1).truncationMode(.tail)
+                    .font(.caption.weight(.medium)).lineLimit(2).multilineTextAlignment(.center)
                 if let contract = data.adapterContract {
                     Text(contract).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
                 }
@@ -352,16 +352,16 @@ struct PowerFlowDiagram: View {
             let rect = layout.rows[i]
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 4) {
-                    Text(row.label).font(.caption).foregroundStyle(row.derived ? .secondary : .primary).lineLimit(1)
+                    Text(row.label).font(.caption).foregroundStyle(row.derived ? .secondary : .primary).lineLimit(1).minimumScaleFactor(0.8)
                     Spacer(minLength: 2)
                     Text((row.derived ? "≈ " : "") + watts(row.watts, digits: 2))
                         .font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
                     StepLevel(fraction: IntensityRamp.fraction(row.watts, in: row.range),
                               color: row.derived ? .secondary : .accentColor)
-                        .frame(width: 30, height: 6)
+                        .frame(width: 24, height: 6)
                 }
                 if row.derived {
-                    Text("Backlight, SSD, radios · derived").font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                    Text("SSD, radios, backlight · derived").font(.caption2).foregroundStyle(.tertiary).lineLimit(1).minimumScaleFactor(0.8)
                 }
             }
             .padding(.leading, 6)

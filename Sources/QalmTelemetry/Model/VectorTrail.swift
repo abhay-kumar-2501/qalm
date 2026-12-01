@@ -100,23 +100,45 @@ import QalmCore
         zip(lows, highs).map { ($0, $1) }
     }
 
-    /// An alpha-only `columns × rows` bitmap, oldest column on the left, row 0 at the top, with
-    /// each byte passed through the intensity ramp. Empty buckets are transparent.
-    public func image(increasedContrast: Bool = false) -> CGImage? {
+    /// A `(columns × horizontalScale) × rows` bitmap in `rgb` (the accent colour), oldest column
+    /// on the left, row 0 at the top, each byte passed through the intensity ramp as alpha. Empty
+    /// buckets are transparent. Each bucket is repeated `horizontalScale` pixels wide so the
+    /// compositor's smoothing only softens bucket edges instead of blurring whole cells.
+    public func image(rgb: (Double, Double, Double) = (0, 0.48, 1), increasedContrast: Bool = false,
+                      horizontalScale: Int = 4) -> CGImage? {
         guard rows > 0 else { return nil }
+        let scale = max(horizontalScale, 1)
+        let width = Self.columns * scale
         let table = IntensityRamp.alphaTable(increasedContrast: increasedContrast)
-        var pixels = [UInt8](repeating: 0, count: Self.columns * rows)
+        var pixels = [UInt8](repeating: 0, count: width * rows)
         for column in 0..<Self.columns {
             let slot = (newestSlot + 1 + column) % Self.columns
             for row in 0..<rows {
                 let byte = cells[slot * rows + row]
-                pixels[row * Self.columns + column] = byte == Self.empty ? 0 : table[min(Int(byte), 254) * 255 / 254]
+                let alpha = byte == Self.empty ? 0 : table[min(Int(byte), 254) * 255 / 254]
+                let base = row * width + column * scale
+                for k in 0..<scale { pixels[base + k] = alpha }
             }
         }
-        let data = Data(pixels) as CFData
-        guard let provider = CGDataProvider(data: data) else { return nil }
-        return CGImage(width: Self.columns, height: rows, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: Self.columns,
-                       space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.alphaOnly.rawValue),
+        return Self.tinted(alpha: pixels, width: width, height: rows, rgb: rgb)
+    }
+
+    /// A premultiplied sRGB bitmap of one colour (`rgb`, 0…1 each) with the given alpha bytes.
+    nonisolated static func tinted(alpha: [UInt8], width: Int, height: Int, rgb: (Double, Double, Double)) -> CGImage? {
+        guard width > 0, height > 0, alpha.count == width * height else { return nil }
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        let r = min(max(rgb.0, 0), 1), g = min(max(rgb.1, 0), 1), b = min(max(rgb.2, 0), 1)
+        for i in 0..<alpha.count {
+            let a = Double(alpha[i])
+            rgba[i * 4] = UInt8((r * a).rounded())
+            rgba[i * 4 + 1] = UInt8((g * a).rounded())
+            rgba[i * 4 + 2] = UInt8((b * a).rounded())
+            rgba[i * 4 + 3] = alpha[i]
+        }
+        guard let provider = CGDataProvider(data: Data(rgba) as CFData),
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                       space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
                        provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
 

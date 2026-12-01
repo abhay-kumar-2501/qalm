@@ -15,8 +15,7 @@ enum HeatmapGeometry {
                         clusterBreak: Int? = nil, clusterGap: CGFloat = clusterGap) -> [CGFloat] {
         var y: CGFloat = 0
         return (0..<count).map { i in
-            if i > 0 { y += gap }
-            if let b = clusterBreak, i == b, i > 0 { y += clusterGap }
+            if i > 0 { y += clusterBreak == i ? clusterGap : gap }
             defer { y += rowHeight }
             return y
         }
@@ -143,7 +142,9 @@ struct CoreHeatmap: View {
     }
 
     private func grid(tops: [CGFloat], revision: Int) -> some View {
-        let image = trail.image(increasedContrast: contrast == .increased)
+        let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue
+        let image = trail.image(rgb: (Double(accent.redComponent), Double(accent.greenComponent), Double(accent.blueComponent)),
+                                increasedContrast: contrast == .increased)
         let rows = self.rows
         let rowHeight = self.rowHeight
         return Canvas { context, size in
@@ -151,15 +152,17 @@ struct CoreHeatmap: View {
             // Empty buckets: the track at reduced opacity under every row.
             for top in tops {
                 context.fill(Path(CGRect(x: 0, y: top, width: size.width, height: rowHeight)),
-                             with: .color(InstrumentInk.track.opacity(0.3)))
+                             with: .color(InstrumentInk.track.opacity(0.5)))
             }
             if let image {
                 for (i, element) in rows.order.enumerated() where i < tops.count {
-                    guard let line = image.cropping(to: CGRect(x: 0, y: element, width: VectorTrail.columns, height: 1)) else { continue }
-                    var resolved = context.resolve(Image(decorative: line, scale: 1).renderingMode(.template).interpolation(.none))
-                    resolved.shading = .color(.accentColor)
-                    context.drawLayer { layer in
-                        layer.draw(resolved, in: CGRect(x: 0, y: tops[i], width: size.width, height: rowHeight))
+                    guard let line = image.cropping(to: CGRect(x: 0, y: element, width: image.width, height: 1)) else { continue }
+                    // One pixel row per core: vertical flipping cannot show, and nearest-neighbour
+                    // scaling keeps each 2 s bucket a hard-edged cell.
+                    let rect = CGRect(x: 0, y: tops[i], width: size.width, height: rowHeight)
+                    context.withCGContext { cg in
+                        cg.interpolationQuality = .none
+                        cg.draw(line, in: rect)
                     }
                 }
             }
