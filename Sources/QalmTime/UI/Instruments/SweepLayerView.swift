@@ -157,6 +157,11 @@ struct SweepColors: Equatable {
         layoutShapes()
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        layoutShapes()
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil { removeAnimations() } else if inputs != nil { apply() }

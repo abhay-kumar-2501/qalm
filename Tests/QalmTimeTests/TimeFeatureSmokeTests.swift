@@ -27,14 +27,16 @@ import Testing
         #expect(h.power.observerCount == 0)
     }
 
-    @Test func menuItemsListRunningTimers() {
+    @Test func menuItemsOpenThePanelThenListRunningTimers() {
         let h = TimeHarness()
-        #expect(h.feature.menuItems().isEmpty)
+        #expect(h.feature.menuItems().map(\.title) == ["Plan & Time"])
         _ = h.controller.startTimer(name: "tea", seconds: 300)
         h.controller.startStopwatch()
         let items = h.feature.menuItems()
-        #expect(items.map(\.title) == ["tea  5:00", "Stopwatch  0:00"])
-        #expect(items.allSatisfy { !$0.isEnabled })
+        #expect(items.map(\.title) == ["Plan & Time", "tea  5:00", "Stopwatch  0:00"])
+        #expect(items.first?.isEnabled == true)
+        #expect(items.first?.target != nil)
+        #expect(items.dropFirst().allSatisfy { !$0.isEnabled })
     }
 
     @Test func providesASettingsView() {
