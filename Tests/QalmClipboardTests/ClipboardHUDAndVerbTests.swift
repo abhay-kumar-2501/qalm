@@ -125,22 +125,21 @@ private struct StubSecrets: SecretStoring {
 
 @MainActor @Suite struct ClipboardHUDTests {
     @Test func panelTextCountsAndHints() {
-        #expect(ClipboardPanelText.caption(items: 1) == "1 ITEM")
-        #expect(ClipboardPanelText.caption(items: 42) == "42 ITEMS")
-        #expect(ClipboardPanelText.context(status: nil, items: 5, pinned: 2) == "SRC pasteboard · 5 kept · 2 pinned")
-        #expect(ClipboardPanelText.context(status: "You can pin up to 100 items.", items: 5, pinned: 2).hasPrefix("▲ "))
-        #expect(ClipboardPanelText.keyHints.map(\.action) == ["PASTE", "PLAIN", "COPY", "PIN", "DELETE"])
+        #expect(ClipboardPanelText.caption(items: 1) == "1 item")
+        #expect(ClipboardPanelText.caption(items: 42) == "42 items")
+        #expect(ClipboardPanelText.context(status: nil, items: 5, pinned: 2) == "5 kept · 2 pinned")
+        #expect(ClipboardPanelText.context(status: "You can pin up to 100 items.", items: 5, pinned: 2) == "You can pin up to 100 items.")
+        #expect(ClipboardPanelText.keyHints.map(\.action) == ["Paste", "Plain", "Copy", "Pin", "Delete"])
     }
 
-    @Test func panelViewLaysOutInTheHUDKit() {
+    @Test func panelViewLaysOutNatively() {
         let directory = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = ClipboardStore(directory: directory)
         store.load()
         _ = store.add(text("hello"), source: SourceApp(bundleID: nil, name: "Editor"))
         let model = ClipboardPanelModel(store: store)
-        let hud = HUDEnvironment(settings: nil, observeSystem: false)
-        let host = NSHostingView(rootView: ClipboardPanelView(model: model, hud: hud))
+        let host = NSHostingView(rootView: ClipboardPanelView(model: model))
         host.frame = NSRect(x: 0, y: 0, width: 580, height: 440)
         host.layoutSubtreeIfNeeded()
         #expect(host.fittingSize.width > 0)

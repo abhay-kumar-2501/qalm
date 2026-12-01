@@ -9,15 +9,22 @@ import SwiftUI
 
     var isOpen: Bool { window != nil }
 
-    func present(title: String, content: NSView, size: NSSize) {
+    /// - Parameter sidebar: a sidebar window (Settings): the content runs under a unified
+    ///   toolbar so the sidebar reaches the top edge, as in System Settings.
+    func present(title: String, content: NSView, size: NSSize, sidebar: Bool = false) {
         if let window {
             bringForward(window)
             return
         }
+        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
+        if sidebar { style.insert(.fullSizeContentView) }
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
-                              styleMask: [.titled, .closable, .miniaturizable],
-                              backing: .buffered, defer: false)
+                              styleMask: style, backing: .buffered, defer: false)
         window.title = title
+        if sidebar {
+            window.toolbar = NSToolbar(identifier: "settings")
+            window.toolbarStyle = .unified
+        }
         window.isReleasedWhenClosed = false
         window.contentView = content
         window.delegate = self
@@ -74,7 +81,7 @@ import SwiftUI
                                 loginItem: LoginItemModel(),
                                 featureViews: views)
         present(title: "qalm Settings", content: NSHostingView(rootView: root),
-                size: NSSize(width: SettingsRoot.size.width, height: SettingsRoot.size.height))
+                size: NSSize(width: SettingsRoot.size.width, height: SettingsRoot.size.height), sidebar: true)
     }
 
     override func tearDown() { nav = nil }

@@ -63,9 +63,9 @@ import Testing
         #expect(SourceClass(.undocumentedKey("a")) == .undocumented)
         #expect(SourceClass(.privateFramework("a")) == .privateFramework)
         #expect(SourceClass.undocumented.rawValue == "U")
-        #expect(MetricPresentation.sourceChip(.privateFramework("a")) == "PRIVATE FRAMEWORK")
+        #expect(MetricPresentation.sourceChip(.privateFramework("a")) == "Private framework")
         #expect(MetricPresentation.sourceChip(.commandLine("a")) == "CLI")
-        #expect(MetricPresentation.sourceChip(.derived("a")) == "DERIVED")
+        #expect(MetricPresentation.sourceChip(.derived("a")) == "Derived")
     }
 
     @Test func rateLabels() {
@@ -76,7 +76,7 @@ import Testing
         #expect(MetricPresentation.rateLabel(demand: .fast, cap: .fast, onBattery: true, lowPower: false) == "2.0 Hz")
         #expect(MetricPresentation.rateLabel(demand: .live, cap: .fast, onBattery: true, lowPower: true) == "0.5 Hz")
         #expect(ac(.ambient, .fast) == "0.2 Hz")
-        #expect(ac(.event, .fast) == "EVENT")
+        #expect(ac(.event, .fast) == "Event")
         #expect(ac(nil, .fast) == "OFF")
     }
 
@@ -122,6 +122,14 @@ import Testing
         #expect(VectorBars.heights([.nan], range: 0...100) == [0])
     }
 
+    @Test func trendChartSummaryAndRange() {
+        let t0 = Date(timeIntervalSince1970: 0)
+        let trend = [MetricSample(date: t0, value: 29.84), MetricSample(date: t0.addingTimeInterval(600), value: 33.1)]
+        #expect(TrendChart.summary(trend) == "last 10 minutes: minimum 29.8, maximum 33.1")
+        #expect(TrendChart.summary([]) == "no data")
+        #expect(TrendChart.range(trend) == 29.84...33.1)
+    }
+
     // MARK: Annunciator
 
     func lamps(_ values: [MetricID: MetricValue], available: Set<MetricID>? = nil) -> [AnnunciatorLamp] {
@@ -143,6 +151,12 @@ import Testing
         #expect(level("lowPwr") == .some(.caution))
         #expect(level("awake") == .some(nil))
         #expect(l.count == 8)
+        // Labels are sentence case, and VoiceOver reads label and state.
+        let memPress = l.first { $0.id == "memPress" }
+        #expect(memPress?.label == "Memory pressure")
+        #expect(memPress.map(StatusGrid.spoken) == "Memory pressure, caution")
+        #expect(l.first { $0.id == "vpn" }.map(StatusGrid.spoken) == "VPN, on")
+        #expect(l.first { $0.id == "camLive" }.map(StatusGrid.spoken) == "Camera in use, off")
     }
 
     @Test func lowBatteryLampIsOffWhileCharging() {

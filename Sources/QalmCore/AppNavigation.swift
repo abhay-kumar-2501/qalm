@@ -3,7 +3,7 @@ import Foundation
 /// A Settings pane a feature can ask the app shell to show.
 public enum SettingsPane: String, Sendable, CaseIterable {
     case general, shortcuts, claude, launcher, windows, clipboard, about      // v1
-    case appearance, island, telemetry, sensors, scale, capture, control, time, autopilot, automations   // v2
+    case island, telemetry, sensors, scale, capture, control, time, autopilot, automations   // v2
 
     /// The pane that holds a feature's own settings.
     public static func feature(_ id: FeatureID) -> SettingsPane {

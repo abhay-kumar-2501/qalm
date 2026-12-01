@@ -78,6 +78,7 @@ public enum HUDFormat {
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 
+    /// Island only (deprecated elsewhere: native surfaces draw sentence case as written).
     /// Label text as drawn: lowercase (render with `HUDFont.label` and `HUDFont.labelTracking`).
     /// Components that own their `Text` draw the original string with `.textCase(HUDFont.labelCase)`
     /// instead, so VoiceOver keeps it; this helper serves call sites that pass a transformed string.

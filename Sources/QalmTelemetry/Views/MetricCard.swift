@@ -1,25 +1,24 @@
 import QalmCore
 import SwiftUI
 
-/// The frame every card sits in: raised surface, hairline border, a focus mark while selected,
-/// tap to select, one VoiceOver element.
+/// The frame every card sits in: a native card fill, an accent ring while selected, tap to select,
+/// one VoiceOver element.
 struct CardChrome<Content: View>: View {
     var selected: Bool
     var spoken: String
     var onSelect: () -> Void
     @ViewBuilder var content: Content
-    @Environment(\.hudRendering) private var rendering
 
     var body: some View {
-        let a11y = rendering.accessibility
         content
-            .padding(HUDMetrics.cardPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(HUDColor.raised, in: RoundedRectangle(cornerRadius: HUDMetrics.radiusCard, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: HUDMetrics.radiusCard, style: .continuous)
-                    .strokeBorder(HUDColor.line(a11y), lineWidth: HUDMetrics.hairline))
-            .hudFocusBorder(selected)
+            .nativeCard()
+            .overlay {
+                if selected {
+                    RoundedRectangle(cornerRadius: NativeMetrics.cardCornerRadius, style: .continuous)
+                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                }
+            }
             .contentShape(Rectangle())
             .onTapGesture(perform: onSelect)
             .accessibilityElement(children: .ignore)
@@ -43,28 +42,28 @@ struct MetricCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 switch model.reading?.value {
                 case .number(let v)?:
-                    HUDReadout(v, descriptor: d, signed: MetricPresentation.isSigned(d), state: model.state)
+                    ValueReadout(v, descriptor: d, signed: MetricPresentation.isSigned(d), state: model.state)
                     if d.unit == .percent, let f = MetricPresentation.fraction(v, range: d.range ?? 0...100) {
-                        HUDBarGauge(level: f, tint: model.state == .normal ? .accent : model.state.tint, label: d.title)
+                        LevelGauge(level: f, color: metricColor(model.state), label: d.title)
                     }
                     trend
                 case .vector(let values)?:
-                    HUDReadout(label: d.title, value: masked ? "••••" : model.text, unit: "", state: model.state)
-                    VectorBars(values: values, range: d.range, tint: model.state == .normal ? .accent : model.state.tint)
+                    ValueReadout(label: d.title, value: masked ? "••••" : model.text, state: model.state)
+                    VectorBars(values: values, range: d.range, color: metricColor(model.state))
                 case .flag(let on)?:
                     labelText(d.title)
-                    HUDChip(on ? "On" : "Off", tint: on ? .accent : .primary)
+                    TagLabel(on ? "On" : "Off", tint: on ? .accent : .primary)
                 case .text(let s)?:
                     labelText(d.title)
                     Text(masked ? "••••••••" : s)
-                        .font(HUDFont.value).foregroundStyle(HUDColor.textPrimary)
+                        .font(.body).foregroundStyle(.primary)
                         .lineLimit(2).textSelection(.disabled)
                 case nil:
                     labelText(d.title)
-                    Text("--").font(HUDFont.value).foregroundStyle(HUDColor.textTertiary)
+                    Text("--").font(.body).foregroundStyle(.tertiary)
                 }
                 if model.reading?.quality == .estimated {
-                    HUDChip("Estimated", tint: .muted)
+                    TagLabel("Estimated", tint: .muted)
                 }
             }
         }
@@ -72,16 +71,15 @@ struct MetricCard: View {
 
     @ViewBuilder private var trend: some View {
         if model.hasTrend {
-            HUDSparkline(samples: model.samples, tint: model.state == .normal ? .accent : model.state.tint,
-                         unit: model.descriptor.unit, fractionDigits: model.descriptor.fractionDigits,
-                         label: "\(model.descriptor.title) trend")
+            TrendChart(samples: model.samples, color: metricColor(model.state),
+                       unit: model.descriptor.unit, fractionDigits: model.descriptor.fractionDigits,
+                       label: "\(model.descriptor.title) trend", showsAxis: false)
                 .frame(height: 44)
         }
     }
 
     private func labelText(_ text: String) -> some View {
-        Text(HUDFormat.label(text)).font(HUDFont.label).tracking(HUDFont.labelTracking)
-            .foregroundStyle(HUDColor.textSecondary).lineLimit(1)
+        Text(text).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
     }
 
     private func spoken(masked: Bool) -> String {
@@ -112,36 +110,32 @@ struct GaugeCard: View {
         let d = model.descriptor
         let number = model.reading?.value.number
         let fraction = number.flatMap { MetricPresentation.fraction($0, range: d.range ?? (d.unit == .percent ? 0...100 : nil)) } ?? 0
-        let tint: HUDTint = model.state == .normal ? .accent : model.state.tint
         CardChrome(selected: selected, spoken: HUDAccessibilityText.phrase(
             label: label, value: number.map { HUDFormat.value($0, unit: .none, fractionDigits: d.fractionDigits) } ?? "no reading",
             unit: HUDAccessibilityText.spokenUnit(d.unit), state: model.state), onSelect: onSelect) {
             VStack(spacing: 8) {
-                RingGauge(fraction: fraction, tint: tint)
+                RingGauge(fraction: fraction, color: metricColor(model.state))
                     .frame(width: 72, height: 72)
                     .overlay {
-                        Text(model.text).font(HUDFont.value).monospacedDigit().foregroundStyle(HUDColor.textPrimary)
-                            .minimumScaleFactor(0.6).lineLimit(1).padding(8)
+                        Text(model.text).font(.body.weight(.medium)).monospacedDigit().foregroundStyle(.primary)
+                            .minimumScaleFactor(0.6).lineLimit(1).padding(10)
                     }
-                Text(HUDFormat.label(label)).font(HUDFont.label).tracking(HUDFont.labelTracking)
-                    .foregroundStyle(HUDColor.textSecondary)
+                Text(label).font(.subheadline).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity)
         }
     }
 }
 
-/// A section heading: label style, with the sub-branch name.
+/// A section heading in `.headline`.
 struct SectionHeading: View {
     var title: String
-    @Environment(\.hudRendering) private var rendering
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(HUDFormat.label(title)).font(HUDFont.label).tracking(HUDFont.labelTracking)
-                .foregroundStyle(HUDColor.secondaryText(rendering.accessibility))
-            Rectangle().fill(HUDColor.divider(rendering.accessibility)).frame(height: HUDMetrics.hairline)
-        }
-        .accessibilityAddTraits(.isHeader)
+        Text(title)
+            .font(.headline)
+            .foregroundStyle(.primary)
+            .padding(.top, 4)
+            .accessibilityAddTraits(.isHeader)
     }
 }

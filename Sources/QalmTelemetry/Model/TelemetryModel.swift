@@ -331,7 +331,7 @@ import QalmCore
         _ = tick
         guard let seconds = sampler.model(for: "system.uptime")?.reading?.value.number, seconds.isFinite, seconds >= 0 else { return nil }
         let total = Int(seconds)
-        return String(format: "UP %dd %02d:%02d", total / 86_400, (total % 86_400) / 3600, (total % 3600) / 60)
+        return String(format: "Up %dd %02d:%02d", total / 86_400, (total % 86_400) / 3600, (total % 3600) / 60)
     }
 
     public var clockCaption: String {
@@ -355,17 +355,17 @@ import QalmCore
             available: { hub.descriptor($0) != nil })
     }
 
-    /// `SRC 14 probes · 1.0 Hz / 4.0 Hz · 212 metrics · 1.4 MB`-style context line.
+    /// `14 probes · 1.0 Hz / 4.0 Hz · 212 metrics`-style context line.
     public var statusContext: String {
         _ = tick
         let load = hub.load
         let battery = isOnBattery(), lowPower = isLowPower()
         let live = MetricPresentation.rateLabel(demand: sampler.isCovered ? .ambient : .live, cap: .fast, onBattery: battery, lowPower: lowPower)
         let fast = MetricPresentation.rateLabel(demand: .fast, cap: .fast, onBattery: battery, lowPower: lowPower)
-        var parts = ["SRC \(load.runningProbes) probes"]
+        var parts = ["\(load.runningProbes) probes"]
         parts.append(sampler.isCovered ? live : "\(live) / \(fast)")
         parts.append("\(catalog.count) metrics")
-        if sampler.isFrozen { parts.append("FROZEN") }
+        if sampler.isFrozen { parts.append("Frozen") }
         return parts.joined(separator: " · ")
     }
 

@@ -122,7 +122,6 @@ import Testing
         }
         #expect(HUDMetrics.glowOpacity == 0 && HUDMetrics.scanlineOpacity == 0 && HUDMetrics.bracket == 0
                 && HUDMetrics.backgroundGrid == 0)
-        #expect(HUDGridBackground.lines(length: 100).isEmpty)
     }
 
     @Test func increaseContrastAndReduceTransparencyMakeAnOpaquePanel() {
@@ -131,10 +130,9 @@ import Testing
         #expect(!HUDRendering.standard.opaqueBackground)
     }
 
-    @Test func rippleAndBreathingFollowSettingsAndReduceMotion() {
+    @Test func rippleAndBreathingDefaultOnAndReduceMotionTurnsThemOff() {
+        #expect(HUDRendering.standard.rippleSetting && HUDRendering.standard.breathingSetting)
         #expect(HUDRendering.standard.showsRipple && HUDRendering.standard.breathes)
-        #expect(!HUDRendering(rippleSetting: false).showsRipple)
-        #expect(!HUDRendering(breathingSetting: false).breathes)
         let reduced = HUDRendering(accessibility: HUDAccessibility(reduceMotion: true))
         #expect(!reduced.showsRipple && !reduced.breathes)
     }
@@ -150,20 +148,27 @@ import Testing
         #expect(HUDMetrics.focusRing(hc) == 3 && HUDMetrics.focusRing(.standard) == 2)
     }
 
-    @MainActor @Test func environmentFollowsFlagsAndSettings() {
-        let settings = SettingsStore(fileURL: makeTempDirectory().appendingPathComponent("settings.json"))
+    @MainActor @Test func environmentFollowsFlagsAndIgnoresRetiredKeys() {
+        // Retired keys left in an old settings file must not affect rendering.
+        let file = makeTempDirectory().appendingPathComponent("settings.json")
+        try? #"{"appearance.ripple": false, "appearance.breathing": false, "appearance.style": "system"}"#
+            .write(to: file, atomically: true, encoding: .utf8)
+        let settings = SettingsStore(fileURL: file)
         var flags = HUDAccessibility.standard
         let env = HUDEnvironment(settings: settings, readFlags: { flags }, observeSystem: false)
         var seen: [HUDRendering] = []
         let token = env.observe { seen.append($0) }
-        #expect(env.style == .hud)
+        #expect(env.rendering.showsRipple && env.rendering.breathes)
         flags.reduceMotion = true
         env.refresh()
         #expect(env.accessibility.reduceMotion)
-        settings.set(.appearanceRipple, false)
-        #expect(!env.rendering.rippleSetting)
+        #expect(!env.rendering.showsRipple && !env.rendering.breathes)
         env.refresh()   // unchanged: no notification
-        #expect(seen.count == 2)
+        #expect(seen.count == 1)
+        flags.reduceMotion = false
+        env.refresh()
+        #expect(env.rendering.rippleSetting && env.rendering.breathingSetting)
+        #expect(env.rendering.showsRipple && env.rendering.breathes)
         _ = token
     }
 }

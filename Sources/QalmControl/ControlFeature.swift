@@ -148,8 +148,7 @@ enum ControlPart: String, CaseIterable, Sendable {
         refreshModel()
         return AnyView(ControlSettingsView(settings: context.settings, model: model,
                                            keepAwakeOff: { [weak self] in self?.keepAwake.release(.user) },
-                                           dimOff: { [weak self] in self?.dimming.off() })
-            .hudEnvironment(context.hud))
+                                           dimOff: { [weak self] in self?.dimming.off() }))
     }
 
     public func menuItems() -> [NSMenuItem] {

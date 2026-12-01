@@ -10,10 +10,9 @@ private struct SheetTitle: View {
     var close: () -> Void
     var body: some View {
         HStack {
-            Text(HUDFormat.label(text)).font(HUDFont.label).tracking(HUDFont.labelTracking)
-                .foregroundStyle(HUDColor.accent)
+            Text(text).font(.headline)
             Spacer()
-            Button("Close", action: close).buttonStyle(HUDButtonStyle(.secondary))
+            Button("Close", action: close).buttonStyle(.bordered)
         }
     }
 }
@@ -32,7 +31,7 @@ private struct MassPicker: View {
             .labelsHidden()
             .frame(width: 220)
             if selected.grams == nil {
-                TextField("grams", text: $custom).textFieldStyle(.hud).frame(width: 80)
+                TextField("grams", text: $custom).textFieldStyle(.roundedBorder).frame(width: 80)
             }
         }
     }
@@ -45,35 +44,35 @@ struct CalibrationSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             SheetTitle(text: "Calibrate", close: close)
-            Text(model.prompt).font(HUDFont.body).foregroundStyle(HUDColor.textPrimary)
+            Text(model.prompt).font(.body).foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
             switch model.flow.step {
             case .tare:
                 Button("Continue") { model.continueFromTare() }
-                    .buttonStyle(HUDButtonStyle(.primary)).disabled(!model.canContinueFromTare)
+                    .buttonStyle(.borderedProminent).disabled(!model.canContinueFromTare)
             case .placeMass, .repeatMass:
                 if case .repeatMass = model.flow.step {} else { MassPicker(selected: $model.selected, custom: $model.customText) }
                 HStack {
                     Button("Capture") { model.capture() }
-                        .buttonStyle(HUDButtonStyle(.primary)).disabled(!model.canCapture)
-                    Text(captureHint).font(HUDFont.micro).foregroundStyle(HUDColor.textTertiary)
+                        .buttonStyle(.borderedProminent).disabled(!model.canCapture)
+                    Text(captureHint).font(.caption).foregroundStyle(.tertiary)
                 }
             case .review:
                 pointsList
                 HStack {
                     Button("Add a mass") { model.addAnother() }
-                        .buttonStyle(HUDButtonStyle(.secondary)).disabled(!model.flow.canAddPoint)
-                    Button("Finish") { model.finish() }.buttonStyle(HUDButtonStyle(.primary))
+                        .buttonStyle(.bordered).disabled(!model.flow.canAddPoint)
+                    Button("Finish") { model.finish() }.buttonStyle(.borderedProminent)
                 }
             case .finished(let calibration):
                 pointsList
                 Text(String(format: "Gain %.3f. ± %.1f g over %@.", calibration.gain, calibration.worstResidual,
                             rangeText(calibration)))
-                    .font(HUDFont.body).foregroundStyle(HUDColor.normal)
-                Text("Check it against a mass you did not calibrate with.").font(HUDFont.micro)
-                    .foregroundStyle(HUDColor.textTertiary)
+                    .font(.body).foregroundStyle(.green)
+                Text("Check it against a mass you did not calibrate with.").font(.caption)
+                    .foregroundStyle(.tertiary)
             case .rejected:
-                Button("Start again") { model.restart() }.buttonStyle(HUDButtonStyle(.primary))
+                Button("Start again") { model.restart() }.buttonStyle(.borderedProminent)
             }
             Spacer(minLength: 0)
         }
@@ -96,7 +95,7 @@ struct CalibrationSheet: View {
                 let residual = calibration.map { point.known - $0 * point.raw }
                 Text(String(format: "%d  %.3f g  raw %.1f%@", index + 1, point.known, point.raw,
                             residual.map { String(format: "  residual %+.2f g", $0) } ?? ""))
-                    .font(HUDFont.micro).monospacedDigit().foregroundStyle(HUDColor.textSecondary)
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
         }
     }
@@ -110,20 +109,20 @@ struct CheckSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             SheetTitle(text: "Check with a known mass", close: close)
             Text("Tare with your finger, place the mass in the middle, keep still, then measure when STABLE. The result is only on screen; nothing is saved.")
-                .font(HUDFont.micro).foregroundStyle(HUDColor.textSecondary)
+                .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             MassPicker(selected: $model.selected, custom: $model.customText)
             HStack {
-                Button("Measure") { model.measure() }.buttonStyle(HUDButtonStyle(.primary)).disabled(!model.canMeasure)
+                Button("Measure") { model.measure() }.buttonStyle(.borderedProminent).disabled(!model.canMeasure)
                 if model.session.isRelative {
-                    Text("Relative only: calibrate first.").font(HUDFont.micro).foregroundStyle(HUDColor.caution)
+                    Text("Relative only: calibrate first.").font(.caption).foregroundStyle(.orange)
                 } else if !model.canMeasure {
-                    Text("Waiting for STABLE.").font(HUDFont.micro).foregroundStyle(HUDColor.textTertiary)
+                    Text("Waiting for STABLE.").font(.caption).foregroundStyle(.tertiary)
                 }
             }
             if let result = model.result {
-                Text(result.summary).font(HUDFont.body).monospacedDigit()
-                    .foregroundStyle(result.passes ? HUDColor.normal : HUDColor.warning)
+                Text(result.summary).font(.body.monospacedDigit())
+                    .foregroundStyle(result.passes ? Color.green : Color.red)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -136,11 +135,11 @@ struct AboutSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             SheetTitle(text: "About this scale", close: close)
-            Text(ScaleLimits.title).font(HUDFont.value).foregroundStyle(HUDColor.textPrimary)
+            Text(ScaleLimits.title).font(.title3).foregroundStyle(.primary)
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(ScaleLimits.points, id: \.self) { point in
-                        Text("· " + point).font(HUDFont.micro).foregroundStyle(HUDColor.textSecondary)
+                        Text("· " + point).font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -163,17 +162,17 @@ struct LogSheet: View {
                         HStack {
                             TextField("Name", text: Binding(get: { entry.name },
                                                             set: { session.rename(entry.id, to: $0) }))
-                                .textFieldStyle(.hud).frame(width: 190)
+                                .textFieldStyle(.roundedBorder).frame(width: 190)
                             Text(ScaleText.reading(grams: entry.grams, unit: session.unit))
-                                .font(HUDFont.body).monospacedDigit().foregroundStyle(HUDColor.textPrimary)
+                                .font(.body.monospacedDigit()).foregroundStyle(.primary)
                             Spacer()
                         }
                     }
                 }
             }
             HStack {
-                Button("Copy as CSV") { copy(ScaleText.csv(session.log)) }.buttonStyle(HUDButtonStyle(.primary))
-                Button("Clear") { session.clearLog(); close() }.buttonStyle(HUDButtonStyle(.secondary))
+                Button("Copy as CSV") { copy(ScaleText.csv(session.log)) }.buttonStyle(.borderedProminent)
+                Button("Clear") { session.clearLog(); close() }.buttonStyle(.bordered)
             }
         }
     }
@@ -188,13 +187,13 @@ struct SensorSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             SheetTitle(text: "Sensor check", close: close)
             Text("Touch the pad with a finger, then add and remove a known mass. This shows whether frames arrive, whether they carry grams, and where the force stops rising. Counters only; no frames are kept.")
-                .font(HUDFont.micro).foregroundStyle(HUDColor.textSecondary)
+                .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             let _ = session.reading.time        // refresh with every published reading
             Text(session.mode == .contactForce ? session.sensorCheck.report : "The force stream is not running (relative mode).")
-                .font(HUDFont.body).monospacedDigit().foregroundStyle(HUDColor.textPrimary)
+                .font(.body.monospacedDigit()).foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Copy report") { copy(session.sensorCheck.report) }.buttonStyle(HUDButtonStyle(.primary))
+            Button("Copy report") { copy(session.sensorCheck.report) }.buttonStyle(.borderedProminent)
             Spacer(minLength: 0)
         }
     }

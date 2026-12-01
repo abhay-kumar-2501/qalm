@@ -34,7 +34,7 @@ import SwiftUI
 
     public func makeSettingsView() -> AnyView? {
         let model = SensorsPaneModel(context: context)
-        return AnyView(SensorsSettingsView(model: model).hudEnvironment(context.hud))
+        return AnyView(SensorsSettingsView(model: model))
     }
 
     public func menuItems() -> [NSMenuItem] { [] }

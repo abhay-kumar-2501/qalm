@@ -3,55 +3,51 @@ import SwiftUI
 
 /// What the popover's header and footer say; kept out of the view so tests can read it.
 enum SelectionPanelText {
-    static func stateChip(phase: SelectionModel.Phase) -> HUDStateChip {
+    static func badge(phase: SelectionModel.Phase) -> PanelBadge {
         switch phase {
-        case .choosing: return HUDStateChip("READY", state: .normal)
-        case .unavailable: return HUDStateChip("NO TEXT", state: .caution)
-        case .streaming: return HUDStateChip("WORKING", state: .caution)
-        case .done: return HUDStateChip("DONE", state: .normal)
-        case .failed: return HUDStateChip("FAILED", state: .warning)
+        case .choosing: return PanelBadge("Ready", state: .normal)
+        case .unavailable: return PanelBadge("No text", state: .caution)
+        case .streaming: return PanelBadge("Working", state: .caution)
+        case .done: return PanelBadge("Done", state: .normal)
+        case .failed: return PanelBadge("Failed", state: .warning)
         }
     }
 
     static func context(characters: Int?) -> String {
-        characters.map { "SEL \($0) ch · sent only when you pick an action" } ?? "SEL none"
+        characters.map { "\($0) characters selected · sent only when you pick an action" } ?? "No selection"
     }
 }
 
-/// The selection popover in the HUD kit. Every colour, font and shape comes from `HUDTheme.current`.
+/// The selection popover: system fonts and controls on the window's Liquid Glass.
 struct SelectionView: View {
     @Bindable var model: SelectionModel
-    var hud: HUDEnvironment
-    @Environment(\.hudRendering) private var rendering
 
     var body: some View {
-        let a11y = rendering.accessibility
-        HUDPanel(title: "Claude", stateChip: SelectionPanelText.stateChip(phase: model.phase),
-                 status: HUDStatusLine(context: SelectionPanelText.context(characters: model.selection?.text.count),
-                                       keyHints: [HUDKeyHint(keys: ["Esc"], action: "CLOSE")])) {
+        NativePanel(title: "Claude", badge: SelectionPanelText.badge(phase: model.phase),
+                    footer: PanelFooter(context: SelectionPanelText.context(characters: model.selection?.text.count),
+                                        keyHints: [KeyHint(keys: ["Esc"], action: "Close")])) {
             VStack(alignment: .leading, spacing: 10) {
                 switch model.phase {
                 case .unavailable(let message):
-                    Text(message).font(HUDFont.prose).foregroundStyle(HUDColor.textPrimary)
+                    Text(message).font(.body)
                         .fixedSize(horizontal: false, vertical: true)
                     if model.offerClipboard {
-                        Button("Use Clipboard Text Instead") { model.useClipboard() }.buttonStyle(.hudSecondary)
+                        Button("Use Clipboard Text Instead") { model.useClipboard() }.buttonStyle(.bordered)
                     }
                 default:
                     if !model.hasKey {
                         Text("Add an Anthropic API key in Settings to use Claude.")
-                            .font(HUDFont.micro).foregroundStyle(HUDColor.caution)
+                            .font(.caption).foregroundStyle(.orange)
                     }
-                    Text(model.preview).font(HUDFont.micro).foregroundStyle(HUDColor.secondaryText(a11y)).lineLimit(2)
+                    Text(model.preview).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     actions
                     if model.phase != .choosing { resultView }
                 }
             }
-            .padding(HUDMetrics.cardPadding)
+            .padding(NativeMetrics.padding)
         }
         .frame(width: 420)
         .frame(minHeight: 150)
-        .hudEnvironment(hud)
     }
 
     private var actions: some View {
@@ -65,15 +61,15 @@ struct SelectionView: View {
                 Button("Open in chat") { model.moveToChat() }
                     .help("Move the selection into the chat panel as a quoted block.")
             }
-            .buttonStyle(.hudSecondary)
+            .buttonStyle(.bordered)
             .disabled(!model.hasKey || model.phase == .streaming)
             if model.isAsking {
                 HStack {
                     TextField("Ask about the selection", text: $model.askText)
-                        .textFieldStyle(.hud)
+                        .textFieldStyle(.roundedBorder)
                         .onSubmit { model.run(.ask(model.askText)) }
                     Button("Ask") { model.run(.ask(model.askText)) }
-                        .buttonStyle(.hudPrimary)
+                        .buttonStyle(.borderedProminent)
                         .disabled(model.askText.trimmingCharacters(in: .whitespaces).isEmpty || model.phase == .streaming)
                 }
             }
@@ -81,28 +77,27 @@ struct SelectionView: View {
     }
 
     @ViewBuilder private var resultView: some View {
-        Rectangle().fill(HUDColor.divider(rendering.accessibility)).frame(height: HUDMetrics.hairline)
+        Divider()
         ScrollView {
             Text(model.result.isEmpty && model.phase == .streaming ? "…" : model.result)
-                .font(HUDFont.prose)
-                .foregroundStyle(HUDColor.textPrimary)
+                .font(.body)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minHeight: 60, maxHeight: 260)
         if case .failed(let message) = model.phase {
-            Text(message).foregroundStyle(HUDColor.warning).font(HUDFont.micro)
+            Text(message).foregroundStyle(.red).font(.caption)
         }
         HStack {
             if let status = model.status {
-                Text(status).font(HUDFont.micro).foregroundStyle(HUDColor.secondaryText(rendering.accessibility))
+                Text(status).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             if model.phase == .streaming {
-                Button("Stop") { model.stop() }.buttonStyle(.hudSecondary)
+                Button("Stop") { model.stop() }.buttonStyle(.bordered)
             } else {
-                Button("Copy") { model.copy() }.buttonStyle(.hudSecondary).disabled(model.result.isEmpty)
-                Button("Replace") { model.replace() }.buttonStyle(.hudPrimary).disabled(model.result.isEmpty)
+                Button("Copy") { model.copy() }.buttonStyle(.bordered).disabled(model.result.isEmpty)
+                Button("Replace") { model.replace() }.buttonStyle(.borderedProminent).disabled(model.result.isEmpty)
             }
         }
     }

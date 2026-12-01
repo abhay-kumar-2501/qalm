@@ -7,24 +7,22 @@ struct TelemetryRootView: View {
     @Bindable var model: TelemetryModel
     @FocusState private var rootFocused: Bool
     @FocusState private var filterFocused: Bool
-    @Environment(\.hudRendering) private var rendering
 
     var body: some View {
-        HUDPanel(
-            title: "Telemetry", stateChip: .system(model.systemState),
+        NativePanel(
+            title: "Telemetry", badge: .system(model.systemState),
             captions: [model.hostCaption, model.uptimeCaption, model.clockCaption].compactMap { $0 }.filter { !$0.isEmpty },
-            status: HUDStatusLine(context: model.toast ?? model.statusContext, keyHints: Self.keyHints),
-            showsGrid: true
+            footer: PanelFooter(context: model.toast ?? model.statusContext, keyHints: Self.keyHints)
         ) {
             HStack(spacing: 0) {
                 RailView(model: model)
-                divider
+                Divider()
                 VStack(spacing: 0) {
                     filterBar
                     PageView(model: model)
                 }
                 if model.inspectorVisible {
-                    divider
+                    Divider()
                     InspectorView(model: model)
                 }
             }
@@ -52,27 +50,23 @@ struct TelemetryRootView: View {
     }
 
     static let keyHints = [
-        HUDKeyHint(keys: ["⌘", "1-9"], action: "page"),
-        HUDKeyHint(keys: ["↩"], action: "detail"),
-        HUDKeyHint(keys: ["⌘", "C"], action: "copy"),
-        HUDKeyHint(keys: ["⌘", "E"], action: "export"),
+        KeyHint(keys: ["⌘", "1-9"], action: "Page"),
+        KeyHint(keys: ["↩"], action: "Detail"),
+        KeyHint(keys: ["⌘", "C"], action: "Copy"),
+        KeyHint(keys: ["⌘", "E"], action: "Export"),
     ]
-
-    private var divider: some View {
-        Rectangle().fill(HUDColor.divider(rendering.accessibility)).frame(width: HUDMetrics.hairline)
-    }
 
     private var filterBar: some View {
         HStack(spacing: 8) {
             TextField("Filter metrics", text: Binding(get: { model.filter }, set: { model.setFilter($0) }))
-                .textFieldStyle(.hud)
+                .textFieldStyle(.roundedBorder)
                 .focused($filterFocused)
                 .onSubmit { rootFocused = true }
                 .accessibilityLabel("Filter metrics by name")
-            if model.isFrozen { HUDChip("Frozen", tint: .muted) }
-            Text(model.page.title).font(HUDFont.micro).foregroundStyle(HUDColor.textTertiary)
+            if model.isFrozen { TagLabel("Frozen", tint: .muted) }
+            Text(model.page.title).font(.caption).foregroundStyle(.secondary)
         }
-        .padding(.horizontal, HUDMetrics.cardPadding)
+        .padding(.horizontal, NativeMetrics.padding)
         .padding(.top, 8)
     }
 
@@ -118,25 +112,65 @@ struct TelemetryRootView: View {
     }
 }
 
-/// The 72 pt page rail: thirteen codes, dimmed when a page has nothing to show.
+/// The 72 pt page rail: thirteen pages as a symbol over a short name, dimmed when a page has
+/// nothing to show; the selected page is tinted with the accent colour.
 struct RailView: View {
     var model: TelemetryModel
+
+    /// SF Symbol for a page.
+    static func systemImage(_ page: TelemetryPage) -> String {
+        switch page.category {
+        case nil: "gauge.with.dots.needle.50percent"
+        case .power?: "battery.75percent"
+        case .thermal?: "thermometer.medium"
+        case .compute?: "cpu"
+        case .memory?: "memorychip"
+        case .storage?: "internaldrive"
+        case .display?: "display"
+        case .audioCapture?: "waveform"
+        case .input?: "keyboard"
+        case .connectivity?: "network"
+        case .peripherals?: "cable.connector"
+        case .system?: "laptopcomputer"
+        case .security?: "lock.shield"
+        }
+    }
+
+    /// Short name under the symbol; the full title is the help tag and the VoiceOver label.
+    static func shortTitle(_ page: TelemetryPage) -> String {
+        switch page.category {
+        case nil: "Overview"
+        case .power?: "Power"
+        case .compute?: "CPU"
+        case .audioCapture?: "Audio"
+        case .input?: "Input"
+        case .peripherals?: "Devices"
+        case let c?: c.title
+        }
+    }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 2) {
                 ForEach(TelemetryPage.all) { page in
                     let hasData = model.hasData(page)
+                    let selected = model.page == page
                     Button { model.select(page: page) } label: {
-                        Text(page.code)
-                            .font(HUDFont.label).tracking(HUDFont.labelTracking)
-                            .foregroundStyle(model.page == page ? HUDColor.accent : HUDColor.textSecondary)
-                            .opacity(hasData ? 1 : 0.4)
-                            .frame(maxWidth: .infinity, minHeight: 24)
-                            .padding(.vertical, 2)
-                            .background(model.page == page ? HUDColor.raised : Color.clear)
-                            .hudFocusBorder(model.page == page, radius: HUDMetrics.radiusChip)
-                            .contentShape(Rectangle())
+                        VStack(spacing: 2) {
+                            Image(systemName: Self.systemImage(page))
+                                .font(.title3)
+                                .frame(height: 22)
+                            Text(Self.shortTitle(page))
+                                .font(.caption2)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                        .opacity(hasData ? 1 : 0.4)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(selected ? AnyShapeStyle(Color.accentColor.opacity(0.15)) : AnyShapeStyle(Color.clear),
+                                    in: RoundedRectangle(cornerRadius: NativeMetrics.rowCornerRadius, style: .continuous))
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help(page.title)
@@ -156,14 +190,12 @@ struct RailView: View {
 /// The export sheet (spec 7.5), drawn as an overlay so it works in the non-activating panel.
 struct ExportOverlay: View {
     @Bindable var model: TelemetryModel
-    @Environment(\.hudRendering) private var rendering
 
     var body: some View {
         ZStack {
-            HUDColor.void.opacity(0.55).onTapGesture { model.exportPresented = false }
+            Color.black.opacity(0.2).onTapGesture { model.exportPresented = false }
             VStack(alignment: .leading, spacing: 14) {
-                Text(HUDFormat.label("Export snapshot")).font(HUDFont.label).tracking(HUDFont.labelTracking)
-                    .foregroundStyle(HUDColor.textPrimary).accessibilityAddTraits(.isHeader)
+                Text("Export snapshot").font(.headline).accessibilityAddTraits(.isHeader)
                 Picker("Format", selection: $model.exportOptions.format) {
                     ForEach(SnapshotFormat.allCases) { Text($0.title).tag($0) }
                 }
@@ -172,27 +204,26 @@ struct ExportOverlay: View {
                     ForEach(SnapshotScope.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                Toggle("Include history (10 min)", isOn: $model.exportOptions.includeHistory).toggleStyle(.hud)
+                Toggle("Include history (10 min)", isOn: $model.exportOptions.includeHistory).toggleStyle(.checkbox)
                 Toggle("Include identifiers (serials, network names, addresses, device names)",
-                       isOn: $model.exportOptions.includeIdentifiers).toggleStyle(.hud)
+                       isOn: $model.exportOptions.includeIdentifiers).toggleStyle(.checkbox)
                 Text("Nothing is uploaded. Copy writes the pasteboard; Save asks where to put the file.")
-                    .font(HUDFont.micro).foregroundStyle(HUDColor.textTertiary)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let status = model.exportStatus {
-                    Text(status).font(HUDFont.micro).foregroundStyle(HUDColor.caution)
+                    Label(status, systemImage: MetricState.caution.symbolName).font(.caption).foregroundStyle(.orange)
                 }
                 HStack {
-                    Button("Cancel") { model.exportPresented = false }.buttonStyle(.hudSecondary)
+                    Button("Cancel") { model.exportPresented = false }.buttonStyle(.bordered)
                     Spacer()
-                    Button("Copy") { Task { await model.runExport(copy: true) } }.buttonStyle(.hudSecondary)
-                    Button("Save…") { Task { await model.runExport(copy: false) } }.buttonStyle(.hudPrimary)
+                    Button("Copy") { Task { await model.runExport(copy: true) } }.buttonStyle(.bordered)
+                    Button("Save…") { Task { await model.runExport(copy: false) } }.buttonStyle(.borderedProminent)
                 }
             }
-            .font(HUDFont.body)
-            .padding(16)
+            .padding(20)
             .frame(width: 420)
-            .background(HUDColor.panel, in: RoundedRectangle(cornerRadius: HUDMetrics.radiusCard, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: HUDMetrics.radiusCard, style: .continuous)
-                .strokeBorder(HUDColor.line(rendering.accessibility), lineWidth: HUDMetrics.hairline))
+            .nativeGlass(cornerRadius: NativeMetrics.panelCornerRadius)
+            .shadow(color: .black.opacity(0.2), radius: 20, y: 8)
             .accessibilityElement(children: .contain)
             .accessibilityAddTraits(.isModal)
         }

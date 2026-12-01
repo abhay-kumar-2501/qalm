@@ -81,25 +81,24 @@ public struct SpecCardData: Equatable, Sendable {
     }
 }
 
-/// A calm ring gauge: a faint track and an arc. Static; it sweeps only through `HUDMotion`.
+/// A ring gauge: a quaternary track and a round-capped arc in the accent (or state) colour.
 struct RingGauge: View {
     var fraction: Double
-    var tint: HUDTint = .accent
-    /// BRAND.md 10.8 arcs: a 3 pt round-capped stroke over a `lineStrong` track.
-    var lineWidth: CGFloat = 3
-    @Environment(\.hudRendering) private var rendering
+    var color: Color = .accentColor
+    var lineWidth: CGFloat = 6
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let a11y = rendering.accessibility
         let clamped = min(max(fraction.isFinite ? fraction : 0, 0), 1)
         ZStack {
-            Circle().stroke(HUDColor.line(a11y), lineWidth: lineWidth)
+            Circle().stroke(.quaternary, lineWidth: lineWidth)
             Circle()
                 .trim(from: 0, to: clamped)
-                .stroke(tint.color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
-        .animation(HUDMotion.resolved(.sweep, for: a11y), value: clamped)
+        .padding(lineWidth / 2)
+        .animation(reduceMotion ? nil : .default, value: clamped)
         .accessibilityHidden(true)
     }
 }
@@ -111,27 +110,24 @@ struct SpecCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
-            HStack(spacing: 10) {
-                HUDBrandMark(size: 22)
-                Text(HUDHeader.displayTitle("Spec card"))
-                    .font(HUDFont.label).tracking(HUDFont.labelTracking)
-                    .foregroundStyle(HUDColor.textSecondary)
+            HStack(spacing: 6) {
+                Text("qalm").font(.headline)
+                Text("Spec card").font(.headline).foregroundStyle(.secondary)
                 Spacer()
             }
             VStack(alignment: .leading, spacing: 6) {
-                Text(data.title).font(HUDFont.hero).foregroundStyle(HUDColor.textPrimary)
+                Text(data.title).font(.largeTitle.weight(.semibold)).foregroundStyle(.primary)
                 if !data.subtitle.isEmpty {
-                    Text(data.subtitle).font(HUDFont.body).foregroundStyle(HUDColor.textSecondary)
+                    Text(data.subtitle).font(.title3).foregroundStyle(.secondary)
                 }
             }
             HStack(spacing: 28) {
                 ForEach(data.gauges) { gauge in
                     VStack(spacing: 8) {
-                        RingGauge(fraction: gauge.fraction, lineWidth: 4)
+                        RingGauge(fraction: gauge.fraction, lineWidth: 8)
                             .frame(width: 96, height: 96)
-                            .overlay { Text(gauge.text).font(HUDFont.value).foregroundStyle(HUDColor.textPrimary) }
-                        Text(HUDFormat.label(gauge.label)).font(HUDFont.label).tracking(HUDFont.labelTracking)
-                            .foregroundStyle(HUDColor.textSecondary)
+                            .overlay { Text(gauge.text).font(.body.weight(.medium)).monospacedDigit().foregroundStyle(.primary) }
+                        Text(gauge.label).font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
                 Spacer(minLength: 0)
@@ -140,9 +136,8 @@ struct SpecCardView: View {
             HStack(alignment: .top, spacing: 36) {
                 ForEach(Array(data.facts.enumerated()), id: \.offset) { _, fact in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(HUDFormat.label(fact.label)).font(HUDFont.label).tracking(HUDFont.labelTracking)
-                            .foregroundStyle(HUDColor.textSecondary)
-                        Text(fact.value).font(HUDFont.value).foregroundStyle(HUDColor.textPrimary)
+                        Text(fact.label).font(.subheadline).foregroundStyle(.secondary)
+                        Text(fact.value).font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(.primary)
                     }
                 }
                 Spacer(minLength: 0)
@@ -150,7 +145,7 @@ struct SpecCardView: View {
         }
         .padding(40)
         .frame(width: Self.size.width, height: Self.size.height, alignment: .topLeading)
-        .background(HUDColor.panel)
+        .background(.background)
     }
 }
 
@@ -158,9 +153,10 @@ struct SpecCardView: View {
     /// Pixels of the PNG (spec 10.9).
     public static let pixelSize = CGSize(width: 1600, height: 900)
 
-    /// Renders the card at 2x. Returns nil when SwiftUI cannot produce an image.
-    public static func png(for data: SpecCardData, rendering: HUDRendering = .standard) -> Data? {
-        let renderer = ImageRenderer(content: SpecCardView(data: data).environment(\.hudRendering, rendering))
+    /// Renders the card at 2x in the given appearance (light by default). Returns nil when SwiftUI
+    /// cannot produce an image.
+    public static func png(for data: SpecCardData, colorScheme: ColorScheme = .light) -> Data? {
+        let renderer = ImageRenderer(content: SpecCardView(data: data).environment(\.colorScheme, colorScheme))
         renderer.scale = pixelSize.width / SpecCardView.size.width
         guard let image = renderer.cgImage else { return nil }
         let rep = NSBitmapImageRep(cgImage: image)

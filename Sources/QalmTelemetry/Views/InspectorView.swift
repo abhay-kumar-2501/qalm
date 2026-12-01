@@ -5,25 +5,22 @@ import SwiftUI
 /// class chips, rate and age, buffer fill, thresholds and note, with the copy buttons.
 struct InspectorView: View {
     @Bindable var model: TelemetryModel
-    @Environment(\.hudRendering) private var rendering
 
     static let width: CGFloat = 280
 
     var body: some View {
-        let a11y = rendering.accessibility
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text(HUDFormat.label("Detail")).font(HUDFont.label).tracking(HUDFont.labelTracking)
-                    .foregroundStyle(HUDColor.secondaryText(a11y))
+                Text("Detail").font(.headline)
                     .accessibilityAddTraits(.isHeader)
                 if let metric = model.selectedModel {
                     details(metric)
                 } else {
                     Text("Select a card, or press the arrow keys, to see where a number comes from.")
-                        .font(HUDFont.prose).foregroundStyle(HUDColor.textTertiary).fixedSize(horizontal: false, vertical: true)
+                        .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(HUDMetrics.cardPadding)
+            .padding(NativeMetrics.padding)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(width: Self.width)
@@ -35,69 +32,69 @@ struct InspectorView: View {
         let d = metric.descriptor
         let leafStatus = MetricTaxonomy.leaf(d.id)?.status
         VStack(alignment: .leading, spacing: 4) {
-            Text(d.title).font(HUDFont.value).foregroundStyle(HUDColor.textPrimary)
-            Text(d.id.rawValue).font(HUDFont.micro).foregroundStyle(HUDColor.textTertiary).textSelection(.enabled)
+            Text(d.title).font(.title3.weight(.semibold))
+            Text(d.id.rawValue).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
         }
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(preciseValue(metric)).font(metric.reading?.value.number != nil ? HUDFont.hero : HUDFont.value)
-                .monospacedDigit().foregroundStyle(HUDColor.textPrimary)
+            Text(preciseValue(metric)).font(metric.reading?.value.number != nil ? .title.weight(.semibold) : .body)
+                .monospacedDigit().foregroundStyle(.primary)
                 .minimumScaleFactor(0.5).lineLimit(4)
-            HUDChip(metric.state.word, state: metric.state)
+            StatusBadge(metric.state.title, state: metric.state)
         }
         .accessibilityElement(children: .combine)
         if metric.hasTrend {
-            HUDSparkline(samples: metric.samples, unit: d.unit, fractionDigits: d.fractionDigits, label: "\(d.title), 10 minutes")
+            TrendChart(samples: metric.samples, unit: d.unit, fractionDigits: d.fractionDigits, label: "\(d.title), 10 minutes")
                 .frame(height: 90)
             if let stats = metric.stats {
-                Text("MIN \(format(stats.min, d))  AVG \(format(stats.average, d))  MAX \(format(stats.max, d))")
-                    .font(HUDFont.micro).monospacedDigit().foregroundStyle(HUDColor.textSecondary)
+                Text("Min \(format(stats.min, d))  Avg \(format(stats.average, d))  Max \(format(stats.max, d))")
+                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
         }
-        fact("SRC", d.source.detail)
+        fact("Source", d.source.detail)
         HStack(spacing: 6) {
-            HUDChip("Class \(SourceClass(d.source).rawValue)", tint: .primary)
-            HUDChip(MetricPresentation.sourceChip(d.source), tint: d.source.isUndocumented ? .muted : .primary)
+            TagLabel("Class \(SourceClass(d.source).rawValue)")
+            TagLabel(MetricPresentation.sourceChip(d.source), tint: d.source.isUndocumented ? .muted : .primary)
             if let leafStatus {
                 switch leafStatus {
-                case .verified: HUDChip("Verified", tint: .normal)
-                case .unverified: HUDChip("Unverified", tint: .muted)
+                case .verified: TagLabel("Verified", tint: .normal)
+                case .unverified: TagLabel("Unverified", tint: .muted)
                 case .notAvailable: EmptyView()
                 }
             }
-            if metric.reading?.quality == .estimated { HUDChip("Estimated", tint: .muted) }
+            if metric.reading?.quality == .estimated { TagLabel("Estimated", tint: .muted) }
         }
         .fixedSize(horizontal: false, vertical: true)
-        fact("RATE", "\(model.rateLabel(for: metric)) · AGE \(model.age(of: metric).map(MetricPresentation.ageLabel) ?? "--")")
-        if d.keepsHistory { fact("BUF", "\(model.hub.history(d.id).count)/\(model.hub.historyCapacity(d.id))") }
-        if let thresholds = thresholdText(d) { fact("LIMITS", thresholds) }
-        if let note = d.note { fact("NOTE", note) }
+        fact("Rate", "\(model.rateLabel(for: metric)) · age \(model.age(of: metric).map(MetricPresentation.ageLabel) ?? "--")")
+        if d.keepsHistory { fact("Buffer", "\(model.hub.history(d.id).count)/\(model.hub.historyCapacity(d.id))") }
+        if let thresholds = thresholdText(d) { fact("Limits", thresholds) }
+        if let note = d.note { fact("Note", note) }
         HStack(spacing: 8) {
-            Button("Copy value") { model.copyFocusedValue() }.buttonStyle(.hudPrimary)
-            Button("Copy JSON") { model.copyFocusedJSON() }.buttonStyle(.hudSecondary)
+            Button("Copy value") { model.copyFocusedValue() }.buttonStyle(.borderedProminent)
+            Button("Copy JSON") { model.copyFocusedJSON() }.buttonStyle(.bordered)
         }
         if model.canPinSelection {
             HStack(spacing: 8) {
                 Button(model.selectionPinnedToReadout ? "Pinned to menu bar" : "Pin to menu bar",
                        systemImage: model.selectionPinnedToReadout ? "pin.fill" : "pin") { model.toggleReadoutPin() }
-                    .buttonStyle(.hudSecondary)
+                    .buttonStyle(.bordered)
                     .accessibilityValue(model.selectionPinnedToReadout ? "Pinned" : "Not pinned")
                 Button(model.selectionPinnedToIsland ? "Pinned to Island" : "Pin to Island",
                        systemImage: model.selectionPinnedToIsland ? "pin.fill" : "pin") { model.toggleIslandPin() }
-                    .buttonStyle(.hudSecondary)
+                    .buttonStyle(.bordered)
                     .accessibilityValue(model.selectionPinnedToIsland ? "Pinned" : "Not pinned")
             }
         }
         if let title = model.onDemandTitle {
             Button(title) { Task { await model.runOnDemand() } }
-                .buttonStyle(.hudSecondary)
+                .buttonStyle(.bordered)
                 .disabled(model.onDemandBusy || model.network.isRunning)
         }
     }
 
     private func fact(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(HUDFont.label).tracking(HUDFont.labelTracking).foregroundStyle(HUDColor.secondaryText(rendering.accessibility))
-            Text(value).font(HUDFont.body).foregroundStyle(HUDColor.textPrimary).fixedSize(horizontal: false, vertical: true)
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.body).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
         .accessibilityElement(children: .combine)

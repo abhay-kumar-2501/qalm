@@ -9,16 +9,15 @@ struct TaskPanelView: View {
     let model: TaskPanelModel
     let onExport: (TaskID) -> Void
     let onClose: () -> Void
-    @Environment(\.hudRendering) private var rendering
 
     var body: some View {
         let sections = model.sections
-        HUDPanel(title: "Autopilot", stateChip: stateChip(sections), captions: captions(sections),
-                 status: HUDStatusLine(context: "LOCAL LOG · 30 DAYS", keyHints: hints), showsGrid: rendering.showsGrid) {
+        NativePanel(title: "Autopilot", badge: badge(sections), captions: captions(sections),
+                    footer: PanelFooter(context: "Local log · 30 days", keyHints: hints)) {
             HStack(spacing: 0) {
                 TaskList(model: model, sections: sections)
                     .frame(width: 236)
-                Rectangle().fill(HUDColor.divider(rendering.accessibility)).frame(width: HUDMetrics.hairline)
+                Divider()
                 Group {
                     if let task = model.selected { TaskDetail(model: model, task: task) } else { EmptyDetail() }
                 }
@@ -28,15 +27,15 @@ struct TaskPanelView: View {
         .background(shortcuts)
     }
 
-    private var hints: [HUDKeyHint] {
-        [HUDKeyHint(keys: ["⌘", "."], action: "Stop"), HUDKeyHint(keys: ["Space"], action: "Pause"),
-         HUDKeyHint(keys: ["⌘", "E"], action: "Export"), HUDKeyHint(keys: ["Esc"], action: "Close")]
+    private var hints: [KeyHint] {
+        [KeyHint(keys: ["⌘", "."], action: "Stop"), KeyHint(keys: ["Space"], action: "Pause"),
+         KeyHint(keys: ["⌘", "E"], action: "Export"), KeyHint(keys: ["Esc"], action: "Close")]
     }
 
-    private func stateChip(_ sections: TaskSections) -> HUDStateChip {
-        if sections.running.contains(where: { if case .awaitingUser = $0.state { true } else { false } }) { return HUDStateChip("Needs you", state: .caution) }
-        if sections.running.contains(where: { $0.state == .running }) { return HUDStateChip("Running", state: .normal) }
-        return HUDStateChip(sections.isEmpty ? "Idle" : "Standby", state: .normal)
+    private func badge(_ sections: TaskSections) -> PanelBadge {
+        if sections.running.contains(where: { if case .awaitingUser = $0.state { true } else { false } }) { return PanelBadge("Needs you", state: .caution) }
+        if sections.running.contains(where: { $0.state == .running }) { return PanelBadge("Running", state: .normal) }
+        return PanelBadge(sections.isEmpty ? "Idle" : "Standby", state: .normal)
     }
 
     private func captions(_ sections: TaskSections) -> [String] {
@@ -68,13 +67,13 @@ struct TaskPanelView: View {
 
 private struct EmptyDetail: View {
     var body: some View {
-        VStack(spacing: HUDMetrics.grid) {
-            Text("No tasks yet").font(HUDFont.value).foregroundStyle(HUDColor.textSecondary)
+        VStack(spacing: 8) {
+            Text("No tasks yet").font(.title3).foregroundStyle(.secondary)
             Text("Open the command bar and type an instruction such as “move the screenshots on my Desktop into folders by month”, or start it with “do ”.")
-                .font(HUDFont.prose).foregroundStyle(HUDColor.textTertiary).multilineTextAlignment(.center)
+                .font(.body).foregroundStyle(.tertiary).multilineTextAlignment(.center)
                 .frame(maxWidth: 360)
         }
-        .padding(HUDMetrics.cardPadding * 2)
+        .padding(NativeMetrics.padding * 2)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -98,11 +97,11 @@ private struct TaskList: View {
 
     @ViewBuilder private func section(_ title: String, _ tasks: [AutopilotTaskSnapshot]) -> some View {
         if !tasks.isEmpty {
-            HUDCaption(text: "\(title) · \(tasks.count)").padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 4)
+            SectionCaption(text: "\(title) · \(tasks.count)").padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 4)
             ForEach(tasks) { task in
                 Button { model.select(task.id) } label: { TaskRow(task: task) }
                     .buttonStyle(.plain)
-                    .hudListRow(selected: model.selectedID == task.id)
+                    .nativeRow(selected: model.selectedID == task.id)
             }
         }
     }
@@ -113,12 +112,12 @@ private struct TaskRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(task.instruction).font(HUDFont.prose).foregroundStyle(HUDColor.textPrimary).lineLimit(2).multilineTextAlignment(.leading)
+            Text(task.instruction).font(.body).lineLimit(2).multilineTextAlignment(.leading)
             HStack(spacing: 4) {
-                HUDChip(AutopilotText.stateTitle(task.state), tint: Self.tint(task.state), glyph: Self.glyph(task.state))
+                GlyphTag(AutopilotText.stateTitle(task.state), tint: Self.tint(task.state), glyph: Self.glyph(task.state))
                 Spacer(minLength: 0)
                 Text("\(AutopilotText.clock(task.elapsed)) · \(AutopilotText.cost(task.costUSD))")
-                    .font(HUDFont.micro).foregroundStyle(HUDColor.textTertiary)
+                    .font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
             }
         }
         .accessibilityElement(children: .combine)
@@ -147,29 +146,28 @@ private struct TaskRow: View {
 private struct TaskDetail: View {
     let model: TaskPanelModel
     let task: AutopilotTaskSnapshot
-    @Environment(\.hudRendering) private var rendering
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: HUDMetrics.cardPadding) {
+            VStack(alignment: .leading, spacing: NativeMetrics.padding) {
                 Header(task: task, receivedAt: model.receivedAt)
                 Controls(model: model, task: task)
                 if task.state == .awaitingStart {
                     PlanCardView(task: task, draft: draftBinding, onStart: { model.start(task.id) },
                                  onRevise: { model.revise(task.id, instruction: $0) }, onDiscard: { model.stop(task.id) })
-                        .background(HUDColor.raised, in: RoundedRectangle(cornerRadius: HUDMetrics.radiusCard, style: .continuous))
+                        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: NativeMetrics.cardCornerRadius, style: .continuous))
                 } else if let plan = task.plan {
                     PlanProgress(plan: plan, current: task.currentStep, finished: task.state.isFinished)
                 }
                 if let pending = task.pending {
                     PendingRequestView(task: task, request: pending,
                                        onResponse: { model.respond($0, to: task.id) }, onAnswer: { model.answer($0, for: task.id) })
-                        .background(HUDColor.raised, in: RoundedRectangle(cornerRadius: HUDMetrics.radiusCard, style: .continuous))
+                        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: NativeMetrics.cardCornerRadius, style: .continuous))
                 }
                 if task.state.isFinished { ResultCard(task: task) }
                 StepLog(location: model.location, taskID: task.id, entries: model.entries)
             }
-            .padding(HUDMetrics.cardPadding)
+            .padding(NativeMetrics.padding)
         }
     }
 
@@ -185,15 +183,15 @@ private struct Header: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(task.instruction).font(HUDFont.prose).foregroundStyle(HUDColor.textPrimary).textSelection(.enabled)
+            Text(task.instruction).font(.body).textSelection(.enabled)
             HStack(spacing: 4) {
-                HUDChip(AutopilotText.stateTitle(task.state), tint: TaskRow.tint(task.state), glyph: TaskRow.glyph(task.state))
-                if let tier = task.tier { HUDChip(tier.chip, tint: tier.tint) }
-                if let app = task.app { HUDChip(appTitle.isEmpty ? app : appTitle, tint: .primary) }
+                GlyphTag(AutopilotText.stateTitle(task.state), tint: TaskRow.tint(task.state), glyph: TaskRow.glyph(task.state))
+                if let tier = task.tier { TagLabel(tier.tagTitle, tint: tier.tint) }
+                if let app = task.app { TagLabel(appTitle.isEmpty ? app : appTitle) }
                 Spacer(minLength: 0)
             }
             if let activity = task.currentActivity, !task.state.isFinished {
-                Text(activity).font(HUDFont.body).foregroundStyle(HUDColor.textSecondary)
+                Text(activity).font(.body).foregroundStyle(.secondary)
             }
             Telemetry(task: task, receivedAt: receivedAt)
         }
@@ -225,8 +223,8 @@ private struct Telemetry: View {
 
     private func item(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(HUDFormat.label(label)).font(HUDFont.micro).foregroundStyle(HUDColor.textTertiary)
-            Text(value).font(HUDFont.value).foregroundStyle(HUDColor.textPrimary)
+            Text(label).font(.caption).foregroundStyle(.tertiary)
+            Text(value).font(.body.monospacedDigit())
         }
         .accessibilityElement(children: .combine)
     }
@@ -237,21 +235,21 @@ private struct Controls: View {
     let task: AutopilotTaskSnapshot
 
     var body: some View {
-        HStack(spacing: HUDMetrics.grid) {
+        HStack(spacing: 8) {
             switch task.state {
             case .running:
-                Button("Pause") { model.pause(task.id) }.buttonStyle(.hudSecondary)
-                Button("Stop") { model.stop(task.id) }.buttonStyle(.hudSecondary)
+                Button("Pause") { model.pause(task.id) }.buttonStyle(.bordered)
+                Button("Stop") { model.stop(task.id) }.buttonStyle(.bordered)
             case .paused:
-                Button("Resume") { model.resume(task.id) }.buttonStyle(.hudPrimary)
-                Button("Stop") { model.stop(task.id) }.buttonStyle(.hudSecondary)
+                Button("Resume") { model.resume(task.id) }.buttonStyle(.borderedProminent)
+                Button("Stop") { model.stop(task.id) }.buttonStyle(.bordered)
             case .planning, .queued, .awaitingUser:
-                Button("Stop") { model.stop(task.id) }.buttonStyle(.hudSecondary)
+                Button("Stop") { model.stop(task.id) }.buttonStyle(.bordered)
             case .awaitingStart, .done:
                 EmptyView()
             }
             if task.canUndo {
-                Button("Undo") { model.undo(task.id) }.buttonStyle(.hudSecondary)
+                Button("Undo") { model.undo(task.id) }.buttonStyle(.bordered)
             }
             Spacer(minLength: 0)
         }
@@ -265,12 +263,12 @@ private struct PlanProgress: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HUDCaption(text: "Plan")
+            SectionCaption(text: "Plan")
             ForEach(plan.steps) { step in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(mark(step)).font(HUDFont.body).foregroundStyle(color(step)).frame(width: 14)
-                    Text(step.title).font(HUDFont.body).foregroundStyle(step.id == current ? HUDColor.textPrimary : HUDColor.textSecondary)
-                    HUDChip(step.tier.chip, tint: step.tier.tint)
+                    Text(mark(step)).font(.body).foregroundStyle(color(step)).frame(width: 14)
+                    Text(step.title).font(.body).foregroundStyle(step.id == current ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                    TagLabel(step.tier.tagTitle, tint: step.tier.tint)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Step \(step.id): \(step.title)\(step.id == current ? ", current" : "")")
@@ -284,8 +282,8 @@ private struct PlanProgress: View {
     }
 
     private func color(_ step: AutopilotPlanStep) -> Color {
-        guard let current else { return HUDColor.textTertiary }
-        return step.id == current ? HUDColor.accent : HUDColor.textTertiary
+        guard let current else { return Color.secondary.opacity(0.6) }
+        return step.id == current ? Color.accentColor : Color.secondary.opacity(0.6)
     }
 }
 
@@ -294,13 +292,13 @@ private struct ResultCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HUDCaption(text: "Result")
+            SectionCaption(text: "Result")
             if let summary = task.summary {
-                Text(summary).font(HUDFont.prose).foregroundStyle(HUDColor.textPrimary).textSelection(.enabled)
+                Text(summary).font(.body).textSelection(.enabled)
             }
             ForEach(task.resultLinks, id: \.self) { link in
                 Button { open(link) } label: { Text(link.hasPrefix("/") ? AutopilotText.shortPath(URL(fileURLWithPath: link)) : link).textCase(nil).lineLimit(1) }
-                    .buttonStyle(.hudSecondary)
+                    .buttonStyle(.bordered)
             }
         }
     }
@@ -321,9 +319,9 @@ private struct StepLog: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HUDCaption(text: "Step log · \(entries.count)")
+            SectionCaption(text: "Step log · \(entries.count)")
             if entries.isEmpty {
-                Text("Nothing logged yet.").font(HUDFont.body).foregroundStyle(HUDColor.textTertiary)
+                Text("Nothing logged yet.").font(.body).foregroundStyle(.tertiary)
             }
             ForEach(entries) { entry in LogRow(location: location, taskID: taskID, entry: entry) }
         }
@@ -336,7 +334,6 @@ private struct LogRow: View {
     let location: TaskLogLocation
     let taskID: TaskID
     let entry: AutopilotStepLogEntry
-    @Environment(\.hudRendering) private var rendering
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -345,30 +342,30 @@ private struct LogRow: View {
             case .confirmation: confirmationBody
             default:
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    HUDChip(entry.kind.rawValue, tint: entry.isError ? .warning : .muted, glyph: entry.isError ? "✕" : nil)
+                    GlyphTag(Self.kindTitle(entry.kind.rawValue), tint: entry.isError ? .warning : .muted, glyph: entry.isError ? "✕" : nil)
                     Text([entry.intent, entry.result.isEmpty ? nil : entry.result].compactMap { $0 }.joined(separator: ": "))
-                        .font(HUDFont.body).foregroundStyle(HUDColor.textSecondary).textSelection(.enabled)
+                        .font(.body).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(HUDColor.inset, in: RoundedRectangle(cornerRadius: HUDMetrics.radiusCard, style: .continuous))
+        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: NativeMetrics.cardCornerRadius, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 
     private var stepBody: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
-                if let step = entry.step { Text("\(step)").font(HUDFont.value).foregroundStyle(HUDColor.textTertiary) }
-                Text(entry.intent ?? entry.tool ?? "Step").font(HUDFont.prose).foregroundStyle(HUDColor.textPrimary)
+                if let step = entry.step { Text("\(step)").font(.body.monospacedDigit()).foregroundStyle(.tertiary) }
+                Text(entry.intent ?? entry.tool ?? "Step").font(.body)
                 Spacer(minLength: 0)
-                if let tier = entry.tier { HUDChip(tier.chip, tint: tier.tint) }
+                if let tier = entry.tier { TagLabel(tier.tagTitle, tint: tier.tint) }
             }
             if let tool = entry.tool { line("Tool", tool) }
             if !entry.arguments.isEmpty { line("Did", entry.arguments) }
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                if entry.isError { Text("✕").foregroundStyle(HUDColor.warning).accessibilityLabel("Error") }
+                if entry.isError { Text("✕").foregroundStyle(MetricState.warning.color).accessibilityLabel("Error") }
                 line("Result", entry.result)
             }
             HStack(spacing: 10) {
@@ -391,31 +388,30 @@ private struct LogRow: View {
     private var confirmationBody: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
-                HUDChip("Confirmation", tint: .caution, glyph: "▲")
-                if entry.tainted { HUDChip("Read untrusted content", tint: .caution) }
+                GlyphTag("Confirmation", tint: .caution, glyph: "▲")
+                if entry.tainted { TagLabel("Read untrusted content", tint: .caution) }
                 Spacer(minLength: 0)
-                if let answer = entry.answer { HUDChip("You: \(answer)", tint: answer.lowercased().hasPrefix("decline") ? .muted : .normal) }
+                if let answer = entry.answer { TagLabel("You: \(answer)", tint: answer.lowercased().hasPrefix("decline") ? .muted : .normal) }
             }
-            if let prompt = entry.prompt { Text(prompt).font(HUDFont.prose).foregroundStyle(HUDColor.textPrimary).textSelection(.enabled) }
+            if let prompt = entry.prompt { Text(prompt).font(.body).textSelection(.enabled) }
             ForEach(Array(entry.details.enumerated()), id: \.offset) { _, detail in
-                Text(detail).font(HUDFont.body).foregroundStyle(HUDColor.textSecondary).textSelection(.enabled)
+                Text(detail).font(.body).foregroundStyle(.secondary).textSelection(.enabled)
             }
             ForEach(entry.screenshots, id: \.self) { path in ThumbnailView(url: location.screenshotURL(path, for: taskID)) }
         }
     }
 
     private func line(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(HUDFormat.label(label)).font(HUDFont.micro).foregroundStyle(HUDColor.textTertiary).frame(width: 44, alignment: .leading)
-            Text(value).font(HUDFont.body).foregroundStyle(HUDColor.textSecondary).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
+        LabeledLine(label: label, value: value, labelWidth: 44)
     }
+
+    /// The log's kind in sentence case ("tool" becomes "Tool").
+    private static func kindTitle(_ raw: String) -> String { raw.prefix(1).uppercased() + raw.dropFirst() }
 
     private func footer(_ label: String, _ value: String) -> some View {
         HStack(spacing: 3) {
-            Text(HUDFormat.label(label)).font(HUDFont.micro).foregroundStyle(HUDColor.textTertiary)
-            Text(value).font(HUDFont.micro).foregroundStyle(HUDColor.textSecondary)
+            Text(label).font(.caption).foregroundStyle(.tertiary)
+            Text(value).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
     }
 }
@@ -424,19 +420,17 @@ private struct LogRow: View {
 private struct ThumbnailView: View {
     let url: URL?
     @State private var image: CGImage?
-    @Environment(\.hudRendering) private var rendering
 
     var body: some View {
         Group {
             if let image {
                 Image(decorative: image, scale: 1).resizable().scaledToFit()
             } else {
-                Rectangle().fill(HUDColor.raised)
+                Rectangle().fill(.quaternary)
             }
         }
         .frame(width: 120, height: 76)
-        .overlay(RoundedRectangle(cornerRadius: HUDMetrics.radiusChip, style: .continuous)
-            .strokeBorder(HUDColor.line(rendering.accessibility), lineWidth: HUDMetrics.hairline))
+        .clipShape(RoundedRectangle(cornerRadius: NativeMetrics.rowCornerRadius, style: .continuous))
         .task(id: url) {
             guard let url else { return }
             image = await Task.detached(priority: .utility) { Thumbnailer.thumbnail(at: url) }.value

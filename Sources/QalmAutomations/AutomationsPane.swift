@@ -3,6 +3,11 @@ import QalmCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Sentence case for the engine's status words ("NEEDS TRUST" becomes "Needs trust").
+func sentenceCase(_ text: String) -> String {
+    text.prefix(1).uppercased() + text.dropFirst().lowercased()
+}
+
 /// Settings > Automations (10B.5): the list, the pause switch, the log, Import and Export.
 struct AutomationsPane: View {
     let host: AutomationsHost
@@ -11,10 +16,13 @@ struct AutomationsPane: View {
         if let engine = host.engine {
             AutomationsList(engine: engine)
         } else {
-            Text("Automations are switched off. Turn the feature on to write rules.")
-                .font(HUDFont.prose)
-                .foregroundStyle(HUDColor.textSecondary)
-                .padding(HUDMetrics.cardPadding)
+            Form {
+                Section {
+                    Text("Automations are switched off. Turn the feature on to write rules.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .formStyle(.grouped)
         }
     }
 }
@@ -28,52 +36,47 @@ private struct EditorRequest: Identifiable {
 
 private struct AutomationsList: View {
     let engine: AutomationEngine
-    @Environment(\.hudRendering) private var rendering
     @State private var editor: EditorRequest?
     @State private var trustRuleID: String?
     @State private var showLog = false
     @State private var message: String?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Automations run only while qalm is running. Nothing is installed in macOS: no login scripts, no background agents.")
-                    .font(HUDFont.prose)
-                    .foregroundStyle(HUDColor.secondaryText(rendering.accessibility))
-                    .fixedSize(horizontal: false, vertical: true)
-
+        Form {
+            Section {
                 controls
                 if let error = engine.lastError ?? message {
-                    Text(error).font(HUDFont.body).foregroundStyle(HUDColor.caution)
+                    Text(error)
+                        .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            } footer: {
+                Text("Automations run only while qalm is running. Nothing is installed in macOS: no login scripts, no background agents.")
+            }
 
+            Section("Rules") {
                 if engine.rules.isEmpty {
                     Text("No rules yet. Add one from a template or start a new rule.")
-                        .font(HUDFont.body).foregroundStyle(HUDColor.textTertiary)
+                        .foregroundStyle(.secondary)
                 } else {
-                    VStack(spacing: 0) {
-                        ForEach(engine.rules) { rule in
-                            RuleRow(engine: engine, rule: rule,
-                                    enabled: Binding(get: { rule.enabled }, set: { enable(rule, $0) }),
-                                    edit: { editor = EditorRequest(rule: rule) },
-                                    delete: { engine.delete(rule.id) })
-                            Divider().overlay(HUDColor.divider(rendering.accessibility))
-                        }
+                    ForEach(engine.rules) { rule in
+                        RuleRow(engine: engine, rule: rule,
+                                enabled: Binding(get: { rule.enabled }, set: { enable(rule, $0) }),
+                                edit: { editor = EditorRequest(rule: rule) },
+                                delete: { engine.delete(rule.id) })
                     }
                 }
+            }
 
+            Section {
                 DisclosureGroup(isExpanded: $showLog) {
                     RunLogView(entries: engine.runLog)
                 } label: {
-                    Text(HUDFormat.label("Run log · last \(RunLogEntry.capacity) runs"))
-                        .font(HUDFont.label).tracking(HUDFont.labelTracking)
-                        .foregroundStyle(HUDColor.textSecondary)
+                    Text("Run log · last \(RunLogEntry.capacity) runs")
                 }
             }
-            .padding(HUDMetrics.cardPadding)
         }
-        .background(HUDColor.panel)
+        .formStyle(.grouped)
         .sheet(item: $editor) { request in
             RuleEditor(engine: engine, rule: request.rule, problems: request.problems) { editor = nil }
         }
@@ -96,8 +99,7 @@ private struct AutomationsList: View {
             Toggle(isOn: Binding(get: { engine.isPaused }, set: { engine.setPaused($0) })) {
                 Text("Pause all rules")
             }
-            .toggleStyle(.hud)
-            if engine.isPaused { HUDChip("RULES PAUSED", tint: .caution, glyph: "pause.circle") }
+            if engine.isPaused { StatusBadge("Rules paused", state: .caution) }
             Spacer()
             Menu("Add") {
                 Button("New rule") { editor = EditorRequest(rule: newRule()) }
@@ -108,8 +110,8 @@ private struct AutomationsList: View {
             }
             .menuStyle(.button)
             .fixedSize()
-            Button("Import") { importRules() }.buttonStyle(.hudSecondary)
-            Button("Export") { exportRules() }.buttonStyle(.hudSecondary)
+            Button("Import") { importRules() }
+            Button("Export") { exportRules() }
         }
     }
 
@@ -169,21 +171,21 @@ private struct RuleRow: View {
         let status = engine.status(of: rule)
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(rule.name).font(HUDFont.body).foregroundStyle(HUDColor.textPrimary)
-                Text("WHEN " + engine.triggerWords(rule))
-                    .font(HUDFont.micro).foregroundStyle(HUDColor.textSecondary)
-                Text(lastRunText).font(HUDFont.micro).foregroundStyle(HUDColor.textTertiary)
+                Text(rule.name)
+                Text("When " + engine.triggerWords(rule))
+                    .font(.caption).foregroundStyle(.secondary)
+                Text(lastRunText).font(.caption).foregroundStyle(.tertiary)
             }
             Spacer(minLength: 8)
-            HUDChip(status.chip, tint: tint(status))
+            TagLabel(sentenceCase(status.chip), tint: tint(status))
             Toggle("On", isOn: enabled)
-                .toggleStyle(.hud).labelsHidden()
+                .labelsHidden()
                 .accessibilityLabel("Enable \(rule.name)")
-            Button("Edit", action: edit).buttonStyle(.hudSecondary)
+            Button("Edit", action: edit)
             Button { delete() } label: { Image(systemName: "trash") }
-                .buttonStyle(.hudSecondary).accessibilityLabel("Delete \(rule.name)")
+                .accessibilityLabel("Delete \(rule.name)")
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, 4)
     }
 
     private var lastRunText: String {
@@ -203,31 +205,30 @@ private struct RuleRow: View {
 
 private struct RunLogView: View {
     let entries: [RunLogEntry]
-    @Environment(\.hudRendering) private var rendering
 
     var body: some View {
         if entries.isEmpty {
-            Text("Nothing has run yet.").font(HUDFont.body).foregroundStyle(HUDColor.textTertiary)
+            Text("Nothing has run yet.").foregroundStyle(.secondary)
         } else {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(entries.reversed()) { entry in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
-                            Text(entry.ruleName).font(HUDFont.body).foregroundStyle(HUDColor.textPrimary)
-                            HUDChip(entry.result.rawValue.uppercased(), tint: entry.result == .ran ? .normal : .caution)
+                            Text(entry.ruleName)
+                            TagLabel(sentenceCase(entry.result.rawValue), tint: entry.result == .ran ? .normal : .caution)
                             Spacer()
                             Text(entry.date.formatted(date: .abbreviated, time: .standard))
-                                .font(HUDFont.micro).foregroundStyle(HUDColor.textTertiary)
+                                .font(.caption).foregroundStyle(.tertiary)
                         }
-                        Text("Trigger value: \(entry.trigger)").font(HUDFont.micro).foregroundStyle(HUDColor.textSecondary)
+                        Text("Trigger value: \(entry.trigger)").font(.caption).foregroundStyle(.secondary)
                         ForEach(Array(entry.actions.enumerated()), id: \.offset) { _, action in
                             Text("\(action.outcome.rawValue): \(action.verb)" + (action.detail.map { " (\($0))" } ?? ""))
-                                .font(HUDFont.micro).foregroundStyle(HUDColor.textSecondary)
+                                .font(.caption).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .padding(.vertical, 6)
-                    Divider().overlay(HUDColor.divider(rendering.accessibility))
+                    Divider()
                 }
             }
         }
@@ -245,31 +246,29 @@ private struct TrustSheetView: View {
     @State private var sheet: TrustSheet?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(HUDFormat.label("Trust \"\(rule.name)\"?"))
-                .font(HUDFont.label).tracking(HUDFont.labelTracking).foregroundStyle(HUDColor.textPrimary)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Trust \"\(rule.name)\"?")
+                .font(.headline)
             Text("This rule does something outward or destructive. Trusting it lets it run without asking, until you edit it or its script changes. Or choose to be asked every time.")
-                .font(HUDFont.prose).foregroundStyle(HUDColor.textSecondary)
+                .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 Text(sheet?.plainText ?? "Reading the rule...")
-                    .font(HUDFont.body).foregroundStyle(HUDColor.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
                     .padding(8)
             }
             .frame(height: 220)
-            .background(HUDColor.inset)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: NativeMetrics.rowCornerRadius, style: .continuous))
             HStack {
-                Button("Cancel") { done(.cancel) }.buttonStyle(.hudSecondary)
+                Button("Cancel") { done(.cancel) }
                 Spacer()
-                Button("Ask every time") { done(.askEveryTime) }.buttonStyle(.hudSecondary)
-                Button("Trust this rule") { done(.trust) }.buttonStyle(.hudPrimary)
+                Button("Ask every time") { done(.askEveryTime) }
+                Button("Trust this rule") { done(.trust) }.buttonStyle(.borderedProminent)
             }
         }
-        .padding(HUDMetrics.cardPadding)
+        .padding(20)
         .frame(width: 520)
-        .background(HUDColor.panel)
         .task { sheet = await engine.trustSheet(for: rule) }
     }
 }

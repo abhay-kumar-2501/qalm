@@ -215,7 +215,7 @@ struct AutopilotSettingsView: View {
     var body: some View {
         Form {
             Section(AutopilotDisclosure.title) {
-                ForEach(AutopilotDisclosure.paragraphs, id: \.self) { Text($0).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                ForEach(AutopilotDisclosure.paragraphs, id: \.self) { Text($0).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                 Toggle("I understand what is sent", isOn: $model.firstRunAcknowledged)
                 Toggle("Never send screenshots (switches off reading windows by sight)", isOn: $model.neverSendScreenshots)
             }
@@ -223,13 +223,15 @@ struct AutopilotSettingsView: View {
                 Toggle("Skip the plan card for tasks that only use direct APIs and need no confirmation", isOn: $model.skipPlanCard)
                 Toggle("Show a result card on the Island when a task ends", isOn: $model.showDoneCard)
             }
-            Section("App access") {
-                Text("Deny keeps Autopilot out of an app entirely. Password managers, System Settings and finance apps are denied by default.")
-                    .font(.callout).foregroundStyle(.secondary)
+            Section {
                 ForEach(model.accessRows) { row in accessRow(row) }
                 Button("Add an app…") {
                     if let app = chooseApp() { model.setAccess(app.bundleID, to: model.access[app.bundleID] ?? .read) }
                 }
+            } header: {
+                Text("App access")
+            } footer: {
+                Text("Deny keeps Autopilot out of an app entirely. Password managers, System Settings and finance apps are denied by default.")
             }
             Section("Folders Autopilot may use") {
                 ForEach(model.roots, id: \.self) { path in
@@ -245,11 +247,9 @@ struct AutopilotSettingsView: View {
                     }
                     Button("Reset to Desktop, Documents, Downloads") { model.resetRoots(); folderProblem = nil }
                 }
-                if let folderProblem { Text(folderProblem).font(.callout).foregroundStyle(HUDColor.warning) }
+                if let folderProblem { Text(folderProblem).font(.callout).foregroundStyle(MetricState.warning.color) }
             }
-            Section("Named places") {
-                Text("Names you use in instructions, such as “project X”, “the team doc”, “my focus playlist” or “my professor”. Autopilot asks the first time it meets an unknown name.")
-                    .font(.callout).foregroundStyle(.secondary)
+            Section {
                 ForEach(model.places) { place in
                     HStack {
                         VStack(alignment: .leading) {
@@ -268,25 +268,33 @@ struct AutopilotSettingsView: View {
                     Button("Add") { model.savePlace(newPlace); newPlace = AutopilotPlace(name: "", kind: newPlace.kind, target: "") }
                         .disabled(newPlace.name.trimmingCharacters(in: .whitespaces).isEmpty || newPlace.target.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
+            } header: {
+                Text("Named places")
+            } footer: {
+                Text("Names you use in instructions, such as “project X”, “the team doc”, “my focus playlist” or “my professor”. Autopilot asks the first time it meets an unknown name.")
             }
-            Section("Contacts and Mail") {
+            Section {
                 Toggle("Let Autopilot look up contacts", isOn: Binding(get: { model.contactsEnabled }, set: { on in
                     model.contactsEnabled = on
                     if on { requestContacts() }
                 }))
                 Toggle("Open drafts in Mail (otherwise they are saved to Drafts)", isOn: $model.openMailDrafts)
-                Text("Autopilot never sends email or messages. It prepares drafts and tells you.").font(.callout).foregroundStyle(.secondary)
+            } header: {
+                Text("Contacts and Mail")
+            } footer: {
+                Text("Autopilot never sends email or messages. It prepares drafts and tells you.")
             }
-            Section("Budgets per task") {
+            Section {
                 Stepper("Tool rounds: \(model.toolRounds)", value: $model.toolRounds, in: AutopilotSettingRanges.toolRounds)
                 Stepper("Active time: \(model.activeMinutes) min", value: $model.activeMinutes, in: Int(AutopilotSettingRanges.activeSeconds.lowerBound / 60)...Int(AutopilotSettingRanges.activeSeconds.upperBound / 60))
                 Stepper("Cost ceiling: \(AutopilotText.cost(model.costCeiling))", value: $model.costCeiling, in: AutopilotSettingRanges.taskUSD, step: 0.05)
                 Stepper("Per day across tasks: \(AutopilotText.cost(model.dailyCeiling))", value: $model.dailyCeiling, in: AutopilotSettingRanges.dailyUSD, step: 0.5)
+            } header: {
+                Text("Budgets per task")
+            } footer: {
                 Text("Reaching one pauses the task and asks “Continue for 10 more steps?”. Time spent waiting for you does not count.")
-                    .font(.callout).foregroundStyle(.secondary)
             }
-            Section("Price table") {
-                Text("US dollars per million tokens. A model with no row is charged at the built-in price.").font(.callout).foregroundStyle(.secondary)
+            Section {
                 ForEach(model.prices) { price in
                     HStack {
                         Text(price.model)
@@ -308,6 +316,10 @@ struct AutopilotSettingsView: View {
                         || !AutopilotSettingsModel.isValidRate(newPriceInput ?? 0) || !AutopilotSettingsModel.isValidRate(newPriceOutput ?? 0))
                 }
                 Button("Reset to the built-in prices") { model.resetPrices() }
+            } header: {
+                Text("Price table")
+            } footer: {
+                Text("US dollars per million tokens. A model with no row is charged at the built-in price.")
             }
             Section("Logs") {
                 Stepper("Keep for \(model.logRetentionDays) days", value: $model.logRetentionDays, in: AutopilotSettingRanges.logRetentionDays)

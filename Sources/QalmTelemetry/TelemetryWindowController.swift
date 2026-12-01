@@ -61,7 +61,7 @@ public extension SettingKey where Value == [Double] {
         panel.closesOnResignKey = false
         panel.closesOnEscape = false   // the view handles Esc: export sheet, then filter, then close
         panel.level = context.settings.get(.telemetryLevel).windowLevel
-        panel.setContent(TelemetryRootView(model: model).hudEnvironment(context.hud))
+        panel.setContent(TelemetryRootView(model: model))
         restoreFrame(panel)
         panel.onClose = { [weak self] in self?.didClose() }
         self.panel = panel
@@ -179,7 +179,8 @@ public extension SettingKey where Value == [Double] {
 
     func show(data: SpecCardData) {
         hide()
-        guard let png = SpecCardRenderer.png(for: data, rendering: context.hud.rendering) else {
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        guard let png = SpecCardRenderer.png(for: data, colorScheme: dark ? .dark : .light) else {
             context.notices.show(Notice(id: "telemetry.specCardFailed", title: "Spec card",
                                         message: "qalm could not render the card.", actions: []))
             return
@@ -190,7 +191,7 @@ public extension SettingKey where Value == [Double] {
             png: png,
             copy: { [pasteboard] in pasteboard.write(png: png) },
             save: { [weak self] in self?.save(png) },
-            close: { [weak self] in self?.hide() }).hudEnvironment(context.hud))
+            close: { [weak self] in self?.hide() }))
         panel.onClose = { [weak self] in self?.panel = nil }
         self.panel = panel
         panel.show(.centeredOnMouseScreen)
@@ -223,20 +224,21 @@ struct SpecCardPanelView: View {
     var close: () -> Void
 
     var body: some View {
-        HUDPanel(title: "Spec card", status: HUDStatusLine(context: "1600 × 900 PNG · no identifiers")) {
+        NativePanel(title: "Spec card", footer: PanelFooter(context: "1600 × 900 PNG · no identifiers")) {
             VStack(spacing: 12) {
                 if let image = NSImage(data: png) {
                     Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: NativeMetrics.cardCornerRadius, style: .continuous))
                         .accessibilityLabel("Preview of the spec card")
                 }
                 HStack {
-                    Button("Close") { close() }.buttonStyle(.hudSecondary)
+                    Button("Close") { close() }.buttonStyle(.bordered)
                     Spacer()
-                    Button("Copy") { copy() }.buttonStyle(.hudSecondary)
-                    Button("Save…") { save() }.buttonStyle(.hudPrimary)
+                    Button("Copy") { copy() }.buttonStyle(.bordered)
+                    Button("Save…") { save() }.buttonStyle(.borderedProminent)
                 }
             }
-            .padding(HUDMetrics.cardPadding)
+            .padding(NativeMetrics.padding)
         }
     }
 }

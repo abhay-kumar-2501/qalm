@@ -7,14 +7,14 @@ public typealias SourceClass = MetricSourceClass
 
 /// Plain text and numbers derived from a descriptor and a reading. Pure, so it is tested without UI.
 public enum MetricPresentation {
-    /// The chip words of spec 7.3 for a source: `PUBLIC`, `UNDOCUMENTED`, `PRIVATE FRAMEWORK`, `CLI`, `DERIVED`.
+    /// The tag words of spec 7.3 for a source: `Public`, `Undocumented`, `Private framework`, `CLI`, `Derived`.
     public static func sourceChip(_ source: MetricSource) -> String {
         switch source {
-        case .publicAPI: "PUBLIC"
-        case .undocumentedKey: "UNDOCUMENTED"
-        case .privateFramework: "PRIVATE FRAMEWORK"
+        case .publicAPI: "Public"
+        case .undocumentedKey: "Undocumented"
+        case .privateFramework: "Private framework"
         case .commandLine: "CLI"
-        case .derived: "DERIVED"
+        case .derived: "Derived"
         }
     }
 
@@ -77,14 +77,14 @@ public enum MetricPresentation {
         }
     }
 
-    /// "1.0 Hz", "4.0 Hz", "0.2 Hz", "EVENT": the rate a metric actually runs at, given the demand
+    /// "1.0 Hz", "4.0 Hz", "0.2 Hz", "Event": the rate a metric actually runs at, given the demand
     /// the dashboard asked for, the probe's own cap and the power situation (spec 4.2, 12).
     public static func rateLabel(demand: SampleDemand?, cap: SampleDemand, onBattery: Bool, lowPower: Bool) -> String {
         guard let demand else { return "OFF" }
         let effective = min(demand, cap)
         let hz: Double
         switch effective {
-        case .passive, .event: return effective == .passive ? "PASSIVE" : "EVENT"
+        case .passive, .event: return effective == .passive ? "Passive" : "Event"
         case .slow: hz = 1.0 / 60
         case .ambient: hz = lowPower ? 1.0 / 30 : onBattery ? 1.0 / 10 : 1.0 / 5
         case .live: hz = lowPower ? 0.5 : 1

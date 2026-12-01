@@ -178,7 +178,7 @@ import SwiftUI
             panel = FloatingPanel(size: NSSize(width: 460, height: 580), resizable: true, titled: false)
             panel.closesOnResignKey = false
             panel.minSize = NSSize(width: 360, height: 320)
-            panel.setContent(ChatView(model: model, hud: context.hud, close: { [weak panel] in panel?.close() }))
+            panel.setContent(ChatView(model: model, close: { [weak panel] in panel?.close() }))
             panel.onClose = { [weak model] in model?.hideSelectionChip() }
             chatModel = model
             chatPanel = panel
@@ -229,7 +229,7 @@ import SwiftUI
         } else {
             model = SelectionModel(client: client, context: context, defaultModel: { [weak self] in self?.defaultModel ?? .opus })
             panel = FloatingPanel(size: NSSize(width: 420, height: 200))
-            panel.setContent(SelectionView(model: model, hud: context.hud))
+            panel.setContent(SelectionView(model: model))
             panel.onClose = { [weak model] in model?.cancelAll() }
             model.closePanel = { [weak panel] in panel?.close() }
             model.openInChat = { [weak self] text in self?.openChatQuoting(text) }

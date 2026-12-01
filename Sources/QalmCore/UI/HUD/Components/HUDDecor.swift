@@ -1,12 +1,8 @@
 import SwiftUI
 
-// Motion helpers and the few static marks (BRAND.md 10.5, spec 5.7). Every animation here is
-// triggered by a cause, runs a bounded number of times and settles: nothing repeats forever.
-
-public extension View {
-    /// Glow is not part of the qalm look; kept so call sites compile. Draws nothing extra.
-    func hudGlow(_ tint: HUDTint, active: Bool = true) -> some View { self }
-}
+// Motion helpers and the static tick ruler, kept for the Island only (every other surface uses the
+// native macOS look). Every animation here is triggered by a cause, runs a bounded number of times
+// and settles: nothing repeats forever.
 
 /// Tick ruler along a section divider: a 3 pt tick every 8 pt, a 6 pt tick every 40 pt, `textTertiary`.
 /// Static depth mark, meant for the focused card only; decorative, hidden from VoiceOver.
@@ -45,42 +41,6 @@ public struct HUDTickRuler: View {
         .frame(height: Self.majorLength)
         .accessibilityHidden(true)
     }
-}
-
-// MARK: - Surfacing
-
-/// A panel or row surfacing (spec 5.7): opacity 0 to 1, scale 0.985 to 1 and blur 6 to 0 with
-/// `appear`, rows settling up 4 pt with a 24 ms stagger. Under Reduce Motion: a plain 0.16 s fade.
-/// Runs once on first appear.
-public struct HUDBootSequence: ViewModifier {
-    public static let rise: CGFloat = 4
-
-    public let row: Int
-    @Environment(\.hudRendering) private var rendering
-    @State private var appeared = false
-
-    public init(row: Int) { self.row = row }
-
-    public func body(content: Content) -> some View {
-        let a11y = rendering.accessibility
-        let still = a11y.reduceMotion
-        content
-            .opacity(appeared ? 1 : 0)
-            .offset(y: appeared || still ? 0 : Self.rise)
-            .scaleEffect(appeared || still ? 1 : HUDMotion.surfaceScale, anchor: .top)
-            .blur(radius: appeared || still ? 0 : HUDMotion.surfaceBlur)
-            .onAppear {
-                guard !appeared else { return }
-                let animation = HUDMotion.resolved(.appear, for: a11y)
-                    .delay(HUDMotion.bootDelay(row: row, for: a11y))
-                withAnimation(animation) { appeared = true }
-            }
-    }
-}
-
-public extension View {
-    /// Surfaces this row on first appearance; `row` sets the stagger.
-    func hudBoot(row: Int) -> some View { modifier(HUDBootSequence(row: row)) }
 }
 
 // MARK: - Ripple
