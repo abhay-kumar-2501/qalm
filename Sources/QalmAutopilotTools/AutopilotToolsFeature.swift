@@ -23,7 +23,7 @@ struct ToolDependencies: Sendable {
         let eventKit = EventKitStore()
         return ToolDependencies(
             calendar: eventKit, reminders: eventKit,
-            contacts: SystemContacts(isEnabled: { await MainActor.run { context.settings.get(AutopilotToolSettings.contactsEnabled) } }),
+            contacts: SystemContacts(isEnabled: { await MainActor.run { context.settings.get(.autopilotContactsEnabled) } }),
             appleEvents: SystemAppleEventRunner(), workspace: SystemWorkspace(), processes: SystemProcessRunner(),
             trash: SystemTrash(),
             search: { predicate, scopes, limit in await runSearch(context, predicate, scopes, limit) },
@@ -31,19 +31,12 @@ struct ToolDependencies: Sendable {
             places: PlacesAccess(
                 all: { await MainActor.run { context.settings.get(.autopilotPlaces) } },
                 save: { places in await MainActor.run { context.settings.set(.autopilotPlaces, places) } }),
-            mailDrafts: MailDraftOptions(showDrafts: { MainActor.assumeIsolated { context.settings.get(AutopilotToolSettings.openDrafts) } }))
+            mailDrafts: MailDraftOptions(showDrafts: { MainActor.assumeIsolated { context.settings.get(.autopilotOpenMailDrafts) } }))
     }
 }
 
 @MainActor private func runSearch(_ context: AppContext, _ predicate: String, _ scopes: [URL], _ limit: Int) async -> [FileHit] {
     await context.fileSearch.search(predicate: predicate, scopes: scopes, limit: limit)
-}
-
-/// Settings the tools read. The same names are written by the Autopilot settings pane in
-/// `QalmAutopilotUI` (the two targets share only Core, so each declares them).
-enum AutopilotToolSettings {
-    static let contactsEnabled = SettingKey<Bool>("autopilot.contacts.enabled", default: false)
-    static let openDrafts = SettingKey<Bool>("autopilot.mail.openDrafts", default: false)
 }
 
 /// The tier 1 catalogue in the fixed order the engine sends it (10A.3).
