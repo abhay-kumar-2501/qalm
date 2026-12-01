@@ -203,4 +203,10 @@ struct SystemProbeTests {
         #expect(SystemNextEventProbe.format(start: now + 72 * hour, title: "Review", now: now, timeZone: tz) == "Fri 10:19 · Review")
         #expect(SystemNextEventProbe.format(start: now - 60, title: "Call", now: now, timeZone: tz) == "Now · Call")
     }
+
+    @Test func nextEventValueIsEpochTitleCalendar() {
+        let start = Date(timeIntervalSince1970: 1_796_124_000.7)
+        #expect(SystemNextEventProbe.machineText(start: start, title: "Stand\tup", calendar: "Work") == "1796124000\tStand up\tWork")
+        #expect(SystemNextEventProbe.machineText(start: start, title: "", calendar: nil) == "1796124000\tUntitled\t")
+    }
 }
