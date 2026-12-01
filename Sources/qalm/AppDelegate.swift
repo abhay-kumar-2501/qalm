@@ -37,6 +37,9 @@ import UserNotifications
     private var onboardingController: OnboardingController?
     private var cheatSheetController: CheatSheetController?
     private var v2NoticeController: V2NoticeController?
+    /// The v2 notice is due but waits for the user's first use of the menu bar menu: qalm never
+    /// takes focus at launch.
+    private var v2NoticePending = false
     #if DEBUG
     private var diagnosticsController: DiagnosticsController?
     #endif
@@ -140,7 +143,7 @@ import UserNotifications
         if !context.settings.get(.onboardingCompleted) {
             onboarding.show(step: .welcome)
         } else if V2NoticeController.isDue(settings: context.settings, migratedNow: migration.migratedFromV1) {
-            v2NoticeController?.show()
+            v2NoticePending = true   // shown after the user first opens the menu bar menu, not now
         }
     }
 
@@ -220,6 +223,13 @@ import UserNotifications
     }
 
     /// Rebuilt every time it opens, so feature items and warnings are always current.
+    func menuDidClose(_ menu: NSMenu) {
+        // The user opened the menu themselves: now the notice may come forward.
+        guard v2NoticePending else { return }
+        v2NoticePending = false
+        v2NoticeController?.show()
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         guard let context, let runner else { return }
