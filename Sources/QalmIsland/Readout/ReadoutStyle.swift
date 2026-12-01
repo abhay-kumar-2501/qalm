@@ -1,43 +1,23 @@
 import AppKit
 import QalmCore
 
-/// How the readout looks in the menu bar (spec 8.1).
-///
-/// Colours come only from the HUD tokens (`HUDTint.caution` and `.warning`); normal text sets no
-/// foreground colour, so the status button draws it in the menu bar's own colour and it follows
-/// light and dark bars.
+/// How the readout looks in the menu bar (telemetry spec 8.1, 2.2): the system font with tabular
+/// digits and the system state colours. Cells are drawn by `ReadoutImage`; the ring of the
+/// `glyph` level by `ReadoutRing`.
 enum ReadoutStyle {
-    /// SF Mono 11 pt medium (digits are fixed-width in the monospaced design), from the theme.
-    static var font: NSFont { HUDFont.menuBarReadout }
+    /// System font, 12 pt medium, tabular digits (replaces SF Mono).
+    static var font: NSFont { ReadoutCellLayout.valueFont }
 
     /// Side of the single ring glyph used at the `glyph` level.
     static let ringSize: CGFloat = 16
 
-    /// The tint for a state: nil for normal (the menu bar's own text colour).
+    /// The tint for a state: nil for normal (the menu bar's own ink), else the system orange or red.
     static func color(for state: MetricState) -> NSColor? {
         switch state {
         case .normal: nil
-        case .caution: nsColor(HUDTint.caution.hex)
-        case .warning: nsColor(HUDTint.warning.hex)
+        case .caution: .systemOrange
+        case .warning: .systemRed
         }
-    }
-
-    static func nsColor(_ hex: UInt32) -> NSColor {
-        NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
-                green: CGFloat((hex >> 8) & 0xFF) / 255,
-                blue: CGFloat(hex & 0xFF) / 255,
-                alpha: 1)
-    }
-
-    /// The status button's title. `colorByState` false ignores run states.
-    static func attributedTitle(_ runs: [ReadoutRun], colorByState: Bool) -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        for run in runs {
-            var attributes: [NSAttributedString.Key: Any] = [.font: font]
-            if colorByState, let color = color(for: run.state) { attributes[.foregroundColor] = color }
-            result.append(NSAttributedString(string: run.text, attributes: attributes))
-        }
-        return result
     }
 }
 
