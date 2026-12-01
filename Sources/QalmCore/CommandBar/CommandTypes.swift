@@ -42,10 +42,28 @@ public struct CommandItem: Identifiable, Sendable {
     public var score: Double                 // 0...1, see scoring table
     public var isFallback: Bool              // fallbacks always sort last
     public var action: CommandAction         // Return
-    public var secondary: [(title: String, action: CommandAction)]   // ⌘Return, then ⌘K menu
+    public var secondary: [(title: String, action: CommandAction)]   // ⌘Return, then ⌘K panel
+    // Presentation (design spec 3.13): all optional, all defaulted.
+    /// Section; nil → `CommandGroup.default(forItemID:)`.
+    public var group: CommandGroup?
+    /// Trailing accessory of the row.
+    public var accessory: CommandAccessory?
+    /// Detail pane content; `.answer` draws the hero card.
+    public var preview: CommandPreview?
+    /// Tab replaces the query with this ("dim ", "output ").
+    public var completion: String?
+    /// Tab focuses this control instead.
+    public var control: CommandInlineControl?
+    /// Shown in the action bar while the row is selected.
+    public var status: String?
+    /// Symbol, shortcut and role of each `secondary` entry; may be shorter than `secondary`.
+    public var secondaryInfo: [CommandActionInfo]
     public init(id: String, title: String, subtitle: String? = nil, icon: CommandIcon = .none,
                 score: Double, isFallback: Bool = false, action: @escaping CommandAction,
-                secondary: [(title: String, action: CommandAction)] = []) {
+                secondary: [(title: String, action: CommandAction)] = [],
+                group: CommandGroup? = nil, accessory: CommandAccessory? = nil, preview: CommandPreview? = nil,
+                completion: String? = nil, control: CommandInlineControl? = nil, status: String? = nil,
+                secondaryInfo: [CommandActionInfo] = []) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
@@ -54,7 +72,17 @@ public struct CommandItem: Identifiable, Sendable {
         self.isFallback = isFallback
         self.action = action
         self.secondary = secondary
+        self.group = group
+        self.accessory = accessory
+        self.preview = preview
+        self.completion = completion
+        self.control = control
+        self.status = status
+        self.secondaryInfo = secondaryInfo
     }
+
+    /// The section this row is listed under.
+    public var resolvedGroup: CommandGroup { group ?? CommandGroup.default(forItemID: id) }
 }
 
 @MainActor public protocol CommandProvider: AnyObject {
