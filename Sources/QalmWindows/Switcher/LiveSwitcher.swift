@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 
-/// Brings one AX window forward.
+/// Brings one AX window forward, and closes, minimises or hides it on the user's key press.
 @MainActor final class AXSwitchableWindow: SwitchableWindow {
     let element: AXUIElement
     let pid: pid_t
@@ -27,28 +27,39 @@ import ApplicationServices
             AX.set(app, kAXFrontmostAttribute, kCFBooleanTrue)
         }
     }
+
+    func close() -> Bool { AX.pressCloseButton(of: element) }
+
+    func setMinimized(_ minimized: Bool) -> Bool { AX.setMinimized(element, minimized) }
+
+    func hideApp() -> Bool { NSRunningApplication(processIdentifier: pid)?.hide() ?? false }
 }
 
-/// Enumerates windows from `CGWindowListCopyWindowInfo` (z-order and process IDs only) and each
-/// regular app's `kAXWindowsAttribute` (titles, minimized state, the element to act on).
+/// Enumerates windows from `CGWindowListCopyWindowInfo` (z-order, process IDs and window numbers
+/// only) and each regular app's `kAXWindowsAttribute` (titles, minimized state, the element to act on).
 @MainActor final class LiveWindowEnumerator: WindowEnumerating, LayoutWindowEnumerating {
     /// One switchable window with everything either consumer needs.
     private struct Collected {
         var record: AXWindowRecord
         var handle: AXSwitchableWindow
         var bundleID: String?
+        var bundlePath: String?
         /// Position among the app's switchable windows, in `kAXWindowsAttribute` order.
         var order: Int
         var isOnScreen: Bool
+        var windowNumber: UInt32?
     }
 
     func enumerate() -> [(row: SwitcherRow, window: any SwitchableWindow)] {
-        collect().enumerated().map { position, item in
+        let screens = LiveScreenProvider().screens
+        return collect().enumerated().map { position, item in
             let record = item.record
             let row = SwitcherRow(id: position, pid: record.pid,
                                   title: record.title.isEmpty ? record.appName : record.title,
                                   appName: record.appName, isMinimized: record.isMinimized,
-                                  isOnScreen: item.isOnScreen)
+                                  isOnScreen: item.isOnScreen, frame: record.frame,
+                                  screenIndex: record.frame.flatMap { MiniScreenBuilder.screenIndex(for: $0, screens: screens) },
+                                  windowNumber: item.windowNumber, bundlePath: item.bundlePath)
             return (row, item.handle)
         }
     }
@@ -86,16 +97,21 @@ import ApplicationServices
                 records.append(record)
                 collected.append(Collected(record: record,
                                            handle: AXSwitchableWindow(element: window, pid: pid, app: app),
-                                           bundleID: running.bundleIdentifier, order: order, isOnScreen: false))
+                                           bundleID: running.bundleIdentifier, bundlePath: running.bundleURL?.path,
+                                           order: order, isOnScreen: false))
                 order += 1
             }
         }
 
-        let (ranking, onScreenCount) = SwitcherOrdering.order(onScreen: Self.onScreenWindows(pids: regularPIDs),
-                                           axWindows: records, appOrder: apps.map(\.processIdentifier))
-        return ranking.enumerated().map { position, index in
+        let onScreen = CGWindowList.onScreen(pids: regularPIDs).map {
+            OnScreenWindow(pid: $0.pid, frame: $0.frame, windowNumber: $0.windowNumber)
+        }
+        let ranking = SwitcherOrdering.orderMatching(onScreen: onScreen, axWindows: records,
+                                                     appOrder: apps.map(\.processIdentifier))
+        return ranking.indices.enumerated().map { position, index in
             var item = collected[index]
-            item.isOnScreen = position < onScreenCount
+            item.isOnScreen = position < ranking.onScreenCount
+            item.windowNumber = ranking.matches[index].flatMap { onScreen[$0].windowNumber }
             return item
         }
     }
@@ -106,20 +122,6 @@ import ApplicationServices
         let subrole = AX.string(window, kAXSubroleAttribute)
         return subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole
     }
-
-    private static func onScreenWindows(pids: Set<pid_t>) -> [OnScreenWindow] {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                    kCGNullWindowID) as? [[String: Any]] else { return [] }
-        return list.compactMap { info in
-            guard (info[kCGWindowLayer as String] as? Int) == 0,
-                  let pid = info[kCGWindowOwnerPID as String] as? Int32, pids.contains(pid),
-                  let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
-                  let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else { return nil }
-            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha <= 0 { return nil }
-            return OnScreenWindow(pid: pid, frame: bounds)
-        }
-    }
-
 }
 
 /// Current modifier state from `NSEvent.modifierFlags` (a public class property; no tap).
