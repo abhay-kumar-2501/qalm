@@ -108,7 +108,63 @@ import Testing
 
     @Test func overviewIDsAreTheOnesInTheCatalogue() {
         let ids = PageContent.ids(page: .overview, catalog: Catalog.small, filter: "")
-        #expect(Set(ids) == ["battery.power", "battery.percent", "cpu.load.total"])
+        #expect(Set(ids) == ["battery.power", "battery.percent", "cpu.load.total", "cpu.load.perCore"])
+    }
+
+    // MARK: Heroes (spec 5.2)
+
+    @Test func overviewListIsTheSpecList() {
+        #expect(TelemetryLayout.overviewIDs.count == 38)
+        #expect(Set(TelemetryLayout.overviewIDs).count == 38)
+        #expect(TelemetryLayout.overviewIDs.first == "power.systemIn")
+        #expect(TelemetryLayout.overviewIDs.last == "network.up")
+    }
+
+    @Test func everyHeroIDIsATaxonomyLeafThatIsShown() {
+        for page in TelemetryPage.all {
+            let ids = TelemetryLayout.heroIDs(for: page) + TelemetryLayout.heroExtras(for: page)
+            let hero = TelemetryLayout.heroIDs(for: page)
+            #expect(hero.count == Set(hero).count, "\(page.code) lists a hero ID twice")
+            for id in ids {
+                let leaf = MetricTaxonomy.leaf(id)
+                #expect(leaf != nil, "\(id) on \(page.code) is not a taxonomy leaf")
+                #expect(leaf?.status != .notAvailable, "\(id) is N")
+            }
+        }
+        for id in TelemetryLayout.glanceIDs.values { #expect(MetricTaxonomy.contains(id)) }
+        for id in TelemetryLayout.overviewIDs { #expect(MetricTaxonomy.contains(id), "\(id)") }
+    }
+
+    @Test func claimedIDsBelongToTheirPageAndNeverDropAMetric() {
+        let catalog = MetricTaxonomy.leaves.filter { $0.status != .notAvailable }.map { Catalog.descriptor($0.id) }
+        for page in TelemetryPage.dataPages {
+            let claimed = TelemetryLayout.claimed(by: page)
+            for id in claimed { #expect(TelemetryLayout.page(of: id) == page, "\(id) is claimed by \(page.code)") }
+            // Everything the page lists is either a tile or drawn (and selectable) by the hero.
+            let listed = Set(PageContent.sections(page: page, catalog: catalog, filter: "").flatMap { $0.descriptors.map(\.id) })
+            let tiles = Set(PageContent.tileSections(page: page, catalog: catalog, filter: "").flatMap { $0.descriptors.map(\.id) })
+            let reticle = PageContent.reticleIDs(page: page, catalog: catalog, filter: "")
+            #expect(tiles.isDisjoint(with: claimed))
+            for id in listed { #expect(tiles.contains(id) || reticle.contains(id), "\(id) vanished from \(page.code)") }
+            #expect(reticle.count == Set(reticle).count, "\(page.code) reticle repeats")
+        }
+        #expect(TelemetryLayout.claimed(by: .overview).isEmpty)
+    }
+
+    @Test func reticleLeadsWithTheHeroAndSubscriptionAddsExtras() {
+        let ids: [MetricID] = ["cpu.load.perCore", "cpu.load.user", "thermal.pCluster", "cpu.coreMap"]
+        let catalog = ids.map { Catalog.descriptor($0) }
+        let page = TelemetryPage.category(.compute)
+        let reticle = PageContent.reticleIDs(page: page, catalog: catalog, filter: "")
+        #expect(reticle.first == "cpu.load.perCore")
+        #expect(reticle.contains("cpu.load.user"))
+        let subscribed = PageContent.ids(page: page, catalog: catalog, filter: "")
+        #expect(subscribed.contains("thermal.pCluster"))
+        #expect(!PageContent.sections(page: page, catalog: catalog, filter: "").flatMap { $0.descriptors.map(\.id) }.contains("thermal.pCluster"))
+        // Filtering ignores heroes: every match is a tile.
+        #expect(PageContent.reticleIDs(page: page, catalog: catalog, filter: "cpu") == PageContent.ids(page: page, catalog: catalog, filter: "cpu"))
+        // A page with only extras present still counts as empty.
+        #expect(!PageContent.hasData(page: .category(.power), catalog: [Catalog.descriptor("cpu.power.p")]))
     }
 
     // MARK: Reticle
