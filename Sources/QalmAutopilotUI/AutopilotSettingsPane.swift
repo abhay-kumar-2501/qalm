@@ -49,6 +49,12 @@ public enum AllowedFolderRules {
     public var prices: [AutopilotModelPrice] { didSet { settings.set(.autopilotPriceTable, AutopilotPriceTable(rows: prices)) } }
     public var logRetentionDays: Int { didSet { settings.set(.autopilotLogRetentionDays, logRetentionDays) } }
     public var logMaxMegabytes: Int { didSet { settings.set(.autopilotLogMaxMegabytes, logMaxMegabytes) } }
+    /// The default autonomy level (PRD 8.1); a task may override it on its plan card.
+    public var autonomyLevel: AutonomyLevel { didSet { settings.set(.autopilotAutonomyLevel, autonomyLevel) } }
+    public var outwardPerTask: Int { didSet { settings.set(.autopilotOutwardPerTask, outwardPerTask) } }
+    public var outwardPerDay: Int { didSet { settings.set(.autopilotOutwardPerDay, outwardPerDay) } }
+    public var outwardPerMinute: Int { didSet { settings.set(.autopilotOutwardPerMinute, outwardPerMinute) } }
+    public var fileOpsPerTask: Int { didSet { settings.set(.autopilotFileOpsPerTask, fileOpsPerTask) } }
 
     public init(settings: any SettingsStoring) {
         self.settings = settings
@@ -69,7 +75,36 @@ public enum AllowedFolderRules {
         prices = settings.get(.autopilotPriceTable).rows
         logRetentionDays = settings.get(.autopilotLogRetentionDays)
         logMaxMegabytes = settings.get(.autopilotLogMaxMegabytes)
+        autonomyLevel = settings.get(.autopilotAutonomyLevel)
+        outwardPerTask = settings.get(.autopilotOutwardPerTask)
+        outwardPerDay = settings.get(.autopilotOutwardPerDay)
+        outwardPerMinute = settings.get(.autopilotOutwardPerMinute)
+        fileOpsPerTask = settings.get(.autopilotFileOpsPerTask)
     }
+
+    // MARK: Rate limits
+
+    func rateLimit(_ id: String) -> Int {
+        switch id {
+        case "perTask": outwardPerTask
+        case "perDay": outwardPerDay
+        case "perMinute": outwardPerMinute
+        default: fileOpsPerTask
+        }
+    }
+
+    func setRateLimit(_ id: String, _ value: Int) {
+        switch id {
+        case "perTask": outwardPerTask = value
+        case "perDay": outwardPerDay = value
+        case "perMinute": outwardPerMinute = value
+        default: fileOpsPerTask = value
+        }
+    }
+
+    var anyRateLimitChanged: Bool { RateLimitRow.all.contains { rateLimit($0.id) != $0.builtIn } }
+
+    func resetRateLimits() { for row in RateLimitRow.all { setRateLimit(row.id, row.builtIn) } }
 
     // MARK: Folders
 
@@ -206,6 +241,7 @@ struct AutopilotSettingsView: View {
     let chooseFolder: () -> URL?
     let chooseApp: () -> (bundleID: String, name: String)?
     let revealLogs: () -> Void
+    var autopilot: any AutopilotControlling = NoAutopilot()
     @State private var folderProblem: String?
     @State private var newPlace = AutopilotPlace(name: "", kind: .folder, target: "")
     @State private var newPriceModel = ""
@@ -219,6 +255,7 @@ struct AutopilotSettingsView: View {
                 Toggle("I understand what is sent", isOn: $model.firstRunAcknowledged)
                 Toggle("Never send screenshots (switches off reading windows by sight)", isOn: $model.neverSendScreenshots)
             }
+            AutonomySections(model: model, grants: GrantsListModel(control: autopilot))
             Section("Plan card") {
                 Toggle("Skip the plan card for tasks that only use direct APIs and need no confirmation", isOn: $model.skipPlanCard)
                 Toggle("Show a result card on the Island when a task ends", isOn: $model.showDoneCard)

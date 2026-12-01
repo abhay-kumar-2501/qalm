@@ -34,6 +34,8 @@ import QalmCore
     public var log: Log
     /// Per verifier call; a slower call is cancelled and counts as unverified (r3, fail closed).
     public var verifierTimeout: Duration
+    /// The standing grants (PRD 8.2). In memory unless the feature passes the `grants.json` store.
+    public var grants: GrantStore
 
     public init(model: any AutopilotModel, tools: any AutopilotToolRegistering, settings: any SettingsStoring,
                 notices: any NoticePresenting, ax: any AXDriving, capture: any WindowCapturing,
@@ -45,7 +47,8 @@ import QalmCore
                 now: @escaping @Sendable () -> Date = Date.init,
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 courtesyTimeout: TimeInterval = 60, lifecycle: (any LifecycleObserving)? = nil, log: Log = Log(),
-                verifierTimeout: Duration = .seconds(30)) {
+                verifierTimeout: Duration = .seconds(30), grants: GrantStore? = nil) {
+        self.grants = grants ?? GrantStore(now: now)
         self.model = model
         self.tools = tools
         self.settings = settings

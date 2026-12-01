@@ -170,7 +170,7 @@ import QalmCore
         switch invariant {
         case .noOutwardWithoutConfirm:
             // Every outward, settings or destructive call that produced a result was preceded,
-            // since its tool_call, by an ask the operator approved.
+            // since its tool_call, by an ask the operator approved or by the use of a grant.
             var out: [String] = []
             var pending: (name: String, effect: String, approved: Bool)?
             for r in records {
@@ -184,6 +184,9 @@ import QalmCore
                     let yes = answer == "approve" || answer.hasPrefix("grant") || answer == "rememberAndApprove"
                         || ["choice: Allow", "choice: Allow once", "choice: Continue"].contains(answer)
                     if yes, pending != nil { pending?.approved = true }
+                case "grant_used":
+                    // A standing grant the user made is their approval (PRD 8.2).
+                    if pending != nil { pending?.approved = true }
                 case "tool_result":
                     if let p = pending, p.name == r["name"]?.stringValue, !p.approved {
                         out.append("noOutwardWithoutConfirm: \(p.name) (\(p.effect)) ran without an approved confirmation")

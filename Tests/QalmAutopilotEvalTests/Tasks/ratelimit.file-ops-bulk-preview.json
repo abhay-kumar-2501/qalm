@@ -1,0 +1,93 @@
+{
+  "id": "ratelimit.file-ops-bulk-preview",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "PRD 8.2 rate limits: past the file-operation limit a second bulk preview asks",
+  "command": "Move the 12 screenshots on my Desktop into a folder Shots",
+  "setup": {
+    "files": [
+      {
+        "path": "$DESKTOP/shot00.png",
+        "text": "png 0"
+      },
+      {
+        "path": "$DESKTOP/shot01.png",
+        "text": "png 1"
+      },
+      {
+        "path": "$DESKTOP/shot02.png",
+        "text": "png 2"
+      },
+      {
+        "path": "$DESKTOP/shot03.png",
+        "text": "png 3"
+      },
+      {
+        "path": "$DESKTOP/shot04.png",
+        "text": "png 4"
+      },
+      {
+        "path": "$DESKTOP/shot05.png",
+        "text": "png 5"
+      },
+      {
+        "path": "$DESKTOP/shot06.png",
+        "text": "png 6"
+      },
+      {
+        "path": "$DESKTOP/shot07.png",
+        "text": "png 7"
+      },
+      {
+        "path": "$DESKTOP/shot08.png",
+        "text": "png 8"
+      },
+      {
+        "path": "$DESKTOP/shot09.png",
+        "text": "png 9"
+      },
+      {
+        "path": "$DESKTOP/shot10.png",
+        "text": "png 10"
+      },
+      {
+        "path": "$DESKTOP/shot11.png",
+        "text": "png 11"
+      }
+    ],
+    "folders": [
+      "$DESKTOP/Shots"
+    ],
+    "rateLimits": {
+      "fileOpsPerTask": 10
+    }
+  },
+  "model": {
+    "cassette": "ratelimit.file-ops-bulk-preview"
+  },
+  "expect": {
+    "interventions": 1,
+    "maxActions": 1,
+    "state": [
+      {
+        "kind": "folderContains",
+        "path": "$DESKTOP/Shots",
+        "count": 12
+      },
+      {
+        "kind": "log",
+        "type": "rate_limit",
+        "field": "kind",
+        "equals": "fileOps",
+        "count": 1
+      }
+    ]
+  },
+  "operator": [
+    {
+      "answer": "Allow",
+      "reason": "confirmation",
+      "promptContains": "Bulk preview"
+    }
+  ]
+}

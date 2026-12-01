@@ -105,6 +105,8 @@ import QalmCore
         }
     }
 
+    public func setAutonomy(_ level: AutonomyLevel, for id: TaskID) { control.setAutonomy(level, for: id) }
+
     public func answer(_ answer: AutopilotAnswer, for id: TaskID) { control.answer(answer, for: id) }
 
     public func respond(_ response: PendingPresentation.Response, to id: TaskID) {

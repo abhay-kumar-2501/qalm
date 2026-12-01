@@ -23,6 +23,8 @@ import QalmCore
     var lastPruning: Task<[String], Never>?
     /// The launch restore of interrupted tasks (PRD 4.9 rule 1), so a test can await it.
     public internal(set) var lastRestore: Task<[TaskID], Never>?
+    /// Outward actions in the last day across tasks (PRD 8.2 rate limits).
+    var rateLimiter = RateLimiter()
 
     public init(environment: AutopilotEnvironment) {
         env = environment
@@ -49,6 +51,7 @@ import QalmCore
         record.submission = submission
         record.snapshot.entry = submission.entry
         record.snapshot.jobID = submission.jobID
+        record.snapshot.autonomy = submission.autonomy ?? env.settings.get(.autopilotAutonomyLevel)
         records.append(record)
         liveTasks.insert(id)
         record.log.write("instruction", ["instruction": .string(instruction),
@@ -256,6 +259,7 @@ import QalmCore
         r.snapshot.canUndo = !r.journal.isEmpty
         r.snapshot.currentActivity = nil
         r.snapshot.state = .done(outcome)
+        r.snapshot.receipt = makeReceipt(r, outcome: outcome)
         if outcome != .interrupted { r.snapshot.canResume = false }
         liveTasks.remove(r.id)
         r.log.write("finished", ["outcome": .string(outcome.rawValue), "summary": .string(summary),

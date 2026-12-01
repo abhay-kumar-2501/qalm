@@ -55,6 +55,23 @@ import QalmCore
     }
 
     func clearCalls() { calls = [] }
+
+    // Phase 2a
+    var grants: [AutonomyGrant] = []
+    var saveRefusal: String?
+    private(set) var saved: [AutonomyGrant] = []
+    private(set) var revoked: [String] = []
+    private(set) var autonomySet: [(AutonomyLevel, TaskID)] = []
+
+    func saveGrant(_ grant: AutonomyGrant) -> String? {
+        if let saveRefusal { return saveRefusal }
+        saved.append(grant)
+        if let index = grants.firstIndex(where: { $0.id == grant.id }) { grants[index] = grant } else { grants.insert(grant, at: 0) }
+        return nil
+    }
+
+    func revokeGrant(id: String) { revoked.append(id); grants.removeAll { $0.id == id } }
+    func setAutonomy(_ level: AutonomyLevel, for id: TaskID) { autonomySet.append((level, id)) }
 }
 
 // MARK: Activity bus fake

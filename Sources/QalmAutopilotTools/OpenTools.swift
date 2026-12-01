@@ -23,6 +23,8 @@ struct AppsOpenTool: AutopilotTool {
     let description = "Open an app in the background by name or bundle identifier (for example Terminal or com.apple.Terminal). The app does not come to the front. Password managers and System Settings are refused."
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.localReversible
+    /// The action class (PRD 8.2); fixed in code.
+    func actionClass(for input: JSON) -> ActionClass? { .writeLocal }
     let workspace: any WorkspaceOpening
     var inputSchema: JSON { Schema.object([("app", Schema.string("App name or bundle identifier."))]) }
 
@@ -49,6 +51,8 @@ struct DocumentsOpenTool: AutopilotTool {
     let description = "Open a file inside the allowed folders in its app, or in the app given by bundle identifier. The app is not brought to the front."
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.localReversible
+    /// The action class (PRD 8.2); fixed in code.
+    func actionClass(for input: JSON) -> ActionClass? { .writeLocal }
     let workspace: any WorkspaceOpening
     var inputSchema: JSON {
         Schema.object([("path", Schema.string("Absolute path of the file or folder.")),
@@ -82,6 +86,8 @@ struct URLsOpenTool: AutopilotTool {
     let description = "Open a web page (http or https) in the default browser, in the background. A URL with a query string or fragment asks the user first, because data in a URL can leave the Mac."
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.localReversible
+    /// The action class (PRD 8.2); fixed in code.
+    func actionClass(for input: JSON) -> ActionClass? { .readWeb }
     let workspace: any WorkspaceOpening
     var inputSchema: JSON { Schema.object([("url", Schema.string("The http or https URL."))]) }
 
@@ -119,6 +125,8 @@ struct ShortcutsRunTool: AutopilotTool {
     let description = "Run one of the user's Shortcuts by name, optionally with text input. A Shortcut can do anything, so the user is always asked first and sees the name and input."
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.outward
+    /// The action class (PRD 8.2); fixed in code.
+    func actionClass(for input: JSON) -> ActionClass? { .runShortcut }
     let processes: any ProcessRunning
     var inputSchema: JSON {
         Schema.object([("name", Schema.string("Exact name of the Shortcut.")),

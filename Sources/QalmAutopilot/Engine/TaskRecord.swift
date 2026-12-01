@@ -34,8 +34,19 @@ import QalmCore
     var journalStart: [Int: Int] = [:]
     /// Per step id: conversations opened so far.
     var conversationCount: [Int: Int] = [:]
-    /// Standing grants that let calls run without asking (P2; empty until grants exist).
+    /// Standing grants that let calls run without asking (PRD 8.2), one entry per use.
     var grantsUsed: [AutonomyGrant] = []
+    /// The injection scanner had a confirmed hit: grants no longer apply (PRD 8.5).
+    var injectionConfirmed = false
+    /// Outward actions and file operations so far (PRD 8.2 rate limits).
+    var outwardCount = 0
+    var fileOps = 0
+    /// File operations the user already allowed in bulk previews.
+    var fileOpsApproved = 0
+    /// Per grant id: items done under it in this task (`maxPerRun`).
+    var grantItems: [String: Int] = [:]
+    /// Receipt lines for outward, destructive and settings calls: confirmed or under a grant.
+    var receiptOutward: [String] = []
     /// Where a resumed task picks up (PRD 4.9), consumed by the first step it runs.
     var resume: ResumePoint?
     /// The one interruption notification was shown.

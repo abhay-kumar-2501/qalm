@@ -107,6 +107,8 @@ struct VerbsListTool: AutopilotTool {
     let description = "List the feature actions verb_run can call, with their parameters. Call this before verb_run to learn the exact ids and parameters."
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.read
+    /// The action class (PRD 8.2); fixed in code.
+    func actionClass(for input: JSON) -> ActionClass? { .readLocal }
     let bridge: VerbBridge
     var inputSchema: JSON { Schema.object([]) }
 
@@ -131,6 +133,16 @@ struct VerbRunTool: AutopilotTool {
     let description = "Run one feature action from verbs_list (for example control.setVolume, control.keepAwake, time.startTimer, windows.applyLayout) with its parameters. The action's own effect class decides whether the user is asked."
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.localReversible
+    /// The action class (PRD 8.2): from the verb's own effect for these parameters.
+    func actionClass(for input: JSON) -> ActionClass? {
+        switch effect(for: input) {
+        case .read, .localReversible: .writeLocal
+        case .destructive: .destructiveOther
+        case .outward: .outwardOther
+        case .settings: .settingsApp
+        case .blocked: .secretEntry
+        }
+    }
     let bridge: VerbBridge
     var inputSchema: JSON {
         Schema.object([("verb", Schema.string("The verb id, for example control.setVolume.")),
@@ -238,6 +250,8 @@ struct PlacesResolveTool: AutopilotTool {
     let description = "Look up a named place the user has defined (\"Project X\", \"the team doc\", \"my focus playlist\", \"my professor\"): a folder, file, URL, playlist, app or contact address. If it is unknown, ask the user with ask_user, then offer places_remember."
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.read
+    /// The action class (PRD 8.2); fixed in code.
+    func actionClass(for input: JSON) -> ActionClass? { .readLocal }
     let places: PlacesAccess
     var inputSchema: JSON { Schema.object([("name", Schema.string("The name as the user said it."))]) }
 
@@ -268,6 +282,8 @@ struct PlacesRememberTool: AutopilotTool {
     let description = "Remember a named place for next time, after the user told you what it is. The user is always asked to confirm, and sees the name and what it points to."
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.settings
+    /// The action class (PRD 8.2); fixed in code.
+    func actionClass(for input: JSON) -> ActionClass? { .memoryWrite }
     let places: PlacesAccess
     var inputSchema: JSON {
         Schema.object([("name", Schema.string("The name as the user says it, for example \"my professor\".")),

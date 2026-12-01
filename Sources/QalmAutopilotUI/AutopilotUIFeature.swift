@@ -76,7 +76,8 @@ import UniformTypeIdentifiers
             revealLogs: {
                 let folder = FileManager.default.fileExists(atPath: location.tasksDirectory.path) ? location.tasksDirectory : location.baseDirectory
                 NSWorkspace.shared.activateFileViewerSelecting([folder])
-            }))
+            },
+            autopilot: context.autopilot))
     }
 
     public func menuItems() -> [NSMenuItem] {

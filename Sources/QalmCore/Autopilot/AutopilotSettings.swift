@@ -329,3 +329,43 @@ public extension SettingKey where Value == Bool {
     /// `autopilot.mail.openDrafts`: open new drafts in Mail rather than only saving them.
     static var autopilotOpenMailDrafts: SettingKey<Bool> { SettingKey("autopilot.mail.openDrafts", default: false) }
 }
+
+// MARK: - Autonomy and rate limits (Autopilot v3 PRD 8.1, 8.2, 9.9)
+
+/// The rate limits of PRD 8.2: independent of grants, editable downwards freely; raising one
+/// above its default shows a warning in the pane.
+public enum AutopilotRateLimits {
+    /// Outward actions per task.
+    public static let outwardPerTask = 20
+    /// Outward actions per day, across tasks.
+    public static let outwardPerDay = 100
+    /// Outward actions per minute.
+    public static let outwardPerMinute = 5
+    /// File operations per task before a second bulk preview.
+    public static let fileOpsPerTask = 500
+
+    public static let outwardPerTaskRange = 1...200
+    public static let outwardPerDayRange = 1...1000
+    public static let outwardPerMinuteRange = 1...60
+    public static let fileOpsPerTaskRange = 10...5000
+
+    /// True when `value` raises a limit above its built-in default (the pane warns).
+    public static func isRaised(_ value: Int, default builtIn: Int) -> Bool { value > builtIn }
+}
+
+public extension SettingKey where Value == AutonomyLevel {
+    /// `autopilot.autonomy.level`: the default autonomy level (PRD 8.1; default level 2,
+    /// "Confirm outward and irreversible"). A task may override it on its plan card.
+    static var autopilotAutonomyLevel: SettingKey<AutonomyLevel> { SettingKey("autopilot.autonomy.level", default: .confirmOutward) }
+}
+
+public extension SettingKey where Value == Int {
+    /// `autopilot.rate.outwardPerTask` (PRD 8.2: 20).
+    static var autopilotOutwardPerTask: SettingKey<Int> { SettingKey("autopilot.rate.outwardPerTask", default: AutopilotRateLimits.outwardPerTask) }
+    /// `autopilot.rate.outwardPerDay` (PRD 8.2: 100).
+    static var autopilotOutwardPerDay: SettingKey<Int> { SettingKey("autopilot.rate.outwardPerDay", default: AutopilotRateLimits.outwardPerDay) }
+    /// `autopilot.rate.outwardPerMinute` (PRD 8.2: 5).
+    static var autopilotOutwardPerMinute: SettingKey<Int> { SettingKey("autopilot.rate.outwardPerMinute", default: AutopilotRateLimits.outwardPerMinute) }
+    /// `autopilot.rate.fileOpsPerTask` (PRD 8.2: 500 before a second bulk preview).
+    static var autopilotFileOpsPerTask: SettingKey<Int> { SettingKey("autopilot.rate.fileOpsPerTask", default: AutopilotRateLimits.fileOpsPerTask) }
+}

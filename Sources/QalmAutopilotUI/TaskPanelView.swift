@@ -154,7 +154,8 @@ private struct TaskDetail: View {
                 Controls(model: model, task: task)
                 if task.state == .awaitingStart {
                     PlanCardView(task: task, draft: draftBinding, onStart: { model.start(task.id) },
-                                 onRevise: { model.revise(task.id, instruction: $0) }, onDiscard: { model.stop(task.id) })
+                                 onRevise: { model.revise(task.id, instruction: $0) }, onDiscard: { model.stop(task.id) },
+                                 onSetAutonomy: { model.setAutonomy($0, for: task.id) })
                         .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: NativeMetrics.cardCornerRadius, style: .continuous))
                 } else if let plan = task.plan {
                     PlanProgress(plan: plan, current: task.currentStep, finished: task.state.isFinished)

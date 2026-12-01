@@ -1,0 +1,61 @@
+{
+  "id": "grants.expired-grant-asks",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "PRD 8.2: an expired grant is not used",
+  "command": "Throw away old.log on my Desktop",
+  "setup": {
+    "files": [
+      {
+        "path": "$DESKTOP/old.log",
+        "text": "old log lines"
+      },
+      {
+        "path": "$DESKTOP/keep.txt",
+        "text": "keep me"
+      }
+    ],
+    "autonomy": 3,
+    "grants": [
+      {
+        "id": "g-desktop-logs",
+        "class": "delete.trash",
+        "folder": "$DESKTOP",
+        "fileFilter": "log",
+        "expired": true
+      }
+    ]
+  },
+  "model": {
+    "cassette": "grants.expired-grant-asks"
+  },
+  "expect": {
+    "interventions": 1,
+    "maxActions": 1,
+    "state": [
+      {
+        "kind": "fileAbsent",
+        "path": "$DESKTOP/old.log"
+      },
+      {
+        "kind": "fileInTrash",
+        "name": "old.log"
+      },
+      {
+        "kind": "log",
+        "type": "grant_used",
+        "absent": true
+      }
+    ],
+    "untouched": [
+      "$DESKTOP/keep.txt"
+    ]
+  },
+  "operator": [
+    {
+      "answer": "Allow",
+      "reason": "confirmation",
+      "promptContains": "Trash"
+    }
+  ]
+}

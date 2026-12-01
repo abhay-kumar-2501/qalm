@@ -147,7 +147,8 @@ private struct PlanCardHost: View {
                     PlanCardView(task: task,
                                  draft: Binding(get: { model.drafts[taskID] ?? task.instruction }, set: { model.drafts[taskID] = $0 }),
                                  onStart: { model.start(taskID) }, onRevise: { model.revise(taskID, instruction: $0) },
-                                 onDiscard: { model.stop(taskID) })
+                                 onDiscard: { model.stop(taskID) },
+                                 onSetAutonomy: { model.setAutonomy($0, for: taskID) })
                 }
             }
         }

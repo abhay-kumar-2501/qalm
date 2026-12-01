@@ -98,6 +98,13 @@ struct TaskFile: Codable, Equatable, Sendable {
     var taintSources: [String]
     /// The taint tracker: untrusted values and their sources (nil in files written before it).
     var taint: TaintTracker.Saved? = nil
+    /// Phase 2a (nil in older files): a confirmed injection hit, and the rate-limit counts.
+    var injectionConfirmed: Bool? = nil
+    var outwardCount: Int? = nil
+    var fileOps: Int? = nil
+    var fileOpsApproved: Int? = nil
+    var grantItems: [String: Int]? = nil
+    var receiptOutward: [String]? = nil
     var summary: String?
     var resultLinks: [String]
     var startedAt: Date?

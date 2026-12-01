@@ -51,6 +51,8 @@ extension AutopilotEngine {
                                       dailyExtraUSD: r.dailyExtraUSD),
             clarifications: r.clarifications, replans: r.replans, userSkipped: r.userSkipped, taintSources: r.taint.sources,
             taint: r.taint.saved,
+            injectionConfirmed: r.injectionConfirmed, outwardCount: r.outwardCount, fileOps: r.fileOps,
+            fileOpsApproved: r.fileOpsApproved, grantItems: r.grantItems, receiptOutward: r.receiptOutward,
             summary: r.snapshot.summary, resultLinks: r.snapshot.resultLinks, startedAt: r.snapshot.startedAt, updatedAt: env.now())
     }
 
@@ -199,6 +201,7 @@ extension AutopilotEngine {
         r.submission = file.submission
         r.originApp = file.submission.originApp
         r.snapshot.entry = file.submission.entry
+        r.snapshot.autonomy = file.submission.autonomy ?? env.settings.get(.autopilotAutonomyLevel)
         r.snapshot.jobID = file.submission.jobID
         r.dailyExtraUSD = file.budgets.dailyExtraUSD
         // A step that was running (or failed) when qalm quit is not verified: it runs again.
@@ -221,6 +224,12 @@ extension AutopilotEngine {
         r.replans = file.replans
         r.userSkipped = file.userSkipped
         r.grantsUsed = file.grantsUsed
+        r.injectionConfirmed = file.injectionConfirmed ?? false
+        r.outwardCount = file.outwardCount ?? 0
+        r.fileOps = file.fileOps ?? 0
+        r.fileOpsApproved = file.fileOpsApproved ?? 0
+        r.grantItems = file.grantItems ?? [:]
+        r.receiptOutward = file.receiptOutward ?? []
         // Per-value taint survives: confirmations flag the same untrusted values (PRD 8.5).
         if let saved = file.taint {
             r.taint = TaintTracker(saved: saved)
