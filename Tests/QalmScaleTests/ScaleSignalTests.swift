@@ -208,7 +208,7 @@ import Testing
     }
 }
 
-@Suite struct ScaleTapeTests {
+@MainActor @Suite struct ScaleTapeTests {
     @Test func ticksCoverTheSpanWithMajorsEveryTenGrams() {
         let ticks = ScaleTape.ticks(around: 23.4, halfSpan: 20)
         #expect(ticks.first?.grams == 4)

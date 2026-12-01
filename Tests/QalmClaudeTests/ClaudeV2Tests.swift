@@ -301,8 +301,10 @@ import Testing
         }
         let json = try JSON.parse(output.text)
         let metrics = try #require(json["metrics"]?.arrayValue)
-        #expect(metrics.compactMap { $0["id"]?.stringValue } == ["battery.percent", "cpu.load.perCore", "thermal.soc.max"])
-        #expect(json["generated"]?.stringValue != nil)
+        // Category order (power, thermal, compute), as the export lists them.
+        #expect(metrics.compactMap { $0["id"]?.stringValue } == ["battery.percent", "thermal.soc.max", "cpu.load.perCore"])
+        #expect(json["schema"] == "qalm.snapshot/1")
+        #expect(json["takenAt"]?.stringValue != nil)
         #expect(json["truncated"] == nil)
     }
 
@@ -314,6 +316,10 @@ import Testing
         #expect(battery["category"] == "power")
         #expect(battery["quality"] == "measured")
         #expect(battery["title"] == "Battery")
+        #expect(battery["state"] == "normal")
+        #expect(battery["source"]?["class"] == "P")
+        #expect(battery["source"]?["detail"] == "FakeSensorHub")
+        #expect(battery["sampledAt"]?.stringValue?.hasSuffix("Z") == true)
         #expect(byID["thermal.soc.max"]?["quality"] == "estimated")
         #expect(byID["thermal.soc.max"]?["unit"]?.stringValue == "°C")
         #expect(byID["cpu.load.perCore"]?["value"]?.arrayValue?.count == 3)

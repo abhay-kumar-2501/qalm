@@ -67,27 +67,34 @@ enum TelemetrySnapshot {
         return unknown.isEmpty ? .success(found) : .failure(UnknownCategories(names: unknown))
     }
 
-    /// The JSON the dashboard's export also uses: `{"generated": ISO 8601, "metrics": [{id, title,
-    /// category, value, unit, quality, time}]}`, sorted by id. Readings without a descriptor, and
-    /// every reading whose descriptor is identifying, are left out.
+    /// The snapshot schema of the dashboard's export (schema qalm.snapshot/1, spec 7.5), without the
+    /// "host" block: `{schema, takenAt, metrics: [{id, title, category, value, unit, state, quality,
+    /// source: {class, detail}, sampledAt}]}`, in category then id order. Readings without a
+    /// descriptor, metrics the taxonomy marks not available, and every reading whose descriptor is
+    /// identifying are left out. The export's encoder lives in QalmTelemetry, which this target may
+    /// not import, so this mirrors it (see the PR's Core change requests).
     static func render(readings: [MetricReading], descriptor: (MetricID) -> MetricDescriptor?, now: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        var entries: [(id: String, json: JSON)] = []
+        let categoryOrder = Dictionary(uniqueKeysWithValues: MetricCategory.allCases.enumerated().map { ($1, $0) })
+        var entries: [(order: Int, id: String, json: JSON)] = []
         for reading in readings {
             guard let d = descriptor(reading.id), !d.isIdentifying else { continue }
-            var object: [String: JSON] = [
+            if MetricTaxonomy.leaf(d.id)?.status == .notAvailable { continue }
+            var state = MetricState.normal
+            if case .number(let n) = reading.value { state = d.state(for: n) }
+            let object: [String: JSON] = [
                 "id": .string(d.id.rawValue),
                 "title": .string(d.title),
                 "category": .string(d.category.rawValue),
                 "value": jsonValue(reading.value, fractionDigits: d.fractionDigits),
+                "unit": .string(d.unit.symbol),
+                "state": .string(state.rawValue),
                 "quality": .string(quality(reading.quality)),
-                "time": .string(formatter.string(from: reading.date)),
+                "source": ["class": .string(sourceClass(d.source)), "detail": .string(sourceDetail(d.source))],
+                "sampledAt": .string(iso(reading.date, fractional: true)),
             ]
-            let unit = d.unit.symbol
-            if !unit.isEmpty { object["unit"] = .string(unit) }
-            entries.append((d.id.rawValue, .object(object)))
+            entries.append((categoryOrder[d.category] ?? 0, d.id.rawValue, .object(object)))
         }
-        entries.sort { $0.id < $1.id }
+        entries.sort { $0.order != $1.order ? $0.order < $1.order : $0.id < $1.id }
 
         var kept: [JSON] = []
         var size = 0
@@ -98,10 +105,33 @@ enum TelemetrySnapshot {
             size += bytes
             kept.append(entry.json)
         }
-        var root: [String: JSON] = ["generated": .string(formatter.string(from: now)), "metrics": .array(kept)]
+        var root: [String: JSON] = ["schema": "qalm.snapshot/1", "takenAt": .string(iso(now, fractional: false)),
+                                    "metrics": .array(kept)]
         if truncated { root["truncated"] = true }
         if kept.isEmpty { root["note"] = "No readings were available for those categories." }
         return JSON.object(root).encodedString
+    }
+
+    /// P public, U undocumented key, X private framework (spec 7.3).
+    static func sourceClass(_ source: MetricSource) -> String {
+        switch source {
+        case .publicAPI, .commandLine, .derived: return "P"
+        case .undocumentedKey: return "U"
+        case .privateFramework: return "X"
+        }
+    }
+
+    static func sourceDetail(_ source: MetricSource) -> String {
+        switch source {
+        case .publicAPI(let d), .undocumentedKey(let d), .privateFramework(let d), .commandLine(let d), .derived(let d): return d
+        }
+    }
+
+    static func iso(_ date: Date, fractional: Bool) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.formatOptions = fractional ? [.withInternetDateTime, .withFractionalSeconds] : [.withInternetDateTime]
+        return formatter.string(from: date)
     }
 
     private static func quality(_ quality: MetricReading.Quality) -> String {
