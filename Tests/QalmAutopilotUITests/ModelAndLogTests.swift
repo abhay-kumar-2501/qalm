@@ -315,6 +315,18 @@ private final class ResumeOnce: @unchecked Sendable {
         #expect(model.places.isEmpty)
     }
 
+    @Test func pricesRejectZeroAndKeepUneditedRatesOfABuiltInRow() {
+        let (model, _) = make()
+        model.savePrice(AutopilotModelPrice(model: "zero", inputPerMTok: 0, outputPerMTok: 5))
+        model.savePrice(AutopilotModelPrice(model: "zero", inputPerMTok: 5, outputPerMTok: 0))
+        #expect(model.prices == AutopilotPriceTable.defaults.rows)
+        model.savePrice(AutopilotModelPrice(model: "claude-haiku-5-5", inputPerMTok: 0.2, outputPerMTok: 0.6))
+        let haiku = model.prices.first { $0.model == "claude-haiku-5-5" }
+        #expect(haiku?.inputPerMTok == 0.2 && haiku?.outputPerMTok == 0.6)
+        #expect(haiku?.cacheReadPerMTok == 0.01 && haiku?.cacheWritePerMTok == 0.125)
+        #expect(haiku?.longContextThreshold == 100_000 && haiku?.longInputPerMTok == 0.50 && haiku?.longOutputPerMTok == 2.50)
+    }
+
     @Test func pricesRejectNegativesReplaceByModelAndReachTheEngineTable() {
         let (model, store) = make()
         model.savePrice(AutopilotModelPrice(model: "m1", inputPerMTok: 5, outputPerMTok: 25))

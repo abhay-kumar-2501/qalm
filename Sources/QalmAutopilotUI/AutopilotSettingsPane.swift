@@ -163,13 +163,31 @@ public enum AllowedFolderRules {
 
     // MARK: Prices
 
-    /// Adds or replaces a model's row. Cache rates follow from the input rate.
+    /// Adds or replaces a model's row; only positive input and output rates are accepted (a free
+    /// price would switch the cost budgets off). A new row's cache rates follow from the input
+    /// rate; replacing a row keeps what the pane does not edit (cache and long-context rates).
     public func savePrice(_ price: AutopilotModelPrice) {
         let model = price.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !model.isEmpty, price.inputPerMTok >= 0, price.outputPerMTok >= 0 else { return }
-        let entry = AutopilotModelPrice(model: model, inputPerMTok: price.inputPerMTok, outputPerMTok: price.outputPerMTok)
+        guard !model.isEmpty, Self.isValidRate(price.inputPerMTok), Self.isValidRate(price.outputPerMTok) else { return }
+        var entry = AutopilotModelPrice(model: model, inputPerMTok: price.inputPerMTok, outputPerMTok: price.outputPerMTok)
+        if let old = prices.first(where: { $0.model == model }) {
+            // A row with nothing but rates derived from its input (one the pane made) re-derives
+            // them from the new input. Any other row (a built-in one) keeps the rates the pane
+            // does not edit: cache write and read, and the long-context threshold and rates.
+            let derived = abs(old.cacheWritePerMTok - old.inputPerMTok * 1.25) < 1e-9
+                && abs(old.cacheReadPerMTok - old.inputPerMTok * 0.1) < 1e-9 && old.longContextThreshold == nil
+            if !derived {
+                entry.cacheWritePerMTok = old.cacheWritePerMTok
+                entry.cacheReadPerMTok = old.cacheReadPerMTok
+                entry.longContextThreshold = old.longContextThreshold
+                entry.longInputPerMTok = old.longInputPerMTok
+                entry.longOutputPerMTok = old.longOutputPerMTok
+            }
+        }
         prices = AutopilotPriceTable(rows: prices).upserting(entry).rows
     }
+
+    public static func isValidRate(_ rate: Double) -> Bool { rate.isFinite && rate > 0 }
 
     /// Removes a row. A model with no row is charged at the built-in price, never free.
     public func removePrice(_ price: AutopilotModelPrice) { prices.removeAll { $0.id == price.id } }
@@ -190,7 +208,9 @@ struct AutopilotSettingsView: View {
     let revealLogs: () -> Void
     @State private var folderProblem: String?
     @State private var newPlace = AutopilotPlace(name: "", kind: .folder, target: "")
-    @State private var newPrice = AutopilotModelPrice(model: "", inputPerMTok: 0, outputPerMTok: 0)
+    @State private var newPriceModel = ""
+    @State private var newPriceInput: Double?
+    @State private var newPriceOutput: Double?
 
     var body: some View {
         Form {
@@ -276,11 +296,16 @@ struct AutopilotSettingsView: View {
                     }
                 }
                 HStack {
-                    TextField("Model", text: $newPrice.model)
-                    TextField("Input", value: $newPrice.inputPerMTok, format: .number).frame(width: 70)
-                    TextField("Output", value: $newPrice.outputPerMTok, format: .number).frame(width: 70)
-                    Button("Add") { model.savePrice(newPrice); newPrice = AutopilotModelPrice(model: "", inputPerMTok: 0, outputPerMTok: 0) }
-                        .disabled(newPrice.model.trimmingCharacters(in: .whitespaces).isEmpty)
+                    TextField("Model", text: $newPriceModel)
+                    TextField("Input", value: $newPriceInput, format: .number).frame(width: 70)
+                    TextField("Output", value: $newPriceOutput, format: .number).frame(width: 70)
+                    Button("Add") {
+                        guard let input = newPriceInput, let output = newPriceOutput else { return }
+                        model.savePrice(AutopilotModelPrice(model: newPriceModel, inputPerMTok: input, outputPerMTok: output))
+                        newPriceModel = ""; newPriceInput = nil; newPriceOutput = nil
+                    }
+                    .disabled(newPriceModel.trimmingCharacters(in: .whitespaces).isEmpty
+                        || !AutopilotSettingsModel.isValidRate(newPriceInput ?? 0) || !AutopilotSettingsModel.isValidRate(newPriceOutput ?? 0))
                 }
                 Button("Reset to the built-in prices") { model.resetPrices() }
             }

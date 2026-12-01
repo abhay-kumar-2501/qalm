@@ -52,6 +52,20 @@ import Testing
         #expect(AutopilotPriceTable.defaults.upserting(row).rows.count == 3)
     }
 
+    @Test func zeroOrNegativeUserRowsNeverMakeATaskFree() {
+        let free = AutopilotPriceTable(rows: [
+            AutopilotModelPrice(model: "claude-opus-5-5", inputPerMTok: 0, outputPerMTok: 0),
+            AutopilotModelPrice(model: "custom", inputPerMTok: 1, outputPerMTok: -2),
+            AutopilotModelPrice(model: "claude-haiku-5-5", inputPerMTok: 0.1, outputPerMTok: 0.5, cacheReadPerMTok: 0),
+        ])
+        #expect(!free.rows[0].isUsable && !free.rows[1].isUsable && !free.rows[2].isUsable)
+        let usage = Usage(inputTokens: 1_000_000, outputTokens: 1_000_000)
+        #expect(free.cost(of: usage, model: "claude-opus-5-5") == 24)      // built-in Opus
+        #expect(free.cost(of: usage, model: "custom") == 24)               // default model, not free
+        #expect(free.price(for: "claude-haiku-5-5") == AutopilotPriceTable.defaults.rows[1])
+        #expect(AutopilotPriceTable.defaults.rows.allSatisfy { $0.isUsable })
+    }
+
     @Test func rootsExpandTheTilde() {
         let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
         #expect(AutopilotRoots.resolved(["~/Desktop"]) == [home.appendingPathComponent("Desktop").standardizedFileURL])

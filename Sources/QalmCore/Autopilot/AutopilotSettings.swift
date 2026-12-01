@@ -176,6 +176,14 @@ public struct AutopilotModelPrice: Codable, Sendable, Equatable, Identifiable {
         self.longOutputPerMTok = longOutputPerMTok
     }
 
+    /// Whether every rate is a positive, finite number. A row with a zero or negative rate would
+    /// make a task look free (or negative) and so never trip the cost budgets.
+    public var isUsable: Bool {
+        let rates = [inputPerMTok, outputPerMTok, cacheWritePerMTok, cacheReadPerMTok]
+            + [longInputPerMTok, longOutputPerMTok].compactMap { $0 }
+        return rates.allSatisfy { $0.isFinite && $0 > 0 }
+    }
+
     /// Cost of one response's `usage` in US dollars.
     public func cost(of usage: Usage) -> Double {
         let promptTokens = usage.inputTokens + usage.cacheReadInputTokens + usage.cacheCreationInputTokens
@@ -218,11 +226,13 @@ public struct AutopilotPriceTable: Codable, Sendable, Equatable {
 
     /// The row for `model`. A model with no row is priced as the default model (this table's
     /// row, else the built-in one), so a missing or removed row never makes a task look free.
+    /// Rows with a zero, negative or non-finite rate are ignored (see `isUsable`).
     public func price(for model: String) -> AutopilotModelPrice {
         let opus = ClaudeModel.opus.rawValue
-        return rows.first { $0.model == model }
+        let usable = rows.filter(\.isUsable)
+        return usable.first { $0.model == model }
             ?? Self.defaults.rows.first { $0.model == model }
-            ?? rows.first { $0.model == opus }
+            ?? usable.first { $0.model == opus }
             ?? Self.defaults.rows[0]
     }
 
