@@ -1,6 +1,7 @@
 import AppKit
 import QalmCore
 
+/// The four system commands of MVP spec 5.1, moved here from the launcher (V2 spec 0B branch 2).
 enum SystemAction: String, CaseIterable, Sendable {
     case lock, sleep, toggleDarkMode, emptyTrash
 
@@ -40,9 +41,15 @@ enum SystemAction: String, CaseIterable, Sendable {
         }
     }
 
+    /// Verb ID (`control.lock` ...).
+    var verbID: String { "control.\(rawValue)" }
+
+    /// Empty Trash cannot be undone; the others do what a macOS control does.
+    var effect: VerbEffect { self == .emptyTrash ? .destructive : .benign }
+
     /// Best fuzzy score over the title and keywords, mapped to 0.5 ... 0.9.
     func score(for query: String) -> Double? {
-        ([title] + keywords).compactMap { Ranking.commandScore(query: query, title: $0) }.max()
+        ControlRanking.bestScore(query: query, candidates: [title] + keywords)
     }
 }
 
@@ -65,8 +72,20 @@ enum ScriptOutcome: Equatable, Sendable {
     func report(title: String, message: String, settingsFor permission: Permission?)
 }
 
-/// System actions (section 5.1). They run only when the user picks them, and do what the
-/// equivalent macOS control does. Destructive ones go through `ConfirmationPresenting`.
+/// What one system action came to.
+enum SystemResult: Equatable, Sendable {
+    case done
+    /// The user said no at the confirmation.
+    case cancelled
+    /// Nothing to do, said to the user (an empty Trash).
+    case info(title: String, message: String)
+    case failed(title: String, message: String, permission: Permission?)
+}
+
+/// System actions (MVP spec 5.1). They run only when the user picks them (or through their
+/// verbs), and do what the equivalent macOS control does. From the command bar, Empty Trash goes
+/// through `ConfirmationPresenting`; as a verb it does not, because a verb never asks for
+/// confirmation itself (spec 3.7): its caller decides from the `.destructive` effect.
 @MainActor final class SystemActions {
     private let permissions: any PermissionChecking
     private let confirmer: any ConfirmationPresenting
@@ -91,35 +110,57 @@ enum ScriptOutcome: Equatable, Sendable {
         self.settleDelay = settleDelay
     }
 
+    /// Command-bar path: hides the bar, asks before emptying the Trash, reports problems.
     func run(_ action: SystemAction, host: any CommandBarHosting) async {
         // Hide first so keystrokes and dialogs reach the user's app, not the command bar.
         host.hide()
-        switch action {
-        case .lock: await lock()
-        case .sleep: sleep()
-        case .toggleDarkMode: toggleDarkMode()
-        case .emptyTrash: await emptyTrash()
+        switch await perform(action, confirmDestructive: true) {
+        case .done, .cancelled: break
+        case .info(let title, let message): notifier.report(title: title, message: message, settingsFor: nil)
+        case .failed(let title, let message, let permission): notifier.report(title: title, message: message, settingsFor: permission)
         }
     }
 
-    private func lock() async {
+    /// Verb path: no confirmation and no alert; the outcome carries any problem.
+    func runAsVerb(_ action: SystemAction) async -> VerbOutcome {
+        switch await perform(action, confirmDestructive: false) {
+        case .done: return .done(nil)
+        case .cancelled: return .declined
+        case .info(_, let message): return .done(message)
+        case .failed(let title, let message, _): return .failed("\(title): \(message)")
+        }
+    }
+
+    func perform(_ action: SystemAction, confirmDestructive: Bool) async -> SystemResult {
+        switch action {
+        case .lock: return await lock()
+        case .sleep: return sleep()
+        case .toggleDarkMode: return toggleDarkMode()
+        case .emptyTrash: return await emptyTrash(confirm: confirmDestructive)
+        }
+    }
+
+    private func lock() async -> SystemResult {
         try? await Task.sleep(for: settleDelay)   // let the previous app regain key focus
         do {
             try keystrokes.post(.lockScreen)
+            return .done
         } catch KeystrokeError.accessibilityNotGranted {
-            notifier.report(title: "Lock Screen needs Accessibility",
-                            message: "qalm locks the screen by sending ⌃⌘Q, which macOS only allows with Accessibility access.",
-                            settingsFor: .accessibility)
+            return .failed(title: "Lock Screen needs Accessibility",
+                           message: "qalm locks the screen by sending ⌃⌘Q, which macOS only allows with Accessibility access.",
+                           permission: .accessibility)
         } catch {
-            notifier.report(title: "Could not lock the screen", message: "The key event could not be created.", settingsFor: nil)
+            return .failed(title: "Could not lock the screen", message: "The key event could not be created.", permission: nil)
         }
     }
 
-    private func sleep() {
+    private func sleep() -> SystemResult {
         do {
             try processes.launch("/usr/bin/pmset", arguments: ["sleepnow"])
+            return .done
         } catch {
-            notifier.report(title: "Could not sleep", message: "pmset sleepnow failed to start: \(error.localizedDescription)", settingsFor: nil)
+            return .failed(title: "Could not sleep",
+                           message: "pmset sleepnow failed to start: \(error.localizedDescription)", permission: nil)
         }
     }
 
@@ -129,44 +170,45 @@ enum ScriptOutcome: Equatable, Sendable {
     static let trashCountScript = #"tell application "Finder" to count items of trash"#
     static let emptyTrashScript = #"tell application "Finder" to empty trash"#
 
-    private func toggleDarkMode() {
-        if permissions.status(.automationSystemEvents) == .denied { return reportDenied(.automationSystemEvents, "System Events", "toggle dark mode") }
+    private func toggleDarkMode() -> SystemResult {
+        if permissions.status(.automationSystemEvents) == .denied { return denied(.automationSystemEvents, "System Events", "toggle dark mode") }
         switch scripts.run(Self.darkModeScript) {
-        case .ok: break
-        case .notPermitted: reportDenied(.automationSystemEvents, "System Events", "toggle dark mode")
-        case .failed(let message): notifier.report(title: "Could not toggle dark mode", message: message, settingsFor: nil)
+        case .ok: return .done
+        case .notPermitted: return denied(.automationSystemEvents, "System Events", "toggle dark mode")
+        case .failed(let message): return .failed(title: "Could not toggle dark mode", message: message, permission: nil)
         }
     }
 
-    private func emptyTrash() async {
-        if permissions.status(.automationFinder) == .denied { return reportDenied(.automationFinder, "Finder", "empty the Trash") }
+    private func emptyTrash(confirm: Bool) async -> SystemResult {
+        if permissions.status(.automationFinder) == .denied { return denied(.automationFinder, "Finder", "empty the Trash") }
         let count: Int
         switch scripts.run(Self.trashCountScript) {
         case .ok(let text): count = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
-        case .notPermitted: return reportDenied(.automationFinder, "Finder", "empty the Trash")
-        case .failed(let message): return notifier.report(title: "Could not read the Trash", message: message, settingsFor: nil)
+        case .notPermitted: return denied(.automationFinder, "Finder", "empty the Trash")
+        case .failed(let message): return .failed(title: "Could not read the Trash", message: message, permission: nil)
         }
         guard count > 0 else {
-            notifier.report(title: "The Trash is empty", message: "There is nothing to delete.", settingsFor: nil)
-            return
+            return .info(title: "The Trash is empty", message: "There is nothing to delete.")
         }
-        let request = ConfirmationRequest(
-            title: "Empty the Trash?",
-            message: "\(count) \(count == 1 ? "item" : "items") will be permanently deleted. This cannot be undone.",
-            confirmTitle: "Empty Trash",
-            style: .destructive)
-        guard await confirmer.confirm(request) else { return }
+        if confirm {
+            let request = ConfirmationRequest(
+                title: "Empty the Trash?",
+                message: "\(count) \(count == 1 ? "item" : "items") will be permanently deleted. This cannot be undone.",
+                confirmTitle: "Empty Trash",
+                style: .destructive)
+            guard await confirmer.confirm(request) else { return .cancelled }
+        }
         switch scripts.run(Self.emptyTrashScript) {
-        case .ok: break
-        case .notPermitted: reportDenied(.automationFinder, "Finder", "empty the Trash")
-        case .failed(let message): notifier.report(title: "Could not empty the Trash", message: message, settingsFor: nil)
+        case .ok: return .done
+        case .notPermitted: return denied(.automationFinder, "Finder", "empty the Trash")
+        case .failed(let message): return .failed(title: "Could not empty the Trash", message: message, permission: nil)
         }
     }
 
-    private func reportDenied(_ permission: Permission, _ app: String, _ task: String) {
-        notifier.report(title: "qalm needs Automation access to \(app)",
-                        message: "Allow qalm to control \(app) in System Settings > Privacy & Security > Automation, then try again to \(task).",
-                        settingsFor: permission)
+    private func denied(_ permission: Permission, _ app: String, _ task: String) -> SystemResult {
+        .failed(title: "qalm needs Automation access to \(app)",
+                message: "Allow qalm to control \(app) in System Settings > Privacy & Security > Automation, then try again to \(task).",
+                permission: permission)
     }
 }
 

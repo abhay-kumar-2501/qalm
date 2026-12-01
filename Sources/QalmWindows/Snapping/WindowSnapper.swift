@@ -11,7 +11,7 @@ import CoreGraphics
     var canSetSize: Bool { get }
     @discardableResult func setPosition(_ origin: CGPoint) -> Bool
     @discardableResult func setSize(_ size: CGSize) -> Bool
-    /// Same underlying window (for the half-key cycle).
+    /// Same underlying window (for the half-key cycle and the restore frame).
     func isSameWindow(as other: any SnappableWindow) -> Bool
     /// Runs a group of position and size changes. The live window uses this to switch off the
     /// app's animated AX frame changes for the duration, then restore them.
@@ -22,6 +22,15 @@ import CoreGraphics
     /// The focused window of the frontmost app (`kAXFocusedWindowAttribute`), with a sheet
     /// resolved to the window it is attached to.
     func focusedWindow() -> (any SnappableWindow)?
+    /// The focused window of the app with process ID `pid`; nil means the frontmost app. The
+    /// command bar never activates qalm, so it names the app that was frontmost when the bar
+    /// opened instead of relying on `NSWorkspace.frontmostApplication`.
+    func focusedWindow(of pid: pid_t?) -> (any SnappableWindow)?
+}
+
+extension WindowProviding {
+    /// Providers that only know the frontmost app keep working.
+    func focusedWindow(of pid: pid_t?) -> (any SnappableWindow)? { focusedWindow() }
 }
 
 @MainActor protocol ScreenProviding: AnyObject {
@@ -35,6 +44,8 @@ enum SnapRefusal: Equatable, Sendable {
     case notSettable
     case noScreen
     case singleDisplay
+    /// `windows.restore` on a window qalm has not snapped, or whose restore frame was used.
+    case noRestoreFrame
 }
 
 enum SnapOutcome: Equatable, Sendable {
@@ -43,23 +54,68 @@ enum SnapOutcome: Equatable, Sendable {
     case refused(SnapRefusal)
 }
 
-/// Applies `SnapAction`s to the focused window. Acts only when called (a hotkey fired); keeps
-/// no observers. The only state is the last snap, for cycling the half widths.
+/// What the keys, the command bar and the verbs ask the snapper to do.
+enum WindowCommand: Equatable, Sendable {
+    case snap(SnapAction)
+    case restore
+
+    var title: String {
+        switch self {
+        case .snap(let action): return action.title
+        case .restore: return "Restore"
+        }
+    }
+}
+
+/// Applies `SnapAction`s to a window. Acts only when called (a hotkey fired, a command ran) and
+/// keeps no observers. State, per recently snapped window: the last frame qalm set (to cycle the
+/// side halves and to tell a snapped window from one moved by hand) and the frame the window had
+/// before qalm first touched it, its restore frame (spec 2.6). All in memory, at most `capacity`
+/// windows (least recently used goes first); a window whose element stops answering is forgotten.
 @MainActor final class WindowSnapper {
+    static let capacity = 32
+    /// How close to the maximized frame a window must be for Maximize to put it back.
+    static let restoreTolerance: CGFloat = 2
+
+    private struct Entry {
+        var window: any SnappableWindow
+        var restoreFrame: CGRect?
+        var lastAction: SnapAction?
+        var lastStep = 0
+        var lastFrame: CGRect?
+    }
+
     private let windows: any WindowProviding
     private let screens: any ScreenProviding
-    private var last: (window: any SnappableWindow, action: SnapAction, step: Int, frame: CGRect)?
+    /// Least recently used first.
+    private var entries: [Entry] = []
 
     init(windows: any WindowProviding, screens: any ScreenProviding) {
         self.windows = windows
         self.screens = screens
     }
 
-    func reset() { last = nil }
+    func reset() { entries = [] }
+
+    /// Windows currently remembered.
+    var trackedWindowCount: Int { entries.count }
+
+    /// Whether a restore frame is held for the window.
+    func hasRestoreFrame(for window: any SnappableWindow) -> Bool {
+        entry(for: window)?.restoreFrame != nil
+    }
 
     @discardableResult
-    func perform(_ action: SnapAction) -> SnapOutcome {
-        guard let window = windows.focusedWindow(), let current = window.frame() else {
+    func perform(_ command: WindowCommand, pid: pid_t? = nil) -> SnapOutcome {
+        switch command {
+        case .snap(let action): return perform(action, pid: pid)
+        case .restore: return restore(pid: pid)
+        }
+    }
+
+    @discardableResult
+    func perform(_ action: SnapAction, pid: pid_t? = nil) -> SnapOutcome {
+        guard let window = windows.focusedWindow(of: pid), let current = window.frame() else {
             return .refused(.noFocusedWindow)
         }
         if window.isFullScreen { return .refused(.fullScreen) }
@@ -70,6 +126,8 @@ enum SnapOutcome: Equatable, Sendable {
         guard let screenIndex = ScreenGeometry.screenIndex(for: current, in: axScreens) else {
             return .refused(.noScreen)
         }
+        pruneInvalid()
+        let known = entry(for: window)
 
         let visible: CGRect
         let target: CGRect
@@ -82,23 +140,92 @@ enum SnapOutcome: Equatable, Sendable {
             target = SnapGeometry.moved(current, from: axScreens[screenIndex].visibleFrame, to: visible)
         } else {
             visible = axScreens[screenIndex].visibleFrame
-            if let last, last.window.isSameWindow(as: window) {
-                step = SnapGeometry.cycleStep(action: action, previous: (last.action, last.step, last.frame),
+            if let known, let lastAction = known.lastAction, let lastFrame = known.lastFrame {
+                step = SnapGeometry.cycleStep(action: action, previous: (lastAction, known.lastStep, lastFrame),
                                               current: current)
             }
             target = SnapGeometry.frame(for: action, step: step, window: current, visible: visible)
         }
 
+        // Maximize on a maximized window that has a restore frame puts the window back.
+        if action == .maximize, let restoreFrame = known?.restoreFrame,
+           SnapGeometry.matches(current, target, tolerance: Self.restoreTolerance) {
+            return put(window, at: restoreFrame, from: current, axScreens: axScreens, fallback: visible)
+        }
+
+        // A frame qalm did not set becomes the restore frame; one it set leaves it alone.
+        var restoreFrame = known?.restoreFrame
+        if !isSetByQalm(current, known), !SnapGeometry.matches(current, target, tolerance: Self.restoreTolerance) {
+            restoreFrame = current
+        }
+
         let resize = window.canSetSize && target.size != current.size
-        let result = apply(target, to: window, visible: visible, resize: resize) ?? target
-        last = (window, action, step, result)
+        let result = WindowSnapper.place(window, target: target, visible: visible, resize: resize) ?? target
+        remember(Entry(window: window, restoreFrame: restoreFrame, lastAction: action, lastStep: step,
+                       lastFrame: result))
         return .placed(result)
     }
 
-    /// Position, size, position again (some apps clamp the size against the old position),
-    /// then read back and re-anchor if the app chose a different size.
-    private func apply(_ target: CGRect, to window: any SnappableWindow, visible: CGRect,
-                       resize: Bool) -> CGRect? {
+    /// `windows.restore`: the window goes back to the frame it had before qalm first snapped it.
+    @discardableResult
+    func restore(pid: pid_t? = nil) -> SnapOutcome {
+        guard let window = windows.focusedWindow(of: pid), let current = window.frame() else {
+            return .refused(.noFocusedWindow)
+        }
+        if window.isFullScreen { return .refused(.fullScreen) }
+        pruneInvalid()
+        guard let restoreFrame = entry(for: window)?.restoreFrame else { return .refused(.noRestoreFrame) }
+        let axScreens = ScreenGeometry.axScreens(screens.screens)
+        guard let screenIndex = ScreenGeometry.screenIndex(for: current, in: axScreens) else {
+            return .refused(.noScreen)
+        }
+        return put(window, at: restoreFrame, from: current, axScreens: axScreens,
+                   fallback: axScreens[screenIndex].visibleFrame)
+    }
+
+    // MARK: - Restore bookkeeping
+
+    /// Puts the window at its restore frame and forgets the entry.
+    private func put(_ window: any SnappableWindow, at frame: CGRect, from current: CGRect,
+                     axScreens: [AXScreen], fallback: CGRect) -> SnapOutcome {
+        guard window.canSetPosition, window.canSetSize || frame.size == current.size else {
+            return .refused(.notSettable)
+        }
+        let visible = ScreenGeometry.screenIndex(for: frame, in: axScreens).map { axScreens[$0].visibleFrame }
+            ?? fallback
+        let resize = window.canSetSize && frame.size != current.size
+        let result = WindowSnapper.place(window, target: frame, visible: visible, resize: resize) ?? frame
+        entries.removeAll { $0.window.isSameWindow(as: window) }
+        return .placed(result)
+    }
+
+    private func isSetByQalm(_ current: CGRect, _ entry: Entry?) -> Bool {
+        guard let last = entry?.lastFrame else { return false }
+        return SnapGeometry.matches(last, current, tolerance: 2)
+    }
+
+    private func entry(for window: any SnappableWindow) -> Entry? {
+        entries.first { $0.window.isSameWindow(as: window) }
+    }
+
+    /// Moves the window's entry to the most recently used end, evicting the oldest past `capacity`.
+    private func remember(_ entry: Entry) {
+        entries.removeAll { $0.window.isSameWindow(as: entry.window) }
+        entries.append(entry)
+        if entries.count > Self.capacity { entries.removeFirst(entries.count - Self.capacity) }
+    }
+
+    /// A window whose element no longer answers is gone (closed, app quit): forget it.
+    private func pruneInvalid() {
+        entries.removeAll { $0.window.frame() == nil }
+    }
+
+    // MARK: - Applying a frame
+
+    /// Position, size, position again (some apps clamp the size against the old position), then
+    /// read back and re-anchor if the app chose a different size. Window layouts use this too.
+    static func place(_ window: any SnappableWindow, target: CGRect, visible: CGRect,
+                      resize: Bool) -> CGRect? {
         var actual: CGRect?
         window.performFrameChanges {
             window.setPosition(target.origin)

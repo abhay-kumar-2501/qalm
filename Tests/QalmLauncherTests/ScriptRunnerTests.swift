@@ -1,0 +1,100 @@
+import Darwin
+import Foundation
+import Testing
+@testable import QalmLauncher
+
+/// Real processes, but only tiny scripts this suite writes into its own temp directory.
+@Suite(.serialized) struct ScriptRunnerTests {
+    private func request(_ script: URL, arguments: [String] = [], timeout: Double = 10, killGrace: Double = 2,
+                         outputLimit: Int = ScriptRunRequest.defaultOutputLimit) -> ScriptRunRequest {
+        ScriptRunRequest(executable: script, arguments: arguments, workingDirectory: script.deletingLastPathComponent(),
+                         environment: ScriptEnvironment.make(base: ["PATH": "/usr/bin:/bin"]),
+                         timeout: timeout, killGrace: killGrace, outputLimit: outputLimit)
+    }
+
+    @Test func runsWithArgumentsWorkingDirectoryAndPath() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = try writeScript("""
+        #!/bin/sh
+        echo "args:$#:$1|$2"
+        pwd
+        echo "$PATH"
+        echo oops >&2
+        exit 3
+        """, named: "t.sh", in: dir)
+        let result = await ProcessScriptRunner().run(request(script, arguments: ["a b", "c"]))
+        let lines = result.output.split(separator: "\n").map(String.init)
+        #expect(lines.first == "args:2:a b|c")
+        #expect(lines.contains(dir.path))
+        #expect(lines.contains("/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"))
+        #expect(lines.contains("oops"))   // stderr is captured too
+        #expect(result.exitCode == 3)
+        #expect(result.signal == nil)
+        #expect(!result.succeeded)
+        #expect(result.statusText == "exit 3")
+        #expect(result.firstLine == "args:2:a b|c")
+    }
+
+    @Test func timeoutSendsSIGTERM() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = try writeScript("#!/bin/sh\nexec sleep 30\n", named: "slow.sh", in: dir)
+        let start = Date()
+        let result = await ProcessScriptRunner().run(request(script, timeout: 0.3, killGrace: 5))
+        #expect(result.timedOut)
+        #expect(result.signal == SIGTERM)
+        #expect(Date().timeIntervalSince(start) < 4)    // SIGTERM sufficed; no wait for the kill grace
+        #expect(result.statusText == "timed out")
+    }
+
+    @Test func aScriptIgnoringSIGTERMGetsSIGKILLAfterTheGrace() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // Busy loop with shell builtins only, so no child process outlives the test.
+        let script = try writeScript("#!/bin/sh\ntrap '' TERM\necho started\nwhile :; do :; done\n", named: "stubborn.sh", in: dir)
+        let start = Date()
+        let result = await ProcessScriptRunner().run(request(script, timeout: 0.3, killGrace: 0.4))
+        let elapsed = Date().timeIntervalSince(start)
+        #expect(result.timedOut)
+        #expect(result.signal == SIGKILL)
+        #expect(elapsed >= 0.6)
+        #expect(elapsed < 5)
+        #expect(result.output.hasPrefix("started"))
+    }
+
+    @Test func outputIsCappedAtOneMegabyte() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = try writeScript("#!/bin/sh\nhead -c 3000000 /dev/zero | tr '\\0' 'a'\necho done >&2\n", named: "loud.sh", in: dir)
+        let result = await ProcessScriptRunner().run(request(script))
+        #expect(result.output.utf8.count == 1_048_576)
+        #expect(result.truncated)
+        #expect(result.exitCode == 0)   // the script still ran to the end
+        #expect(result.output.allSatisfy { $0 == "a" })
+    }
+
+    @Test func cancellingStopsTheProcess() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = try writeScript("#!/bin/sh\nexec sleep 30\n", named: "wait.sh", in: dir)
+        let runner = ProcessScriptRunner()
+        let req = request(script, timeout: 30)
+        let task = Task { await runner.run(req) }
+        try await Task.sleep(for: .milliseconds(200))
+        task.cancel()
+        let result = await task.value
+        #expect(result.stopped)
+        #expect(!result.timedOut)
+        #expect(result.signal == SIGTERM)
+        #expect(result.statusText == "stopped")
+    }
+
+    @Test func aMissingExecutableReportsALaunchError() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let result = await ProcessScriptRunner().run(request(dir.appendingPathComponent("missing.sh")))
+        #expect(result.launchError != nil)
+        #expect(!result.succeeded)
+    }
+}

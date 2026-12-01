@@ -5,6 +5,9 @@ import CoreGraphics
 struct ScreenInfo: Equatable, Sendable {
     var frame: CGRect
     var visibleFrame: CGRect
+    /// The display is the Mac's built-in panel (`CGDisplayIsBuiltin`); used to give saved window
+    /// layouts a display role.
+    var isBuiltIn = false
 }
 
 /// One display in Accessibility / Core Graphics global coordinates (origin at the top-left of
@@ -13,6 +16,7 @@ struct ScreenInfo: Equatable, Sendable {
 struct AXScreen: Equatable, Sendable {
     var frame: CGRect
     var visibleFrame: CGRect
+    var isBuiltIn = false
 }
 
 enum ScreenGeometry {
@@ -29,7 +33,8 @@ enum ScreenGeometry {
         guard let primary = screens.first?.frame else { return [] }
         return screens.map {
             AXScreen(frame: flip($0.frame, primaryFrame: primary),
-                     visibleFrame: flip($0.visibleFrame, primaryFrame: primary))
+                     visibleFrame: flip($0.visibleFrame, primaryFrame: primary),
+                     isBuiltIn: $0.isBuiltIn)
         }
     }
 

@@ -31,33 +31,29 @@ enum SnapAction: String, CaseIterable, Sendable {
         }
     }
 
-    /// Section 4.1 defaults: ⌃⌥ for placement, ⌃⌥⌘ arrows for moving between displays.
-    var defaultCombo: KeyCombo {
+    /// v2 defaults (spec 2.1): hold ⌃⌥ and press one key. Only the halves, maximize and center
+    /// carry one; quarters, thirds and the display moves are command-bar commands that can be
+    /// bound in Settings > Shortcuts.
+    var defaultCombo: KeyCombo? {
         let ctrlOpt: ModifierSet = [.control, .option]
-        let ctrlOptCmd: ModifierSet = [.control, .option, .command]
         switch self {
         case .leftHalf: return KeyCombo(keyCode: KeyCode.leftArrow, modifiers: ctrlOpt)
         case .rightHalf: return KeyCombo(keyCode: KeyCode.rightArrow, modifiers: ctrlOpt)
         case .topHalf: return KeyCombo(keyCode: KeyCode.upArrow, modifiers: ctrlOpt)
         case .bottomHalf: return KeyCombo(keyCode: KeyCode.downArrow, modifiers: ctrlOpt)
-        case .topLeft: return KeyCombo(keyCode: KeyCode.u, modifiers: ctrlOpt)
-        case .topRight: return KeyCombo(keyCode: KeyCode.i, modifiers: ctrlOpt)
-        case .bottomLeft: return KeyCombo(keyCode: KeyCode.j, modifiers: ctrlOpt)
-        case .bottomRight: return KeyCombo(keyCode: KeyCode.k, modifiers: ctrlOpt)
-        case .firstThird: return KeyCombo(keyCode: KeyCode.d, modifiers: ctrlOpt)
-        case .centerThird: return KeyCombo(keyCode: KeyCode.f, modifiers: ctrlOpt)
-        case .lastThird: return KeyCombo(keyCode: KeyCode.g, modifiers: ctrlOpt)
         case .maximize: return KeyCombo(keyCode: KeyCode.returnKey, modifiers: ctrlOpt)
         case .center: return KeyCombo(keyCode: KeyCode.c, modifiers: ctrlOpt)
-        case .nextDisplay: return KeyCombo(keyCode: KeyCode.rightArrow, modifiers: ctrlOptCmd)
-        case .previousDisplay: return KeyCombo(keyCode: KeyCode.leftArrow, modifiers: ctrlOptCmd)
+        case .topLeft, .topRight, .bottomLeft, .bottomRight,
+             .firstThird, .centerThird, .lastThird, .nextDisplay, .previousDisplay:
+            return nil
         }
     }
 
-    /// Halves cycle 1/2, 2/3, 1/3 when the same key is pressed again.
+    /// The side halves cycle 1/2, 2/3, 1/3 when the same key is pressed again (spec 2.6). The
+    /// top and bottom halves are always the half.
     var cyclesSize: Bool {
         switch self {
-        case .leftHalf, .rightHalf, .topHalf, .bottomHalf: return true
+        case .leftHalf, .rightHalf: return true
         default: return false
         }
     }

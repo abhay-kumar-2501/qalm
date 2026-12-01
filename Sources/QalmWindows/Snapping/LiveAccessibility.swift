@@ -129,11 +129,12 @@ import ApplicationServices
     }
 }
 
-/// The focused window of the frontmost app.
+/// The focused window of the frontmost app, or of a named app.
 @MainActor final class LiveWindowProvider: WindowProviding {
-    func focusedWindow() -> (any SnappableWindow)? {
-        guard let running = NSWorkspace.shared.frontmostApplication else { return nil }
-        let pid = running.processIdentifier
+    func focusedWindow() -> (any SnappableWindow)? { focusedWindow(of: nil) }
+
+    func focusedWindow(of pid: pid_t?) -> (any SnappableWindow)? {
+        guard let pid = pid ?? NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
         let app = AX.application(pid)
         guard var window = AX.element(app, kAXFocusedWindowAttribute) else { return nil }
         // A focused sheet or drawer moves with its parent; act on the parent window.
@@ -149,6 +150,15 @@ import ApplicationServices
 
 @MainActor final class LiveScreenProvider: ScreenProviding {
     var screens: [ScreenInfo] {
-        NSScreen.screens.map { ScreenInfo(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+        NSScreen.screens.map {
+            ScreenInfo(frame: $0.frame, visibleFrame: $0.visibleFrame, isBuiltIn: Self.isBuiltIn($0))
+        }
+    }
+
+    private static func isBuiltIn(_ screen: NSScreen) -> Bool {
+        guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+            return false
+        }
+        return CGDisplayIsBuiltin(CGDirectDisplayID(number.uint32Value)) != 0
     }
 }

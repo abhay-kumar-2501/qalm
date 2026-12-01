@@ -1,10 +1,210 @@
+import AppKit
 import QalmCore
 import Testing
 @testable import QalmControl
 
-/// Placeholder so the test target exists from day 1; owner E adds real suites.
 @MainActor @Suite struct ControlFeatureSmokeTests {
     @Test func declaresItsFeatureID() {
         #expect(ControlFeature.id == .control)
+    }
+}
+
+@MainActor struct ControlFeatureTests {
+    static let allVerbs = [
+        "control.lock", "control.sleep", "control.toggleDarkMode", "control.emptyTrash",
+        "control.keepAwake", "control.keepAwakeOff",
+        "control.setVolume", "control.setMute", "control.setMicMute", "control.setOutputDevice", "control.setInputDevice",
+        "control.setDim",
+    ]
+
+    @Test func hotkeysAreDeclaredInInitWithoutDefaults() {
+        let h = ControlHarness()
+        #expect(h.hotkeys.descriptors.map(\.id.rawValue) == ["control.keepAwake", "control.micMute", "control.audioOutput", "control.dim"])
+        #expect(h.hotkeys.descriptors.allSatisfy { $0.defaultCombo == nil && $0.feature == .control })
+    }
+
+    @Test func providersInOrder() {
+        let h = ControlHarness()
+        #expect(h.feature.commandProviders.map(\.id) == ["control.system", "control.awake", "control.audio", "control.dim"])
+        #expect(h.feature.commandProviders.allSatisfy { $0.feature == .control })
+    }
+
+    @Test func verbsAreRegisteredOnStartAndRemovedOnStop() {
+        let h = ControlHarness()
+        #expect(h.verbs.verbs(of: .control).isEmpty)
+        h.feature.start()
+        #expect(h.verbs.verbs(of: .control).map(\.id) == Self.allVerbs)
+        h.feature.stop()
+        #expect(h.verbs.verbs(of: .control).isEmpty)
+    }
+
+    @Test func verbEffectClasses() {
+        let h = ControlHarness()
+        h.feature.start()
+        for id in Self.allVerbs where id != "control.emptyTrash" {
+            #expect(h.verbs.effect(of: id, [:]) == .benign, "\(id)")
+        }
+        #expect(h.verbs.effect(of: "control.emptyTrash", [:]) == .destructive)
+    }
+
+    @Test func verbsRun() async {
+        let h = ControlHarness()
+        h.feature.start()
+        let user = VerbContext(initiator: .user)
+        #expect(await h.verbs.run("control.setVolume", ["level": .number(30)], context: user) == .done("Volume 30%"))
+        #expect(await h.verbs.run("control.setVolume", ["level": .number(130)], context: user) != .done("Volume 100%"))  // out of range: refused
+        #expect(await h.verbs.run("control.setOutputDevice", ["name": .text("AirPods Pro")], context: user) == .done("Output: AirPods Pro"))
+        #expect(await h.verbs.run("control.setMicMute", ["muted": .flag(true)], context: user) == .done("Mic muted"))
+        #expect(await h.verbs.run("control.setMute", ["muted": .flag(true)], context: user) == .done("Output muted"))
+
+        #expect(await h.verbs.run("control.keepAwake", ["duration": .duration(seconds: 600)], context: user)
+                == .done("Keep awake for 10 minutes"))
+        #expect(h.feature.keepAwake.state == .on(display: false, until: h.clock.now.addingTimeInterval(600)))
+        #expect(await h.verbs.run("control.keepAwake", ["display": .flag(true)], context: user)
+                == .done("Keep awake, display too, until turned off"))
+        #expect(h.assertions.held == true)
+        #expect(await h.verbs.run("control.keepAwakeOff", [:], context: user) == .done("Keep awake off"))
+        #expect(!h.assertions.isHeld)
+
+        #expect(await h.verbs.run("control.setDim", ["level": .number(50)], context: user) == .done("Built-in Display dimmed 50%"))
+        #expect(await h.verbs.run("control.setDim", ["level": .number(40), "display": .text("lg")], context: user)
+                == .done("LG UltraFine dimmed 40%"))
+        #expect(await h.verbs.run("control.setDim", ["level": .number(0)], context: user) == .done("Dimming off"))
+        #expect(h.gamma.factors.isEmpty)
+    }
+
+    @Test func emptyTrashVerbDoesNotConfirm() async {
+        let h = ControlHarness()
+        h.feature.start()
+        h.scripts.outcomes[SystemActions.trashCountScript] = .ok("2")
+        let outcome = await h.verbs.run("control.emptyTrash", [:], context: VerbContext(initiator: .automation(ruleID: "r")))
+        #expect(outcome == .done(nil))
+        #expect(h.confirm.requests.isEmpty)
+        #expect(h.scripts.ran.last == SystemActions.emptyTrashScript)
+    }
+
+    @Test func switchingAPartOffRemovesItsCommandsAndVerbsAndReleasesItsState() async {
+        let h = ControlHarness()
+        h.feature.start()
+        h.feature.keepAwake.start(display: false, until: nil)
+        _ = h.feature.audio.setMicMuted(true)
+        _ = h.feature.dimming.set(50, on: h.gamma.displayList[0])
+
+        h.settings.set(.controlKeepAwakeEnabled, false)
+        #expect(!h.assertions.isHeld)
+        #expect(await rows(h.provider("control.awake"), "awake 1h").isEmpty)
+        #expect(h.verbs.verb("control.keepAwake") == nil)
+        #expect(h.verbs.verb("control.setVolume") != nil)
+
+        h.settings.set(.controlAudioEnabled, false)
+        #expect(h.audio.state[FakeAudio.key(3, .input)]?.muted == false)
+        #expect(await rows(h.provider("control.audio"), "output").isEmpty)
+        #expect(h.verbs.verb("control.setVolume") == nil)
+
+        h.settings.set(.controlDimEnabled, false)
+        #expect(h.gamma.factors.isEmpty)
+        #expect(await rows(h.provider("control.dim"), "dim 50").isEmpty)
+        #expect(h.verbs.verb("control.setDim") == nil)
+
+        h.settings.set(.controlSystemEnabled, false)
+        #expect(await rows(h.provider("control.system"), "lock").isEmpty)
+        #expect(h.verbs.verb("control.lock") == nil)
+        #expect(h.verbs.verbs(of: .control).isEmpty)
+
+        h.settings.set(.controlAudioEnabled, true)
+        #expect(await rows(h.provider("control.audio"), "output").count == 2)
+        #expect(h.verbs.verb("control.setVolume") != nil)
+    }
+
+    @Test func aVerbOfASwitchedOffPartFailsEvenIfHeld() async {
+        let h = ControlHarness()
+        h.feature.start()
+        let verb = h.verbs.verb("control.setVolume")!
+        h.settings.set(.controlAudioEnabled, false)
+        #expect(await verb.run(["level": .number(10)], VerbContext(initiator: .user)) == .failed("feature is off"))
+    }
+
+    @Test func stopReleasesEverything() {
+        let h = ControlHarness()
+        h.feature.start()
+        h.feature.keepAwake.start(display: true, until: nil)
+        _ = h.feature.audio.setMicMuted(true)
+        _ = h.feature.dimming.set(80, on: h.gamma.displayList[1])
+        h.feature.stop()
+        #expect(!h.assertions.isHeld)
+        #expect(h.audio.state[FakeAudio.key(3, .input)]?.muted == false)
+        #expect(h.gamma.factors.isEmpty)
+        #expect(h.gamma.restoreCount == 1)
+        #expect(h.activities.current.isEmpty)
+        #expect(h.settings.observerCount("control.audio.enabled") == 0)
+    }
+
+    @Test func hotkeys() {
+        let h = ControlHarness()
+        h.hotkeys.fire("control.keepAwake")          // not started: ignored
+        #expect(!h.feature.keepAwake.isOn)
+        h.feature.start()
+        h.hotkeys.fire("control.keepAwake")
+        #expect(h.feature.keepAwake.isOn)
+        h.hotkeys.fire("control.keepAwake")
+        #expect(!h.feature.keepAwake.isOn)
+        h.hotkeys.fire("control.micMute")
+        #expect(h.feature.audio.isMicMuted)
+        h.hotkeys.fire("control.audioOutput")
+        #expect(h.host.prefills.last == "output ")
+        h.hotkeys.fire("control.dim")
+        #expect(h.feature.dimming.level(of: 1) == DimmingFeature.defaultLevel)
+        h.hotkeys.fire("control.dim")
+        #expect(!h.feature.dimming.isDimmed)
+        h.settings.set(.controlKeepAwakeEnabled, false)
+        h.hotkeys.fire("control.keepAwake")
+        #expect(!h.feature.keepAwake.isOn)
+    }
+
+    @Test func batteryAutoReleasePostsANotice() {
+        let h = ControlHarness()
+        h.feature.start()
+        h.feature.keepAwake.start(display: false, until: nil)
+        h.battery.set(onBattery: true, percent: 14)
+        #expect(!h.feature.keepAwake.isOn)
+        #expect(h.notices.shown.last?.id == "control.keepAwake.battery")
+    }
+
+    @Test func batteryFloorSettingIsLive() {
+        let h = ControlHarness()
+        h.feature.start()
+        h.feature.keepAwake.start(display: false, until: nil)
+        h.battery.isOnBattery = true
+        h.battery.percent = 25
+        h.settings.set(.controlKeepAwakeBatteryFloor, 30)
+        #expect(!h.feature.keepAwake.isOn)
+    }
+
+    @Test func menuItems() {
+        let h = ControlHarness()
+        #expect(h.feature.menuItems().isEmpty)          // not running
+        h.feature.start()
+        var items = h.feature.menuItems()
+        #expect(items.map(\.title) == ["Keep Awake"])
+        #expect(items.first?.state == .off)
+        h.feature.keepAwake.start(display: false, until: nil)
+        _ = h.feature.dimming.set(30, on: h.gamma.displayList[0])
+        items = h.feature.menuItems()
+        #expect(items.map(\.title) == ["Keep Awake", "Dim Off"])
+        #expect(items.first?.state == .on)
+    }
+
+    @Test func settingsViewExists() {
+        let h = ControlHarness()
+        #expect(h.feature.makeSettingsView() != nil)
+    }
+
+    @Test func settingDefaults() {
+        #expect(SettingKey<Bool>.controlSystemEnabled.defaultValue)
+        #expect(SettingKey<Bool>.controlKeepAwakeEnabled.defaultValue)
+        #expect(SettingKey<Bool>.controlAudioEnabled.defaultValue)
+        #expect(SettingKey<Int>.controlKeepAwakeBatteryFloor.defaultValue == 15)
+        #expect(SettingKey<Int>.controlKeepAwakeBatteryFloor.name == "control.keepAwake.batteryFloor")
+        #expect(SettingKey<Bool>.controlDimEnabled.name == "control.dim.enabled")
     }
 }

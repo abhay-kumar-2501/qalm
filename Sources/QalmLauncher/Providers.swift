@@ -43,11 +43,6 @@ import QalmCore
     }
 }
 
-/// A query starting with `?` belongs to the live-query builder; other providers stay out of it.
-func isLiveQueryRequest(_ text: String) -> Bool {
-    text.trimmingCharacters(in: .whitespaces).hasPrefix("?")
-}
-
 // MARK: Apps
 
 @MainActor final class AppsProvider: CommandProvider {
@@ -60,7 +55,7 @@ func isLiveQueryRequest(_ text: String) -> Bool {
 
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
         let text = query.text.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty, !isLiveQueryRequest(text) else { return singleSnapshot([]) }
+        guard !text.isEmpty, !isReservedPrefixQuery(text) else { return singleSnapshot([]) }
         let ranked = Ranking.rankApps(query: text, apps: index.apps, limit: maxResults)
         return singleSnapshot(ranked.map { entry in
             let url = entry.app.url
@@ -107,7 +102,7 @@ func isLiveQueryRequest(_ text: String) -> Bool {
 
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
         let text = query.text.trimmingCharacters(in: .whitespaces)
-        guard text.count >= Self.minimumCharacters, !isLiveQueryRequest(text) else { return singleSnapshot([]) }
+        guard text.count >= Self.minimumCharacters, !isReservedPrefixQuery(text) else { return singleSnapshot([]) }
         return producedStream { [self] continuation in
             do { try await Task.sleep(for: debounce) } catch { return }
             let hits = await fileSearch.search(predicate: Self.predicate(for: text), scopes: [home], limit: 30)
@@ -142,24 +137,59 @@ func isLiveQueryRequest(_ text: String) -> Bool {
     let feature = FeatureID.launcher
     private let pasteboardGuard: PasteboardGuard
     private let pasteboardName: NSPasteboard.Name
+    private let history: CalcHistoryStore
 
-    init(pasteboardGuard: PasteboardGuard, pasteboardName: NSPasteboard.Name = .general) {
+    init(pasteboardGuard: PasteboardGuard, history: CalcHistoryStore, pasteboardName: NSPasteboard.Name = .general) {
         self.pasteboardGuard = pasteboardGuard
+        self.history = history
         self.pasteboardName = pasteboardName
     }
 
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
         let text = query.text.trimmingCharacters(in: .whitespaces)
-        guard let result = Calculator.formatted(text) else { return singleSnapshot([]) }
+        if CalcHistory.isHistoryQuery(text) { return singleSnapshot(historyItems()) }
+        // "=2+2" is a calculation too.
+        let expression = text.hasPrefix("=") ? String(text.dropFirst()).trimmingCharacters(in: .whitespaces) : text
+        let ans = history.lastValue
+        guard let value = Calculator.evaluate(expression, ans: ans) else { return singleSnapshot([]) }
+        let result = Calculator.format(value)
         let pasteboardGuard = pasteboardGuard
         let pasteboardName = pasteboardName
+        let history = history
         return singleSnapshot([CommandItem(
             id: "\(id):result",
             title: result,
-            subtitle: "\(text) =",
+            subtitle: "\(expression) =",
             icon: .symbol("equal.square"),
             score: Ranking.exactScore,
-            action: { _ in Actions.copy(result, guard: pasteboardGuard, to: pasteboardName); return .dismiss })])
+            action: { _ in
+                Actions.copy(result, guard: pasteboardGuard, to: pasteboardName)
+                history.record(expression: expression, result: result, value: value)
+                return .dismiss
+            })])
+    }
+
+    /// `=` alone: the history, newest first. Return copies the result; ⌘Return puts the
+    /// expression back in the bar.
+    private func historyItems() -> [CommandItem] {
+        let pasteboardGuard = pasteboardGuard
+        let pasteboardName = pasteboardName
+        let entries = history.entries
+        guard !entries.isEmpty else {
+            return [CommandItem(id: "\(id):history-empty", title: "No calculations yet",
+                                subtitle: "Results you copy from the calculator appear here",
+                                icon: .symbol("clock"), score: Ranking.exactScore, action: { _ in .keepOpen })]
+        }
+        return entries.enumerated().map { index, entry in
+            CommandItem(
+                id: "\(id):history:\(index)",
+                title: entry.result,
+                subtitle: "\(entry.expression) · \(entry.date.formatted(date: .abbreviated, time: .shortened))",
+                icon: .symbol("clock"),
+                score: Ranking.exactScore - 0.0001 * Double(index),
+                action: { _ in Actions.copy(entry.result, guard: pasteboardGuard, to: pasteboardName); return .dismiss },
+                secondary: [("Edit Expression", { _ in .replaceQuery(entry.expression) })])
+        }
     }
 }
 
@@ -167,13 +197,21 @@ func isLiveQueryRequest(_ text: String) -> Bool {
     let id = "launcher.units"
     let feature = FeatureID.launcher
     private let pasteboardGuard: PasteboardGuard
+    private let pasteboardName: NSPasteboard.Name
+    private let history: CalcHistoryStore
 
-    init(pasteboardGuard: PasteboardGuard) { self.pasteboardGuard = pasteboardGuard }
+    init(pasteboardGuard: PasteboardGuard, history: CalcHistoryStore, pasteboardName: NSPasteboard.Name = .general) {
+        self.pasteboardGuard = pasteboardGuard
+        self.history = history
+        self.pasteboardName = pasteboardName
+    }
 
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
         let text = query.text.trimmingCharacters(in: .whitespaces)
-        guard let conversion = UnitConverter.convert(text) else { return singleSnapshot([]) }
+        guard !isReservedPrefixQuery(text), let conversion = UnitConverter.convert(text) else { return singleSnapshot([]) }
         let pasteboardGuard = pasteboardGuard
+        let pasteboardName = pasteboardName
+        let history = history
         let resultText = conversion.resultText
         return singleSnapshot([CommandItem(
             id: "\(id):result",
@@ -181,40 +219,11 @@ func isLiveQueryRequest(_ text: String) -> Bool {
             subtitle: conversion.summary,
             icon: .symbol("arrow.left.arrow.right"),
             score: Ranking.exactScore,
-            action: { _ in Actions.copy(resultText, guard: pasteboardGuard); return .dismiss })])
-    }
-}
-
-// MARK: System
-
-@MainActor final class SystemProvider: CommandProvider {
-    let id = "launcher.system"
-    let feature = FeatureID.launcher
-    private let actions: SystemActions
-
-    init(actions: SystemActions) { self.actions = actions }
-
-    func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
-        let text = query.text.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty, !isLiveQueryRequest(text) else { return singleSnapshot([]) }
-        let actions = actions
-        var scored: [(SystemAction, Double)] = []
-        for action in SystemAction.allCases {
-            if let score = action.score(for: text) { scored.append((action, score)) }
-        }
-        scored.sort { $0.1 > $1.1 }
-        return singleSnapshot(scored.map { action, score in
-            CommandItem(
-                id: "\(id):\(action.rawValue)",
-                title: action.title,
-                subtitle: action.subtitle,
-                icon: .symbol(action.symbol),
-                score: score,
-                action: { context in
-                    await actions.run(action, host: context.host)
-                    return .dismiss
-                })
-        })
+            action: { _ in
+                Actions.copy(resultText, guard: pasteboardGuard, to: pasteboardName)
+                history.record(expression: text, result: resultText, value: conversion.output)
+                return .dismiss
+            })])
     }
 }
 
@@ -275,7 +284,7 @@ func isLiveQueryRequest(_ text: String) -> Bool {
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
         let text = query.text.trimmingCharacters(in: .whitespaces)
         if let filter = LiveQueryParser.filterText(from: text) { return builder(filter: filter) }
-        guard !text.isEmpty else { return singleSnapshot([]) }
+        guard !text.isEmpty, !isReservedPrefixQuery(text) else { return singleSnapshot([]) }
         return singleSnapshot(savedItems(matching: text))
     }
 

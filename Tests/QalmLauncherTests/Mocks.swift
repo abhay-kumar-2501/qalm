@@ -1,6 +1,114 @@
+import AppKit
 import Foundation
 import QalmCore
 @testable import QalmLauncher
+
+@MainActor final class MockConfirm: ConfirmationPresenting {
+    var answer = false
+    var requests: [ConfirmationRequest] = []
+    func confirm(_ request: ConfirmationRequest) async -> Bool {
+        requests.append(request)
+        return answer
+    }
+}
+
+@MainActor final class FakeSettings: SettingsStoring {
+    var values: [String: Any] = [:]
+    func get<V>(_ key: SettingKey<V>) -> V { values[key.name] as? V ?? key.defaultValue }
+    func set<V>(_ key: SettingKey<V>, _ value: V) { values[key.name] = value }
+    func observe<V>(_ key: SettingKey<V>, _ onChange: @escaping @MainActor (V) -> Void) -> ObservationToken { ObservationToken {} }
+}
+
+@MainActor final class FakeHotkeys: HotkeyRegistering {
+    var declared: [HotkeyDescriptor] = []
+    func declare(_ descriptor: HotkeyDescriptor, handler: @escaping @MainActor () -> Void) { declared.append(descriptor) }
+    func state(of id: HotkeyID) -> HotkeyState { .unbound }
+    var all: [(descriptor: HotkeyDescriptor, state: HotkeyState)] { declared.map { ($0, .unbound) } }
+    func validate(_ combo: KeyCombo, for id: HotkeyID) -> HotkeyConflict? { nil }
+    func rebind(_ id: HotkeyID, to combo: KeyCombo?) -> HotkeyState { .unbound }
+    func resetToDefault(_ id: HotkeyID) -> HotkeyState { .unbound }
+    func observeStates(_ onChange: @escaping @MainActor (HotkeyID, HotkeyState) -> Void) -> ObservationToken { ObservationToken {} }
+}
+
+@MainActor final class FakeActivities: ActivityPosting {
+    var posted: [Activity] = []
+    var ended: [String] = []
+    func post(_ activity: Activity) { posted.append(activity) }
+    func end(id: String) { ended.append(id) }
+    var current: [Activity] { posted }
+    func observe(_ onChange: @escaping @MainActor (ActivityEvent) -> Void) -> ObservationToken { ObservationToken {} }
+}
+
+@MainActor final class FakeWorkspace: WorkspaceOpening {
+    var opened: [(url: URL, bundleID: String?)] = []
+    var launchedApps: [URL] = []
+    var succeeds = true
+    func open(_ url: URL, withAppBundleID bundleID: String?) async -> Bool {
+        opened.append((url, bundleID))
+        return succeeds
+    }
+    func openApplication(at url: URL) async -> Bool {
+        launchedApps.append(url)
+        return succeeds
+    }
+}
+
+/// Records requests; never starts a process.
+final class FakeScriptRunner: ScriptProcessRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [ScriptRunRequest] = []
+    private var stored = ScriptRunResult(output: "hello\nworld\n", truncated: false, exitCode: 0, signal: nil,
+                                         duration: 0.01, timedOut: false, stopped: false, launchError: nil)
+    var result: ScriptRunResult {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+    var requests: [ScriptRunRequest] { lock.withLock { recorded } }
+    func run(_ request: ScriptRunRequest) async -> ScriptRunResult {
+        lock.withLock {
+            recorded.append(request)
+            return stored
+        }
+    }
+}
+
+@MainActor final class FakeOutputPresenter: ScriptOutputPresenting {
+    var shown: [ScriptRunModel] = []
+    var closed = 0
+    func show(_ model: ScriptRunModel) { shown.append(model) }
+    func closeAll() { closed += 1 }
+}
+
+/// A unique private pasteboard name: tests never touch the user's clipboard.
+func privatePasteboardName() -> NSPasteboard.Name {
+    NSPasteboard.Name("dev.qalm.tests.\(UUID().uuidString)")
+}
+
+/// A temp directory owned by the current user (symlinks resolved), removed by the caller.
+func makeTempDirectory() throws -> URL {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("qalm-launcher-tests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+    // realpath, not resolvingSymlinksInPath: the latter keeps /var instead of /private/var.
+    guard let resolved = realpath(url.path, nil) else { return url }
+    defer { free(resolved) }
+    return URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
+}
+
+/// Writes a script with the given permissions.
+@discardableResult
+func writeScript(_ text: String, named name: String, in folder: URL, permissions: Int = 0o700) throws -> URL {
+    let url = folder.appendingPathComponent(name)
+    try Data(text.utf8).write(to: url)
+    try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
+    return url
+}
+
+@MainActor func command(_ text: String, host: (any CommandBarHosting)? = nil,
+                        targetApp: NSRunningApplication? = nil) -> CommandContext {
+    CommandContext(query: CommandQuery(text: text, sequence: 1), host: host ?? MockHost(), targetApp: targetApp)
+}
 
 @MainActor final class MockFileSearch: FileSearching {
     var searchHits: [FileHit] = []
@@ -26,25 +134,6 @@ import QalmCore
     }
 }
 
-@MainActor final class MockConfirm: ConfirmationPresenting {
-    var answer = false
-    var requests: [ConfirmationRequest] = []
-    func confirm(_ request: ConfirmationRequest) async -> Bool {
-        requests.append(request)
-        return answer
-    }
-}
-
-@MainActor final class MockPermissions: PermissionChecking {
-    var statuses: [Permission: PermissionStatus] = [:]
-    func status(_ permission: Permission) -> PermissionStatus { statuses[permission] ?? .granted }
-    func request(_ permission: Permission) {}
-    func openSystemSettings(for permission: Permission) {}
-    func observe(_ onChange: @escaping @MainActor (Permission, PermissionStatus) -> Void) -> ObservationToken {
-        ObservationToken {}
-    }
-}
-
 @MainActor final class MockKeystrokes: KeystrokePosting {
     var posted: [SyntheticKeystroke] = []
     var error: (any Error)?
@@ -65,27 +154,6 @@ import QalmCore
     func unregister(providerID: String) {}
     func show(prefill: String?) { isVisible = true }
     func hide() { isVisible = false; hideCount += 1 }
-}
-
-@MainActor final class MockScripts: ScriptRunning {
-    var outcomes: [String: ScriptOutcome] = [:]
-    var ran: [String] = []
-    func run(_ source: String) -> ScriptOutcome {
-        ran.append(source)
-        return outcomes[source] ?? .ok("")
-    }
-}
-
-@MainActor final class MockProcesses: ProcessLaunching {
-    var launched: [(String, [String])] = []
-    func launch(_ path: String, arguments: [String]) throws { launched.append((path, arguments)) }
-}
-
-@MainActor final class MockNotifier: UserNotifying {
-    var reports: [(title: String, message: String, permission: Permission?)] = []
-    func report(title: String, message: String, settingsFor permission: Permission?) {
-        reports.append((title, message, permission))
-    }
 }
 
 @MainActor final class MockPrompter: NamePrompting {

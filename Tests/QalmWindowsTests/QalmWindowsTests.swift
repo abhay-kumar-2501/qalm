@@ -191,8 +191,9 @@ import Testing
         #expect(frame(.leftHalf, v, step: 3) == rect(0, 37, 735, 849))
         #expect(frame(.rightHalf, v, step: 1) == rect(490, 37, 980, 849))
         #expect(frame(.rightHalf, v, step: 2) == rect(980, 37, 490, 849))
-        #expect(frame(.topHalf, v, step: 1) == rect(0, 37, 1470, 566))
-        #expect(frame(.bottomHalf, v, step: 2) == rect(0, 603, 1470, 283))
+        // Top and bottom are always the half, whatever the step (spec 2.6).
+        #expect(frame(.topHalf, v, step: 1) == rect(0, 37, 1470, 425))
+        #expect(frame(.bottomHalf, v, step: 2) == rect(0, 462, 1470, 424))
     }
 
     @Test func centerClampsOversizedWindow() {
@@ -297,5 +298,7 @@ import Testing
         #expect(SnapGeometry.cycleStep(action: .leftHalf, previous: (.leftHalf, 0, f),
                                        current: f.offsetBy(dx: 40, dy: 0)) == 0)
         #expect(SnapGeometry.cycleStep(action: .maximize, previous: (.maximize, 0, f), current: f) == 0)
+        #expect(SnapGeometry.cycleStep(action: .topHalf, previous: (.topHalf, 0, f), current: f) == 0)
+        #expect(SnapGeometry.cycleStep(action: .bottomHalf, previous: (.bottomHalf, 1, f), current: f) == 0)
     }
 }
