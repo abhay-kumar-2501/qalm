@@ -178,6 +178,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         config.quietInFocus = context.settings.get(.islandQuietInFocus)
         config.focusActive = sources.focusActive
         config.disabledKinds = Set(ActivityKind.allCases).subtracting(enabledKinds)
+        config.visibleSurfaces = context.activities.visibleSurfaces
         return config
     }
 
@@ -240,6 +241,10 @@ public struct IslandDiagnostics: Sendable, Equatable {
         case .expired(let id):
             notifiedUrgent.remove(id)
             arbiter.expire(id: id, now: now)
+        case .surfaceChanged:
+            // No echo (rule 8): what is showing for that kind goes, and comes back when it closes
+            // only if it is ongoing (a suppressed transient is not replayed).
+            arbiter.update(config: makeConfig(), now: now)
         }
         render()
     }

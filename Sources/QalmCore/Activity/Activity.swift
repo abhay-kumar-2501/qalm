@@ -84,6 +84,20 @@ public struct Activity: Sendable, Identifiable {
     func end(id: String)
     var current: [Activity] { get }
     func observe(_ onChange: @escaping @MainActor (ActivityEvent) -> Void) -> ObservationToken
+
+    /// No echo (6.4 rule 8): a feature says its own surface for `kind` (Claude's chat panel, the
+    /// clipboard history, the Autopilot task panel) is on screen or gone. `surface` names it, so
+    /// a feature with two surfaces of one kind reports each; the kind counts as visible while
+    /// any of its surfaces is. Observers get `.surfaceChanged` when a kind's visibility flips.
+    /// Default: does nothing.
+    func setSurface(_ surface: String, of kind: ActivityKind, visible: Bool)
+    /// Kinds with a surface on screen now. Default: none.
+    var visibleSurfaces: Set<ActivityKind> { get }
+}
+
+public extension ActivityPosting {
+    func setSurface(_ surface: String, of kind: ActivityKind, visible: Bool) {}
+    var visibleSurfaces: Set<ActivityKind> { [] }
 }
 
 public enum ActivityEvent: Sendable {
@@ -93,4 +107,7 @@ public enum ActivityEvent: Sendable {
     /// A transient's time ran out on the bus's own clock (nobody called `end(id:)`). The Island
     /// times transients itself, so it may ignore this for ones it is still showing or queueing.
     case expired(id: String)
+    /// A feature's own surface for `kind` appeared or went (`setSurface(_:of:visible:)`): while
+    /// it is visible the Island does not echo that kind's activities.
+    case surfaceChanged(ActivityKind, visible: Bool)
 }

@@ -44,10 +44,12 @@ struct IslandArbiter {
         var focusActive = false
         /// Kinds switched off in Settings (`island.kind.<kind>` false).
         var disabledKinds: Set<ActivityKind> = []
-        /// No-echo hook (rule 8): true while the activity's own surface is visible (the Claude chat
-        /// panel, the clipboard history panel, Qalm's own audio control). Evaluated at post time
-        /// for transients and whenever the presentation is computed for ongoing activities.
-        var isSurfaceVisible: (Activity) -> Bool = { _ in false }
+        /// No echo (rule 8): kinds whose own surface is on screen (`ActivityPosting.visibleSurfaces`:
+        /// the Claude chat panel, the clipboard history, the Autopilot task panel). Applied at post
+        /// time for transients and whenever the presentation is computed for ongoing activities.
+        var visibleSurfaces: Set<ActivityKind> = []
+
+        func isSurfaceVisible(_ activity: Activity) -> Bool { visibleSurfaces.contains(activity.kind) }
     }
 
     private struct Ongoing {

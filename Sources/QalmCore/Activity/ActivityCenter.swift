@@ -37,6 +37,8 @@ import Foundation
 @MainActor public final class ActivityCenter: ActivityPosting {
     private var activities: [Activity] = []
     private var expiries: [String: ObservationToken] = [:]
+    /// Visible surfaces by name (no echo, 6.4 rule 8).
+    private var surfaces: [String: ActivityKind] = [:]
     private let observers = ObserverList<(ActivityEvent) -> Void>()
     private let scheduler: any OneShotScheduling
 
@@ -81,6 +83,18 @@ import Foundation
     public func observe(_ onChange: @escaping @MainActor (ActivityEvent) -> Void) -> ObservationToken {
         observers.add(onChange)
     }
+
+    /// Kept while nobody listens too (it is one small dictionary), so an Island switched on later
+    /// starts with the right suppression.
+    public func setSurface(_ surface: String, of kind: ActivityKind, visible: Bool) {
+        let before = visibleSurfaces.contains(kind)
+        if visible { surfaces[surface] = kind } else if surfaces[surface] == kind { surfaces.removeValue(forKey: surface) }
+        let after = visibleSurfaces.contains(kind)
+        guard before != after, !observers.isEmpty else { return }
+        observers.all.forEach { $0(.surfaceChanged(kind, visible: after)) }
+    }
+
+    public var visibleSurfaces: Set<ActivityKind> { Set(surfaces.values) }
 
     private func expire(_ id: String) {
         expiries.removeValue(forKey: id)

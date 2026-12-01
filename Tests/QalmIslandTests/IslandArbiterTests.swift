@@ -290,7 +290,7 @@ func at(_ seconds: Double) -> Date { t0.addingTimeInterval(seconds) }
 
     @Test func noEchoWhileTheSurfaceIsVisible() {
         var config = IslandArbiter.Config()
-        config.isSurfaceVisible = { $0.kind == .clipboard || $0.kind == .claude }
+        config.visibleSurfaces = [.clipboard, .claude]
         var arbiter = IslandArbiter(config: config)
         arbiter.post(clipboard, now: at(0))
         arbiter.post(islandActivity("claude.streaming", .claude, .ongoing), now: at(0))
