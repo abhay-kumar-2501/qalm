@@ -126,3 +126,58 @@ import Testing
         #expect(hub.historyCapacity("not.there") == 0)
     }
 }
+
+/// A hardware hook the test fires by hand.
+@MainActor final class ManualHardware: HardwareChangeObserving {
+    private var handlers: [UUID: @MainActor (Set<HardwareChange>) -> Void] = [:]
+    var count: Int { handlers.count }
+    func observe(_ onChange: @escaping @MainActor (Set<HardwareChange>) -> Void) -> ObservationToken {
+        let id = UUID()
+        handlers[id] = onChange
+        return ObservationToken { [weak self] in MainActor.assumeIsolated { _ = self?.handlers.removeValue(forKey: id) } }
+    }
+    func fire(_ change: HardwareChange) { handlers.values.forEach { $0([change]) } }
+}
+
+@MainActor @Suite struct HubHardwareChangeTests {
+    @Test func aNewDisplayIsDiscoveredAndKeptMetricsKeepTheirHistory() {
+        let f = HubFixture()
+        let hardware = ManualHardware()
+        let displays = Counter()
+        let hasExternal = Counter()
+        let factories = [
+            ProbeFactory(PublicProbe.self) { _ in
+                displays.increment()
+                var ids: [MetricID] = ["display.brightness"]
+                if hasExternal.count > 0 { ids.append("display.external.count") }
+                return PublicProbe(descriptors: ids.map { descriptor($0) }) { ids.map { MetricReading.number($0, 50) } }
+            },
+        ]
+        let directory = f.directory
+        let hub = LiveSensorHub(power: f.power, settings: f.settings, log: Log(), factories: factories,
+                                executor: InlineExecutor(), timers: f.timers,
+                                quarantine: { Quarantine(directory: directory, build: "25F84") },
+                                clock: f.clock.closure, force: NoTrackpadForce(), hardware: hardware)
+        #expect(hardware.count == 1)
+        var catalogChanges = 0
+        let watch = hub.observeCatalog { catalogChanges += 1 }
+        let token = hub.subscribe(["display.brightness", "display.external.count"], demand: .live) { _ in }
+        f.timers.fire(interval: 1)
+        let before = hub.history("display.brightness").count
+        #expect(before > 0)
+        #expect(hub.descriptor("display.external.count") == nil)
+
+        hasExternal.increment()
+        hardware.fire(.displays)
+        #expect(displays.count == 2)
+        #expect(hub.descriptor("display.external.count") != nil)
+        #expect(hub.history("display.brightness").count >= before)
+        #expect(hub.latest("display.brightness") != nil)
+        #expect(catalogChanges == 1)
+        #expect(hub.timerIntervals[.live] == 1)   // the live subscription carried over
+        token.cancel()
+        watch.cancel()
+        hub.shutDown()
+        #expect(hardware.count == 0)
+    }
+}

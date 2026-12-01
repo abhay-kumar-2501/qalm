@@ -90,6 +90,17 @@ struct HistoryRing: Sendable {
 
     func removeAll() { rings.removeAll() }
 
+    /// Drops the rings of metrics not in `ids` (vector elements follow their metric).
+    func retain(_ ids: Set<MetricID>) {
+        rings = rings.filter { key, _ in
+            let raw = key.rawValue
+            if let bracket = raw.firstIndex(of: "["), raw.hasSuffix("]") {
+                return ids.contains(MetricID(String(raw[..<bracket])))
+            }
+            return ids.contains(key)
+        }
+    }
+
     var bytes: Int { rings.values.reduce(0) { $0 + $1.bytes } }
     var bufferCount: Int { rings.count }
 
