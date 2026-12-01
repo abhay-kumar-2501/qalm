@@ -180,12 +180,13 @@ import Testing
         let entries = [ScaleText.LogEntry(name: "Tea, loose", grams: 12.34, date: Date(timeIntervalSince1970: 0)),
                        ScaleText.LogEntry(name: "He said \"hi\"", grams: 5, date: Date(timeIntervalSince1970: 60))]
         let csv = ScaleText.csv(entries, dateFormatter: { String(Int($0.timeIntervalSince1970)) })
-        #expect(csv == "name,grams,time\n\"Tea, loose\",12.3,0\n\"He said \"\"hi\"\"\",5.0,60\n")
+        #expect(csv == "name,grams,time,plus_minus,calibrated\n\"Tea, loose\",12.3,0,,no\n\"He said \"\"hi\"\"\",5.0,60,,no\n")
     }
 
     @Test func unitToggleCycles() {
         #expect(ScaleUnit.grams.next == .ounces)
-        #expect(ScaleUnit.ounces.next == .grams)
+        #expect(ScaleUnit.ounces.next == .carats)
+        #expect(ScaleUnit.carats.next == .grams)
     }
 }
 
