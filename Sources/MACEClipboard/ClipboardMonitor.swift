@@ -60,18 +60,13 @@ import MACECore
         invalidateTimer()
         guard isRunning, !power.isScreenAsleepOrLocked else { return }
         let interval = Self.interval(source: power.source, lowPower: power.isLowPowerMode)
-        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
-        }
-        timer.tolerance = interval * 0.2
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        timer = ActiveTimers.schedule(interval: interval, tolerance: interval * 0.2) { [weak self] in self?.tick() }
         scheduledInterval = interval
         tick()   // catches a change that happened while the timer was stopped
     }
 
     private func invalidateTimer() {
-        timer?.invalidate()
+        ActiveTimers.invalidate(timer)
         timer = nil
         scheduledInterval = nil
     }

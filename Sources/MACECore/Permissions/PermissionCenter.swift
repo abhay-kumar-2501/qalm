@@ -98,14 +98,9 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
     private func updatePolling(observerCount: Int) {
         if observerCount > 0, pollTimer == nil {
             for p in Permission.allCases { lastStatus[p] = status(p) }
-            let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.poll() }
-            }
-            timer.tolerance = 0.2
-            RunLoop.main.add(timer, forMode: .common)
-            pollTimer = timer
+            pollTimer = ActiveTimers.schedule(interval: 1.0, tolerance: 0.2) { [weak self] in self?.poll() }
         } else if observerCount == 0 {
-            pollTimer?.invalidate()
+            ActiveTimers.invalidate(pollTimer)
             pollTimer = nil
         }
     }

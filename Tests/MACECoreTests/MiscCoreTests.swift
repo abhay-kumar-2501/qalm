@@ -99,3 +99,16 @@ import Testing
         #expect(a !== a2)   // evicted and reloaded
     }
 }
+
+@MainActor @Suite struct ActiveTimersTests {
+    @Test func countsScheduleAndInvalidateOnce() {
+        let before = ActiveTimers.count
+        let timer = ActiveTimers.schedule(interval: 60, tolerance: 6) {}
+        #expect(ActiveTimers.count == before + 1)
+        ActiveTimers.invalidate(timer)
+        ActiveTimers.invalidate(timer)   // second call is a no-op
+        ActiveTimers.invalidate(nil)
+        #expect(ActiveTimers.count == before)
+        #expect(!timer.isValid)
+    }
+}

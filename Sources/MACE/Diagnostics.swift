@@ -34,7 +34,7 @@ private struct DiagnosticsView: View {
                 LabeledContent("Metadata queries running", value: (env.context.fileSearch as? FileSearch).map { "\($0.runningQueryCount)" } ?? "n/a")
                 LabeledContent("Command providers", value: (env.context.commandBar as? CommandBarController).map { "\($0.providerIDs.count)" } ?? "n/a")
                 LabeledContent("Features running", value: FeatureID.allCases.filter { running.contains($0) }.map(\.rawValue).joined(separator: ", "))
-                LabeledContent("Timers", value: "not exposed by Core")
+                LabeledContent("Timers", value: "\(ActiveTimers.count)")
                 LabeledContent("Resident memory", value: Self.residentMemory())
             }
             .formStyle(.grouped)
