@@ -167,3 +167,24 @@ struct IslandIdleGlyphView: View {
         }
     }
 }
+
+// MARK: - Island environment and motion
+
+extension View {
+    /// The root environment of every Island surface: the HUD rendering state, and a pinned dark
+    /// colour scheme. `HUDColor` follows the colour scheme, and the Island must stay dark so it
+    /// merges with the notch whatever the system appearance.
+    func islandEnvironment(_ hud: HUDEnvironment) -> some View {
+        hudEnvironment(hud).environment(\.colorScheme, .dark)
+    }
+
+    /// Finite motion for the primary activity's glyph: one ripple when a new activity takes the
+    /// Island (two rings when urgent), then a bounded breath group. Both come from the HUD kit,
+    /// so Reduce Motion and the breathing setting apply and nothing repeats forever.
+    func islandPresence(_ entry: IslandEntry) -> some View {
+        let urgent = entry.activity.urgency == .urgent
+        let kind: HUDMotion.BreathKind = urgent ? .waiting : (entry.activity.lifetime == .ongoing ? .working : .resting)
+        return hudRipple(trigger: entry.id, rings: urgent ? 2 : 1, tint: entry.activity.glyph.tint)
+            .hudBreath(kind, trigger: entry.id)
+    }
+}

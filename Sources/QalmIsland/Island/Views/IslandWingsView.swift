@@ -40,7 +40,7 @@ struct IslandWingsView: View {
                         if left.role == .badgeDot, let primary = content.presentation.primary {
                             IslandBadgeDot(tint: primary.activity.glyph.tint)
                         } else if let primary = content.presentation.primary {
-                            IslandActivityGlyphView(glyph: primary.activity.glyph)
+                            IslandActivityGlyphView(glyph: primary.activity.glyph).islandPresence(primary)
                         } else {
                             IslandIdleGlyphView(glyph: content.leftGlyph, content: content)
                         }
@@ -73,7 +73,7 @@ struct IslandWingsView: View {
                 if plan.peek, let peek = geometry.peek, let primary = content.presentation.primary {
                     let peekLocal = IslandGeometry.local(peek, in: window)
                     HStack(spacing: 6) {
-                        IslandActivityGlyphView(glyph: primary.activity.glyph)
+                        IslandActivityGlyphView(glyph: primary.activity.glyph).islandPresence(primary)
                         IslandReadoutView(readout: primary.activity.readout, count: primary.count)
                     }
                     .frame(width: peekLocal.width, height: peekLocal.height)
@@ -140,7 +140,7 @@ struct IslandPillView: View {
         let content = display.content
         HStack(spacing: 8) {
             if let primary = content.presentation.primary {
-                IslandActivityGlyphView(glyph: primary.activity.glyph)
+                IslandActivityGlyphView(glyph: primary.activity.glyph).islandPresence(primary)
                 Spacer(minLength: 4)
                 IslandReadoutView(readout: primary.activity.readout, count: primary.count)
                 ForEach(content.presentation.badges) { badge in

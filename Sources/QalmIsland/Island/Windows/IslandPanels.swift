@@ -115,7 +115,7 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
         let trayRoot = IslandTrackingView()
         trayRoot.onEnter = { events.entered(.tray) }
         trayRoot.onExit = { events.exited(.tray) }
-        Self.embed(IslandHostingView(rootView: IslandTrayView(display: display).hudEnvironment(hud)), in: trayRoot)
+        Self.embed(IslandHostingView(rootView: IslandTrayView(display: display).islandEnvironment(hud)), in: trayRoot)
         tray.contentView = trayRoot
 
         if usesPill {
@@ -124,7 +124,7 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
             root.onEnter = { events.entered(.core) }
             root.onExit = { events.exited(.core) }
             root.onClick = { events.clicked() }
-            let host = IslandHostingView(rootView: IslandPillView(display: display).hudEnvironment(hud))
+            let host = IslandHostingView(rootView: IslandPillView(display: display).islandEnvironment(hud))
             Self.embed(host, in: root)
             root.capturesClicks = true
             panel.contentView = root
@@ -139,7 +139,7 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
             core = corePanel
 
             let wingsPanel = IslandPanel(acceptsMouse: false, shadow: false)
-            wingsPanel.contentView = IslandHostingView(rootView: IslandWingsView(display: display).hudEnvironment(hud))
+            wingsPanel.contentView = IslandHostingView(rootView: IslandWingsView(display: display).islandEnvironment(hud))
             wings = wingsPanel
         }
     }
