@@ -219,7 +219,7 @@ public protocol WorkspaceOpening: Sendable {
 public struct SystemWorkspace: WorkspaceOpening {
     public init() {}
 
-    private static var configuration: NSWorkspace.OpenConfiguration {
+    static var openConfiguration: NSWorkspace.OpenConfiguration {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         configuration.addsToRecentItems = false
@@ -247,7 +247,7 @@ public struct SystemWorkspace: WorkspaceOpening {
         guard let url = Self.applicationURL(for: nameOrBundleID) else {
             throw AppleEventError(message: "No app named \(nameOrBundleID) is installed.")
         }
-        _ = try await NSWorkspace.shared.openApplication(at: url, configuration: Self.configuration)
+        _ = try await NSWorkspace.shared.openApplication(at: url, configuration: Self.openConfiguration)
         let bundle = Bundle(url: url)
         let name = (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? url.deletingPathExtension().lastPathComponent
         return OpenedApp(name: name, bundleID: bundle?.bundleIdentifier)
@@ -258,14 +258,14 @@ public struct SystemWorkspace: WorkspaceOpening {
             guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
                 throw AppleEventError(message: "No app with the identifier \(bundleID) is installed.")
             }
-            _ = try await NSWorkspace.shared.open([file], withApplicationAt: appURL, configuration: Self.configuration)
+            _ = try await NSWorkspace.shared.open([file], withApplicationAt: appURL, configuration: Self.openConfiguration)
         } else {
-            _ = try await NSWorkspace.shared.open(file, configuration: Self.configuration)
+            _ = try await NSWorkspace.shared.open(file, configuration: Self.openConfiguration)
         }
     }
 
     public func openURL(_ url: URL) async throws {
-        _ = try await NSWorkspace.shared.open(url, configuration: Self.configuration)
+        _ = try await NSWorkspace.shared.open(url, configuration: Self.openConfiguration)
     }
 
     public func isInstalled(bundleID: String) -> Bool {
