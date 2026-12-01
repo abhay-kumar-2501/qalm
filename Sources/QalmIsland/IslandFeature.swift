@@ -2,21 +2,111 @@ import AppKit
 import QalmCore
 import SwiftUI
 
-/// The Island, menu bar readouts and alerts (spec sections 6 and 8).
+/// The Island, the menu bar readout and the Ambient verbs (spec sections 6 and 8, 10B.3).
 ///
-/// Placeholder from the lead's foundation PR so the package builds and the shell can wire the
-/// feature; owner B replaces the body. Keep the type name: the shell constructs it.
+/// One feature switch (`feature.island.enabled`) covers all of it; `island.visible` hides the
+/// Island alone so the readout can run without it. With the Island hidden or the feature off no
+/// Island window, listener, sensor subscription or one-shot exists (6.6 item 13).
 @MainActor public final class IslandFeature: FeatureModule {
     public static let id: FeatureID = .island
+
+    /// Seams for tests: no real windows, notifications or system observers.
+    struct Dependencies {
+        var island: IslandController.Dependencies
+        var makeReadout: @MainActor (AppContext) -> MenuBarReadoutController?
+
+        @MainActor static func live() -> Dependencies {
+            Dependencies(
+                island: IslandController.Dependencies(scheduler: RunLoopScheduler(), clock: { Date() },
+                                                      notifier: IslandSystemNotifier(), system: LiveIslandSystem(),
+                                                      surfaces: IslandWindowSurfaceFactory()),
+                makeReadout: { MenuBarReadoutController(context: $0) })
+        }
+    }
+
     private let context: AppContext
+    private let deps: Dependencies
+    private var started = false
+    private var readout: MenuBarReadoutController?
+    private var island: IslandController?
+    private var visibleToken: ObservationToken?
+    private var alerts: IslandAlerts?
+    /// The readout's text while it has moved to the Island; kept across Island restarts.
+    private var fallbackText: String?
 
     public init(context: AppContext) {
         self.context = context
+        deps = .live()
     }
 
-    public func start() {}
-    public func stop() {}
+    init(context: AppContext, dependencies: Dependencies) {
+        self.context = context
+        deps = dependencies
+    }
+
+    public func start() {
+        guard !started else { return }
+        started = true
+
+        let alerts = IslandAlerts(activities: context.activities, notifier: deps.island.notifier,
+                                  islandIsShowing: { [weak self] in self?.island?.isShowing ?? false })
+        self.alerts = alerts
+        alerts.verbs().forEach(context.verbs.register)
+
+        if let readout = deps.makeReadout(context) {
+            readout.onIslandFallback = { [weak self] text in
+                self?.fallbackText = text
+                self?.island?.fallbackText = text
+            }
+            readout.start()
+            self.readout = readout
+        }
+
+        visibleToken = context.settings.observe(.islandVisible) { [weak self] visible in
+            guard let self, self.started else { return }
+            if visible { self.startIsland() } else { self.stopIsland() }
+        }
+        if context.settings.get(.islandVisible) { startIsland() }
+    }
+
+    public func stop() {
+        guard started else { return }
+        started = false
+        visibleToken = nil
+        stopIsland()
+        readout?.onIslandFallback = nil
+        readout?.stop()
+        readout = nil
+        fallbackText = nil
+        context.verbs.unregisterAll(for: .island)
+        alerts = nil
+    }
+
+    private func startIsland() {
+        guard island == nil else { return }
+        let controller = IslandController(context: context, dependencies: deps.island)
+        controller.fallbackText = fallbackText
+        island = controller
+        controller.start()
+    }
+
+    private func stopIsland() {
+        island?.stop()
+        island = nil
+    }
+
+    /// Diagnostics (debug builds): Island windows on screen and listeners installed.
+    public var diagnostics: IslandDiagnostics { island?.diagnostics ?? .off }
+
+    var controller: IslandController? { island }
+
     public var commandProviders: [any CommandProvider] { [] }
-    public func makeSettingsView() -> AnyView? { nil }
-    public func menuItems() -> [NSMenuItem] { [] }
+
+    public func makeSettingsView() -> AnyView? {
+        let readoutSection = readout?.makeSettingsSection()
+            ?? MenuBarReadoutController(context: context, scheduler: deps.island.scheduler).makeSettingsSection()
+        return AnyView(IslandMenuBarSettingsView(context: context, readoutSection: readoutSection))
+    }
+
+    public func menuItems() -> [NSMenuItem] { readout?.fallbackMenuItems ?? [] }
 }
