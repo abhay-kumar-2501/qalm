@@ -83,7 +83,7 @@ import QalmCore
     /// The shell's initializer: the real probes on the "dev.qalm.sensors" queue, the quarantine
     /// file in `directory` (pass `context.settingsDirectory`), next to `settings.json`.
     public convenience init(power: any PowerStateProviding, settings: any SettingsStoring, log: Log,
-                            directory: URL = SettingsStore.defaultDirectory) {
+                            directory: URL) {
         let queue = DispatchQueue(label: "dev.qalm.sensors", qos: .utility)
         self.init(power: power, settings: settings, log: log,
                   factories: ProbeRegistry.all,

@@ -56,8 +56,7 @@ struct SettingsRoot: View {
         case .appearance: AppearancePane(env: env)
         case .shortcuts: ShortcutsPane(env: env, model: shortcuts)
         case .claude: ClaudePane(env: env, permissions: permissions, featureView: featureViews[.claude])
-        case .telemetry: TelemetryPane(env: env, featureView: featureViews[.telemetry])
-        case .about: AboutPane()
+        case .about: AboutPane(dataDirectory: env.context.settingsDirectory)
         default:
             if let id = pane.feature, let view = featureViews[id] {
                 if Self.v1Features.contains(id) {
@@ -112,29 +111,6 @@ struct FeaturePlaceholderPane: View {
             }
         }
         .formStyle(.grouped)
-    }
-}
-
-/// Settings > Telemetry (spec 11.1): the feature's own pane (dashboard window level, charge
-/// advisor) and the shell's "keep history in the background" switch, which the hub reads.
-struct TelemetryPane: View {
-    let env: ShellEnvironment
-    let featureView: AnyView?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if let featureView { featureView }
-            Form {
-                Section("History") {
-                    SettingToggle(title: "Keep history in the background",
-                                  detail: "On: the dashboard opens with the last 10 minutes of the core readings already drawn, sampled every 5 seconds and kept in memory only. Off: history starts when the dashboard opens.",
-                                  key: .telemetryKeepHistory, settings: env.context.settings)
-                }
-            }
-            .formStyle(.grouped)
-            .frame(height: featureView == nil ? nil : 150)
-            .scrollDisabled(featureView != nil)
-        }
     }
 }
 
@@ -370,6 +346,8 @@ struct AppearancePreviewCard: View {
 }
 
 struct AboutPane: View {
+    let dataDirectory: URL
+
     private var version: String {
         let info = Bundle.main.infoDictionary
         let short = info?["CFBundleShortVersionString"] as? String ?? "dev"
@@ -385,7 +363,7 @@ struct AboutPane: View {
             Section("Where qalm keeps things") {
                 LabeledContent("Settings and history", value: "~/Library/Application Support/qalm/")
                 LabeledContent("API key", value: "Login Keychain, service dev.qalm.qalm")
-                Button("Reveal Data Folder") { Self.revealDataFolder() }
+                Button("Reveal Data Folder") { Self.revealDataFolder(dataDirectory) }
             }
             Section("Complete removal") {
                 Text("""
@@ -402,8 +380,8 @@ struct AboutPane: View {
         .formStyle(.grouped)
     }
 
-    private static func revealDataFolder() {
-        let folder = SettingsStore.defaultDirectory
+    private static func revealDataFolder(_ directory: URL) {
+        let folder = directory
         if FileManager.default.fileExists(atPath: folder.path) {
             NSWorkspace.shared.activateFileViewerSelecting([folder])
         } else {

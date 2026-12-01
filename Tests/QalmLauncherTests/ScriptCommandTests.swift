@@ -93,9 +93,10 @@ import Testing
     @Test func foldersSettingAddsToTheDefaultFolder() {
         let settings = FakeSettings()
         settings.set(.launcherScriptFolders, ["~/bin/scripts", "/opt/s", "/opt/s/"])
-        let folders = ScriptCatalog.folders(settings: settings).map(\.path)
-        #expect(folders.first == ScriptCatalog.defaultFolder.path)
-        #expect(folders.first?.hasSuffix("qalm/Scripts") == true)
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("qalm-\(UUID().uuidString)", isDirectory: true)
+        let folders = ScriptCatalog.folders(settings: settings, settingsDirectory: base).map(\.path)
+        #expect(folders.first == ScriptCatalog.defaultFolder(in: base).path)
+        #expect(folders.first?.hasSuffix("Scripts") == true)
         #expect(folders.contains((("~/bin/scripts") as NSString).expandingTildeInPath))
         #expect(folders.filter { $0 == "/opt/s" }.count == 1)
     }

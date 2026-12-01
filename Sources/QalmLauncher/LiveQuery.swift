@@ -193,8 +193,7 @@ enum LiveQueryParser {
     @ObservationIgnored private let fileURL: URL
     @ObservationIgnored private let log: Log
 
-    init(fileURL: URL = SettingsStore.defaultDirectory.appendingPathComponent("live-queries.json"),
-         log: Log = Log()) {
+    init(fileURL: URL, log: Log = Log()) {
         self.fileURL = fileURL
         self.log = log
         load()

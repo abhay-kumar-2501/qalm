@@ -31,7 +31,7 @@ import UniformTypeIdentifiers
 
     public init(context: AppContext) {
         self.context = context
-        self.logLocation = TaskLogLocation()
+        self.logLocation = TaskLogLocation(baseDirectory: context.settingsDirectory)
         context.hotkeys.declare(
             HotkeyDescriptor(id: Self.panelHotkey, title: "Autopilot task panel", feature: .autopilot,
                              defaultCombo: KeyCombo(keyCode: KeyCode.p, modifiers: [.control, .option])),

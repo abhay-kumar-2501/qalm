@@ -86,14 +86,14 @@ public struct AuditStore: Sendable {
     /// Old logs leave by the Trash: the isolation rules forbid deleting from an Autopilot target.
     public var trash: @Sendable (URL) throws -> Void
 
-    public init(root: URL = AuditStore.defaultRoot, trash: @escaping @Sendable (URL) throws -> Void = FileUndoPerformer.liveTrash) {
+    public init(root: URL, trash: @escaping @Sendable (URL) throws -> Void = FileUndoPerformer.liveTrash) {
         self.root = root
         self.trash = trash
     }
 
     /// `~/Library/Application Support/qalm/Autopilot/tasks`.
-    public static var defaultRoot: URL {
-        SettingsStore.defaultDirectory.appendingPathComponent("Autopilot/tasks", isDirectory: true)
+    public static func root(in settingsDirectory: URL) -> URL {
+        settingsDirectory.appendingPathComponent("Autopilot/tasks", isDirectory: true)
     }
 
     public func log(for id: TaskID, now: @escaping @Sendable () -> Date = Date.init) -> AuditLog {

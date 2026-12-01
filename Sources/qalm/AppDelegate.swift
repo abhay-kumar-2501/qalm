@@ -42,10 +42,11 @@ import UserNotifications
     #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let settingsExisted = FileManager.default.fileExists(
-            atPath: SettingsStore.defaultDirectory.appendingPathComponent("settings.json").path)
         let context = AppContext.live()
         self.context = context
+        // Saves are debounced, so nothing has written settings.json yet: this still tells a first launch.
+        let settingsExisted = FileManager.default.fileExists(
+            atPath: context.settingsDirectory.appendingPathComponent("settings.json").path)
 
         // v1 -> v2 bindings (spec 2.8), before any feature declares a hotkey.
         let migration = HotkeyMigration.migrateIfNeeded(
@@ -174,7 +175,8 @@ import UserNotifications
         guard let context, enabled != (sensorHub != nil) else { return }
         let swap = { [self] in
             if enabled {
-                let hub = LiveSensorHub(power: context.power, settings: context.settings, log: context.log)
+                let hub = LiveSensorHub(power: context.power, settings: context.settings, log: context.log,
+                                        directory: context.settingsDirectory)
                 sensorHub = hub
                 context.sensors = hub
                 context.force = hub.force
