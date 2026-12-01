@@ -102,18 +102,69 @@ public enum MetricPresentation {
     }
 }
 
-/// min, average and maximum of a series.
+/// Statistics of a series (spec 7, block 4): minimum, average, maximum, population standard
+/// deviation, least-squares slope per minute and a histogram. Non-finite samples are ignored.
 public struct SeriesStats: Sendable, Equatable {
     public let min: Double
     public let average: Double
     public let max: Double
+    /// Population standard deviation (σ) of the finite values.
+    public let standardDeviation: Double
+    /// Least-squares slope of value over time, in units per minute; nil with fewer than two
+    /// samples or when every sample has the same date.
+    public let slope: Double?
+    /// Number of finite samples.
+    public let count: Int
+    private let values: [Double]
 
     public init?(_ samples: [MetricSample]) {
-        let values = samples.map(\.value).filter(\.isFinite)
+        let finite = samples.filter(\.value.isFinite)
+        let values = finite.map(\.value)
         guard let lo = values.min(), let hi = values.max() else { return nil }
+        self.values = values
+        count = values.count
         min = lo
         max = hi
-        average = values.reduce(0, +) / Double(values.count)
+        let mean = values.reduce(0, +) / Double(values.count)
+        average = mean
+        standardDeviation = (values.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(values.count)).squareRoot()
+        slope = Self.leastSquaresSlope(finite)
+    }
+
+    /// Slope of the least-squares line through `(minutes since the first sample, value)`.
+    static func leastSquaresSlope(_ samples: [MetricSample]) -> Double? {
+        guard samples.count > 1, let origin = samples.first?.date else { return nil }
+        let xs = samples.map { $0.date.timeIntervalSince(origin) / 60 }
+        let ys = samples.map(\.value)
+        let n = Double(samples.count)
+        let mx = xs.reduce(0, +) / n, my = ys.reduce(0, +) / n
+        var sxy = 0.0, sxx = 0.0
+        for (x, y) in zip(xs, ys) {
+            sxy += (x - mx) * (y - my)
+            sxx += (x - mx) * (x - mx)
+        }
+        guard sxx > 0 else { return nil }
+        return sxy / sxx
+    }
+
+    /// Counts of the values in `bins` equal-width bins across `min...max` (the maximum falls in
+    /// the last bin). A flat series puts every value in the middle bin. Empty for `bins < 1`.
+    public func histogram(bins: Int) -> [Int] {
+        guard bins > 0 else { return [] }
+        var counts = Array(repeating: 0, count: bins)
+        for value in values {
+            if let index = bin(of: value, bins: bins) { counts[index] += 1 }
+        }
+        return counts
+    }
+
+    /// The bin of `histogram(bins:)` that holds `value`, clamped to the ends; nil when the value is
+    /// not finite or `bins < 1`.
+    public func bin(of value: Double, bins: Int) -> Int? {
+        guard bins > 0, value.isFinite else { return nil }
+        guard max > min else { return bins / 2 }
+        let index = Int(((value - min) / (max - min) * Double(bins)).rounded(.down))
+        return Swift.min(Swift.max(index, 0), bins - 1)
     }
 }
 
