@@ -194,10 +194,10 @@ struct ShortcutRow: View {
             }
             if let rejection = model.rejections[row.id] {
                 Label("Not changed. \(rejection)", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(HUDColor.caution)
+                    .font(.caption).foregroundStyle(Color.orange)
             } else if let note = Self.note(for: row.state) {
                 Label(note.text, systemImage: note.symbol)
-                    .font(.caption).foregroundStyle(note.isProblem ? HUDColor.caution : Color.secondary)
+                    .font(.caption).foregroundStyle(note.isProblem ? Color.orange : Color.secondary)
             }
             if !passthrough.isEmpty {
                 Text("Passed through in " + passthrough.map(AppNames.name(for:)).joined(separator: ", ") + ".")

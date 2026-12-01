@@ -121,24 +121,24 @@ import Testing
 // MARK: Views
 
 @MainActor @Suite struct ViewSmokeTests {
-    private func size<V: View>(_ view: V, rendering: HUDRendering = .standard, width: CGFloat = 520) -> NSSize {
-        let host = NSHostingView(rootView: view.environment(\.hudRendering, rendering).frame(width: width))
+    private func size<V: View>(_ view: V, width: CGFloat = 520) -> NSSize {
+        let host = NSHostingView(rootView: view.frame(width: width))
         host.frame = NSRect(x: 0, y: 0, width: width, height: 800)
         host.layoutSubtreeIfNeeded()
         return host.fittingSize
     }
 
-    private static let highContrast = HUDRendering(accessibility: HUDAccessibility(reduceMotion: true, increaseContrast: true,
-                                                                                    reduceTransparency: true, differentiateWithoutColor: true))
+    /// The narrowest width a plan card or request is shown at.
+    private static let narrow: CGFloat = 400
 
     @Test func planCardRendersWithAndWithoutAPlanInEveryAccessibilityMode() {
         let task = Snap.task(.awaitingStart, plan: Snap.plan([Snap.step(1, "Find files", app: "com.apple.finder"),
                                                               Snap.step(2, "Trash the old ones", tier: .accessibility, effect: .destructive, asks: true)],
                                                              maxEffect: .destructive))
-        for mode in [HUDRendering.standard, Self.highContrast] {
+        for width in [CGFloat(520), Self.narrow] {
             var draft = task.instruction
             let view = PlanCardView(task: task, draft: Binding(get: { draft }, set: { draft = $0 }), onStart: {}, onRevise: { _ in }, onDiscard: {})
-            #expect(size(view, rendering: mode).height > 150)
+            #expect(size(view, width: width).height > 150)
         }
         var draft = ""
         let planning = PlanCardView(task: Snap.task(.planning), draft: Binding(get: { draft }, set: { draft = $0 }), onStart: {}, onRevise: { _ in }, onDiscard: {})
@@ -152,7 +152,7 @@ import Testing
                                                   tainted: true, flaggedProvenance: ["a@b.co"])
             let view = PendingRequestView(task: Snap.task(.awaitingUser(reason), pending: request), request: request, onResponse: { _ in }, onAnswer: { _ in })
             #expect(size(view).height > 100, "\(reason)")
-            #expect(size(view, rendering: Self.highContrast).height > 100, "\(reason)")
+            #expect(size(view, width: Self.narrow).height > 100, "\(reason)")
         }
     }
 

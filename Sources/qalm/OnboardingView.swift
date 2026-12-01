@@ -110,15 +110,13 @@ struct OnboardingView: View {
             if conflicts > 0 {
                 Label("\(conflicts) shortcut\(conflicts == 1 ? "" : "s") clash with something on this Mac and \(conflicts == 1 ? "is" : "are") switched off. Change \(conflicts == 1 ? "it" : "them") in Settings > Shortcuts.",
                       systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(HUDColor.caution)
+                    .foregroundStyle(.orange)
             } else {
                 Text("No clashes found on this Mac. You can change any of them in Settings > Shortcuts, and see this sheet again from the menu bar (Shortcuts…) or by typing “keys” in the command bar.")
                     .foregroundStyle(.secondary)
             }
             CheatSheetView(model: cheatSheet)
-                .padding(HUDMetrics.cardPadding)
-                .background(HUDColor.panel, in: RoundedRectangle(cornerRadius: HUDMetrics.radiusCard, style: .continuous))
-                .hudEnvironment(env.context.hud)
+                .nativeCard()
         }
     }
 

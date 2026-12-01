@@ -96,7 +96,7 @@ import SwiftUI
     public var commandProviders: [any CommandProvider] { provider.map { [$0] } ?? [] }
 
     public func makeSettingsView() -> AnyView? {
-        AnyView(WindowsSettingsView(store: layoutStore).hudEnvironment(context.hud))
+        AnyView(WindowsSettingsView(store: layoutStore))
     }
 
     public func menuItems() -> [NSMenuItem] { [] }
