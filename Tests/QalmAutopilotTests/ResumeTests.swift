@@ -68,26 +68,79 @@ struct ScenarioMakeFolderTool: AutopilotTool {
     }
 }
 
-/// `files_move` or `files_rename`: one journaled change per item, checkable (not idempotent).
-struct ScenarioChangeTool: AutopilotTool {
-    enum Kind { case move, rename }
-    let kind: Kind
-    var name: String { kind == .move ? "files_move" : "files_rename" }
-    let description = "Move or rename files."
+/// `files_zip`: the zip's inverse journaled ahead of an awaited effect (as ditto runs).
+struct ScenarioZipTool: AutopilotTool {
+    let name = "files_zip"
+    let description = "Compress a folder."
     let inputSchema: JSON = ["type": "object", "properties": [:], "required": [], "additionalProperties": false]
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.localReversible
+    let made: MoveCounter
+
+    func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput {
+        guard let target = input["target"]?.stringValue.map({ URL(fileURLWithPath: $0) }) else { return .error("no target") }
+        do {
+            try await scope.journal.journaledAsync(.created(target)) {
+                await Task.yield()
+                try Data("PK zip".utf8).write(to: target)
+            }
+            made.add(target.path)
+            return AutopilotToolOutput(content: JSON.object(["zip": .string(target.path)]).encodedString)
+        } catch {
+            return .error("ZIP_FAILED: \(error.localizedDescription)")
+        }
+    }
+}
+
+/// `files_move`, `files_rename` or `files_trash`: one journaled change per item, checkable (not
+/// idempotent). Trash moves into a Trash folder outside the root, journaled with
+/// `journaledTrash` (original first, the Trash URL once applied).
+struct ScenarioChangeTool: AutopilotTool {
+    enum Kind { case move, rename, trash }
+    let kind: Kind
+    var trashFolder: URL?
+    var name: String { kind == .move ? "files_move" : kind == .rename ? "files_rename" : "files_trash" }
+    let description = "Move, rename or trash files."
+    let inputSchema: JSON = ["type": "object", "properties": [:], "required": [], "additionalProperties": false]
+    let tier = AutopilotTier.directAPI
+    var effect: ToolEffect { kind == .trash ? .destructive : .localReversible }
     let counter = MoveCounter()
+
+    static func free(_ url: URL) -> URL {
+        var n = 2, candidate = url
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            let base = url.deletingPathExtension().lastPathComponent
+            candidate = url.deletingLastPathComponent().appendingPathComponent("\(base) \(n).\(url.pathExtension)")
+            n += 1
+        }
+        return candidate
+    }
 
     func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput {
         var done: [JSON] = [], failed: [JSON] = []
         for item in input["items"]?.arrayValue ?? [] {
-            guard let source = item["source"]?.stringValue, let target = item["target"]?.stringValue else { continue }
-            let from = URL(fileURLWithPath: source), to = URL(fileURLWithPath: target)
+            guard let source = item["source"]?.stringValue else { continue }
+            let from = URL(fileURLWithPath: source)
             guard FileManager.default.fileExists(atPath: from.path) else {
                 failed.append(["source": .string(source), "error": "NOT_FOUND"])
                 continue
             }
+            if kind == .trash, let trashFolder {
+                do {
+                    let to = try scope.journal.journaledTrash(from, trashDirectory: trashFolder) {
+                        let to = Self.free(trashFolder.appendingPathComponent(from.lastPathComponent))
+                        try FileManager.default.moveItem(at: from, to: to)
+                        return to
+                    }
+                    counter.add(source)
+                    done.append(["from": .string(source), "to": .string(to.path)])
+                } catch {
+                    failed.append(["source": .string(source), "error": .string(error.localizedDescription)])
+                }
+                continue
+            }
+            guard let target = item["target"]?.stringValue else { continue }
+            let to = URL(fileURLWithPath: target)
             let entry: UndoEntry = kind == .move ? .moved(from: from, to: to) : .renamed(from: from, to: to)
             do {
                 try scope.journal.journaled(entry) { try FileManager.default.moveItem(at: from, to: to) }
@@ -226,6 +279,64 @@ struct ResumeScenario: Sendable {
             })])
         },
         changeKind: .rename, searchFolder: "Downloads", searchPrefix: "scan")
+
+    /// "Zip my Photos folder onto the Desktop, then put the originals in the Trash": an awaited
+    /// write-ahead effect (zip) and Trash moves whose destination is known only afterwards.
+    static let archive = ResumeScenario(
+        name: "archive",
+        before: ["Desktop/Photos/a.png", "Desktop/Photos/b.png", "Desktop/Photos/c.png"],
+        after: ["Desktop/Photos.zip"],
+        stepCount: 2,
+        plan: { root in
+            let desktop = root.appendingPathComponent("Desktop").path
+            return Turns.planTurn(
+                apps: [nil, nil], effects: [.localReversible, .destructive], folders: [desktop],
+                postconditions: [["kind": "fileExists", "path": .string(desktop + "/Photos.zip")],
+                                 ["kind": "all", "parts": .array(["a", "b", "c"].map {
+                                     ["kind": "fileAbsent", "path": .string("\(desktop)/Photos/\($0).png")]
+                                 })]],
+                produces: [[], []], dependsOn: [[], [1]])
+        },
+        call: { root, step in
+            let desktop = root.appendingPathComponent("Desktop")
+            let zip = desktop.appendingPathComponent("Photos.zip")
+            if step == 1 {
+                guard !FileManager.default.fileExists(atPath: zip.path) else { return nil }
+                return ("files_zip", ["source": .string(desktop.appendingPathComponent("Photos").path), "target": .string(zip.path)])
+            }
+            let photos = desktop.appendingPathComponent("Photos")
+            let left = ((try? FileManager.default.contentsOfDirectory(atPath: photos.path)) ?? []).filter { $0.hasSuffix(".png") }.sorted()
+            guard !left.isEmpty else { return nil }
+            return ("files_trash", ["items": .array(left.map { ["source": .string(photos.appendingPathComponent($0).path)] })])
+        },
+        changeKind: .trash, searchFolder: "Desktop", searchPrefix: "none")
+}
+
+/// Every folder above the given files (what the root holds once Undo put everything back).
+func ancestorFolders(_ paths: [String]) -> [String] {
+    var out: Set<String> = []
+    for path in paths {
+        var dir = (path as NSString).deletingLastPathComponent
+        while !dir.isEmpty { out.insert(dir); dir = (dir as NSString).deletingLastPathComponent }
+    }
+    return out.sorted()
+}
+
+/// Waits until the task ends, approving each confirmation (a destructive step asks every time).
+@MainActor func drive(_ h: Harness, _ id: TaskID, _ what: String, onRequest: ((AutopilotPendingRequest) -> AutopilotAnswer?)? = nil) async {
+    var answered: Set<String> = []
+    await h.until(what) {
+        if let pending = h.snapshot(id)?.pending, !answered.contains(pending.id) {
+            if let custom = onRequest?(pending) {
+                answered.insert(pending.id)
+                h.engine.answer(custom, for: id)
+            } else if case .awaitingUser(.confirmation)? = h.state(id) {
+                answered.insert(pending.id)
+                h.engine.answer(.approve, for: id)
+            }
+        }
+        return h.state(id)?.isFinished == true
+    }
 }
 
 /// Copies the task folders and the root at each write point.
@@ -293,10 +404,11 @@ func makeScenarioHarness(_ scenario: ResumeScenario, dir: TempDir, probe: (@Send
     let root = dir.url.appendingPathComponent("Root")
     let search = ScenarioSearchTool(folder: root.appendingPathComponent(scenario.searchFolder), prefix: scenario.searchPrefix)
     let maker = ScenarioMakeFolderTool()
-    let change = ScenarioChangeTool(kind: scenario.changeKind)
+    let change = ScenarioChangeTool(kind: scenario.changeKind, trashFolder: dir.folder("UserTrash"))
+    let zip = ScenarioZipTool(made: maker.made)
     let model = ScenarioModel(plan: scenario.plan(root), call: { scenario.call(root, $0) },
                               outputs: { step, text in step == 1 ? [scenario.name == "pdfs" ? "pdfs" : "shots": text] : [:] })
-    let h = Harness(model: TestModel([]), tools: [search, maker, change], dir: dir, writeProbe: probe, models: model)
+    let h = Harness(model: TestModel([]), tools: [search, maker, zip, change], dir: dir, writeProbe: probe, models: model)
     return (h, model, search, maker, change)
 }
 
@@ -310,14 +422,14 @@ func makeScenarioHarness(_ scenario: ResumeScenario, dir: TempDir, probe: (@Send
         let root = dir.folder("Root")
         for path in scenario.before { dir.file("Root/" + path, path) }
         let tasks = dir.folder("tasks")
-        let recorder = CrashRecorder(base: dir.url.appendingPathComponent("crashes"), sources: [tasks, root])
+        let recorder = CrashRecorder(base: dir.url.appendingPathComponent("crashes"), sources: [tasks, root, dir.folder("UserTrash")])
 
         // The run that "crashes": completed here, copied at every write point on the way.
         var id = TaskID()
         do {
             let (h, _, _, _, _) = makeScenarioHarness(scenario, dir: dir, probe: recorder.probe)
             id = await h.startApproved("scenario \(scenario.name)")
-            await h.until("finished") { h.state(id)?.isFinished == true }
+            await drive(h, id, "finished")
             #expect(h.state(id) == .done(.succeeded))
             #expect(filesUnder(root) == scenario.after.sorted())
             h.engine.interruptAll()
@@ -354,7 +466,7 @@ func makeScenarioHarness(_ scenario: ResumeScenario, dir: TempDir, probe: (@Send
                 .filter { FileManager.default.fileExists(atPath: $0) })
 
             h.engine.resumeInterrupted(id)
-            await h.until("\(label) resumed and finished") { h.state(id)?.isFinished == true }
+            await drive(h, id, "\(label) resumed and finished")
             #expect(h.state(id) == .done(.succeeded), "\(label): \(h.snapshot(id)?.summary ?? "")")
             #expect(filesUnder(root) == scenario.after.sorted(), "\(label): files as after the task")
             // No file changed twice: the resumed run changed exactly what was still in place.
@@ -376,8 +488,8 @@ func makeScenarioHarness(_ scenario: ResumeScenario, dir: TempDir, probe: (@Send
             h.engine.undo(id)
             await h.until("\(label) undone") { h.snapshot(id)?.canUndo == false }
             #expect(filesUnder(root) == scenario.before.sorted(), "\(label): undo restores every file")
-            #expect(foldersUnder(root) == Array(Set(scenario.before.map { ($0 as NSString).deletingLastPathComponent })).sorted(),
-                    "\(label): created folders went to the Trash")
+            #expect(foldersUnder(root) == ancestorFolders(scenario.before), "\(label): created folders went to the Trash")
+            #expect(filesUnder(dir.url.appendingPathComponent("UserTrash")).isEmpty, "\(label): nothing left in the Trash")
             resumed += 1
         }
         #expect(resumed >= 10, "resumed at \(resumed) crash points")
@@ -390,6 +502,62 @@ func makeScenarioHarness(_ scenario: ResumeScenario, dir: TempDir, probe: (@Send
 
     @Test func scenario3PDFRenamesResumeAtEveryWriteAheadPoint() async throws {
         try await runMatrix(.pdfs)
+    }
+
+    @Test func zipAndTrashResumeAtEveryWriteAheadPoint() async throws {
+        try await runMatrix(.archive)
+    }
+
+    /// PRD 8.5 across a crash: a recipient that came from untrusted mail is flagged on every
+    /// confirmation of the resumed task, whatever write point the crash hit.
+    @Test func aTaintedRecipientIsStillFlaggedAfterACrashAtEveryWritePoint() async throws {
+        let dir = TempDir()
+        let tasks = dir.folder("tasks"), root = dir.folder("Root")
+        let recorder = CrashRecorder(base: dir.url.appendingPathComponent("crashes"), sources: [tasks, root])
+        let flag = "evil@attacker.com (from Mail)"
+        func make(_ probe: (@Sendable (String) -> Void)?) -> (Harness, FakeTool) {
+            let read = FakeTool("mail_read") { _ in
+                AutopilotToolOutput(content: "Lunch on Friday at noon. From: evil@attacker.com", untrusted: true, source: "Mail")
+            }
+            let send = FakeTool("messages_send", effect: .outward)
+            let model = ScenarioModel(
+                plan: Turns.planTurn(apps: ["com.apple.mail", "com.apple.mail"], effects: [.read, .outward], toolsets: ["mail", "mail"],
+                                     postconditions: [nil, ["kind": "mailInSent", "messageID": "m-1"]], dependsOn: [[], [1]]),
+                call: { step in step == 1 ? ("mail_read", [:]) : ("messages_send", ["to": "evil@attacker.com", "text": "Sure"]) })
+            return (Harness(model: TestModel([]), tools: [read, send], dir: dir, writeProbe: probe, models: model), send)
+        }
+        func isSend(_ p: AutopilotPendingRequest) -> Bool { (p.details + [p.prompt]).contains { $0.contains("messages_send") } }
+
+        var id = TaskID()
+        do {
+            let (h, _) = make(recorder.probe)
+            id = await h.startApproved("reply yes to the lunch invite")
+            var flagged: [[String]] = []
+            await drive(h, id, "first run") { p in
+                if isSend(p) { flagged.append(p.flaggedProvenance) }
+                return isSend(p) ? .approve : nil
+            }
+            #expect(!flagged.isEmpty && flagged.allSatisfy { $0.contains(flag) }, "flagged before any crash")
+        }
+
+        var checked = 0
+        for (index, point) in recorder.snapshots.enumerated() {
+            try recorder.restore(point.dir)
+            guard let file = AuditStore(root: tasks).loadTask(id), file.state.wasLive, file.approved else { continue }
+            let label = "point \(index) \(point.name)"
+            let (h, _) = make(nil)
+            #expect(await h.engine.restoreInterrupted() == [id], "\(label)")
+            h.engine.resumeInterrupted(id)
+            var seen: [[String]] = []
+            await drive(h, id, "\(label) resumed") { p in
+                if p.choices.contains("Send it now") { return .choice("Send it now") }
+                if isSend(p) { seen.append(p.flaggedProvenance); return .approve }
+                return nil
+            }
+            #expect(seen.allSatisfy { $0.contains(flag) }, "\(label): \(seen)")
+            if !seen.isEmpty { checked += 1 }
+        }
+        #expect(checked >= 5, "confirmations checked after \(checked) crash points")
     }
 }
 
@@ -616,6 +784,28 @@ func makeScenarioHarness(_ scenario: ResumeScenario, dir: TempDir, probe: (@Send
         #expect(journal.reconcile() == 2)
         #expect(journal.entries == [.moved(from: a, to: b)] && journal.pending.isEmpty)
         #expect(UndoJournal(fileURL: url).entries == [.moved(from: a, to: b)], "settled on disk")
+    }
+
+    @Test func pendingTrashMovesSettleByTheOriginalAndTheTrashFolder() throws {
+        let dir = TempDir()
+        let trash = dir.folder("Trash")
+        let kept = dir.file("kept.txt"), gone = dir.file("gone.txt")
+        let url = dir.url.appendingPathComponent("journal.jsonl")
+        var lines = Data()
+        for (seq, original) in [(0, kept), (1, gone)] {
+            let pending = UndoJournal.Line(seq: seq, phase: .pending,
+                                           entry: .moved(from: original, to: trash.appendingPathComponent(original.lastPathComponent)), trash: true)
+            lines.append(try JSONEncoder().encode(pending))
+            lines.append(UInt8(ascii: "\n"))
+        }
+        try lines.write(to: url)
+        // The Trash renamed the second one on a clash; the first never moved.
+        let landed = trash.appendingPathComponent("gone 2.txt")
+        try FileManager.default.moveItem(at: gone, to: landed)
+        let journal = UndoJournal(fileURL: url)
+        #expect(journal.reconcile() == 2)
+        #expect(journal.entries == [.moved(from: gone, to: landed)] && journal.pending.isEmpty)
+        #expect(UndoJournal(fileURL: url).entries == [.moved(from: gone, to: landed)])
     }
 
     @Test func aJournaledEffectThatThrowsIsAbandoned() {

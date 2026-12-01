@@ -247,6 +247,7 @@ extension AutopilotEngine {
         if output.untrusted {
             let source = output.source ?? call.name
             r.taint.recordUntrusted(output.content, source: source)
+            checkpoint(r)                        // per-value taint is never lost to a crash
             text = JSON.object(["untrusted": true, "source": .string(source), "content": .string(output.content)]).encodedString
             guard await scanForInjection(r, content: output.content, source: source) else { return .halt }
         }

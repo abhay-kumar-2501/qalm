@@ -442,6 +442,8 @@ struct FilesCopyTool: AutopilotTool {
     }
 }
 
+private struct ZipFailure: Error { let message: String }
+
 struct FilesZipTool: AutopilotTool {
     let name = "files_zip"
     let description = "Compress a file or folder into a .zip (like Finder's Compress, parent folder kept) inside the allowed folders. A name clash gets a numeric suffix."
@@ -476,18 +478,23 @@ struct FilesZipTool: AutopilotTool {
         do {
             try ensureFolder(folder, journal: scope.journal)
             let target = UniqueName.url(for: folder.appendingPathComponent(zipName))
-            let result = try await services.processes.run("/usr/bin/ditto", ["-c", "-k", "--keepParent", source.path, target.path],
-                                                          standardInput: nil)
-            guard result.status == 0, FileManager.default.fileExists(atPath: target.path) else {
-                return ToolResult.fail("ZIP_FAILED", result.standardError.isEmpty ? "ditto exited with \(result.status)" : result.standardError)
+            // Write-ahead (PRD 4.9): the zip's inverse is journaled before ditto runs; a failed
+            // run abandons it.
+            try await scope.journal.journaledAsync(.created(target)) {
+                let result = try await services.processes.run("/usr/bin/ditto", ["-c", "-k", "--keepParent", source.path, target.path],
+                                                              standardInput: nil)
+                guard result.status == 0, FileManager.default.fileExists(atPath: target.path) else {
+                    throw ZipFailure(message: result.standardError.isEmpty ? "ditto exited with \(result.status)" : result.standardError)
+                }
             }
-            scope.journal.record(.created(target))
             let bytes = (try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             var output = ToolResult.json(["zip": .string(target.path), "bytes": .int(Int64(bytes))], links: [target.path])
             output.evidence = ["path": .string(target.path), "bytes": .int(Int64(bytes))]
             return output
         } catch is CancellationError {
             return ToolResult.fail("CANCELLED", "stopped")
+        } catch let failure as ZipFailure {
+            return ToolResult.fail("ZIP_FAILED", failure.message)
         } catch {
             return ToolResult.fail("ZIP_FAILED", error.localizedDescription)
         }
@@ -524,8 +531,10 @@ struct FilesTrashTool: AutopilotTool {
                 continue
             }
             do {
-                let destination = try services.trash.trash(url)
-                scope.journal.record(.moved(from: url, to: destination))
+                // Write-ahead (PRD 4.9): the original is journaled before it goes to the Trash.
+                _ = try scope.journal.journaledTrash(url, trashDirectory: services.trash.directory(for: url)) {
+                    try services.trash.trash(url)
+                }
                 trashed.append(["path": .string(url.path)])
             } catch {
                 failed.append(["path": .string(url.path), "error": .string(error.localizedDescription)])

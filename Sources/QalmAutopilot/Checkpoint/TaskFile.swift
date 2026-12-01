@@ -96,6 +96,8 @@ struct TaskFile: Codable, Equatable, Sendable {
     var replans: Int
     var userSkipped: Bool
     var taintSources: [String]
+    /// The taint tracker: untrusted values and their sources (nil in files written before it).
+    var taint: TaintTracker.Saved? = nil
     var summary: String?
     var resultLinks: [String]
     var startedAt: Date?

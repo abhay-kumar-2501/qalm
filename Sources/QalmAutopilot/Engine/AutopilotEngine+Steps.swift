@@ -380,6 +380,7 @@ extension AutopilotEngine {
         switch answer {
         case .choice(let s), .text(let s):
             r.taint.trust(s)
+            checkpoint(r)
             return .ok("The user answered: \(s)")
         case .approve: return .ok("The user answered: yes.")
         case .rememberAndApprove, .grant: return .ok("The user answered: yes, and asked to remember it.")
