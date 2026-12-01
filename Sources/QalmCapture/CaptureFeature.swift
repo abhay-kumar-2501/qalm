@@ -34,7 +34,7 @@ import SwiftUI
     public func start() {
         guard ocr == nil else { return }
         snippetStore.load()
-        let ocr = OCRService(context: context, grabber: ScreenCaptureKitGrabber(), selector: OCROverlay())
+        let ocr = OCRService(context: context, grabber: ScreenCaptureKitGrabber(), selector: OCROverlay(hud: context.hud))
         let colors = ColorPickerService(context: context)
         let inserter = SnippetInserter(context: context)
         self.ocr = ocr

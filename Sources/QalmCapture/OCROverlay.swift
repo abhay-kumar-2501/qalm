@@ -6,8 +6,11 @@ import SwiftUI
 /// All events are delivered to this window (it is the key window while it is up); there is no
 /// global monitor. Esc, a right click or a drag that is too small cancels.
 @MainActor final class OCROverlay: RegionSelecting {
+    private let hud: HUDEnvironment
     private var panel: OCRSelectionPanel?
     private var continuation: CheckedContinuation<(selection: CGRect, viewSize: CGSize)?, Never>?
+
+    init(hud: HUDEnvironment) { self.hud = hud }
 
     func select(in captured: CapturedScreen) async -> (selection: CGRect, viewSize: CGSize)? {
         cancel()
@@ -15,7 +18,7 @@ import SwiftUI
         return await withCheckedContinuation { continuation in
             self.continuation = continuation
             let panel = OCRSelectionPanel(screen: screen)
-            let view = OCRSelectionView(image: captured.image, frame: NSRect(origin: .zero, size: screen.frame.size))
+            let view = OCRSelectionView(image: captured.image, hud: hud, frame: NSRect(origin: .zero, size: screen.frame.size))
             view.onFinish = { [weak self] rect, size in self?.finish(rect.map { (selection: $0, viewSize: size) }) }
             panel.contentView = view
             self.panel = panel
@@ -60,16 +63,16 @@ import SwiftUI
     private let image: CGImage
     private var anchor: CGPoint?
     private var current: CGPoint?
-    private let hint: NSHostingView<OCRHint>
+    private let hint: NSHostingView<AnyView>
 
     // Top-left origin, to match the captured image.
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    init(image: CGImage, frame: NSRect) {
+    init(image: CGImage, hud: HUDEnvironment, frame: NSRect) {
         self.image = image
-        self.hint = NSHostingView(rootView: OCRHint())
+        self.hint = NSHostingView(rootView: AnyView(OCRHint().hudEnvironment(hud)))
         super.init(frame: frame)
         hint.frame.size = hint.fittingSize
         addSubview(hint)
