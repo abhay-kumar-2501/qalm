@@ -1,0 +1,113 @@
+import AppKit
+import AvionicsCore
+import SwiftUI
+
+/// Owns one titled window hosting a SwiftUI tree. The tree and its models are released when the
+/// window closes, so nothing (permission polling included) runs while it is hidden.
+@MainActor class HostedWindowController: NSObject, NSWindowDelegate {
+    private(set) var window: NSWindow?
+
+    var isOpen: Bool { window != nil }
+
+    func present(title: String, content: NSView, size: NSSize) {
+        if let window {
+            bringForward(window)
+            return
+        }
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                              styleMask: [.titled, .closable, .miniaturizable],
+                              backing: .buffered, defer: false)
+        window.title = title
+        window.isReleasedWhenClosed = false
+        window.contentView = content
+        window.delegate = self
+        window.center()
+        self.window = window
+        bringForward(window)
+    }
+
+    private func bringForward(_ window: NSWindow) {
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func close() {
+        window?.close()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        tearDown()
+        window?.contentView = nil
+        window?.delegate = nil
+        window = nil
+    }
+
+    /// Subclasses drop their models here.
+    func tearDown() {}
+}
+
+@MainActor final class SettingsController: HostedWindowController {
+    private let env: ShellEnvironment
+    private var nav: SettingsNav?
+
+    init(env: ShellEnvironment) {
+        self.env = env
+    }
+
+    func show(tab: SettingsTab) {
+        env.center?.revalidateAll()
+        if let nav {
+            nav.tab = tab
+            if let window { NSApp.activate(); window.makeKeyAndOrderFront(nil) }
+            return
+        }
+        let nav = SettingsNav()
+        nav.tab = tab
+        self.nav = nav
+        var views: [FeatureID: AnyView] = [:]
+        for feature in env.features {
+            if let view = feature.makeSettingsView() { views[type(of: feature).id] = view }
+        }
+        let root = SettingsRoot(env: env, nav: nav,
+                                permissions: PermissionsModel(env.context.permissions),
+                                shortcuts: ShortcutsModel(hotkeys: env.context.hotkeys, center: env.center),
+                                loginItem: LoginItemModel(),
+                                featureViews: views)
+        present(title: "MACE Settings", content: NSHostingView(rootView: root), size: NSSize(width: 640, height: 560))
+    }
+
+    override func tearDown() { nav = nil }
+}
+
+@MainActor final class OnboardingController: HostedWindowController {
+    private let env: ShellEnvironment
+    private var nav: OnboardingNav?
+
+    init(env: ShellEnvironment) {
+        self.env = env
+    }
+
+    func show(step: OnboardingStep) {
+        if let nav, let window {
+            nav.step = step
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        let nav = OnboardingNav()
+        nav.step = step
+        self.nav = nav
+        let root = OnboardingView(env: env, nav: nav,
+                                  permissions: PermissionsModel(env.context.permissions),
+                                  shortcuts: ShortcutsModel(hotkeys: env.context.hotkeys, center: env.center),
+                                  loginItem: LoginItemModel(),
+                                  finish: { [weak self] in self?.close() })
+        present(title: "Welcome to MACE", content: NSHostingView(rootView: root), size: NSSize(width: 560, height: 520))
+    }
+
+    override func tearDown() {
+        nav = nil
+        // Closing by any route (Finish, Skip, the close button) counts as done.
+        env.context.settings.set(.onboardingCompleted, true)
+    }
+}
