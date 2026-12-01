@@ -1,4 +1,5 @@
 import QalmCore
+import QalmScale
 import SwiftUI
 
 /// First-run walkthrough. Every step can be skipped; each feature degrades as its spec says.
@@ -6,7 +7,7 @@ struct OnboardingView: View {
     let env: ShellEnvironment
     @Bindable var nav: OnboardingNav
     let permissions: PermissionsModel
-    let shortcuts: ShortcutsModel
+    let cheatSheet: CheatSheetModel
     let loginItem: LoginItemModel
     let finish: () -> Void
 
@@ -50,7 +51,7 @@ struct OnboardingView: View {
         case .screenRecording: screenRecording
         case .apiKey: apiKey
         case .shortcuts: shortcutList
-        case .hud: cockpit
+        case .hud: instruments
         case .launchAtLogin: launchAtLogin
         }
     }
@@ -101,41 +102,65 @@ struct OnboardingView: View {
         }
     }
 
+    /// Step 5 (v2 spec 11.2): the cheat sheet.
     private var shortcutList: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let conflicts = cheatSheet.sheet.conflictCount
+        return VStack(alignment: .leading, spacing: 10) {
             heading("Your shortcuts", symbol: "keyboard")
-            if shortcuts.conflictCount > 0 {
-                Label("\(shortcuts.conflictCount) shortcut\(shortcuts.conflictCount == 1 ? "" : "s") clash with something on this Mac and are switched off. Change them in Settings > Shortcuts.",
+            if conflicts > 0 {
+                Label("\(conflicts) shortcut\(conflicts == 1 ? "" : "s") clash with something on this Mac and \(conflicts == 1 ? "is" : "are") switched off. Change \(conflicts == 1 ? "it" : "them") in Settings > Shortcuts.",
                       systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
+                    .foregroundStyle(HUDColor.caution)
             } else {
-                Text("No clashes found on this Mac. You can change any of them in Settings > Shortcuts.")
+                Text("No clashes found on this Mac. You can change any of them in Settings > Shortcuts, and see this sheet again from the menu bar (Shortcuts…) or by typing “keys” in the command bar.")
                     .foregroundStyle(.secondary)
             }
-            ForEach(shortcuts.rows) { row in
-                HStack(alignment: .firstTextBaseline) {
-                    Text(row.descriptor.title)
-                    Spacer()
-                    Text(row.state.combo?.displayString ?? "Not set")
-                        .monospaced()
-                        .foregroundStyle(row.state.isConflict ? Color.red : Color.primary)
-                }
-                if case .conflict(_, let conflict) = row.state {
-                    Text(conflict.message).font(.caption).foregroundStyle(.red)
+            CheatSheetView(model: cheatSheet)
+                .padding(HUDMetrics.cardPadding)
+                .background(HUDColor.panel, in: RoundedRectangle(cornerRadius: HUDMetrics.radiusCard, style: .continuous))
+                .hudEnvironment(env.context.hud)
+        }
+    }
+
+    /// Step 6, "Your instruments" (v2 spec 11.2): the Island with a live demo, the menu bar
+    /// readout, the undocumented-sensors switch, and the scale's honest limits.
+    private var instruments: some View {
+        let settings = env.context.settings
+        return VStack(alignment: .leading, spacing: 14) {
+            heading("Your instruments", symbol: "gauge.with.dots.needle.67percent")
+            Text("qalm can show what your Mac is doing: an Island around the notch, a readout in the menu bar, a telemetry dashboard (⌃⌥D) and a trackpad scale (⌃⌥S). Each has its own switch in Settings.")
+            VStack(alignment: .leading, spacing: 6) {
+                SettingToggle(title: "Island",
+                              detail: "Timers, now playing, Claude and other activities around the notch. It never takes a click meant for the menu bar.",
+                              key: .featureEnabled(.island), settings: settings,
+                              onChange: { on in if on { postIslandDemo() } })
+                Button("Show a Demo Activity", action: postIslandDemo)
+                    .controlSize(.small)
+            }
+            SettingToggle(title: "Menu bar readout",
+                          detail: "A few values beside the qalm icon, such as power and temperature.",
+                          key: .islandReadoutEnabled, settings: settings)
+            SettingToggle(title: "Undocumented sensors",
+                          detail: "Some readings, such as temperatures, fan speeds and trackpad force, come from places macOS does not document. qalm only reads them and never changes anything. An update to macOS can break an individual reading; qalm then hides it and everything else keeps working. Off: qalm uses documented sources only, and the scale shows relative pressure instead of grams.",
+                          key: .sensorsUndocumented, settings: settings)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("The trackpad scale: \(ScaleLimits.title.lowercased())").font(.headline)
+                ForEach(ScaleLimits.points, id: \.self) { point in
+                    Text("• " + point).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
     }
 
-    /// Step 6, "Your cockpit" (v2 spec 11.2). The Island demo, readout and sensor switches arrive
-    /// with those features; until then this step only explains them.
-    private var cockpit: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            heading("Your cockpit", symbol: "gauge.with.dots.needle.67percent")
-            Text("qalm can show your Mac's instruments: an Island around the notch, readouts in the menu bar and a telemetry dashboard. Each has its own switch in Settings.")
-            Text("Some readings come from undocumented sensors. qalm only reads them; an update to macOS can break individual readings, and qalm hides any that fail.")
-                .foregroundStyle(.secondary)
-        }
+    /// Posts a short demo activity, if the Island is listening (it ignores posts while it is off).
+    private func postIslandDemo() {
+        guard let center = env.context.activities as? ActivityCenter, center.observerCount > 0 else { return }
+        center.post(Activity(id: "shell.onboarding.demo", kind: .notice, lifetime: .transient(seconds: 6),
+                             glyph: ActivityGlyph(symbol: "hand.wave", tint: .accent),
+                             readout: .text("hello"),
+                             title: "This is the Island",
+                             subtitle: "Activities from qalm surface here for a moment, then sink away."))
     }
 
     private var launchAtLogin: some View {

@@ -73,7 +73,8 @@ import SwiftUI
                                 shortcuts: ShortcutsModel(hotkeys: env.context.hotkeys, center: env.center),
                                 loginItem: LoginItemModel(),
                                 featureViews: views)
-        present(title: "qalm Settings", content: NSHostingView(rootView: root), size: NSSize(width: 640, height: 560))
+        present(title: "qalm Settings", content: NSHostingView(rootView: root),
+                size: NSSize(width: SettingsRoot.size.width, height: SettingsRoot.size.height))
     }
 
     override func tearDown() { nav = nil }
@@ -99,9 +100,10 @@ import SwiftUI
         self.nav = nav
         let root = OnboardingView(env: env, nav: nav,
                                   permissions: PermissionsModel(env.context.permissions),
-                                  shortcuts: ShortcutsModel(hotkeys: env.context.hotkeys, center: env.center),
+                                  cheatSheet: CheatSheetModel(hotkeys: env.context.hotkeys),
                                   loginItem: LoginItemModel(),
                                   finish: { [weak self] in self?.close() })
+        env.center?.revalidateAll()
         present(title: "Welcome to qalm", content: NSHostingView(rootView: root), size: NSSize(width: 560, height: 520))
     }
 
