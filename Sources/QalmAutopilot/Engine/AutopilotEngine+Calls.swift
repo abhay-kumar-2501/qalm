@@ -250,6 +250,8 @@ extension AutopilotEngine {
             loggedInput = .object(o)
             describe = "Type into a field of \(appName(prep?.app ?? "an app")) (text withheld)"
         }
+        // What a confirmation shows: the exact content of the call (10A.5), never a withheld value.
+        let preview = prep?.handover != nil ? [describe] : tool.previewLines(input: input)
         r.log.write("tool_call", ["name": .string(call.name), "input": loggedInput, "describe": .string(describe),
                                   "tier": .int(Int64(tool.tier.rawValue)), "effect": .string(effect.rawValue),
                                   "verdict": .string(Self.describe(verdict))])
@@ -286,7 +288,7 @@ extension AutopilotEngine {
                 r.log.write("app_access", ["app": .string(app), "level": .string(level.rawValue)])
                 verdict = PolicyGate.evaluate(policyCall, scope: plan.scope, access: accessPolicy(), appName: appName)
             case .outOfScope(let reason):
-                let request = AutopilotPendingRequest(reason: .outOfScope, prompt: reason, details: [describe],
+                let request = AutopilotPendingRequest(reason: .outOfScope, prompt: reason, details: preview,
                                                       choices: ["Allow once", "Stop"], tainted: r.taint.isTainted,
                                                       flaggedProvenance: r.taint.flagged(in: input))
                 let answer = await waitForUser(r, request, state: .awaitingUser(.outOfScope))
@@ -307,7 +309,7 @@ extension AutopilotEngine {
                 }
                 return .ok("The user did this step themselves. Continue with the rest of the plan; do not try it again.")
             case .confirm(let reason):
-                var details = [describe] + (prep?.details ?? [])
+                var details = preview + (prep?.details ?? [])
                 if r.taint.isTainted {
                     details.append("This task has read content from: \(r.taint.sources.joined(separator: ", ")).")
                 }

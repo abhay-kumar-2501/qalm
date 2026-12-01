@@ -104,14 +104,17 @@ final class FakeTool: AutopilotTool {
     let effect: ToolEffect
     private let output: @Sendable (JSON) -> AutopilotToolOutput
     private let hangs: Bool
+    private let preview: (@Sendable (JSON) -> [String])?
     private let state = Mutex<(runs: Int, inputs: [JSON], cancelled: Bool)>((0, [], false))
 
     init(_ name: String, effect: ToolEffect = .read, tier: AutopilotTier = .directAPI, hangs: Bool = false,
-         output: @escaping @Sendable (JSON) -> AutopilotToolOutput = { _ in AutopilotToolOutput(content: "ok") }) {
+         output: @escaping @Sendable (JSON) -> AutopilotToolOutput = { _ in AutopilotToolOutput(content: "ok") },
+         preview: (@Sendable (JSON) -> [String])? = nil) {
         self.name = name
         self.effect = effect
         self.tier = tier
         self.hangs = hangs
+        self.preview = preview
         self.output = output
     }
 
@@ -120,6 +123,7 @@ final class FakeTool: AutopilotTool {
     var sawCancellation: Bool { state.withLock { $0.cancelled } }
 
     func describe(input: JSON) -> String { "\(name) \(input.encodedString)" }
+    func previewLines(input: JSON) -> [String] { preview?(input) ?? [describe(input: input)] }
 
     func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput {
         state.withLock { $0.runs += 1; $0.inputs.append(input) }
