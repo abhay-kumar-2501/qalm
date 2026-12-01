@@ -2,45 +2,76 @@ import AppKit
 import QalmCore
 import SwiftUI
 
-/// Keyboard window snapping, the per-window switcher and window layouts (spec 5.3, 2.6, 10.19).
+/// Keyboard window snapping, the per-window switcher, the snap picker and window layouts (spec
+/// 5.3, 2.6, 10.19; design spec 4).
 ///
-/// Coexistence: qalm acts on a window only when one of these hotkeys fires or a command runs. It
-/// installs no window observers, no drag-to-snap, no event tap and no global event monitor, and
-/// never touches ⌘Tab or macOS's own tiling. Native full-screen windows are refused with a beep.
+/// Coexistence: qalm acts on a window only when one of these hotkeys fires, a command runs or a
+/// key is pressed in a qalm panel the user opened. It installs no window observers, no
+/// drag-to-snap, no event tap and no global event monitor, and never touches ⌘Tab or macOS's own
+/// tiling. Native full-screen windows are refused with a beep. The snap ghost is decoration in
+/// qalm's own mouse-transparent panel and leaves in under 0.65 s.
 @MainActor public final class WindowsFeature: FeatureModule {
     public static let id: FeatureID = .windows
 
     static let switcherID: HotkeyID = "windows.switcher"
     static let switcherBackID: HotkeyID = "windows.switcherBack"
     static let restoreID: HotkeyID = "windows.restore"
+    static let pickerID: HotkeyID = "windows.picker"
     static let snappedActivityID = "windows.snapped"
     static let layoutActivityID = "windows.layout"
     /// How long the snap activity stays in the Island (spec 2.6).
     static let activitySeconds: Double = 2
 
     private let context: AppContext
+    private let windows: any WindowProviding
+    private let screens: any ScreenProviding
     private let snapper: WindowSnapper
     private let switcher: WindowSwitcher
     private let presenter: any SwitcherPresenting
     let layoutStore: WindowLayoutStore
     private let layoutApplier: WindowLayoutApplier
     private let namePrompter: any LayoutNamePrompting
+    private let ghost: any SnapGhostPresenting
+    private let pickerPresenter: any SnapPickerPresenting
+    private let pickerWindows: any PickerWindowSourcing
+    private let miniScreens: MiniScreenFactory
+    private let miniSources: any MiniScreenSourcing
+    private let appLookup: @MainActor (String) -> (path: String?, running: Bool)
     private let beep: @MainActor () -> Void
     private var provider: WindowCommandsProvider?
     private var running = false
     private var accessibilityPrompted = false
+    /// The arrangement captured by "Save window layout…", held until it is named in the bar.
+    private(set) var pendingLayout: WindowLayout?
+    /// The open picker's controller.
+    private(set) var picker: SnapPickerController?
 
     public convenience init(context: AppContext) {
         let enumerator = LiveWindowEnumerator()
+        let screens = LiveScreenProvider()
+        let settings = context.settings
         self.init(context: context,
                   windows: LiveWindowProvider(),
-                  screens: LiveScreenProvider(),
+                  screens: screens,
                   enumerator: enumerator,
                   layoutEnumerator: enumerator,
-                  presenter: SwitcherPanelPresenter(hud: context.hud),
+                  presenter: SwitcherPanelPresenter(hud: context.hud, thumbnailsAllowed: {
+                      settings.get(.windowsThumbnails)
+                  }),
                   modifiers: LiveModifierState(),
                   layoutStore: WindowLayoutStore(directory: context.settingsDirectory),
                   namePrompter: AlertLayoutNamePrompter(),
+                  ghost: SnapGhost(screens: screens, showsSizeLabel: {
+                      // The Island already shows `windows.snapped`; never show the size twice.
+                      !settings.get(.featureEnabled(.island))
+                  }),
+                  pickerPresenter: SnapPickerPresenter(),
+                  pickerWindows: LivePickerWindows(),
+                  miniSources: LiveMiniScreenSources(screens: screens),
+                  appLookup: { bundleID in
+                      (NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)?.path,
+                       !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty)
+                  },
                   beep: { NSSound.beep() })
     }
 
@@ -48,14 +79,28 @@ import SwiftUI
          enumerator: any WindowEnumerating, layoutEnumerator: any LayoutWindowEnumerating = NoLayoutWindows(),
          presenter: any SwitcherPresenting, modifiers: any ModifierStateProviding,
          layoutStore: WindowLayoutStore, namePrompter: any LayoutNamePrompting = AlertLayoutNamePrompter(),
+         ghost: (any SnapGhostPresenting)? = nil,
+         pickerPresenter: (any SnapPickerPresenting)? = nil,
+         pickerWindows: (any PickerWindowSourcing)? = nil,
+         miniSources: (any MiniScreenSourcing)? = nil,
+         appLookup: @escaping @MainActor (String) -> (path: String?, running: Bool) = { _ in (nil, true) },
          beep: @escaping @MainActor () -> Void) {
         self.context = context
+        self.windows = windows
+        self.screens = screens
         self.snapper = WindowSnapper(windows: windows, screens: screens)
         self.switcher = WindowSwitcher(enumerator: enumerator, presenter: presenter, modifiers: modifiers)
         self.presenter = presenter
         self.layoutStore = layoutStore
         self.layoutApplier = WindowLayoutApplier(enumerator: layoutEnumerator, screens: screens)
         self.namePrompter = namePrompter
+        self.ghost = ghost ?? NoSnapGhost()
+        self.pickerPresenter = pickerPresenter ?? NoSnapPicker()
+        self.pickerWindows = pickerWindows ?? FocusedWindowOnly(windows: windows)
+        let sources = miniSources ?? ScreensOnlySources(screens: screens)
+        self.miniSources = sources
+        self.miniScreens = MiniScreenFactory(sources: sources, windows: windows)
+        self.appLookup = appLookup
         self.beep = beep
 
         let tab = KeyCode.tab
@@ -76,7 +121,12 @@ import SwiftUI
         context.hotkeys.declare(
             HotkeyDescriptor(id: Self.restoreID, title: "Restore Window", feature: .windows, defaultCombo: nil)
         ) { [weak self] in self?.run(.restore) }
+        // Ships unbound (design spec 0: thirteen default keys); a command-bar command too.
+        context.hotkeys.declare(
+            HotkeyDescriptor(id: Self.pickerID, title: "Arrange Window", feature: .windows, defaultCombo: nil)
+        ) { [weak self] in self?.openPicker(targetPID: nil) }
 
+        configureSwitcher()
         provider = WindowCommandsProvider(hotkeys: context.hotkeys, store: layoutStore, performer: self)
     }
 
@@ -90,16 +140,33 @@ import SwiftUI
         context.verbs.unregisterAll(for: .windows)
         switcher.cancel()
         presenter.hide()
+        closePicker()
+        ghost.hide()
+        pendingLayout = nil
         snapper.reset()
     }
 
     public var commandProviders: [any CommandProvider] { provider.map { [$0] } ?? [] }
 
     public func makeSettingsView() -> AnyView? {
-        AnyView(WindowsSettingsView(store: layoutStore))
+        AnyView(WindowsSettingsView(store: layoutStore, settings: context.settings,
+                                    preview: { [weak self] layout in self?.layoutPreview(layout).first }))
     }
 
     public func menuItems() -> [NSMenuItem] { [] }
+
+    private func configureSwitcher() {
+        let settings = context.settings
+        let permissions = context.permissions
+        switcher.gridAvailable = {
+            WindowsSettings.gridAvailable(screenRecording: permissions.status(.screenRecording),
+                                          thumbnails: settings.get(.windowsThumbnails))
+        }
+        switcher.loadStyle = { settings.get(.windowsSwitcherStyle) }
+        switcher.saveStyle = { settings.set(.windowsSwitcherStyle, $0) }
+        switcher.maximize = { [weak self] pid in self?.run(.snap(.maximize), pid: pid) }
+        switcher.refused = { [weak self] in self?.beep() }
+    }
 
     // MARK: - Actions
 
@@ -118,11 +185,20 @@ import SwiftUI
         return outcome
     }
 
-    /// The snap itself and its activity; no permission prompt, no beep.
+    /// The snap itself, its activity and its ghost; no permission prompt, no beep.
     private func execute(_ command: WindowCommand, pid: pid_t?) -> SnapOutcome {
         let outcome = snapper.perform(command, pid: pid)
-        if case .placed(let frame) = outcome { postSnapped(command, frame: frame) }
+        if case .placed(let frame, let from) = outcome {
+            postSnapped(command, frame: frame)
+            showGhost(from: from, to: frame)
+        }
         return outcome
+    }
+
+    /// The ghost is created after the AX calls returned, so the snap itself is not slowed.
+    private func showGhost(from: CGRect?, to: CGRect) {
+        guard context.settings.get(.windowsSnapGhost) else { return }
+        ghost.show(from: from, to: to, delay: 0)
     }
 
     private func postSnapped(_ command: WindowCommand, frame: CGRect) {
@@ -157,19 +233,80 @@ import SwiftUI
 
     private var accessibilityGranted: Bool { context.permissions.status(.accessibility) == .granted }
 
+    // MARK: - Snap picker
+
+    /// Opens the picker on the focused window of `targetPID` (nil: the frontmost app). A second
+    /// press closes it. Without Accessibility only the usual single prompt happens.
+    func openPicker(targetPID: pid_t?) {
+        guard running, ensureAccessibility() else { return }
+        if picker != nil, pickerPresenter.isVisible {
+            closePicker()
+            return
+        }
+        let store = layoutStore
+        let applier = layoutApplier
+        let factory = miniScreens
+        let actions = SnapPickerActions(
+            perform: { [weak self] command, pid in self?.run(command, pid: pid) },
+            revert: { [weak self] window, frame in self?.revertWindow(window, to: frame) },
+            layoutNames: { store.layouts.map(\.name) },
+            applyLayout: { [weak self] name in self?.applyLayout(named: name) },
+            captureLayout: { applier.capture(name: "") },
+            saveLayout: { store.save($0) },
+            suggestedLayoutName: { store.suggestedName() },
+            layoutPreview: { [weak self] name in
+                guard let self, let layout = store.layout(named: name) else { return nil }
+                return self.layoutPreview(layout).first
+            },
+            beep: beep)
+        let controller = SnapPickerController(
+            pid: targetPID, source: pickerWindows, actions: actions,
+            screens: { [screens] in screens.screens },
+            specBuilder: { target, ghost in factory.spec(target: target, ghost: ghost) },
+            displayNames: factory.details.enumerated().map { $0.element.name ?? "Display \($0.offset + 1)" },
+            close: { [weak self] in self?.closePicker() })
+        guard controller.target != nil else {
+            beep()
+            return
+        }
+        picker = controller
+        pickerPresenter.show(controller, near: controller.target?.frame())
+    }
+
+    private func closePicker() {
+        picker = nil
+        pickerPresenter.hide()
+    }
+
+    /// The picker's Esc: the window goes back, with a ghost.
+    private func revertWindow(_ window: any SnappableWindow, to frame: CGRect) {
+        let outcome = snapper.revert(window, to: frame)
+        if case .placed(let placed, let from) = outcome { showGhost(from: from, to: placed) }
+    }
+
     // MARK: - Layouts
 
     /// Applies a saved layout. Returns nil when it does not exist.
     @discardableResult
     func applyLayoutNow(named name: String) -> LayoutApplyResult? {
         guard let layout = layoutStore.layout(named: name) else { return nil }
-        let result = layoutApplier.apply(layout)
+        let (result, moves) = layoutApplier.applyRecordingMoves(layout)
         context.activities.post(Activity(
             id: Self.layoutActivityID, kind: .windowSnap, lifetime: .transient(seconds: Self.activitySeconds),
             glyph: ActivityGlyph(symbol: "rectangle.3.group", tint: .accent),
             readout: .text("\(result.moved) win"), title: "Layout: \(layout.name)",
             subtitle: result.skipped == 0 ? nil : "\(result.skipped) skipped"))
+        if context.settings.get(.windowsSnapGhost), !moves.isEmpty {
+            ghost.showMany(moves)
+        }
         return result
+    }
+
+    /// Mini screens of a layout, apps not running dimmed.
+    func layoutPreview(_ layout: WindowLayout) -> [MiniScreenSpec] {
+        let lookup = appLookup
+        return MiniScreenBuilder.layoutSpecs(layout, screens: screens.screens,
+                                             iconPath: { lookup($0).path }, isRunning: { lookup($0).running })
     }
 
     // MARK: - Verbs
@@ -226,7 +363,7 @@ import SwiftUI
             return .failed("Unknown placement \(choice)")
         }
         switch execute(command, pid: nil) {
-        case .placed(let frame):
+        case .placed(let frame, _):
             return .done("\(command.title): \(Int(frame.width.rounded())) x \(Int(frame.height.rounded())) pt")
         case .refused(let reason):
             return .failed("Could not place the window: \(reason)")
@@ -247,6 +384,7 @@ extension WindowsFeature: WindowCommandPerforming {
         }
     }
 
+    /// The verb-less menu path: capture, then the name prompt.
     func saveLayoutInteractively() async {
         guard running, ensureAccessibility() else { return }
         // Capture before the name prompt: that is the arrangement the user means.
@@ -260,10 +398,87 @@ extension WindowsFeature: WindowCommandPerforming {
         layout.name = name
         if !layoutStore.save(layout) { beep() }
     }
+
+    func captureLayoutForNaming() -> Bool {
+        guard running, ensureAccessibility() else { return false }
+        let captured = layoutApplier.capture(name: "")
+        guard !captured.windows.isEmpty else {
+            pendingLayout = nil
+            beep()
+            return false
+        }
+        pendingLayout = captured
+        return true
+    }
+
+    func savePendingLayout(named name: String) -> Bool {
+        guard running, ensureAccessibility() else { return false }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var layout = pendingLayout ?? layoutApplier.capture(name: "")
+        guard !trimmed.isEmpty, !layout.windows.isEmpty else {
+            beep()
+            return false
+        }
+        layout.name = trimmed
+        guard layoutStore.save(layout) else {
+            beep()
+            return false
+        }
+        pendingLayout = nil
+        return true
+    }
+
+    func previewSnapshot() -> WindowPreviewSnapshot? {
+        let screens = miniSources.screens
+        guard running, !screens.isEmpty else { return nil }
+        let windows = miniSources.onScreenWindows()
+        var paths: [pid_t: String] = [:]
+        for window in windows where paths[window.pid] == nil {
+            if let path = miniSources.bundlePath(for: window.pid) { paths[window.pid] = path }
+        }
+        let target = accessibilityGranted ? self.windows.focusedWindow(of: nil)?.frame() : nil
+        return WindowPreviewSnapshot(screens: screens, details: miniSources.details(), windows: windows,
+                                     target: target, bundlePaths: paths)
+    }
 }
 
 /// Used where no layout enumerator is given: there are no windows to record or move.
 @MainActor final class NoLayoutWindows: LayoutWindowEnumerating {
     init() {}
     func enumerateForLayout() -> [(info: LayoutWindowInfo, window: any SnappableWindow)] { [] }
+}
+
+/// Used where no ghost is given (tests): draws nothing.
+@MainActor final class NoSnapGhost: SnapGhostPresenting {
+    func show(from: CGRect?, to: CGRect, delay: TimeInterval) {}
+    func hide() {}
+}
+
+/// Used where no picker presenter is given (tests): shows nothing.
+@MainActor final class NoSnapPicker: SnapPickerPresenting {
+    func show(_ controller: SnapPickerController, near frame: CGRect?) {}
+    func hide() {}
+    var isVisible: Bool { false }
+}
+
+/// The picker's window source when none is given: the focused window only.
+@MainActor final class FocusedWindowOnly: PickerWindowSourcing {
+    private let windows: any WindowProviding
+    init(windows: any WindowProviding) { self.windows = windows }
+    func windows(of pid: pid_t?) -> (windows: [PickerWindow], focusedIndex: Int?) {
+        guard let window = windows.focusedWindow(of: pid) else { return ([], nil) }
+        return ([PickerWindow(window: window, title: "")], 0)
+    }
+    func focus(_ window: any SnappableWindow, pid: pid_t?) {}
+    func appInfo(pid: pid_t?) -> (name: String, bundlePath: String?) { ("Window", nil) }
+}
+
+/// Mini screen sources from the screen frames alone: no wallpaper, no window list.
+@MainActor final class ScreensOnlySources: MiniScreenSourcing {
+    private let provider: any ScreenProviding
+    init(screens: any ScreenProviding) { provider = screens }
+    var screens: [ScreenInfo] { provider.screens }
+    func details() -> [ScreenDetails] { provider.screens.map { _ in ScreenDetails() } }
+    func onScreenWindows() -> [CGWindowEntry] { [] }
+    func bundlePath(for pid: pid_t) -> String? { nil }
 }
