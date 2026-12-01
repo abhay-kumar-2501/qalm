@@ -414,7 +414,7 @@ func makeScenarioHarness(_ scenario: ResumeScenario, dir: TempDir, probe: (@Send
 
 // MARK: - Tests
 
-@MainActor @Suite(.serialized) struct ResumeMatrixTests {
+@MainActor @Suite(.serialized, .timeLimit(.minutes(5))) struct ResumeMatrixTests {
     /// Runs the scenario once while recording a crash copy at every write point, then for every
     /// copy taken while the approved task was live: relaunch, Resume, finish, Undo.
     func runMatrix(_ scenario: ResumeScenario) async throws {
@@ -561,7 +561,7 @@ func makeScenarioHarness(_ scenario: ResumeScenario, dir: TempDir, probe: (@Send
     }
 }
 
-@MainActor @Suite struct ResumeRuleTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct ResumeRuleTests {
     /// An outward send with an unreadable effect, in flight at the crash.
     func crashDuringSend() async -> (TempDir, TaskID, URL) {
         let dir = TempDir()
@@ -818,7 +818,7 @@ func makeScenarioHarness(_ scenario: ResumeScenario, dir: TempDir, probe: (@Send
     }
 }
 
-@MainActor @Suite struct V2FolderCompatibilityTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct V2FolderCompatibilityTests {
     @Test func aV2TaskFolderIsHistoryNotResumable() async throws {
         let dir = TempDir()
         let tasks = dir.folder("tasks")
