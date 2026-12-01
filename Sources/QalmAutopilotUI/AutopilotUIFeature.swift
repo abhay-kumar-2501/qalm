@@ -150,23 +150,20 @@ import UniformTypeIdentifiers
             }, onCancel: {})
             return
         }
-        announceOrigin(targetApp)
-        let id = context.autopilot.submit(instruction: instruction)
+        let id = context.autopilot.submit(instruction: instruction, originApp: Self.origin(of: targetApp))
         surfaces?.didSubmit(id)
         model?.select(id)
         tasksChanged(context.autopilot.tasks)
     }
 
-    /// Tells the tools which app was in front when the task was typed (`frontmost_document`).
-    private func announceOrigin(_ targetApp: NSRunningApplication?) {
-        let app = targetApp ?? NSWorkspace.shared.frontmostApplication
-        guard let app, app.processIdentifier != NSRunningApplication.current.processIdentifier else { return }
-        NotificationCenter.default.post(name: Self.originNotification, object: nil,
-                                        userInfo: ["pid": Int(app.processIdentifier), "bundleID": app.bundleIdentifier ?? ""])
+    /// The app that was in front when the task was typed, for `frontmost_document`: the command
+    /// bar's target app, else the frontmost app; never qalm itself.
+    static func origin(of targetApp: NSRunningApplication?,
+                       frontmost: NSRunningApplication? = NSWorkspace.shared.frontmostApplication) -> AutopilotTaskOrigin? {
+        guard let app = targetApp ?? frontmost,
+              app.processIdentifier != NSRunningApplication.current.processIdentifier else { return nil }
+        return AutopilotTaskOrigin(pid: app.processIdentifier, bundleID: app.bundleIdentifier)
     }
-
-    /// Same name as `TaskOriginTracker.notificationName` in `QalmAutopilotTools`; the targets share only Core.
-    static let originNotification = Notification.Name("dev.qalm.autopilot.taskOrigin")
 
     func togglePanel() {
         guard isRunning, let model = currentModel(), let panels else { return }

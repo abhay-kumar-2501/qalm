@@ -340,7 +340,7 @@ extension AutopilotEngine {
         if let engineTool {
             result = await engineTool.execute(input: input, state: r.toolState)
         } else {
-            let context = AutopilotToolCallContext(taskID: r.id, scope: plan.scope, journal: r.journal)
+            let context = AutopilotToolCallContext(taskID: r.id, scope: plan.scope, journal: r.journal, originApp: r.originApp)
             result = EngineToolResult(output: await tool.run(input: input, scope: context))
         }
         let ms = env.now().timeIntervalSince(started) * 1000
