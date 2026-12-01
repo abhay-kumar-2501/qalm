@@ -54,6 +54,9 @@ import QalmCore
     private let isOnBattery: @MainActor () -> Bool
     private let isLowPower: @MainActor () -> Bool
     @ObservationIgnored private var catalogToken: ObservationToken?
+    @ObservationIgnored private var pinTokens: [ObservationToken] = []
+    /// Bumped when either pin setting changes (here or in the Island's pane).
+    private var pinVersion = 0
     @ObservationIgnored private var toastGeneration = 0
 
     public init(sampler: TelemetrySampler, network: NetworkTestModel, advisor: ChargeTracker,
@@ -91,6 +94,10 @@ import QalmCore
             self.catalogVersion += 1
             self.resubscribe()
         }
+        pinTokens = [
+            settings.observe(.readoutPinnedFields) { [weak self] _ in self?.pinVersion += 1 },
+            settings.observe(.islandIdleGlyphs) { [weak self] _ in self?.pinVersion += 1 },
+        ]
         resubscribe()
     }
 
@@ -98,6 +105,8 @@ import QalmCore
     public func shutDown() {
         catalogToken?.cancel()
         catalogToken = nil
+        pinTokens.forEach { $0.cancel() }
+        pinTokens = []
         sampler.close()
         selection = nil
         revealedText = nil
@@ -211,6 +220,44 @@ import QalmCore
         case .recorded:
             if id == "network.quality" { await network.start() }
         }
+    }
+
+    // MARK: Pins (spec 7.3, 8.1, 6.1)
+
+    /// The selection can go in the menu bar readout or be an Island idle glyph (numbers only).
+    public var canPinSelection: Bool {
+        guard let id = selection, let d = hub.descriptor(id) else { return false }
+        return TelemetryPins.canPin(d, latest: hub.latest(id))
+    }
+
+    public var selectionPinnedToReadout: Bool {
+        _ = pinVersion
+        guard let id = selection else { return false }
+        return TelemetryPins.isPinnedToReadout(id, stored: settings.get(.readoutPinnedFields))
+    }
+
+    public var selectionPinnedToIsland: Bool {
+        _ = pinVersion
+        guard let id = selection else { return false }
+        return TelemetryPins.isPinnedToIsland(id, glyphs: settings.get(.islandIdleGlyphs))
+    }
+
+    /// "Pin to menu bar": adds the selection to the readout, or takes it out again.
+    public func toggleReadoutPin() {
+        guard canPinSelection, let id = selection else { return }
+        let pinned = selectionPinnedToReadout
+        settings.set(.readoutPinnedFields, TelemetryPins.togglingReadout(id, stored: settings.get(.readoutPinnedFields)))
+        pinVersion += 1
+        showToast(pinned ? "Removed from the menu bar readout" : "Pinned to the menu bar readout")
+    }
+
+    /// "Pin to Island": makes the selection the right idle glyph, or restores the default.
+    public func toggleIslandPin() {
+        guard canPinSelection, let id = selection else { return }
+        let pinned = selectionPinnedToIsland
+        settings.set(.islandIdleGlyphs, TelemetryPins.togglingIsland(id, glyphs: settings.get(.islandIdleGlyphs)))
+        pinVersion += 1
+        showToast(pinned ? "Island glyph back to its default" : "Pinned as the Island's right glyph")
     }
 
     // MARK: Copy (spec 7.4, 7.7 item 4)
