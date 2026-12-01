@@ -86,4 +86,11 @@ public struct Activity: Sendable, Identifiable {
     func observe(_ onChange: @escaping @MainActor (ActivityEvent) -> Void) -> ObservationToken
 }
 
-public enum ActivityEvent: Sendable { case posted(Activity), ended(id: String) }
+public enum ActivityEvent: Sendable {
+    case posted(Activity)
+    /// `end(id:)` was called: the owner took the activity away.
+    case ended(id: String)
+    /// A transient's time ran out on the bus's own clock (nobody called `end(id:)`). The Island
+    /// times transients itself, so it may ignore this for ones it is still showing or queueing.
+    case expired(id: String)
+}

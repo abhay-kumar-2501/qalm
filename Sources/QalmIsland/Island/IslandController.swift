@@ -237,6 +237,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
         case .ended(let id):
             notifiedUrgent.remove(id)
             arbiter.end(id: id, now: now)
+        case .expired(let id):
+            notifiedUrgent.remove(id)
+            arbiter.expire(id: id, now: now)
         }
         render()
     }

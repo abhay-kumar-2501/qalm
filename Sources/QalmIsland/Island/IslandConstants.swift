@@ -59,9 +59,6 @@ enum IslandConstants {
     static let rateLimitWindow: Double = 2
     /// How long a notice shows as a transient before it becomes a badge.
     static let noticeTransientSeconds: Double = 8
-    /// An `ended` event this close to a transient's natural expiry is the bus's own clock, which
-    /// the arbiter overrides with its own.
-    static let naturalExpiryTolerance: Double = 0.05
 
     // MARK: System sources (6.4 table)
 
