@@ -33,7 +33,7 @@ let largerText = notchedScreen(width: 1280, height: 832, notchMinX: 562, notchWi
         #expect(core == CGRect(x: 646, y: 924, width: 179, height: 32))
         #expect(geometry.bandBottom == 923)
         #expect(geometry.peek == CGRect(x: 646, y: 902, width: 179, height: 22))
-        #expect(geometry.tray(height: 120) == CGRect(x: 545.5, y: 803, width: 380, height: 120))
+        #expect(geometry.tray(height: 120) == CGRect(x: 545, y: 803, width: 380, height: 120))
         #expect(geometry.pill == nil)
     }
 

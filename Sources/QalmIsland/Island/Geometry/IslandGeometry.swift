@@ -104,7 +104,8 @@ struct IslandGeometry: Sendable, Equatable {
         let top = pill?.minY ?? bandBottom
         let centre = notch?.midX ?? frame.midX
         let width = min(IslandConstants.trayWidth, frame.width)
-        let x = min(max(centre - width / 2, frame.minX), frame.maxX - width)
+        // Whole points: AppKit places window origins on whole points, so the frame stays exact.
+        let x = min(max((centre - width / 2).rounded(.down), frame.minX), frame.maxX - width)
         return CGRect(x: x, y: top - height, width: width, height: height)
     }
 
@@ -151,7 +152,7 @@ struct IslandTrayLayout: Sendable, Equatable {
     static let rulerHeight: CGFloat = 8
     static let otherLineHeight: CGFloat = 16
     static let tilesHeight: CGFloat = 38
-    static let actionsHeight: CGFloat = 24
+    static let actionsHeight: CGFloat = 26
     static let gap: CGFloat = 4
     static let maxDetailLines = 2
 
@@ -178,13 +179,14 @@ struct IslandTrayLayout: Sendable, Equatable {
         return layout
     }
 
+    /// Rows stacked with `gap` between every two of them (as the tray's VStack lays them out).
     private func measure() -> CGFloat {
-        var h = 2 * Self.padding + Self.headerHeight
-        h += CGFloat(detailLines) * Self.detailLineHeight
-        h += Self.gap + Self.rulerHeight
-        if showsOthers { h += Self.otherLineHeight + Self.gap }
-        h += Self.tilesHeight
-        if showsActions { h += Self.gap + Self.actionsHeight }
-        return h
+        var rows: [CGFloat] = [Self.headerHeight]
+        rows += Array(repeating: Self.detailLineHeight, count: detailLines)
+        rows.append(Self.rulerHeight)
+        if showsOthers { rows.append(Self.otherLineHeight) }
+        rows.append(Self.tilesHeight)
+        if showsActions { rows.append(Self.actionsHeight) }
+        return 2 * Self.padding + rows.reduce(0, +) + CGFloat(rows.count - 1) * Self.gap
     }
 }
