@@ -131,6 +131,7 @@ final class PublicProbe: ScriptedProbe, @unchecked Sendable {
 final class UndocumentedProbe: ScriptedProbe, @unchecked Sendable {
     override class var id: String { "test.undocumented" }
     override class var isUndocumented: Bool { true }
+    override class var metricIDs: [MetricID] { ["memory.used", "thermal.soc.max", "thermal.gpu"] }
 }
 final class EventProbe: ScriptedProbe, @unchecked Sendable {
     override class var id: String { "test.events" }
