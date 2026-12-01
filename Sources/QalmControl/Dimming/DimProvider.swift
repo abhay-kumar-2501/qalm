@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import QalmCore
 
 /// `dim 60`, `dim down`, `dim up`, `dim off` (optionally followed by a display name or `main`);
@@ -8,12 +8,18 @@ import QalmCore
     let feature = FeatureID.control
     private let controller: DimmingController
     private let isEnabled: @MainActor () -> Bool
+    private let aspect: @MainActor (UInt32) -> CGFloat
 
     static let keywords = ["dim screen", "dim", "darker screen", "software dimming"]
+    /// Slider detents of the row (spec 3.9): off and the 0.15 gamma floor.
+    static let detents: [Double] = [0, 100]
+    static let caption = "Lowers contrast; saves no power."
 
-    init(controller: DimmingController, isEnabled: @escaping @MainActor () -> Bool = { true }) {
+    init(controller: DimmingController, isEnabled: @escaping @MainActor () -> Bool = { true },
+         aspect: @escaping @MainActor (UInt32) -> CGFloat = DimProvider.screenAspect) {
         self.controller = controller
         self.isEnabled = isEnabled
+        self.aspect = aspect
     }
 
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
@@ -49,7 +55,10 @@ import QalmCore
             return CommandItem(id: "\(id):prompt", title: "Dim screen",
                                subtitle: "\(display.name), \(now). Type dim 60, dim down, dim up or dim off",
                                icon: .symbol("sun.min"), score: score,
-                               action: { _ in .replaceQuery("dim ") })
+                               action: { _ in .replaceQuery("dim ") },
+                               accessory: .level(Double(current) / 100),
+                               preview: screensPreview(),
+                               control: Self.slider(level: current, display: display, controller: controller))
         case .set(let percent):
             return CommandItem(id: "\(id):set", title: "Dim \(display.name) by \(percent)%",
                                subtitle: "\(now.capitalizedFirst). \(note)",
@@ -68,6 +77,43 @@ import QalmCore
                                icon: .symbol("sun.max"), score: score,
                                action: { _ in controller.off(display); return .dismiss })
         }
+    }
+
+    /// One miniature per display, darkened by its level, with a caption line each.
+    private func screensPreview() -> CommandPreview {
+        let displays = controller.displays()
+        let specs = displays.map { Self.miniScreen($0, level: controller.level(of: $0.id), aspect: aspect($0.id)) }
+        let lines = displays.map { "\($0.name): \(Self.levelLabel(Double(controller.level(of: $0.id))))" }
+        return .screens(specs, caption: lines + [Self.caption])
+    }
+
+    // MARK: Shared with the panel
+
+    /// "Off" at 0, else "40%".
+    nonisolated static func levelLabel(_ percent: Double) -> String {
+        let p = Int(percent.rounded())
+        return p == 0 ? "Off" : "\(p)%"
+    }
+
+    static func slider(level: Int, display: DimDisplay, controller: DimmingController) -> CommandInlineControl {
+        .slider(value: Double(level), range: 0...100, step: Double(DimmingFeature.step), detents: detents,
+                format: { levelLabel($0) },
+                set: { _ = controller.set(Int($0.rounded()), on: display) })
+    }
+
+    static func miniScreen(_ display: DimDisplay, level: Int, aspect: CGFloat) -> MiniScreenSpec {
+        MiniScreenSpec(aspect: aspect, visible: CGRect(x: 0, y: 0.03, width: 1, height: 0.97),
+                       dim: MiniScreenSpec.dimOpacity(percent: Double(level)), name: display.name)
+    }
+
+    /// Width / height of the screen with this display ID; 16:10 when unknown.
+    static func screenAspect(_ id: UInt32) -> CGFloat {
+        for screen in NSScreen.screens {
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+                  number.uint32Value == id, screen.frame.height > 0 else { continue }
+            return screen.frame.width / screen.frame.height
+        }
+        return 1.6
     }
 }
 

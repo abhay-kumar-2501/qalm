@@ -1,6 +1,11 @@
 import AppKit
 import QalmCore
 
+/// The system's current appearance, read from `NSApp.effectiveAppearance` (no setting read).
+@MainActor func systemIsDarkMode() -> Bool {
+    NSApplication.shared.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+}
+
 /// Command-bar rows for the system commands. Checks `control.system.enabled` on every query, so
 /// switching the sub-feature off removes its rows at once.
 @MainActor final class SystemProvider: CommandProvider {
@@ -8,10 +13,13 @@ import QalmCore
     let feature = FeatureID.control
     private let actions: SystemActions
     private let isEnabled: @MainActor () -> Bool
+    private let isDarkMode: @MainActor () -> Bool
 
-    init(actions: SystemActions, isEnabled: @escaping @MainActor () -> Bool = { true }) {
+    init(actions: SystemActions, isEnabled: @escaping @MainActor () -> Bool = { true },
+         isDarkMode: @escaping @MainActor () -> Bool = systemIsDarkMode) {
         self.actions = actions
         self.isEnabled = isEnabled
+        self.isDarkMode = isDarkMode
     }
 
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
@@ -34,7 +42,8 @@ import QalmCore
                 action: { context in
                     await actions.run(action, host: context.host)
                     return .dismiss
-                })
+                },
+                accessory: action == .toggleDarkMode ? .toggle(isDarkMode()) : nil)
         })
     }
 }
