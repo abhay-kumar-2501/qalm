@@ -104,6 +104,11 @@ import SwiftUI
             if let settings { storedDetailMode = settings.get(.launcherDetailPane) }
         }
         let panel = makePanelIfNeeded()
+        if isFadingOut {
+            // Invoked again during the Esc fade: stay.
+            isFadingOut = false
+            panel.alphaValue = 1
+        }
         let text = prefill ?? (opening ? "" : field?.stringValue ?? "")
         field?.stringValue = text
         if opening {
@@ -113,6 +118,8 @@ import SwiftUI
         } else {
             queryChanged(text)
         }
+        // SwiftUI places the hosted field on layout; make sure it is in the window first.
+        panel.contentView?.layoutSubtreeIfNeeded()
         panel.makeFirstResponder(field)
         field?.currentEditor()?.selectedRange = NSRange(location: (text as NSString).length, length: 0)
     }
@@ -645,6 +652,9 @@ import SwiftUI
         field.cell?.usesSingleLineMode = true
         field.cell?.lineBreakMode = .byTruncatingTail
         field.setAccessibilityLabel("Search")
+        // The field fills what the chips leave; its placeholder must not push them out.
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         let host = NSHostingView(rootView: CommandBarView(model: model, field: field))
         host.sizingOptions = []
