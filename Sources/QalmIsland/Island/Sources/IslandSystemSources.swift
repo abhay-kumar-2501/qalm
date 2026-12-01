@@ -1,0 +1,494 @@
+import Foundation
+import QalmCore
+
+/// The small system activity sources the Island hosts (spec 6.4): power, audio, privacy,
+/// Bluetooth and Focus. Each is installed only while the Island is on and its kind is enabled,
+/// reads data only through `context.sensors` and posts through `context.activities`.
+///
+/// Demand: `.event` for listener-backed leaves (no timer is started), `.passive` for values a
+/// source only displays. The current state the hub may deliver right after subscribing is not a
+/// change: every change-triggered activity compares with the last known value, seeded from
+/// `latest` when installing.
+@MainActor final class IslandSystemSources {
+    struct Environment {
+        var hub: any SensorHubProviding
+        var activities: any ActivityPosting
+        var verbs: any VerbRegistering
+        /// App name for a bundle ID (the mic's users).
+        var appName: @MainActor (String) -> String
+    }
+
+    private let env: Environment
+    private var sources: [ActivityKind: IslandActivitySource] = [:]
+    private(set) var focusActive = false
+    /// Called when the Focus state changes (quiet in Focus).
+    var onFocusChange: (@MainActor (Bool) -> Void)?
+
+    init(environment: Environment) {
+        env = environment
+    }
+
+    /// Whether the hub has `system.focus` (open point 5: unverified, shipped only if it works).
+    var focusAvailable: Bool { env.hub.descriptor(IslandFocusSource.metric) != nil }
+
+    /// Installs the sources of `kinds` and removes the others. Focus is also installed for quiet in
+    /// Focus when `needsFocusState`, without posting its activity unless `.focus` is enabled.
+    func update(enabled kinds: Set<ActivityKind>, needsFocusState: Bool) {
+        var wanted: [ActivityKind: () -> IslandActivitySource] = [
+            .power: { IslandPowerSource(env: self.env) },
+            .audio: { IslandAudioSource(env: self.env) },
+            .privacy: { IslandPrivacySource(env: self.env) },
+            .bluetooth: { IslandBluetoothSource(env: self.env) },
+        ]
+        wanted = wanted.filter { kinds.contains($0.key) }
+        let focusPosts = kinds.contains(.focus)
+        if focusAvailable, focusPosts || needsFocusState {
+            wanted[.focus] = {
+                let source = IslandFocusSource(env: self.env)
+                source.onChange = { [weak self] active in
+                    guard let self, self.focusActive != active else { return }
+                    self.focusActive = active
+                    self.onFocusChange?(active)
+                }
+                return source
+            }
+        }
+        for (kind, source) in sources where wanted[kind] == nil {
+            source.uninstall()
+            sources.removeValue(forKey: kind)
+            if kind == .focus, focusActive {
+                focusActive = false
+                onFocusChange?(false)
+            }
+        }
+        (sources[.focus] as? IslandFocusSource)?.postsActivity = focusPosts
+        for (kind, make) in wanted where sources[kind] == nil {
+            let source = make()
+            (source as? IslandFocusSource)?.postsActivity = focusPosts
+            sources[kind] = source
+            source.install()
+        }
+    }
+
+    func stop() {
+        for source in sources.values { source.uninstall() }
+        sources.removeAll()
+        focusActive = false
+    }
+
+    /// Sensor subscriptions held (Diagnostics: listeners installed).
+    var subscriptionCount: Int { sources.values.reduce(0) { $0 + $1.subscriptionCount } }
+    var installedKinds: Set<ActivityKind> { Set(sources.keys) }
+}
+
+/// One source: subscribes, remembers the last values, posts and ends activities.
+@MainActor class IslandActivitySource {
+    let env: IslandSystemSources.Environment
+    private var tokens: [ObservationToken] = []
+    /// Ongoing activities this source posted, ended on uninstall.
+    private var postedOngoing: Set<String> = []
+    /// Last value per metric (seeded from `latest`).
+    var last: [MetricID: MetricValue] = [:]
+
+    init(env: IslandSystemSources.Environment) {
+        self.env = env
+    }
+
+    var subscriptionCount: Int { tokens.count }
+
+    /// (event-driven metrics, display-only metrics)
+    var metrics: (event: Set<MetricID>, passive: Set<MetricID>) { ([], []) }
+
+    /// Subscribes to the metrics the hub has (a failed probe's metric is not in the catalogue).
+    func install() {
+        let (event, passive) = metrics
+        for id in event.union(passive) { if let value = env.hub.latest(id)?.value { last[id] = value } }
+        let liveEvent = event.filter { env.hub.descriptor($0) != nil }
+        if !liveEvent.isEmpty {
+            tokens.append(env.hub.subscribe(liveEvent, demand: .event) { [weak self] readings in self?.receive(readings) })
+        }
+        let livePassive = passive.filter { env.hub.descriptor($0) != nil }
+        if !livePassive.isEmpty {
+            tokens.append(env.hub.subscribe(livePassive, demand: .passive) { [weak self] readings in self?.receive(readings) })
+        }
+        start()
+    }
+
+    func uninstall() {
+        tokens.removeAll()
+        for id in postedOngoing { env.activities.end(id: id) }
+        postedOngoing.removeAll()
+        last.removeAll()
+    }
+
+    /// Called once after subscribing, with `last` seeded: post activities that are states.
+    func start() {}
+
+    /// A batch arrived. `previous` holds the values before it.
+    func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {}
+
+    private func receive(_ readings: [MetricReading]) {
+        let previous = last
+        var batch: [MetricID: MetricValue] = [:]
+        for reading in readings {
+            batch[reading.id] = reading.value
+            last[reading.id] = reading.value
+        }
+        handle(batch, previous: previous)
+    }
+
+    // MARK: Helpers
+
+    func post(_ activity: Activity) {
+        if activity.lifetime == .ongoing { postedOngoing.insert(activity.id) }
+        env.activities.post(activity)
+    }
+
+    func end(_ id: String) {
+        guard postedOngoing.remove(id) != nil else { return }
+        env.activities.end(id: id)
+    }
+
+    func isPosted(_ id: String) -> Bool { postedOngoing.contains(id) }
+
+    /// A value changed in `batch` from a known previous value.
+    func changed(_ id: MetricID, _ batch: [MetricID: MetricValue], _ previous: [MetricID: MetricValue]) -> Bool {
+        guard let new = batch[id], let old = previous[id] else { return false }
+        return new != old
+    }
+
+    /// `latest` formatted with its descriptor, or with `unit` when the hub has no descriptor.
+    func formatted(_ id: MetricID, unit: MetricUnit, digits: Int = 0) -> String? {
+        guard let current = value(id) else { return nil }
+        if let descriptor = env.hub.descriptor(id) { return HUDFormat.reading(current, descriptor: descriptor) }
+        if case .text(let text) = current { return text }
+        return SensorValues.number(current).map { HUDFormat.value($0, unit: unit, fractionDigits: digits) }
+    }
+
+    func unit(_ id: MetricID) -> MetricUnit? { env.hub.descriptor(id)?.unit }
+
+    func percent(_ id: MetricID) -> Double? { SensorValues.percent(value(id), unit: unit(id)) }
+
+    /// The freshest value: the hub's latest (a batch for another subscription of this source may
+    /// not have arrived yet), else the last one seen.
+    func value(_ id: MetricID) -> MetricValue? { env.hub.latest(id)?.value ?? last[id] }
+
+    /// `82 %` style readout (thin space, as every HUD value).
+    static func percentText(_ percent: Double) -> String {
+        HUDFormat.value(percent.rounded(), unit: .percent)
+    }
+}
+
+// MARK: - Power
+
+/// `power.plug` (transient 4 s), `power.charging` (ongoing) and `power.critical` (urgent 8 s).
+@MainActor final class IslandPowerSource: IslandActivitySource {
+    static let source: MetricID = "power.source"
+    static let charging: MetricID = "battery.isCharging"
+    static let percent: MetricID = "battery.percent"
+    static let watts: MetricID = "power.adapter.watts"
+    static let adapterName: MetricID = "power.adapter.name"
+    static let contract: MetricID = "power.adapter.contract"
+    static let voltage: MetricID = "battery.voltage"
+    static let amperage: MetricID = "battery.amperage"
+    static let timeRemaining: MetricID = "battery.timeRemaining"
+    static let systemLoad: MetricID = "power.systemLoad"
+
+    override var metrics: (event: Set<MetricID>, passive: Set<MetricID>) {
+        ([Self.source, Self.charging],
+         [Self.percent, Self.watts, Self.adapterName, Self.contract, Self.voltage, Self.amperage,
+          Self.timeRemaining, Self.systemLoad])
+    }
+
+    override func start() {
+        updateCharging()
+    }
+
+    override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
+        // The plug transient follows `power.source`; without that leaf, `battery.isCharging`
+        // (which also flips at full charge, so it is only the fallback).
+        let usesSource = env.hub.descriptor(Self.source) != nil || previous[Self.source] != nil || batch[Self.source] != nil
+        let plugChanged = usesSource ? changed(Self.source, batch, previous) : changed(Self.charging, batch, previous)
+        if plugChanged { postPlug() }
+        checkCritical(batch, previous)
+        updateCharging()
+    }
+
+    private var onExternalPower: Bool {
+        SensorValues.isExternalPower(value(Self.source)) ?? (SensorValues.flag(value(Self.charging)) ?? false)
+    }
+
+    private func postPlug() {
+        let external = onExternalPower
+        let wattsText = SensorValues.number(value(Self.watts)).map { HUDFormat.value($0.rounded(), unit: .watts) }
+        var rows: [(label: String, value: String)] = []
+        if external {
+            if let name = SensorValues.text(value(Self.adapterName)) { rows.append(("Adapter", name)) }
+            if let wattsText { rows.append(("Rated", wattsText)) }
+            if let contract = SensorValues.text(value(Self.contract)) { rows.append(("Contract", contract)) }
+            if let full = timeRemainingText() { rows.append(("Full in", full)) }
+        } else if let left = timeRemainingText() {
+            rows.append(("Time left", left))
+        }
+        post(Activity(id: "power.plug", kind: .power, lifetime: .transient(seconds: IslandConstants.plugSeconds),
+                      glyph: ActivityGlyph(symbol: external ? "bolt.fill" : "battery.75percent",
+                                           tint: external ? .accent : .muted),
+                      readout: .text(external ? (wattsText ?? "AC") : "BATT"),
+                      title: external ? "Charger connected" : "On battery",
+                      subtitle: external ? SensorValues.text(value(Self.adapterName)) : nil,
+                      rows: rows))
+    }
+
+    private func timeRemainingText() -> String? {
+        SensorValues.number(value(Self.timeRemaining)).map { HUDFormat.duration($0) }
+    }
+
+    private var lastChargingSignature: String?
+
+    private func updateCharging() {
+        let charging = SensorValues.flag(value(Self.charging)) ?? false
+        guard charging, let percent = percent(Self.percent), percent < 100 else {
+            lastChargingSignature = nil
+            end("power.charging")
+            return
+        }
+        var rows: [(label: String, value: String)] = []
+        if let watts = SensorValues.number(value(Self.watts)) {
+            rows.append(("Adapter", HUDFormat.value(watts.rounded(), unit: .watts)))
+        }
+        let electrical = [formatted(Self.voltage, unit: .volts, digits: 1), formatted(Self.amperage, unit: .milliamperes)]
+            .compactMap { $0 }
+        if !electrical.isEmpty { rows.append(("Battery", electrical.joined(separator: " · "))) }
+        if let full = timeRemainingText() { rows.append(("Full in", full)) }
+        let readout = Self.percentText(percent)
+        let signature = ([readout] + rows.map { "\($0.label)=\($0.value)" }).joined(separator: "|")
+        guard signature != lastChargingSignature || !isPosted("power.charging") else { return }
+        lastChargingSignature = signature
+        post(Activity(id: "power.charging", kind: .power, lifetime: .ongoing,
+                      glyph: ActivityGlyph(symbol: "bolt.fill", tint: .accent, progress: percent / 100),
+                      readout: .text(readout), title: "Charging",
+                      subtitle: SensorValues.text(value(Self.adapterName)), rows: rows))
+    }
+
+    private func checkCritical(_ batch: [MetricID: MetricValue], _ previous: [MetricID: MetricValue]) {
+        guard batch[Self.percent] != nil, !onExternalPower,
+              let old = SensorValues.percent(previous[Self.percent], unit: unit(Self.percent)),
+              let new = percent(Self.percent) else { return }
+        guard IslandConstants.criticalThresholds.contains(where: { old > $0 && new <= $0 }) else { return }
+        var rows: [(label: String, value: String)] = []
+        if let left = timeRemainingText() { rows.append(("Time left", left)) }
+        if let draw = formatted(Self.systemLoad, unit: .watts, digits: 1) { rows.append(("Power draw", draw)) }
+        post(Activity(id: "power.critical", kind: .power, lifetime: .transient(seconds: IslandConstants.criticalSeconds),
+                      urgency: .urgent, glyph: ActivityGlyph(symbol: "battery.0percent", tint: .warning),
+                      readout: .text(Self.percentText(new)), title: "Battery low",
+                      subtitle: "Connect the charger soon.", rows: rows))
+    }
+}
+
+// MARK: - Audio
+
+/// `audio.volume` (transient 1.6 s, coalesced by id) and `audio.route` (transient 3 s).
+@MainActor final class IslandAudioSource: IslandActivitySource {
+    static let volume: MetricID = "audio.output.volume"
+    static let muted: MetricID = "audio.output.muted"
+    static let device: MetricID = "audio.output.device"
+    static let transport: MetricID = "audio.output.transport"
+    static let volumeDB: MetricID = "audio.output.volumeDB"
+    static let sampleRate: MetricID = "audio.output.sampleRate"
+    static let bitDepth: MetricID = "audio.output.bitDepth"
+
+    override var metrics: (event: Set<MetricID>, passive: Set<MetricID>) {
+        ([Self.volume, Self.muted, Self.device, Self.transport], [Self.volumeDB, Self.sampleRate, Self.bitDepth])
+    }
+
+    override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
+        if changed(Self.device, batch, previous) {
+            // A new device brings its own volume in the same batch: that is not a volume change.
+            postRoute()
+        } else if changed(Self.volume, batch, previous) || changed(Self.muted, batch, previous) {
+            postVolume()
+        }
+    }
+
+    private func formatText() -> String? {
+        let parts = [formatted(Self.sampleRate, unit: .kilohertz, digits: 1), formatted(Self.bitDepth, unit: .bits)]
+            .compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func postVolume() {
+        let muted = SensorValues.flag(value(Self.muted)) ?? false
+        let level = muted ? 0 : (percent(Self.volume) ?? 0) / 100
+        let symbol = muted || level == 0 ? "speaker.slash.fill"
+            : level < 0.34 ? "speaker.wave.1.fill" : level < 0.67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
+        var rows: [(label: String, value: String)] = []
+        if let device = SensorValues.text(value(Self.device)) { rows.append(("Device", device)) }
+        if let db = formatted(Self.volumeDB, unit: .decibels, digits: 1) { rows.append(("Level", db)) }
+        if let format = formatText() { rows.append(("Format", format)) }
+        post(Activity(id: "audio.volume", kind: .audio, lifetime: .transient(seconds: IslandConstants.volumeSeconds),
+                      glyph: ActivityGlyph(symbol: symbol, tint: .accent), readout: .level(level),
+                      title: muted ? "Muted" : "Volume", rows: rows))
+    }
+
+    static func routeSymbol(transport: String?) -> String {
+        let t = transport?.lowercased() ?? ""
+        if t.contains("bluetooth") { return "headphones" }
+        if t.contains("hdmi") || t.contains("displayport") || t.contains("thunderbolt") { return "tv" }
+        if t.contains("airplay") { return "airplayaudio" }
+        if t.contains("usb") { return "hifispeaker" }
+        if t.contains("built") { return "laptopcomputer" }
+        return "speaker.wave.2.fill"
+    }
+
+    private func postRoute() {
+        let name = SensorValues.text(value(Self.device)) ?? "Output"
+        let transport = SensorValues.text(value(Self.transport))
+        var rows: [(label: String, value: String)] = [("Device", name)]
+        if let transport { rows.append(("Transport", transport)) }
+        if let format = formatText() { rows.append(("Format", format)) }
+        post(Activity(id: "audio.route", kind: .audio, lifetime: .transient(seconds: IslandConstants.routeSeconds),
+                      glyph: ActivityGlyph(symbol: Self.routeSymbol(transport: transport), tint: .accent),
+                      readout: .text(SensorValues.truncated(name, to: IslandConstants.routeNameCharacters)),
+                      title: "Output", subtitle: name, rows: rows))
+    }
+}
+
+// MARK: - Privacy
+
+/// `privacy.mic` and `privacy.camera`: ongoing while in use, plus a 3 s start transient.
+@MainActor final class IslandPrivacySource: IslandActivitySource {
+    static let mic: MetricID = "audio.input.inUse"
+    static let camera: MetricID = "camera.inUse"
+    static let clients: MetricID = "audio.clients"
+    static let muteVerb = "control.setMicMute"
+
+    override var metrics: (event: Set<MetricID>, passive: Set<MetricID>) {
+        ([Self.mic, Self.camera], [Self.clients])
+    }
+
+    override func start() {
+        sync(announceStart: false, batch: [:], previous: [:])
+    }
+
+    override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
+        sync(announceStart: true, batch: batch, previous: previous)
+    }
+
+    private func sync(announceStart: Bool, batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
+        let micOn = SensorValues.flag(value(Self.mic)) ?? false
+        let camOn = SensorValues.flag(value(Self.camera)) ?? false
+        // A start counts only against a known earlier "off" (the first reading is the current state).
+        let micStarted = announceStart && micOn && SensorValues.flag(previous[Self.mic]) == false && batch[Self.mic] != nil
+        let camStarted = announceStart && camOn && SensorValues.flag(previous[Self.camera]) == false && batch[Self.camera] != nil
+        if micOn {
+            let apps = SensorValues.inputClients(value(Self.clients)).map(env.appName)
+            let rows: [(label: String, value: String)] = apps.isEmpty ? [] : [("Apps", apps.joined(separator: ", "))]
+            var actions: [ActivityAction] = []
+            if env.verbs.verb(Self.muteVerb) != nil {
+                actions.append(ActivityAction(id: "privacy.mic.mute", title: "Mute mic", symbol: "mic.slash") { [weak self] in
+                    guard let verbs = self?.env.verbs else { return }
+                    Task { @MainActor in
+                        _ = await verbs.run(Self.muteVerb, ["muted": .flag(true)], context: VerbContext(initiator: .user))
+                    }
+                })
+            }
+            let activity = Activity(id: "privacy.mic", kind: .privacy, lifetime: .ongoing,
+                                    glyph: ActivityGlyph(symbol: "mic.fill", tint: .caution), readout: .text("LIVE"),
+                                    title: "Microphone in use", subtitle: apps.first, rows: rows, actions: actions)
+            if !isPosted("privacy.mic") || batch[Self.clients] != nil || micStarted { post(activity) }
+            if micStarted { post(startTransient(activity, id: "privacy.mic.started")) }
+        } else {
+            end("privacy.mic")
+        }
+        if camOn {
+            let activity = Activity(id: "privacy.camera", kind: .privacy, lifetime: .ongoing,
+                                    glyph: ActivityGlyph(symbol: "video.fill", tint: .normal), readout: .text("LIVE"),
+                                    title: "Camera in use")
+            if !isPosted("privacy.camera") { post(activity) }
+            if camStarted { post(startTransient(activity, id: "privacy.camera.started")) }
+        } else {
+            end("privacy.camera")
+        }
+    }
+
+    private func startTransient(_ activity: Activity, id: String) -> Activity {
+        Activity(id: id, kind: .privacy, lifetime: .transient(seconds: IslandConstants.privacyStartSeconds),
+                 glyph: activity.glyph, readout: activity.readout, title: activity.title, subtitle: activity.subtitle,
+                 rows: activity.rows, actions: activity.actions)
+    }
+}
+
+// MARK: - Bluetooth
+
+/// `bluetooth.connected`: transient 4 s when a Bluetooth audio device connects.
+@MainActor final class IslandBluetoothSource: IslandActivitySource {
+    static let events: MetricID = "bluetooth.connectEvents"
+    static let battery: MetricID = "bluetooth.device.battery"
+
+    /// The event the hub held when this source was installed: replaying it is not news.
+    private var stale: MetricReading?
+
+    override var metrics: (event: Set<MetricID>, passive: Set<MetricID>) {
+        ([Self.events], [Self.battery])
+    }
+
+    override func start() {
+        stale = env.hub.latest(Self.events)
+    }
+
+    override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
+        guard let event = batch[Self.events] else { return }
+        if let stale, stale.value == event, env.hub.latest(Self.events)?.date == stale.date {
+            self.stale = nil
+            return
+        }
+        stale = nil
+        guard case .connected(let name)? = SensorValues.bluetoothEvent(event) else { return }
+        let battery = SensorValues.bluetoothBattery(value(Self.battery), device: name)
+        var rows: [(label: String, value: String)] = []
+        if let b = battery {
+            if let v = b.main { rows.append(("Battery", Self.percentText(Double(v)))) }
+            if let v = b.left { rows.append(("Left", Self.percentText(Double(v)))) }
+            if let v = b.right { rows.append(("Right", Self.percentText(Double(v)))) }
+            if let v = b.caseLevel { rows.append(("Case", Self.percentText(Double(v)))) }
+        }
+        let symbol = name.lowercased().contains("airpods") ? "airpods" : "headphones"
+        post(Activity(id: "bluetooth.connected", kind: .bluetooth,
+                      lifetime: .transient(seconds: IslandConstants.bluetoothSeconds),
+                      glyph: ActivityGlyph(symbol: symbol, tint: .accent),
+                      readout: battery?.summary.map { .text(Self.percentText(Double($0))) } ?? .none,
+                      title: name, subtitle: "Connected", rows: rows))
+    }
+}
+
+// MARK: - Focus
+
+/// `focus.active` while a Focus is on, if the hub has `system.focus` (open point 5).
+@MainActor final class IslandFocusSource: IslandActivitySource {
+    static let metric: MetricID = "system.focus"
+    var postsActivity = true {
+        didSet { if postsActivity != oldValue { sync() } }
+    }
+    var onChange: (@MainActor (Bool) -> Void)?
+
+    override var metrics: (event: Set<MetricID>, passive: Set<MetricID>) { ([Self.metric], []) }
+
+    override func start() { sync() }
+
+    override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
+        if batch[Self.metric] != nil { sync() }
+    }
+
+    private func sync() {
+        let state = SensorValues.focus(value(Self.metric))
+        let active = state?.active ?? false
+        onChange?(active)
+        if active, postsActivity {
+            post(Activity(id: "focus.active", kind: .focus, lifetime: .ongoing,
+                          glyph: ActivityGlyph(symbol: "moon.fill", tint: .muted), readout: .none,
+                          title: state?.name ?? "Focus"))
+        } else {
+            end("focus.active")
+        }
+    }
+}
