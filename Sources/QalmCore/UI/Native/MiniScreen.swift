@@ -81,18 +81,29 @@ public struct MiniScreenSpec: Sendable, Equatable {
 
     /// "the left half", "the top-right quarter", "the whole screen", "the centre". Pure.
     public static func placementWords(_ unit: CGRect) -> String {
-        func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 0.02 }
-        let fullW = unit.width > 0.9, fullH = unit.height > 0.85
+        // Tolerances leave room for the menu bar (about 3%) and a Dock on any edge (up to 8%),
+        // since the rect is relative to the full frame, not the visible one.
+        func fraction(_ size: CGFloat, full: CGFloat) -> String {
+            let share = size / max(full, 0.01)
+            if abs(share - 0.5) < 0.04 { return "half" }
+            if abs(share - 1.0 / 3) < 0.04 { return "third" }
+            if abs(share - 2.0 / 3) < 0.04 { return "two thirds" }
+            if abs(share - 0.25) < 0.04 { return "quarter" }
+            return "part"
+        }
+        guard unit.width > 0, unit.height > 0 else { return "the centre" }
+        let fullW = unit.width > 0.88, fullH = unit.height > 0.85
         if fullW && fullH { return "the whole screen" }
-        let side = near(unit.minX, 0) ? "left" : (near(unit.maxX, 1) ? "right" : nil)
-        let edge = unit.minY < 0.1 ? "top" : (near(unit.maxY, 1) ? "bottom" : nil)
-        let fraction: String
-        let w = unit.width
-        if near(w, 0.5) { fraction = "half" } else if near(w, 1.0 / 3) { fraction = "third" }
-        else if near(w, 2.0 / 3) { fraction = "two thirds" } else { fraction = "part" }
-        if fullH, let side { return "the \(side) \(fraction)" }
-        if fullW, let edge { return "the \(edge) half" }
-        if let side, let edge, near(w, 0.5) { return "the \(edge)-\(side) quarter" }
+        let side: String? = unit.minX < 0.09 ? "left" : (unit.maxX > 0.91 ? "right" : nil)
+        let edge: String? = unit.minY < 0.1 ? "top" : (unit.maxY > 0.9 ? "bottom" : nil)
+        // Heights are shares of the area below the menu bar.
+        let width = fraction(unit.width, full: 1)
+        let height = fraction(unit.height, full: 0.97)
+        if fullH, let side { return "the \(side) \(width)" }
+        if fullW, let edge { return "the \(edge) \(height)" }
+        if let side, let edge, width == "half", height == "half" { return "the \(edge)-\(side) quarter" }
+        if let side, let edge { return "the \(edge)-\(side) corner" }
+        if fullH, unit.midX > 0.4, unit.midX < 0.6 { return "the centre \(width)" }
         return "the centre"
     }
 }

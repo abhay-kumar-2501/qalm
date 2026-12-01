@@ -81,22 +81,30 @@ public struct TypeTile: View {
 
     /// A stable hue from a string (FNV-1a), saturation and brightness fixed so white text reads.
     public static func monogramTint(seed: String) -> Color {
-        var hash: UInt32 = 2_166_136_261
-        for byte in seed.lowercased().utf8 { hash = (hash ^ UInt32(byte)) &* 16_777_619 }
-        return Color(hue: Double(hash % 360) / 360, saturation: 0.55, brightness: 0.72)
+        Color(hue: monogramHue(seed: seed), saturation: 0.55, brightness: 0.72)
     }
 
-    /// `#RGB`, `#RRGGBB` or `#RRGGBBAA` as a colour; nil when malformed.
+    /// The hue (0…1) of `monogramTint`: FNV-1a of the lowercased seed, so "GitHub.com" and
+    /// "github.com" share a tint. Pure and stable across launches (no `hashValue`).
+    nonisolated public static func monogramHue(seed: String) -> Double {
+        var hash: UInt32 = 2_166_136_261
+        for byte in seed.lowercased().utf8 { hash = (hash ^ UInt32(byte)) &* 16_777_619 }
+        return Double(hash % 360) / 360
+    }
+
+    /// `#RGB`, `#RGBA`, `#RRGGBB` or `#RRGGBBAA` as a colour; nil when malformed.
     public static func color(hex: String) -> Color? {
         guard let rgba = parseHex(hex) else { return nil }
         return Color(.sRGB, red: rgba.r, green: rgba.g, blue: rgba.b, opacity: rgba.a)
     }
 
-    /// Components 0…1 of a hex colour. Pure.
-    public static func parseHex(_ hex: String) -> (r: Double, g: Double, b: Double, a: Double)? {
+    /// Components 0…1 of a hex colour (`#` optional; 3, 4, 6 or 8 hex digits). Pure.
+    nonisolated public static func parseHex(_ hex: String) -> (r: Double, g: Double, b: Double, a: Double)? {
         var text = hex.trimmingCharacters(in: .whitespaces)
         if text.hasPrefix("#") { text.removeFirst() }
-        if text.count == 3 { text = text.map { "\($0)\($0)" }.joined() }
+        // Only hex digits: `UInt64(_:radix:)` alone would accept a leading "+".
+        guard text.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        if text.count == 3 || text.count == 4 { text = text.map { "\($0)\($0)" }.joined() }
         guard text.count == 6 || text.count == 8, let value = UInt64(text, radix: 16) else { return nil }
         let v = text.count == 6 ? (value << 8) | 0xFF : value
         return (Double((v >> 24) & 0xFF) / 255, Double((v >> 16) & 0xFF) / 255,

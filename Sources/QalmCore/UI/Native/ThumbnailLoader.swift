@@ -15,7 +15,8 @@ import QuickLookThumbnailing
     /// A thumbnail at most `size` points on its long side (64 for rows, 512 for previews).
     /// Falls back to the file's icon; nil only when cancelled.
     public func thumbnail(for url: URL, size: CGFloat, scale: CGFloat = 2) async -> NSImage? {
-        let key = "\(url.path)#\(Int(size))"
+        // Scale is part of the key: a 1× render must not be served to a 2× display.
+        let key = "\(url.path)#\(Int(size))@\(Int(scale))"
         if let image = images[key] {
             touch(key)
             return image
