@@ -2,6 +2,7 @@
 import AppKit
 import Darwin
 import QalmCore
+import QalmIsland
 import SwiftUI
 
 /// Debug-only window for the integration checks (spec section 7). It refreshes once a second
@@ -17,13 +18,18 @@ import SwiftUI
 
     func show() {
         let view = DiagnosticsView(env: env, runningFeatures: runningFeatures)
-        present(title: "qalm Diagnostics", content: NSHostingView(rootView: view), size: NSSize(width: 420, height: 300))
+        present(title: "qalm Diagnostics", content: NSHostingView(rootView: view), size: NSSize(width: 420, height: 420))
     }
 }
 
 private struct DiagnosticsView: View {
     let env: ShellEnvironment
     let runningFeatures: () -> Set<FeatureID>
+
+    /// The Island's counters; `.off` when the feature is missing or not running.
+    private var island: IslandDiagnostics {
+        env.features.lazy.compactMap { $0 as? IslandFeature }.first?.diagnostics ?? .off
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -36,6 +42,13 @@ private struct DiagnosticsView: View {
                 LabeledContent("Features running", value: FeatureID.allCases.filter { running.contains($0) }.map(\.rawValue).joined(separator: ", "))
                 LabeledContent("Timers", value: "\(ActiveTimers.count)")
                 LabeledContent("Resident memory", value: Self.residentMemory())
+                // Spec 6.6 item 13: with the Island off every one of these is zero.
+                let island = self.island
+                LabeledContent("Island windows on screen", value: "\(island.windowsOnScreen)")
+                LabeledContent("Island listeners", value: "\(island.listenersInstalled) (\(island.sensorSubscriptions) sensor)")
+                LabeledContent("Island one-shots pending", value: "\(island.oneShotsPending)")
+                LabeledContent("Activity bus listeners",
+                               value: (env.context.activities as? ActivityCenter).map { "\($0.observerCount)" } ?? "n/a")
             }
             .formStyle(.grouped)
         }
