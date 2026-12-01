@@ -45,7 +45,21 @@ public struct KeychainStore: SecretStoring {
         }
     }
 
+    /// Checks for the item's attributes only: the secret is not decrypted or returned.
+    public func exists(account: String) -> Bool {
+        var query = baseQuery(account: account)
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        return SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess
+    }
+
+    private func postChange(account: String) {
+        NotificationCenter.default.post(name: .secretStoreDidChange, object: nil, userInfo: ["account": account])
+    }
+
     public func write(_ value: String, account: String) throws {
+        defer { postChange(account: account) }
         let data = Data(value.utf8)
         let query = baseQuery(account: account)
         let update = [kSecValueData as String: data]
@@ -62,6 +76,7 @@ public struct KeychainStore: SecretStoring {
     }
 
     public func delete(account: String) throws {
+        defer { postChange(account: account) }
         let status = SecItemDelete(baseQuery(account: account) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError(status: status)

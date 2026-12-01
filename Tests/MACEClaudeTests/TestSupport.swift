@@ -175,6 +175,25 @@ struct FakeSecrets: SecretStoring {
     func delete(account: String) throws {}
 }
 
+struct Counts: Equatable, Sendable { var reads = 0; var exists = 0 }
+
+/// Secret store that counts value reads separately from presence checks.
+final class CountingSecrets: SecretStoring {
+    let key: Mutex<String?>
+    let counts = Mutex(Counts())
+    init(key: String?) { self.key = Mutex(key) }
+    func read(account: String) throws -> String? {
+        counts.withLock { $0.reads += 1 }
+        return key.withLock { $0 }
+    }
+    func write(_ value: String, account: String) throws {}
+    func delete(account: String) throws {}
+    func exists(account: String) -> Bool {
+        counts.withLock { $0.exists += 1 }
+        return key.withLock { $0 } != nil
+    }
+}
+
 final class SleepRecorder: Sendable {
     let delays = Mutex<[Double]>([])
     var sleeper: AnthropicClient.Sleeper { { [self] seconds in delays.withLock { $0.append(seconds) } } }

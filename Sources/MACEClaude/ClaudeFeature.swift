@@ -26,6 +26,10 @@ import SwiftUI
     private var selectionModel: SelectionModel?
     private var selectionTask: Task<Void, Never>?
     private var menuTargets: [MenuAction] = []
+    /// Whether an API key is stored. Checked with `SecretStoring.exists` (the key itself is
+    /// never read for this) and cleared when the secret store reports a change.
+    private var cachedHasKey: Bool?
+    private var secretObserver: (any NSObjectProtocol)?
 
     public init(context: AppContext) {
         self.context = context
@@ -42,10 +46,19 @@ import SwiftUI
 
     public func start() {
         isRunning = true
+        cachedHasKey = nil
+        secretObserver = NotificationCenter.default.addObserver(
+            forName: .secretStoreDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.cachedHasKey = nil }
+        }
     }
 
     public func stop() {
         isRunning = false
+        if let secretObserver { NotificationCenter.default.removeObserver(secretObserver) }
+        secretObserver = nil
+        cachedHasKey = nil
         selectionTask?.cancel()
         selectionTask = nil
         chatModel?.newChat()
@@ -83,8 +96,11 @@ import SwiftUI
     }
 
     func hasKey() -> Bool {
-        let key = (try? context.secrets.read(account: KeychainStore.anthropicAPIKeyAccount)) ?? nil
-        return !(key ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let cachedHasKey { return cachedHasKey }
+        let present = context.secrets.exists(account: KeychainStore.anthropicAPIKeyAccount)
+        // Cache only while running: the change observer exists only then.
+        if isRunning { cachedHasKey = present }
+        return present
     }
 
     // MARK: Chat panel
@@ -164,7 +180,6 @@ import SwiftUI
     let feature: FeatureID = .claude
     private let hasKey: () -> Bool
     private let ask: (String) -> Void
-    private var cachedHasKey: Bool?
 
     init(hasKey: @escaping () -> Bool, ask: @escaping (String) -> Void) {
         self.hasKey = hasKey
@@ -173,9 +188,8 @@ import SwiftUI
 
     func items(for query: CommandQuery) -> [CommandItem] {
         let text = query.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // The empty query arrives when the bar opens: refresh the key check once per session.
-        if text.isEmpty || cachedHasKey == nil { cachedHasKey = hasKey() }
-        guard !text.isEmpty, cachedHasKey == true else { return [] }
+        // `hasKey` is cheap: the feature caches it and refreshes it when the key changes.
+        guard !text.isEmpty, hasKey() else { return [] }
         let ask = self.ask
         return [CommandItem(id: "\(id):ask", title: "Ask Claude: \(text)", icon: .symbol("sparkle"),
                             score: 0, isFallback: true,

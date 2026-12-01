@@ -44,8 +44,7 @@ import Observation
 
     /// Re-reads key presence and Screen Recording status (on every panel open).
     func refreshState() {
-        let key = (try? context.secrets.read(account: KeychainStore.anthropicAPIKeyAccount)) ?? nil
-        let hasKey = !(key ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasKey = context.secrets.exists(account: KeychainStore.anthropicAPIKeyAccount)
         if !hasKey { keyState = .missing } else if keyState != .rejected { keyState = .present }
         screenRecordingGranted = context.permissions.status(.screenRecording) == .granted
         if !screenRecordingGranted { includeScreenshot = false }

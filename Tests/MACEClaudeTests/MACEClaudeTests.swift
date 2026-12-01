@@ -628,6 +628,36 @@ import MACECore
         #expect(items.first?.isFallback == true)
     }
 
+    @MainActor @Test func keyPresenceIsCheckedWithoutReadingAndCachedUntilChanged() async {
+        let secrets = CountingSecrets(key: "sk-test-key")
+        let base = TestEnvironment()
+        let context = AppContext(hotkeys: base.hotkeys, settings: base.settings, secrets: secrets,
+                                 permissions: FakePermissions(), commandBar: FakeCommandBar(), confirm: base.confirmer,
+                                 keystrokes: FakeKeystrokes(), pasteboardGuard: PasteboardGuard(),
+                                 fileSearch: base.fileSearch, power: FakePower(), log: Log())
+        let feature = ClaudeFeature(context: context)
+        feature.start()
+        #expect(feature.hasKey())
+        #expect(feature.hasKey())
+        #expect(secrets.counts.withLock { $0 } == Counts(reads: 0, exists: 1))
+        secrets.key.withLock { $0 = nil }
+        NotificationCenter.default.post(name: .secretStoreDidChange, object: nil, userInfo: ["account": "x"])
+        for _ in 0..<5 { await Task.yield() }
+        #expect(!feature.hasKey())
+        #expect(secrets.counts.withLock { $0 } == Counts(reads: 0, exists: 2))
+        feature.stop()
+    }
+
+    @MainActor @Test func chatOpenSettingsGoesThroughTheShellNavigator() {
+        let env = TestEnvironment()
+        let navigator = NoAppNavigation()
+        env.context.navigator = navigator
+        let (client, _) = makeClient([])
+        let model = ChatModel(engine: ChatEngine(client: client, toolBox: nil), context: env.context, model: .opus)
+        model.openSettings()
+        #expect(navigator.settingsRequests == [.claude])
+    }
+
     @Test func errorsNeverContainKey() {
         let e = AnthropicClient.error(status: 401, body: Data(#"{"error":{"type":"authentication_error","message":"invalid x-api-key"}}"#.utf8))
         #expect(e == .unauthorized("invalid x-api-key"))

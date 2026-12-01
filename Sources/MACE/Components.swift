@@ -97,8 +97,7 @@ struct APIKeyField: View {
     }
 
     private func refresh() {
-        let value = try? secrets.read(account: KeychainStore.anthropicAPIKeyAccount)
-        saved = !(value ?? "").isEmpty
+        saved = secrets.exists(account: KeychainStore.anthropicAPIKeyAccount)
     }
 
     private func save() {
