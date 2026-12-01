@@ -36,7 +36,8 @@ import Testing
     @Test func providersInOrderWithoutSystemCommands() {
         let rig = Rig()
         #expect(rig.feature.commandProviders.map(\.id) == [
-            "launcher.calculator", "launcher.units", "launcher.quicklinks", "launcher.scripts", "launcher.emoji",
+            "launcher.calculator", "launcher.units", "launcher.timezones", "launcher.dates", "launcher.currency",
+            "launcher.quicklinks", "launcher.scripts", "launcher.emoji",
             "launcher.apps", "launcher.livequeries", "launcher.files",
         ])
         #expect(rig.feature.commandProviders.allSatisfy { $0.feature == .launcher })

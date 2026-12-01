@@ -2,11 +2,15 @@ import AppKit
 import SwiftUI
 
 /// Hosts the command bar: owns the panel, feeds every keystroke to all registered providers,
-/// merges their snapshots (section 3.5 ranking) and runs the chosen action.
+/// merges their snapshots (frecency, then `CommandRanking.merge` with the sectioned limit, then
+/// `CommandSectioning`) and runs the chosen action (design spec 3).
 ///
 /// The bar never activates qalm, so `NSWorkspace.frontmostApplication` stays the user's app
 /// (passed to actions as `CommandContext.targetApp`). An action that posts keystrokes or needs
 /// the target app's window to be key must call `context.host.hide()` first.
+///
+/// Idle cost is zero: every task (providers, dwell, resize, toast) belongs to the visible panel
+/// and is cancelled in `didClose`, and the thumbnail cache is emptied there.
 @MainActor public final class CommandBarController: NSObject, CommandBarHosting, NSTextFieldDelegate {
     private var providers: [any CommandProvider] = []
     private var tasks: [String: Task<Void, Never>] = [:]
@@ -14,15 +18,61 @@ import SwiftUI
     private var sequence: UInt64 = 0
     private var currentQuery = CommandQuery(text: "", sequence: 0)
     private var targetApp: NSRunningApplication?
-    private let model = CommandBarModel()
+    let model = CommandBarModel()
     private var panel: CommandBarPanel?
-    private var field: NSTextField?
+    private(set) var field: NSTextField?
     private var topEdge: CGFloat?
+    private var suggestions: [CommandItem] = []
+    /// The user moved the selection during this query: keep it on the same row as results stream in.
+    private var selectionMoved = false
+    private var dwellTask: Task<Void, Never>?
+    private var resizeTask: Task<Void, Never>?
+    private var toastTask: Task<Void, Never>?
+    private var isFadingOut = false
+    private var storedDetailMode: CommandDetailPaneMode = .auto
 
     public override init() {
         super.init()
         model.onRun = { [weak self] row in self?.run(row: row, secondary: nil) }
+        model.onSelect = { [weak self] row in self?.select(row) }
+        model.onControlValue = { [weak self] value in self?.setControlValue(value) }
+        model.onChoice = { [weak self] index in self?.pickChoice(index) }
     }
+
+    // MARK: Shell configuration
+
+    /// The keys after `⌃⌥ +` in the empty query's action bar (spec 2.7). Asked each time the
+    /// query changes, so it follows rebinding; the shell sets it from the hotkey registry.
+    public var emptyQueryKeys: @MainActor () -> [String] = { [] }
+
+    /// Frecency and suggestions (spec 3.4); nil keeps no history.
+    public var usage: (any CommandUsageStoring)?
+
+    /// Where the preview-pane choice (`launcher.detailPane`) and `launcher.escClearsFirst` live.
+    public var settings: (any SettingsStoring)? {
+        didSet { if let settings { storedDetailMode = settings.get(.launcherDetailPane) } }
+    }
+
+    /// Pastes text into the target app (⇧↩ on an answer). The shell hides the bar, copies with
+    /// the own-write mark, waits and posts ⌘V; without it the bar copies instead.
+    public var pasteText: (@MainActor (String) async -> Void)?
+
+    /// Marks the bar's own pasteboard writes (⌘C, "Copy as …").
+    public var pasteboardGuard: PasteboardGuard?
+
+    /// Preview pane: automatic (after a 120 ms dwell), always, never. ⌘Y changes it; the
+    /// choice is written to `settings`.
+    public var detailPaneMode: CommandDetailPaneMode {
+        get { storedDetailMode }
+        set {
+            storedDetailMode = newValue
+            settings?.set(.launcherDetailPane, newValue)
+            updateDetail()
+        }
+    }
+
+    /// The clock for frecency (tests).
+    var now: @MainActor () -> Date = { Date() }
 
     // MARK: CommandBarHosting
 
@@ -45,32 +95,42 @@ import SwiftUI
     }
 
     public func show(prefill: String?) {
-        let front = NSWorkspace.shared.frontmostApplication
-        if !isVisible {
+        let opening = !isVisible
+        if opening {
+            let front = NSWorkspace.shared.frontmostApplication
             targetApp = (front == NSRunningApplication.current) ? nil : front
+            model.targetAppName = targetApp?.localizedName
+            model.targetAppIcon = targetApp?.icon
+            if let settings { storedDetailMode = settings.get(.launcherDetailPane) }
         }
         let panel = makePanelIfNeeded()
-        let text = prefill ?? (isVisible ? field?.stringValue ?? "" : "")
-        field?.stringValue = text
-        if !isVisible {
-            positionOnMouseScreen(panel)
-            panel.makeKeyAndOrderFront(nil)
+        if isFadingOut {
+            // Invoked again during the Esc fade: stay.
+            isFadingOut = false
+            panel.alphaValue = 1
         }
+        let text = prefill ?? (opening ? "" : field?.stringValue ?? "")
+        field?.stringValue = text
+        if opening {
+            queryChanged(text)
+            positionOnMouseScreen(panel)
+            animateIn(panel)
+        } else {
+            queryChanged(text)
+        }
+        // SwiftUI places the hosted field on layout; make sure it is in the window first.
+        panel.contentView?.layoutSubtreeIfNeeded()
         panel.makeFirstResponder(field)
         field?.currentEditor()?.selectedRange = NSRange(location: (text as NSString).length, length: 0)
-        queryChanged(text)
     }
 
+    /// Closes at once (actions that hand focus back to the target app).
     public func hide() {
+        panel?.alphaValue = 1
         panel?.close()   // FloatingPanel.close -> onClose -> didClose()
     }
 
     public var isVisible: Bool { panel?.isVisible ?? false }
-
-    /// The keys after `⌃⌥ +` in the empty query's footer line (spec 2.7). Asked each time the
-    /// query changes, so it follows rebinding; the shell sets it from the hotkey registry. The
-    /// footer is hidden while it returns nothing.
-    public var emptyQueryKeys: @MainActor () -> [String] = { [] }
 
     /// IDs of registered providers in registration order (Diagnostics, tests).
     public var providerIDs: [String] { providers.map(\.id) }
@@ -81,13 +141,19 @@ import SwiftUI
         queryChanged(field?.stringValue ?? "")
     }
 
-    private func queryChanged(_ text: String) {
+    func queryChanged(_ text: String) {
         sequence += 1
         currentQuery = CommandQuery(text: text, sequence: sequence)
+        model.query = text
         model.selection = 0
-        model.queryIsEmpty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        selectionMoved = false
+        model.controlFocused = false
+        model.controlValue = nil
+        model.choiceIndex = nil
+        model.actionPanel.close()
         model.footerKeys = model.queryIsEmpty ? emptyQueryKeys() : []
-        resizePanel()
+        suggestions = model.queryIsEmpty ? makeSuggestions() : []
+        rebuild()
         for provider in providers { start(provider, for: currentQuery) }
     }
 
@@ -111,10 +177,43 @@ import SwiftUI
         }
     }
 
+    /// Frecency → merge (limit 48) → sections, with the suggestions on top of the empty query.
+    /// In emoji mode (`:` queries) an emoji top hit stays in the grid as its first cell.
+    static func sections(snapshots: [[CommandItem]], records: [CommandUsageRecord], suggestions: [CommandItem],
+                         now: Date, emojiMode: Bool = false) -> [CommandSection] {
+        let byID = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let boosted = snapshots.map { Frecency.apply(to: $0, records: byID, now: now) }
+        var seen = Set(suggestions.map(\.id))
+        let merged = CommandRanking.merge(boosted, limit: CommandSectioning.mergeLimit).filter { seen.insert($0.id).inserted }
+        var sections = CommandSectioning.sections(from: merged)
+        if emojiMode, let top = sections.first, top.kind == .topHit, let item = top.items.first, item.resolvedGroup == .emoji {
+            sections.removeFirst()
+            if let index = sections.firstIndex(where: { $0.kind == .group(.emoji) }) {
+                sections[index].items = Array(([item] + sections[index].items).prefix(CommandGroup.emoji.cap))
+            } else {
+                sections.insert(CommandSection(kind: .group(.emoji), items: [item]), at: 0)
+            }
+        }
+        if !suggestions.isEmpty { sections.insert(CommandSection(kind: .suggestions, items: suggestions), at: 0) }
+        return sections
+    }
+
     private func rebuild() {
-        let ordered = providers.map { snapshots[$0.id] ?? [] }
-        model.rows = CommandRanking.merge(ordered)
+        let keepID = selectionMoved ? model.selectedItem?.id : nil
+        let previousID = model.selectedItem?.id
+        model.sections = Self.sections(snapshots: providers.map { snapshots[$0.id] ?? [] },
+                                       records: usage?.records ?? [], suggestions: suggestions, now: now(),
+                                       emojiMode: CommandBarRules.modeChip(query: model.query) == "Emoji")
+        if let keepID, let index = model.indexByID[keepID] {
+            model.selection = index
+        } else if !selectionMoved {
+            model.selection = 0
+        }
         if model.selection >= model.rows.count { model.selection = max(model.rows.count - 1, 0) }
+        if model.rows.contains(where: { $0.resolvedGroup == .apps }) {
+            model.runningAppPaths = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.standardizedFileURL.path })
+        }
+        if model.selectedItem?.id != previousID { selectionDidChange() } else { updateDetail() }
         resizePanel()
     }
 
@@ -122,17 +221,174 @@ import SwiftUI
         tasks.values.forEach { $0.cancel() }
         tasks.removeAll()
         snapshots.removeAll()
-        model.rows = []
+        [dwellTask, resizeTask, toastTask].forEach { $0?.cancel() }
+        dwellTask = nil
+        resizeTask = nil
+        toastTask = nil
+        suggestions = []
+        model.sections = []
         model.selection = 0
+        model.query = ""
+        model.detailOpen = false
+        model.controlFocused = false
+        model.controlValue = nil
+        model.choiceIndex = nil
+        model.toast = nil
+        model.commandHeld = false
+        model.runningAppPaths = []
+        model.actionPanel.close()
+        model.targetAppIcon = nil
         topEdge = nil
+        isFadingOut = false
+        ThumbnailLoader.shared.removeAll()
+        model.forgetPreviews()
         sequence += 1
         currentQuery = CommandQuery(text: "", sequence: sequence)
     }
 
+    // MARK: Suggestions (empty query)
+
+    private func makeSuggestions() -> [CommandItem] {
+        guard let usage else { return [] }
+        return Frecency.suggestions(from: usage.records, now: now(), limit: CommandBarLayout.suggestionLimit).map { record in
+            CommandItem(id: record.id, title: record.title, subtitle: record.subtitle, icon: record.icon, score: 0,
+                        action: { [weak self] _ in await self?.runSuggestion(record) ?? .keepOpen })
+        }
+    }
+
+    @MainActor private final class TimeoutFlag {
+        var fired = false
+    }
+
+    private enum SuggestionLookup: Sendable {
+        case found(CommandItem)
+        case gone
+        case timedOut
+    }
+
+    /// Re-queries the suggestion's provider with its stored title and runs the row with the same
+    /// id; drops the suggestion when the provider no longer offers it.
+    private func runSuggestion(_ record: CommandUsageRecord) async -> CommandOutcome {
+        let providerID = record.id.split(separator: ":", maxSplits: 1).first.map(String.init) ?? record.id
+        guard let provider = providers.first(where: { $0.id == providerID }) else {
+            dropSuggestion(record)
+            return .keepOpen
+        }
+        let query = CommandQuery(text: record.title, sequence: sequence)
+        let stream = provider.results(for: query)
+        let id = record.id
+        let flag = TimeoutFlag()
+        let search = Task { @MainActor () -> CommandItem? in
+            for await items in stream {
+                if let match = items.first(where: { $0.id == id }) { return match }
+            }
+            return nil
+        }
+        let timeout = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            flag.fired = true
+            search.cancel()
+        }
+        let found = await search.value
+        timeout.cancel()
+        let lookup: SuggestionLookup = found.map { .found($0) } ?? (flag.fired ? .timedOut : .gone)
+        switch lookup {
+        case .found(let item):
+            usage?.recordRun(of: item, at: now())
+            return await item.action(CommandContext(query: query, host: self, targetApp: targetApp))
+        case .gone:
+            dropSuggestion(record)
+            return .keepOpen
+        case .timedOut:
+            NSSound.beep()
+            return .keepOpen
+        }
+    }
+
+    private func dropSuggestion(_ record: CommandUsageRecord) {
+        usage?.remove(id: record.id)
+        showToast(.failure("\(record.title) is no longer available"))
+        if model.queryIsEmpty {
+            suggestions = makeSuggestions()
+            rebuild()
+        }
+    }
+
+    // MARK: Selection and the detail pane
+
+    private func select(_ row: Int) {
+        guard model.rows.indices.contains(row) else { return }
+        selectionMoved = true
+        model.selection = row
+        selectionDidChange()
+    }
+
+    private func moveSelection(_ delta: Int) {
+        guard !model.rows.isEmpty else { return }
+        select(CommandBarKeyMap.wrapped(model.selection, by: delta, count: model.rows.count))
+    }
+
+    private func selectionDidChange() {
+        model.controlFocused = false
+        model.controlValue = nil
+        model.choiceIndex = nil
+        updateDetail()
+    }
+
+    /// True when `item` has something for the pane (an answer draws the hero card instead).
+    static func hasPanePreview(_ item: CommandItem?) -> Bool {
+        guard let preview = item?.preview else { return false }
+        return preview.answer == nil
+    }
+
+    /// Opens the pane after the dwell (or at once when the mode is `always`); once open it
+    /// stays open while any row has a preview, and its content follows the selection.
+    private func updateDetail() {
+        dwellTask?.cancel()
+        dwellTask = nil
+        let anyPreview = model.rows.contains { Self.hasPanePreview($0) }
+        guard detailPaneMode != .never, anyPreview else {
+            setDetail(false)
+            return
+        }
+        guard !model.detailOpen, Self.hasPanePreview(model.selectedItem) else { return }
+        if detailPaneMode == .always {
+            setDetail(true)
+            return
+        }
+        let id = model.selectedItem?.id
+        dwellTask = Task { [weak self] in
+            try? await Task.sleep(for: NativeMotion.previewDwell)
+            guard let self, !Task.isCancelled, self.model.selectedItem?.id == id else { return }
+            self.setDetail(true)
+        }
+    }
+
+    private func setDetail(_ open: Bool) {
+        guard model.detailOpen != open else { return }
+        model.detailOpen = open
+        resizePanel()
+    }
+
+    private func toggleDetail() {
+        if model.detailOpen {
+            detailPaneMode = .never
+        } else {
+            storedDetailMode = detailPaneMode == .never ? .auto : .always
+            settings?.set(.launcherDetailPane, storedDetailMode)
+            if Self.hasPanePreview(model.selectedItem) { setDetail(true) } else { NSSound.beep() }
+        }
+    }
+
     // MARK: Running
 
-    private func run(row: Int, secondary: Int?) {
-        guard model.rows.indices.contains(row) else { return }
+    private func isSuggestion(_ item: CommandItem) -> Bool {
+        model.showsSuggestions && model.sections[0].items.contains { $0.id == item.id }
+    }
+
+    func run(row: Int, secondary: Int?) {
+        guard model.rows.indices.contains(row) else { NSSound.beep(); return }
         let item = model.rows[row]
         let action: CommandAction
         if let secondary {
@@ -141,6 +397,11 @@ import SwiftUI
         } else {
             action = item.action
         }
+        if !isSuggestion(item) { usage?.recordRun(of: item, at: now()) }
+        perform(action)
+    }
+
+    private func perform(_ action: @escaping CommandAction) {
         let context = CommandContext(query: currentQuery, host: self, targetApp: targetApp)
         Task { [weak self] in
             let outcome = await action(context)
@@ -154,121 +415,258 @@ import SwiftUI
         }
     }
 
-    private func showSecondaryMenu() {
-        guard model.rows.indices.contains(model.selection), let panel, let content = panel.contentView else { return }
-        let item = model.rows[model.selection]
-        guard !item.secondary.isEmpty else { NSSound.beep(); return }
-        let menu = NSMenu()
-        let row = model.selection
-        for (index, entry) in item.secondary.enumerated() {
-            let menuItem = NSMenuItem(title: entry.title, action: #selector(secondaryMenuChosen(_:)), keyEquivalent: "")
-            menuItem.target = self
-            menuItem.tag = row * 100 + index
-            menu.addItem(menuItem)
+    /// ⇧↩ (spec 3.6): an answer's right value goes into the target app; any other row runs its
+    /// secondary marked `⇧↩`; otherwise a beep.
+    private func pasteResult() {
+        guard let item = model.selectedItem else { NSSound.beep(); return }
+        if let card = item.preview?.answer {
+            if let pasteText {
+                Task { await pasteText(card.rightValue) }
+            } else {
+                copy(card.rightValue)
+            }
+            return
         }
-        let y = content.bounds.height - CommandBarLayout.fieldHeight - CommandBarLayout.listPadding
-            - CGFloat(row + 1) * CommandBarLayout.rowHeight
-        menu.popUp(positioning: nil, at: NSPoint(x: content.bounds.width - 220, y: y), in: content)
+        if let index = CommandBarRules.shiftReturnSecondary(item) {
+            run(row: model.selection, secondary: index)
+        } else {
+            NSSound.beep()
+        }
     }
 
-    @objc private func secondaryMenuChosen(_ sender: NSMenuItem) {
-        run(row: sender.tag / 100, secondary: sender.tag % 100)
+    /// Copies with the own-write mark and says so in the action bar.
+    func copy(_ text: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        pasteboardGuard?.markOwnWrite(changeCount: pasteboard.changeCount)
+        let shown = text.count > 40 ? String(text.prefix(39)) + "…" : text
+        showToast(ActionBarStatus("\(shown) copied", symbol: "checkmark", style: .success))
+    }
+
+    private func copySelection() {
+        guard let item = model.selectedItem else { NSSound.beep(); return }
+        copy(item.preview?.answer?.rightValue ?? item.title)
+    }
+
+    func showToast(_ status: ActionBarStatus) {
+        model.toast = status
+        toastTask?.cancel()
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(for: NativeMotion.toastDuration)
+            guard let self, !Task.isCancelled else { return }
+            self.model.toast = nil
+        }
+    }
+
+    // MARK: Action panel
+
+    /// The ⌘K entries (spec 3.10): primary, secondaries, "Copy as …" for answers, then the
+    /// universal actions.
+    func actionEntries(for item: CommandItem, row: Int) -> [ActionPanelEntry] {
+        var entries: [ActionPanelEntry] = [
+            ActionPanelEntry(id: "primary", title: CommandBarRules.primaryTitle(item), symbol: "return", shortcut: ["↩"]) { [weak self] in
+                self?.run(row: row, secondary: nil)
+            },
+        ]
+        for (index, secondary) in item.secondary.enumerated() {
+            let info = item.secondaryInfo.indices.contains(index) ? item.secondaryInfo[index] : nil
+            entries.append(ActionPanelEntry(
+                id: "secondary.\(index)", title: secondary.title,
+                symbol: CommandBarRules.symbol(for: item, secondary: index),
+                shortcut: info?.shortcut ?? (index == 0 ? ["⌘", "↩"] : []),
+                role: info?.role ?? .normal) { [weak self] in
+                    self?.run(row: row, secondary: index)
+                })
+        }
+        if let card = item.preview?.answer {
+            for (index, alternate) in card.alternates.enumerated() {
+                entries.append(ActionPanelEntry(id: "alternate.\(index)", title: "Copy as \(alternate.label)",
+                                                symbol: "doc.on.doc") { [weak self] in
+                    self?.copy(alternate.value)
+                })
+            }
+        }
+        entries.append(ActionPanelEntry(id: "copyTitle", title: "Copy title", symbol: "doc.on.doc", shortcut: ["⌘", "C"]) { [weak self] in
+            self?.copy(item.title)
+        })
+        if Self.hasPanePreview(item) {
+            entries.append(ActionPanelEntry(id: "details", title: model.detailOpen ? "Hide details" : "Show details",
+                                            symbol: "sidebar.right", shortcut: ["⌘", "Y"]) { [weak self] in
+                self?.toggleDetail()
+            })
+        }
+        if let usage, Frecency.isRecordable(item) {
+            let pinned = usage.records.first { $0.id == item.id }?.pinned ?? false
+            entries.append(ActionPanelEntry(id: "favourite", title: pinned ? "Remove from favourites" : "Add to favourites",
+                                            symbol: pinned ? "star.slash" : "star") { [weak self] in
+                guard let self, let usage = self.usage else { return }
+                if !usage.records.contains(where: { $0.id == item.id }) { usage.recordRun(of: item, at: self.now()) }
+                usage.setPinned(!pinned, id: item.id)
+                self.showToast(ActionBarStatus(pinned ? "Removed from favourites" : "Added to favourites", symbol: "star"))
+            })
+        }
+        return entries
+    }
+
+    private func toggleActionPanel() {
+        if model.actionPanel.isOpen {
+            model.actionPanel.close()
+            return
+        }
+        guard let item = model.selectedItem else { NSSound.beep(); return }
+        model.actionPanel.open(actionEntries(for: item, row: model.selection))
+    }
+
+    // MARK: Inline controls
+
+    private func focusControl() {
+        guard let control = model.selectedItem?.control else { return }
+        model.controlFocused = true
+        switch control {
+        case .slider(let value, _, _, _, _, _): model.controlValue = value
+        case .choices(_, let selected, _): model.choiceIndex = selected
+        }
+    }
+
+    private func adjustControl(_ steps: Double) {
+        guard let item = model.selectedItem, let control = item.control else { return }
+        switch control {
+        case .slider(let value, let range, let step, _, _, _):
+            let old = model.controlValue ?? value
+            setControlValue(CommandInlineControl.adjusted(old, by: steps, step: step, in: range))
+        case .choices(let options, let selected, _):
+            guard !options.isEmpty else { return }
+            let current = model.choiceIndex ?? selected ?? -1
+            pickChoice(min(max(current + (steps < 0 ? -1 : 1), 0), options.count - 1))
+        }
+    }
+
+    /// One slider change: haptic on a detent, `set` at once, a toast ("Volume 40%").
+    private func setControlValue(_ new: Double) {
+        guard let item = model.selectedItem, case .slider(let value, let range, _, let detents, let format, let set) = item.control else { return }
+        let old = model.controlValue ?? value
+        let clamped = min(max(new, range.lowerBound), range.upperBound)
+        guard clamped != old else { return }
+        if CommandInlineControl.crossesDetent(from: old, to: clamped, detents: detents) { Haptics.tick(.levelChange) }
+        model.controlValue = clamped
+        set(clamped)
+        showToast(ActionBarStatus("\(item.title) \(format(clamped))"))
+    }
+
+    private func pickChoice(_ index: Int) {
+        guard let item = model.selectedItem, case .choices(let options, let selected, let pick) = item.control,
+              options.indices.contains(index), index != (model.choiceIndex ?? selected) else { return }
+        model.choiceIndex = index
+        pick(index)
+        showToast(ActionBarStatus("\(item.title): \(options[index])"))
     }
 
     // MARK: Keys
 
-    private func handleKey(_ event: NSEvent) -> Bool {
-        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        switch UInt32(event.keyCode) {
-        case KeyCode.escape:
-            hide()
-            return true
-        case KeyCode.upArrow:
-            moveSelection(-1)
-            return true
-        case KeyCode.downArrow:
-            moveSelection(1)
-            return true
-        case KeyCode.returnKey, 76:   // Return, keypad Enter
-            run(row: model.selection, secondary: mods.contains(.command) ? 0 : nil)
-            return true
-        default:
-            break
-        }
-        if mods == [.command] {
-            if event.keyCode == UInt16(KeyCode.k) {
-                showSecondaryMenu()
-                return true
-            }
-            let digits: [UInt32] = [18, 19, 20, 21, 23, 22, 26, 28, 25]   // 1...9
-            if let index = digits.firstIndex(of: UInt32(event.keyCode)) {
-                run(row: index, secondary: nil)
-                return true
-            }
-        }
-        if mods == [.control] {
-            if event.keyCode == UInt16(KeyCode.n) { moveSelection(1); return true }
-            if event.keyCode == UInt16(KeyCode.p) { moveSelection(-1); return true }
-        }
-        return false
+    private var keyState: CommandBarKeyState {
+        let item = model.selectedItem
+        return CommandBarKeyState(
+            actionPanelOpen: model.actionPanel.isOpen,
+            controlFocused: model.controlFocused,
+            emojiGrid: model.selectionInEmojiGrid,
+            fieldEmpty: (field?.stringValue ?? model.query).isEmpty,
+            fieldHasSelection: (field?.currentEditor()?.selectedRange.length ?? 0) > 0,
+            escClearsFirst: settings?.get(.launcherEscClearsFirst) ?? true,
+            selectedHasControl: item?.control != nil,
+            selectedHasCompletion: item?.completion != nil)
     }
 
-    private func moveSelection(_ delta: Int) {
-        guard !model.rows.isEmpty else { return }
-        model.selection = (model.selection + delta + model.rows.count) % model.rows.count
+    private func handleKey(_ event: NSEvent) -> Bool {
+        let action = CommandBarKeyMap.action(keyCode: event.keyCode, modifiers: event.modifierFlags,
+                                             characters: event.characters, state: keyState)
+        return handle(action)
+    }
+
+    /// Performs a key action; false when the field should get the key.
+    @discardableResult func handle(_ action: CommandBarKeyAction) -> Bool {
+        switch action {
+        case .passThrough: return false
+        case .consume: break
+        case .move(let delta):
+            moveSelection(delta)
+        case .moveGrid(let dx, let dy):
+            guard let range = model.emojiRange else { break }
+            select(CommandBarKeyMap.gridMove(from: model.selection, dx: dx, dy: dy, start: range.lowerBound,
+                                             count: min(range.count, CommandBarLayout.emojiColumns * CommandBarLayout.emojiRows),
+                                             total: model.rows.count))
+        case .jumpSection(let delta):
+            select(CommandSectioning.sectionJump(from: model.selection, delta: delta, in: model.sections))
+        case .runPrimary: run(row: model.selection, secondary: nil)
+        case .runSecondary: run(row: model.selection, secondary: 0)
+        case .pasteResult: pasteResult()
+        case .runVisible(let index): run(row: index, secondary: nil)
+        case .toggleActionPanel: toggleActionPanel()
+        case .closeActionPanel: model.actionPanel.close()
+        case .actionPanelMove(let delta): model.actionPanel.move(delta)
+        case .actionPanelRun:
+            if !model.actionPanel.runSelected() { NSSound.beep() }
+        case .actionPanelBackspace: model.actionPanel.backspace()
+        case .actionPanelType(let text): model.actionPanel.type(text)
+        case .focusControl: focusControl()
+        case .acceptCompletion:
+            if let completion = model.selectedItem?.completion { show(prefill: completion) }
+        case .leaveControl: model.controlFocused = false
+        case .adjustControl(let steps): adjustControl(steps)
+        case .closeBar: hide()
+        case .toggleDetail: toggleDetail()
+        case .copySelection: copySelection()
+        case .clearField:
+            field?.stringValue = ""
+            queryChanged("")
+        case .close: fadeOut()
+        }
+        return true
+    }
+
+    private func flagsChanged(_ flags: NSEvent.ModifierFlags) {
+        let held = flags.intersection([.command, .option, .control, .shift]) == [.command]
+        guard model.commandHeld != held else { return }
+        withAnimation(NativeMotion.resolved(NativeMotion.fade, reduceMotion: reduceMotion)) { model.commandHeld = held }
     }
 
     // MARK: Panel
+
+    private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     private func makePanelIfNeeded() -> CommandBarPanel {
         if let panel { return panel }
         let panel = CommandBarPanel()
         panel.keyHandler = { [weak self] event in self?.handleKey(event) ?? false }
-        panel.closesOnEscape = true
+        panel.flagsHandler = { [weak self] flags in self?.flagsChanged(flags) }
+        panel.closesOnEscape = false   // the Esc ladder is ours
         panel.onClose = { [weak self] in self?.didClose() }
-
-        // The field and the results sit in one plain view; that view goes inside the glass.
-        let effect = NSView()
 
         let field = NSTextField()
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = .systemFont(ofSize: 22, weight: .regular)
-        field.placeholderString = "Search apps, files and commands"
+        field.placeholderString = CommandBarRules.placeholder
         field.delegate = self
         field.cell?.usesSingleLineMode = true
         field.cell?.lineBreakMode = .byTruncatingTail
-        field.translatesAutoresizingMaskIntoConstraints = false
+        field.setAccessibilityLabel("Search")
+        // The field fills what the chips leave; its placeholder must not push them out.
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let host = NSHostingView(rootView: CommandBarResultsView(model: model))
-        host.translatesAutoresizingMaskIntoConstraints = false
+        let host = NSHostingView(rootView: CommandBarView(model: model, field: field))
         host.sizingOptions = []
-
-        effect.addSubview(field)
-        effect.addSubview(host)
-        NSLayoutConstraint.activate([
-            field.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 18),
-            field.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -18),
-            field.topAnchor.constraint(equalTo: effect.topAnchor, constant: 14),
-            field.heightAnchor.constraint(equalToConstant: 28),
-            host.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
-            host.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
-            host.topAnchor.constraint(equalTo: effect.topAnchor, constant: CommandBarLayout.fieldHeight),
-            host.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
-        ])
-        panel.contentView = GlassBackground.make(containing: effect)
+        panel.contentView = GlassBackground.make(containing: host, cornerRadius: CommandBarLayout.cornerRadius)
         panel.invalidateShadow()
         self.panel = panel
         self.field = field
         return panel
     }
 
-    private func panelHeight() -> CGFloat {
-        let rows = CGFloat(model.rows.count)
-        let list = rows == 0 ? 0 : rows * CommandBarLayout.rowHeight + 2 * CommandBarLayout.listPadding
-        let footer = model.showsFooter ? CommandBarLayout.footerHeight : 0
-        return CommandBarLayout.fieldHeight + list + footer
+    private var targetHeight: CGFloat {
+        CommandBarLayout.height(model.sections, emojiGrid: model.emojiGridActive, detailOpen: model.detailOpen)
     }
 
     private func positionOnMouseScreen(_ panel: CommandBarPanel) {
@@ -277,17 +675,82 @@ import SwiftUI
         guard let visible = screen?.visibleFrame else { return }
         let top = visible.minY + visible.height * 0.75
         topEdge = top
-        let height = panelHeight()
-        panel.setFrame(NSRect(x: visible.midX - CommandBarPanel.width / 2, y: top - height,
-                              width: CommandBarPanel.width, height: height), display: true)
+        let height = targetHeight
+        panel.setFrame(NSRect(x: visible.midX - CommandBarLayout.width / 2, y: top - height,
+                              width: CommandBarLayout.width, height: height), display: true)
+    }
+
+    /// Panel in (spec 2.4): alpha 0 → 1 in 0.12 s; content scale 0.985 → 1 from the top. The
+    /// frame itself is not animated.
+    private func animateIn(_ panel: CommandBarPanel) {
+        panel.alphaValue = 0
+        model.entering = !reduceMotion
+        panel.makeKeyAndOrderFront(nil)
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = NativeMotion.panelInDuration
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            withAnimation(.easeOut(duration: NativeMotion.panelInDuration)) { self.model.entering = false }
+        }
+    }
+
+    /// Panel out on Esc: alpha → 0 in 0.08 s, then `orderOut`.
+    private func fadeOut() {
+        guard let panel, isVisible, !isFadingOut else { return }
+        isFadingOut = true
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = NativeMotion.panelOutDuration
+            panel.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.isFadingOut else { return }
+                self.hide()
+            }
+        })
+    }
+
+    enum ResizeStep: Equatable {
+        case none, grow, shrinkLater
+    }
+
+    /// Grow at once; shrink only once the rows have been stable for `NativeMotion.shrinkDelay`.
+    static func resizeStep(current: CGFloat, target: CGFloat) -> ResizeStep {
+        if abs(current - target) < 0.5 { return .none }
+        return target > current ? .grow : .shrinkLater
     }
 
     private func resizePanel() {
-        guard let panel, isVisible else { return }
-        let height = panelHeight()
+        guard let panel, isVisible, !isFadingOut else { return }
+        resizeTask?.cancel()
+        resizeTask = nil
+        switch Self.resizeStep(current: panel.frame.height, target: targetHeight) {
+        case .none: break
+        case .grow: setHeight(targetHeight)
+        case .shrinkLater:
+            resizeTask = Task { [weak self] in
+                try? await Task.sleep(for: NativeMotion.shrinkDelay)
+                guard let self, !Task.isCancelled else { return }
+                self.setHeight(self.targetHeight)
+            }
+        }
+    }
+
+    /// `NSAnimationContext` 0.16 s ease-out with the top edge fixed; instant under Reduce Motion.
+    private func setHeight(_ height: CGFloat) {
+        guard let panel else { return }
         let top = topEdge ?? panel.frame.maxY
-        guard abs(panel.frame.height - height) > 0.5 else { return }
-        panel.setFrame(NSRect(x: panel.frame.minX, y: top - height, width: CommandBarPanel.width, height: height),
-                       display: true)
+        let frame = NSRect(x: panel.frame.minX, y: top - height, width: CommandBarLayout.width, height: height)
+        if reduceMotion {
+            panel.setFrame(frame, display: true)
+        } else {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = NativeMotion.resizeDuration
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().setFrame(frame, display: true)
+            }
+        }
     }
 }

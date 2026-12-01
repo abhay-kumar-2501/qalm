@@ -163,7 +163,9 @@ enum QuicklinkMatcher {
             rows.append(CommandItem(id: "\(id):\(link.id.uuidString)", title: link.name,
                                     subtitle: "Quicklink · type \(link.keyword) and your text",
                                     icon: .symbol("link"), score: score,
-                                    action: { _ in .replaceQuery(link.keyword + " ") }))
+                                    action: { _ in .replaceQuery(link.keyword + " ") },
+                                    preview: LauncherPreviews.quicklink(link, arguments: ""),
+                                    completion: link.keyword + " "))
         }
         return singleSnapshot(rows)
     }
@@ -174,7 +176,8 @@ enum QuicklinkMatcher {
         case .failure(let error):
             return CommandItem(id: rowID, title: link.name, subtitle: "Refused: \(error.message)",
                                icon: .symbol("nosign"), score: 0.96,
-                               action: { _ in NSSound.beep(); return .keepOpen })
+                               action: { _ in NSSound.beep(); return .keepOpen },
+                               accessory: .tag("Refused", .warning))
         case .success(let url):
             let workspace = workspace
             return CommandItem(id: rowID, title: arguments.isEmpty ? link.name : "\(link.name): \(arguments)",
@@ -182,7 +185,8 @@ enum QuicklinkMatcher {
                                action: { _ in
                                    _ = await workspace.open(url, withAppBundleID: link.appBundleID)
                                    return .dismiss
-                               })
+                               },
+                               preview: LauncherPreviews.quicklink(link, arguments: arguments))
         }
     }
 
