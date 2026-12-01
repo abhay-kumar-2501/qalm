@@ -20,6 +20,15 @@ extension FeatureID {
         case .claude: "Claude"
         case .windows: "Windows"
         case .clipboard: "Clipboard History"
+        case .island: "Island & Menu Bar"
+        case .telemetry: "Telemetry"
+        case .scale: "Trackpad Scale"
+        case .capture: "Capture"
+        case .control: "Control"
+        case .time: "Timers"
+        case .autopilot: "Autopilot"
+        case .automations: "Automations"
+        case .sensors: "Sensors"
         }
     }
 
@@ -29,6 +38,15 @@ extension FeatureID {
         case .claude: "sparkles"
         case .windows: "rectangle.split.2x1"
         case .clipboard: "doc.on.clipboard"
+        case .island: "capsule.tophalf.filled"
+        case .telemetry: "gauge.with.dots.needle.67percent"
+        case .scale: "scalemass"
+        case .capture: "text.viewfinder"
+        case .control: "slider.horizontal.3"
+        case .time: "timer"
+        case .autopilot: "airplane"
+        case .automations: "bolt.horizontal"
+        case .sensors: "sensor"
         }
     }
 }

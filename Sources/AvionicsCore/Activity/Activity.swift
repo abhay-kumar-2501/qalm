@@ -1,0 +1,89 @@
+import Foundation
+
+// Activity contracts, spec section 3.4. Features post; the Island (B) listens. Frozen.
+
+public enum ActivityKind: String, Sendable, CaseIterable {
+    case power, audio, brightness, privacy, nowPlaying, timer, claude, autopilot, automation, clipboard, windowSnap,
+         bluetooth, calendar, focus, keepAwake, network, notice
+}
+
+public enum ActivityLifetime: Sendable, Equatable {
+    case transient(seconds: Double)
+    case ongoing                                     // until end(id:) is called
+}
+
+public enum ActivityUrgency: Sendable { case normal, urgent }   // urgent: timer finished, battery critical
+
+public struct ActivityGlyph: Sendable, Equatable {
+    public var symbol: String                        // SF Symbol
+    public var tint: HUDTint                         // .primary, .accent, .amber, .ice, .normal, .warning
+    public var progress: Double?                     // 0...1 draws a ring round the glyph
+
+    public init(symbol: String, tint: HUDTint = .accent, progress: Double? = nil) {
+        self.symbol = symbol
+        self.tint = tint
+        self.progress = progress
+    }
+}
+
+public enum ActivityReadout: Sendable, Equatable {
+    case none
+    case text(String)                                // at most 8 monospaced characters, unit included
+    case level(Double)                               // 0...1 segmented bar (volume, brightness)
+    case countdown(until: Date)                      // rendered with Text(timerInterval:), no app timer
+    case stopwatch(since: Date)
+}
+
+public struct ActivityAction: Sendable, Identifiable {
+    public let id: String; public let title: String; public let symbol: String
+    public let run: @MainActor @Sendable () -> Void
+
+    public init(id: String, title: String, symbol: String, run: @escaping @MainActor @Sendable () -> Void) {
+        self.id = id
+        self.title = title
+        self.symbol = symbol
+        self.run = run
+    }
+}
+
+public struct Activity: Sendable, Identifiable {
+    public let id: String                            // also the coalescing key: "audio.volume"
+    public var kind: ActivityKind
+    public var lifetime: ActivityLifetime
+    public var urgency: ActivityUrgency
+    public var glyph: ActivityGlyph
+    public var readout: ActivityReadout
+    public var title: String                         // expanded view
+    public var subtitle: String?
+    public var rows: [(label: String, value: String)]
+    public var actions: [ActivityAction]             // at most 3
+
+    /// Actions beyond the third are dropped (the tray has room for three).
+    public init(id: String, kind: ActivityKind, lifetime: ActivityLifetime, urgency: ActivityUrgency = .normal,
+                glyph: ActivityGlyph, readout: ActivityReadout = .none, title: String, subtitle: String? = nil,
+                rows: [(label: String, value: String)] = [], actions: [ActivityAction] = []) {
+        self.id = id
+        self.kind = kind
+        self.lifetime = lifetime
+        self.urgency = urgency
+        self.glyph = glyph
+        self.readout = readout
+        self.title = title
+        self.subtitle = subtitle
+        self.rows = rows
+        self.actions = Array(actions.prefix(Self.maxActions))
+    }
+
+    public static let maxActions = 3
+    /// Longest `.text` readout, unit included.
+    public static let maxReadoutCharacters = 8
+}
+
+@MainActor public protocol ActivityPosting: AnyObject {
+    func post(_ activity: Activity)                  // same id replaces in place and restarts a transient's clock
+    func end(id: String)
+    var current: [Activity] { get }
+    func observe(_ onChange: @escaping @MainActor (ActivityEvent) -> Void) -> ObservationToken
+}
+
+public enum ActivityEvent: Sendable { case posted(Activity), ended(id: String) }

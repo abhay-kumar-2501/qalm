@@ -2,7 +2,8 @@ import Foundation
 
 /// A Settings pane a feature can ask the app shell to show.
 public enum SettingsPane: String, Sendable, CaseIterable {
-    case general, shortcuts, claude, launcher, windows, clipboard, about
+    case general, shortcuts, claude, launcher, windows, clipboard, about      // v1
+    case appearance, island, telemetry, sensors, scale, capture, control, time, autopilot, automations   // v2
 
     /// The pane that holds a feature's own settings.
     public static func feature(_ id: FeatureID) -> SettingsPane {
@@ -11,13 +12,22 @@ public enum SettingsPane: String, Sendable, CaseIterable {
         case .claude: .claude
         case .windows: .windows
         case .clipboard: .clipboard
+        case .island: .island
+        case .telemetry: .telemetry
+        case .scale: .scale
+        case .capture: .capture
+        case .control: .control
+        case .time: .time
+        case .autopilot: .autopilot
+        case .automations: .automations
+        case .sensors: .sensors
         }
     }
 }
 
-/// An onboarding step a feature can ask the app shell to show (spec section 5.5).
+/// An onboarding step a feature can ask the app shell to show (v1 spec 5.5; v2 spec 11.2).
 public enum OnboardingStep: Int, Sendable, CaseIterable {
-    case welcome, accessibility, screenRecording, apiKey, shortcuts, launchAtLogin
+    case welcome, accessibility, screenRecording, apiKey, shortcuts, hud, launchAtLogin   // `hud` ("Your cockpit") is new
 }
 
 /// Opens the shell's own windows. Implemented by the `Avionics` target; features reach it through
