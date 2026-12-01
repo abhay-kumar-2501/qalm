@@ -64,13 +64,14 @@ import QalmCore
         func isActive(_ now: Date) -> Bool { until.map { $0 > now } ?? true }
     }
 
-    public init(context: AppContext, store: RuleStore = RuleStore(),
+    /// `store` defaults to `automations.json` and `automation-log.json` in `context.settingsDirectory`.
+    public init(context: AppContext, store: RuleStore? = nil,
                 scheduler: any OneShotScheduling = RunLoopScheduler(),
                 now: @escaping @MainActor () -> Date = { Date() },
                 idleSeconds: @escaping @MainActor () -> TimeInterval? = { AutomationEngine.systemIdleSeconds() },
                 scripts: ScriptInspector = .live) {
         self.context = context
-        self.store = store
+        self.store = store ?? RuleStore(directory: context.settingsDirectory, log: context.log)
         self.scheduler = scheduler
         self.now = now
         self.idleSeconds = idleSeconds

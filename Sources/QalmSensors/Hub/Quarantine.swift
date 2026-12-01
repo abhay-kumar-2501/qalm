@@ -108,7 +108,7 @@ final class Quarantine: Sendable {
         let snapshot = entries.withLock { $0.mapValues(\.raw) }
         guard let data = try? JSONSerialization.data(withJSONObject: snapshot, options: [.sortedKeys, .prettyPrinted]) else { return }
         do {
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.ensureDirectory(at: fileURL.deletingLastPathComponent())
             try data.write(to: fileURL, options: .atomic)
             if let handle = try? FileHandle(forUpdating: fileURL) {
                 try? handle.synchronize()
