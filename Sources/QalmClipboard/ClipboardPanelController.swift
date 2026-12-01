@@ -1,23 +1,58 @@
 import AppKit
 import QalmCore
 import SwiftUI
+import Vision
+
+/// Where the panel opens (design spec 6.1): the frame last used on that display, kept on
+/// screen; else centred 62 % up the visible frame of the mouse's screen. Pure.
+enum ClipboardPlacement {
+    static func frame(saved: NSRect?, visible: NSRect, defaultSize: NSSize, minimumSize: NSSize) -> NSRect {
+        if let saved, saved.width >= minimumSize.width, saved.height >= minimumSize.height,
+           saved.intersection(visible).width * saved.intersection(visible).height >= saved.width * saved.height * 0.5 {
+            var frame = saved
+            frame.size.width = min(frame.width, visible.width)
+            frame.size.height = min(frame.height, visible.height)
+            frame.origin.x = min(max(frame.minX, visible.minX), visible.maxX - frame.width)
+            frame.origin.y = min(max(frame.minY, visible.minY), visible.maxY - frame.height)
+            return frame
+        }
+        let size = NSSize(width: min(defaultSize.width, visible.width), height: min(defaultSize.height, visible.height))
+        return NSRect(x: visible.midX - size.width / 2, y: visible.minY + visible.height * 0.62 - size.height / 2,
+                      width: size.width, height: size.height)
+            .clamped(to: visible)
+    }
+}
+
+private extension NSRect {
+    func clamped(to bounds: NSRect) -> NSRect {
+        var r = self
+        r.origin.x = min(max(r.minX, bounds.minX), bounds.maxX - r.width)
+        r.origin.y = min(max(r.minY, bounds.minY), bounds.maxY - r.height)
+        return r
+    }
+}
 
 /// Owns the history panel and the pick-an-item flow: write the pasteboard once, mark it as
 /// qalm' own write, close the panel, then post ⌘V to the app that was in front.
 @MainActor final class ClipboardPanelController {
+    static let framesKey = SettingKey<[String: String]>("clipboard.panelFrames", default: [:])
+
     private let context: AppContext
     private let store: ClipboardStore
     private let pasteboard: any PasteboardAccess
+    private let clear: () async -> Void
 
     private var panel: ClipboardPanel?
-    private var model: ClipboardPanelModel?
+    private(set) var model: ClipboardPanelModel?
     private var targetApp: NSRunningApplication?
     private var statusTask: Task<Void, Never>?
 
-    init(context: AppContext, store: ClipboardStore, pasteboard: any PasteboardAccess) {
+    init(context: AppContext, store: ClipboardStore, pasteboard: any PasteboardAccess,
+         clear: @escaping () async -> Void = {}) {
         self.context = context
         self.store = store
         self.pasteboard = pasteboard
+        self.clear = clear
     }
 
     var isVisible: Bool { panel?.isVisible ?? false }
@@ -32,14 +67,22 @@ import SwiftUI
         let front = target ?? NSWorkspace.shared.frontmostApplication
         targetApp = (front?.processIdentifier == ownPID) ? nil : front
 
-        let model = ClipboardPanelModel(store: store)
-        model.onChoose = { [weak self] item, key in self?.choose(item, key: key) }
+        let model = makeModel()
         let panel = self.panel ?? makePanel()
         panel.onKey = { [weak model] key in model?.handle(key) }
+        panel.onFlags = { [weak model] flags in
+            let held = flags.intersection([.command, .shift, .option, .control]) == .command
+            if model?.showsBadges != held { model?.showsBadges = held }
+        }
+        panel.keyContext = { [weak model] in model?.keyContext ?? ClipboardKeyContext() }
         panel.setContent(ClipboardPanelView(model: model))
+        // The window is resizable: the SwiftUI tree only sets the minimum size.
+        (panel.hostingView as? NSHostingView<ClipboardPanelView>)?.sizingOptions = [.minSize]
         self.model = model
         self.panel = panel
-        panel.show(.nearMouse)
+        panel.setFrame(placementFrame(), display: false)
+        panel.show(.current)
+        model.startBackfill()
     }
 
     func close() {
@@ -56,13 +99,81 @@ import SwiftUI
         targetApp = nil
     }
 
+    func makeModel() -> ClipboardPanelModel {
+        let model = ClipboardPanelModel(store: store)
+        let settings = context.settings
+        model.linkIconsEnabled = { settings.get(ClipboardFeature.linkIconsKey) }
+        model.excludedBundleIDs = { settings.get(ClipboardFeature.excludedBundleIDsKey) }
+        model.onChoose = { [weak self] item, key in self?.choose(item, key: key) }
+        model.handlers = ClipboardPanelHandlers(
+            close: { [weak self] in self?.close() },
+            pasteText: { [weak self] text in self?.deliver(.text(text), copyOnly: false) },
+            copy: { [weak self, weak model] content, message in
+                guard let self else { return }
+                self.write(content)
+                model?.flash(message)
+            },
+            open: { [weak self] url in
+                self?.close()
+                NSWorkspace.shared.open(url)
+            },
+            reveal: { [weak self] urls in
+                self?.close()
+                NSWorkspace.shared.activateFileViewerSelecting(urls)
+            },
+            saveImage: { [weak self] item in self?.save(item) },
+            textFromImage: { [weak self] item in self?.recognizeText(in: item) },
+            clearHistory: { [weak self] in
+                guard let self else { return }
+                self.close()
+                Task { @MainActor [clear] in await clear() }
+            },
+            openSettings: { [weak self] in
+                self?.close()
+                self?.context.navigator.openSettings(.clipboard)
+            })
+        return model
+    }
+
     private func makePanel() -> ClipboardPanel {
-        let panel = ClipboardPanel(size: NSSize(width: 580, height: 440))
+        let panel = ClipboardPanel(size: ClipboardPanelView.defaultSize, resizable: true)
+        panel.minSize = ClipboardPanelView.minimumSize
+        panel.contentMinSize = ClipboardPanelView.minimumSize
+        panel.closesOnEscape = false
         panel.onClose = { [weak self, weak panel] in
+            guard let self else { return }
+            if let panel { self.rememberFrame(of: panel) }
+            self.model?.tearDown()
             panel?.setContent(Optional<EmptyView>.none)
-            self?.model = nil
+            self.model = nil
+            ThumbnailLoader.shared.removeAll()
         }
         return panel
+    }
+
+    // MARK: Placement per display
+
+    private func screenKey(_ screen: NSScreen) -> String {
+        let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+        return number.map { "display-\($0.uint32Value)" } ?? screen.localizedName
+    }
+
+    private func placementFrame() -> NSRect {
+        let mouse = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main else {
+            return NSRect(origin: .zero, size: ClipboardPanelView.defaultSize)
+        }
+        let saved = context.settings.get(Self.framesKey)[screenKey(screen)].map(NSRectFromString)
+        return ClipboardPlacement.frame(saved: saved, visible: screen.visibleFrame,
+                                        defaultSize: ClipboardPanelView.defaultSize,
+                                        minimumSize: ClipboardPanelView.minimumSize)
+    }
+
+    private func rememberFrame(of panel: NSWindow) {
+        guard let screen = panel.screen else { return }
+        var frames = context.settings.get(Self.framesKey)
+        frames[screenKey(screen)] = NSStringFromRect(panel.frame)
+        context.settings.set(Self.framesKey, frames)
     }
 
     // MARK: Choosing
@@ -70,16 +181,20 @@ import SwiftUI
     private func choose(_ item: ClipboardItem, key: PanelKey) {
         let plainOnly = key == .pastePlain
         guard var content = store.pasteContent(for: item) else {
-            model?.status = "That item could not be read."
+            model?.flash("That item could not be read.")
             return
         }
         if plainOnly, let text = store.plainText(for: item) { content = .text(text) }
+        deliver(content, copyOnly: key == .copyOnly, touching: item.id)
+    }
 
-        let count = pasteboard.write(content)
-        context.pasteboardGuard.markOwnWrite(changeCount: count)
-        store.touch(id: item.id)
-
-        if key == .copyOnly {
+    /// Writes once (marked as qalm's own write), then closes, then pastes into the target app
+    /// unless `copyOnly`. Without Accessibility the item stays on the pasteboard and the
+    /// action bar says so.
+    private func deliver(_ content: PasteContent, copyOnly: Bool, touching id: UUID? = nil) {
+        write(content)
+        if let id { store.touch(id: id) }
+        if copyOnly {
             close()
             return
         }
@@ -102,6 +217,12 @@ import SwiftUI
         }
     }
 
+    /// Every pasteboard write of the panel: marked so the monitor does not record it again.
+    private func write(_ content: PasteContent) {
+        let count = pasteboard.write(content)
+        context.pasteboardGuard.markOwnWrite(changeCount: count)
+    }
+
     /// Without Accessibility qalm cannot press ⌘V: the item is on the pasteboard, say so.
     private func copiedWithoutPaste() {
         model?.status = "Copied. Press ⌘V to paste (auto-paste needs Accessibility)."
@@ -111,5 +232,47 @@ import SwiftUI
             guard !Task.isCancelled else { return }
             self?.close()
         }
+    }
+
+    // MARK: Image actions
+
+    /// Save…: an `NSSavePanel` at floating level, no sheet, after the history panel closes.
+    private func save(_ item: ClipboardItem) {
+        guard let data = store.data(for: item) else { return }
+        close()
+        let savePanel = NSSavePanel()
+        savePanel.allowedContentTypes = [.png]
+        savePanel.nameFieldStringValue = "Image.png"
+        savePanel.level = .floating
+        savePanel.begin { response in
+            guard response == .OK, let url = savePanel.url else { return }
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    /// Text from image: on-device Vision text recognition; the text is copied (own write).
+    private func recognizeText(in item: ClipboardItem) {
+        let url = store.blobURL(for: item)
+        model?.flash("Reading text…")
+        Task { @MainActor [weak self] in
+            let text = await Task.detached(priority: .userInitiated) { Self.recognize(url) }.value
+            guard let self, let model = self.model else { return }
+            guard let text, !text.isEmpty else {
+                model.flash("No text found in the image.")
+                return
+            }
+            self.write(.text(text))
+            model.flash("Copied the text from the image")
+        }
+    }
+
+    nonisolated static func recognize(_ url: URL) -> String? {
+        guard let image = ClipboardDetailLoader.thumbnail(at: url, maxPixels: 4096) else { return nil }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        let handler = VNImageRequestHandler(cgImage: image)
+        guard (try? handler.perform([request])) != nil else { return nil }
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
     }
 }
