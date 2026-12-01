@@ -74,8 +74,12 @@ public struct CommandItem: Identifiable, Sendable {
     var isVisible: Bool { get }
 }
 
-/// Ordering rule of section 3.5: fallbacks last, then score descending, then provider
-/// registration order, then the provider's own order. At most `limit` rows.
+/// Ordering rule of section 3.5: score descending, then provider registration order, then the
+/// provider's own order. At most `limit` rows.
+///
+/// Fallback row: at most one fallback item is shown (the first by provider registration order,
+/// so a second feature claiming the fallback row cannot push out the first), it is always the
+/// last row, and it keeps its slot even when other results would fill every row.
 public enum CommandRanking {
     public static let maxRows = 9
 
@@ -85,12 +89,17 @@ public enum CommandRanking {
         for (p, items) in snapshots.enumerated() {
             for (i, item) in items.enumerated() { keyed.append((item, p, i)) }
         }
+        let limit = max(limit, 0)
+        guard limit > 0 else { return [] }
+        let fallback = keyed.first { $0.item.isFallback }?.item
+        keyed.removeAll { $0.item.isFallback }
         keyed.sort { a, b in
-            if a.item.isFallback != b.item.isFallback { return !a.item.isFallback }
             if a.item.score != b.item.score { return a.item.score > b.item.score }
             if a.provider != b.provider { return a.provider < b.provider }
             return a.index < b.index
         }
-        return keyed.prefix(max(limit, 0)).map(\.item)
+        var rows = keyed.prefix(fallback == nil ? limit : limit - 1).map(\.item)
+        if let fallback { rows.append(fallback) }
+        return rows
     }
 }

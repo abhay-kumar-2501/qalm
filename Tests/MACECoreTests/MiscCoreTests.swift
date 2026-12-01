@@ -16,12 +16,20 @@ import Testing
         #expect(merged.map(\.id) == ["calc:1", "apps:safari", "apps:mail", "files:a", "files:b", "claude:ask"])
     }
 
-    @Test func capsAtNineRows() {
+    @Test func capsAtNineRowsKeepingTheFallbackLast() {
         let many = (0..<20).map { item("p:\($0)", Double($0) / 20) }
         let merged = CommandRanking.merge([many, [item("f:x", 1, fallback: true)]])
         #expect(merged.count == 9)
         #expect(merged.first?.id == "p:19")
-        #expect(!merged.contains { $0.isFallback })
+        #expect(merged.filter(\.isFallback).map(\.id) == ["f:x"])
+        #expect(merged.last?.id == "f:x")
+        #expect(CommandRanking.merge([many]).count == 9)
+    }
+
+    @Test func onlyTheFirstProvidersFallbackIsShown() {
+        let merged = CommandRanking.merge([[item("a:1", 0.5)], [item("claude:ask", 0, fallback: true)],
+                                           [item("other:ask", 5, fallback: true)]])
+        #expect(merged.map(\.id) == ["a:1", "claude:ask"])
     }
 
     @Test func stableWithinProvider() {

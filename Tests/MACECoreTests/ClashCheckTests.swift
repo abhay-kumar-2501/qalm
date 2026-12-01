@@ -261,4 +261,17 @@ import Testing
         #expect(center.all.last?.state == .unbound)
         #expect(center.conflicts.map(\.id) == ["windows.leftHalf"])
     }
+
+    @Test func anotherFeatureCannotTakeOverAHotkeyID() {
+        let center = makeCenter()
+        var first = 0, second = 0
+        declare(center, "launcher.toggle", .launcher, Self.barCombo) { first += 1 }
+        declare(center, "launcher.toggle", .clipboard, Self.leftHalf) { second += 1 }
+        registrar.press(Self.barCombo)
+        registrar.press(Self.leftHalf)
+        #expect(first == 1)
+        #expect(second == 0)
+        #expect(center.all.count == 1)
+        #expect(center.all.first?.descriptor.feature == .launcher)
+    }
 }

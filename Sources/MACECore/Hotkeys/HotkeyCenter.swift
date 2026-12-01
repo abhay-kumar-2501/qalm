@@ -78,6 +78,13 @@ public extension SettingKey where Value == [String] {
 
     public func declare(_ descriptor: HotkeyDescriptor, handler: @escaping @MainActor () -> Void) {
         if var existing = entries[descriptor.id] {
+            // Hotkey IDs are global. A second feature reusing another feature's ID would
+            // silently take over its handler, so the first declaration wins and this is logged.
+            guard existing.descriptor.feature == descriptor.feature else {
+                log.error("Hotkey ID \(descriptor.id.rawValue) is already declared by \(existing.descriptor.feature.rawValue); "
+                          + "ignoring the declaration from \(descriptor.feature.rawValue)", category: "hotkeys")
+                return
+            }
             existing.descriptor = descriptor
             existing.handler = handler
             entries[descriptor.id] = existing
