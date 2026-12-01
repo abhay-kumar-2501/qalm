@@ -32,13 +32,25 @@ final class SystemNextEventProbe: SensorProbe, @unchecked Sendable {
         let now = Date()
         let end = now.addingTimeInterval(7 * 86_400)
         let events = store.events(matching: store.predicateForEvents(withStart: now, end: end, calendars: nil))
-            .filter { $0.endDate > now && !$0.isAllDay }
+            .filter { $0.startDate > now && !$0.isAllDay }   // the next one to start: a trigger needs a future start
             .sorted { $0.startDate < $1.startDate }
         guard let next = events.first else { return [.text("system.calendar.nextEvent", "No events in the next 7 days")] }
-        return [.text("system.calendar.nextEvent", Self.format(start: next.startDate, title: next.title, now: now))]
+        return [.text("system.calendar.nextEvent", Self.machineText(start: next.startDate, title: next.title,
+                                                              calendar: next.calendar?.title))]
     }
 
-    /// "Today 14:30 · Title", "Tomorrow 09:00 · Title", "Thu 09:00 · Title"; "Now · Title" when started.
+    /// The leaf's value: `"<epoch seconds>\t<title>\t<calendar>"`. Automations schedules its "a
+    /// calendar event starts" trigger from the epoch and filters on the title and calendar, which the
+    /// reader-friendly text of `format` cannot give back. Tabs and newlines in a name become spaces.
+    static func machineText(start: Date, title: String?, calendar: String?) -> String {
+        func clean(_ text: String?) -> String {
+            (text ?? "").replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\n", with: " ")
+        }
+        let epoch = Int(start.timeIntervalSince1970.rounded(.down))
+        return "\(epoch)\t\(clean(title).isEmpty ? "Untitled" : clean(title))\t\(clean(calendar))"
+    }
+
+    /// Reader-friendly text, not the leaf value: "Today 14:30 · Title", "Tomorrow 09:00 · Title", "Thu 09:00 · Title"; "Now · Title" when started.
     static func format(start: Date, title: String?, now: Date, timeZone: TimeZone = .current) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
