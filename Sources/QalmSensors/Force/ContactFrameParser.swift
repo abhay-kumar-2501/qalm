@@ -1,0 +1,106 @@
+import Foundation
+import QalmCore
+
+/// Byte layout of one MultitouchSupport contact (`MTTouch` in OpenMultitouchSupport, the wrapper
+/// TrackWeight forks). Reverse-engineered and OS-dependent, so every offset lives in this table.
+///
+/// ```
+///  0 Int32  frame            8 Double timestamp       16 Int32 identifier   20 Int32 state
+/// 24 Int32  fingerID        28 Int32  handID          32 Float x, 36 y (normalised 0…1)
+/// 40 Float  velocity x, y   48 Float  zTotal          52 Float pressure (≈ grams)
+/// 56 Float  angle (rad)     60 Float  major axis      64 Float minor axis
+/// 68 Float  absolute x, y, velocity x, y (mm)         84, 88 Int32 unknown  92 Float zDensity
+/// ```
+/// Verified on macOS 26.5.2 (25F84) with `tools/probes/force_frames.swift` and a finger on the pad:
+/// consecutive `frame` numbers, `state` 1→3→4, `fingerID` 2 (index), positions inside 0…1,
+/// angle π/2, axes ≈ 8 mm and an integer `pressure` that rose 0, 1, 6, 9 … 58 as the finger landed,
+/// at a frame every 8 ms (125 Hz). That the pressure is grams is TrackWeight's claim, not verified here.
+struct ContactLayout: Sendable, Equatable {
+    var stride: Int
+    var frameOffset: Int
+    var timestampOffset: Int
+    var identifierOffset: Int
+    var stateOffset: Int
+    var fingerOffset: Int
+    var positionXOffset: Int
+    var positionYOffset: Int
+    var zTotalOffset: Int
+    var pressureOffset: Int
+    var densityOffset: Int
+
+    /// macOS 14 through 26 on Apple silicon: a 96-byte stride.
+    static let mtTouch96 = ContactLayout(stride: 96, frameOffset: 0, timestampOffset: 8, identifierOffset: 16,
+                                         stateOffset: 20, fingerOffset: 24, positionXOffset: 32, positionYOffset: 36,
+                                         zTotalOffset: 48, pressureOffset: 52, densityOffset: 92)
+
+    /// The layout for a macOS major version, or nil when the layout is unknown there. The stride
+    /// is read by the frame callback before any check can run, so a wrong one would crash: an
+    /// unknown major keeps the force stream off until this table is extended (spec 4.4).
+    static func forOS(major: Int) -> ContactLayout? {
+        (14...26).contains(major) ? .mtTouch96 : nil
+    }
+}
+
+/// One contact read from the raw bytes.
+struct ContactSample: Sendable, Equatable {
+    var state: Int32
+    var pressure: Double
+    var zTotal: Double
+}
+
+/// Turns one contact frame (raw `MTTouch` bytes) into a `ForceFrame`. Pure, so it is unit-tested
+/// with recorded bytes; it runs on MultitouchSupport's thread inside the C callback.
+enum ContactFrameParser {
+    /// `ForceFrame.grams` is the summed contact pressure: TrackWeight's README says it arrives in
+    /// roughly grams and spec 9.5 starts the calibration gain at 1.0. Uncalibrated and unverified
+    /// against known masses (owner D's day-1 spike); set false to publish only `normalized`.
+    static let reportsGrams = true
+    /// `normalized` = summed pressure ÷ this, clamped to 0…1. 500 g is the most spec 9.6 ever
+    /// allows on the pad; the sensor's real saturation point is not measured yet.
+    static let fullScale = 500.0
+    /// More contacts than this in one frame means the layout or the count is wrong.
+    static let maxContacts = 32
+    /// One contact above this is implausible (a deep click is a few hundred grams).
+    static let maxContactPressure = 2000.0
+
+    /// MTTouchState: 0 not tracking, 1 starting, 2 hovering, 3 making, 4 touching, 5 breaking,
+    /// 6 lingering, 7 leaving. Making, touching and breaking are on the pad.
+    static func isTouching(_ state: Int32) -> Bool { (3...5).contains(state) }
+
+    /// The contacts in `bytes`, or nil when any value is outside what the layout allows (a sign
+    /// that the layout is wrong on this OS).
+    static func contacts(_ bytes: UnsafeRawBufferPointer, count: Int, layout: ContactLayout) -> [ContactSample]? {
+        guard count >= 0, count <= maxContacts, bytes.count >= count * layout.stride else { return nil }
+        guard count > 0, let base = bytes.baseAddress else { return count == 0 ? [] : nil }
+        var result: [ContactSample] = []
+        result.reserveCapacity(count)
+        for index in 0..<count {
+            let contact = base + index * layout.stride
+            let state = contact.loadUnaligned(fromByteOffset: layout.stateOffset, as: Int32.self)
+            let pressure = Double(contact.loadUnaligned(fromByteOffset: layout.pressureOffset, as: Float.self))
+            let zTotal = Double(contact.loadUnaligned(fromByteOffset: layout.zTotalOffset, as: Float.self))
+            let x = Double(contact.loadUnaligned(fromByteOffset: layout.positionXOffset, as: Float.self))
+            let y = Double(contact.loadUnaligned(fromByteOffset: layout.positionYOffset, as: Float.self))
+            guard (0...7).contains(state),
+                  pressure.isFinite, pressure >= 0, pressure <= maxContactPressure,
+                  zTotal.isFinite, zTotal >= 0,
+                  x.isFinite, y.isFinite, (-1...2).contains(x), (-1...2).contains(y) else { return nil }
+            result.append(ContactSample(state: state, pressure: pressure, zTotal: zTotal))
+        }
+        return result
+    }
+
+    /// The frame, or nil when it must be dropped (bad count, NaN, negative or implausible values,
+    /// a bad timestamp). A frame with no touching contact is kept: it says the finger lifted.
+    static func parse(_ bytes: UnsafeRawBufferPointer, count: Int, timestamp: Double,
+                      layout: ContactLayout) -> ForceFrame? {
+        guard timestamp.isFinite, timestamp >= 0,
+              let contacts = contacts(bytes, count: count, layout: layout) else { return nil }
+        let touching = contacts.filter { isTouching($0.state) }
+        let sum = touching.reduce(0) { $0 + $1.pressure }
+        return ForceFrame(grams: reportsGrams ? sum : nil,
+                          normalized: min(max(sum / fullScale, 0), 1),
+                          contacts: touching.count,
+                          timestamp: timestamp)
+    }
+}
