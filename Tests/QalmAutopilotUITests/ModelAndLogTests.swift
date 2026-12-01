@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Observation
 import QalmCore
 import Testing
 @testable import QalmAutopilotUI
@@ -69,8 +70,35 @@ import Testing
         return (TaskPanelModel(control: engine, location: TaskLogLocation(baseDirectory: base)), engine, base)
     }
 
-    private func settle(_ model: TaskPanelModel, until condition: () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+    /// Waits until `condition` holds, waking on each change of the model's published state (no
+    /// polling). Records a test failure when it still does not hold after `limit`.
+    private func settle(_ model: TaskPanelModel, limit: Duration = .seconds(5),
+                        sourceLocation: SourceLocation = #_sourceLocation,
+                        until condition: () -> Bool) async {
+        let deadline = ContinuousClock.now.advanced(by: limit)
+        while !condition() {
+            let remaining = deadline - ContinuousClock.now
+            guard remaining > .zero else {
+                Issue.record("TaskPanelModel did not reach the expected state within \(limit)", sourceLocation: sourceLocation)
+                return
+            }
+            await Self.nextChange(of: model, timeout: remaining)
+        }
+    }
+
+    /// Returns at the next change to the model's tasks, selection or log entries, or at `timeout`.
+    private static func nextChange(of model: TaskPanelModel, timeout: Duration) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let once = ResumeOnce(continuation)
+            withObservationTracking {
+                _ = model.tasks
+                _ = model.selectedID
+                _ = model.entries
+            } onChange: {
+                once.resume()
+            }
+            Task { try? await Task.sleep(for: timeout); once.resume() }
+        }
     }
 
     @Test func selectsTheTaskThatNeedsAttentionAndKeepsTheSelectionWhileItExists() {
@@ -148,6 +176,20 @@ import Testing
         let text = try #require(await model.exportText(for: task.id))
         #expect(text.contains("All moved") && text.contains("files_move"))
         #expect(await model.exportText(for: TaskID()) == nil)
+    }
+}
+
+/// Resumes a continuation once, from whichever of the model change or the timeout comes first.
+private final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
+    func resume() {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume()
     }
 }
 
