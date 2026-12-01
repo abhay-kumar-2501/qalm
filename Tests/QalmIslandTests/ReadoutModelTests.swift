@@ -107,4 +107,19 @@ import Testing
         let old = Data(#"[{"metric":"cpu.load.total","format":"bare"}]"#.utf8)
         #expect(try JSONDecoder().decode([ReadoutField].self, from: old) == [ReadoutField(metric: "cpu.load.total")])
     }
+
+    /// `island.readout.fields` is written by Telemetry as Core's `ReadoutPin` and read here as
+    /// `ReadoutField`: every format and the substitute survive both ways.
+    @Test func coreReadoutPinsAndReadoutFieldsRoundTrip() throws {
+        let pins = ReadoutPin.Format.allCases.map { ReadoutPin(metric: "cpu.load.total", format: $0) }
+            + [ReadoutPin(metric: "power.systemLoad", chargingSubstitute: "battery.power")]
+        let fields = try JSONDecoder().decode([ReadoutField].self, from: JSONEncoder().encode(pins))
+        #expect(fields.map(\.metric) == pins.map(\.metric))
+        #expect(fields.map(\.format.rawValue) == pins.map(\.format.rawValue))
+        #expect(fields.map(\.chargingSubstitute) == pins.map(\.chargingSubstitute))
+        let back = try JSONDecoder().decode([ReadoutPin].self, from: JSONEncoder().encode(fields))
+        #expect(back == pins)
+        #expect(Set(ReadoutFormat.allCases.map(\.rawValue)) == Set(ReadoutPin.Format.allCases.map(\.rawValue)))
+        #expect(SettingKey<[ReadoutPin]>.readoutPinnedFields.name == SettingKey<[ReadoutField]>.readoutFields.name)
+    }
 }
