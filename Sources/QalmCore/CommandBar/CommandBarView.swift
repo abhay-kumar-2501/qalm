@@ -177,6 +177,12 @@ enum CommandBarRules {
         }
     }
 
+    /// The kind label at the row's trailing edge ("Application", "Script", …).
+    static func kindLabel(_ item: CommandItem) -> String {
+        if item.resolvedGroup == .links, item.id.hasPrefix("launcher.scripts") { return "Script" }
+        return item.resolvedGroup.kindLabel
+    }
+
     /// Character offsets of `title` matched by `query` (semibold in the row).
     static func matchedOffsets(query: String, title: String) -> [Int] {
         let trimmed = query.trimmingCharacters(in: .whitespaces)

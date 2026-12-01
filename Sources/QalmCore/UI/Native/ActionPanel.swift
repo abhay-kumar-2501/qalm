@@ -96,33 +96,21 @@ public struct ActionPanelView: View {
 
     public init(model: ActionPanelModel) { self.model = model }
 
+    @Environment(\.commandBarOffscreen) private var offscreen
+
     public var body: some View {
         let entries = model.filtered
+        let height = min(CGFloat(max(entries.count, 1)) * 30 + 12, 300)
         VStack(alignment: .leading, spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                            row(entry, selected: index == model.selection)
-                                .id(entry.id)
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    model.selection = index
-                                    model.runSelected()
-                                }
+            if offscreen {
+                list(entries).frame(height: height, alignment: .top).clipped()
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView { list(entries) }
+                        .frame(maxHeight: height)
+                        .onChange(of: model.selection) { _, new in
+                            if entries.indices.contains(new) { proxy.scrollTo(entries[new].id) }
                         }
-                        if entries.isEmpty {
-                            Text("No matching actions")
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(10)
-                        }
-                    }
-                    .padding(6)
-                }
-                .frame(maxHeight: min(CGFloat(max(entries.count, 1)) * 30 + 12, 300))
-                .onChange(of: model.selection) { _, new in
-                    if entries.indices.contains(new) { proxy.scrollTo(entries[new].id) }
                 }
             }
             Divider()
@@ -144,9 +132,45 @@ public struct ActionPanelView: View {
             }
         }
         .frame(width: Self.width)
-        .nativeGlass(cornerRadius: 12)
+        .modifier(ActionPanelBackground(offscreen: offscreen))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Actions")
+    }
+
+    /// Its own glass; offscreen renders (where glass draws nothing) get an opaque window fill.
+    private struct ActionPanelBackground: ViewModifier {
+        let offscreen: Bool
+        func body(content: Content) -> some View {
+            if offscreen {
+                let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                content
+                    .background(shape.fill(Color(nsColor: .windowBackgroundColor)).shadow(color: .black.opacity(0.2), radius: 12, y: 4))
+                    .overlay(shape.strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
+            } else {
+                content.nativeGlass(cornerRadius: 12)
+            }
+        }
+    }
+
+    private func list(_ entries: [ActionPanelEntry]) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                row(entry, selected: index == model.selection)
+                    .id(entry.id)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        model.selection = index
+                        model.runSelected()
+                    }
+            }
+            if entries.isEmpty {
+                Text("No matching actions")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+            }
+        }
+        .padding(6)
     }
 
     private func row(_ entry: ActionPanelEntry, selected: Bool) -> some View {

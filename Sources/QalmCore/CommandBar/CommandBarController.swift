@@ -171,13 +171,22 @@ import SwiftUI
     }
 
     /// Frecency → merge (limit 48) → sections, with the suggestions on top of the empty query.
+    /// In emoji mode (`:` queries) an emoji top hit stays in the grid as its first cell.
     static func sections(snapshots: [[CommandItem]], records: [CommandUsageRecord], suggestions: [CommandItem],
-                         now: Date) -> [CommandSection] {
+                         now: Date, emojiMode: Bool = false) -> [CommandSection] {
         let byID = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let boosted = snapshots.map { Frecency.apply(to: $0, records: byID, now: now) }
         var seen = Set(suggestions.map(\.id))
         let merged = CommandRanking.merge(boosted, limit: CommandSectioning.mergeLimit).filter { seen.insert($0.id).inserted }
         var sections = CommandSectioning.sections(from: merged)
+        if emojiMode, let top = sections.first, top.kind == .topHit, let item = top.items.first, item.resolvedGroup == .emoji {
+            sections.removeFirst()
+            if let index = sections.firstIndex(where: { $0.kind == .group(.emoji) }) {
+                sections[index].items = Array(([item] + sections[index].items).prefix(CommandGroup.emoji.cap))
+            } else {
+                sections.insert(CommandSection(kind: .group(.emoji), items: [item]), at: 0)
+            }
+        }
         if !suggestions.isEmpty { sections.insert(CommandSection(kind: .suggestions, items: suggestions), at: 0) }
         return sections
     }
@@ -186,7 +195,8 @@ import SwiftUI
         let keepID = selectionMoved ? model.selectedItem?.id : nil
         let previousID = model.selectedItem?.id
         model.sections = Self.sections(snapshots: providers.map { snapshots[$0.id] ?? [] },
-                                       records: usage?.records ?? [], suggestions: suggestions, now: now())
+                                       records: usage?.records ?? [], suggestions: suggestions, now: now(),
+                                       emojiMode: CommandBarRules.modeChip(query: model.query) == "Emoji")
         if let keepID, let index = model.indexByID[keepID] {
             model.selection = index
         } else if !selectionMoved {

@@ -9,6 +9,19 @@ struct CommandRowFrameKey: PreferenceKey {
     }
 }
 
+/// True in offscreen renders (`ImageRenderer` draws no AppKit-backed views): the list is laid
+/// out without its scroll view and the focused slider is drawn instead of hosted.
+struct CommandBarOffscreenKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var commandBarOffscreen: Bool {
+        get { self[CommandBarOffscreenKey.self] }
+        set { self[CommandBarOffscreenKey.self] = newValue }
+    }
+}
+
 /// The sectioned results (design spec 3.4–3.7): sticky headers, the hero card, 40 pt rows and
 /// the emoji grid. The selection is a single shape in the list's background that slides to the
 /// selected row's reported frame (`NativeMotion.select`); rows draw content only.
@@ -18,80 +31,95 @@ struct CommandBarListView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.commandBarOffscreen) private var offscreen
 
     var body: some View {
         let selectedID = model.selectedItem?.id
-        ScrollViewReader { proxy in
-            ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                    ForEach(model.sections) { section in
-                        Section {
-                            if section.kind == .group(.emoji), model.emojiGridActive {
-                                emojiGrid(section)
-                            } else {
-                                ForEach(section.items) { item in
-                                    rowView(item, selectedID: selectedID)
-                                }
-                            }
-                        } header: {
-                            if let title = section.title {
-                                // Leading 16 = list inset 6 + the header's own 10. The thin
-                                // material keeps a pinned header legible over rows scrolling under it.
-                                NativeSectionHeader(title)
-                                    .background(Rectangle().fill(.ultraThinMaterial).padding(.horizontal, -CommandBarLayout.listInset))
-                            }
-                        }
-                    }
+        if offscreen {
+            content(selectedID: selectedID)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .clipped()
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    content(selectedID: selectedID)
                 }
-                .padding(CommandBarLayout.listInset)
-                .backgroundPreferenceValue(CommandRowFrameKey.self) { anchors in
-                    GeometryReader { geometry in
-                        if let selectedID, let anchor = anchors[selectedID] {
-                            let rect = geometry[anchor]
-                            RoundedRectangle(cornerRadius: NativeKitMetrics.listRowCornerRadius, style: .continuous)
-                                .fill(NativeSelectionBackground.fill(dark: scheme == .dark,
-                                                                     increasedContrast: contrast == .increased))
-                                .frame(width: rect.width, height: rect.height)
-                                .offset(x: rect.minX, y: rect.minY)
-                                .animation(NativeMotion.resolved(NativeMotion.select, reduceMotion: reduceMotion), value: rect)
-                        }
-                    }
-                    .accessibilityHidden(true)
+                .scrollIndicators(.automatic)
+                .onChange(of: selectedID) { _, new in
+                    guard let new else { return }
+                    proxy.scrollTo(new)
+                    NSAccessibility.post(element: NSApp as Any, notification: .selectedRowsChanged)
                 }
             }
-            .scrollIndicators(.automatic)
-            .onChange(of: selectedID) { _, new in
-                guard let new else { return }
-                proxy.scrollTo(new)
-                NSAccessibility.post(element: NSApp as Any, notification: .selectedRowsChanged)
+        }
+    }
+
+    private func content(selectedID: String?) -> some View {
+        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+            ForEach(model.sections) { section in
+                Section {
+                    if section.kind == .group(.emoji), model.emojiGridActive {
+                        emojiGrid(section)
+                    } else {
+                        ForEach(section.items) { item in
+                            rowView(item, selectedID: selectedID)
+                        }
+                    }
+                } header: {
+                    if let title = section.title {
+                        // Leading 16 = list inset 6 + the header's own 10. The thin material
+                        // keeps a pinned header legible over rows scrolling under it.
+                        NativeSectionHeader(title)
+                            .background(Rectangle().fill(.ultraThinMaterial).padding(.horizontal, -CommandBarLayout.listInset))
+                    }
+                }
             }
+        }
+        .padding(CommandBarLayout.listInset)
+        .backgroundPreferenceValue(CommandRowFrameKey.self) { anchors in
+            GeometryReader { geometry in
+                if let selectedID, let anchor = anchors[selectedID] {
+                    let rect = geometry[anchor]
+                    RoundedRectangle(cornerRadius: NativeKitMetrics.listRowCornerRadius, style: .continuous)
+                        .fill(NativeSelectionBackground.fill(dark: scheme == .dark,
+                                                             increasedContrast: contrast == .increased))
+                        .frame(width: rect.width, height: rect.height)
+                        .offset(x: rect.minX, y: rect.minY)
+                        .animation(NativeMotion.resolved(NativeMotion.select, reduceMotion: reduceMotion), value: rect)
+                }
+            }
+            .accessibilityHidden(true)
         }
     }
 
     @ViewBuilder private func rowView(_ item: CommandItem, selectedID: String?) -> some View {
         let index = model.indexByID[item.id] ?? 0
         let selected = item.id == selectedID
-        Group {
-            if item.id == model.heroID, let card = item.preview?.answer {
-                CommandBarHeroView(card: card)
-                    .padding(CommandBarLayout.listInset)
-            } else {
-                CommandBarRowView(
-                    item: item, index: index, selected: selected, query: model.query,
-                    showsBadge: model.commandHeld && index < 9, detailOpen: model.detailOpen,
-                    running: isRunning(item),
-                    controlFocused: selected && model.controlFocused,
-                    controlValue: selected ? model.controlValue : nil,
-                    choiceIndex: selected ? model.choiceIndex : nil,
-                    onControlValue: model.onControlValue, onChoice: model.onChoice)
-            }
+        if item.id == model.heroID, let card = item.preview?.answer {
+            // The card is its own selection: the sliding shape skips it (no frame reported).
+            CommandBarHeroView(card: card)
+                .padding(CommandBarLayout.listInset)
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { model.onRun?(index) }
+                .onTapGesture { model.onSelect?(index) }
+                .id(item.id)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+        } else {
+            CommandBarRowView(
+                item: item, index: index, selected: selected, query: model.query,
+                showsBadge: model.commandHeld && index < 9, detailOpen: model.detailOpen,
+                running: isRunning(item),
+                controlFocused: selected && model.controlFocused,
+                controlValue: selected ? model.controlValue : nil,
+                choiceIndex: selected ? model.choiceIndex : nil,
+                onControlValue: model.onControlValue, onChoice: model.onChoice)
+            .anchorPreference(key: CommandRowFrameKey.self, value: .bounds) { [item.id: $0] }
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) { model.onRun?(index) }
+            .onTapGesture { model.onSelect?(index) }
+            .id(item.id)
+            .accessibilityAddTraits(selected ? .isSelected : [])
         }
-        .anchorPreference(key: CommandRowFrameKey.self, value: .bounds) { [item.id: $0] }
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) { model.onRun?(index) }
-        .onTapGesture { model.onSelect?(index) }
-        .id(item.id)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func isRunning(_ item: CommandItem) -> Bool {
@@ -158,7 +186,7 @@ struct CommandBarRowView: View {
             Spacer(minLength: 8)
             trailing
             if showsKindLabel {
-                Text(item.resolvedGroup.kindLabel)
+                Text(CommandBarRules.kindLabel(item))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .fixedSize()
@@ -282,15 +310,23 @@ struct CommandInlineControlView: View {
     var onValue: ((Double) -> Void)?
     var onChoice: ((Int) -> Void)?
 
+    @Environment(\.commandBarOffscreen) private var offscreen
+
     var body: some View {
         Group {
             switch control {
             case .slider(let initial, let range, let step, _, let format, _):
                 let current = value ?? initial
                 HStack(spacing: 8) {
-                    Slider(value: Binding(get: { current }, set: { onValue?($0) }), in: range, step: step)
-                        .controlSize(.small)
-                        .frame(width: CommandBarLayout.sliderWidth)
+                    Group {
+                        if offscreen {
+                            drawnSlider(fraction: (current - range.lowerBound) / max(range.upperBound - range.lowerBound, 1e-9))
+                        } else {
+                            Slider(value: Binding(get: { current }, set: { onValue?($0) }), in: range, step: step)
+                                .controlSize(.small)
+                        }
+                    }
+                    .frame(width: CommandBarLayout.sliderWidth)
                     Text(format(current))
                         .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                         .frame(minWidth: 34, alignment: .trailing)
@@ -312,5 +348,23 @@ struct CommandInlineControlView: View {
         .padding(.vertical, 3)
         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
             .strokeBorder(Color.accentColor.opacity(0.55), lineWidth: 2.5))
+    }
+
+    /// The small native slider's look, drawn (offscreen renders only).
+    private func drawnSlider(fraction: Double) -> some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let x = 8 + (width - 16) * min(max(fraction, 0), 1)
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.12)).frame(height: 4)
+                Capsule().fill(Color.accentColor).frame(width: x, height: 4)
+                Circle().fill(.white)
+                    .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
+                    .frame(width: 16, height: 16)
+                    .offset(x: x - 8)
+            }
+            .frame(height: geometry.size.height)
+        }
+        .frame(height: 18)
     }
 }

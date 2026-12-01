@@ -450,11 +450,18 @@ struct CommandCodeView: View {
     var lineLimit = 40
 
     var body: some View {
-        Text(Self.tinted(Self.head(text, lines: lineLimit), language: language))
-            .font(NativeType.code)
-            .lineSpacing(2)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .textSelection(.enabled)
+        // Code keeps its lines: long ones are clipped at the pane edge, not wrapped. The text
+        // sits in an overlay so its natural width never widens the pane.
+        Color.clear
+            .overlay(alignment: .topLeading) {
+                Text(Self.tinted(Self.head(text, lines: lineLimit), language: language))
+                    .font(NativeType.code)
+                    .lineSpacing(2)
+                    .fixedSize()
+                    .textSelection(.enabled)
+            }
+            .clipped()
+            .accessibilityElement(children: .combine)
     }
 
     static func head(_ text: String, lines: Int) -> String {
