@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="qalm app icon, dark">
+  <title>qalm app icon, dark</title>
+  <defs>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22312E"/>
+      <stop offset="1" stop-color="#0E1615"/>
+    </linearGradient>
+    <radialGradient id="light" cx="0.5" cy="0.22" r="0.8">
+      <stop offset="0" stop-color="#8CC7BA" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#8CC7BA" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#water)"/>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#light)"/>
+  <g fill="none" stroke="#8CC7BA">
+    <circle cx="512" cy="512" r="336" stroke-width="14" opacity="0.22"/>
+    <circle cx="512" cy="512" r="244" stroke-width="22" opacity="0.5"/>
+    <circle cx="512" cy="512" r="140" stroke-width="32"/>
+  </g>
+  <circle cx="512" cy="512" r="50" fill="#8CC7BA"/>
+</svg>

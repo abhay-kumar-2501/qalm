@@ -1,8 +1,8 @@
 # Avionics v2: Build Spec
 
-v2 turns Avionics into the cockpit of the Mac: one shortcut prefix, a Dynamic Island around the notch, a full telemetry dashboard, menu bar readouts, a trackpad scale, a set of daily-use tools, user-written Automations and a background agent (Autopilot), all in one visual language ("Avionics HUD"). Two taxonomies keep it in order: every piece of data has one home (0A) and every feature has one branch and one owner (0B). It builds on `docs/MVP-SPEC.md` (v1). Everything in v1 stands unless this document changes it; section numbers written "v1 §n" refer to that file.
+v2 turns Avionics into the quiet instrument panel of the Mac: one shortcut prefix, a Dynamic Island around the notch, a full telemetry dashboard, menu bar readouts, a trackpad scale, a set of daily-use tools, user-written Automations and a background agent (Autopilot), all in one visual language (the calm qalm system: section 5 and `docs/BRAND.md`). Two taxonomies keep it in order: every piece of data has one home (0A) and every feature has one branch and one owner (0B). It builds on `docs/MVP-SPEC.md` (v1). Everything in v1 stands unless this document changes it; section numbers written "v1 §n" refer to that file.
 
-**Naming.** The product was called MACE in v1 and is renamed **Avionics** in v2. The v1 documents and code still say MACE; a separate step renames the v1 targets (`MACECore` → `AvionicsCore` and so on), the bundle ID (`dev.avionics.Avionics`) and the data folder (`~/Library/Application Support/Avionics`). This document uses the new names throughout, including for v1 identifiers (`HotkeyConflict.duplicateInAvionics` is v1's `duplicateInMACE`). Section 11.4 covers what the rename means for an existing install.
+**Naming.** The product was called MACE in v1 and is renamed **Avionics** in v2. The v1 documents and code still say MACE; a separate step renames the v1 targets (`MACECore` → `AvionicsCore` and so on), the bundle ID (`dev.avionics.Avionics`) and the data folder (`~/Library/Application Support/Avionics`). This document uses the new names throughout, including for v1 identifiers (`HotkeyConflict.duplicateInAvionics` is v1's `duplicateInMACE`). Section 11.4 covers what the rename means for an existing install. The product has since been renamed again, to **qalm** (always lowercase, said "calm"; `docs/BRAND.md`), and the code, bundle ID and data folder now say `Qalm…` and `qalm`. This document has not been swept yet: wherever it names a target, a type or a path with `Avionics`, read `Qalm` (`AvionicsCore` is `QalmCore`). The look in section 5 is qalm's.
 
 Measured on the target Mac (MacBook Air 13" M4, Mac16,12, macOS 26.5.2 build 25F84) while writing this spec:
 
@@ -28,7 +28,7 @@ Measured on the target Mac (MacBook Air 13" M4, Mac16,12, macOS 26.5.2 build 25F
 | Data access | Read-only. Public APIs first. Undocumented IOKit and SMC reads and `dlopen`ed private frameworks live only in `AvionicsSensors`, each with a fallback, behind the setting `sensors.undocumented` (default on) |
 | Input | Still no `CGEventTap`, no global `NSEvent` monitor, no global modifier watching |
 | System state | Still no writes to system settings in the background. User-initiated actions that match a macOS control (mute the mic, pick an output device, hold a power assertion) are allowed |
-| Look | "Avionics HUD" (section 5): always dark, cyan and amber accents, monospaced numerics, units on every value |
+| Look | qalm (section 5 and `docs/BRAND.md`): calm, frosted and spacious; follows light and dark (the Island is always dark); one sage-teal accent; tabular numerics, units on every value |
 | New targets | `AvionicsSensors`, `AvionicsIsland`, `AvionicsTelemetry`, `AvionicsScale`, `AvionicsCapture`, `AvionicsControl`, `AvionicsTime`, `AvionicsAutopilot`, `AvionicsAutopilotTools`, `AvionicsAutopilotUI`, `AvionicsAutomations` (one per branch of the feature taxonomy, 0B) |
 | Structure | MECE twice over: data (0A) and features (0B). Views, triggers and agents reference them and add no categories |
 
@@ -1040,193 +1040,269 @@ The 10 not-available leaves of 0A and `display.brightnessEvents` have no probe a
 9. `scripts/check-isolation.sh` passes, and fails when a `dlopen` is added to another target (tested by the script's own self-test).
 10. Every metric in the catalogue that is listed as verified in `docs/SENSORS.md` shows a plausible value on the target Mac; every other one is either hidden or labelled.
 
-## 5. Visual language: Avionics HUD
+## 5. Visual language: qalm
 
-The product is named for what it is: the instrument panel of this Mac. The look is a glass cockpit: a head-up display's reticle and pitch ladder, tape gauges, an annunciator panel, and the colour discipline of real flight displays. It should look over-engineered to someone glancing at the screen and be faster to read than Activity Monitor for the person using it. The rule that keeps it honest: **every decorative element is static, and every moving element is data.**
+The product is now **qalm** (said "calm"), and its look changes with the name. The visual language is defined in [`docs/BRAND.md`](BRAND.md), section "UI system" (its section 10), with the palette in its section 9 and the logo in sections 4 to 8. This section does not repeat the reasoning; it lists the concrete SwiftUI token set and the component specs that implement it. On look, BRAND.md wins; on behaviour, contracts and IDs, this spec wins.
+
+The idea in one line: a still pond with a single ripple. The panels are calm, frosted and spacious; detail is revealed as the user looks closer; values ease toward their targets; and the rule that kept the old design honest still holds: **every decorative element is static, and every moving element is data.**
+
+What does not change: behaviour, contracts, metric and activity IDs, shortcuts, budgets and the work split. Component and token type names are the ones in the code (`HUDTheme`, `HUDColor`, `HUDFont`, `HUDMetrics`, `HUDMotion`, `HUDTint`, `HUDPanel`, `PanelChrome.hud`, `appearance.style = hud`). Strings shown in this spec in capitals (`MIC LIVE`, `STABLE`, `SYS NORMAL`) are unchanged as strings; 5.3 says how they are drawn. Where another section says cyan, amber, red or green, read `accent`, `caution`, `warning` and `normal`.
 
 ### 5.1 Principles
 
-1. Always dark. HUD panels force `NSAppearance(named: .darkAqua)` whatever the system appearance is, like the hardware notch they sit beside.
-2. Cockpit colour discipline. Cyan is live data and the selected item. Amber is **caution**. Red is **warning**. Green is **normal**, used sparingly. White is the value itself. A colour never changes meaning between panels.
-3. Numbers are monospaced with tabular digits, and **always** carry a unit. No bare numbers anywhere.
-4. Labels are small uppercase with tracking; values are larger and brighter. The eye should land on the value.
-5. Thin lines: 1 pt hairlines, 2 pt data strokes, 1.5 pt gauge arcs. No filled blobs.
-6. Detail everywhere, but quiet: reticle brackets, tick rulers, a faint grid, source and sample-rate captions. They sit at the tertiary colour so they frame the data without competing with it.
-7. Glow is reserved for the one thing changing right now.
-8. Instruments mean something. A cockpit motif is used only where its real-world reading matches the data (5.6). No fake dials.
+1. **Follows the system appearance.** Every colour has a light and a dark value. The one exception is the Island, which always uses the dark palette over `void`, like the hardware notch it extends.
+2. **One accent.** `accent` (pond) is live data and the selected item. `caution` (honey), `warning` (clay) and `normal` (moss) appear only for a real state. Primary text is the value itself. A colour never changes meaning between panels.
+3. Numbers use tabular digits and **always** carry a unit. No bare numbers anywhere.
+4. Labels are small and lowercase; values are larger and stronger. The eye should land on the value.
+5. Soft geometry: continuous corners, round caps, 1 pt hairlines, 1.5 pt data strokes, 3 pt gauge arcs. No corner brackets, scanlines, glow or filled blobs.
+6. Progressive disclosure in three depths: the value and unit at a glance; trend, range and state on focus or hover; source, rate, age, buffer and thresholds in the inspector. The detail is all still there, one step away, at the tertiary colour.
+7. Still by default. Motion has a cause, runs once and settles (5.7).
+8. Instruments mean something. A gauge, tape or tide is used only where its shape matches the data (5.6).
 
 ### 5.2 Colour tokens
 
-sRGB values. Contrast ratios are against `panel` (#0B0F14), computed with the WCAG formula.
+One value restyles the app. Every colour, font, radius, texture and curve is read from `HUDTheme.current`, in one file (`AvionicsCore/UI/HUD/HUDTheme.swift`); the token namespaces (`HUDHex`, `HUDColor`, `HUDFont`, `HUDMetrics`, `HUDMotion`) and every component read from it and define no value themselves. The structure is already in the code with provisional values; the qalm look is this theme:
 
 ```swift
-public enum HUDColor {
-    // Surfaces
-    public static let void       = Color(hex: 0x000000)   // Island body: merges with the notch
-    public static let panel      = Color(hex: 0x0B0F14)   // panel background (over blur at 0.88 opacity)
-    public static let raised     = Color(hex: 0x131A23)   // cards, selected rows
-    public static let inset      = Color(hex: 0x070A0E)   // wells, sparkline beds, text fields
-    // Lines
-    public static let hairline   = Color(hex: 0x1E2A38)   // dividers, grid              1.3:1 (decorative)
-    public static let lineStrong = Color(hex: 0x35495F)   // card borders, brackets      2.1:1 (decorative)
-    // Text
-    public static let textPrimary   = Color(hex: 0xE6F1FF) // values, titles            16.8:1
-    public static let textSecondary = Color(hex: 0x9DB0C4) // labels, units              8.6:1
-    public static let textTertiary  = Color(hex: 0x74889F) // captions, ticks            5.3:1
-    // Accents
-    public static let cyan   = Color(hex: 0x22D3EE)        // live data, selection      10.6:1
-    public static let amber  = Color(hex: 0xF59E0B)        // caution, series 2          8.9:1
-    public static let ice    = Color(hex: 0x7FA8C9)        // series 3 (E-cores), muted  7.6:1
-    // States
-    public static let normal  = Color(hex: 0x34D399)       //                           10.0:1
-    public static let caution = amber
-    public static let warning = Color(hex: 0xFB7185)       //                            7.1:1
-    // Increase Contrast substitutions
-    public static let hcLine          = Color(hex: 0x6B89A8)   // 5.3:1
-    public static let hcTextSecondary = Color(hex: 0xC9D6E3)   // 13.0:1
+public struct HUDTheme: Sendable {
+    public static let current = HUDTheme.qalm        // the single switch point (was `.provisional`)
+
+    public var palette: Palette                      // light
+    public var darkPalette: Palette                  // dark; also the Island's, always        (new)
+    public var typography: Typography
+    public var shape: Shape
+    public var texture: Texture
+    public var motion: Motion
+    public var feedback: Feedback                    // haptics and sound, BRAND.md 10.6       (new)
 }
-public enum HUDTint: Sendable { case primary, accent, amber, ice, normal, warning }
+
+extension HUDTheme {
+    public static let qalm = HUDTheme(
+        palette: Palette(                                                  // lowest contrast on its surfaces
+            void: 0x000000,                  // Island body: merges with the notch
+            canvas: 0xF2F5F3,                // window and page background ("mist")       (new field)
+            panel: 0xF8FAF9,                 // panel tint over the material
+            raised: 0xFFFFFF,                // cards, selected rows
+            inset: 0xE9EEEB,                 // wells, chart beds, text fields
+            hairline: 0xDCE4E0,              // dividers, grid                              decorative
+            lineStrong: 0xB4C3BD,            // card edges, gauge tracks                    decorative
+            textPrimary: 0x1D2826,           // values, titles ("ink")                      12.93
+            textSecondary: 0x485753,         // labels, units                                6.47
+            textTertiary: 0x5E6D68,          // captions, ticks, source lines                4.63
+            accent: 0x2C6E63,                // pond: live data, selection, series 1         5.09
+            brand: 0x559286,                 // sage: the mark, large fills; never text      3.06   (new field)
+            dusk: 0x5F5B91,                  // series 2                                     5.28   (new field)
+            caution: 0x855A0B,               // honey                                        5.16
+            muted: 0x6B6A5F,                 // stone: series 3, neutral marks               4.65
+            normal: 0x2F7150,                // moss                                         4.97
+            warning: 0xA8443A,               // clay                                         5.04
+            hcLine: 0x5E6D68,                //                                              4.63
+            hcTextSecondary: 0x33413E),      //                                              9.10
+        darkPalette: Palette(
+            void: 0x000000,
+            canvas: 0x0E1615,                // "deep pond"
+            panel: 0x141D1C,
+            raised: 0x1B2725,
+            inset: 0x0A100F,
+            hairline: 0x22302D,
+            lineStrong: 0x3A4C48,
+            textPrimary: 0xE6EEEB,           //                                             13.05
+            textSecondary: 0xA8B8B3,         //                                              7.46
+            textTertiary: 0x82948E,          //                                              4.82
+            accent: 0x8CC7BA,                //                                              8.06
+            brand: 0x7FB5A9,                 //                                              6.66
+            dusk: 0xABA7DA,                  //                                              6.80
+            caution: 0xDDB069,               //                                              7.69
+            muted: 0xBDB5A2,                 //                                              7.55
+            normal: 0x86C9A1,                //                                              7.98
+            warning: 0xE79385,               //                                              6.53
+            hcLine: 0x82948E,                //                                              4.82
+            hcTextSecondary: 0xCBD7D3),      //                                             10.41
+        typography: /* 5.3 */, shape: /* 5.4 */, texture: /* 5.5 */, motion: /* 5.7 */, feedback: /* 5.7 */)
+}
+public enum HUDTint: Sendable { case primary, accent, caution, muted, normal, warning }   // unchanged
 ```
 
-Every text colour meets 4.5:1 on all three surfaces (the lowest is tertiary on `raised`, 4.8:1). State is never carried by colour alone: caution adds ▲, warning adds ✕ and a 2 pt left bar, normal adds nothing.
+sRGB values. The figure beside each token is its lowest WCAG contrast ratio across the surfaces of that appearance (`canvas`, `panel`, `raised`, `inset`, and `void` in dark); the full table is in BRAND.md section 9. Every text and state colour meets 4.5:1 on every surface in both appearances; `brand` meets 3:1 and is never used for text.
 
-State words are fixed and used everywhere: `NORMAL`, `CAUTION`, `WARNING`. A metric's state comes from its descriptor thresholds (`warnAbove` and `warnBelow` give caution; `criticalAbove` and `criticalBelow` give warning).
+`HUDColor` resolves each token from `palette` or `darkPalette` by the view's colour scheme (a dynamic colour underneath), so no call site changes. `HUDHex` exposes both palettes so the contrast test covers both. `HUDTint` is unchanged: `.primary` → `textPrimary`, `.accent` → `accent`, `.caution` → `caution`, `.muted` → `muted`, `.normal` → `normal`, `.warning` → `warning`.
 
-Series assignment is fixed so charts read the same everywhere: series 1 cyan (P-cores, download, read, power in), series 2 amber dashed (upload, write, power out), series 3 ice (E-cores).
+State is never carried by colour alone. Every state has a word and a ripple count on its status light (5.6): normal is a drop, caution a drop with one ring, warning a drop with two rings and a 2 pt left bar on its card.
+
+State words are fixed and used everywhere: `NORMAL`, `CAUTION`, `WARNING` (drawn lowercase, 5.3). A metric's state comes from its descriptor thresholds (`warnAbove` and `warnBelow` give caution; `criticalAbove` and `criticalBelow` give warning).
+
+Series assignment is fixed so charts read the same everywhere: series 1 `accent`, solid (P-cores, download, read, power in); series 2 `dusk`, dashed 4-3 (upload, write, power out); series 3 `muted` (E-cores). Series 2 no longer shares the caution colour.
 
 ### 5.3 Type
 
-No font files (v1 rule: no resource bundles). SF Mono and SF Pro come from the system.
+No font files (v1 rule: no resource bundles). SF Pro, SF Pro Rounded and SF Mono come from the system.
 
 ```swift
-public enum HUDFont {
-    public static let hero    = Font.system(size: 30, weight: .medium,   design: .monospaced)  // one per card at most
-    public static let value   = Font.system(size: 15, weight: .medium,   design: .monospaced)
-    public static let body    = Font.system(size: 13, weight: .regular,  design: .monospaced)
-    public static let label   = Font.system(size: 10, weight: .semibold, design: .monospaced)  // UPPERCASE, tracking 0.8
-    public static let micro   = Font.system(size: 9,  weight: .medium,   design: .monospaced)  // ticks, captions; the minimum size
-    public static let prose   = Font.system(size: 13, weight: .regular,  design: .default)     // Claude text, clipboard previews, notices
-    public static let keycap  = Font.system(size: 12, weight: .semibold, design: .rounded)
-}
+typography: Typography(
+    display: .system(size: 34, weight: .light,    design: .rounded),     // onboarding, About            (new field)
+    hero:    .system(size: 30, weight: .regular,  design: .rounded),     // one per card at most; monospaced digits
+    title:   .system(size: 15, weight: .semibold, design: .rounded),     // panel and card titles         (new field)
+    value:   .system(size: 15, weight: .medium,   design: .monospaced),
+    body:    .system(size: 13, weight: .regular,  design: .monospaced),
+    label:   .system(size: 11, weight: .medium,   design: .rounded),     // drawn lowercase
+    micro:   .system(size: 9,  weight: .medium,   design: .monospaced),  // ticks, captions; the minimum size
+    prose:   .system(size: 13, weight: .regular,  design: .default),     // Claude text, clipboard previews, notices
+    keycap:  .system(size: 12, weight: .semibold, design: .rounded),
+    labelTracking: 0.3,
+    displayTracking: -0.4, heroTracking: -0.3, microTracking: 0.2,       // (new fields)
+    labelCase: .lowercase)                                               // (new field) Text.Case?
 ```
 
-All numerics use `.monospacedDigit()` and `.contentTransition(.numericText())`. Long-form text (Claude answers, clipboard previews, onboarding) stays in SF Pro: monospace is for instruments, not paragraphs.
+Large numbers are rounded and small numbers are mono: `hero` is read as a shape, everything smaller is read as data in columns. All numerics use `.monospacedDigit()` and `.contentTransition(.numericText())`. Long-form text (Claude answers, clipboard previews, onboarding) stays in SF Pro.
 
-Number formatting, one place (`HUDFormat`): fixed fraction digits per metric (`MetricDescriptor.fractionDigits`); a thin space between value and unit (`41.2 °C`, `12.4 W`); SI prefixes chosen so the mantissa has at most 4 digits (`842 kB/s`, `1.21 GB`); a sign always shown for signed quantities (`-8.3 W`); values padded to a fixed width per metric so nothing jitters as digits change.
+**Lowercase labels.** Text in the `label` style, chips and state words is drawn with `.textCase(labelCase)` (it was always uppercase). The strings themselves, as written throughout this spec and as spoken by VoiceOver through explicit accessibility labels, do not change: `MIC LIVE` is still the string, and it is drawn "mic live". Units, values and key names are never case-transformed.
+
+Number formatting, one place (`HUDFormat`), unchanged: fixed fraction digits per metric (`MetricDescriptor.fractionDigits`); a thin space between value and unit (`41.2 °C`, `12.4 W`); SI prefixes chosen so the mantissa has at most 4 digits (`842 kB/s`, `1.21 GB`); a sign always shown for signed quantities (`-8.3 W`); values padded to a fixed width per metric so nothing jitters as digits change.
 
 ### 5.4 Shape and spacing
 
 ```swift
-public enum HUDMetrics {
-    public static let radiusPanel: CGFloat  = 10    // continuous corners
-    public static let radiusCard: CGFloat   = 6
-    public static let radiusChip: CGFloat   = 3
-    public static let radiusKeycap: CGFloat = 5
-    public static let radiusIsland: CGFloat = 22    // expanded tray, continuous
-    public static let hairline: CGFloat     = 1
-    public static let dataStroke: CGFloat   = 2
-    public static let gaugeStroke: CGFloat  = 1.5
-    public static let grid: CGFloat         = 8     // every size and gap is a multiple of 4; layout snaps to 8
-    public static let cardPadding: CGFloat  = 12
-    public static let bracket: CGFloat      = 10    // reticle bracket arm length
-}
+shape: Shape(
+    radiusPanel: 18, radiusCard: 12, radiusChip: 999, radiusKeycap: 6, radiusIsland: 24,   // all continuous; 999 = capsule
+    radiusControl: 8,                                                                      // (new field)
+    hairline: 1, dataStroke: 1.5, gaugeStroke: 3,                                          // round caps and joins
+    grid: 4, cardPadding: 16,                                                              // every size and gap is a multiple of 4
+    cardGap: 12, panelMargin: 16, focusRing: 2,                                            // (new fields) focus ring is 3 under Increase Contrast
+    bracket: 0, bracketInset: 0,                                                           // corner brackets are not drawn
+    statusLineHeight: 22, backgroundGrid: 0)                                               // no page grid
 ```
 
-### 5.5 Texture and glow
+A nested corner is its parent's radius minus the padding between them, never under 4. A card shows at most one `hero` value and four secondary readouts; anything more belongs in the inspector.
 
-| Element | Spec | When it is drawn |
+### 5.5 Materials and texture
+
+```swift
+texture: Texture(
+    glowRadius: 0, glowOpacity: 0,                         // no glow
+    panelBackgroundOpacity: 0.72,                          // `panel` over the material, light
+    panelBackgroundOpacityDark: 0.78,                      // (new field)
+    gridOpacity: 0, scanlineOpacity: 0, scanlineSpacing: 3,// no grid, no scanlines
+    chartFillOpacity: 0.12,                                // (new field) fill under a line, fading to 0 at the bed
+    shadowRadius: 32, shadowY: 8,                          // (new fields) floating panels and the Island tray only
+    shadowOpacity: 0.18, shadowOpacityDark: 0.40)
+```
+
+| Element | Spec | Accessibility |
 |---|---|---|
-| Panel background | `NSVisualEffectView` material `.hudWindow`, dark, with `panel` at 0.88 opacity over it; 1 pt `lineStrong` border | Reduce Transparency or Increase Contrast: opaque `panel`, border `hcLine` |
-| Reticle brackets | Four L-shaped strokes, 10 pt arms, 1 pt `lineStrong`, inset 6 pt from the panel corners. The focused card's brackets turn cyan and gain a 4 pt centre tick on each edge, so focus reads as a targeting reticle locking on | Always |
-| Grid | 24 pt square grid, `hairline` at 0.35 opacity, behind dashboard content only | Not under Increase Contrast |
-| Scanlines | Static 1 pt lines every 3 pt, white at 0.025 opacity, over header strips and the Island tray only | Not under Increase Contrast or Reduce Transparency. Never animated |
-| Tick ruler | Along section dividers: a 3 pt tick every 8 pt, a 6 pt tick every 40 pt, `textTertiary` | Always |
-| Glow | `shadow(color: tint.opacity(0.45), radius: 6)` on the live end-point of a sparkline, the moving end of a gauge arc or tape pointer, and the focused control | Not under Increase Contrast. Never on text |
-| Status line | Every panel ends in a 22 pt footer: left, context (`SRC IOKit · 1.0 Hz · 600/600`); right, key hints in keycaps | Always |
-| Brand mark | An attitude-indicator glyph: a circle split by a horizon line, with a small fixed aircraft symbol (a short bar with a centre dot) over it. Drawn in code as a template image for the status item, and at 14 pt in every panel header | Always. Static: the horizon is level |
+| Panel background | `NSVisualEffectView`, material `.popover`, following the system appearance instead of forcing `darkAqua` (the system glass effect on macOS 26), with `panel` over it at `panelBackgroundOpacity`; 1 pt `hairline` edge; the shadow above | Reduce Transparency or Increase Contrast: opaque `panel`, edge `hcLine` |
+| Cards | Flat `raised`, radius 12, separated by the change of surface alone | Increase Contrast: a 1 pt `hcLine` edge |
+| Focus | A 2 pt `accent` ring, offset 2 pt from the card or control and following its corner radius. Moving focus slides the ring with `snap` | Increase Contrast: 3 pt |
+| Grid | In charts only: at most three horizontal `hairline` rules | Increase Contrast: `hcLine` |
+| Island | `void`, always, with the dark palette. The tray eases from `void` to dark `panel` over its first 24 pt | Reduce Transparency: no fade |
+| Depth marks | Along section dividers and gauge tracks: a 3 pt tick every 8 pt and a 6 pt tick every 40 pt in `textTertiary`, shown only on the focused card (depth two of principle 6) | Always shown under Increase Contrast |
+| Status line | Every panel ends in a 22 pt footer: left, context (`SRC IOKit · 1.0 Hz · 600/600`) in `micro`, `textTertiary`; right, key hints in keycaps | Always |
+| Brand mark | The ripple: a drop and two rings, the outer at 55% (BRAND.md sections 5 and 8). Drawn in code (`HUDBrandMark`) as a template image for the status item, and at 14 pt in every panel header | Always. Static in the menu bar |
+
+There is no glow, scanline, page-grid or corner-bracket layer. The three switches that controlled them (`appearance.glow`, `appearance.grid`, `appearance.scanlines`) are retired and ignored if present in `settings.json`; Settings > Appearance offers `appearance.ripple`, `appearance.breathing`, `appearance.haptics` (all default on) and `appearance.sound` (default off) instead.
 
 ### 5.6 Components (`AvionicsCore/UI/HUD`)
 
-Basic kit:
+Type names are unchanged. Basic kit:
 
 | Component | What it is |
 |---|---|
-| `HUDPanel` | Background, border, reticle brackets, optional header strip and footer status line. Every panel's root |
-| `HUDHeader` | Strip with the brand mark, a title in `label` style prefixed `AVIONICS//` (`AVIONICS//TELEMETRY`), a state chip (`SYS NORMAL`), and right-aligned captions (clock, uptime) |
+| `HUDPanel` | Frosted background, hairline edge, optional header and footer status line. Every panel's root |
+| `HUDHeader` | The ripple mark, a title in `label` style after the name (`qalm · telemetry`), a state chip (`SYS NORMAL`, drawn "sys normal" with its status light), and right-aligned captions (clock, uptime) |
 | `HUDReadout` | Label, value, unit, optional delta arrow. The basic cell |
-| `HUDSparkline` | `Canvas` line, 2 pt, with a 0.12-opacity gradient fill below, min and max captions, a glowing end-point, optional second series. Draws from a `[MetricSample]` slice; redraws only when a sample arrives |
-| `HUDBarGauge` | Segmented horizontal bar, 20 segments 3 pt wide with 1 pt gaps; for levels (volume, brightness, memory) |
-| `HUDChip` | Small bordered capsule for states and tags: `CHARGING`, `ESTIMATED`, `UNDOCUMENTED` |
-| `HUDKeycap` | Rounded key with a 1 pt border and a 2 pt bottom edge |
-| `HUDButtonStyle`, `HUDToggleStyle`, `HUDTextFieldStyle`, `HUDListRowStyle` | Controls. Focus is a 1 pt cyan border plus the reticle, never a glow alone |
-| `HUDBootSequence` | The appear transition in 5.7 |
+| `HUDSparkline` | `Canvas` line, 1.5 pt, round joins, joined by monotone cubic interpolation (no overshoot: a chart never invents a peak), with a fill from 0.12 opacity at the line to 0 at the bed, min and max captions at their points, a 3 pt drop at the live end, optional second series (dashed). Draws from a `[MetricSample]` slice; redraws only when a sample arrives. A gap in samples is a gap in the line |
+| `HUDBarGauge` | A level: one continuous capsule 6 pt tall on an `inset` bed, with ticks beneath at 0, 25, 50, 75 and 100%; for volume, brightness, memory |
+| `HUDChip` | Small capsule for states and tags: `CHARGING`, `ESTIMATED`, `UNDOCUMENTED` |
+| `HUDKeycap` | Rounded key (radius 6) on `raised` with a 1 pt `lineStrong` edge and a 2 pt bottom edge |
+| `HUDButtonStyle`, `HUDToggleStyle`, `HUDTextFieldStyle`, `HUDListRowStyle` | Controls. Focus is the `accent` ring of 5.5 |
+| `HUDBootSequence` | The appear transition in 5.7 (now a surfacing, not a boot) |
+| `HUDCornerBrackets`, `HUDScanlines` | Not drawn in this look (their theme values are zero); removed once no call site remains |
 
-Flight instruments. Each is used only for data whose shape matches the real instrument:
+Instruments. Each is used only for data whose shape matches it:
 
-| Component | Real instrument | What it shows here | Spec |
+| Component | Calm name | What it shows here | Spec |
 |---|---|---|---|
-| `HUDEngineGauge` | Engine dial (N1, EGT) | One bounded quantity with limits: CPU load, GPU load, SoC temperature, memory pressure | 240° arc, 1.5 pt track, value arc in tint with a glowing end cap, ticks at 0/25/50/75/100%, an amber arc segment over the caution range and a red radial line at the warning limit, digital value and unit boxed in the centre |
-| `HUDTape` | Airspeed and altitude tapes | A value where the trend and the neighbourhood matter: battery percent ("fuel"), power in watts, display nits, Wi-Fi RSSI | Vertical strip 44 pt wide: a scale that scrolls behind a fixed pointer box holding the digital value; minor ticks every unit step, labels every fifth; a trend arrow beside the pointer whose length is the change predicted over the next 60 s from the last 30 s of history; caution and warning bands painted on the scale edge |
-| `HUDAttitude` | Attitude indicator with pitch ladder | The **energy attitude** of the Mac: pitch is `battery.power`, clamped to ±30 W and mapped to ±20°. Charging is a climb (horizon drops, cyan "sky" grows); running on battery is a descent. A flight-path marker (small circle with wings) sits at the 60-second average. No roll: the horizon stays level. Caption: `CLIMB +21.6 W · FULL IN 3:12` or `DESCENT -7.1 W · EMPTY IN 6:40` | 120 pt circle on the Overview page; 2.5°-per-5 W pitch ladder in `textSecondary`; fixed aircraft symbol in amber as on a real instrument. One accessibility element: "Charging at 21.6 watts, full in 3 hours 12 minutes" |
-| `HUDAnnunciator` | Annunciator (caution and warning) panel | A grid of labelled lamps, each bound to one condition. Dark outline when off; filled amber for caution, red for warning, cyan for advisory. Lamps: `LOW BATT`, `THERMAL`, `MEM PRESS`, `DISK FULL`, `MIC LIVE`, `CAM LIVE`, `VPN`, `LOW PWR`, `AWAKE`, `NO LINK`, `SENSOR OFF` | 64 × 20 pt lamps, `label` font, at most 12. A lamp never blinks; a newly lit lamp pulses twice (5.7) |
-| `HUDCoreBars` | Engine bank (one column per engine) | One thin vertical bar per CPU core, P-cores cyan, E-cores ice, grouped with a gap and `P` / `E` captions | Bars 4 pt wide; also the Island's default right-wing glyph at 10 pt tall |
-| `HUDCompassStrip` | Heading tape | Wi-Fi: the channel across the band, with the pointer on the current channel and the width drawn as a bracket | 16 pt tall strip, network page only |
+| `HUDEngineGauge` | Gauge | One bounded quantity with limits: CPU load, GPU load, SoC temperature, memory pressure | 240° arc, 3 pt round-capped `lineStrong` track, value arc in tint ending in a 3 pt drop; ticks at 0/25/50/75/100% outside the track (depth two); the caution range as a faint `caution` arc 4 pt outside the track and the warning limit as a short `warning` notch; value in `value` digits with its unit in the centre, unboxed |
+| `HUDTape` | Tape | A value where the trend and the neighbourhood matter: battery percent, power in watts, display nits, Wi-Fi RSSI | Vertical strip 44 pt wide in an `inset` well, radius 8: a scale that glides behind a fixed pointer capsule holding the digital value, fading to nothing over the top and bottom 16 pt so it reads as depth; minor ticks every unit step, labels every fifth; a trend mark beside the pointer whose length is the change predicted over the next 60 s from the last 30 s of history; caution and warning bands as 2 pt strokes on the scale's edge |
+| `HUDAttitude` | Tide | The **energy tide** of the Mac: a round pond whose water level is `battery.power`, clamped to ±30 W and mapped to ±20 pt about the centre line. Charging raises the water; running on battery lowers it. A float (a small ring) rests at the 60-second average. The surface is level, with a 1.5 pt swell that advances one step per sample, not continuously. Caption: `FILLING +21.6 W · FULL IN 3:12` or `DRAINING -7.1 W · EMPTY IN 6:40` | 120 pt circle on the Overview page, `inset` bed; water is `accent` at 0.18 opacity with a 1.5 pt `accent` surface line; level marks every 5 W on the left edge in `textTertiary`; the float in `textSecondary`. One accessibility element: "Charging at 21.6 watts, full in 3 hours 12 minutes" |
+| `HUDAnnunciator` | Status lights | A grid of labelled lights, each bound to one condition. A hollow `lineStrong` ring when off; a drop in `accent` for advisory, a drop with one ring in `caution`, a drop with two rings in `warning`. Lamps: `LOW BATT`, `THERMAL`, `MEM PRESS`, `DISK FULL`, `MIC LIVE`, `CAM LIVE`, `VPN`, `LOW PWR`, `AWAKE`, `NO LINK`, `SENSOR OFF` | 64 × 20 pt cells: a 6 pt light, then the label in `label` font; at most 12. A light never blinks; a newly lit light sends two ripples (5.7) |
+| `HUDCoreBars` | Reeds | One thin vertical bar per CPU core, P-cores `accent`, E-cores `muted`, grouped with a gap and `P` / `E` captions | Round-capped bars 4 pt wide; also the Island's default right-wing glyph at 10 pt tall |
+| `HUDCompassStrip` | Channel strip | Wi-Fi: the channel across the band, with the pointer on the current channel and the width drawn as a capsule behind it | 16 pt tall strip, network page only |
 
 Every gauge, tape and sparkline is one accessibility element with a label ("Battery temperature"), a value ("31.2 degrees Celsius, normal") and, for sparklines, a summary ("last 10 minutes: minimum 29.8, maximum 33.1"). Decorative layers are hidden from VoiceOver.
 
-Naming on screen: plain words first, cockpit shorthand second. A page is titled "Battery & Power" with a small `ELEC` code chip, not the other way round. Codes: `PFD` overview, `ELEC` battery and power, `TEMP` thermal, `ENG` CPU and GPU, `MEM` memory, `STOR` storage, `COM` network, `PERI` peripherals, `DSP` display, `AUD` audio, `INPT` input and lid, `SYS` system, `SEC` security.
+Naming on screen: plain words first. A page is titled "Battery & Power" with a small code chip beside it. The page codes are kept as IDs and chips: `PFD` overview, `ELEC` battery and power, `TEMP` thermal, `ENG` CPU and GPU, `MEM` memory, `STOR` storage, `COM` network, `PERI` peripherals, `DSP` display, `AUD` audio, `INPT` input and lid, `SYS` system, `SEC` security.
 
 ### 5.7 Motion
 
+The existing motion tokens keep their names and get new values; BRAND.md's name for each is in the comment.
+
 ```swift
-public enum HUDMotion {
-    public static let snap    = Animation.spring(response: 0.28, dampingFraction: 0.86)   // selection, focus, panel resize
-    public static let island  = Animation.spring(response: 0.42, dampingFraction: 0.78)   // Island morph, one small overshoot
-    public static let value   = Animation.linear(duration: 0.12)                          // number and bar changes
-    public static let sweep   = Animation.easeOut(duration: 0.35)                         // gauge arcs, tapes, the horizon, at 1 Hz and slower
-    public static let fade    = Animation.easeOut(duration: 0.12)                         // the Reduce Motion substitute for all of the above
-    public static let bootStagger: Double = 0.02                                          // per row, capped at 0.2 s in total
-}
+motion: Motion(
+    snap:   .spring(response: 0.36, dampingFraction: 0.92),      // "settle": selection, focus, panel resize; no visible overshoot
+    island: .spring(response: 0.50, dampingFraction: 0.88),      // Island morph; a swell, at most 1% overshoot
+    value:  .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.24),      // number and bar changes
+    sweep:  .timingCurve(0.37, 0, 0.23, 1, duration: 0.9),       // "tide": gauge arcs, tapes, levels, the tide, at 1 Hz and slower
+    fade:   .easeOut(duration: 0.16),                            // the Reduce Motion substitute for all of the above
+    bootStagger: 0.024, bootStaggerCap: 0.2,                     // "stagger": per row, and in total
+    pulseCount: 2,                                               // rings sent where this spec says "pulses"
+    appear: .timingCurve(0.16, 1, 0.3, 1, duration: 0.32),       // (new) "surface": a panel appearing
+    leave:  .timingCurve(0.4, 0, 1, 1, duration: 0.18),          // (new) "sink": a panel leaving
+    ripple: .timingCurve(0.25, 0.6, 0.3, 1, duration: 0.9),      // (new) one ring: radius ×1 → ×2.6, opacity 0.5 → 0
+    rippleGap: 0.18,                                             // (new) seconds between two rings
+    breath:        BreathGroup(cycle: 10, inhale: 0.4, count: 6, decay: 0.8),   // (new) resting: 6 a minute, 4 s in, 6 s out
+    breathWorking: BreathGroup(cycle: 8,  inhale: 0.4, count: 6, decay: 0.8),   // (new) 7.5 a minute
+    breathWaiting: BreathGroup(cycle: 6,  inhale: 0.4, count: 6, decay: 0.8))   // (new) 10 a minute: waiting for the user
+
+/// A finite run of breaths: `count` cycles, each `decay` times as deep as the last, then stillness.
+public struct BreathGroup: Sendable { public var cycle: Double; public var inhale: Double; public var count: Int; public var decay: Double }
 ```
+
+`HUDMotion.Kind` gains `appear`, `leave` and `ripple`; `HUDMotion.resolved(_:for:)` still returns `fade` for every kind under Reduce Motion, and `HUDMotion.breath(_:for:)` returns an empty group.
 
 Rules:
 
-- **Boot sequence** when a panel appears: grid and border fade in (120 ms), reticle brackets draw from the corners (180 ms), gauges sweep from zero to their value once, rows fade up 4 pt with a 20 ms stagger. Total under 400 ms; the panel is interactive from the first frame.
-- **No perpetual animation.** No `repeatForever`, no animated scanline, no idle pulse, no blinking lamp. A pulse runs at most twice (a new activity, a newly lit annunciator), then stops. This is a fanless Mac; an idle HUD must cost nothing to composite.
-- Fast-tier data (4 Hz) changes without animation; the data is the motion.
-- `TimelineView(.animation)` is forbidden outside the scale's live needle, which is on screen only while weighing.
-- **Reduce Motion** (`accessibilityReduceMotion`): every spring and sweep becomes `fade`; no boot stagger or sweep-from-zero, no pulse, no numeric roll; tapes jump instead of scrolling; the Island cross-fades between sizes.
-- **Increase Contrast**: lines and secondary text use the `hc` tokens, backgrounds are opaque, glow, grid and scanlines are removed.
-- **Reduce Transparency**: opaque backgrounds, no scanlines.
-- **Differentiate Without Colour**: state glyphs (▲ ✕) are always shown, annunciator lamps add the glyph before the label, and series 2 is dashed (it always is).
+- **Surfacing** when a panel appears: opacity 0 → 1, scale 0.985 → 1 and blur 6 → 0 with `appear` (320 ms); rows settle up 4 pt with a 24 ms stagger; gauges and levels fill once from zero with `sweep`. Total under 600 ms; the panel is interactive from the first frame. A panel leaves with `leave`, always faster than it arrived.
+- **The ripple** is the confirmation and the "pulse" of this spec. One ring leaves the point of action (a pressed control, the live end of a chart crossing a threshold, the glyph of a new Island activity). Where this spec says an element pulses twice (a new urgent activity, a newly lit status light), it sends two rings 0.18 s apart, then stops. At most one ripple origin is on screen at a time.
+- **Breathing settles; nothing is perpetual.** Something alive but waiting (a running timer, Autopilot working, a recording, the Island's glyph just after an event) breathes: opacity 0.72 ↔ 1.0, or scale 1.0 ↔ 1.03 for an Island glyph. A breath is a `BreathGroup`: at most six cycles, each shallower than the last, then stillness until the element's value or state next changes. So there is still no `repeatForever`, no idle pulse and no blinking light, and an idle Mac composites nothing for the app (section 12's rule is unchanged). Groups run as Core Animation animations with a finite `repeatCount`, so they cost no per-frame app code.
+- At 1 Hz and slower, a value eases to its newest target with `sweep`; the 0.9 s duration is just under the sample period, so instruments flow rather than step. Fast-tier data (4 Hz) changes without animation; the data is the motion.
+- `TimelineView(.animation)` is forbidden outside the scale's live reading, which is on screen only while weighing.
+- **Reduce Motion** (`accessibilityReduceMotion`): every spring and curve becomes `fade`; no stagger, no fill-from-zero, no ripple (the origin shows a ring that fades in place), no breathing (the element is simply lit), no numeric roll, no scale or blur on surfacing; tapes and the tide jump; the Island cross-fades between sizes.
+- **Increase Contrast**: lines and secondary text use the `hc` tokens, backgrounds are opaque, chart fills are removed, cards gain an edge, depth marks are always shown, the focus ring is 3 pt.
+- **Reduce Transparency**: opaque backgrounds, no tray fade.
+- **Differentiate Without Colour**: met by default (state has a word and a ripple count; series 2 is always dashed). With the setting on, status lights also show the state glyph (`MetricState.glyph`: ▲ caution, ✕ warning) before the label, as now.
 
-`HUDEnvironment` reads the four flags from `NSWorkspace.shared` and its `accessibilityDisplayOptionsDidChangeNotification`, and publishes them through a SwiftUI environment value so components never query AppKit themselves.
+Haptics and sound (`HUDTheme.Feedback`) follow BRAND.md section 10.6: trackpad haptics only for the user's own action (`.alignment`, `.levelChange`, `.generic`), and three optional synthesised sounds (`drop`, `surface`, `settle`) that are off by default. No audio files are shipped.
+
+`HUDEnvironment` reads the four accessibility flags from `NSWorkspace.shared` and its `accessibilityDisplayOptionsDidChangeNotification`, and publishes them through a SwiftUI environment value so components never query AppKit themselves.
 
 ### 5.8 Restyling v1
 
-Setting `appearance.style`: `hud` (default) or `system` (the v1 material look, kept as an accessibility and taste escape hatch). In `hud`:
+Setting `appearance.style`: `hud` (default; the qalm look described here) or `system` (the v1 material look, kept as an accessibility and taste escape hatch). In `hud`:
 
 | v1 surface | Change |
 |---|---|
-| Command bar | `HUDPanel`; the input in `value` style with a cyan caret and a `>` prompt; rows are `HUDListRow`; the selected row has the `raised` background and the reticle; footer status line shows the provider of the selected row and the keycap hints; the empty query shows the ⌃⌥ strip from 2.7 |
-| Claude chat | `HUDPanel` with header `AVIONICS//CLAUDE`, model chip, and a token and timing caption in the footer (`OUT 412 tok · 38 tok/s · 2.1 s to first token`). Answer text stays `prose`. The streaming cursor is a cyan block |
+| Command bar | `HUDPanel`; the input in `title` size with an `accent` caret and no prompt character; rows are `HUDListRow`; the selected row has the `raised` background and the focus ring; footer status line shows the provider of the selected row and the keycap hints; the empty query shows the ⌃⌥ strip from 2.7 |
+| Claude chat | `HUDPanel` with header `qalm · claude`, model chip, and a token and timing caption in the footer (`OUT 412 tok · 38 tok/s · 2.1 s to first token`). Answer text stays `prose`. The streaming cursor is an `accent` drop that takes one working breath group while tokens arrive |
 | Selection popover | Compact `HUDPanel`; actions as a keycap-numbered row (1 Explain, 2 Rewrite, …) |
-| Window switcher | Rows with app icon, title in `body`, a display and Space caption; the selection uses the reticle; header shows the window count |
+| Window switcher | Rows with app icon, title in `body`, a display and Space caption; the selection uses the focus ring; header shows the window count |
 | Clipboard history | Rows with a kind chip (`TXT`, `IMG`, `FILE`, `RTF`), size and age in `micro`; previews stay `prose`; footer shows the store fill (`142/500 · 38.2 MB/200 MB`) |
 | Live query windows | `HUDPanel` list with a live count chip |
-| Settings and onboarding | Standard macOS controls for accessibility and familiarity, on a dark window with the HUD header, accent and keycaps. Not a full restyle |
-| Status item icon | The attitude-indicator brand mark as a template image; conflict badge in amber |
+| Settings and onboarding | Standard macOS controls for accessibility and familiarity, on a `canvas` window with the header, accent and keycaps. Not a full restyle |
+| Status item icon | The ripple mark as a template image; the conflict badge is a separate 4 pt dot in `caution` |
 
 ### 5.9 Acceptance
 
-1. Contrast: a unit test computes the WCAG ratio for every text token on every surface token and fails under 4.5:1.
+1. Contrast: a unit test computes the WCAG ratio for every text and state token on every surface token, in the light and the dark palette, and fails under 4.5:1 (3:1 for `brand`).
 2. Every numeric shown in any panel has a unit (a test walks the dashboard's view model and asserts `unit != .none` or membership of an explicit exemption list for counts and flags).
-3. With Reduce Motion on, no view runs a spring (unit tests on `HUDMotion.resolved(for:)`) and the Island changes size by cross-fade.
-4. With Increase Contrast on, no glow, grid or scanline layer is in the view tree, and borders use `hcLine`.
-5. With all panels closed, the process shows no continuous Core Animation activity: over 60 s idle, CPU time grows by less than 0.3 s with the Island and readout on.
+3. With Reduce Motion on, no view runs a spring, a ripple or a breath group (unit tests on `HUDMotion.resolved(_:for:)` and `HUDMotion.breath(_:for:)`) and the Island changes size by cross-fade.
+4. With Increase Contrast on, no material, chart fill or tray fade is in the view tree, and edges use `hcLine`.
+5. With all panels closed, the process shows no continuous Core Animation activity: over 60 s idle, measured from 60 s after the last Island event (so every breath group has ended), CPU time grows by less than 0.3 s with the Island and readout on.
 6. Switching `appearance.style` to `system` returns every v1 panel to its v1 look without a relaunch.
-7. VoiceOver reads a gauge as label, value, unit and state in one phrase, and the attitude indicator as one sentence.
-8. The attitude indicator shows a climb with the charger connected and a descent on battery, and the caption's watts equal `battery.power` (unit test on the mapping: +30 W → +20°, 0 W → level, clamped beyond).
+7. VoiceOver reads a gauge as label, value, unit and state in one phrase, and the tide as one sentence. A label drawn lowercase is still spoken from its original string.
+8. The tide rises with the charger connected and falls on battery, and the caption's watts equal `battery.power` (unit test on the mapping, numerically the same as before: +30 W → +20, 0 W → level, clamped beyond).
+9. One switch point: a source test fails if a colour literal, `Font.system(`, a literal corner radius or an `Animation` constructor appears in any target outside `HUDTheme.swift`, or if `repeatForever` appears anywhere.
+10. A `BreathGroup` never runs more than six cycles, and a unit test on the group's schedule confirms it ends within 60 s at the resting rate.
+11. Both appearances: every `HUDColor` token resolves to its `palette` value under the light scheme and its `darkPalette` value under the dark scheme; the Island's views are pinned to the dark scheme and render the same under either system appearance.
 
 ## 6. The Island (`AvionicsIsland`)
 
@@ -1234,8 +1310,8 @@ Setting `appearance.style`: `hud` (default) or `system` (the v1 material look, k
 
 | State | What the user sees |
 |---|---|
-| **Idle (collapsed)** | The notch, with a short black "wing" on each side holding one tiny glyph group. Default left wing: a 12 pt battery ring with a bolt when charging. Default right wing: `HUDCoreBars` (10 bars, 10 pt tall). Both configurable; either can be empty |
-| **Live (collapsed)** | The wings grow to fit the primary activity: its glyph on the left, its readout on the right (`⚡` … `67 W`; speaker … level bar; timer … `04:12`). Up to two 5 pt badge dots at the outer edge of the right wing stand for other ongoing activities |
+| **Idle (collapsed)** | The notch, with a short black "wing" on each side holding one tiny glyph group. Default left wing: a 12 pt battery ring with a bolt when charging. Default right wing: `HUDCoreBars` (10 reeds, 10 pt tall). Both configurable; either can be empty. Idle is still: a glyph moves only when its value changes |
+| **Live (collapsed)** | The wings swell (`island`, 5.7) to fit the primary activity: its glyph on the left, its readout on the right (`⚡` … `67 W`; speaker … level bar; timer … `04:12`). A new activity sends one ripple from its glyph, clipped to the wing. Up to two 5 pt badge dots at the outer edge of the right wing stand for other ongoing activities |
 | **Peek** | For a transient when a wing has no room (section 6.3): a 179 × 22 pt tab directly under the notch with glyph and readout |
 | **Expanded** | A tray hangs below the notch: the primary activity in full, a stack of other ongoing activities, four live status tiles, and a row of quick actions |
 
@@ -1244,14 +1320,14 @@ Expanded tray, 380 pt wide (440 with Now Playing), 96 to 188 pt tall:
 ```
             ┌──── notch ────┐
    ╭────────┴───────────────┴────────╮
-   │ ⚡ CHARGING            67 W  82 % │   primary: title, hero value, two rows
+   │ ⚡ charging            67 W  82 % │   primary: title, hero value, two rows
    │   20.0 V · 3.35 A · full in 0:41 │
-   │ ─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬ │   tick ruler
-   │ ◷ Tea timer 04:12   ● MIC LIVE   │   other ongoing (max 3)
-   │ ┌ PWR ──┐┌ SOC ──┐┌ CPU ─┐┌ NET ┐│   status tiles, 1 Hz while expanded
+   │ ──────────────────────────────── │   hairline
+   │ ◷ Tea timer 04:12   ◉ mic live   │   other ongoing (max 3)
+   │ ╭ pwr ──╮╭ soc ──╮╭ cpu ─╮╭ net ╮│   status tiles, 1 Hz while expanded
    │ │12.4 W ││41.2 °C││ 18 % ││↓2.1M││
-   │ └───────┘└───────┘└──────┘└─────┘│
-   │ [timer] [awake] [mic] [out] [▤]  │   quick actions
+   │ ╰───────╯╰───────╯╰──────╯╰─────╯│
+   │ (timer) (awake) (mic) (out) (▤)  │   quick actions
    ╰──────────────────────────────────╯
 ```
 
@@ -1303,20 +1379,20 @@ Sources. "Owner" is the target that posts the activity; `AvionicsIsland` hosts t
 
 | Rank | Activity ID | Class | Shown for | Trigger and source | Collapsed | Expanded |
 |---|---|---|---|---|---|---|
-| U1 | `timer.finished` | urgent | until dismissed, 60 s at most | `AvionicsTime` timer reaches zero | amber bell, `00:00`, two pulses | name, Restart, +1 min, Dismiss |
-| U2 | `power.critical` | urgent | 8 s | battery crosses 10% and 5% on battery (IOPS notification) | red battery, `5 %` | time remaining, power draw |
-| U3 | `autopilot.needsYou`, `automation.confirm` | urgent | until answered (a rule confirmation expires after 5 min) | Autopilot needs a confirmation, an answer or a hand-over; a rule set to "ask every time" fired | amber Autopilot glyph, `NEEDS YOU` | the exact content to approve, with the buttons |
+| U1 | `timer.finished` | urgent | until dismissed, 60 s at most | `AvionicsTime` timer reaches zero | `caution` bell, `00:00`, two ripples | name, Restart, +1 min, Dismiss |
+| U2 | `power.critical` | urgent | 8 s | battery crosses 10% and 5% on battery (IOPS notification) | `warning` battery, `5 %` | time remaining, power draw |
+| U3 | `autopilot.needsYou`, `automation.confirm` | urgent | until answered (a rule confirmation expires after 5 min) | Autopilot needs a confirmation, an answer or a hand-over; a rule set to "ask every time" fired | `caution` Autopilot glyph, `NEEDS YOU`, breathing at the waiting rate (5.7) | the exact content to approve, with the buttons |
 | 1 | `power.plug` | transient | 4 s | charger connected or removed (`IOPSNotificationCreateRunLoopSource`) | bolt, `67 W` or `BATT` | adapter name and watts, V and A, time to full |
 | 1 | `power.charging` | ongoing | while charging and below 100% | same | bolt with a progress ring, `82 %` | as above plus charge rate sparkline |
 | 2 | `audio.volume` | transient | 1.6 s after the last change | CoreAudio listeners on the default output's volume and mute | speaker, level bar | device, `-18.5 dB`, sample rate and bit depth |
 | 2 | `audio.route` | transient | 3 s | `kAudioHardwarePropertyDefaultOutputDevice` listener | device glyph (headphones, speaker, display), name truncated to 8 | device, transport, format |
 | 2 | `display.brightness` | transient | 1.6 s | **off in v2.0**: SENSORS.md verified the read but no change event. Enabled only if the owner verifies a notification; never polled for this | sun, level bar | `312 nits`, EDR headroom |
-| 3 | `privacy.mic`, `privacy.camera` | ongoing (+ a 3 s transient on start) | while in use | `kAudioDevicePropertyDeviceIsRunningSomewhere`, CoreMediaIO equivalent | amber mic dot / green camera dot, `LIVE` | which apps (`audio.clients`), Mute mic button |
+| 3 | `privacy.mic`, `privacy.camera` | ongoing (+ a 3 s transient on start) | while in use | `kAudioDevicePropertyDeviceIsRunningSomewhere`, CoreMediaIO equivalent | `caution` mic dot / `normal` camera dot, `LIVE` | which apps (`audio.clients`), Mute mic button |
 | 4 | `media.nowPlaying` | ongoing (+ a 3 s transient on track change) | while playing | Spotify and Music only, and only while that app is already running: their playback-change distributed notifications as the trigger (unverified), then one Apple event for title and artist, which needs the Automation permission per player (asked on first use; off until the user switches Now Playing on). MediaRemote is not used: SENSORS.md found it returns nothing to third-party processes. Browsers and other players are not covered | app icon, title scrolling once then truncated to 8 | title, artist, player; Play/Pause through the same Apple event channel |
 | 5 | `timer.running`, `stopwatch.running` | ongoing | while running | `AvionicsTime` | ring showing the fraction left, `04:12` (`Text(timerInterval:)`) | name, Pause, +1 min, Cancel |
 | 6 | `autopilot.running` | ongoing | while a task runs | `AvionicsAutopilotUI` | Autopilot glyph, `3/7` | task, current step, app, tier, elapsed, cost, Pause, Stop |
 | 6 | `autopilot.done`, `automation.ran` | transient | 8 s, 3 s | task finished; a rule ran (only if the rule has no alert of its own and the setting is on) | glyph with a tick, `DONE` | result links, Undo, Open log |
-| 6 | `claude.streaming` | ongoing | while streaming and the chat panel is hidden | `AvionicsClaude` | cyan spark, `412 tk` | first line of the answer, Open |
+| 6 | `claude.streaming` | ongoing | while streaming and the chat panel is hidden | `AvionicsClaude` | `accent` spark, `412 tk` | first line of the answer, Open |
 | 6 | `claude.done` | transient | 4 s | same, on completion | spark with a tick, `DONE` | first lines, Open, Copy |
 | 7 | `clipboard.captured` | transient | 1.2 s | `AvionicsClipboard` after a capture | clipboard, `TXT 1.2k` | kind, size, source app. Never the content |
 | 8 | `windows.snapped` | transient | 0.9 s | `AvionicsWindows` | a mini screen diagram of the snap, `1/2` | action, size in points |
@@ -1331,7 +1407,7 @@ Arbitration rules (`IslandArbiter`, a pure state machine over `(activities, now)
 1. **Classes.** urgent > transient > ongoing > idle glyphs. A transient always displaces an ongoing activity for its duration; when it ends, the highest ongoing activity returns.
 2. **Rank.** Within a class the lower rank number wins. Equal rank: the most recently posted.
 3. **One primary, two badges.** The collapsed Island shows one primary activity in the wings. Other ongoing activities show as badge dots, at most two, in rank order.
-4. **Privacy is never hidden.** While the mic or camera is in use and is not the primary, it always holds a badge slot (amber for mic, green for camera, matching macOS).
+4. **Privacy is never hidden.** While the mic or camera is in use and is not the primary, it always holds a badge slot (`caution` honey for mic, `normal` moss for camera, keeping the meanings of macOS's orange and green dots).
 5. **Minimum dwell.** A transient stays at least 0.8 s before a higher-ranked transient may replace it; an urgent activity replaces anything at once.
 6. **Queue.** Transients that arrive while another is showing wait in a queue of 3. Overflow drops the highest rank number first, then the oldest. A queued transient older than 5 s is dropped rather than shown late.
 7. **Coalescing.** A post with the id of a showing or queued activity updates it in place and restarts its clock (volume ramps become one continuous activity). `clipboard.captured` and `windows.snapped` are limited to one per 2 s; extra ones in that window only update a `×3` counter.
@@ -1369,44 +1445,44 @@ Arbitration rules (`IslandArbiter`, a pure state machine over `(activities, now)
 
 ### 7.1 Window
 
-A `FloatingPanel` with HUD chrome, 960 × 620 pt by default (it fits the 1470 × 865 pt visible frame of this Mac), resizable down to 760 × 480, remembered in `telemetry.frame` in `settings.json` (not a window autosave name). Non-activating, can become key. `closesOnResignKey = false`: it is meant to stay up while the user works, and to be seen. ⌃⌥D toggles it; Esc closes it. Setting `telemetry.level`: `floating` (default) or `normal` (behaves like an ordinary window that other windows can cover).
+A `FloatingPanel` with `PanelChrome.hud` (the frosted qalm panel of 5.5), 960 × 620 pt by default (it fits the 1470 × 865 pt visible frame of this Mac), resizable down to 760 × 480, remembered in `telemetry.frame` in `settings.json` (not a window autosave name). Non-activating, can become key. `closesOnResignKey = false`: it is meant to stay up while the user works, and to be seen. ⌃⌥D toggles it; Esc closes it. Setting `telemetry.level`: `floating` (default) or `normal` (behaves like an ordinary window that other windows can cover).
 
 ```
-┌ ◒ AVIONICS//TELEMETRY   SYS NORMAL          MAC16,12 · M4 · 26.5.2 (25F84)   UP 3d 04:12   14:02:51 ┐
+┌ ◎ qalm · telemetry      sys normal          MAC16,12 · M4 · 26.5.2 (25F84)   UP 3d 04:12   14:02:51 ┐
 │ PFD   │ ┌ PWR W ┐        ┌───────────────┐        ┌ BATT % ┐ │ DETAIL                              │
-│ ELEC  │ │  30   │        │   ─ ─ 10 ─ ─  │        │  100   │ │ battery.power                       │
-│ TEMP  │ │ ─21.6◄│        │ ───── ◇ ───── │        │ ►82    │ │ +21.6 W   CHARGING                  │
-│ ENG   │ │  10   │        │   ─ ─ 10 ─ ─  │        │   60   │ │ ▁▂▃▅▆▇▇▆▅▅▆▇  10 min                │
-│ MEM   │ └───────┘        └ CLIMB +21.6 W ┘        └────────┘ │ MIN -9.2  AVG +6.1  MAX +22.0       │
+│ ELEC  │ │  30   │        │               │        │  100   │ │ battery.power                       │
+│ TEMP  │ │ ─21.6◄│        │ ~~~~~~○~~~~~~ │        │ ►82    │ │ +21.6 W   CHARGING                  │
+│ ENG   │ │  10   │        │ ░░░░░░░░░░░░░ │        │   60   │ │ ▁▂▃▅▆▇▇▆▅▅▆▇  10 min                │
+│ MEM   │ └───────┘        └ fill +21.6 W ─┘        └────────┘ │ MIN -9.2  AVG +6.1  MAX +22.0       │
 │ STOR  │ ┌ CPU ──┐┌ GPU ──┐┌ MEM ──┐┌ SOC ──┐                 │ SRC  AppleSmartBattery              │
 │ COM   │ │ ◜18%◝ ││ ◜ 4%◝ ││ ◜46%◝ ││◜41°C◝ │                 │      PowerTelemetryData.BatteryPower│
 │ DSP   │ └───────┘└───────┘└───────┘└───────┘                 │ CLASS U · UNDOCUMENTED · VERIFIED   │
-│ AUD   │ ┌ ANNUNCIATORS ───────────────────────┐              │ RATE 1.0 Hz · AGE 0.4 s             │
+│ AUD   │ ┌ STATUS LIGHTS ──────────────────────┐              │ RATE 1.0 Hz · AGE 0.4 s             │
 │ INPT  │ │ LOW BATT  THERMAL  MEM PRESS  VPN   │              │ BUF  600/720                        │
 │ SYS   │ │ MIC LIVE  CAM LIVE LOW PWR   AWAKE  │              │ [Copy value] [Copy JSON] [Pin]      │
 │ SEC   │ └─────────────────────────────────────┘              │                                     │
 ├ SRC 14 probes · 1.0 Hz / 4.0 Hz · 212 metrics · 1.4 MB ───────── ⌘1-9 page  ↵ detail  ⌘C copy  ⌘E export ┤
 ```
 
-(The sketch predates the `PERI` page; the rail has thirteen entries.) Three columns: a 72 pt page rail, the page grid, and a 280 pt detail inspector (collapsible with ⌘I).
+(The sketch predates the `PERI` page; the rail has thirteen entries. It shows layout only: in the qalm look corners are continuous, labels are drawn lowercase, the panel is frosted, and the centre instrument is the tide of 5.6, a pond whose water level is the battery power with a float at the 60-second average.) Three columns: a 72 pt page rail, the page grid, and a 280 pt detail inspector (collapsible with ⌘I).
 
 ### 7.2 Pages
 
 | Page | Code | Contents |
 |---|---|---|
-| Overview | `PFD` | Laid out like a primary flight display: power tape on the left (`power.systemLoad`, with `battery.power` as the trend), `HUDAttitude` in the centre, battery tape on the right. Below: four engine gauges (CPU, GPU, memory pressure, SoC temperature), the annunciator panel, and one network sparkline (down and up) |
+| Overview | `PFD` | Three instruments in a row, with space between them: power tape on the left (`power.systemLoad`, with `battery.power` as the trend), the tide (`HUDAttitude`) in the centre, battery tape on the right. Below: four gauges (CPU, GPU, memory pressure, SoC temperature), the status lights (`HUDAnnunciator`), and one network sparkline (down and up) |
 | Battery & Power | `ELEC` | Battery tape; power flow line (adapter → system load → battery, each in watts, with adapter loss); voltage, amperage and per-cell voltages with imbalance; health, cycles, capacities; adapter name and contract; not-charging reason; who is holding power assertions; charge advisor card (10.7) |
-| Thermal | `TEMP` | Thermal state and pressure; SoC maximum as an engine gauge; one row per sensor group (P-cluster, E-cluster, GPU, SSD, battery, ambient, Wi-Fi) with sparkline; the full sensor list behind "All sensors"; `PASSIVE · NO FAN` |
+| Thermal | `TEMP` | Thermal state and pressure; SoC maximum as a gauge; one row per sensor group (P-cluster, E-cluster, GPU, SSD, battery, ambient, Wi-Fi) with sparkline; the full sensor list behind "All sensors"; `PASSIVE · NO FAN` |
 | CPU & GPU | `ENG` | `HUDCoreBars` at full size with per-core history; P and E cluster load, frequency and power; GPU utilisation, frequency, power, memory; load average; top five processes |
 | Memory | `MEM` | Segmented bar (app, wired, compressed, cached, free); pressure gauge and history; swap; compression and swap-out rates |
 | Storage | `STOR` | Capacity bar; read and write rate sparklines, latency; SMART card (wear, data written, power-on hours, unsafe shutdowns, temperature); model and firmware |
 | Network | `COM` | Throughput sparkline; Wi-Fi RSSI tape, noise, SNR, Tx rate, PHY, channel on the `HUDCompassStrip`; interface, VPN; addresses (masked until clicked); network quality card (10.6) |
 | Peripherals | `PERI` | Bluetooth controller; one card per connected device with its battery (single, or left, right and case); accessory batteries; USB devices when verified |
 | Display | `DSP` | Nits tape (0 to 500); slider percent, auto-brightness, ambient lux; EDR headroom; resolution, scale, refresh, size, profile; True Tone, Night Shift; external displays |
-| Audio | `AUD` | Output and input device cards: name, transport, sample rate, bit depth, channels, volume in % and dB, latency; mic and camera in-use lamps with the apps using them; now playing when verified |
+| Audio | `AUD` | Output and input device cards: name, transport, sample rate, bit depth, channels, volume in % and dB, latency; mic and camera in-use status lights with the apps using them; now playing when verified |
 | Input & Lid | `INPT` | Trackpad info, link to the scale; keyboard backlight; lid state (and angle if verified); input source |
 | System | `SYS` | Model, chip, OS; uptime and awake time; last sleep, last wake and wake reason; sleep log; the app's own footprint (CPU, memory, timers, probes) |
-| Security | `SEC` | One lamp row per posture item with its source command; the app's own permission grants |
+| Security | `SEC` | One status-light row per posture item with its source command; the app's own permission grants |
 
 A page lists only metrics present in `sensors.catalog`. A page with none shows one line saying why ("Undocumented sensors are off" with a button to Settings) and is dimmed in the rail.
 
@@ -1416,7 +1492,7 @@ Selecting a card fills the inspector with, for that metric: the ID; the value at
 
 ### 7.4 Keys
 
-⌘1 to ⌘9 select the first nine pages, ⌘[ and ⌘] step through all thirteen; arrows move the reticle between cards; Return focuses the inspector; ⌘C copies the focused value with its unit; ⌥⌘C copies it as JSON; ⌘F filters metrics by name across all pages; Space freezes the display (sampling continues, a `FROZEN` chip shows); ⌘E opens export; ⌘I toggles the inspector; Esc closes. Copies are marked as the app's own pasteboard write, as v1 does for calculator results.
+⌘1 to ⌘9 select the first nine pages, ⌘[ and ⌘] step through all thirteen; arrows move the focus ring between cards; Return focuses the inspector; ⌘C copies the focused value with its unit; ⌥⌘C copies it as JSON; ⌘F filters metrics by name across all pages; Space freezes the display (sampling continues, a `FROZEN` chip shows); ⌘E opens export; ⌘I toggles the inspector; Esc closes. Copies are marked as the app's own pasteboard write, as v1 does for calculator results.
 
 ### 7.5 Export
 
@@ -1518,13 +1594,13 @@ The trackpad reports force only while it senses a capacitive contact, so a finge
 | State | Screen | Leaves when |
 |---|---|---|
 | `noContact` | "Rest one fingertip lightly on a corner of the trackpad." A diagram shows the corner | A contact appears |
-| `settling` | Live raw force, `SETTLING` lamp in amber | The stability test (9.3) passes for 0.5 s |
+| `settling` | Live raw force, `SETTLING` status light in `caution` | The stability test (9.3) passes for 0.5 s |
 | `tared` | The finger's force becomes the zero (auto-tare). "Now place the object in the middle. Keep your finger still." Reading `0.0 g` | Net force rises above 0.8 g |
-| `weighing` | Hero digits, tape with trend arrow, `SETTLING` | Stable → `stable`; contact lost → `noContact` |
-| `stable` | `STABLE` lamp in green, one `NSHapticFeedbackManager` tick (`.alignment`), the value is offered to Hold | Force changes → `weighing`; object removed (net under 0.5 g) → `tared` |
-| `overRange` | `OVER RANGE` in red, digits hidden | Force drops under the limit |
+| `weighing` | Hero digits easing to the reading, tape with trend mark, `SETTLING` | Stable → `stable`; contact lost → `noContact` |
+| `stable` | `STABLE` status light in `normal`, one ripple from the reading as it comes to rest, one `NSHapticFeedbackManager` tick (`.alignment`), the value is offered to Hold | Force changes → `weighing`; object removed (net under 0.5 g) → `tared` |
+| `overRange` | `OVER RANGE` in `warning`, digits hidden | Force drops under the limit |
 
-Panel (440 × 380 pt): hero reading in `hero` digits with unit; a `HUDTape` for grams; lamps `CONTACT`, `STABLE`, `TARED`, `CAL`; a row of secondary readouts (raw force, tare, contacts, gain, ± estimate); footer `SRC MultitouchSupport · 118 Hz · X`. Keys: T or Space tare, H hold (freeze the digits), L log the reading to a list (name it, copy the list as CSV), U units (g, oz), C calibrate, ⌘C copy `23.4 g`, Esc close.
+Panel (440 × 380 pt): hero reading in `hero` digits with unit; a `HUDTape` for grams; status lights `CONTACT`, `STABLE`, `TARED`, `CAL`; a row of secondary readouts (raw force, tare, contacts, gain, ± estimate); footer `SRC MultitouchSupport · 118 Hz · X`. Keys: T or Space tare, H hold (freeze the digits), L log the reading to a list (name it, copy the list as CSV), U units (g, oz), C calibrate, ⌘C copy `23.4 g`, Esc close.
 
 ### 9.3 Signal processing (pure functions, unit-tested with recorded frame files)
 
@@ -1540,7 +1616,7 @@ Panel (440 × 380 pt): hero reading in `hero` digits with unit; a `HUDTape` for 
 
 - The force stream starts when the panel appears and stops when it closes, when the screen locks, and after 3 minutes with no contact (the panel shows "Paused. Touch to resume" and a click restarts it). Nothing else in the app may call `context.force.start`; a unit test and a grep enforce it.
 - Frames are used only to compute a number. They are never turned into gestures, never used to trigger actions, never stored beyond the 0.6 s window, and never leave the process.
-- **Stray clicks.** A resting finger also moves the pointer, and a heavy object can press hard enough to click whatever is under it. So the panel opens with its "landing zone" (a 200 × 140 pt inert area) under the current pointer position (the window moves, not the pointer), swallows every click inside itself, and shows a `POINTER OUTSIDE` caution lamp (tracking area) with "Clicks will land in the app below" whenever the pointer leaves the panel.
+- **Stray clicks.** A resting finger also moves the pointer, and a heavy object can press hard enough to click whatever is under it. So the panel opens with its "landing zone" (a 200 × 140 pt inert area) under the current pointer position (the window moves, not the pointer), swallows every click inside itself, and shows a `POINTER OUTSIDE` caution status light (tracking area) with "Clicks will land in the app below" whenever the pointer leaves the panel.
 
 ### 9.5 Calibration
 
@@ -1580,7 +1656,7 @@ Panel (440 × 380 pt): hero reading in `hero` digits with unit; a `HUDTape` for 
 5. A reading above the limit shows `OVER RANGE` and no number.
 6. With `sensors.undocumented` off, the panel opens in relative mode and says why; no MultitouchSupport symbol is loaded.
 7. Signal-processing unit tests: recorded frame files for tare, a step to 20 g, drift, contact loss and saturation produce the expected state sequence and values.
-8. Clicks made by a weight inside the panel reach no other app; with the pointer outside, the caution lamp is lit.
+8. Clicks made by a weight inside the panel reach no other app; with the pointer outside, the caution status light is lit.
 9. While the panel is closed the trackpad behaves exactly as before, and no MultitouchSupport callback is registered.
 
 ## 10. Feature additions by branch
@@ -1968,7 +2044,7 @@ A text field in the editor: the user describes a rule; Claude returns a draft as
 
 | Pane | Contents |
 |---|---|
-| Appearance | Style (`hud` / `system`); glow, grid and scanline switches; a live preview card |
+| Appearance | Style (`hud` / `system`); ripple, breathing, haptics and sound switches (sound off by default); a live preview card in light and dark |
 | Island & Menu Bar | Menu bar readout on/off, fields and formats (8). Island on/off; display (`notch` / `main` / `all`); expand on hover or click; idle glyphs (left, right; drag to choose); a switch per activity kind; quiet in Focus; pill when idle; hide while sharing |
 | Telemetry | Dashboard window level; keep history in the background |
 | Sensors | Master switch (`feature.sensors.enabled`); "Undocumented sensors" (default on) with the list of what it adds, each row tagged U or X and verified or not; quarantine status with "Try again"; "All Bluetooth devices" and "Show Wi-Fi network name" opt-ins |
@@ -1980,7 +2056,7 @@ A text field in the editor: the user describes a rule; Claude returns a draft as
 
 ### 11.2 Onboarding
 
-Step 5 (shortcuts) becomes the cheat sheet. A new step 6, "Your cockpit": the Island on/off with a live demo activity, the menu bar readout on/off, the "Undocumented sensors" toggle with one plain paragraph on what it means (reads only, an OS update can break individual readings, the app hides them if so), and the scale's limits. Launch at login moves to step 7.
+Step 5 (shortcuts) becomes the cheat sheet. A new step 6, "Your instruments": the Island on/off with a live demo activity, the menu bar readout on/off, the "Undocumented sensors" toggle with one plain paragraph on what it means (reads only, an OS update can break individual readings, the app hides them if so), and the scale's limits. Launch at login moves to step 7.
 
 ### 11.3 Permissions
 
@@ -2139,6 +2215,7 @@ Unverified rows from 4.5 and elsewhere. Each has an owner and a default if it fa
 | 19 | Gamma-table dimming: restored by the window server on process death on macOS 26; interaction with Night Shift and True Tone | E | Dimming ships only with a verified restore; otherwise cut |
 | 20 | Calendar, Reminders, Contacts and Files-and-Folders prompts appear for a hand-built, ad-hoc signed bundle with the plist strings | Lead, day 1 | A self-signed identity becomes required for development builds |
 | 21 | Exact request shape, model IDs, prices and the computer-use tool definition | F | Taken from the `claude-api` skill at build time, not from this document |
+| 22 | Compositor cost of breath groups and ripples on the Island (5.7) against the idle budgets in 6.5 and 12 | B | Idle-glyph breathing is off by default; ripples and the working and waiting breaths stay |
 | 15 | `fallbacks` and the beta header (v1 §11 point 2) | carried over | as v1 |
 
 Deliberately not done in v2: drag-to-snap, per-process network use, fan or charge control, public IP, any write to SMC or system preferences, a "hold ⌃⌥" overlay, MediaRemote, keystroke-triggered text expansion, key-driven control of external displays, Autopilot purchases, payments, sending and foreground takeover, launch agents of any kind.
