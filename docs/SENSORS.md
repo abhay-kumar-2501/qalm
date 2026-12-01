@@ -170,6 +170,8 @@ All `AppleSmartBattery` values are read with `IOServiceGetMatchingService(…, I
 
 Public `NSEvent.pressure` isn't usable as a scale: it is normalized, tied to click stages and only arrives while clicking. A scale feature requires X-class MultitouchSupport, so it fits a lab or toy section at most.
 
+**Contact layout as qalm reads it** (`ContactLayout.mtTouch96` in `QalmSensors/Force/ContactFrameParser.swift`, macOS 14 to 26, 96-byte stride; read-only, through `dlopen`). Offsets: 16 identifier (Int32), 20 state, 32/36 position x/y (normalised 0…1 from the bottom-left), 48 zTotal, 52 pressure (≈ grams, TrackWeight's claim), 56 angle (radians), 60/64 ellipse major/minor axis (mm). A recorded finger on macOS 26.5.2 (25F84) read angle 1.30 rad and axes 8.31 × 7.23 mm. Only touching contacts (states 3 to 5) become `ForceFrame.touches`: positions clamped to 0…1, axes clamped to 0…100 mm and a non-finite angle or axis read as 0 (they only draw the scale's pad diagram, so an odd value never drops the frame). The existing range checks on state, pressure, zTotal and position still drop a frame whose layout looks wrong. Positions are used only to draw the current frame; nothing is stored or written.
+
 ## 11. Misc
 
 | Metric | Observed | API | Class | Permission | Update cost | Notes |

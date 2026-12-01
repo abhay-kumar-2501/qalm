@@ -168,7 +168,7 @@ import Testing
         rig.session.rename(entry!.id, to: "Two coins")
         #expect(rig.session.log.first?.name == "Two coins")
         let csv = ScaleText.csv(rig.session.log, dateFormatter: { _ in "t" })
-        #expect(csv.hasPrefix("name,grams,time\nTwo coins,"))
+        #expect(csv.hasPrefix("name,grams,time,plus_minus,calibrated\nTwo coins,"))
         rig.session.clearLog()
         #expect(rig.session.log.isEmpty)
     }
