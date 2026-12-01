@@ -235,6 +235,9 @@ extension AutopilotToolOutput {
     var searchPredicates: [String] = []
     var frontmost: FrontmostDocument = .none(reason: "none")
     var registry = AutopilotToolRegistry()
+    private var realProcesses = false
+
+    func useRealProcesses() { realProcesses = true }
 
     init() {
         settings = SettingsStore(fileURL: area.root.appendingPathComponent("settings.json"), debounce: .seconds(3600))
@@ -245,7 +248,7 @@ extension AutopilotToolOutput {
         let hits = self
         return ToolDependencies(
             calendar: calendar, reminders: reminders, contacts: contacts, appleEvents: apps, workspace: workspace,
-            processes: processes, trash: trash,
+            processes: realProcesses ? SystemProcessRunner() : processes, trash: trash,
             search: { predicate, _, limit in await hits.search(predicate, limit) },
             frontmost: FakeFrontmost(answer: frontmost), origin: origin, verbs: VerbBridge(verbs),
             places: PlacesAccess(all: { [settings] in await MainActor.run { settings.get(.autopilotPlaces) } },
