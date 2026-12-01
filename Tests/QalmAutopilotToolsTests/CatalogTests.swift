@@ -222,6 +222,11 @@ struct FakeSecrets: SecretStoring {
         #expect(feature.commandProviders.isEmpty && feature.menuItems().isEmpty && feature.makeSettingsView() == nil)
     }
 
+    @Test func theOriginNotificationNameMatchesTheOneTheUIPosts() {
+        // QalmAutopilotUI posts "dev.qalm.autopilot.taskOrigin"; the two targets share only Core, so each pins the string.
+        #expect(TaskOriginTracker.notificationName.rawValue == "dev.qalm.autopilot.taskOrigin")
+    }
+
     @Test func theOriginNotificationIsOnlyHeardWhileRunning() {
         let h = ToolHarness()
         let (feature, _) = makeFeature(h)
