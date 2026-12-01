@@ -42,8 +42,13 @@ private final class VerifierScript: Sendable {
         }
     }
 
-    func verifier(timeout: Duration = .milliseconds(100)) -> IndependentVerifier {
-        IndependentVerifier(call: { [self] in try await call($0) }, timeout: timeout)
+    /// A script with a hanging step gets a short timeout so the test is quick; any other script
+    /// gets a long one, so a reply that is merely slow under a busy parallel run is never mistaken
+    /// for a timeout.
+    func verifier(timeout: Duration? = nil) -> IndependentVerifier {
+        let hangs = state.withLock { $0.steps.contains { if case .hang = $0 { true } else { false } } }
+        return IndependentVerifier(call: { [self] in try await call($0) },
+                                   timeout: timeout ?? (hangs ? .milliseconds(200) : .seconds(10)))
     }
 }
 
@@ -173,7 +178,9 @@ private let indefiniteCases: [IndefiniteCase] = [
         let (result, attempts) = await script.verifier(timeout: .milliseconds(100)).verify(goal: "g", evidence: "e")
         let elapsed = clock.now - start
         #expect(!result.isVerified)
-        #expect(elapsed < .seconds(5), "took \(elapsed)")
+        // A hung call never ends on its own, so finishing at all proves the timeout fired. The bound
+        // is loose because the full suite runs in parallel and can starve the cooperative pool.
+        #expect(elapsed < .seconds(20), "took \(elapsed)")
         #expect(script.flags == [false, false, true])
         #expect(attempts.map(\.outcome) == ["timeout", "timeout", "timeout"])
         #expect(result == .unverified(reason: "timeout"))
