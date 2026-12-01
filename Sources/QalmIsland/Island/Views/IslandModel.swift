@@ -11,6 +11,12 @@ struct IslandTile: Sendable, Equatable, Identifiable {
     var state: MetricState?
 }
 
+/// A pinned metric as an idle glyph: its compact, padded text and the state that colours it.
+struct IslandMetricGlyph: Sendable, Equatable {
+    var text: String
+    var state: MetricState
+}
+
 /// A quick action under the tray: one of the primary's actions or a registered verb.
 struct IslandQuickAction: Identifiable {
     let id: String
@@ -29,6 +35,9 @@ struct IslandQuickAction: Identifiable {
     var isCharging = false
     /// Per-core load 0...100.
     var coreLoads: [Double] = []
+    /// Idle glyphs that are metrics (`IslandIdleGlyph.metric`), by metric; absent while the hub
+    /// does not have the metric.
+    var metricGlyphs: [MetricID: IslandMetricGlyph] = [:]
     /// The menu bar readout's full text while it has moved to the Island (8.2 step 4).
     var fallbackText: String?
     var tiles: [IslandTile] = []

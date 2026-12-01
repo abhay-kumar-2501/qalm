@@ -96,7 +96,7 @@ import QalmCore
         }
         pinTokens = [
             settings.observe(.readoutPinnedFields) { [weak self] _ in self?.pinVersion += 1 },
-            settings.observe(.islandIdleGlyphs) { [weak self] _ in self?.pinVersion += 1 },
+            settings.observe(.islandRightGlyph) { [weak self] _ in self?.pinVersion += 1 },
         ]
         resubscribe()
     }
@@ -239,7 +239,7 @@ import QalmCore
     public var selectionPinnedToIsland: Bool {
         _ = pinVersion
         guard let id = selection else { return false }
-        return TelemetryPins.isPinnedToIsland(id, glyphs: settings.get(.islandIdleGlyphs))
+        return TelemetryPins.isPinnedToIsland(id, right: settings.get(.islandRightGlyph))
     }
 
     /// "Pin to menu bar": adds the selection to the readout, or takes it out again.
@@ -255,7 +255,7 @@ import QalmCore
     public func toggleIslandPin() {
         guard canPinSelection, let id = selection else { return }
         let pinned = selectionPinnedToIsland
-        settings.set(.islandIdleGlyphs, TelemetryPins.togglingIsland(id, glyphs: settings.get(.islandIdleGlyphs)))
+        settings.set(.islandRightGlyph, TelemetryPins.togglingIsland(id, right: settings.get(.islandRightGlyph)))
         pinVersion += 1
         showToast(pinned ? "Island glyph back to its default" : "Pinned as the Island's right glyph")
     }

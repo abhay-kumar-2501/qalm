@@ -66,18 +66,74 @@ public extension SettingKey where Value == [ReadoutPin] {
     static var readoutPinnedFields: SettingKey<[ReadoutPin]> { SettingKey("island.readout.fields", default: []) }
 }
 
-/// The Island's idle glyphs, one metric per side of the notch (spec 6.1, 11.1). Nil: the side's default.
-public struct IslandIdleGlyphs: Codable, Sendable, Equatable, Hashable {
-    public var left: MetricID?
-    public var right: MetricID?
+/// What one wing of the Island shows while idle (spec 6.1, 11.1): a built-in glyph, nothing, or
+/// any numeric metric written compactly (the Telemetry inspector's "Pin to Island").
+///
+/// Stored as one string so values the Island wrote before metrics existed still decode:
+/// `"battery"`, `"coreBars"`, `"none"`, or `"metric:<id>"`.
+public enum IslandIdleGlyph: Codable, Sendable, Hashable {
+    /// A 12 pt ring filled to the charge, with a bolt while charging.
+    case battery
+    /// `HUDCoreBars`, compact: ten reeds, 10 pt tall.
+    case coreBars
+    case none
+    /// One metric's value and unit, compact and padded so the wing keeps its width.
+    case metric(MetricID)
 
-    public init(left: MetricID? = nil, right: MetricID? = nil) {
-        self.left = left
-        self.right = right
+    /// The built-in choices, in the order Settings lists them.
+    public static let builtIn: [IslandIdleGlyph] = [.battery, .coreBars, .none]
+
+    static let metricPrefix = "metric:"
+
+    /// The stored string.
+    public var rawValue: String {
+        switch self {
+        case .battery: "battery"
+        case .coreBars: "coreBars"
+        case .none: "none"
+        case .metric(let id): Self.metricPrefix + id.rawValue
+        }
+    }
+
+    /// Nil for a string no version wrote.
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "battery": self = .battery
+        case "coreBars": self = .coreBars
+        case "none": self = .none
+        default:
+            guard rawValue.hasPrefix(Self.metricPrefix) else { return nil }
+            let id = rawValue.dropFirst(Self.metricPrefix.count)
+            guard !id.isEmpty else { return nil }
+            self = .metric(MetricID(String(id)))
+        }
+    }
+
+    /// The pinned metric, if this is one.
+    public var metric: MetricID? {
+        if case .metric(let id) = self { return id }
+        return nil
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let glyph = IslandIdleGlyph(rawValue: raw) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown idle glyph \(raw)")
+        }
+        self = glyph
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
     }
 }
 
-public extension SettingKey where Value == IslandIdleGlyphs {
-    /// `island.idleGlyphs`. The Telemetry inspector's "Pin to Island idle glyph" writes `right`.
-    static var islandIdleGlyphs: SettingKey<IslandIdleGlyphs> { SettingKey("island.idleGlyphs", default: IslandIdleGlyphs()) }
+public extension SettingKey where Value == IslandIdleGlyph {
+    /// `island.leftGlyph`, default the battery ring. Written by Settings > Island & Menu Bar.
+    static var islandLeftGlyph: SettingKey<IslandIdleGlyph> { SettingKey("island.leftGlyph", default: .battery) }
+    /// `island.rightGlyph`, default the core bars. Written by Settings > Island & Menu Bar and by
+    /// the Telemetry inspector's "Pin to Island" (`.metric`); read by the Island.
+    static var islandRightGlyph: SettingKey<IslandIdleGlyph> { SettingKey("island.rightGlyph", default: .coreBars) }
 }
