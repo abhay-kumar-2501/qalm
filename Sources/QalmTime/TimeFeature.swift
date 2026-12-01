@@ -29,8 +29,7 @@ import SwiftUI
 
     public func makeSettingsView() -> AnyView? {
         AnyView(TimeSettingsView(settings: context.settings, permissions: context.permissions,
-                                 sound: controller.deps.sound)
-            .hudEnvironment(context.hud))
+                                 sound: controller.deps.sound))
     }
 
     /// Running timers, the stopwatch and the Pomodoro, one line each; none when nothing runs.
