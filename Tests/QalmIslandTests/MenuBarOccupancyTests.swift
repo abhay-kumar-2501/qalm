@@ -56,26 +56,49 @@ import Testing
     }
 
     @Test func wingsAreSymmetricAndFitTheWiderSide() {
-        // The wider side decides both wings: 40 pt of value + 2 × 7 pt padding = 54.
-        #expect(IslandPlanner.wing(for: IslandWingContent(left: 18, right: 40, bar: false)) == 54)
-        #expect(IslandPlanner.wing(for: IslandWingContent(left: 18, right: 0, bar: false)) == 32)
+        // The wider side decides both wings: 40 pt of value + 2 × 6 pt padding = 52.
+        #expect(IslandPlanner.wing(for: IslandWingContent(left: 18, right: 40, bar: false)) == 52)
+        #expect(IslandPlanner.wing(for: IslandWingContent(left: 18, right: 0, bar: false)) == 30)
         #expect(IslandPlanner.wing(for: IslandWingContent(left: 0, right: 0, bar: false)) == IslandConstants.minimumWing)
         #expect(IslandPlanner.wing(for: IslandWingContent(left: 18, right: 400, bar: false)) == IslandConstants.maximumWing)
     }
 
     @Test func wingsWhenBothSidesHaveRoomElseTheStripUnderTheNotch() {
         let content = IslandWingContent(left: 18, right: 40, bar: true)
-        #expect(IslandPlanner.collapsedMode(content, leftSpan: 200, rightSpan: 200) == .wings(wing: 54, strip: 12))
-        // 54 + the 8 pt ear = 62 must fit the narrower side (span − 8).
-        #expect(IslandPlanner.collapsedMode(content, leftSpan: 70, rightSpan: 300) == .wings(wing: 54, strip: 12))
-        #expect(IslandPlanner.collapsedMode(content, leftSpan: 69, rightSpan: 300) == .below(ear: 8))
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 200, rightSpan: 200) == .wings(wing: 52, strip: 6))
+        // 52 + the 7 pt ear = 59 must fit the narrower side (span − 8).
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 67, rightSpan: 300) == .wings(wing: 52, strip: 6))
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 66, rightSpan: 300) == .below(ear: 7))
         // Unknown spans (no Accessibility) count as 44: too narrow for these wings.
-        #expect(IslandPlanner.collapsedMode(content, leftSpan: nil, rightSpan: nil) == .below(ear: 8))
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: nil, rightSpan: nil) == .below(ear: 7))
         // A menu title right at the notch: the ears shrink so the shape stays clear of it.
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 12, rightSpan: 300) == .below(ear: 4))
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 0, rightSpan: 300) == .below(ear: 0))
         let noBar = IslandWingContent(left: 18, right: 10, bar: false)
-        #expect(IslandPlanner.collapsedMode(noBar, leftSpan: 100, rightSpan: 100) == .wings(wing: 32, strip: 0))
+        #expect(IslandPlanner.collapsedMode(noBar, leftSpan: 100, rightSpan: 100) == .wings(wing: 30, strip: 0))
+    }
+
+    /// Peek sizes stay within the compact design: about 240–290 wide for common readouts, close
+    /// to the notch's height.
+    @MainActor @Test func peekIsCompact() {
+        let geometry = IslandGeometry(screen: defaultBuiltIn)
+        let volume = IslandText.wingContent(IslandFace(symbol: "s", tone: .plain, value: .text("62%"), level: 0.62, title: "V"))
+        let mode = IslandPlanner.collapsedMode(volume, leftSpan: 300, rightSpan: 300)
+        let rect = geometry.rect(for: mode)
+        #expect(rect.width >= 230 && rect.width <= 290, "\(rect.width)")
+        #expect(rect.height <= 38)
+        #expect(IslandConstants.wingFontSize >= IslandConstants.minimumFontSize)
+        var battery = IslandBatteryState()
+        battery.percent = 82
+        battery.charging = true
+        battery.onAC = true
+        battery.timeRemaining = 3 * 3600 + 41 * 60
+        let charging = IslandText.wingContent(.battery(battery, title: "Charging"))
+        let chargingRect = geometry.rect(for: IslandPlanner.collapsedMode(charging, leftSpan: 300, rightSpan: 300))
+        #expect(chargingRect.width <= 290, "\(chargingRect.width)")
+        #expect(chargingRect.height <= 38)
+        let open = geometry.rect(for: .expanded(height: 150))
+        #expect(open.width >= 400 && open.width <= 440)
     }
 
     @Test func fullScreenWindowOfTheFrontmostAppHidesTheIsland() {

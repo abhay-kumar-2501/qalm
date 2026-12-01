@@ -114,8 +114,11 @@ struct IslandWingsContent: View {
                     .matchedGeometryEffect(id: "glyph", in: glyphs)
                     .frame(width: wing)
                 Color.clear.frame(width: notch.width)
-                HStack(spacing: 4) {
-                    IslandValueView(value: face.value)
+                HStack(spacing: IslandText.detailGap) {
+                    VStack(spacing: -1) {
+                        IslandValueView(value: face.value)
+                        if let detail = face.detail { IslandDetailText(text: detail) }
+                    }
                     ForEach(badges) { badge in IslandBadgeDot(tone: IslandFace(badge.activity).tone) }
                 }
                 .padding(.horizontal, IslandConstants.wingPadding)
@@ -154,6 +157,7 @@ struct IslandBelowContent: View {
                 }
                 if face.level == nil { Spacer(minLength: 0) }
                 IslandValueView(value: face.value).fixedSize()
+                if let detail = face.detail { IslandDetailText(text: detail).fixedSize() }
             }
             .padding(.horizontal, ear + 12)
             .frame(height: IslandConstants.belowStrip - 2, alignment: .center)
@@ -174,11 +178,13 @@ struct IslandPillContent: View {
             if let level = face.level {
                 IslandLevelBar(level: level).frame(minWidth: 40, maxWidth: .infinity)
             } else {
-                Text(face.title).font(.system(size: 12, weight: .medium)).foregroundStyle(IslandStyle.secondary)
+                Text(face.title).font(.system(size: IslandConstants.minimumFontSize, weight: .medium))
+                    .foregroundStyle(IslandStyle.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
             IslandValueView(value: face.value)
+            if let detail = face.detail { IslandDetailText(text: detail) }
             ForEach(badges) { badge in IslandBadgeDot(tone: IslandFace(badge.activity).tone) }
         }
         .padding(.horizontal, 12)
@@ -203,8 +209,15 @@ struct IslandExpandedContent: View {
             Color.clear.frame(height: max(0, topInset - C.expandedGap))
             header
                 .frame(height: C.expandedHeaderHeight + (face?.subtitle == nil ? 0 : C.expandedSubtitleHeight))
+            if let extra = face?.extraLine {
+                Text(extra)
+                    .font(.system(size: C.minimumFontSize).monospacedDigit())
+                    .foregroundStyle(IslandStyle.secondary)
+                    .lineLimit(1)
+                    .frame(height: C.expandedSubtitleHeight)
+            }
             if let level = face?.level {
-                IslandLevelBar(level: level, height: 5)
+                IslandLevelBar(level: level, height: 4)
                     .frame(height: C.expandedBarHeight)
             }
             if !actions.isEmpty {
@@ -229,29 +242,43 @@ struct IslandExpandedContent: View {
     @ViewBuilder private var header: some View {
         let face = self.face ?? IslandFace(symbol: "calendar", tone: .plain, value: .none,
                                            title: Date().formatted(.dateTime.weekday(.wide).day().month(.wide)))
-        HStack(spacing: 12) {
-            IslandSymbolView(face: face, size: 17)
+        HStack(spacing: 10) {
+            IslandSymbolView(face: face, size: face.battery == nil ? 15 : 16)
                 .matchedGeometryEffect(id: "glyph", in: glyphs)
-                .frame(width: 34, height: 34)
-                .background(Circle().fill(IslandStyle.symbolBackground))
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(IslandStyle.symbolBackground).opacity(face.battery == nil ? 1 : 0))
             VStack(alignment: .leading, spacing: 2) {
                 Text(face.title)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(IslandStyle.primary)
                     .lineLimit(1)
                 if let subtitle = face.subtitle {
                     Text(subtitle)
-                        .font(.system(size: 12))
+                        .font(.system(size: C.minimumFontSize))
                         .foregroundStyle(IslandStyle.secondary)
                         .lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
             if self.face == nil {
-                Text(Date(), style: .time).font(IslandStyle.valueFont(20)).foregroundStyle(IslandStyle.primary)
+                Text(Date(), style: .time).font(IslandStyle.valueFont(18)).foregroundStyle(IslandStyle.primary)
             } else {
-                IslandValueView(value: face.value, size: 20)
+                HStack(alignment: .firstTextBaseline, spacing: IslandText.detailGap) {
+                    IslandValueView(value: face.value, size: 18)
+                    if let detail = face.detail, face.subtitle == nil { IslandDetailText(text: detail) }
+                }
             }
         }
+    }
+}
+
+/// Secondary text after a value: time to full or remaining, in monospaced digits.
+struct IslandDetailText: View {
+    let text: String
+    var body: some View {
+        Text(text)
+            .font(.system(size: IslandConstants.minimumFontSize, weight: .medium).monospacedDigit())
+            .foregroundStyle(IslandStyle.secondary)
+            .lineLimit(1)
     }
 }

@@ -50,14 +50,14 @@ let everyMode: [IslandMode] = [
         #expect(geometry.core == CGRect(x: 646, y: 924, width: 179, height: 32))
         #expect(geometry.bandBottom == 923)
         #expect(geometry.pill == nil)
-        // Expanded: 479 wide (the 480 wanted, kept centred on whole points), top at the screen top.
+        // Expanded: 419 wide (the 420 wanted, kept centred on whole points), top at the screen top.
         let open = geometry.rect(for: .expanded(height: 160))
-        #expect(open == CGRect(x: 496, y: 796, width: 479, height: 160))
-        #expect(geometry.panelFrame(for: .expanded(height: 160)) == CGRect(x: 496, y: 782, width: 479, height: 174))
-        // Wings of 50 pt: the notch, 50 pt of content and the 8 pt ear each side.
-        #expect(geometry.rect(for: .wings(wing: 50, strip: 0)) == CGRect(x: 588, y: 924, width: 295, height: 32))
-        #expect(geometry.rect(for: .wings(wing: 50, strip: 12)) == CGRect(x: 588, y: 912, width: 295, height: 44))
-        #expect(geometry.rect(for: .below(ear: 8)) == CGRect(x: 638, y: 898, width: 195, height: 58))
+        #expect(open == CGRect(x: 526, y: 796, width: 419, height: 160))
+        #expect(geometry.panelFrame(for: .expanded(height: 160)) == CGRect(x: 526, y: 782, width: 419, height: 174))
+        // Wings of 50 pt: the notch, 50 pt of content and the 7 pt ear each side.
+        #expect(geometry.rect(for: .wings(wing: 50, strip: 0)) == CGRect(x: 589, y: 924, width: 293, height: 32))
+        #expect(geometry.rect(for: .wings(wing: 50, strip: 6)) == CGRect(x: 589, y: 918, width: 293, height: 38))
+        #expect(geometry.rect(for: .below(ear: 7)) == CGRect(x: 639, y: 902, width: 193, height: 54))
     }
 
     @Test(arguments: [defaultBuiltIn, moreSpace, largerText])
@@ -83,9 +83,9 @@ let everyMode: [IslandMode] = [
         let closed = geometry.shape(for: .closed)
         #expect(closed.topRadius == 6 && closed.bottomRadius == 10)
         let peek = geometry.shape(for: .wings(wing: 40, strip: 0))
-        #expect(peek.topRadius == 8 && peek.bottomRadius == 14)
+        #expect(peek.topRadius == 7 && peek.bottomRadius == 12)
         let open = geometry.shape(for: .expanded(height: 160))
-        #expect(open.topRadius == 14 && open.bottomRadius == 24)
+        #expect(open.topRadius == 12 && open.bottomRadius == 22)
     }
 
     /// The shape's path: the top edge is the screen top across the whole width (the ears flare

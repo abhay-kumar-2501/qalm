@@ -212,10 +212,12 @@ struct IslandGeometry: Sendable, Equatable {
     }
 
     /// Height of the expanded shape for what it shows, `expandedMinHeight` to `expandedMaxHeight`.
-    static func expandedHeight(notchHeight: CGFloat, subtitle: Bool, bar: Bool, actions: Bool) -> CGFloat {
+    static func expandedHeight(notchHeight: CGFloat, subtitle: Bool, bar: Bool, actions: Bool,
+                               extraLine: Bool = false) -> CGFloat {
         typealias C = IslandConstants
         var height = notchHeight + C.expandedGap + C.expandedHeaderHeight
         if subtitle { height += C.expandedSubtitleHeight }
+        if extraLine { height += C.expandedGap + C.expandedSubtitleHeight }
         if bar { height += C.expandedGap + C.expandedBarHeight }
         if actions { height += C.expandedGap + C.expandedActionsHeight }
         height += C.expandedPadding

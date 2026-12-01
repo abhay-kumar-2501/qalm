@@ -34,13 +34,20 @@ import Foundation
 
     /// Diameter of a privacy badge dot and its gap.
     static let badgeSlot: CGFloat = 9
+    /// Gap between a value and its secondary detail.
+    static let detailGap: CGFloat = 4
 
     /// What the wings must hold for `face`, with `badges` privacy dots after the value.
     static func wingContent(_ face: IslandFace, badges: Int = 0) -> IslandWingContent {
         var value = valueWidth(face.value)
         // A level never resizes the wings as it moves: room for "100%" from the start.
         if face.level != nil { value = max(value, width("100%")) }
+        if let detail = face.detail {
+            // Stacked under the value in the wing (the notch row holds two short lines).
+            value = max(value, width(template(detail), size: IslandConstants.minimumFontSize, weight: .medium))
+        }
         let right = value + CGFloat(badges) * badgeSlot
-        return IslandWingContent(left: IslandConstants.symbolWidth, right: right, bar: face.level != nil)
+        let left = face.battery == nil ? IslandConstants.symbolWidth : IslandConstants.batteryGlyphWidth
+        return IslandWingContent(left: left, right: right, bar: face.level != nil)
     }
 }

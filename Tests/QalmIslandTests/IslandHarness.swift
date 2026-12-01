@@ -6,7 +6,9 @@ import QalmCore
 /// Power state the test can lock and unlock.
 @MainActor final class FakePower: PowerStateProviding {
     var source: PowerSource { .ac }
-    var isLowPowerMode: Bool { false }
+    var isLowPowerMode = false {
+        didSet { observers.values.forEach { $0() } }
+    }
     var isScreenAsleepOrLocked = false {
         didSet { observers.values.forEach { $0() } }
     }

@@ -50,6 +50,14 @@ struct IslandFace: Sendable, Equatable {
     var title: String
     /// The one line under the title when expanded.
     var subtitle: String?
+    /// Secondary text after the value ("1:20" to full).
+    var detail: String?
+    /// One more line when expanded (adapter, draw, cycles, health).
+    var extraLine: String?
+    /// Drawn as the custom battery instead of an SF Symbol.
+    var battery: IslandBatteryState?
+    /// The battery's bolt sparks once when this face appears (plug-in).
+    var sparks = false
 
     init(symbol: String, tone: IslandTone, value: Value, level: Double? = nil, progress: Double? = nil,
          title: String, subtitle: String? = nil) {
@@ -60,6 +68,17 @@ struct IslandFace: Sendable, Equatable {
         self.progress = progress
         self.title = title
         self.subtitle = subtitle
+    }
+
+    /// The battery face: custom glyph, exact percentage, time to full or remaining, state.
+    static func battery(_ state: IslandBatteryState, title: String, sparks: Bool = false) -> IslandFace {
+        var face = IslandFace(symbol: "battery.100percent", tone: .plain, value: .text(state.percentText ?? "--"),
+                              title: title, subtitle: state.stateText)
+        face.detail = state.timeText
+        face.extraLine = state.detailLine
+        face.battery = state
+        face.sparks = sparks
+        return face
     }
 
     init(_ activity: Activity) {
@@ -107,16 +126,20 @@ struct IslandFace: Sendable, Equatable {
     var pinnedMetric: IslandMetricGlyph?
     /// The menu bar readout's full text while it has moved to the Island (8.2 step 4).
     var fallbackText: String?
-    /// For the expanded Island while nothing else is happening.
-    var batteryPercent: Double?
-    var isCharging = false
+    /// The battery, kept live from read-only metrics and the system's power state.
+    var battery = IslandBatteryState()
     var quickActions: [IslandQuickAction] = []
     var rendering: HUDRendering = .standard
 
     /// The face of the primary, or of the idle readout (fallback text, pinned metric); nil while
     /// nothing is happening.
     var collapsedFace: IslandFace? {
-        if let primary = presentation.primary { return IslandFace(primary.activity) }
+        if let primary = presentation.primary {
+            if Self.isBatteryActivity(primary.id), battery.percent != nil {
+                return .battery(battery, title: primary.activity.title, sparks: primary.id == "power.plug" && battery.onAC)
+            }
+            return IslandFace(primary.activity)
+        }
         if let text = fallbackText {
             return IslandFace(symbol: "gauge.with.dots.needle.50percent", tone: .plain, value: .text(text), title: text)
         }
@@ -129,14 +152,16 @@ struct IslandFace: Sendable, Equatable {
 
     /// The face of the expanded Island: the primary, or the battery while idle.
     var expandedFace: IslandFace? {
-        if let primary = presentation.primary { return IslandFace(primary.activity) }
-        guard let percent = batteryPercent else { return nil }
-        let symbol = isCharging ? "battery.100percent.bolt"
-            : percent > 87 ? "battery.100percent" : percent > 62 ? "battery.75percent"
-            : percent > 37 ? "battery.50percent" : percent > 12 ? "battery.25percent" : "battery.0percent"
-        return IslandFace(symbol: symbol, tone: percent <= 10 && !isCharging ? .warning : .plain,
-                          value: .text("\(Int(percent.rounded()))%"), title: "Battery",
-                          subtitle: isCharging ? "Charging" : "On battery")
+        if let primary = presentation.primary {
+            if Self.isBatteryActivity(primary.id), battery.percent != nil { return .battery(battery, title: "Battery") }
+            return IslandFace(primary.activity)
+        }
+        return battery.percent == nil ? nil : .battery(battery, title: "Battery")
+    }
+
+    /// Power activities draw the battery: plug and unplug, charging, Low Power Mode, critical.
+    static func isBatteryActivity(_ id: String) -> Bool {
+        ["power.plug", "power.charging", "power.lowPower", "power.critical"].contains(id)
     }
 
     /// Privacy badges (6.4 rule 4): the mic or camera while in use and not the primary.

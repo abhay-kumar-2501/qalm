@@ -3,7 +3,7 @@ import QalmCore
 import Testing
 @testable import QalmIsland
 
-/// Pointer rules of 6.2: 100 ms hover intent, 0.4 s collapse delay, pin, pin timeout.
+/// Pointer rules of 6.2: 100 ms hover intent, 70 ms collapse grace, pin, pin timeout.
 @MainActor @Suite struct IslandPointerTests {
     let scheduler = ManualScheduler()
 
@@ -11,7 +11,7 @@ import Testing
         IslandPointer(scheduler: scheduler, expandOn: expandOn)
     }
 
-    @Test func hoverExpandsAfter100msAndCollapses400msAfterLeaving() {
+    @Test func hoverExpandsAfter100msAndCollapses70msAfterLeaving() {
         let p = pointer()
         var changes: [Bool] = []
         p.onChange = { changes.append($0) }
@@ -25,9 +25,9 @@ import Testing
         scheduler.advance(by: 1)
         #expect(p.isExpanded)
         p.exited()
-        scheduler.advance(by: 0.39)
+        scheduler.advance(by: 0.06)                 // a tiny grace: grazing the edge does not flicker
         #expect(p.isExpanded)
-        scheduler.advance(by: 0.01)
+        scheduler.advance(by: 0.01)                 // then it closes in real time
         #expect(!p.isExpanded)
         #expect(changes == [true, false])
         #expect(p.pendingOneShots == 0)

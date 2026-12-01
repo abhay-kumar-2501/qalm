@@ -30,6 +30,14 @@ struct IslandSymbolView: View {
     var size: CGFloat = IslandConstants.wingFontSize
 
     var body: some View {
+        if let battery = face.battery {
+            IslandBatteryGlyph(state: battery, height: max(11, size * 0.92), sparkOnAppear: face.sparks)
+        } else {
+            symbol
+        }
+    }
+
+    private var symbol: some View {
         ZStack {
             if let progress = face.progress {
                 Circle().stroke(IslandStyle.track, lineWidth: 1.5)

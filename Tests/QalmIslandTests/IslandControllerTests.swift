@@ -31,7 +31,7 @@ import Testing
         #expect(controller.diagnostics == .off)
     }
 
-    @Test func idleCostsNoTimedTierAtAllAndOpeningAddsNone() {
+    @Test func idleCostsNoTimedTierAndOnlyAnOpenIslandReadsTheLiveDraw() {
         let controller = h.makeController()
         controller.start()
         #expect(h.hub.load.timedTiers.isEmpty)                  // no idle glyph polls anything
@@ -39,10 +39,11 @@ import Testing
         #expect(h.scheduler.pending == 0)                       // idle: not a single one-shot
         surface.events.clicked()                                 // pin it open
         #expect(surface.last?.mode.isExpanded == true)
-        #expect(h.hub.load.timedTiers.isEmpty)                  // the battery is only listened to
-        #expect(h.hub.activeDemand(for: "battery.percent") == .passive)
+        #expect(h.hub.activeDemand(for: "battery.percent") == .passive)   // the battery is only listened to
+        #expect(h.hub.activeDemand(for: "power.systemLoad") == .live)     // the live draw, while open only
         surface.events.clicked()                                 // close it
         #expect(surface.last?.mode == .closed)
+        #expect(h.hub.load.timedTiers.isEmpty)
         controller.stop()
         #expect(h.hub.activeSubscriptions.isEmpty)
     }
@@ -58,7 +59,7 @@ import Testing
         let shape = surface.display.geometry.rect(for: state.mode)
         #expect(shape.maxY == 956)                              // the top edge is the screen's top
         #expect(shape.contains(notch))                          // one shape, containing the notch
-        #expect(shape.width == 479)
+        #expect(shape.width == 419)
         #expect(shape.height >= IslandConstants.expandedMinHeight && shape.height <= IslandConstants.expandedMaxHeight)
         #expect(frame.contains(shape))
         surface.events.exited()
@@ -171,7 +172,7 @@ import Testing
         h.system.windows.removeAll()
         h.system.addStatusItem(x: 850)                   // 25 pt free: 17 pt after the margin
         h.system.send(.appsChanged)
-        #expect(surface.display.mode == .below(ear: 8))
+        #expect(surface.display.mode == .below(ear: 7))
         controller.stop()
     }
 
@@ -182,7 +183,7 @@ import Testing
         controller.start()
         #expect(h.system.menuReads == 1)
         h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
-        #expect(surface.display.mode == .below(ear: 8))
+        #expect(surface.display.mode == .below(ear: 7))
         h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
         h.system.send(.appActivated)
         #expect(h.system.menuReads == 2)

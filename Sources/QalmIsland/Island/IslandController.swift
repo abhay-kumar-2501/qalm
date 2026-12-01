@@ -37,6 +37,12 @@ public struct IslandDiagnostics: Sendable, Equatable {
 
     static let batteryPercent: MetricID = "battery.percent"
     static let batteryCharging: MetricID = "battery.isCharging"
+    static let powerSource: MetricID = "power.source"
+    static let timeRemaining: MetricID = "battery.timeRemaining"
+    static let adapterWatts: MetricID = "power.adapter.watts"
+    static let systemLoad: MetricID = "power.systemLoad"
+    static let cycles: MetricID = "battery.cycles"
+    static let health: MetricID = "battery.health"
 
     private let context: AppContext
     private let deps: Dependencies
@@ -52,8 +58,12 @@ public struct IslandDiagnostics: Sendable, Equatable {
     private var systemToken: ObservationToken?
     private var hudToken: ObservationToken?
     private var glyphTokens: [ObservationToken] = []
-    /// The battery, read while an Island is open with nothing else to show.
-    private var batteryToken: ObservationToken?
+    /// The battery: listened to (`event` and `passive`, never a timer) while the Island runs.
+    private var batteryTokens: [ObservationToken] = []
+    /// Live draw (`live`) and cycles and health (`slow`), only while an Island is open.
+    private var batteryDetailTokens: [ObservationToken] = []
+    /// Low Power Mode as last seen, to announce a toggle.
+    private var lastLowPower: Bool?
     private var deadlineToken: ObservationToken?
     private var deadline: Date?
 
@@ -109,7 +119,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
         powerToken = context.power.observe { [weak self] in self?.powerChanged() }
         systemToken = deps.system.observe { [weak self] event in self?.systemEvent(event) }
 
-        if isSuspended { arbiter.discardTransients() } else { updateGlyphSubscriptions() }
+        lastLowPower = context.power.isLowPowerMode
+        if isSuspended { arbiter.discardTransients() } else {
+            updateGlyphSubscriptions()
+            updateBatterySubscriptions()
+        }
         rebuildDisplays()
         refreshOccupancy(readMenu: true)
         render()
@@ -124,7 +138,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
         systemToken = nil
         hudToken = nil
         glyphTokens.removeAll()
-        batteryToken = nil
+        batteryTokens.removeAll()
+        batteryDetailTokens.removeAll()
+        lastLowPower = nil
         deadlineToken = nil
         deadline = nil
         sources.onFocusChange = nil
@@ -148,7 +164,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
 
     var diagnostics: IslandDiagnostics {
         guard isRunning else { return .off }
-        let sensors = sources.subscriptionCount + glyphTokens.count + (batteryToken == nil ? 0 : 1)
+        let sensors = sources.subscriptionCount + glyphTokens.count + batteryTokens.count + batteryDetailTokens.count
         let listeners = (activityToken == nil ? 0 : 1) + sensors + deps.system.observerCount + (powerToken == nil ? 0 : 1)
         let oneShots = (deadlineToken == nil ? 0 : 1) + displays.values.reduce(0) { $0 + $1.pointer.pendingOneShots }
         return IslandDiagnostics(windowsOnScreen: displays.values.reduce(0) { $0 + $1.surface.windowsOnScreen },
@@ -264,8 +280,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
         }
         let shownKey = presentation.primary?.id ?? "idle"
         widestValue = widestValue.filter { $0.key == shownKey }
+        refreshBattery(rerender: false)
         for id in displayOrder { layout(id) }
-        updateBattery()
+        updateBatteryDetails()
         scheduleDeadline()
     }
 
@@ -281,7 +298,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             let face = content.expandedFace
             mode = .expanded(height: IslandGeometry.expandedHeight(
                 notchHeight: geometry.notch?.height ?? 0, subtitle: face?.subtitle != nil,
-                bar: face?.level != nil, actions: !content.actions.isEmpty))
+                bar: face?.level != nil, actions: !content.actions.isEmpty, extraLine: face?.extraLine != nil))
         } else if let face = content.collapsedFace {
             var wanted = IslandText.wingContent(face, badges: content.privacyBadges.count)
             let key = content.presentation.primary?.id ?? "idle"
@@ -424,6 +441,16 @@ public struct IslandDiagnostics: Sendable, Equatable {
 
     private func powerChanged() {
         guard isRunning else { return }
+        let lowPower = context.power.isLowPowerMode
+        if let last = lastLowPower, last != lowPower, !context.power.isScreenAsleepOrLocked {
+            // A brief peek in the new colour (yellow on, back to green or white off).
+            context.activities.post(Activity(
+                id: "power.lowPower", kind: .power, lifetime: .transient(seconds: IslandConstants.lowPowerSeconds),
+                glyph: ActivityGlyph(symbol: "leaf.fill", tint: lowPower ? .caution : .primary),
+                readout: .text(lowPower ? "On" : "Off"), title: lowPower ? "Low Power Mode on" : "Low Power Mode off"))
+        }
+        lastLowPower = lowPower
+        refreshBattery(rerender: true)
         let locked = context.power.isScreenAsleepOrLocked
         if locked, !isSuspended {
             isSuspended = true
@@ -431,7 +458,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
             deadlineToken = nil
             deadline = nil
             glyphTokens.removeAll()
-            batteryToken = nil
+            batteryTokens.removeAll()
+            batteryDetailTokens.removeAll()
             for entry in displays.values {
                 entry.pointer.reset()
                 entry.model.mode = .closed
@@ -448,6 +476,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
                 arbiter.post(activity, now: now)
             }
             updateGlyphSubscriptions()
+            updateBatterySubscriptions()
             rebuildDisplays()
             refreshOccupancy(readMenu: true)
             render()
@@ -493,38 +522,76 @@ public struct IslandDiagnostics: Sendable, Equatable {
         return IslandMetricGlyph(text: output.text, state: output.runs.last?.state ?? .normal)
     }
 
-    /// The battery shows in an open Island with nothing else to show: listened to (`passive`,
-    /// never a timer) only while an Island is open.
-    private func updateBattery() {
-        let open = !isSuspended && displays.values.contains { $0.pointer.isExpanded }
-        guard open else {
-            batteryToken = nil
-            return
-        }
-        guard batteryToken == nil else { return }
+    /// The battery glyph's state, kept live: charge, charging and the power source are
+    /// notification-driven leaves (`event`), time remaining and the adapter come with them
+    /// (`passive`); nothing here starts a timer.
+    private func updateBatterySubscriptions() {
+        batteryTokens.removeAll()
+        guard isRunning, !isSuspended else { return }
         let hub = context.sensors
-        content.batteryPercent = SensorValues.percent(hub.latest(Self.batteryPercent)?.value,
-                                                      unit: hub.descriptor(Self.batteryPercent)?.unit)
-        content.isCharging = SensorValues.flag(hub.latest(Self.batteryCharging)?.value) ?? false
-        let ids = Set([Self.batteryPercent, Self.batteryCharging]).filter { hub.descriptor($0) != nil }
-        guard !ids.isEmpty else {
-            batteryToken = ObservationToken {}
-            return
+        let event = Set([Self.powerSource, Self.batteryCharging]).filter { hub.descriptor($0) != nil }
+        let passive = Set([Self.batteryPercent, Self.timeRemaining, Self.adapterWatts]).filter { hub.descriptor($0) != nil }
+        if !event.isEmpty {
+            batteryTokens.append(hub.subscribe(event, demand: .event) { [weak self] _ in self?.refreshBattery(rerender: true) })
         }
-        batteryToken = hub.subscribe(ids, demand: .passive) { [weak self] readings in self?.batteryReadings(readings) }
+        if !passive.isEmpty {
+            batteryTokens.append(hub.subscribe(passive, demand: .passive) { [weak self] _ in self?.refreshBattery(rerender: true) })
+        }
+        refreshBattery(rerender: false)
     }
 
-    private func batteryReadings(_ readings: [MetricReading]) {
-        let hub = context.sensors
-        for reading in readings {
-            if reading.id == Self.batteryPercent {
-                let percent = SensorValues.percent(reading.value, unit: hub.descriptor(Self.batteryPercent)?.unit)
-                if content.batteryPercent != percent { content.batteryPercent = percent }
-            } else if reading.id == Self.batteryCharging {
-                let charging = SensorValues.flag(reading.value) ?? false
-                if content.isCharging != charging { content.isCharging = charging }
-            }
+    /// The live system draw (1 Hz) and cycles and health (60 s), only while an Island is open.
+    private func updateBatteryDetails() {
+        let open = !isSuspended && displays.values.contains { $0.pointer.isExpanded }
+        guard open else {
+            batteryDetailTokens.removeAll()
+            return
         }
+        guard batteryDetailTokens.isEmpty else { return }
+        let hub = context.sensors
+        let live = Set([Self.systemLoad]).filter { hub.descriptor($0) != nil }
+        let slow = Set([Self.cycles, Self.health]).filter { hub.descriptor($0) != nil }
+        if !live.isEmpty {
+            batteryDetailTokens.append(hub.subscribe(live, demand: .live) { [weak self] _ in self?.refreshBattery(rerender: true) })
+        }
+        if !slow.isEmpty {
+            batteryDetailTokens.append(hub.subscribe(slow, demand: .slow) { [weak self] _ in self?.refreshBattery(rerender: true) })
+        }
+        if batteryDetailTokens.isEmpty { batteryDetailTokens.append(ObservationToken {}) }
+    }
+
+    /// The battery as read now (pure reads of the hub's latest values and the power state).
+    static func batteryState(hub: any SensorHubProviding, power: any PowerStateProviding, critical: Bool,
+                             details: Bool) -> IslandBatteryState {
+        func number(_ id: MetricID) -> Double? { SensorValues.number(hub.latest(id)?.value) }
+        var state = IslandBatteryState()
+        state.percent = SensorValues.percent(hub.latest(batteryPercent)?.value, unit: hub.descriptor(batteryPercent)?.unit)
+        state.charging = SensorValues.flag(hub.latest(batteryCharging)?.value) ?? false
+        state.onAC = SensorValues.isExternalPower(hub.latest(powerSource)?.value) ?? (power.source == .ac)
+        state.lowPowerMode = power.isLowPowerMode
+        state.critical = critical
+        state.timeRemaining = number(timeRemaining)
+        state.adapterWatts = number(adapterWatts)
+        if details {
+            state.systemWatts = number(systemLoad)
+            state.cycles = number(cycles).map { Int($0.rounded()) }
+            state.health = number(health)
+        }
+        return state
+    }
+
+    /// Updates the battery; re-lays out when the collapsed readout's width may have changed.
+    private func refreshBattery(rerender: Bool) {
+        guard isRunning else { return }
+        let expanded = displays.values.contains { $0.pointer.isExpanded }
+        let next = Self.batteryState(hub: context.sensors, power: context.power,
+                                     critical: content.presentation.primary?.id == "power.critical", details: expanded)
+        guard next != content.battery else { return }
+        let before = content.battery
+        content.battery = next
+        let widthMayChange = before.percentText?.count != next.percentText?.count
+            || before.timeText?.count != next.timeText?.count || before.detailLine != next.detailLine
+        if rerender, widthMayChange { render() }
     }
 
     // MARK: Quick actions

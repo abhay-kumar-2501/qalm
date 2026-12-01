@@ -56,6 +56,7 @@ enum IslandRanking {
         Row("automation.confirm", 3, urgent: true),            // U3
         Row("power.plug", 1),
         Row("power.charging", 1),
+        Row("power.lowPower", 1),
         Row("audio.volume", 2),
         Row("audio.route", 2),
         Row("display.brightness", 2),                          // IslandBrightnessSource (passive readout)

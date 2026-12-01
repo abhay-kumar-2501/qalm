@@ -110,25 +110,61 @@ final class IslandPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// The panel's content view: hover through one tracking area (no global monitor), and a SwiftUI
-/// host whose controls work on the first click without activating qalm.
+/// The panel's content view: hover through one tracking area (no global monitor) that covers the
+/// shape being shown, not the whole panel (which may still be the larger frame of a shape that
+/// is closing, or hold the expanded shape's shadow), and a SwiftUI host whose controls work on
+/// the first click without activating qalm.
 final class IslandRootView: NSView {
     var onEnter: (@MainActor () -> Void)?
     var onExit: (@MainActor () -> Void)?
     private var area: NSTrackingArea?
+    private var pointerInside = false
+
+    /// The size of the shape the panel shows, laid out from its top centre (as SwiftUI draws it).
+    var shapeSize: CGSize = .zero {
+        didSet { if shapeSize != oldValue { updateTrackingAreas() } }
+    }
+
+    /// The shape's rectangle in this view's coordinates (origin bottom-left).
+    var shapeRect: CGRect {
+        CGRect(x: ((bounds.width - shapeSize.width) / 2).rounded(), y: bounds.height - shapeSize.height,
+               width: shapeSize.width, height: shapeSize.height)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateTrackingAreas()
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let area { removeTrackingArea(area) }
-        let tracking = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+        let rect = shapeRect
+        guard rect.width > 0, rect.height > 0 else {
+            area = nil
+            setInside(false)
+            return
+        }
+        let tracking = NSTrackingArea(rect: rect, options: [.mouseEnteredAndExited, .activeAlways],
                                       owner: self, userInfo: nil)
         addTrackingArea(tracking)
         area = tracking
+        // A new area sends no event for where the pointer already is: settle it from the
+        // pointer's position in this window (our own window; no global monitor).
+        if let window {
+            setInside(rect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)))
+        }
+    }
+
+    private func setInside(_ inside: Bool) {
+        guard inside != pointerInside else { return }
+        pointerInside = inside
+        if inside { onEnter?() } else { onExit?() }
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseEntered(with event: NSEvent) { onEnter?() }
-    override func mouseExited(with event: NSEvent) { onExit?() }
+    override func mouseEntered(with event: NSEvent) { setInside(true) }
+    override func mouseExited(with event: NSEvent) { setInside(false) }
 }
 
 /// A hosting view whose buttons work on the first click in a non-activating panel, and which never
@@ -147,6 +183,7 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
     private let display: IslandDisplayModel
     private let panel = IslandPanel()
     private let stage: IslandStage
+    private let root = IslandRootView()
     private let hud: HUDEnvironment
     private var last: IslandSurfaceState?
     private var generation = 0
@@ -158,7 +195,7 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
         let geometry = display.geometry
         stage = IslandStage(mode: .closed, shape: geometry.shape(for: .closed), shown: !geometry.usesPill)
         stage.onTap = { events.clicked() }
-        let root = IslandRootView()
+        let root = self.root
         root.onEnter = { events.entered() }
         root.onExit = { events.exited() }
         let host = IslandHostingView(rootView: IslandView(display: display, stage: stage).islandEnvironment(hud))
@@ -189,13 +226,13 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
 
         guard state.visible else {
             panel.orderOut(nil)
-            stage.present(mode: state.mode, shape: shape, shown: state.shown, animation: nil)
+            present(mode: state.mode, shape: shape, shown: state.shown, animation: nil)
             return
         }
         let animation = IslandStage.animation(from: stage.mode, to: state.mode, reduceMotion: reduceMotion)
         guard state.shown else {
             // Fade away, then leave (the idle pill).
-            stage.present(mode: state.mode, shape: shape, shown: false, animation: panel.isVisible ? animation : nil)
+            present(mode: state.mode, shape: shape, shown: false, animation: panel.isVisible ? animation : nil)
             schedule(after: IslandConstants.shrinkSettle) { [weak self] in self?.panel.orderOut(nil) }
             return
         }
@@ -203,17 +240,17 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
         if !panel.isVisible || previous?.visible == false {
             // Appear: place the panel, show the current shape, then morph on the next turn.
             let appearing = !panel.isVisible && geometry.usesPill
-            stage.present(mode: appearing ? .closed : stage.mode, shape: stage.shape, shown: !appearing, animation: nil)
+            present(mode: appearing ? .closed : stage.mode, shape: stage.shape, shown: !appearing, animation: nil)
             place(target)
             panel.orderFrontRegardless()
             nextTurn { [weak self] in
-                self?.stage.present(mode: state.mode, shape: shape, shown: true, animation: animation)
+                self?.present(mode: state.mode, shape: shape, shown: true, animation: animation)
             }
             return
         }
         let current = panel.frame
         if current.contains(target) {
-            stage.present(mode: state.mode, shape: shape, shown: true, animation: animation)
+            present(mode: state.mode, shape: shape, shown: true, animation: animation)
             if target != current {
                 schedule(after: IslandConstants.shrinkSettle) { [weak self] in self?.place(target) }
             }
@@ -221,12 +258,18 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
             let grown = current.union(target)
             place(grown)
             nextTurn { [weak self] in
-                self?.stage.present(mode: state.mode, shape: shape, shown: true, animation: animation)
+                self?.present(mode: state.mode, shape: shape, shown: true, animation: animation)
             }
             if grown != target {
                 schedule(after: IslandConstants.shrinkSettle) { [weak self] in self?.place(target) }
             }
         }
+    }
+
+    /// Shows `mode` and moves the hover area onto that shape (nothing while hidden).
+    private func present(mode: IslandMode, shape: IslandShapeSpec, shown: Bool, animation: Animation?) {
+        stage.present(mode: mode, shape: shape, shown: shown, animation: animation)
+        root.shapeSize = shown && last?.visible != false ? shape.size : .zero
     }
 
     private func place(_ frame: CGRect) {
