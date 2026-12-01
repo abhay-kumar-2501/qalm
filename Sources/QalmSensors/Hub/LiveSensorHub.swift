@@ -90,7 +90,7 @@ import QalmCore
                   executor: SerialQueueExecutor(queue: queue),
                   timers: DispatchTimerScheduler(queue: queue),
                   quarantine: { Quarantine(directory: directory) },
-                  force: nil)
+                  force: nil, hardware: HardwareChangeMonitor())
     }
 
     init(power: any PowerStateProviding, settings: any SettingsStoring, log: Log,
@@ -99,7 +99,8 @@ import QalmCore
          clock: @escaping SensorClock = monotonicClock,
          now: @escaping @Sendable () -> Date = { Date() },
          osMajor: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
-         force: (any TrackpadForceProviding)?) {
+         force: (any TrackpadForceProviding)?,
+         hardware: any HardwareChangeObserving = NoHardwareChanges()) {
         self.power = power
         self.settings = settings
         self.log = log
@@ -121,6 +122,9 @@ import QalmCore
         tokens.append(settings.observe(.telemetryKeepHistory) { [weak self] _ in
             self?.updateBackgroundHistory()
         })
+        // A display or camera connected after launch: discover again, keeping the values and
+        // history of the metrics that are still there.
+        tokens.append(hardware.observe { [weak self] _ in self?.rediscover() })
         rebuild()
         updateBackgroundHistory()
     }
@@ -287,10 +291,16 @@ import QalmCore
         rebuild()
     }
 
-    /// Drops every probe and discovers again (start, an option changed, "Try again").
-    private func rebuild() {
+    /// Hardware appeared or went away: discovers again without dropping the latest values and
+    /// history of metrics that remain in the catalogue.
+    func rediscover() {
+        rebuild(keepValues: true)
+    }
+
+    /// Drops every probe and discovers again (start, an option changed, "Try again", hardware).
+    private func rebuild(keepValues: Bool = false) {
         guard !isShutDown else { return }
-        teardownProbes()
+        teardownProbes(keepValues: keepValues)
         generation += 1
         let generation = self.generation
         let engine = self.engine
@@ -322,6 +332,9 @@ import QalmCore
             }
         }
         catalogOrder = order
+        // After a rediscovery, values of metrics that went away (an unplugged display) go too.
+        latestByID = latestByID.filter { descriptors[$0.key] != nil }
+        historyStore.retain(Set(descriptors.keys))
         eventProbes = discovery.eventProbes
         onDemandByID = discovery.onDemand
         isDiscovered = true
@@ -336,7 +349,7 @@ import QalmCore
         catalogObservers.values.forEach { $0() }
     }
 
-    private func teardownProbes() {
+    private func teardownProbes(keepValues: Bool = false) {
         for (_, t) in tierTimers { t.timer.cancel() }
         tierTimers.removeAll()
         runningEvents.removeAll()
@@ -350,9 +363,10 @@ import QalmCore
         eventProbes.removeAll()
         onDemandByID.removeAll()
         demotions.removeAll()
+        isDiscovered = false
+        guard !keepValues else { return }   // the catalogue observers hear from apply()
         latestByID.removeAll()
         historyStore.removeAll()
-        isDiscovered = false
         if hadCatalog { catalogObservers.values.forEach { $0() } }
     }
 

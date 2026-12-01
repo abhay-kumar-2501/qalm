@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import QalmCore
@@ -91,5 +92,24 @@ private struct NoSecrets: SecretStoring {
         let refreshed = await hub.refresh(["cpu.load.perCore"])
         #expect(refreshed.map(\.id) == ["cpu.load.perCore"])
         #expect(hub.refreshRequests == [["cpu.load.perCore"]])
+    }
+}
+
+@MainActor @Suite struct HardwareChangeMonitorTests {
+    @Test func listensOnlyWhileObservedAndCoalescesBursts() async {
+        let center = NotificationCenter()
+        let monitor = HardwareChangeMonitor(notificationCenter: center, coalesce: .milliseconds(30), watchCameras: false)
+        #expect(!monitor.isListening)
+        var calls: [Set<HardwareChange>] = []
+        let token = monitor.observe { calls.append($0) }
+        #expect(monitor.isListening)
+        for _ in 0..<5 { center.post(name: NSApplication.didChangeScreenParametersNotification, object: nil) }
+        for _ in 0..<100 where calls.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(calls == [[.displays]])
+        token.cancel()
+        #expect(!monitor.isListening)
+        center.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(calls.count == 1)
     }
 }
