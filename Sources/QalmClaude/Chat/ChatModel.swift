@@ -26,19 +26,30 @@ import Observation
     var pending: PendingAction = .none
     var keyEntry = ""
     var keyError: String?
+    /// "Use selected text" (spec 2.5): shown for 5 s after `claude.invoke` opened chat because it
+    /// could not read a selection through Accessibility.
+    private(set) var showsSelectionChip = false
 
     @ObservationIgnored private let engine: ChatEngine
     @ObservationIgnored private let context: AppContext
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var replyStartIndex = 0
     @ObservationIgnored private var runID = 0
+    @ObservationIgnored private let scheduler: any OneShotScheduling
+    @ObservationIgnored private var chipTimer: ObservationToken?
+    /// Runs the explicit selection path (v1 `claude.selection`, copy fallback included).
+    @ObservationIgnored var onUseSelection: () -> Void = {}
     /// Called after the key is saved here so the feature can refresh its cached state.
     @ObservationIgnored var onKeyChanged: () -> Void = {}
 
-    init(engine: ChatEngine, context: AppContext, model: ClaudeModel) {
+    static let selectionChipDuration: Double = 5
+
+    init(engine: ChatEngine, context: AppContext, model: ClaudeModel,
+         scheduler: any OneShotScheduling = RunLoopScheduler()) {
         self.engine = engine
         self.context = context
         self.model = model
+        self.scheduler = scheduler
         engine.onEvent = { [weak self] event in self?.handle(event) }
     }
 
@@ -104,7 +115,34 @@ import Observation
         }
     }
 
+    // MARK: Selection chip and quoting
+
+    func offerSelectionChip() {
+        showsSelectionChip = true
+        chipTimer?.cancel()
+        chipTimer = scheduler.schedule(after: Self.selectionChipDuration) { [weak self] in self?.hideSelectionChip() }
+    }
+
+    func hideSelectionChip() {
+        chipTimer?.cancel()
+        chipTimer = nil
+        if showsSelectionChip { showsSelectionChip = false }
+    }
+
+    func useSelection() {
+        hideSelectionChip()
+        onUseSelection()
+    }
+
+    /// "Open in chat" from the selection popover: the selection becomes a quoted block at the
+    /// start of the input, ready for a question under it. Nothing is sent.
+    func insertQuotedSelection(_ text: String) {
+        let quote = QuotedBlock.make(text)
+        input = input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? quote : quote + input
+    }
+
     func newChat() {
+        hideSelectionChip()
         task?.cancel()
         task = nil
         runID += 1

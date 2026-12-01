@@ -61,6 +61,8 @@ enum SelectionAction: Equatable, Sendable {
     @ObservationIgnored private let defaultModel: () -> ClaudeModel
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored var closePanel: () -> Void = {}
+    /// "Open in chat" (2.5): moves the selection into the chat panel as a quoted block.
+    @ObservationIgnored var openInChat: (String) -> Void = { _ in }
     @ObservationIgnored private var focusedAtOpen: AXUIElement?
 
     init(client: AnthropicClient, context: AppContext, defaultModel: @escaping () -> ClaudeModel) {
@@ -157,80 +159,14 @@ enum SelectionAction: Equatable, Sendable {
         }
     }
 
+    func moveToChat() {
+        guard let text = selection?.text else { return }
+        cancelAll()
+        openInChat(text)
+    }
+
     func cancelAll() {
         task?.cancel()
         task = nil
-    }
-}
-
-struct SelectionView: View {
-    @Bindable var model: SelectionModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            switch model.phase {
-            case .unavailable(let message):
-                Text(message).fixedSize(horizontal: false, vertical: true)
-                if model.offerClipboard {
-                    Button("Use Clipboard Text Instead") { model.useClipboard() }
-                }
-            default:
-                if !model.hasKey {
-                    Text("Add an Anthropic API key in Settings to use Claude.").foregroundStyle(.secondary)
-                }
-                Text(model.preview).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                actions
-                if model.phase != .choosing { resultView }
-            }
-        }
-        .padding(12)
-        .frame(width: 420)
-        .frame(minHeight: 120)
-    }
-
-    private var actions: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                ForEach(SelectionAction.quickActions, id: \.title) { action in
-                    Button(action.title) { model.run(action) }
-                }
-                Button("Ask…") { model.isAsking = true }
-            }
-            .disabled(!model.hasKey || model.phase == .streaming)
-            if model.isAsking {
-                HStack {
-                    TextField("Ask about the selection", text: $model.askText)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { model.run(.ask(model.askText)) }
-                    Button("Ask") { model.run(.ask(model.askText)) }
-                        .disabled(model.askText.trimmingCharacters(in: .whitespaces).isEmpty || model.phase == .streaming)
-                }
-            }
-        }
-        .controlSize(.small)
-    }
-
-    @ViewBuilder private var resultView: some View {
-        Divider()
-        ScrollView {
-            Text(model.result.isEmpty && model.phase == .streaming ? "…" : model.result)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(minHeight: 60, maxHeight: 260)
-        if case .failed(let message) = model.phase {
-            Text(message).foregroundStyle(.red).font(.callout)
-        }
-        HStack {
-            if let status = model.status { Text(status).font(.caption).foregroundStyle(.secondary) }
-            Spacer()
-            if model.phase == .streaming {
-                Button("Stop") { model.stop() }
-            } else {
-                Button("Copy") { model.copy() }.disabled(model.result.isEmpty)
-                Button("Replace") { model.replace() }.disabled(model.result.isEmpty)
-            }
-        }
-        .controlSize(.small)
     }
 }

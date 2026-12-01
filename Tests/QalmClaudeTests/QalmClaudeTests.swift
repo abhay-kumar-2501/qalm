@@ -116,7 +116,7 @@ import QalmCore
         #expect(body["fallbacks"] == "default")
         #expect(body["cache_control"] == ["type": "ephemeral"])
         #expect(body["tools"]?.arrayValue?.compactMap { $0["name"]?.stringValue }
-                == ["open_app", "open_file", "search_files", "read_clipboard", "write_clipboard", "run_shortcut", "create_note"])
+                == ["open_app", "open_file", "search_files", "read_clipboard", "write_clipboard", "run_shortcut", "create_note", "read_telemetry"])
         for key in ["temperature", "top_p", "top_k", "tool_choice", "budget_tokens"] { #expect(body[key] == nil) }
     }
 
@@ -604,10 +604,9 @@ import QalmCore
     @MainActor @Test func featureDeclaresHotkeysAndAskProvider() {
         let env = TestEnvironment(key: nil)
         let feature = ClaudeFeature(context: env.context)
-        #expect(env.hotkeys.declared.map(\.id) == ["claude.chat", "claude.selection"])
-        #expect(env.hotkeys.declared.map { $0.defaultCombo } == [
-            KeyCombo(keyCode: 8, modifiers: [.control, .option, .command]),
-            KeyCombo(keyCode: 0, modifiers: [.control, .option, .command])])
+        #expect(env.hotkeys.declared.map(\.id) == ["claude.invoke", "claude.chat", "claude.selection"])
+        // One key for Claude (2.1, 2.5): chat and selection keep their IDs with no default binding.
+        #expect(env.hotkeys.declared.map { $0.defaultCombo } == [KeyCombo(keyCode: 0, modifiers: [.control, .option]), nil, nil])
         #expect(feature.menuItems().map(\.title) == ["Claude Chat"])
         #expect(ClaudeFeature.modelKey.name == "claude.model")
         #expect(ClaudeFeature.modelKey.defaultValue == "claude-opus-5-5")
