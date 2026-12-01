@@ -41,7 +41,7 @@ public enum SystemShortcutTable {
     /// Carbon `kEventKeyModifierFnMask`.
     public static let functionKeyFlag: UInt32 = 0x20000
 
-    /// Combos Avionics never accepts, even when the system would allow them (section 4.2 "Never used").
+    /// Combos qalm never accepts, even when the system would allow them (section 4.2 "Never used").
     public static let reservedCombos: [(combo: KeyCombo, name: String)] = {
         func k(_ code: UInt32, _ mods: ModifierSet) -> KeyCombo { KeyCombo(keyCode: code, modifiers: mods) }
         var list: [(KeyCombo, String)] = [

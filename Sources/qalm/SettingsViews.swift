@@ -61,7 +61,7 @@ struct GeneralPane: View {
                               grant: { permissions.request(.accessibility) },
                               openSettings: { permissions.openSettings(.accessibility) })
                 PermissionRow(title: "Screen Recording",
-                              detail: "Only for sending a screenshot to Claude. macOS may ask you to reopen Avionics after granting it.",
+                              detail: "Only for sending a screenshot to Claude. macOS may ask you to reopen qalm after granting it.",
                               granted: permissions.screenRecording,
                               optional: true,
                               grant: { permissions.request(.screenRecording) },
@@ -93,7 +93,7 @@ struct ShortcutsPane: View {
                 ExclusionList(settings: env.context.settings)
             }
             Section {
-                Text("Click a shortcut, then press the new combination. Delete clears it, Esc cancels. Avionics refuses shortcuts macOS or another Avionics shortcut already uses, and keeps the old one.")
+                Text("Click a shortcut, then press the new combination. Delete clears it, Esc cancels. qalm refuses shortcuts macOS or another qalm shortcut already uses, and keeps the old one.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -137,7 +137,7 @@ struct ClaudePane: View {
             }
             Section("Selected text") {
                 SettingToggle(title: "Use the clipboard to read selected text when Accessibility cannot",
-                              detail: "Off by default. When on, Avionics briefly presses ⌘C, then restores your clipboard exactly; clipboard history does not record it.",
+                              detail: "Off by default. When on, qalm briefly presses ⌘C, then restores your clipboard exactly; clipboard history does not record it.",
                               key: .claudeCopyFallback, settings: env.context.settings)
             }
             if let featureView {
@@ -159,20 +159,20 @@ struct AboutPane: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("Avionics", value: version)
+                LabeledContent("qalm", value: version)
             }
-            Section("Where Avionics keeps things") {
-                LabeledContent("Settings and history", value: "~/Library/Application Support/Avionics/")
-                LabeledContent("API key", value: "Login Keychain, service dev.avionics.Avionics")
+            Section("Where qalm keeps things") {
+                LabeledContent("Settings and history", value: "~/Library/Application Support/qalm/")
+                LabeledContent("API key", value: "Login Keychain, service dev.qalm.qalm")
                 Button("Reveal Data Folder") { Self.revealDataFolder() }
             }
             Section("Complete removal") {
                 Text("""
-                1. Quit Avionics and turn off Open at login (General tab).
-                2. Delete Avionics.app.
-                3. Delete the Keychain item: security delete-generic-password -s dev.avionics.Avionics
-                4. Delete the folder ~/Library/Application Support/Avionics
-                5. Optional: tccutil reset All dev.avionics.Avionics to clear the permission entries.
+                1. Quit qalm and turn off Open at login (General tab).
+                2. Delete qalm.app.
+                3. Delete the Keychain item: security delete-generic-password -s dev.qalm.qalm
+                4. Delete the folder ~/Library/Application Support/qalm
+                5. Optional: tccutil reset All dev.qalm.qalm to clear the permission entries.
                 """)
                 .font(.callout)
                 .textSelection(.enabled)

@@ -186,7 +186,7 @@ enum LiveQueryParser {
     }
 }
 
-/// `~/Library/Application Support/Avionics/live-queries.json`, written atomically on every change.
+/// `~/Library/Application Support/qalm/live-queries.json`, written atomically on every change.
 @MainActor @Observable final class LiveQueryStore {
     private(set) var queries: [LiveQuery] = []
     private(set) var lastError: String?

@@ -32,7 +32,7 @@ public enum HotkeyConflict: Equatable, Sendable {
         case .reservedBySystem(let name): return "Reserved: \(name)"
         case .systemShortcutEnabled(let name?): return "Used by a macOS shortcut: \(name)"
         case .systemShortcutEnabled(nil): return "Used by an enabled macOS keyboard shortcut"
-        case .duplicateInQalm(let id): return "Already used by Avionics (\(id.rawValue))"
+        case .duplicateInQalm(let id): return "Already used by qalm (\(id.rawValue))"
         case .registrationFailed(let status):
             return "macOS refused the shortcut (error \(status)); another app may be using it"
         }

@@ -129,7 +129,7 @@ struct LoginItemToggle: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Toggle("Open Avionics at login", isOn: Binding(get: { model.isOn }, set: { model.setEnabled($0) }))
+            Toggle("Open qalm at login", isOn: Binding(get: { model.isOn }, set: { model.setEnabled($0) }))
             if model.status == .requiresApproval {
                 HStack {
                     Text("Waiting for approval in System Settings > General > Login Items.")
@@ -189,7 +189,7 @@ struct ShortcutRow: View {
     }
 }
 
-/// Apps in which every Avionics hotkey is released.
+/// Apps in which every qalm hotkey is released.
 struct ExclusionList: View {
     let settings: any SettingsStoring
     @State private var bundleIDs: [String]
@@ -201,7 +201,7 @@ struct ExclusionList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("While one of these apps is in front, Avionics releases all its shortcuts so the app keeps them. Useful for Emacs-style terminals and editors.")
+            Text("While one of these apps is in front, qalm releases all its shortcuts so the app keeps them. Useful for Emacs-style terminals and editors.")
                 .font(.caption).foregroundStyle(.secondary)
             if bundleIDs.isEmpty {
                 Text("No excluded apps.").foregroundStyle(.secondary)

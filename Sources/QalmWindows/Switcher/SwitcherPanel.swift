@@ -3,7 +3,7 @@ import QalmCore
 import SwiftUI
 
 /// Shows the switcher in a centred, non-activating `FloatingPanel`. While the panel is visible
-/// it installs a *local* event monitor (events for Avionics' own windows only) for `keyDown` and
+/// it installs a *local* event monitor (events for qalm' own windows only) for `keyDown` and
 /// `flagsChanged`; the monitor is removed when the panel hides.
 @MainActor final class SwitcherPanelPresenter: SwitcherPresenting {
     static let width: CGFloat = 560

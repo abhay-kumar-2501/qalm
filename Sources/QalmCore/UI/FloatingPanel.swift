@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Base class for Avionics' floating, non-activating panels (chat, selection popover, switcher,
-/// clipboard history). It can become key (so text fields work) without activating Avionics, so the
+/// Base class for qalm' floating, non-activating panels (chat, selection popover, switcher,
+/// clipboard history). It can become key (so text fields work) without activating qalm, so the
 /// user's app stays frontmost. Esc closes it; it optionally closes when it loses key status.
 ///
 /// Usage:
@@ -119,7 +119,7 @@ public enum PanelChrome: Sendable, Equatable { case hud, system }
     /// The chrome of the content set last.
     public private(set) var currentChrome: PanelChrome?
 
-    /// Positions, shows and makes the panel key without activating Avionics.
+    /// Positions, shows and makes the panel key without activating qalm.
     public func show(_ placement: Placement = .centeredOnMouseScreen) {
         position(placement)
         makeKeyAndOrderFront(nil)

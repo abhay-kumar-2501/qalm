@@ -42,12 +42,12 @@ public struct HUDScanlines: View {
     }
 }
 
-/// The header strip (spec 5.6): brand mark, `AVIONICS//TITLE` in label style, an optional state
+/// The header strip (spec 5.6): brand mark, `qalm//TITLE` in label style, an optional state
 /// chip and right-aligned captions (clock, uptime). 32 pt tall, with scanlines when enabled
 /// and a hairline divider under it.
 public struct HUDHeader: View {
     public static let height: CGFloat = 32
-    public static let prefix = "AVIONICS//"
+    public static let prefix = "qalm//"
 
     public var title: String
     public var stateChip: HUDStateChip?
@@ -60,7 +60,7 @@ public struct HUDHeader: View {
         self.captions = captions
     }
 
-    /// `displayTitle("Telemetry")` is `AVIONICS//TELEMETRY`.
+    /// `displayTitle("Telemetry")` is `qalm//TELEMETRY`.
     public static func displayTitle(_ title: String) -> String { prefix + HUDFormat.label(title) }
 
     public var body: some View {

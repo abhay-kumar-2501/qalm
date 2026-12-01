@@ -61,9 +61,9 @@ struct OnboardingView: View {
 
     private var welcome: some View {
         VStack(alignment: .leading, spacing: 12) {
-            heading("Welcome to Avionics", symbol: "command.square")
-            Text("Avionics adds four things to your Mac: a command bar, Claude, keyboard window snapping with a window switcher, and clipboard history.")
-            Text("It lives in the menu bar, changes no macOS setting, and replaces nothing built in. ⌘Tab, ⌘Space, Mission Control and macOS window tiling keep working as they do now. Every feature has its own switch in Settings, and quitting Avionics releases all its shortcuts.")
+            heading("Welcome to qalm", symbol: "command.square")
+            Text("qalm adds four things to your Mac: a command bar, Claude, keyboard window snapping with a window switcher, and clipboard history.")
+            Text("It lives in the menu bar, changes no macOS setting, and replaces nothing built in. ⌘Tab, ⌘Space, Mission Control and macOS window tiling keep working as they do now. Every feature has its own switch in Settings, and quitting qalm releases all its shortcuts.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -73,7 +73,7 @@ struct OnboardingView: View {
             heading("Accessibility", symbol: "accessibility")
             Text("Window snapping, the window switcher, pasting from clipboard history and Claude, and reading selected text all need Accessibility access. Without it those actions do nothing; everything else still works.")
             PermissionRow(title: "Accessibility",
-                          detail: "Turn Avionics on in System Settings > Privacy & Security > Accessibility. This page updates by itself.",
+                          detail: "Turn qalm on in System Settings > Privacy & Security > Accessibility. This page updates by itself.",
                           granted: permissions.accessibility,
                           grant: { permissions.request(.accessibility) },
                           openSettings: { permissions.openSettings(.accessibility) })
@@ -83,9 +83,9 @@ struct OnboardingView: View {
     private var screenRecording: some View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Screen Recording", symbol: "rectangle.dashed.badge.record")
-            Text("Optional. Only needed if you want to send a screenshot along with a message to Claude. Avionics never captures the screen by itself.")
+            Text("Optional. Only needed if you want to send a screenshot along with a message to Claude. qalm never captures the screen by itself.")
             PermissionRow(title: "Screen Recording",
-                          detail: "macOS may ask you to reopen Avionics after you allow it.",
+                          detail: "macOS may ask you to reopen qalm after you allow it.",
                           granted: permissions.screenRecording,
                           optional: true,
                           grant: { permissions.request(.screenRecording) },
@@ -132,8 +132,8 @@ struct OnboardingView: View {
     private var cockpit: some View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Your cockpit", symbol: "gauge.with.dots.needle.67percent")
-            Text("Avionics can show your Mac's instruments: an Island around the notch, readouts in the menu bar and a telemetry dashboard. Each has its own switch in Settings.")
-            Text("Some readings come from undocumented sensors. Avionics only reads them; an update to macOS can break individual readings, and Avionics hides any that fail.")
+            Text("qalm can show your Mac's instruments: an Island around the notch, readouts in the menu bar and a telemetry dashboard. Each has its own switch in Settings.")
+            Text("Some readings come from undocumented sensors. qalm only reads them; an update to macOS can break individual readings, and qalm hides any that fail.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -141,9 +141,9 @@ struct OnboardingView: View {
     private var launchAtLogin: some View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Open at login", symbol: "power")
-            Text("Off by default. Turn it on to have Avionics start when you log in. It shows in System Settings > General > Login Items, and you can remove it there too.")
+            Text("Off by default. Turn it on to have qalm start when you log in. It shows in System Settings > General > Login Items, and you can remove it there too.")
             LoginItemToggle(model: loginItem)
-            Text("Avionics is ready. Look for the icon in the menu bar.").foregroundStyle(.secondary)
+            Text("qalm is ready. Look for the icon in the menu bar.").foregroundStyle(.secondary)
         }
     }
 }

@@ -1,6 +1,6 @@
 import Foundation
 
-/// The two models Avionics uses. Ids come from the Claude API model table (no date suffixes).
+/// The two models qalm uses. Ids come from the Claude API model table (no date suffixes).
 public enum ClaudeModel: String, Codable, Sendable, CaseIterable, Identifiable {
     case opus = "claude-opus-5-5"
     case haiku = "claude-haiku-5-5"

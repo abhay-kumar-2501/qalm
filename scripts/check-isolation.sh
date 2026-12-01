@@ -1,5 +1,5 @@
 #!/bin/sh
-# Isolation checks for Avionics (docs/V2-SPEC.md section 13, rules C4 and C11).
+# Isolation checks for qalm (docs/V2-SPEC.md section 13, rules C4 and C11).
 #
 #   scripts/check-isolation.sh              scan Sources/ of this repo
 #   scripts/check-isolation.sh --root DIR   scan DIR/Sources instead

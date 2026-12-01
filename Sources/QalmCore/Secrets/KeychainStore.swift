@@ -10,9 +10,9 @@ public struct KeychainError: Error, Equatable, Sendable, CustomStringConvertible
     }
 }
 
-/// Generic passwords in the login Keychain, service `dev.avionics.Avionics`.
+/// Generic passwords in the login Keychain, service `dev.qalm.qalm`.
 public struct KeychainStore: SecretStoring {
-    public static let defaultService = "dev.avionics.Avionics"
+    public static let defaultService = "dev.qalm.qalm"
     /// Account under which the Anthropic API key is stored.
     public static let anthropicAPIKeyAccount = "anthropic-api-key"
 

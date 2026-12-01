@@ -61,7 +61,7 @@ public enum HotkeyMigration {
 
 /// The Settings > Shortcuts presets (spec 2.8 step 6). Choosing one replaces all overrides.
 public enum HotkeyPreset: String, Sendable, CaseIterable, Identifiable {
-    /// "Avionics v2 (⌃⌥ + key)": no overrides, every hotkey on its v2 default.
+    /// "qalm v2 (⌃⌥ + key)": no overrides, every hotkey on its v2 default.
     case v2
     /// "v1 layout": the v1 defaults as explicit overrides; new hotkeys whose default collides with
     /// a v1 key are unbound (so ⌃⌥D stays first third and `telemetry.dashboard` has no key).
@@ -71,7 +71,7 @@ public enum HotkeyPreset: String, Sendable, CaseIterable, Identifiable {
 
     public var title: String {
         switch self {
-        case .v2: "Avionics v2 (⌃⌥ + key)"
+        case .v2: "qalm v2 (⌃⌥ + key)"
         case .v1Legacy: "v1 layout"
         }
     }

@@ -96,7 +96,7 @@ import Testing
     // MARK: Header, brand, ticks
 
     @Test func headerTitle() {
-        #expect(HUDHeader.displayTitle("Telemetry") == "AVIONICS//TELEMETRY")
+        #expect(HUDHeader.displayTitle("Telemetry") == "qalm//TELEMETRY")
         #expect(HUDStateChip.system(.normal).text == "SYS NORMAL")
     }
 

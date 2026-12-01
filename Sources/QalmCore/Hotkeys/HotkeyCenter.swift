@@ -23,7 +23,7 @@ public extension SettingKey where Value == [String: [String]] {
     }
 }
 
-/// Registers Avionics' global hotkeys with Carbon and runs the clash check of section 4.3.
+/// Registers qalm' global hotkeys with Carbon and runs the clash check of section 4.3.
 ///
 /// Feature enablement comes from the `feature.<id>.enabled` settings, which the centre
 /// observes: disabling a feature unregisters its hotkeys at once. Bindings are re-validated at

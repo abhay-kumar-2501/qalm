@@ -1,6 +1,6 @@
 import Foundation
 
-/// Lets features tell the clipboard monitor which pasteboard writes are Avionics' own.
+/// Lets features tell the clipboard monitor which pasteboard writes are qalm' own.
 ///
 /// Usage after writing: `context.pasteboardGuard.markOwnWrite(changeCount: NSPasteboard.general.changeCount)`.
 /// (`clearContents()` and the write each bump the change count; mark the final value.)

@@ -66,7 +66,7 @@ enum SelectionFailure: Error, Equatable {
     enum ReplaceResult: Equatable { case replacedInPlace, pasted, failed(String) }
 
     /// Sets `kAXSelectedTextAttribute` when it is settable; otherwise writes the pasteboard
-    /// (marked as Avionics' own write) and posts ⌘V. Call only from a user click, after Avionics' panel
+    /// (marked as qalm' own write) and posts ⌘V. Call only from a user click, after qalm' panel
     /// has been closed so the target app's window is key again.
     static func replace(_ selection: CapturedSelection, with text: String, context: AppContext) async -> ReplaceResult {
         if let element = selection.element {
@@ -93,7 +93,7 @@ enum SelectionFailure: Error, Equatable {
 
 /// The ⌘C selection fallback (`claude.copyFallback`, default off). Snapshots every item and type
 /// on the general pasteboard, posts ⌘C, waits up to 300 ms, reads the string, then restores the
-/// snapshot and marks the restore as Avionics' own write. Clipboard recording is suspended throughout.
+/// snapshot and marks the restore as qalm' own write. Clipboard recording is suspended throughout.
 @MainActor enum CopyFallback {
     static let maxSnapshotBytes = 20 * 1024 * 1024
     static let promiseTypes: Set<String> = ["com.apple.NSFilePromiseItemMetaData", "com.apple.pasteboard.promised-file-url",

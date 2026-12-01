@@ -45,7 +45,7 @@ struct SwitcherCallbacks {
 /// The per-window switcher on ⌃⌥Tab / ⌃⌥⇧Tab.
 ///
 /// Each press arrives through the registered Carbon hotkeys. Release of the modifiers is seen
-/// only by Avionics' own key panel, through a local `flagsChanged` monitor; there is no event tap
+/// only by qalm' own key panel, through a local `flagsChanged` monitor; there is no event tap
 /// and no global monitor. If the modifiers are already up when the panel appears, it stays open
 /// until Return, Esc or a click.
 @MainActor final class WindowSwitcher {

@@ -25,7 +25,7 @@ public struct ConfirmationRequest: Sendable {
 
 /// `NSAlert`-based confirmation. Cancel answers Return and Esc; the confirm button answers a
 /// click or ⌘Return, for every style. The detail is shown verbatim in a scrollable, read-only,
-/// selectable text view. Avionics is activated for the alert and the previously frontmost app is
+/// selectable text view. qalm is activated for the alert and the previously frontmost app is
 /// reactivated afterwards.
 @MainActor public final class ConfirmationPresenter: ConfirmationPresenting {
     public init() {}

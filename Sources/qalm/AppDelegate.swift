@@ -80,7 +80,7 @@ import UserNotifications
         #endif
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.setAccessibilityLabel("Avionics")
+        item.button?.setAccessibilityLabel("qalm")
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
@@ -172,8 +172,8 @@ import UserNotifications
         guard let button = statusItem?.button else { return }
         let conflicted = conflictCount > 0
         let name = conflicted ? "exclamationmark.triangle.fill" : "command.square"
-        button.image = NSImage(systemSymbolName: name, accessibilityDescription: conflicted ? "Avionics, shortcut conflicts" : "Avionics")
-        button.toolTip = conflicted ? "Avionics: \(conflictCount) shortcut conflict\(conflictCount == 1 ? "" : "s")" : "Avionics"
+        button.image = NSImage(systemSymbolName: name, accessibilityDescription: conflicted ? "qalm, shortcut conflicts" : "qalm")
+        button.toolTip = conflicted ? "qalm: \(conflictCount) shortcut conflict\(conflictCount == 1 ? "" : "s")" : "qalm"
     }
 
     /// Rebuilt every time it opens, so feature items and warnings are always current.
@@ -211,7 +211,7 @@ import UserNotifications
         #if DEBUG
         menu.addItem(item("Diagnostics", #selector(openDiagnostics)))
         #endif
-        let quit = NSMenuItem(title: "Quit Avionics", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quit = NSMenuItem(title: "Quit qalm", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
     }
 
@@ -239,9 +239,9 @@ import UserNotifications
         Task { @MainActor in
             guard (try? await center.requestAuthorization(options: [.alert])) == true else { return }
             let content = UNMutableNotificationContent()
-            content.title = "Avionics: shortcut conflict"
+            content.title = "qalm: shortcut conflict"
             content.body = "\(count) shortcut\(count == 1 ? " is" : "s are") switched off because something else on this Mac uses \(count == 1 ? "it" : "them"). Open Settings > Shortcuts from the menu bar."
-            try? await center.add(UNNotificationRequest(identifier: "avionics.conflicts", content: content, trigger: nil))
+            try? await center.add(UNNotificationRequest(identifier: "qalm.conflicts", content: content, trigger: nil))
         }
     }
 }

@@ -1,8 +1,8 @@
 import Foundation
 
-/// Count of repeating timers Avionics has scheduled and not yet invalidated (spec section 7: the
-/// Diagnostics window shows it). Every `Timer` in Avionics goes through `schedule`/`invalidate` so
-/// the count stays accurate. Main-actor only, like every Avionics timer.
+/// Count of repeating timers qalm has scheduled and not yet invalidated (spec section 7: the
+/// Diagnostics window shows it). Every `Timer` in qalm goes through `schedule`/`invalidate` so
+/// the count stays accurate. Main-actor only, like every qalm timer.
 @MainActor public enum ActiveTimers {
     public private(set) static var count = 0
 

@@ -254,7 +254,7 @@ struct WriteClipboardTool: ClaudeTool {
 }
 
 @MainActor enum PasteboardWriter {
-    /// Writes plain text and marks the resulting change count as Avionics' own write.
+    /// Writes plain text and marks the resulting change count as qalm' own write.
     static func write(_ text: String, guard pasteboardGuard: PasteboardGuard, pasteboard: NSPasteboard = .general) {
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
@@ -293,11 +293,11 @@ struct RunShortcutTool: ClaudeTool {
     nonisolated static func runShortcut(name: String, input: String?) -> ToolOutput {
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory
-        let outURL = tmp.appendingPathComponent("Avionics-shortcut-out-\(UUID().uuidString).txt")
+        let outURL = tmp.appendingPathComponent("qalm-shortcut-out-\(UUID().uuidString).txt")
         var args = ["run", name, "--output-path", outURL.path, "--output-type", "public.plain-text"]
         var inURL: URL?
         if let input {
-            let url = tmp.appendingPathComponent("Avionics-shortcut-in-\(UUID().uuidString).txt")
+            let url = tmp.appendingPathComponent("qalm-shortcut-in-\(UUID().uuidString).txt")
             do { try Data(input.utf8).write(to: url, options: .atomic) } catch { return .error("Could not prepare the input.") }
             inURL = url
             args += ["--input-path", url.path]
@@ -387,7 +387,7 @@ struct CreateNoteTool: ClaudeTool {
         if let errorInfo {
             let number = errorInfo[NSAppleScript.errorNumber] as? Int ?? 0
             if number == -1743 {
-                return .error("Avionics is not allowed to control Notes. The user can allow it in System Settings > Privacy & Security > Automation.")
+                return .error("qalm is not allowed to control Notes. The user can allow it in System Settings > Privacy & Security > Automation.")
             }
             return .error("Notes reported an error (\(number)).")
         }

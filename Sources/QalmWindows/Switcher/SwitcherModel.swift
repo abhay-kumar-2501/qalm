@@ -35,7 +35,7 @@ enum SwitcherOrdering {
     ///
     /// On-screen windows come first in z-order: each CG window is matched to an unused AX window
     /// of the same process whose frame matches within `tolerance` (minimized windows never
-    /// match). CG windows without an AX match are dropped, since Avionics cannot act on them. The
+    /// match). CG windows without an AX match are dropped, since qalm cannot act on them. The
     /// remaining AX windows (other Spaces, minimized, hidden apps) follow, grouped by app: apps
     /// seen on screen first, in z-order, then the others in `appOrder`, then anything left. Within
     /// a group the app's own AX order is kept.

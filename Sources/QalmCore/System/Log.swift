@@ -1,12 +1,12 @@
 import Foundation
 import os
 
-/// Thin `os.Logger` wrapper, subsystem `dev.avionics.Avionics`.
+/// Thin `os.Logger` wrapper, subsystem `dev.qalm.qalm`.
 ///
 /// Messages are logged as public so they are readable in Console. Never pass clipboard
 /// contents, selected text, prompts, model output or API keys to it.
 public struct Log: Sendable {
-    public static let subsystem = "dev.avionics.Avionics"
+    public static let subsystem = "dev.qalm.qalm"
 
     public init() {}
 

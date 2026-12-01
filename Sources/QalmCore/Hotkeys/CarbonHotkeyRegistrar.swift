@@ -17,8 +17,8 @@ import Carbon
     public var onPressed: (@MainActor (UInt32) -> Void)?
     private var refs: [UInt32: EventHotKeyRef] = [:]
     private var handlerRef: EventHandlerRef?
-    /// 'AVIO'
-    private nonisolated static let signature: OSType = 0x4156_494F
+    /// 'QALM'
+    private nonisolated static let signature: OSType = 0x5141_4C4D
 
     public init() {}
 
