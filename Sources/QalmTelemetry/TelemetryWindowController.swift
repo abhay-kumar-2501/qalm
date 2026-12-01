@@ -23,7 +23,7 @@ public extension SettingKey where Value == [Double] {
 /// Owns the dashboard panel (spec 7.1): 960 × 620 pt, resizable down to 760 × 480, non-activating,
 /// stays up while the user works. Closing cancels every subscription and releases the SwiftUI tree.
 @MainActor final class TelemetryWindowController {
-    static let defaultSize = NSSize(width: 960, height: 620)
+    static let defaultSize = NSSize(width: 1040, height: 680)
     static let minimumSize = NSSize(width: 760, height: 480)
     /// Covered for this long before the hub drops to `ambient` (spec 7.6).
     static let coveredDelay: Duration = .seconds(2)

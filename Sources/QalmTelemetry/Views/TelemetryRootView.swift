@@ -1,35 +1,55 @@
 import QalmCore
 import SwiftUI
 
-/// The whole dashboard window content (spec 7.1): header, a 72 pt page rail, the page, and a
-/// 280 pt inspector, with the status line below.
+/// The whole dashboard window content (spec 1, 3): the 44 pt toolbar row, the sidebar (or the
+/// 72 pt rail below 980 pt), the page, and the inspector (a column, or an overlay below 860 pt),
+/// with the footer below.
 struct TelemetryRootView: View {
     @Bindable var model: TelemetryModel
     @FocusState private var rootFocused: Bool
     @FocusState private var filterFocused: Bool
+    @State private var windowWidth: CGFloat = 1040
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        NativePanel(
-            title: "Telemetry", badge: .system(model.systemState),
-            captions: [model.hostCaption, model.uptimeCaption, model.clockCaption].compactMap { $0 }.filter { !$0.isEmpty },
-            footer: PanelFooter(context: model.toast ?? model.statusContext, keyHints: Self.keyHints)
-        ) {
-            HStack(spacing: 0) {
-                RailView(model: model)
+        let overlayInspector = TelemetryColumns.inspectorOverlays(windowWidth: windowWidth)
+        NativePanel(footer: PanelFooter(context: model.footerContext, keyHints: Self.keyHints)) {
+            VStack(spacing: 0) {
+                toolbar
                 Divider()
-                VStack(spacing: 0) {
-                    filterBar
-                    PageView(model: model)
-                }
-                if model.inspectorVisible {
+                HStack(spacing: 0) {
+                    if TelemetryColumns.showsFullSidebar(windowWidth: windowWidth) {
+                        SidebarView(model: model)
+                    } else {
+                        RailView(model: model)
+                    }
                     Divider()
-                    InspectorView(model: model)
+                    Group {
+                        if model.viewMode == .table { MetricTable(model: model) } else { PageView(model: model) }
+                    }
+                        .id(model.page)
+                        .transition(.opacity)
+                    if model.inspectorVisible && !overlayInspector {
+                        Divider()
+                        InspectorView(model: model)
+                    }
+                }
+                .animation(reduceMotion ? nil : Instrument.page, value: model.page)
+                .overlay(alignment: .trailing) {
+                    if model.inspectorVisible && overlayInspector {
+                        InspectorView(model: model)
+                            .nativeGlass(cornerRadius: NativeMetrics.cardCornerRadius)
+                            .padding(6)
+                    }
                 }
             }
             .overlay {
                 if model.exportPresented { ExportOverlay(model: model) }
             }
         }
+        .environment(\.instrumentMotion, InstrumentMotion(allowed: model.instrumentsMayAnimate,
+                                                          lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
         .background { shortcuts }
         .focusable()
         .focused($rootFocused)
@@ -44,6 +64,8 @@ struct TelemetryRootView: View {
         .onAppear {
             rootFocused = true
             model.focusFilter = { filterFocused = true }
+            // Below 860 pt the inspector overlays the page, so it starts hidden (spec 1).
+            if TelemetryColumns.inspectorOverlays(windowWidth: windowWidth) { model.inspectorVisible = false }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Telemetry dashboard")
@@ -56,20 +78,45 @@ struct TelemetryRootView: View {
         KeyHint(keys: ["⌘", "E"], action: "Export"),
     ]
 
-    private var filterBar: some View {
+    /// The 44 pt toolbar row (spec 3.1): title and system badge, then the view-mode
+    /// picker, the filter, freeze and export controls.
+    private var toolbar: some View {
         HStack(spacing: 8) {
+            Text("Telemetry").font(.headline).lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            let badge = PanelBadge.system(model.systemState)
+            StatusBadge(badge.text, state: badge.state)
+            Spacer(minLength: 8)
+            Picker("View", selection: $model.viewMode) {
+                ForEach(TelemetryViewMode.allCases) { Label($0.title, systemImage: $0.systemImage).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
+            .help("Instruments or table (⌘T)")
             TextField("Filter metrics", text: Binding(get: { model.filter }, set: { model.setFilter($0) }))
                 .textFieldStyle(.roundedBorder)
+                .frame(width: 180)
                 .focused($filterFocused)
                 .onSubmit { rootFocused = true }
                 .accessibilityLabel("Filter metrics by name")
-            if model.isFrozen { TagLabel("Frozen", tint: .muted) }
-            Text(model.page.title).font(.caption).foregroundStyle(.secondary)
+            Toggle(isOn: Binding(get: { model.isFrozen }, set: { _ in model.toggleFreeze() })) {
+                Image(systemName: model.isFrozen ? "play.fill" : "pause.fill")
+            }
+            .toggleStyle(.button)
+            .help(model.isFrozen ? "Resume live values (Space)" : "Freeze the display (Space)")
+            .accessibilityLabel(model.isFrozen ? "Resume" : "Freeze")
+            Button { model.exportPresented = true } label: {
+                Image(systemName: "square.and.arrow.up")
+            }
+            .help("Export snapshot (⌘E)")
+            .accessibilityLabel("Export snapshot")
         }
+        .controlSize(.small)
         .padding(.horizontal, NativeMetrics.padding)
-        .padding(.top, 8)
+        .frame(height: 44)
     }
-
     // MARK: Keys
 
     private func handleSpace() -> KeyPress.Result {
@@ -105,6 +152,7 @@ struct TelemetryRootView: View {
             Button("Filter") { model.focusFilter() }.keyboardShortcut("f", modifiers: .command)
             Button("Export") { model.exportPresented = true }.keyboardShortcut("e", modifiers: .command)
             Button("Inspector") { model.toggleInspector() }.keyboardShortcut("i", modifiers: .command)
+            Button("Table") { model.toggleViewMode() }.keyboardShortcut("t", modifiers: .command)
         }
         .opacity(0)
         .frame(width: 0, height: 0)

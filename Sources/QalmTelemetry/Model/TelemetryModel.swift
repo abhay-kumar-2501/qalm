@@ -47,6 +47,8 @@ import QalmCore
     /// "Tell me at 80%" (off by default) and its level, kept in settings.
     public var advisorNotify: Bool { didSet { settings.set(.advisorNotify, advisorNotify) } }
     public var advisorLevel: Int { didSet { settings.set(.advisorLevel, advisorLevel) } }
+    /// Instruments or Table (⌘T), kept in `telemetry.viewMode` (spec 3.1, 4.15).
+    public var viewMode: TelemetryViewMode { didSet { if viewMode != oldValue { settings.set(.telemetryViewMode, viewMode) } } }
 
     private let settings: any SettingsStoring
     private let pasteboard: any PasteboardWriting
@@ -71,6 +73,7 @@ import QalmCore
         self.settings = settings
         advisorNotify = settings.get(.advisorNotify)
         advisorLevel = settings.get(.advisorLevel)
+        viewMode = settings.get(.telemetryViewMode)
         self.pasteboard = pasteboard
         self.displayModes = displayModes
         self.spec = spec
@@ -116,13 +119,25 @@ import QalmCore
 
     // MARK: Pages and content
 
+    /// The page's tiles: its sections without what the hero draws.
     public var sections: [PageSection] {
-        PageContent.sections(page: page, catalog: catalog, filter: filter)
+        PageContent.tileSections(page: page, catalog: catalog, filter: filter)
     }
 
-    /// Everything on screen, in reticle order.
+    /// Everything selectable on screen, in reticle order: the hero's metrics, then the tiles.
     public var reticleIDs: [MetricID] {
+        PageContent.reticleIDs(page: page, catalog: catalog, filter: filter)
+    }
+
+    /// Everything the page subscribes to (what it draws, including the hero's other-category metrics).
+    public var subscribedIDs: [MetricID] {
         PageContent.ids(page: page, catalog: catalog, filter: filter)
+    }
+
+    /// The sidebar's glance metrics that exist, received passively (spec 3.2: no demand).
+    public var glanceIDs: [MetricID] {
+        let present = Set(catalog.map(\.id))
+        return TelemetryPage.all.compactMap { TelemetryLayout.glanceIDs[$0] }.filter { present.contains($0) }
     }
 
     public func hasData(_ page: TelemetryPage) -> Bool {
@@ -156,7 +171,9 @@ import QalmCore
     }
 
     private func resubscribe() {
-        sampler.show(visible: reticleIDs)
+        var seen = Set<MetricID>()
+        let visible = (reticleIDs + subscribedIDs).filter { seen.insert($0).inserted }
+        sampler.show(visible: visible, passive: glanceIDs)
     }
 
     // MARK: Selection and the reticle
@@ -164,11 +181,41 @@ import QalmCore
     public func moveReticle(_ direction: Reticle.Direction) {
         let ids = reticleIDs
         let current = selection.flatMap { ids.firstIndex(of: $0) }
+        // A table is one column: up and down move one row.
+        let columns = viewMode == .table ? 1 : columns
         guard let next = Reticle.move(from: current, count: ids.count, columns: columns, direction) else { return }
         selection = ids[next]
     }
 
     public func select(_ id: MetricID?) { selection = id }
+
+    // MARK: View mode and navigation (spec 3.1, 4.15, 7)
+
+    /// ⌘T: Instruments ⇄ Table. The selection is kept.
+    public func toggleViewMode() { viewMode = viewMode.toggled }
+
+    /// Selects `id`, switching to the page that lists it when the current page (or the filter's
+    /// matches) does not, so the selection is always subscribed (the inspector's "Related").
+    public func navigate(to id: MetricID) {
+        if reticleIDs.contains(id) { selection = id; return }
+        guard let descriptor = hub.descriptor(id) else { return }
+        filter = ""
+        let target = TelemetryPage.all.first { $0.category == descriptor.category } ?? page
+        if target != page {
+            page = target
+        }
+        resubscribe()
+        selection = id
+    }
+
+    /// The inspector's "Show in table": Table mode with the selected row.
+    public func showInTable() { viewMode = .table }
+
+    /// The table's "Show in instruments": back to the instruments with `id` selected.
+    public func showInInstruments(_ id: MetricID) {
+        viewMode = .instruments
+        navigate(to: id)
+    }
 
     /// Return: focuses the inspector, showing it when it was collapsed.
     public func focusInspector() {
@@ -178,7 +225,10 @@ import QalmCore
 
     public func toggleInspector() { inspectorVisible.toggle() }
 
-    public func toggleFreeze() { sampler.setFrozen(!sampler.isFrozen) }
+    public func toggleFreeze() {
+        sampler.setFrozen(!sampler.isFrozen)
+        tick += 1
+    }
 
     /// The model the inspector shows: the selected metric's.
     public var selectedModel: MetricModel? { selection.flatMap { sampler.model(for: $0) } }
@@ -369,10 +419,28 @@ import QalmCore
         return parts.joined(separator: " · ")
     }
 
+    /// The footer's leading context (spec 3.4): host and uptime ahead of the status context.
+    /// A toast replaces it while shown.
+    public var footerContext: String {
+        if let toast { return toast }
+        return ([hostCaption, uptimeCaption ?? ""] + [statusContext]).filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// Whether instruments may animate: not while frozen or covered (spec 2.4).
+    public var instrumentsMayAnimate: Bool {
+        _ = tick
+        return !sampler.isFrozen && !sampler.isCovered
+    }
+
     /// The RATE line of the inspector for a metric.
     public func rateLabel(for model: MetricModel) -> String {
         MetricPresentation.rateLabel(demand: sampler.demand(for: model.id), cap: model.descriptor.maxDemand,
                                      onBattery: isOnBattery(), lowPower: isLowPower())
+    }
+
+    /// The inspector's "Cap" line: the fastest rate the metric's probe allows right now.
+    public func capLabel(for model: MetricModel) -> String {
+        InspectorContent.capLine(model.descriptor, onBattery: isOnBattery(), lowPower: isLowPower())
     }
 
     /// Age of the reading in seconds.
