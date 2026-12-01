@@ -14,7 +14,7 @@ import SwiftUI
     private(set) var firstRunPanel: FloatingPanel?
     private(set) var planTaskID: TaskID?
     private(set) var requestID: String?
-    /// Tests: build the panels but never put them on screen.
+    /// Tests: remember what would be shown, but build no window at all.
     var headless = false
 
     init(hud: HUDEnvironment) { self.hud = hud }
@@ -27,6 +27,7 @@ import SwiftUI
     // MARK: Task panel (user-initiated: makes itself key)
 
     func showTaskPanel(model: TaskPanelModel, onExport: @escaping (TaskID) -> Void) {
+        guard !headless else { return }
         let panel: FloatingPanel
         if let existing = taskPanel {
             panel = existing
@@ -38,7 +39,7 @@ import SwiftUI
             taskPanel = panel
             panel.position(.centeredOnMouseScreen)
         }
-        if !headless { panel.makeKeyAndOrderFront(nil) }
+        panel.makeKeyAndOrderFront(nil)
     }
 
     func toggleTaskPanel(model: TaskPanelModel, onExport: @escaping (TaskID) -> Void) {
@@ -66,12 +67,13 @@ import SwiftUI
     }
 
     func showPlanCard(model: TaskPanelModel, taskID: TaskID) {
-        guard planTaskID != taskID || (planPanel?.isVisible != true && !headless) else { return }
+        if headless { planTaskID = taskID; return }
+        guard planTaskID != taskID || planPanel?.isVisible != true else { return }
         hidePlanCard()
         let panel = quietPanel(size: NSSize(width: 520, height: 520))
         panel.setContent(host(PlanCardHost(model: model, taskID: taskID)))
         place(panel, stack: 0)
-        if !headless { panel.orderFrontRegardless() }
+        panel.orderFrontRegardless()
         planPanel = panel
         planTaskID = taskID
     }
@@ -84,12 +86,13 @@ import SwiftUI
     }
 
     func showRequest(model: TaskPanelModel, taskID: TaskID, requestID: String) {
-        guard self.requestID != requestID || (requestPanel?.isVisible != true && !headless) else { return }
+        if headless { self.requestID = requestID; return }
+        guard self.requestID != requestID || requestPanel?.isVisible != true else { return }
         hideRequest()
         let panel = quietPanel(size: NSSize(width: 480, height: 440))
         panel.setContent(host(RequestHost(model: model, taskID: taskID)))
         place(panel, stack: planPanel == nil ? 0 : 1)
-        if !headless { panel.orderFrontRegardless() }
+        panel.orderFrontRegardless()
         requestPanel = panel
         self.requestID = requestID
     }
@@ -104,13 +107,14 @@ import SwiftUI
     // MARK: First run
 
     func showFirstRun(onContinue: @escaping () -> Void, onCancel: @escaping () -> Void) {
+        guard !headless else { return }
         hideFirstRun()
         let panel = FloatingPanel(size: NSSize(width: 480, height: 400), resizable: false)
         panel.closesOnResignKey = false
         panel.closesOnEscape = false
         panel.setContent(host(FirstRunView(onContinue: { [weak self] in self?.hideFirstRun(); onContinue() },
                                            onCancel: { [weak self] in self?.hideFirstRun(); onCancel() })))
-        if !headless { panel.show(.centeredOnMouseScreen) }
+        panel.show(.centeredOnMouseScreen)
         firstRunPanel = panel
     }
 

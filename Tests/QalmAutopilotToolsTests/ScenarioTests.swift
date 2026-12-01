@@ -162,9 +162,11 @@ private func iso(_ year: Int, _ month: Int, _ day: Int) -> Date {
         let one = h.area.downloads.appendingPathComponent("scan001.pdf")
         let two = h.area.downloads.appendingPathComponent("scan002.pdf")
         let three = h.area.downloads.appendingPathComponent("scan003.pdf")
-        try FileToolTests.makePDF(at: one, title: "Lecture 4 Notes", text: "Body one")
-        try FileToolTests.makePDF(at: two, title: "Invoice November", text: "Body two")
-        try FileToolTests.makePDF(at: three, title: "", text: "Tax Form 2026")
+        try await Task.detached {
+            try FileToolTests.makePDF(at: one, title: "Lecture 4 Notes", text: "Body one")
+            try FileToolTests.makePDF(at: two, title: "Invoice November", text: "Body two")
+            try FileToolTests.makePDF(at: three, title: "", text: "Tax Form 2026")
+        }.value
         let broken = h.area.write("broken.pdf", in: h.area.downloads, text: "this is not a pdf")
         let all = [one, two, three, broken]
         h.searchHits = all.map { FileHit(url: $0, displayName: $0.lastPathComponent, contentType: "com.adobe.pdf", modified: Date()) }

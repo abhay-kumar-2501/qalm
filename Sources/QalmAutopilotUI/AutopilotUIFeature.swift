@@ -23,7 +23,7 @@ import UniformTypeIdentifiers
     private weak var observedControl: (any AutopilotControlling)?
     private var menuTargets: [AutopilotMenuAction] = []
     private var isRunning = false
-    /// Tests: the panels are built but never shown.
+    /// Tests: no panel is built or shown.
     var headlessPanels = false
     private lazy var provider = AutopilotCommandProvider { [weak self] instruction, app in
         self?.run(instruction: instruction, targetApp: app)

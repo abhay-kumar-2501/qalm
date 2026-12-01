@@ -71,7 +71,7 @@ import Testing
 
     @Test func readTextTakesThePDFTitleAndText() async throws {
         let url = h.area.desktop.appendingPathComponent("scan0001.pdf")
-        try Self.makePDF(at: url, title: "Invoice 2026-11", text: "Total due 120 EUR")
+        try await Task.detached { try Self.makePDF(at: url, title: "Invoice 2026-11", text: "Total due 120 EUR") }.value
         let out = await h.run("files_read_text", ["path": .string(url.path)])
         #expect(out.object["title"]?.stringValue == "Invoice 2026-11")
         #expect(out.object["text"]?.stringValue?.contains("Total due") == true)
@@ -80,10 +80,12 @@ import Testing
 
     @Test func readTextConvertsRTF() async throws {
         let url = h.area.desktop.appendingPathComponent("notes.rtf")
-        let attributed = NSAttributedString(string: "Action: call Sam")
-        let data = try attributed.data(from: NSRange(location: 0, length: attributed.length),
-                                       documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
-        try data.write(to: url)
+        try await Task.detached {
+            let attributed = NSAttributedString(string: "Action: call Sam")
+            let data = try attributed.data(from: NSRange(location: 0, length: attributed.length),
+                                           documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+            try data.write(to: url)
+        }.value
         let out = await h.run("files_read_text", ["path": .string(url.path)])
         #expect(out.object["text"]?.stringValue?.contains("call Sam") == true)
     }
@@ -264,7 +266,7 @@ import Testing
 
     // MARK: Fixtures
 
-    static func makePDF(at url: URL, title: String, text: String) throws {
+    nonisolated static func makePDF(at url: URL, title: String, text: String) throws {
         var box = CGRect(x: 0, y: 0, width: 300, height: 200)
         let info: [CFString: Any] = [kCGPDFContextTitle: title]
         guard let context = CGContext(url as CFURL, mediaBox: &box, info as CFDictionary) else { throw CocoaError(.fileWriteUnknown) }
