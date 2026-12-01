@@ -449,29 +449,61 @@ import Testing
 
 // MARK: - claude.ask end to end on a mocked API
 
+fileprivate struct Delivery { var verb: String; var params: [String: VerbValue]; var initiator: Initiator }
+@MainActor fileprivate final class DeliveryLog { var items: [Delivery] = [] }
+
 @MainActor @Suite struct ClaudeAskRunnerTests {
-    @Test func theAnswerGoesToTheIslandAsAClaudeActivity() async {
+
+    /// Registers recording stand-ins for the Island's two Ambient verbs.
+    private func registerAmbient(_ env: TestEnvironment, into deliveries: DeliveryLog) {
+        for id in ["ambient.alert", "ambient.notify"] {
+            env.context.verbs.register(Verb(
+                id: id, title: id, feature: .island,
+                parameters: [VerbParameter(name: "text", title: "Text", kind: .text),
+                             VerbParameter(name: "title", title: "Title", kind: .text, isRequired: false)],
+                effect: .benign, describe: { _ in "" },
+                run: { params, ctx in
+                    deliveries.items.append(Delivery(verb: id, params: params, initiator: ctx.initiator))
+                    return .done(nil)
+                }))
+        }
+    }
+
+    @Test func theIslandOutputUsesTheAmbientAlertVerb() async {
         let env = TestEnvironment()
+        let log = DeliveryLog()
+        registerAmbient(env, into: log)
         let (client, script) = makeClient([streamResponse(Transcripts.plainText(["It is ", "warm."]))])
-        let token = env.activities.observe { _ in }
-        defer { token.cancel() }
-        let runner = AskRunner(client: client, context: env.context)
-        let outcome = await runner.run(prompt: "Why is it warm?", model: .haiku, output: .island)
+        let outcome = await AskRunner(client: client, context: env.context)
+            .run(prompt: "Why is it warm?", model: .haiku, output: .island, initiator: .automation(ruleID: "r1"))
         #expect(outcome == .done("It is warm."))
-        let activity = env.activities.current.first { $0.id == "claude.ask" }
-        #expect(activity?.kind == .claude)
-        #expect(activity?.subtitle == "It is warm.")
+        #expect(log.items.map(\.verb) == ["ambient.alert"])
+        #expect(log.items.first?.params["text"] == .text("It is warm."))
+        #expect(log.items.first?.params["title"] == .text("Claude"))
+        #expect(log.items.first?.initiator == .automation(ruleID: "r1"))
         #expect(script.requestCount == 1)
+        #expect(env.notices.shown.isEmpty)                 // one path: no Core notice next to the Ambient verb
+    }
+
+    @Test func theNotificationOutputUsesTheAmbientNotifyVerb() async {
+        let env = TestEnvironment()
+        let log = DeliveryLog()
+        registerAmbient(env, into: log)
+        let (client, _) = makeClient([streamResponse(Transcripts.plainText(["Done."]))])
+        let outcome = await AskRunner(client: client, context: env.context).run(prompt: "p", model: .opus, output: .notification)
+        #expect(outcome == .done("Done."))
+        #expect(log.items.map(\.verb) == ["ambient.notify"])
         #expect(env.notices.shown.isEmpty)
     }
 
-    @Test func theNotificationOutputPostsANotice() async {
+    @Test func withoutTheAmbientVerbsTheAnswerFallsBackToADismissibleCoreNotice() async {
         let env = TestEnvironment()
         let (client, _) = makeClient([streamResponse(Transcripts.plainText(["Done."]))])
         let outcome = await AskRunner(client: client, context: env.context).run(prompt: "p", model: .opus, output: .notification)
         #expect(outcome == .done("Done."))
         #expect(env.notices.shown.first?.message == "Done.")
         #expect(env.notices.shown.first?.title == "Claude")
+        #expect(env.notices.shown.first?.actions.map(\.id) == ["dismiss"])
     }
 
     @Test func aToolCallInsideARunAsksForConfirmationAndDeclineMeansItDoesNotRun() async {
@@ -481,7 +513,8 @@ import Testing
             streamResponse(Transcripts.oneTool(name: "read_telemetry", input: [#"{"categories":"power"}"#])),
             streamResponse(Transcripts.plainText(["I could not read it."])),
         ])
-        let outcome = await AskRunner(client: client, context: env.context).run(prompt: "battery?", model: .haiku, output: .notification)
+        let outcome = await AskRunner(client: client, context: env.context)
+            .run(prompt: "battery?", model: .haiku, output: .notification, initiator: .automation(ruleID: "r1"))
         #expect(outcome == .done("I could not read it."))
         #expect(confirmer.requests.count == 1)              // read_telemetry runs unasked in chat, not here
         #expect(confirmer.requests.first?.title.contains("read_telemetry") == true)
@@ -520,6 +553,6 @@ import Testing
         let (client, _) = makeClient([streamResponse(Transcripts.plainText([long]))])
         let outcome = await AskRunner(client: client, context: env.context).run(prompt: "p", model: .haiku, output: .notification)
         #expect(outcome == .done(long))
-        #expect(env.notices.shown.first?.message.count == AskRunner.maxDisplayCharacters + 1)
+        #expect(env.notices.shown.first?.message.count == AskRunner.maxDisplayCharacters + 1)   // no Ambient verbs: the notice
     }
 }
