@@ -118,6 +118,14 @@ import SwiftUI
 
     func toggleDashboard() { windows?.toggle() }
 
+    /// Brings the dashboard up (the shell's `AppNavigating.openTelemetryDashboard`). False while
+    /// the feature is off, so the caller can fall back to Settings > Telemetry.
+    @discardableResult public func showDashboard() -> Bool {
+        guard let windows else { return false }
+        windows.show()
+        return true
+    }
+
     func runNetworkTest() {
         guard let network else { return }
         Task { @MainActor in await network.start() }

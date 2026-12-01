@@ -332,7 +332,6 @@ import SwiftUI
             menu.addItem(row)
         }
         if !fields.isEmpty { menu.addItem(.separator()) }
-        // No Core route opens the dashboard window yet, so this opens the Telemetry settings pane.
         let telemetry = NSMenuItem(title: "Open Telemetry (⌃⌥D)", action: #selector(openTelemetry), keyEquivalent: "")
         telemetry.target = self
         menu.addItem(telemetry)
@@ -341,6 +340,6 @@ import SwiftUI
         menu.addItem(choose)
     }
 
-    @objc private func openTelemetry() { context.navigator.openSettings(.telemetry) }
+    @objc private func openTelemetry() { context.navigator.openTelemetryDashboard() }
     @objc private func chooseFields() { context.navigator.openSettings(.island) }
 }

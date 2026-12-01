@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import QalmCore
 import Testing
@@ -95,5 +96,21 @@ import Testing
         #expect(!ids.contains("battery.percent"))          // already a default field
         #expect(ids.contains("cpu.load.total"))
         #expect(ids.contains("memory.pressure"))
+    }
+}
+
+/// The readout's menu (spec 8.1): "Open Telemetry" goes through Core's dashboard route, not the
+/// Settings pane.
+@MainActor @Suite struct ReadoutMenuTests {
+    @Test func openTelemetryUsesTheDashboardRoute() throws {
+        let harness = ReadoutContextHarness()
+        let readout = MenuBarReadoutController(context: harness.context)
+        let menu = NSMenu()
+        readout.menuNeedsUpdate(menu)
+        let item = try #require(menu.items.first { $0.title.hasPrefix("Open Telemetry") })
+        let action = try #require(item.action)
+        _ = (item.target as AnyObject?)?.perform(action, with: item)
+        #expect(harness.navigator.telemetryDashboardRequests == 1)
+        #expect(harness.navigator.settingsRequests.isEmpty)
     }
 }

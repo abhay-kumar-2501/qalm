@@ -36,13 +36,22 @@ public enum OnboardingStep: Int, Sendable, CaseIterable {
 @MainActor public protocol AppNavigating: AnyObject {
     func openSettings(_ pane: SettingsPane)
     func openOnboarding(at step: OnboardingStep)
+    /// Shows the Telemetry dashboard (spec 7; the readout's "Open Telemetry", 8.1). Default:
+    /// Settings > Telemetry, for navigators that cannot reach the dashboard.
+    func openTelemetryDashboard()
+}
+
+public extension AppNavigating {
+    func openTelemetryDashboard() { openSettings(.telemetry) }
 }
 
 /// Used until the shell installs its navigator, and in tests. Records requests, opens nothing.
 @MainActor public final class NoAppNavigation: AppNavigating {
     public private(set) var settingsRequests: [SettingsPane] = []
     public private(set) var onboardingRequests: [OnboardingStep] = []
+    public private(set) var telemetryDashboardRequests = 0
     public init() {}
     public func openSettings(_ pane: SettingsPane) { settingsRequests.append(pane) }
     public func openOnboarding(at step: OnboardingStep) { onboardingRequests.append(step) }
+    public func openTelemetryDashboard() { telemetryDashboardRequests += 1 }
 }
