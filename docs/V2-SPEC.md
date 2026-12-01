@@ -335,7 +335,7 @@ Actions that keep their ID but have **no default binding** in v2. Each is a comm
 | `claude.chat` / `claude.selection` | Open chat directly / selection actions directly | ⌃⌥⌘C / ⌃⌥⌘A |
 | `shell.cheatSheet` (new) | Shortcut cheat sheet | - |
 | `island.toggleExpanded` (new) | Expand or collapse the Island | - |
-| `time.timer`, `time.stopwatch`, `time.schedule`, `control.keepAwake`, `control.micMute`, `control.audioOutput`, `control.dim`, `capture.ocr`, `capture.colorPicker`, `capture.snippets`, `telemetry.networkTest`, `telemetry.specCard`, `automations.pause` (new) | Sections 10 and 10B | - |
+| `time.timer`, `time.stopwatch`, `time.schedule`, `time.panel` (Plan & time panel, 10.18), `control.keepAwake`, `control.micMute`, `control.audioOutput`, `control.dim`, `capture.ocr`, `capture.colorPicker`, `capture.snippets`, `telemetry.networkTest`, `telemetry.specCard`, `automations.pause` (new) | Sections 10 and 10B | - |
 
 Thirteen keys carry a default (fourteen bindings with ⌃⌥⇧Tab), down from 21 bindings on two prefixes.
 
@@ -1712,7 +1712,11 @@ The last 50 calculator and unit results (expression, result, time) in `settings.
 
 `schedule` or `today`: the next 10 events from today and tomorrow (EventKit, read-only; the Calendar permission is asked for the first time the command is used). Rows show time, title, calendar colour and location. Return opens the event's meeting link if its URL, location or notes contain one for a known service; otherwise it opens Calendar at that day. The same module feeds the Island's `calendar.next` activity. It never creates or edits events (Autopilot's calendar tool is separate and has its own rules).
 
-Pomodoro is `pomodoro`: a preset chain of timers (25 min focus, 5 min break, a 15 min break after four; lengths in Settings) shown on the Island as `FOCUS 18:22` or `BREAK 04:10`.
+Pomodoro is `pomodoro`: a preset chain of timers (25 min focus, 5 min break, a 15 min break after four; lengths in Settings) shown on the Island as `Focus 18:22`, `Short break 04:10` or `Long break 12:00` (sentence case).
+
+**Plan & time panel.** One floating panel (760 × 540, resizable, minimum 680 × 500; it does not close when it loses key) with four tabs, Timers, Stopwatch, Focus and Schedule (⌘1…⌘4; the last tab is remembered). It opens from the menu bar item "Plan & Time", the command-bar keywords `clock` and `plan`, the secondary action "Open in Plan & time" on the `timer`, `timers`, `stopwatch`, `pomodoro` and `schedule` rows, and the hotkey `time.panel`, which has **no default binding** (the defaults stay at thirteen keys). Timers: a 280 pt countdown dial (a dial setter while no timer exists), an entry row parsed like `timer`, preset and recent lengths, the running and finished timers. Stopwatch: an analog face with a lap hand, a system-driven readout, laps with Fastest and Slowest marks and Copy laps. Focus: the cycle and phase rings and the focus stats (today, sessions, streak, last 7 days, 30-day completion). Schedule: read only; the Up next card, a day strip and the agenda, with the calendar store observed only while that tab is on screen. Hands and arcs are Core Animation layers run by the render server; every animation is removed while the panel is closed, covered or the screen is locked, and nothing runs while it is closed. While the panel is on screen the Island treats the timer kind as having a surface (`setSurface("time.panel", of: .timer, visible: true)`), so only urgent finished timers echo there.
+
+New settings keys: `time.panel.tab` (`String`, last tab, default `timers`), `time.focusLedger` (focus time per day, last 90 days: `{days: [{day "yyyy-MM-dd", focusSeconds, completed, interrupted}]}`), `time.recentDurations` (`[Double]`, the last six custom timer lengths in seconds). `time.timers` gains an optional `stopwatch.laps` (`[Double]`, cumulative seconds, at most 99); books stored without it still load.
 
 ### 10.19 Window layouts (Control, v2)
 
