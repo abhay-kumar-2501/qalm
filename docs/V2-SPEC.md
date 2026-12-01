@@ -101,7 +101,7 @@ Rules:
 | Sub-branch | Leaves | Status | Notes | Views that reference them |
 |---|---|---|---|---|
 | Luminance | `display.nits`, `display.nitsCap`, `display.brightness`, `display.autoBrightness`, `display.canChangeBrightness`, `display.ambientLux` | V | - | nits tape, menu bar |
-| Luminance | `display.brightnessEvents` | U | no change notification verified | Island brightness activity (off until verified) |
+| Luminance | `display.brightnessEvents` | U | no change notification exists: a 5 Hz read of the commanded luminance runs only while the Island's brightness readout listens; reports user changes only | Island brightness readout |
 | Dynamic range and timing | `display.edrHeadroom`, `display.edrPotential`, `display.refreshRate` | V | - | - |
 | Geometry | `display.resolution`, `display.backingScale`, `display.physicalSize`, `display.ppi`, `display.notch` | V | `notch` = rectangle and menu bar height | Island placement |
 | Colour | `display.colorProfile`, `display.trueTone`, `display.nightShift`, `display.nightShiftStrength` | V | - | - |
@@ -1308,51 +1308,26 @@ Setting `appearance.style`: `hud` (default; the qalm look described here) or `sy
 
 ### 6.1 States
 
-| State | What the user sees |
-|---|---|
-| **Idle (collapsed)** | The notch, with a short black "wing" on each side holding one tiny glyph group. Default left wing: a 12 pt battery ring with a bolt when charging. Default right wing: `HUDCoreBars` (10 reeds, 10 pt tall). Both configurable; either can be empty. Idle is still: a glyph moves only when its value changes |
-| **Live (collapsed)** | The wings swell (`island`, 5.7) to fit the primary activity: its glyph on the left, its readout on the right (`⚡` … `67 W`; speaker … level bar; timer … `04:12`). A new activity sends one ripple from its glyph, clipped to the wing. Up to two 5 pt badge dots at the outer edge of the right wing stand for other ongoing activities |
-| **Peek** | For a transient when a wing has no room (section 6.3): a 179 × 22 pt tab directly under the notch with glyph and readout |
-| **Expanded** | A tray hangs below the notch: the primary activity in full, a stack of other ongoing activities, four live status tiles, and a row of quick actions |
+The Island is **one continuous pure-black shape whose top edge is the top of the screen** and which contains the notch in every state. It morphs (width, height, corner radii) with one spring; concave "ears" at its top-outer corners flare into the menu bar, its bottom corners are convex. Nothing hangs below the notch as a separate window.
 
-Expanded tray, 380 pt wide (440 with Now Playing), 96 to 188 pt tall:
+| State | What the user sees | Shape (this Mac) |
+|---|---|---|
+| **Closed** | Exactly the notch: nothing visible. No glyphs while nothing is happening | the notch rect, radii 6 / 10, no shadow |
+| **Peek (wings)** | Equal wings either side of the notch, centred on it: the symbol on the left, the exact value on the right (sentence case, SF Pro, monospaced digits). Volume and brightness add a thin level bar under the notch | about 240–290 × 32–38 pt, radii 7 / 12 |
+| **Peek (under the notch)** | When the menu bar has no room for both wings: the same content in a strip under the notch | notch width + ears × 54 pt |
+| **Expanded** | Opened by hover (100 ms intent) or click: the primary activity only (symbol, title, value, one subtitle line, a level bar, one detail line for the battery) and at most three native buttons | about 420 × 130–170 pt, radii 12 / 22, soft shadow |
 
-```
-            ┌──── notch ────┐
-   ╭────────┴───────────────┴────────╮
-   │ ⚡ charging            67 W  82 % │   primary: title, hero value, two rows
-   │   20.0 V · 3.35 A · full in 0:41 │
-   │ ──────────────────────────────── │   hairline
-   │ ◷ Tea timer 04:12   ◉ mic live   │   other ongoing (max 3)
-   │ ╭ pwr ──╮╭ soc ──╮╭ cpu ─╮╭ net ╮│   status tiles, 1 Hz while expanded
-   │ │12.4 W ││41.2 °C││ 18 % ││↓2.1M││
-   │ ╰───────╯╰───────╯╰──────╯╰─────╯│
-   │ (timer) (awake) (mic) (out) (▤)  │   quick actions
-   ╰──────────────────────────────────╯
-```
+Motion: open spring(0.38, 0.78); close spring(0.28, 0.9) after the content fades (80 ms); peek spring(0.28, 0.85). Content fades in from an 8 pt blur 0.12 s after the shape starts; glyphs move with `matchedGeometryEffect`. No ripples, breathing or repeating effects. Reduce Motion: a cross-fade. A pinned Telemetry metric and the readout's fallback text show as a peek while idle; the built-in idle glyphs (battery ring, core bars) are not drawn.
 
-### 6.2 Windows and hit-testing
+The battery (power activities and the idle expanded view) is a custom glyph: rounded body, terminal nub, a fill proportional to the exact percentage that glides as it changes; red at 10 % or critical, yellow in Low Power Mode, green on AC, white on battery (a thin red edge under 20 %); a bolt while charging, a plug on AC but not charging, one spark on plug-in. Plug, unplug and Low Power Mode toggles each peek.
 
-Three borderless, non-activating `NSPanel`s per Island, all with `canBecomeKey == false`, `canBecomeMain == false`, `hidesOnDeactivate = false`, level `.statusBar + 1` (26: above the menu bar, below menus and pop-ups; SENSORS.md placed a panel at this level over the notch and confirmed it is not constrained), no shadow except the tray.
+### 6.2 Window and hit-testing
 
-| Window | Frame | Mouse | Draws |
-|---|---|---|---|
-| `IslandCore` | Exactly the notch rectangle from `ScreenGeometry.notch(of:)` (here 179 × 32 pt) | Accepts. Tracking area `[.mouseEnteredAndExited, .activeAlways]`; click toggles the tray | Nothing visible; it is behind the hardware |
-| `IslandWings` | The notch rectangle widened by the current wing widths; the Peek tab when shown | `ignoresMouseEvents = true`, always | Black wings with glyphs, the 8 pt fillets that join the notch to the tray, the Peek tab |
-| `IslandTray` | An exact rectangle whose top edge is the bottom of the menu bar band (`visibleFrame.maxY`), centred on the notch | Accepts, only while expanded; ordered out otherwise | The expanded tray |
+One borderless, non-activating `NSPanel` per display: `canBecomeKey == false`, `canBecomeMain == false`, never activates qalm, level `.statusBar + 1`, `[.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]`, no window shadow.
 
-This gives rule C13 by construction, as a pure function that is unit-tested:
+The panel frame is the visible shape's bounding box (plus room for the shadow under an expanded shape, never beside it in the menu bar band), centred on the notch with its top on the top of the screen. It grows before a morph and shrinks after the morph settles, so the window is never animated together with SwiftUI. This gives rule C13 as a unit-tested pure function: a point in the menu bar band is taken only inside the Island's visible shape, which is exactly the notch while closed and stays within the free spans of `MenuBarOccupancy` while peeking.
 
-- A point in the menu bar band is taken by qalm only if it is inside the notch rectangle, where macOS never places a menu title or status item.
-- The wings and the Peek tab can never take a click: their window ignores mouse events, so a click on a wing goes to whatever is under it.
-- The tray never overlaps the menu bar band. It does cover app content below the bar while it is open; it opens only on the user's hover or click and closes by itself.
-
-Pointer handling, with no global monitor:
-
-- Hover: the pointer enters `IslandCore` and stays 150 ms → expand. The notch is at the screen edge, so the target is effectively 179 pt wide and unlimited in height. Setting `island.expandOn`: `hover` (default) or `click`.
-- Collapse: 400 ms after the pointer has left both `IslandCore` and `IslandTray` (tracking areas on both).
-- A click on `IslandCore` pins the tray. A pinned tray closes on a second click, when the frontmost app changes (`NSWorkspace.didActivateApplicationNotification`), or after 20 s without the pointer inside. There is no click-outside detection, because that would need a global monitor.
-- Tray buttons use `acceptsFirstMouse`, so one click works without activating qalm; the user's app keeps key focus and typing continues to go there.
+Pointer handling, with no global monitor: one tracking area on the shape being shown (not the panel). Hover 100 ms → expand (`island.expandOn`: hover or click). Collapse 70 ms after the pointer leaves the shape (a tiny grace so grazing the edge does not flicker). A click pins it open; a pinned Island closes on a second click, when the frontmost app changes, or after 20 s without the pointer inside. Buttons use `acceptsFirstMouse`.
 
 Wing width and menu bar occupancy (`MenuBarOccupancy`):
 
@@ -1386,7 +1361,7 @@ Sources. "Owner" is the target that posts the activity; `QalmIsland` hosts the s
 | 1 | `power.charging` | ongoing | while charging and below 100% | same | bolt with a progress ring, `82 %` | as above plus charge rate sparkline |
 | 2 | `audio.volume` | transient | 1.6 s after the last change | CoreAudio listeners on the default output's volume and mute | speaker, level bar | device, `-18.5 dB`, sample rate and bit depth |
 | 2 | `audio.route` | transient | 3 s | `kAudioHardwarePropertyDefaultOutputDevice` listener | device glyph (headphones, speaker, display), name truncated to 8 | device, transport, format |
-| 2 | `display.brightness` | transient | 1.6 s | **off in v2.0**: SENSORS.md verified the read but no change event. Enabled only if the owner verifies a notification; never polled for this | sun, level bar | `312 nits`, EDR headroom |
+| 2 | `display.brightness` | transient | 1.5 s after the last change | `display.brightnessEvents` (passive readout; the system's own still shows; never written) | sun, level bar, `412 nits` | slider % |
 | 3 | `privacy.mic`, `privacy.camera` | ongoing (+ a 3 s transient on start) | while in use | `kAudioDevicePropertyDeviceIsRunningSomewhere`, CoreMediaIO equivalent | `caution` mic dot / `normal` camera dot, `LIVE` | which apps (`audio.clients`), Mute mic button |
 | 4 | `media.nowPlaying` | ongoing (+ a 3 s transient on track change) | while playing | Spotify and Music only, and only while that app is already running: their playback-change distributed notifications as the trigger (unverified), then one Apple event for title and artist, which needs the Automation permission per player (asked on first use; off until the user switches Now Playing on). MediaRemote is not used: SENSORS.md found it returns nothing to third-party processes. Browsers and other players are not covered | app icon, title scrolling once then truncated to 8 | title, artist, player; Play/Pause through the same Apple event channel |
 | 5 | `timer.running`, `stopwatch.running` | ongoing | while running | `QalmTime` | ring showing the fraction left, `04:12` (`Text(timerInterval:)`) | name, Pause, +1 min, Cancel |
