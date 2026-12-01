@@ -108,7 +108,7 @@ enum ScriptOutcome: Equatable, Sendable {
             try keystrokes.post(.lockScreen)
         } catch KeystrokeError.accessibilityNotGranted {
             notifier.report(title: "Lock Screen needs Accessibility",
-                            message: "MACE locks the screen by sending ⌃⌘Q, which macOS only allows with Accessibility access.",
+                            message: "Avionics locks the screen by sending ⌃⌘Q, which macOS only allows with Accessibility access.",
                             settingsFor: .accessibility)
         } catch {
             notifier.report(title: "Could not lock the screen", message: "The key event could not be created.", settingsFor: nil)
@@ -164,8 +164,8 @@ enum ScriptOutcome: Equatable, Sendable {
     }
 
     private func reportDenied(_ permission: Permission, _ app: String, _ task: String) {
-        notifier.report(title: "MACE needs Automation access to \(app)",
-                        message: "Allow MACE to control \(app) in System Settings > Privacy & Security > Automation, then try again to \(task).",
+        notifier.report(title: "Avionics needs Automation access to \(app)",
+                        message: "Allow Avionics to control \(app) in System Settings > Privacy & Security > Automation, then try again to \(task).",
                         settingsFor: permission)
     }
 }

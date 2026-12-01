@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Base class for MACE's floating, non-activating panels (chat, selection popover, switcher,
-/// clipboard history). It can become key (so text fields work) without activating MACE, so the
+/// Base class for Avionics' floating, non-activating panels (chat, selection popover, switcher,
+/// clipboard history). It can become key (so text fields work) without activating Avionics, so the
 /// user's app stays frontmost. Esc closes it; it optionally closes when it loses key status.
 ///
 /// Usage:
@@ -90,7 +90,7 @@ import SwiftUI
         contentView = effect
     }
 
-    /// Positions, shows and makes the panel key without activating MACE.
+    /// Positions, shows and makes the panel key without activating Avionics.
     public func show(_ placement: Placement = .centeredOnMouseScreen) {
         position(placement)
         makeKeyAndOrderFront(nil)

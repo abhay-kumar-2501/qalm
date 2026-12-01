@@ -85,7 +85,7 @@ enum SelectionAction: Equatable, Sendable {
             switch failure {
             case .accessibilityNotGranted:
                 offerClipboard = false
-                phase = .unavailable("MACE needs Accessibility permission to read the selected text.")
+                phase = .unavailable("Avionics needs Accessibility permission to read the selected text.")
             case .nothingSelectedFallbackOff:
                 phase = .unavailable("No selected text could be read from this app. (The ⌘C copy fallback is off in Settings.)")
             case .fallbackFailed(let message):

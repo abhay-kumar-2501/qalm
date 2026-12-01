@@ -3,7 +3,7 @@ import AvionicsCore
 import SwiftUI
 
 /// Owns the history panel and the pick-an-item flow: write the pasteboard once, mark it as
-/// MACE's own write, close the panel, then post ⌘V to the app that was in front.
+/// Avionics' own write, close the panel, then post ⌘V to the app that was in front.
 @MainActor final class ClipboardPanelController {
     private let context: AppContext
     private let store: ClipboardStore
@@ -102,7 +102,7 @@ import SwiftUI
         }
     }
 
-    /// Without Accessibility MACE cannot press ⌘V: the item is on the pasteboard, say so.
+    /// Without Accessibility Avionics cannot press ⌘V: the item is on the pasteboard, say so.
     private func copiedWithoutPaste() {
         model?.status = "Copied. Press ⌘V to paste (auto-paste needs Accessibility)."
         statusTask?.cancel()

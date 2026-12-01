@@ -131,7 +131,7 @@ struct LiveQueryParserTests {
 @MainActor struct LiveQueryStoreTests {
     private func tempFile() -> URL {
         FileManager.default.temporaryDirectory
-            .appendingPathComponent("mace-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("avionics-tests-\(UUID().uuidString)", isDirectory: true)
             .appendingPathComponent("live-queries.json")
     }
 
@@ -185,7 +185,7 @@ struct LiveQueryParserTests {
 
     private func tempStore() -> LiveQueryStore {
         LiveQueryStore(fileURL: FileManager.default.temporaryDirectory
-            .appendingPathComponent("mace-tests-\(UUID().uuidString)/live-queries.json"))
+            .appendingPathComponent("avionics-tests-\(UUID().uuidString)/live-queries.json"))
     }
 
     @Test func builderShowsSaveRowThenResults() async throws {

@@ -32,7 +32,7 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
     func observe(_ onChange: @escaping @MainActor (Permission, PermissionStatus) -> Void) -> ObservationToken
 }
 
-/// Status, prompts and Settings deep links for the permissions MACE uses.
+/// Status, prompts and Settings deep links for the permissions Avionics uses.
 ///
 /// Status meanings: Accessibility and Screen Recording report `.granted` or `.denied` (macOS
 /// gives no "not asked yet" for them). Automation reports `.notDetermined` when the user has not

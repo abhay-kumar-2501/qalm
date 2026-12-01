@@ -17,7 +17,7 @@ import SwiftUI
 
     func show() {
         let view = DiagnosticsView(env: env, runningFeatures: runningFeatures)
-        present(title: "MACE Diagnostics", content: NSHostingView(rootView: view), size: NSSize(width: 420, height: 300))
+        present(title: "Avionics Diagnostics", content: NSHostingView(rootView: view), size: NSSize(width: 420, height: 300))
     }
 }
 

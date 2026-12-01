@@ -227,7 +227,7 @@ struct RankingTests {
 
     /// Uses a private pasteboard: the test suite must never touch the user's clipboard.
     @Test func copyingMarksTheWriteAsOurOwn() async throws {
-        let name = NSPasteboard.Name("dev.mace.tests.\(UUID().uuidString)")
+        let name = NSPasteboard.Name("dev.avionics.tests.\(UUID().uuidString)")
         let pasteboard = NSPasteboard(name: name)
         defer { pasteboard.releaseGlobally() }
         let pasteboardGuard = PasteboardGuard()

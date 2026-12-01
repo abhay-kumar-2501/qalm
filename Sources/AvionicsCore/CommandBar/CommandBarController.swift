@@ -4,7 +4,7 @@ import SwiftUI
 /// Hosts the command bar: owns the panel, feeds every keystroke to all registered providers,
 /// merges their snapshots (section 3.5 ranking) and runs the chosen action.
 ///
-/// The bar never activates MACE, so `NSWorkspace.frontmostApplication` stays the user's app
+/// The bar never activates Avionics, so `NSWorkspace.frontmostApplication` stays the user's app
 /// (passed to actions as `CommandContext.targetApp`). An action that posts keystrokes or needs
 /// the target app's window to be key must call `context.host.hide()` first.
 @MainActor public final class CommandBarController: NSObject, CommandBarHosting, NSTextFieldDelegate {

@@ -35,5 +35,5 @@ public extension SecretStoring {
 public extension Notification.Name {
     /// Posted on the default center after `KeychainStore` writes or deletes a secret.
     /// `userInfo["account"]` is the account name. The value itself is never included.
-    static let secretStoreDidChange = Notification.Name("dev.mace.secretStoreDidChange")
+    static let secretStoreDidChange = Notification.Name("dev.avionics.secretStoreDidChange")
 }

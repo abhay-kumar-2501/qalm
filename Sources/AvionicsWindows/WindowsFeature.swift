@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Keyboard window snapping and the per-window switcher (spec section 5.3).
 ///
-/// Coexistence: MACE acts on a window only when one of these hotkeys fires. It installs no
+/// Coexistence: Avionics acts on a window only when one of these hotkeys fires. It installs no
 /// window observers, no drag-to-snap, no event tap and no global event monitor, and never
 /// touches ⌘Tab or macOS's own tiling. Native full-screen windows are refused with a beep.
 @MainActor public final class WindowsFeature: FeatureModule {

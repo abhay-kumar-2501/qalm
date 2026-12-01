@@ -1,8 +1,8 @@
 import Foundation
 
-/// Count of repeating timers MACE has scheduled and not yet invalidated (spec section 7: the
-/// Diagnostics window shows it). Every `Timer` in MACE goes through `schedule`/`invalidate` so
-/// the count stays accurate. Main-actor only, like every MACE timer.
+/// Count of repeating timers Avionics has scheduled and not yet invalidated (spec section 7: the
+/// Diagnostics window shows it). Every `Timer` in Avionics goes through `schedule`/`invalidate` so
+/// the count stays accurate. Main-actor only, like every Avionics timer.
 @MainActor public enum ActiveTimers {
     public private(set) static var count = 0
 

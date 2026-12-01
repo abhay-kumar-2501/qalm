@@ -1,14 +1,14 @@
 import AppKit
 import Foundation
 
-/// Settings persisted as one JSON object at `~/Library/Application Support/MACE/settings.json`.
+/// Settings persisted as one JSON object at `~/Library/Application Support/Avionics/settings.json`.
 /// No `UserDefaults`. Writes are atomic and debounced by 500 ms; `flush()` writes immediately
 /// and runs automatically when the app terminates.
 @MainActor public final class SettingsStore: SettingsStoring {
-    /// `~/Library/Application Support/MACE`
+    /// `~/Library/Application Support/Avionics`
     public nonisolated static var defaultDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("MACE", isDirectory: true)
+            .appendingPathComponent("Avionics", isDirectory: true)
     }
 
     public let fileURL: URL
@@ -88,7 +88,7 @@ import Foundation
         observers[key.name]?.all.forEach { $0() }
     }
 
-    /// Writes pending changes now. Does nothing when nothing changed, so quitting MACE without
+    /// Writes pending changes now. Does nothing when nothing changed, so quitting Avionics without
     /// touching a setting creates no file.
     public func flush() {
         guard let task = saveTask else { return }

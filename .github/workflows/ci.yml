@@ -45,12 +45,12 @@ jobs:
         run: scripts/build-app.sh
 
       - name: Zip app
-        run: ditto -c -k --keepParent build/MACE.app build/MACE.app.zip
+        run: ditto -c -k --keepParent build/Avionics.app build/Avionics.app.zip
 
       - name: Upload app
         uses: actions/upload-artifact@v4
         with:
           name: app-${{ github.sha }}
-          path: build/MACE.app.zip
+          path: build/Avionics.app.zip
           retention-days: 14
           if-no-files-found: error

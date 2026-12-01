@@ -26,7 +26,7 @@ import AvionicsCore
 
 @MainActor enum Actions {
     /// Writes text to the general pasteboard (tests pass a private one) and tells the clipboard
-    /// monitor it was MACE's own write (C6).
+    /// monitor it was Avionics' own write (C6).
     static func copy(_ text: String, guard pasteboardGuard: PasteboardGuard, to name: NSPasteboard.Name = .general) {
         let pasteboard = NSPasteboard(name: name)
         pasteboard.clearContents()

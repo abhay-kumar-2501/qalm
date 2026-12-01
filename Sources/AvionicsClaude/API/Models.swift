@@ -1,6 +1,6 @@
 import Foundation
 
-/// The two models MACE uses. Ids come from the Claude API model table (no date suffixes).
+/// The two models Avionics uses. Ids come from the Claude API model table (no date suffixes).
 enum ClaudeModel: String, Codable, Sendable, CaseIterable, Identifiable {
     case opus = "claude-opus-5-5"
     case haiku = "claude-haiku-5-5"

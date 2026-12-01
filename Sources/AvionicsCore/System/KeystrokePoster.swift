@@ -13,9 +13,9 @@ public enum KeystrokeError: Error, Equatable, Sendable {
     case eventCreationFailed
 }
 
-/// The only place MACE synthesises key events (rule C5): ⌘C, ⌘V and ⌃⌘Q, each only after an
+/// The only place Avionics synthesises key events (rule C5): ⌘C, ⌘V and ⌃⌘Q, each only after an
 /// explicit user action. The event goes to whichever app is frontmost and to its key window,
-/// so hide MACE's own key panels first.
+/// so hide Avionics' own key panels first.
 @MainActor public final class KeystrokePoster: KeystrokePosting {
     public init() {}
 

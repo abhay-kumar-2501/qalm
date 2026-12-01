@@ -5,7 +5,7 @@ import AvionicsCore
 @preconcurrency import ScreenCaptureKit
 import UniformTypeIdentifiers
 
-/// Screenshot context for a chat message: the display under the mouse, MACE's own windows
+/// Screenshot context for a chat message: the display under the mouse, Avionics' own windows
 /// excluded, at most 2,000 px on the long edge, JPEG quality 0.8. Only called when the user has
 /// turned the per-message toggle on; never automatic.
 @MainActor enum ScreenshotCapture {

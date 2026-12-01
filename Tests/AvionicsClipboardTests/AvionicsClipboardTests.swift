@@ -98,7 +98,7 @@ import Testing
 
 func makeTempDirectory() -> URL {
     let url = FileManager.default.temporaryDirectory
-        .appendingPathComponent("mace-clipboard-tests-\(UUID().uuidString)", isDirectory: true)
+        .appendingPathComponent("avionics-clipboard-tests-\(UUID().uuidString)", isDirectory: true)
     return url
 }
 

@@ -3,7 +3,7 @@ import AvionicsCore
 
 enum Prompts {
     static let chatSystem = """
-    You are Claude, running inside MACE, a macOS menu bar utility. You help the user with questions \
+    You are Claude, running inside Avionics, a macOS menu bar utility. You help the user with questions \
     and simple tasks on their Mac using the tools provided. Be concise. Use tools only when they help \
     with what the user asked. Some tools ask the user for confirmation; if the user declines, accept that \
     and do not retry the same action.

@@ -2,7 +2,7 @@ import AppKit
 import ApplicationServices
 
 /// Small typed wrappers over the AX C API. Everything runs on the main actor; each app element
-/// gets a short messaging timeout so a hung app cannot stall MACE for the default 6 s.
+/// gets a short messaging timeout so a hung app cannot stall Avionics for the default 6 s.
 @MainActor enum AX {
     static let fullScreenAttribute = "AXFullScreen"
     static let enhancedUserInterfaceAttribute = "AXEnhancedUserInterface"

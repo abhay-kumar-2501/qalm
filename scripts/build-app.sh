@@ -1,15 +1,15 @@
 #!/bin/sh
-# Builds build/MACE.app from the SwiftPM executable (spec section 8).
+# Builds build/Avionics.app from the SwiftPM executable (spec section 8).
 #
-#   scripts/build-app.sh              build and sign build/MACE.app
+#   scripts/build-app.sh              build and sign build/Avionics.app
 #   scripts/build-app.sh --install    also copy it to /Applications (quits a running copy first)
 #
 # Environment:
-#   MACE_SIGN_IDENTITY   code-signing identity name; default "-" (ad-hoc). With ad-hoc signing every
+#   AVIONICS_SIGN_IDENTITY   code-signing identity name; default "-" (ad-hoc). With ad-hoc signing every
 #                        rebuild has a new identity, so macOS drops the Accessibility and Screen
 #                        Recording grants. Use a self-signed certificate during development.
-#   MACE_VERSION         CFBundleShortVersionString, default 0.1.0
-#   MACE_BUILD           CFBundleVersion, default the git commit count (or 1)
+#   AVIONICS_VERSION         CFBundleShortVersionString, default 0.1.0
+#   AVIONICS_BUILD           CFBundleVersion, default the git commit count (or 1)
 set -eu
 
 INSTALL=0
@@ -23,29 +23,29 @@ done
 
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
-APP="$ROOT/build/MACE.app"
-VERSION="${MACE_VERSION:-0.1.0}"
-BUILD="${MACE_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
+APP="$ROOT/build/Avionics.app"
+VERSION="${AVIONICS_VERSION:-0.1.0}"
+BUILD="${AVIONICS_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 
 echo "Building release binary (arm64)..."
 swift build -c release --arch arm64
-BIN="$(swift build -c release --arch arm64 --show-bin-path)/MACE"
+BIN="$(swift build -c release --arch arm64 --show-bin-path)/Avionics"
 [ -x "$BIN" ] || { echo "Build product not found: $BIN" >&2; exit 1; }
 
 echo "Assembling $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/MACE"
+cp "$BIN" "$APP/Contents/MacOS/Avionics"
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>dev.mace.MACE</string>
-  <key>CFBundleName</key><string>MACE</string>
-  <key>CFBundleDisplayName</key><string>MACE</string>
-  <key>CFBundleExecutable</key><string>MACE</string>
+  <key>CFBundleIdentifier</key><string>dev.avionics.Avionics</string>
+  <key>CFBundleName</key><string>Avionics</string>
+  <key>CFBundleDisplayName</key><string>Avionics</string>
+  <key>CFBundleExecutable</key><string>Avionics</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
@@ -54,26 +54,26 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>LSUIElement</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>MACE sends commands you choose to Finder, System Events and Notes.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Avionics sends commands you choose to Finder, System Events and Notes.</string>
 </dict>
 </plist>
 EOF
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
-echo "Signing (identity: ${MACE_SIGN_IDENTITY:--})"
-codesign --force --sign "${MACE_SIGN_IDENTITY:--}" --identifier dev.mace.MACE "$APP"
+echo "Signing (identity: ${AVIONICS_SIGN_IDENTITY:--})"
+codesign --force --sign "${AVIONICS_SIGN_IDENTITY:--}" --identifier dev.avionics.Avionics "$APP"
 codesign --verify --deep --strict "$APP"
 
 if [ "$INSTALL" -eq 1 ]; then
-  if pgrep -x MACE >/dev/null 2>&1; then
-    echo "Quitting running MACE..."
-    osascript -e 'tell application id "dev.mace.MACE" to quit' >/dev/null 2>&1 || true
-    for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x MACE >/dev/null 2>&1 || break; sleep 0.5; done
+  if pgrep -x Avionics >/dev/null 2>&1; then
+    echo "Quitting running Avionics..."
+    osascript -e 'tell application id "dev.avionics.Avionics" to quit' >/dev/null 2>&1 || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x Avionics >/dev/null 2>&1 || break; sleep 0.5; done
   fi
-  echo "Installing to /Applications/MACE.app"
-  rm -rf /Applications/MACE.app
-  cp -R "$APP" /Applications/MACE.app
-  echo "/Applications/MACE.app"
+  echo "Installing to /Applications/Avionics.app"
+  rm -rf /Applications/Avionics.app
+  cp -R "$APP" /Applications/Avionics.app
+  echo "/Applications/Avionics.app"
 else
   echo "$APP"
 fi

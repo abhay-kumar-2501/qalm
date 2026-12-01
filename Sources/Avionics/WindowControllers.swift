@@ -73,7 +73,7 @@ import SwiftUI
                                 shortcuts: ShortcutsModel(hotkeys: env.context.hotkeys, center: env.center),
                                 loginItem: LoginItemModel(),
                                 featureViews: views)
-        present(title: "MACE Settings", content: NSHostingView(rootView: root), size: NSSize(width: 640, height: 560))
+        present(title: "Avionics Settings", content: NSHostingView(rootView: root), size: NSSize(width: 640, height: 560))
     }
 
     override func tearDown() { nav = nil }
@@ -102,7 +102,7 @@ import SwiftUI
                                   shortcuts: ShortcutsModel(hotkeys: env.context.hotkeys, center: env.center),
                                   loginItem: LoginItemModel(),
                                   finish: { [weak self] in self?.close() })
-        present(title: "Welcome to MACE", content: NSHostingView(rootView: root), size: NSSize(width: 560, height: 520))
+        present(title: "Welcome to Avionics", content: NSHostingView(rootView: root), size: NSSize(width: 560, height: 520))
     }
 
     override func tearDown() {

@@ -20,7 +20,7 @@ public enum OnboardingStep: Int, Sendable, CaseIterable {
     case welcome, accessibility, screenRecording, apiKey, shortcuts, launchAtLogin
 }
 
-/// Opens the shell's own windows. Implemented by the `MACE` target; features reach it through
+/// Opens the shell's own windows. Implemented by the `Avionics` target; features reach it through
 /// `AppContext.navigator` and must not open Settings any other way (for example with
 /// `showSettingsWindow:`, which the shell does not handle).
 @MainActor public protocol AppNavigating: AnyObject {
