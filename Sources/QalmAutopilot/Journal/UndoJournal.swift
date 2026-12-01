@@ -55,6 +55,35 @@ public final class UndoJournal: UndoJournaling {
         return results
     }
 
+    /// Undoes the entries after the first `count`, newest first (step rollback, PRD 6.6): a
+    /// retry then starts from the state before the step. Entries that could not be undone stay.
+    public func undo(since count: Int, using performer: any UndoPerforming) async -> [UndoResult] {
+        let snapshot = entries
+        guard snapshot.count > count else { return [] }
+        var results: [UndoResult] = []
+        var kept: [UndoEntry] = []
+        for entry in snapshot[count...].reversed() {
+            let result = await performer.undo(entry)
+            results.append(result)
+            if case .undone = result { continue }
+            kept.insert(entry, at: 0)
+        }
+        // Entries recorded while the undo ran (none in practice) are kept after the rest.
+        let remaining = state.withLock { entries -> [UndoEntry] in
+            let added = entries.count > snapshot.count ? Array(entries[snapshot.count...]) : []
+            entries = Array(snapshot[..<count]) + kept + added
+            return entries
+        }
+        if let fileURL {
+            var data = Data()
+            for entry in remaining {
+                if let line = try? JSONEncoder().encode(entry) { data.append(line); data.append(UInt8(ascii: "\n")) }
+            }
+            try? data.write(to: fileURL, options: .atomic)
+        }
+        return results
+    }
+
     private static func append(_ data: Data, to url: URL) {
         let fm = FileManager.default
         if !fm.fileExists(atPath: url.path) {

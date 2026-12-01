@@ -319,38 +319,16 @@ import QalmCore
     private func start(_ r: TaskRecord) {
         r.userApp = env.frontmostApp()
         let roots = AutopilotRoots.resolved(env.settings.get(.autopilotAllowedRoots))
-        r.system = Prompts.actSystem(roots: roots, today: env.now())
-        buildToolList(r)
-        r.messages = [["role": "user", "content": .string(r.snapshot.instruction)]]
+        r.actSystem = Prompts.actSystem(roots: roots)
+        r.engineToolList = engineTools().filter { $0.tier != .vision || visionAvailable }
+        r.engineTools = Dictionary(r.engineToolList.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         r.snapshot.startedAt = env.now()
         startActiveClock(r)
         setState(r, .planning)
         r.runner = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.runLoop(r)
+            await self.runTask(r)
         }
-    }
-
-    /// Tool list in a fixed order: G's tools in registration order, then the engine's tier 2 and
-    /// tier 3 tools (tier 3 only with Screen Recording and screenshots allowed), then the
-    /// control tools.
-    private func buildToolList(_ r: TaskRecord) {
-        var defs: [JSON] = []
-        var names: Set<String> = []
-        for tool in env.tools.tools where !Prompts.controlToolNames.contains(tool.name) && !names.contains(tool.name) {
-            if tool.tier == .vision && !visionAvailable { continue }
-            defs.append(tool.definition)
-            names.insert(tool.name)
-        }
-        for tool in engineTools() where !names.contains(tool.name) {
-            if tool.tier == .vision && !visionAvailable { continue }
-            defs.append(tool.definition)
-            names.insert(tool.name)
-            r.engineTools[tool.name] = tool
-        }
-        defs += [Prompts.planUpdate, Prompts.askUser, Prompts.finish]
-        r.toolDefinitions = defs
-        r.offeredTools = names.union(Prompts.controlToolNames)
     }
 
     var visionAvailable: Bool {
@@ -370,76 +348,48 @@ import QalmCore
         ]
     }
 
-    private func runLoop(_ r: TaskRecord) async {
+    /// Plan, then each step in its own conversation, then the goal check (PRD 4.3).
+    private func runTask(_ r: TaskRecord) async {
         do {
-            while !r.stopped {
-                await holdIfPaused(r)
-                if r.stopped { return }
-                if r.approved, !(await checkBudgets(r)) { return }
-                if r.stopped { return }
-
-                let turn = try await callModel(r)
-                if r.stopped { return }
-
-                switch turn.stopReason {
-                case "refusal":
-                    r.log.write("refusal", ["text": .string(turn.text)])
-                    finalize(r, .failed, summary: "Claude declined this task. Nothing from that turn was run.")
-                    return
-                case "pause_turn":
-                    r.pauseTurnContinuations += 1
-                    if r.pauseTurnContinuations > Self.maxPauseTurnContinuations {
-                        finalize(r, .failed, summary: "The model kept pausing its turn; Autopilot gave up.")
-                        return
-                    }
-                    continue
-                default:
-                    break
-                }
-
-                if turn.toolCalls.isEmpty {
-                    if !r.approved {
-                        r.planNudges += 1
-                        if r.planNudges > 2 {
-                            finalize(r, .failed, summary: turn.text.isEmpty ? "Autopilot could not make a plan." : turn.text)
-                            return
-                        }
-                        r.messages.append(["role": "user", "content": "Call plan_update with a plan before anything else."])
-                        continue
-                    }
-                    if turn.stopReason == "max_tokens" {
-                        r.messages.append(["role": "user", "content": "Your response was cut off. Continue, more briefly."])
-                        continue
-                    }
-                    finalize(r, .succeeded, summary: turn.text.isEmpty ? "Done." : turn.text)
-                    return
-                }
-
-                var results: [JSON] = []
-                for call in turn.toolCalls {
-                    if r.stopped || r.state.isFinished { return }
-                    if turn.stopReason == "max_tokens" {
-                        results.append(Self.resultBlock(call.id, "The response was cut off (max_tokens), so this call was not run. Retry with a shorter input.", isError: true, image: nil))
-                        continue
-                    }
-                    switch await handle(call, r) {
-                    case .halt:
-                        return
-                    case .result(let text, let isError, let image):
-                        results.append(Self.resultBlock(call.id, text, isError: isError, image: image))
-                    }
-                }
+            guard try await planPhase(r) else { return }
+            var index = 0
+            while index < r.planned.count {
                 if r.stopped || r.state.isFinished { return }
-                r.messages.append(["role": "user", "content": .array(results)])
-                if r.approved, turn.toolCalls.contains(where: { !Prompts.controlToolNames.contains($0.name) }) {
-                    r.snapshot.toolRounds += 1
-                    publish()
+                let status = r.planned[index].step.status
+                if status == .verified || status == .skipped {
+                    index += 1
+                    continue
                 }
-                if let finished = r.finishedByTool {
-                    finalize(r, finished.outcome, summary: finished.summary, links: finished.links)
+                switch try await runStep(r, index) {
+                case .halt:
+                    return
+                case .verified(let summary):
+                    r.stepSummaries[r.planned[index].step.id] = summary
+                    setStepStatus(r, index, .verified)
+                    index += 1
+                case .skipped:
+                    r.userSkipped = true
+                    setStepStatus(r, index, .skipped)
+                    index += 1
+                case .replanned:
+                    index = 0
+                case .finished(let outcome, let summary, let links):
+                    if outcome != .succeeded {
+                        finalize(r, outcome, summary: summary, links: links)
+                        return
+                    }
+                    r.stepSummaries[r.planned[index].step.id] = summary
+                    setStepStatus(r, index, .verified)
+                    for later in r.planned.indices.dropFirst(index + 1) where r.planned[later].step.status == .pending {
+                        setStepStatus(r, later, .skipped)
+                    }
+                    await goalCheck(r, summary: summary, links: links)
                     return
                 }
             }
+            if r.stopped || r.state.isFinished { return }
+            let last = r.planned.last.flatMap { r.stepSummaries[$0.step.id] }
+            await goalCheck(r, summary: last ?? "Done.", links: [])
         } catch is CancellationError {
             return
         } catch AutopilotModelError.api(let error) {
@@ -451,6 +401,18 @@ import QalmCore
             r.log.write("error", ["message": .string(String(describing: error))])
             finalize(r, .failed, summary: "Autopilot stopped on an unexpected error.")
         }
+    }
+
+    func setStepStatus(_ r: TaskRecord, _ index: Int, _ status: StepStatus) {
+        guard r.planned.indices.contains(index) else { return }
+        r.planned[index].step.status = status
+        if var plan = r.plan, plan.steps.indices.contains(index) {
+            plan.steps[index].status = status
+            r.plan = plan
+            r.snapshot.plan = plan
+        }
+        r.log.write("step_status", ["step": .int(Int64(r.planned[index].step.id)), "status": .string(status.rawValue)])
+        publish()
     }
 
     static func resultBlock(_ id: String, _ text: String, isError: Bool, image: Data?) -> JSON {
@@ -470,16 +432,23 @@ import QalmCore
 
     // MARK: - Model calls and cost
 
-    private func callModel(_ r: TaskRecord) async throws -> AutopilotModelTurn {
-        let request = AutopilotModelRequest(purpose: .act, system: r.system, messages: r.messages, tools: r.toolDefinitions)
-        let turn = try await env.model.turn(request)
-        if r.stopped { throw CancellationError() }
-        account(r, usage: turn.usage, purpose: .act)
-        r.messages.append(["role": "assistant", "content": turn.rawContent])
-        r.log.write("model_turn", ["stop_reason": .string(turn.stopReason), "text": .string(AuditLog.truncated(turn.text)),
-                                   "tool_calls": .array(turn.toolCalls.map { .string($0.name) }),
-                                   "usage": Self.usageJSON(turn.usage), "cost_usd": .double(r.snapshot.costUSD)])
-        return turn
+    /// One model call. API failures worth retrying (5xx, a dropped connection) are retried with
+    /// backoff (PRD 6.3 "Transient": 0.5 s, 2 s, 6 s); 429 and 529 are retried by the client.
+    func modelTurn(_ r: TaskRecord, _ request: AutopilotModelRequest) async throws -> AutopilotModelTurn {
+        var attempt = 0
+        while true {
+            do {
+                let turn = try await env.model.turn(request)
+                if r.stopped { throw CancellationError() }
+                return turn
+            } catch AutopilotModelError.api(let error) where FailureClassifier.isTransient(error) && attempt < FailureClassifier.backoff.count {
+                if r.stopped { throw CancellationError() }
+                r.log.write("retry", ["class": .string(FailureClass.transient.rawValue), "purpose": .string(request.purpose.rawValue),
+                                      "error": .string(error.userMessage), "attempt": .int(Int64(attempt + 1))])
+                try await env.sleep(FailureClassifier.backoff[attempt])
+                attempt += 1
+            }
+        }
     }
 
     /// One helper turn (verify, classify): accounted and logged, errors thrown to the caller.
@@ -512,7 +481,7 @@ import QalmCore
         return LiveAutopilotModel.defaultModel(for: purpose, escalated: escalated).rawValue
     }
 
-    private func account(_ r: TaskRecord, usage: Usage, purpose: AutopilotModelRequest.Purpose, escalated: Bool = false) {
+    func account(_ r: TaskRecord, usage: Usage, purpose: AutopilotModelRequest.Purpose, escalated: Bool = false) {
         let cost = env.settings.get(.autopilotPriceTable).cost(of: usage, model: modelID(for: purpose, escalated: escalated))
         r.snapshot.usage = r.snapshot.usage + usage
         r.snapshot.costUSD += cost
@@ -534,7 +503,7 @@ import QalmCore
     // MARK: - Budgets
 
     /// Pauses and asks when a budget is reached (10A.4). False when the task ended.
-    private func checkBudgets(_ r: TaskRecord) async -> Bool {
+    func checkBudgets(_ r: TaskRecord) async -> Bool {
         while let reason = budgetReason(r) {
             r.log.write("budget", ["reason": .string(reason)])
             let request = AutopilotPendingRequest(reason: .budget, prompt: "Continue for \(AutopilotSettings.extraRounds) more steps?",
