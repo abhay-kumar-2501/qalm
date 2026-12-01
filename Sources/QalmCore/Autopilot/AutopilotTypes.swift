@@ -380,6 +380,9 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
     /// Undoes the task's journal, newest entry first.
     func undo(_ id: TaskID)
     /// Running, then queued (up to 5), then finished (last 50), newest first within each group.
+    /// The step log of a task (running or finished, while its log is kept), oldest first. Reads
+    /// files off the main actor. Default (protocol extension): empty.
+    func stepLog(for id: TaskID) async -> [AutopilotStepLogEntry]
     var tasks: [AutopilotTaskSnapshot] { get }
     func observe(_ onChange: @escaping @MainActor ([AutopilotTaskSnapshot]) -> Void) -> ObservationToken
 }

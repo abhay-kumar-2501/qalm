@@ -148,6 +148,13 @@ import QalmCore
     /// The audit log of a task, for the panel's step log and export.
     public func auditRecords(_ id: TaskID) -> [[String: JSON]] { record(id)?.log.records() ?? [] }
 
+    /// The typed step log (Core), built from the audit log. The file is read off the main actor;
+    /// a task no longer in memory is read from its folder while the log is kept.
+    public func stepLog(for id: TaskID) async -> [AutopilotStepLogEntry] {
+        let log = record(id)?.log ?? env.auditStore.log(for: id)
+        return await Task.detached(priority: .utility) { AuditStepLog.entries(from: log.records()) }.value
+    }
+
     // MARK: - Records and state
 
     func record(_ id: TaskID) -> TaskRecord? { records.first { $0.id == id } }
