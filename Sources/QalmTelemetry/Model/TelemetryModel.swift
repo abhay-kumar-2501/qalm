@@ -116,13 +116,25 @@ import QalmCore
 
     // MARK: Pages and content
 
+    /// The page's tiles: its sections without what the hero draws.
     public var sections: [PageSection] {
-        PageContent.sections(page: page, catalog: catalog, filter: filter)
+        PageContent.tileSections(page: page, catalog: catalog, filter: filter)
     }
 
-    /// Everything on screen, in reticle order.
+    /// Everything selectable on screen, in reticle order: the hero's metrics, then the tiles.
     public var reticleIDs: [MetricID] {
+        PageContent.reticleIDs(page: page, catalog: catalog, filter: filter)
+    }
+
+    /// Everything the page subscribes to (what it draws, including the hero's other-category metrics).
+    public var subscribedIDs: [MetricID] {
         PageContent.ids(page: page, catalog: catalog, filter: filter)
+    }
+
+    /// The sidebar's glance metrics that exist, received passively (spec 3.2: no demand).
+    public var glanceIDs: [MetricID] {
+        let present = Set(catalog.map(\.id))
+        return TelemetryPage.all.compactMap { TelemetryLayout.glanceIDs[$0] }.filter { present.contains($0) }
     }
 
     public func hasData(_ page: TelemetryPage) -> Bool {
@@ -156,7 +168,9 @@ import QalmCore
     }
 
     private func resubscribe() {
-        sampler.show(visible: reticleIDs)
+        var seen = Set<MetricID>()
+        let visible = (reticleIDs + subscribedIDs).filter { seen.insert($0).inserted }
+        sampler.show(visible: visible, passive: glanceIDs)
     }
 
     // MARK: Selection and the reticle
@@ -178,7 +192,10 @@ import QalmCore
 
     public func toggleInspector() { inspectorVisible.toggle() }
 
-    public func toggleFreeze() { sampler.setFrozen(!sampler.isFrozen) }
+    public func toggleFreeze() {
+        sampler.setFrozen(!sampler.isFrozen)
+        tick += 1
+    }
 
     /// The model the inspector shows: the selected metric's.
     public var selectedModel: MetricModel? { selection.flatMap { sampler.model(for: $0) } }
@@ -367,6 +384,19 @@ import QalmCore
         parts.append("\(catalog.count) metrics")
         if sampler.isFrozen { parts.append("Frozen") }
         return parts.joined(separator: " · ")
+    }
+
+    /// The footer's leading context (spec 3.4): host and uptime ahead of the status context.
+    /// A toast replaces it while shown.
+    public var footerContext: String {
+        if let toast { return toast }
+        return ([hostCaption, uptimeCaption ?? ""] + [statusContext]).filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// Whether instruments may animate: not while frozen or covered (spec 2.4).
+    public var instrumentsMayAnimate: Bool {
+        _ = tick
+        return !sampler.isFrozen && !sampler.isCovered
     }
 
     /// The RATE line of the inspector for a metric.

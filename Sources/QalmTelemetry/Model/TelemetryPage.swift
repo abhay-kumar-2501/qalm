@@ -87,10 +87,107 @@ public enum TelemetryLayout {
     public static let overviewGauges: [MetricID] = ["cpu.load.total", "gpu.utilization", "memory.pressure", "thermal.soc.max"]
     public static let overviewNetwork: [MetricID] = ["network.down", "network.up"]
 
-    /// Everything the Overview draws, in reticle order.
-    public static var overviewIDs: [MetricID] {
-        [overviewPower, overviewBalance, overviewBattery] + overviewGauges + overviewNetwork
+    /// The SoC rails of the power-flow diagram, in drawing order (spec 4.1).
+    public static let powerRails: [MetricID] = [
+        "cpu.power.p", "cpu.power.e", "gpu.power", "soc.power.dram", "soc.power.display", "soc.power.ane", "soc.power.other",
+    ]
+
+    /// Everything the Overview draws (spec 5.2 subscription list), filtered by the catalogue
+    /// at use. The selectable subset, in reading order, is `heroIDs(for: .overview)`.
+    public static let overviewIDs: [MetricID] = [
+        "power.systemIn", "power.systemLoad", "battery.power", "battery.percent", "battery.timeRemaining",
+        "battery.isCharging", "power.source", "power.adapter.name", "power.adapter.watts", "power.adapter.contract",
+        "power.adapterLoss",
+    ] + powerRails + [
+        "cpu.load.total", "cpu.load.perCore", "cpu.coreMap", "cpu.frequency.p", "gpu.utilization", "gpu.renderer",
+        "gpu.tiler", "memory.pressure", "memory.app", "memory.wired", "memory.compressed", "memory.cached", "memory.free",
+        "memory.swapUsed", "thermal.soc.max", "thermal.pressure", "thermal.state", "thermal.cooling",
+        "network.down", "network.up",
+    ]
+
+    // MARK: Heroes (spec 5.2)
+
+    /// The power-flow selectables shared by the Overview and Battery & power, in reading order.
+    static let flowIDs: [MetricID] = ["power.systemIn", "power.adapterLoss", "battery.percent", "battery.power", "power.systemLoad"]
+
+    /// The metrics a page's hero instruments let you select, in reading order. They lead the
+    /// reticle order, and on a data page the ones of the page's own category are not repeated
+    /// as tiles (`claimed(by:)`).
+    public static func heroIDs(for page: TelemetryPage) -> [MetricID] {
+        guard let category = page.category else { return flowIDs + powerRails + overviewGauges + overviewNetwork }
+        switch category {
+        case .power:
+            return flowIDs + powerRails + [
+                "battery.cellVoltages", "battery.cellImbalance", "battery.voltage", "battery.amperage",
+                "battery.health", "battery.cycles", "battery.maxCapacity", "battery.rawCharge", "battery.dailySoc",
+                "thermal.battery", "battery.chargeLimit", "battery.notChargingReason",
+            ]
+        case .thermal:
+            return ["thermal.soc.max", "thermal.soc.avg", "thermal.vrm", "thermal.ssd", "thermal.wifi", "thermal.battery",
+                    "thermal.ambient", "thermal.pressure", "thermal.state", "thermal.cooling", "thermal.soc.sensors"]
+        case .compute:
+            return ["cpu.load.perCore", "thermal.pCluster", "thermal.eCluster", "thermal.gpu", "soc.power.ane",
+                    "soc.power.display", "soc.power.dram",
+                    "cpu.load.pCluster", "cpu.frequency.p", "cpu.power.p",
+                    "cpu.load.eCluster", "cpu.frequency.e", "cpu.power.e",
+                    "gpu.utilization", "gpu.frequency", "gpu.power", "cpu.top"]
+        case .memory:
+            return ["memory.app", "memory.wired", "memory.compressed", "memory.cached", "memory.free", "memory.total",
+                    "memory.pressure", "memory.pressureLevel", "memory.swapUsed", "memory.swapTotal"]
+        case .storage:
+            return ["storage.total", "storage.available", "storage.availableImportant", "storage.read", "storage.write",
+                    "storage.latency", "storage.totalRead", "storage.totalWritten"]
+        case .connectivity:
+            return ["network.down", "network.up", "network.totalDown", "network.totalUp", "wifi.rssi", "wifi.noise",
+                    "wifi.snr", "wifi.phyMode", "wifi.band", "wifi.channel", "wifi.width", "wifi.txRate", "wifi.security"]
+        case .display:
+            return ["display.nits", "display.nitsCap", "display.brightness", "display.ambientLux", "display.edrHeadroom",
+                    "display.edrPotential", "display.autoBrightness", "display.trueTone", "display.nightShift"]
+        case .input:
+            return ["lid.angle", "lid.closed", "keyboard.backlight", "keyboard.backlightAuto"]
+        case .system:
+            return ["system.uptime", "system.awakeTime", "system.sleepLog"]
+        case .security:
+            return securityChecklist
+        case .peripherals:
+            return ["bluetooth.connectEvents"]
+        case .audioCapture:
+            return ["audio.output.volume", "audio.output.volumeDB", "audio.output.muted",
+                    "audio.input.gain", "audio.input.gainDB", "audio.input.muted", "audio.clients"]
+        }
     }
+
+    /// The posture rows of the Security checklist (spec 5.2).
+    public static let securityChecklist: [MetricID] = [
+        "security.sip", "security.fileVault", "security.gatekeeper", "security.firewall", "security.firewallStealth",
+        "security.xprotectVersion", "security.secureBoot", "security.timeMachine",
+    ]
+
+    /// Metrics of other categories a page's hero needs. Appended to the page's subscription,
+    /// never to its sections or its reticle order (0A's one-home-page rule is about listing).
+    public static func heroExtras(for page: TelemetryPage) -> [MetricID] {
+        switch page.category {
+        case .power?: powerRails + ["thermal.battery"]
+        case .compute?: ["thermal.pCluster", "thermal.eCluster", "thermal.gpu"]
+        default: []
+        }
+    }
+
+    /// The leaves of a data page that its hero draws, so they are not repeated as tiles. Only
+    /// leaves whose home is that page; empty for the Overview.
+    public static func claimed(by page: TelemetryPage) -> Set<MetricID> {
+        guard page.category != nil else { return [] }
+        return Set(heroIDs(for: page).filter { self.page(of: $0) == page })
+    }
+
+    /// Sidebar glance metrics (spec 3.2), one per page that has a free one. All are background
+    /// history metrics, so their trend is already in the hub.
+    public static let glanceIDs: [TelemetryPage: MetricID] = [
+        .category(.power): "power.systemLoad", .category(.thermal): "thermal.soc.max",
+        .category(.compute): "cpu.load.total", .category(.memory): "memory.pressure",
+        .category(.storage): "storage.write", .category(.connectivity): "network.down",
+        .category(.display): "display.brightness",
+    ]
 
     /// The metrics the header strip shows (spec 7.1: host, uptime and the `SYS` state chip, which
     /// is the status grid's worst lamp), subscribed at `live`.
