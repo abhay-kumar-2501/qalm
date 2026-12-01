@@ -121,27 +121,13 @@ private struct MetricCell<Content: View>: View {
     }
 }
 
-/// The table's 64 × 14 trend: a plain polyline over the samples' span, min-max decimated to the
-/// pixel width. Private and simple; the kit's `Sparkline` can replace it.
+/// The table's 64 × 14 trend: the kit `Sparkline` on the dashboard's 10-minute window, without
+/// area or end dot so dense rows stay calm.
 struct TableTrend: View {
     let samples: [MetricSample]
 
     var body: some View {
-        Canvas { context, size in
-            let points = Decimator.minMax(samples.filter(\.value.isFinite), columns: Int(size.width))
-            guard points.count > 1, let t0 = points.first?.date, let t1 = points.last?.date, t1 > t0 else { return }
-            let values = points.map(\.value)
-            guard let lo = values.min(), let hi = values.max() else { return }
-            let span = hi > lo ? hi - lo : 1
-            var path = Path()
-            for (i, p) in points.enumerated() {
-                let x = CGFloat(p.date.timeIntervalSince(t0) / t1.timeIntervalSince(t0)) * size.width
-                let y = size.height - 1 - CGFloat((p.value - lo) / span) * (size.height - 2)
-                if i == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
-            }
-            context.stroke(path, with: .color(.accentColor), style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
-        }
-        .frame(width: 64, height: 14)
-        .accessibilityHidden(true)
+        Sparkline(samples: samples, window: 600, showsArea: false, showsEndDot: false, lineWidth: 1)
+            .frame(width: 64, height: 14)
     }
 }

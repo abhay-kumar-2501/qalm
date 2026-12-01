@@ -124,7 +124,7 @@ private struct MetricInspector: View {
             Text(InspectorContent.readingLine(metric.reading, age: model.age(of: metric), rate: model.rateLabel(for: metric)))
                 .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             if let range = d.range, let value = metric.reading?.value.number {
-                InspectorScale(value: value, range: range, descriptor: d, stats: metric.stats, state: metric.state)
+                ScaleBar(value: value, descriptor: d, samples: metric.samples, range: range, showsLabels: true)
             }
             if case .vector(let values)? = metric.reading?.value, !values.isEmpty, model.revealedText == nil {
                 let coreMap = model.sampler.model(for: "cpu.coreMap")?.reading?.value.text
@@ -282,77 +282,6 @@ private struct BlockHeading: View {
     init(_ text: String) { self.text = text }
     var body: some View {
         Text(text).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
-    }
-}
-
-/// The linear engineering scale of the reading block (spec 4.3 in miniature): track, fill to the
-/// value from the range's start (from zero for a signed range), a pointer, graduations, threshold
-/// ticks and the 10-minute minimum and maximum as witness marks. Private to the inspector; the
-/// shared `ScaleBar` of the kit replaces it when it lands.
-private struct InspectorScale: View {
-    let value: Double
-    let range: ClosedRange<Double>
-    let descriptor: MetricDescriptor
-    let stats: SeriesStats?
-    let state: MetricState
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    var body: some View {
-        VStack(spacing: 2) {
-            Canvas { context, size in
-                let w = size.width, trackY: CGFloat = 8, trackH: CGFloat = 6
-                func x(_ v: Double) -> CGFloat { CGFloat(MetricPresentation.fraction(v, range: range) ?? 0) * w }
-                let track = Path(roundedRect: CGRect(x: 0, y: trackY, width: w, height: trackH), cornerRadius: 3)
-                context.fill(track, with: .style(.quaternary))
-                let origin = range.lowerBound < 0 && range.upperBound > 0 ? x(0) : 0
-                let end = x(value)
-                let fill = CGRect(x: min(origin, end), y: trackY, width: abs(end - origin), height: trackH)
-                context.fill(Path(roundedRect: fill, cornerRadius: 3), with: .color(state == .normal ? Color.accentColor : state.color))
-                // Graduations below the track: major every 25%, minor every 12.5%.
-                let grad = contrast == .increased ? GraphicsContext.Shading.style(.secondary) : .color(Color(nsColor: .separatorColor))
-                for i in 0...8 {
-                    let gx = min(max(CGFloat(i) / 8 * w, 0.5), w - 0.5)
-                    let len: CGFloat = i % 2 == 0 ? 6 : 3
-                    var p = Path()
-                    p.move(to: CGPoint(x: gx, y: trackY + trackH + 1))
-                    p.addLine(to: CGPoint(x: gx, y: trackY + trackH + 1 + len))
-                    context.stroke(p, with: grad, lineWidth: 1)
-                }
-                // Thresholds cross the track.
-                for (v, s) in [(descriptor.warnAbove, MetricState.caution), (descriptor.criticalAbove, .warning),
-                               (descriptor.warnBelow, .caution), (descriptor.criticalBelow, .warning)] {
-                    guard let v, range.contains(v) else { continue }
-                    context.fill(Path(CGRect(x: x(v) - 1, y: trackY - 2, width: 2, height: trackH + 4)), with: .color(s.color))
-                }
-                // Witness marks: the 10-minute minimum and maximum, above the track.
-                if let stats {
-                    for v in [stats.min, stats.max] {
-                        context.fill(Path(CGRect(x: x(v) - 0.5, y: 0, width: 1, height: 6)), with: .style(.secondary))
-                    }
-                }
-                // Pointer: a 6 × 5 triangle above the fill end.
-                var pointer = Path()
-                pointer.move(to: CGPoint(x: end - 3, y: trackY - 5))
-                pointer.addLine(to: CGPoint(x: end + 3, y: trackY - 5))
-                pointer.addLine(to: CGPoint(x: end, y: trackY))
-                pointer.closeSubpath()
-                context.fill(pointer, with: .style(.primary))
-            }
-            .frame(height: 22)
-            HStack {
-                Text(label(range.lowerBound))
-                Spacer()
-                Text(label(range.upperBound))
-            }
-            .font(.caption2).monospacedDigit().foregroundStyle(.tertiary)
-        }
-        .accessibilityElement()
-        .accessibilityLabel("Scale")
-        .accessibilityValue("\(label(value)) on a scale from \(label(range.lowerBound)) to \(label(range.upperBound))")
-    }
-
-    private func label(_ v: Double) -> String {
-        HUDFormat.value(v, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits)
     }
 }
 
