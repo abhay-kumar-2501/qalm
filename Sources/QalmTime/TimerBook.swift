@@ -26,13 +26,33 @@ struct CountdownTimer: Codable, Equatable, Identifiable, Sendable {
 /// The stopwatch. While running, `started` is the moment elapsed time would have been zero
 /// (shifted on resume), so `.stopwatch(since: started)` shows the right value without any tick.
 struct Stopwatch: Codable, Equatable, Sendable {
+    /// At most this many laps are kept.
+    static let maxLaps = 99
+
     var started: Date
     var pausedElapsed: Double?
+    /// Cumulative elapsed seconds at each lap, oldest first.
+    var laps: [Double] = []
 
     var isPaused: Bool { pausedElapsed != nil }
 
     func elapsed(at now: Date) -> Double {
         pausedElapsed ?? max(0, now.timeIntervalSince(started))
+    }
+
+    /// When the current (live) lap began: `started` plus the last lap's elapsed time.
+    var currentLapStart: Date { started.addingTimeInterval(laps.last ?? 0) }
+}
+
+extension Stopwatch {
+    private enum CodingKeys: String, CodingKey { case started, pausedElapsed, laps }
+
+    /// `laps` is optional in storage, so a `time.timers` written before laps existed still loads.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        started = try container.decode(Date.self, forKey: .started)
+        pausedElapsed = try container.decodeIfPresent(Double.self, forKey: .pausedElapsed)
+        laps = try container.decodeIfPresent([Double].self, forKey: .laps) ?? []
     }
 }
 
@@ -162,6 +182,16 @@ struct TimerBook: Codable, Equatable, Sendable {
         guard var sw = stopwatch, let elapsed = sw.pausedElapsed else { return false }
         sw.started = now.addingTimeInterval(-elapsed)
         sw.pausedElapsed = nil
+        stopwatch = sw
+        return true
+    }
+
+    /// Records a lap at the running stopwatch's elapsed time. False when there is no running
+    /// stopwatch or it already holds `Stopwatch.maxLaps` laps.
+    @discardableResult
+    mutating func lapStopwatch(now: Date) -> Bool {
+        guard var sw = stopwatch, !sw.isPaused, sw.laps.count < Stopwatch.maxLaps else { return false }
+        sw.laps.append(sw.elapsed(at: now))
         stopwatch = sw
         return true
     }
