@@ -1,0 +1,261 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import QalmCore
+import Testing
+@testable import QalmCapture
+
+@Suite struct ColorFormatTests {
+    let color = RGBColor(hex: "#336699")!
+
+    @Test func hexRoundTrips() {
+        #expect(ColorFormat.hex.string(for: color) == "#336699")
+        #expect(RGBColor(hex: "336699") == color)
+        #expect(RGBColor(hex: "#33669") == nil)
+        #expect(RGBColor(hex: "#GG6699") == nil)
+    }
+
+    @Test func rgbHslAndSwiftUI() {
+        #expect(ColorFormat.rgb.string(for: color) == "rgb(51, 102, 153)")
+        #expect(ColorFormat.hsl.string(for: color) == "hsl(210, 50%, 40%)")
+        #expect(ColorFormat.swiftUI.string(for: color) == "Color(red: 0.200, green: 0.400, blue: 0.600)")
+    }
+
+    @Test func hslOfGreysAndPrimaries() {
+        #expect(ColorFormat.hsl.string(for: RGBColor(hex: "#808080")!) == "hsl(0, 0%, 50%)")
+        #expect(ColorFormat.hsl.string(for: RGBColor(hex: "#FF0000")!) == "hsl(0, 100%, 50%)")
+        #expect(ColorFormat.hsl.string(for: RGBColor(hex: "#00FF00")!) == "hsl(120, 100%, 50%)")
+        #expect(ColorFormat.hsl.string(for: RGBColor(hex: "#0000FF")!) == "hsl(240, 100%, 50%)")
+        #expect(ColorFormat.hsl.string(for: RGBColor(hex: "#FFFFFF")!) == "hsl(0, 0%, 100%)")
+    }
+
+    @Test func displayP3IsAConversionNotACopy() {
+        let p3 = color.displayP3
+        for component in [p3.r, p3.g, p3.b] { #expect((0...1).contains(component)) }
+        // sRGB #336699 is a little less saturated in the wider P3 space.
+        #expect(abs(p3.r - 0.2) > 0.005 || abs(p3.b - 0.6) > 0.005)
+        #expect(ColorFormat.displayP3.string(for: color).hasPrefix("Color(.displayP3, red: "))
+        // White stays white.
+        let white = RGBColor(hex: "#FFFFFF")!.displayP3
+        #expect(abs(white.r - 1) < 0.01 && abs(white.g - 1) < 0.01 && abs(white.b - 1) < 0.01)
+    }
+
+    @Test func recentColoursKeepTwelveNewestFirstWithoutRepeats() {
+        var list: [String] = []
+        for i in 0..<15 { list = RecentColors.adding(String(format: "#%06X", i), to: list) }
+        #expect(list.count == 12)
+        #expect(list.first == "#00000E")
+        list = RecentColors.adding("#000005", to: list)
+        #expect(list.first == "#000005")
+        #expect(list.filter { $0 == "#000005" }.count == 1)
+        #expect(list.count == 12)
+        #expect(RecentColors.adding("#abcdef", to: []) == ["#ABCDEF"])
+    }
+}
+
+@MainActor @Suite struct ColorPickerServiceTests {
+    @Test func aPickCopiesTheHexAndRemembersIt() {
+        let rig = Rig()
+        defer { rig.tearDown() }
+        let sampler = FakeSampler()
+        sampler.next = NSColor(srgbRed: 0.2, green: 0.4, blue: 0.6, alpha: 1)
+        let service = ColorPickerService(context: rig.context, sampler: sampler, pasteboard: rig.pasteboard)
+        var copied: String?
+        service.pick { copied = $0 }
+        #expect(copied == "#336699")
+        #expect(rig.pasteboard.string(forType: .string) == "#336699")
+        #expect(rig.pasteboardGuard.isOwnWrite(changeCount: rig.pasteboard.changeCount))
+        #expect(service.recent == ["#336699"])
+    }
+
+    @Test func otherFormatsAreCopiedOnRequest() {
+        let rig = Rig()
+        defer { rig.tearDown() }
+        let sampler = FakeSampler()
+        sampler.next = NSColor(srgbRed: 0.2, green: 0.4, blue: 0.6, alpha: 1)
+        let service = ColorPickerService(context: rig.context, sampler: sampler, pasteboard: rig.pasteboard)
+        service.pick(format: .rgb)
+        #expect(rig.pasteboard.string(forType: .string) == "rgb(51, 102, 153)")
+        #expect(service.recent == ["#336699"])             // always remembered as hex
+    }
+
+    @Test func cancellingTheLoupeCopiesNothing() {
+        let rig = Rig()
+        defer { rig.tearDown() }
+        rig.pasteboard.setString("keep me", forType: .string)
+        let sampler = FakeSampler()
+        let service = ColorPickerService(context: rig.context, sampler: sampler, pasteboard: rig.pasteboard)
+        var called = false
+        var result: String? = "x"
+        service.pick { called = true; result = $0 }
+        #expect(called)
+        #expect(result == nil)
+        #expect(rig.pasteboard.string(forType: .string) == "keep me")
+        #expect(service.recent.isEmpty)
+    }
+
+    @Test func copyingARecentColourDoesNotReorderTheList() {
+        let rig = Rig()
+        defer { rig.tearDown() }
+        rig.settings.set(RecentColors.key, ["#111111", "#222222"])
+        let service = ColorPickerService(context: rig.context, sampler: FakeSampler(), pasteboard: rig.pasteboard)
+        #expect(service.copy(hex: "#222222", format: .rgb) == "rgb(34, 34, 34)")
+        #expect(service.recent == ["#111111", "#222222"])
+        #expect(service.copy(hex: "nonsense", format: .hex) == nil)
+    }
+}
+
+@Suite struct OCRGeometryTests {
+    @Test func rectFromAnyDragDirection() {
+        #expect(OCRGeometry.rect(from: CGPoint(x: 50, y: 40), to: CGPoint(x: 10, y: 90)) == CGRect(x: 10, y: 40, width: 40, height: 50))
+    }
+
+    @Test func cropScalesPointsToPixelsOnARetinaDisplay() {
+        // A 1470 x 956 pt view over a 2940 x 1912 px image.
+        let crop = OCRGeometry.cropRect(selection: CGRect(x: 100, y: 200, width: 300, height: 50),
+                                        viewSize: CGSize(width: 1470, height: 956), imageSize: CGSize(width: 2940, height: 1912))
+        #expect(crop == CGRect(x: 200, y: 400, width: 600, height: 100))
+    }
+
+    @Test func cropIsClampedToTheImage() {
+        let crop = OCRGeometry.cropRect(selection: CGRect(x: 900, y: 500, width: 300, height: 300),
+                                        viewSize: CGSize(width: 1000, height: 600), imageSize: CGSize(width: 2000, height: 1200))
+        #expect(crop == CGRect(x: 1800, y: 1000, width: 200, height: 200))
+    }
+
+    @Test func tinyOrOffScreenSelectionsAreNotSelections() {
+        let view = CGSize(width: 1000, height: 600), image = CGSize(width: 2000, height: 1200)
+        #expect(OCRGeometry.cropRect(selection: CGRect(x: 10, y: 10, width: 3, height: 200), viewSize: view, imageSize: image) == nil)
+        #expect(OCRGeometry.cropRect(selection: CGRect(x: 2000, y: 10, width: 100, height: 100), viewSize: view, imageSize: image) == nil)
+        #expect(OCRGeometry.cropRect(selection: CGRect(x: 10, y: 10, width: 100, height: 100), viewSize: .zero, imageSize: image) == nil)
+    }
+}
+
+@Suite struct OCRTextTests {
+    private func line(_ text: String, x: Double, y: Double, w: Double = 0.2, h: Double = 0.05) -> OCRText.Line {
+        OCRText.Line(text: text, box: CGRect(x: x, y: y, width: w, height: h))
+    }
+
+    @Test func readsTopToBottomLeftToRight() {
+        let joined = OCRText.join([line("second", x: 0.1, y: 0.5), line("first", x: 0.1, y: 0.8), line("third", x: 0.1, y: 0.2)])
+        #expect(joined == "first\nsecond\nthird")
+    }
+
+    @Test func boxesOnTheSameRowJoinWithASpace() {
+        let joined = OCRText.join([line("world", x: 0.4, y: 0.80), line("Hello", x: 0.1, y: 0.805)])
+        #expect(joined == "Hello world")
+    }
+
+    @Test func blankLinesAreDropped() {
+        #expect(OCRText.join([line("  ", x: 0, y: 0.5), line("x", x: 0, y: 0.1)]) == "x")
+        #expect(OCRText.join([]) == "")
+    }
+
+    @Test func activityTitleMatchesTheSpecWording() {
+        #expect(OCRText.activityTitle(characters: 214) == "OCR 214 ch")
+    }
+}
+
+@MainActor @Suite struct OCRServiceTests {
+    private func service(_ rig: Rig, grabber: FakeGrabber, selector: FakeSelector, recognizer: FakeRecognizer) -> OCRService {
+        OCRService(context: rig.context, grabber: grabber, selector: selector, recognizer: recognizer, pasteboard: rig.pasteboard)
+    }
+
+    private func readyRig() -> (Rig, FakeGrabber, FakeSelector, FakeRecognizer) {
+        let rig = Rig()
+        rig.permissions.statuses[.screenRecording] = .granted
+        let grabber = FakeGrabber()
+        grabber.image = makeImage(width: 2000, height: 1200)
+        let selector = FakeSelector()
+        selector.result = (CGRect(x: 100, y: 100, width: 400, height: 200), CGSize(width: 1000, height: 600))
+        return (rig, grabber, selector, FakeRecognizer())
+    }
+
+    @Test func withoutScreenRecordingItExplainsAndDoesNothing() async {
+        let rig = Rig()
+        defer { rig.tearDown() }
+        let grabber = FakeGrabber(), selector = FakeSelector(), recognizer = FakeRecognizer()
+        rig.pasteboard.setString("untouched", forType: .string)
+        let result = await service(rig, grabber: grabber, selector: selector, recognizer: recognizer).run()
+        #expect(result == .notPermitted)
+        #expect(grabber.captures == 0)                      // nothing was captured
+        #expect(recognizer.imagesRead == 0)
+        #expect(rig.pasteboard.string(forType: .string) == "untouched")
+        #expect(rig.notices.shown.first?.message.contains("Screen Recording") == true)
+        rig.notices.click("open", in: "capture.ocr.permission")
+        #expect(rig.permissions.openedSettings == [.screenRecording])
+    }
+
+    @Test func recognisedTextGoesToThePasteboardAndPostsAnActivity() async {
+        let (rig, grabber, selector, recognizer) = readyRig()
+        defer { rig.tearDown() }
+        recognizer.lines = [OCRText.Line(text: "Hello world", box: CGRect(x: 0.1, y: 0.5, width: 0.3, height: 0.05))]
+        let result = await service(rig, grabber: grabber, selector: selector, recognizer: recognizer).run()
+        #expect(result == .copied(characters: 11))
+        #expect(rig.pasteboard.string(forType: .string) == "Hello world")
+        #expect(rig.pasteboardGuard.isOwnWrite(changeCount: rig.pasteboard.changeCount))
+        // The crop handed to Vision is the selection scaled to pixels: 800 x 400.
+        #expect(recognizer.lastSize == CGSize(width: 800, height: 400))
+        let activity = rig.activities.current.first { $0.id == "capture.ocr" }
+        // With no Island listening the bus keeps nothing; with one it would show this title.
+        #expect(activity == nil || activity?.title == "OCR 11 ch")
+    }
+
+    @Test func theActivityIsPostedWithTheResultTitle() async {
+        let (rig, grabber, selector, recognizer) = readyRig()
+        defer { rig.tearDown() }
+        recognizer.lines = [OCRText.Line(text: String(repeating: "x", count: 214), box: CGRect(x: 0, y: 0.5, width: 0.3, height: 0.05))]
+        let token = rig.activities.observe { _ in }          // an Island is listening
+        defer { token.cancel() }
+        _ = await service(rig, grabber: grabber, selector: selector, recognizer: recognizer).run()
+        let activity = rig.activities.current.first { $0.id == "capture.ocr" }
+        #expect(activity?.title == "OCR 214 ch")
+        #expect(activity?.kind == .clipboard)
+    }
+
+    @Test func cancellingLeavesThePasteboardAndReadsNothing() async {
+        let (rig, grabber, selector, recognizer) = readyRig()
+        defer { rig.tearDown() }
+        selector.result = nil
+        rig.pasteboard.setString("untouched", forType: .string)
+        let result = await service(rig, grabber: grabber, selector: selector, recognizer: recognizer).run()
+        #expect(result == .cancelled)
+        #expect(recognizer.imagesRead == 0)
+        #expect(rig.pasteboard.string(forType: .string) == "untouched")
+    }
+
+    @Test func noTextFoundKeepsTheClipboard() async {
+        let (rig, grabber, selector, recognizer) = readyRig()
+        defer { rig.tearDown() }
+        rig.pasteboard.setString("untouched", forType: .string)
+        let result = await service(rig, grabber: grabber, selector: selector, recognizer: recognizer).run()
+        #expect(result == .noText)
+        #expect(rig.pasteboard.string(forType: .string) == "untouched")
+    }
+
+    @Test func aCaptureFailureIsReported() async {
+        let (rig, grabber, selector, recognizer) = readyRig()
+        defer { rig.tearDown() }
+        grabber.image = nil
+        let result = await service(rig, grabber: grabber, selector: selector, recognizer: recognizer).run()
+        if case .failed = result {} else { Issue.record("expected a failure, got \(result)") }
+        #expect(rig.notices.shown.contains { $0.id == "capture.ocr.failed" })
+    }
+
+    /// The real Vision engine on a rendered line of text. Needs the on-device models, so it is
+    /// skipped on CI runners.
+    @Test func visionReadsRenderedText() async throws {
+        guard ProcessInfo.processInfo.environment["CI"] == nil else { return }
+        let width = 900, height = 160
+        let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { rect in
+            NSColor.white.setFill()
+            rect.fill()
+            let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 64), .foregroundColor: NSColor.black]
+            NSAttributedString(string: "Hello qalm 2026", attributes: attributes).draw(at: NSPoint(x: 24, y: 48))
+            return true
+        }
+        let cg = try #require(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let lines = await VisionTextRecognizer().recognize(cg)
+        #expect(OCRText.join(lines).lowercased().contains("hello"))
+    }
+}
