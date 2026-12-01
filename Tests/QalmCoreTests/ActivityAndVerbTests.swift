@@ -47,6 +47,7 @@ import Testing
             case .posted(let a): events.append("posted \(a.id) \(a.title)")
             case .ended(let id): events.append("ended \(id)")
             case .expired(let id): events.append("expired \(id)")
+            case .surfaceChanged: break
             }
         }
         center.post(activity("a", .ongoing))
@@ -78,6 +79,25 @@ import Testing
         scheduler.fireAll()
         #expect(events == ["ended a", "expired b"])
         #expect(center.current.isEmpty)
+        _ = token
+    }
+
+    @Test func surfacesCountPerKindAndNotifyOnlyOnAFlip() {
+        let center = ActivityCenter(scheduler: ManualScheduler())
+        center.setSurface("claude.chat", of: .claude, visible: true)   // before anyone listens: kept
+        #expect(center.visibleSurfaces == [.claude])
+        var events: [String] = []
+        let token = center.observe { event in
+            if case .surfaceChanged(let kind, let visible) = event { events.append("\(kind.rawValue) \(visible)") }
+        }
+        center.setSurface("claude.selection", of: .claude, visible: true)
+        center.setSurface("claude.chat", of: .claude, visible: false)
+        #expect(center.visibleSurfaces == [.claude])
+        center.setSurface("claude.selection", of: .claude, visible: false)
+        center.setSurface("clipboard.history", of: .clipboard, visible: true)
+        center.setSurface("clipboard.history", of: .clipboard, visible: true)
+        #expect(center.visibleSurfaces == [.clipboard])
+        #expect(events == ["claude false", "clipboard true"])
         _ = token
     }
 

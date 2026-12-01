@@ -77,6 +77,20 @@ import Testing
         controller.stop()
     }
 
+    @Test func aVisibleSurfaceSilencesItsKindUntilItCloses() {
+        h.activities.setSurface("claude.chat", of: .claude, visible: true)   // open before the Island starts
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(islandActivity("claude.streaming", .claude, .ongoing))
+        h.activities.post(islandActivity("claude.done", .claude, .transient(seconds: 4)))
+        #expect(controller.content.presentation.isIdle)
+        h.activities.setSurface("claude.chat", of: .claude, visible: false)
+        #expect(controller.content.presentation.primary?.id == "claude.streaming")   // the ongoing one returns
+        h.activities.setSurface("claude.chat", of: .claude, visible: true)
+        #expect(controller.content.presentation.isIdle)
+        controller.stop()
+    }
+
     @Test func snapDuringVolumeShowsAfterItThroughTheBus() {
         let controller = h.makeController()
         controller.start()
