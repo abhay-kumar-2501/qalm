@@ -28,6 +28,7 @@ import UserNotifications
     private var runningIDs: Set<FeatureID> { runner?.runningIDs ?? [] }
     private var sensorHub: LiveSensorHub?
     private var sensorsToken: ObservationToken?
+    private var hapticsToken: ObservationToken?
     private var inputSourceWatcher: InputSourceWatcher?
     private var statusItem: NSStatusItem?
     private var statusBadge: StatusBadgeView?
@@ -75,10 +76,35 @@ import UserNotifications
         context.hotkeys.declare(
             HotkeyDescriptor(id: CheatSheet.hotkeyID, title: "Shortcut cheat sheet", feature: .launcher, defaultCombo: nil),
             handler: { [weak cheatSheet] in cheatSheet?.toggle() })
-        context.commandBar.register(CheatSheetCommandProvider(open: { [weak cheatSheet] in cheatSheet?.show() }))
+        let cheatSheetRow = CheatSheetCommandProvider(open: { [weak cheatSheet] in cheatSheet?.show() })
+        cheatSheetRow.shortcut = { [unowned context] in context.hotkeys.state(of: CheatSheet.hotkeyID).combo.map { [$0.displayString] } }
+        context.commandBar.register(cheatSheetRow)
         if let bar = context.commandBar as? CommandBarController {
             bar.emptyQueryKeys = { [unowned context] in CheatSheet.prefixKeys(context.hotkeys.all) }
+            bar.settings = context.settings
+            bar.usage = SettingsCommandUsageStore(settings: context.settings)
+            bar.pasteboardGuard = context.pasteboardGuard
+            // ⇧↩ on an answer (spec 3.6): same path as emoji paste.
+            bar.pasteText = { [weak bar, unowned context] text in
+                bar?.hide()
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                pasteboard.setString(text, forType: .string)
+                context.pasteboardGuard.markOwnWrite(changeCount: pasteboard.changeCount)
+                try? await Task.sleep(for: .milliseconds(80))
+                do {
+                    try context.keystrokes.post(.paste)
+                } catch {
+                    context.notices.show(Notice(
+                        id: "commandBar.pasteNeedsAccessibility", title: "Copied, not pasted",
+                        message: "\(text) is on the clipboard. Allow Accessibility for qalm to paste it directly.",
+                        symbol: "doc.on.clipboard"))
+                }
+            }
         }
+        // Trackpad feedback follows `appearance.haptics`.
+        Haptics.isEnabled = context.settings.get(.appearanceHaptics)
+        hapticsToken = context.settings.observe(.appearanceHaptics) { Haptics.isEnabled = $0 }
 
         let featureTypes: [any FeatureModule.Type] = [
             LauncherFeature.self, ClaudeFeature.self, WindowsFeature.self, ClipboardFeature.self,
@@ -160,6 +186,7 @@ import UserNotifications
         hotkeyToken = nil
         inputSourceWatcher?.stop()
         sensorsToken?.cancel()
+        hapticsToken?.cancel()
         sensorHub?.shutDown()
         settingsController?.close()
         v2NoticeController?.close()

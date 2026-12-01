@@ -41,18 +41,49 @@ public enum PageContent {
         catalog.filter { MetricTaxonomy.leaf($0.id)?.status != .notAvailable }
     }
 
-    /// The metrics a page subscribes to, in page order. For the Overview, the metrics it draws.
+    /// The tiles of a page: its sections without the metrics its hero draws (spec 5: a hero
+    /// "claims" what it shows). While filtering, every match is a tile.
+    public static func tileSections(page: TelemetryPage, catalog: [MetricDescriptor], filter: String) -> [PageSection] {
+        let all = sections(page: page, catalog: catalog, filter: filter)
+        guard filter.trimmingCharacters(in: .whitespaces).isEmpty else { return all }
+        let claimed = TelemetryLayout.claimed(by: page)
+        guard !claimed.isEmpty else { return all }
+        return all.compactMap { section in
+            let rest = section.descriptors.filter { !claimed.contains($0.id) }
+            return rest.isEmpty ? nil : PageSection(title: section.title, descriptors: rest)
+        }
+    }
+
+    /// The metrics a page subscribes to: for the Overview the metrics it draws, for a filter its
+    /// matches, for a data page its sections plus the other-category metrics its hero needs
+    /// (`TelemetryLayout.heroExtras`). Only metrics in the catalogue.
     public static func ids(page: TelemetryPage, catalog: [MetricDescriptor], filter: String) -> [MetricID] {
-        if page == .overview, filter.trimmingCharacters(in: .whitespaces).isEmpty {
-            let present = Set(catalog.map(\.id))
+        let filtering = !filter.trimmingCharacters(in: .whitespaces).isEmpty
+        let present = Set(catalog.map(\.id))
+        if page == .overview, !filtering {
             return TelemetryLayout.overviewIDs.filter { present.contains($0) }
         }
-        return sections(page: page, catalog: catalog, filter: filter).flatMap { $0.descriptors.map(\.id) }
+        let listed = sections(page: page, catalog: catalog, filter: filter).flatMap { $0.descriptors.map(\.id) }
+        guard !filtering else { return listed }
+        let extras = TelemetryLayout.heroExtras(for: page).filter { present.contains($0) && !listed.contains($0) }
+        return listed + extras
+    }
+
+    /// Everything selectable on screen, in reticle order: the hero's metrics in reading order,
+    /// then the tiles (spec 11: "reticleIDs gains the hero's IDs in reading order").
+    public static func reticleIDs(page: TelemetryPage, catalog: [MetricDescriptor], filter: String) -> [MetricID] {
+        let tiles = tileSections(page: page, catalog: catalog, filter: filter).flatMap { $0.descriptors.map(\.id) }
+        guard filter.trimmingCharacters(in: .whitespaces).isEmpty else { return tiles }
+        let present = Set(catalog.map(\.id))
+        var seen = Set<MetricID>()
+        let hero = TelemetryLayout.heroIDs(for: page).filter { present.contains($0) && seen.insert($0).inserted }
+        return hero + tiles.filter { !seen.contains($0) }
     }
 
     /// Whether a rail entry has anything to show (otherwise it is dimmed).
     public static func hasData(page: TelemetryPage, catalog: [MetricDescriptor]) -> Bool {
-        !ids(page: page, catalog: catalog, filter: "").isEmpty
+        if page == .overview { return !ids(page: page, catalog: catalog, filter: "").isEmpty }
+        return !sections(page: page, catalog: catalog, filter: "").isEmpty
     }
 }
 

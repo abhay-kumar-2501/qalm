@@ -10,7 +10,7 @@ import Testing
     @Test func placesWindowExactlyAndSetsPositionSizePosition() {
         let window = FakeWindow(rect(100, 100, 800, 600))
         let outcome = makeSnapper(window).perform(.leftHalf)
-        #expect(outcome == .placed(rect(0, 37, 735, 849)))
+        #expect(outcome == .placed(frame: rect(0, 37, 735, 849)))
         #expect(window.current == rect(0, 37, 735, 849))
         #expect(window.calls == [.position(CGPoint(x: 0, y: 37)), .size(CGSize(width: 735, height: 849)),
                                  .position(CGPoint(x: 0, y: 37))])
@@ -25,7 +25,7 @@ import Testing
                 let window = FakeWindow(start)
                 let expected = SnapGeometry.frame(for: action, window: start, visible: screen.visibleFrame)
                 let outcome = makeSnapper(window, screens).perform(action)
-                #expect(outcome == .placed(expected), "\(name) \(action)")
+                #expect(outcome == .placed(frame: expected), "\(name) \(action)")
                 #expect(SnapGeometry.matches(window.current, expected), "\(name) \(action)")
             }
         }
@@ -63,7 +63,7 @@ import Testing
         #expect(snapper.perform(.leftHalf) == .refused(.notSettable))
         #expect(snapper.perform(.maximize) == .refused(.notSettable))
         #expect(window.calls.isEmpty)
-        #expect(snapper.perform(.center) == .placed(rect(535, 312, 400, 300)))
+        #expect(snapper.perform(.center) == .placed(frame: rect(535, 312, 400, 300)))
         #expect(window.calls.allSatisfy { if case .size = $0 { return false } else { return true } })
     }
 
@@ -71,7 +71,7 @@ import Testing
         let window = FakeWindow(rect(100, 100, 800, 600))
         window.minSize = CGSize(width: 900, height: 0)
         let outcome = makeSnapper(window).perform(.rightHalf)
-        #expect(outcome == .placed(rect(570, 37, 900, 849)))
+        #expect(outcome == .placed(frame: rect(570, 37, 900, 849)))
         #expect(window.current.maxX == 1470)
     }
 
@@ -81,10 +81,10 @@ import Testing
         let snapper = makeSnapper(snapperWindow)
         let v = rect(0, 37, 1470, 849)
 
-        #expect(snapper.perform(.rightHalf) == .placed(rect(741, 37, 729, 840)))
-        #expect(snapper.perform(.bottomRight) == .placed(rect(741, 466, 729, 420)))
-        #expect(snapper.perform(.bottomHalf) == .placed(rect(0, 466, 1467, 420)))
-        #expect(snapper.perform(.lastThird) == .placed(rect(984, 37, 486, 840)))
+        #expect(snapper.perform(.rightHalf) == .placed(frame: rect(741, 37, 729, 840)))
+        #expect(snapper.perform(.bottomRight) == .placed(frame: rect(741, 466, 729, 420)))
+        #expect(snapper.perform(.bottomHalf) == .placed(frame: rect(0, 466, 1467, 420)))
+        #expect(snapper.perform(.lastThird) == .placed(frame: rect(984, 37, 486, 840)))
         for action in SnapAction.allCases where action.displayOffset == nil {
             #expect(snapper.perform(action) != .refused(.notSettable))
             #expect(v.contains(snapperWindow.current), "\(action) overflowed: \(snapperWindow.current)")
@@ -136,15 +136,15 @@ import Testing
     @Test func nextDisplayKeepsProportions() {
         let window = FakeWindow(rect(0, 37, 735, 849))
         let snapper = makeSnapper(window, Layouts.sideBySide)
-        #expect(snapper.perform(.nextDisplay) == .placed(rect(1470, -260, 1280, 1416)))
-        #expect(snapper.perform(.nextDisplay) == .placed(rect(0, 37, 735, 849)))      // wraps back
-        #expect(snapper.perform(.previousDisplay) == .placed(rect(1470, -260, 1280, 1416)))
+        #expect(snapper.perform(.nextDisplay) == .placed(frame: rect(1470, -260, 1280, 1416)))
+        #expect(snapper.perform(.nextDisplay) == .placed(frame: rect(0, 37, 735, 849)))      // wraps back
+        #expect(snapper.perform(.previousDisplay) == .placed(frame: rect(1470, -260, 1280, 1416)))
     }
 
     @Test func nextDisplayAcrossStackedLayout() {
         let window = FakeWindow(rect(796, 38, 716, 944))           // right half of the built-in
         let snapper = makeSnapper(window, Layouts.stacked)
-        #expect(snapper.perform(.previousDisplay) == .placed(rect(756, -1056, 960, 1056)))
+        #expect(snapper.perform(.previousDisplay) == .placed(frame: rect(756, -1056, 960, 1056)))
     }
 
     @Test func nextDisplayWithOneDisplayRefuses() {
@@ -158,7 +158,7 @@ import Testing
         let window = FakeWindow(rect(100, 100, 400, 300))
         window.canSetSize = false
         let snapper = makeSnapper(window, Layouts.sideBySide)
-        guard case .placed(let r) = snapper.perform(.nextDisplay) else {
+        guard case .placed(let r, _) = snapper.perform(.nextDisplay) else {
             Issue.record("expected a move")
             return
         }

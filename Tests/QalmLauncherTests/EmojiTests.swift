@@ -148,7 +148,10 @@ private let smallIndex = [EmojiEntry(symbol: "🔥", name: "fire", kind: .emoji)
         let provider = provider(settings: settings, keys: keys, pasteboardName: name, pasteboardGuard: pasteboardGuard)
         let row = try #require(await collect(provider, ":fire").first?.first)
         #expect(row.title.hasPrefix("🔥"))
-        #expect(row.secondary.map(\.title) == ["Copy"])
+        #expect(row.secondary.map(\.title) == ["Copy", "Paste"])
+        #expect(row.secondaryInfo.map(\.shortcut) == [["⌘", "↩"], ["⇧", "↩"]])
+        #expect(row.secondaryInfo.last?.symbol == "doc.on.clipboard")
+        #expect(row.resolvedGroup == .emoji)
         #expect(isDismiss(await row.action(command(":fire", host: host))))
         #expect(keys.posted == [.paste])
         #expect(keys.visibleWhenPosted == [false])   // the bar was hidden first
@@ -179,6 +182,26 @@ private let smallIndex = [EmojiEntry(symbol: "🔥", name: "fire", kind: .emoji)
         let rows = try #require(await collect(provider, ":").first)
         #expect(rows.map(\.title.first) == ["→", "🔥"])
         #expect(await collect(provider, "fire").isEmpty)
+    }
+
+    @Test func shiftReturnPastesLikeReturn() async throws {
+        let name = privatePasteboardName()
+        defer { NSPasteboard(name: name).releaseGlobally() }
+        let keys = MockKeystrokes()
+        let provider = provider(settings: FakeSettings(), keys: keys, pasteboardName: name)
+        let row = try #require(await collect(provider, ":fire").first?.first)
+        let paste = try #require(row.secondaryInfo.firstIndex { $0.shortcut == ["⇧", "↩"] })
+        #expect(isDismiss(await row.secondary[paste].action(command(":fire"))))
+        #expect(keys.posted == [.paste])
+    }
+
+    @Test func theBarShowsUpToThirtyTwo() async throws {
+        let many = (0..<40).map { EmojiEntry(symbol: "s\($0)", name: "fire \($0)", kind: .symbol) }
+        let provider = provider(settings: FakeSettings(), keys: MockKeystrokes(),
+                                store: EmojiIndexStore(builder: { many }), pasteboardName: privatePasteboardName())
+        let rows = try #require(await collect(provider, ":fire").first)
+        #expect(rows.count == EmojiProvider.barLimit)
+        #expect(EmojiProvider.barLimit == 32)
     }
 
     @Test func pasteFailureStillLeavesTheSymbolCopied() async throws {

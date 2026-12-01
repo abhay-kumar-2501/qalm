@@ -2,7 +2,8 @@ import Foundation
 import QalmCore
 
 /// The command-bar commands of `QalmTime` (spec 10.1, 10.18): `timer <spec>`, `timers`,
-/// `stopwatch`, `pomodoro`, `schedule` and `today`.
+/// `stopwatch`, `pomodoro`, `schedule` and `today`, plus `clock` / `plan`, which open the
+/// Plan & time panel; the existing rows offer "Open in Plan & time" as a secondary action.
 ///
 /// Scores follow the command bar's convention: a complete, valid command scores 1.0, a
 /// recognised keyword with nothing to do yet 0.95, and a partial keyword a prefix-proportional
@@ -11,9 +12,23 @@ import QalmCore
     let id = "time.commands"
     let feature = FeatureID.time
     private let controller: TimeController
+    private let openPanel: (TimePanelTab?) -> Void
 
-    init(controller: TimeController) {
+    init(controller: TimeController, openPanel: @escaping (TimePanelTab?) -> Void = { _ in }) {
         self.controller = controller
+        self.openPanel = openPanel
+    }
+
+    static let openInPanelTitle = "Open in Plan & time"
+
+    /// The "Open in Plan & time" secondary action, on `tab`.
+    private func openInPanel(_ tab: TimePanelTab?) -> (title: String, action: CommandAction) {
+        let open = openPanel
+        return (Self.openInPanelTitle, { context in
+            context.host.hide()
+            open(tab)
+            return .dismiss
+        })
     }
 
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
@@ -47,6 +62,10 @@ import QalmCore
                 symbol: "calendar", completion: "schedule"),
         Keyword(word: "today", title: "My Schedule", subtitle: "Today and tomorrow from Calendar",
                 symbol: "calendar", completion: "today"),
+        Keyword(word: "clock", title: "Plan & time", subtitle: "Timers, stopwatch, focus and your schedule",
+                symbol: "clock", completion: "clock"),
+        Keyword(word: "plan", title: "Plan & time", subtitle: "Timers, stopwatch, focus and your schedule",
+                symbol: "clock", completion: "plan"),
     ]
 
     func items(for text: String) -> [CommandItem] {
@@ -64,6 +83,7 @@ import QalmCore
         case "stopwatch": return stopwatchItems()
         case "pomodoro": return pomodoroItems()
         case "schedule", "today": return scheduleItems()
+        case "clock", "plan": return panelItems()
         default: return hints(for: word)
         }
     }
@@ -82,6 +102,20 @@ import QalmCore
         }
     }
 
+    // MARK: clock / plan
+
+    private func panelItems() -> [CommandItem] {
+        let open = openPanel
+        return [CommandItem(id: "\(id):panel", title: "Plan & time",
+                            subtitle: "Timers, stopwatch, focus and your schedule",
+                            icon: .symbol("clock"), score: 0.95,
+                            action: { context in
+                                context.host.hide()
+                                open(nil)
+                                return .dismiss
+                            })]
+    }
+
     // MARK: timer
 
     private func timerItems(argument: String) -> [CommandItem] {
@@ -89,7 +123,8 @@ import QalmCore
         if argument.isEmpty {
             return [CommandItem(id: "\(id):timer", title: "Start a timer",
                                 subtitle: "Type a length: 5m, 25:00, 1h30m, 10s or 90 (minutes), then a name",
-                                icon: .symbol("timer"), score: 0.95, action: { _ in .keepOpen })]
+                                icon: .symbol("timer"), score: 0.95, action: { _ in .keepOpen },
+                                secondary: [openInPanel(.timers)])]
         }
         switch DurationParser.parse(argument) {
         case .failure(let error):
@@ -110,7 +145,8 @@ import QalmCore
                                 action: { _ in
                                     _ = controller.startTimer(name: spec.name, seconds: spec.seconds)
                                     return .dismiss
-                                })]
+                                },
+                                secondary: [openInPanel(.timers)])]
         }
     }
 
@@ -134,6 +170,7 @@ import QalmCore
                     (timer.isPaused ? "Resume" : "Pause", { _ in controller.togglePause(timerID); return .dismiss }),
                     ("Add 1 minute", { _ in controller.addMinute(timerID); return .dismiss }),
                     ("Cancel timer", { _ in controller.cancel(timerID); return .dismiss }),
+                    openInPanel(.timers),
                 ]))
         }
         if let phase = controller.book.pomodoro {
@@ -159,7 +196,8 @@ import QalmCore
         }
         return [CommandItem(id: "\(id):stopwatch", title: "Start stopwatch", subtitle: "Counts up on the Island",
                             icon: .symbol("stopwatch"), score: 0.95,
-                            action: { _ in controller.startStopwatch(); return .dismiss })]
+                            action: { _ in controller.startStopwatch(); return .dismiss },
+                            secondary: [openInPanel(.stopwatch)])]
     }
 
     private func stopwatchRow(_ stopwatch: Stopwatch, at t: Date, score: Double) -> CommandItem {
@@ -170,7 +208,8 @@ import QalmCore
             subtitle: stopwatch.isPaused ? "Paused. Return to resume" : "Running. Return to pause",
             icon: .symbol("stopwatch"), score: score,
             action: { _ in controller.toggleStopwatch(); return .dismiss },
-            secondary: [("Reset stopwatch", { _ in controller.resetStopwatch(); return .dismiss })])
+            secondary: [("Reset stopwatch", { _ in controller.resetStopwatch(); return .dismiss }),
+                        openInPanel(.stopwatch)])
     }
 
     // MARK: pomodoro
@@ -186,7 +225,8 @@ import QalmCore
             subtitle: "\(config.focusMinutes) min focus, \(config.shortBreakMinutes) min break, "
                 + "\(config.longBreakMinutes) min break after \(config.longBreakEvery)",
             icon: .symbol("brain.head.profile"), score: 0.95,
-            action: { _ in controller.startPomodoro(); return .dismiss })]
+            action: { _ in controller.startPomodoro(); return .dismiss },
+            secondary: [openInPanel(.focus)])]
     }
 
     private func pomodoroRow(_ phase: PomodoroState, at t: Date, score: Double) -> CommandItem {
@@ -196,7 +236,8 @@ import QalmCore
             subtitle: "\(phase.phase.title) \(DurationFormat.clock(phase.remaining(at: t))) left, session \(phase.sessionText)",
             icon: .symbol("brain.head.profile"), score: score,
             action: { _ in controller.stopPomodoro(); return .dismiss },
-            secondary: [("Skip to the next phase", { _ in controller.skipPomodoroPhase(); return .dismiss })])
+            secondary: [("Skip to the next phase", { _ in controller.skipPomodoroPhase(); return .dismiss }),
+                        openInPanel(.focus)])
     }
 
     // MARK: schedule
@@ -209,19 +250,22 @@ import QalmCore
                 id: "\(id):schedule.grant", title: "Allow calendar access to see your schedule",
                 subtitle: "Read only. qalm never creates or changes events. Return asks macOS for permission",
                 icon: .symbol("calendar.badge.plus"), score: 0.95,
-                action: { _ in controller.requestCalendarAccess(); return .dismiss })]
+                action: { _ in controller.requestCalendarAccess(); return .dismiss },
+                secondary: [openInPanel(.schedule)])]
         case .denied:
             return [CommandItem(
                 id: "\(id):schedule.denied", title: "Calendar access is off",
                 subtitle: "Return opens System Settings, Privacy & Security, Calendars",
                 icon: .symbol("calendar.badge.exclamationmark"), score: 0.95,
-                action: { _ in controller.openCalendarPrivacySettings(); return .dismiss })]
+                action: { _ in controller.openCalendarPrivacySettings(); return .dismiss },
+                secondary: [openInPanel(.schedule)])]
         case .granted:
             let events = controller.upcomingSchedule()
             if events.isEmpty {
                 return [CommandItem(id: "\(id):schedule.empty", title: "Nothing scheduled today or tomorrow",
                                     subtitle: "Return opens Calendar", icon: .symbol("calendar"), score: 0.95,
-                                    action: { _ in controller.openCalendarApp(); return .dismiss })]
+                                    action: { _ in controller.openCalendarApp(); return .dismiss },
+                                    secondary: [openInPanel(.schedule)])]
             }
             let t = controller.now()
             let system = controller.deps.calendarSystem
@@ -233,7 +277,8 @@ import QalmCore
                     icon: .symbol(event.meetingLink == nil ? "calendar" : "video"),
                     score: 0.95 - 0.005 * Double(index),
                     action: { _ in controller.open(event); return .dismiss },
-                    secondary: [("Open Calendar", { _ in controller.openCalendarApp(); return .dismiss })])
+                    secondary: [("Open Calendar", { _ in controller.openCalendarApp(); return .dismiss }),
+                                openInPanel(.schedule)])
             }
         }
     }

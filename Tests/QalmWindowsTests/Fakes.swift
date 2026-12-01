@@ -99,8 +99,27 @@ enum Layouts {
 @MainActor final class FakeSwitchable: SwitchableWindow {
     let name: String
     private(set) var focusCount = 0
+    /// What the extra keys answer.
+    var closes = true
+    var minimizes = true
+    var hides = true
+    private(set) var closeCount = 0
+    private(set) var minimizeCalls: [Bool] = []
+    private(set) var hideCount = 0
     init(_ name: String) { self.name = name }
     func focus() { focusCount += 1 }
+    func close() -> Bool {
+        closeCount += 1
+        return closes
+    }
+    func setMinimized(_ minimized: Bool) -> Bool {
+        minimizeCalls.append(minimized)
+        return minimizes
+    }
+    func hideApp() -> Bool {
+        hideCount += 1
+        return hides
+    }
 }
 
 @MainActor final class FakeEnumerator: WindowEnumerating {
@@ -117,8 +136,10 @@ enum Layouts {
     private(set) var showCount = 0
     private(set) var hideCount = 0
     private(set) var callbacks: SwitcherCallbacks?
+    private(set) var lastModel: SwitcherViewModel?
     func show(_ model: SwitcherViewModel, callbacks: SwitcherCallbacks) {
         showCount += 1
+        lastModel = model
         self.callbacks = callbacks
     }
     func hide() {
@@ -158,9 +179,11 @@ enum Layouts {
     }
 }
 
+/// Defaults until a test sets a value.
 @MainActor final class FakeSettings: SettingsStoring {
-    func get<V>(_ key: SettingKey<V>) -> V { key.defaultValue }
-    func set<V>(_ key: SettingKey<V>, _ value: V) {}
+    private var values: [String: Any] = [:]
+    func get<V>(_ key: SettingKey<V>) -> V { values[key.name] as? V ?? key.defaultValue }
+    func set<V>(_ key: SettingKey<V>, _ value: V) { values[key.name] = value }
     func observe<V>(_ key: SettingKey<V>, _ onChange: @escaping @MainActor (V) -> Void) -> ObservationToken {
         ObservationToken {}
     }
@@ -174,9 +197,10 @@ struct FakeSecrets: SecretStoring {
 
 @MainActor final class FakePermissions: PermissionChecking {
     var accessibility: PermissionStatus = .granted
+    var screenRecording: PermissionStatus = .denied
     private(set) var requests: [Permission] = []
     func status(_ permission: Permission) -> PermissionStatus {
-        permission == .accessibility ? accessibility : .granted
+        permission == .accessibility ? accessibility : (permission == .screenRecording ? screenRecording : .granted)
     }
     func request(_ permission: Permission) { requests.append(permission) }
     func openSystemSettings(for permission: Permission) {}
@@ -238,6 +262,7 @@ struct FakeSecrets: SecretStoring {
 
 @MainActor struct FeatureHarness {
     let hotkeys = FakeHotkeys()
+    let settings = FakeSettings()
     let permissions = FakePermissions()
     let confirm = FakeConfirm()
     let navigator = NoAppNavigation()
@@ -245,7 +270,7 @@ struct FakeSecrets: SecretStoring {
     let context: AppContext
 
     init() {
-        context = AppContext(hotkeys: hotkeys, settings: FakeSettings(), secrets: FakeSecrets(),
+        context = AppContext(hotkeys: hotkeys, settings: settings, secrets: FakeSecrets(),
                              permissions: permissions, commandBar: FakeCommandBar(), confirm: confirm,
                              keystrokes: FakeKeystrokes(), pasteboardGuard: PasteboardGuard(),
                              fileSearch: FakeFileSearch(), power: FakePower(), log: Log(),

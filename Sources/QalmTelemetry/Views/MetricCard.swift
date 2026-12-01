@@ -28,35 +28,107 @@ struct CardChrome<Content: View>: View {
     }
 }
 
-/// One metric on a page: label, value, unit, state, and a trend when it keeps history.
+/// Pure rules of the tile (spec 5.1).
+enum TileLayout {
+    enum Kind: Equatable { case ranged, plain, vector, flag, text, empty }
+
+    static func kind(_ value: MetricValue?, descriptor: MetricDescriptor) -> Kind {
+        switch value {
+        case .number?: return scaleRange(descriptor) != nil ? .ranged : .plain
+        case .vector?: return .vector
+        case .flag?: return .flag
+        case .text?: return .text
+        case nil: return .empty
+        }
+    }
+
+    /// The scale a number tile draws: the descriptor's range, or 0…100 for a percentage.
+    static func scaleRange(_ d: MetricDescriptor) -> ClosedRange<Double>? {
+        d.range ?? (d.unit == .percent ? 0...100 : nil)
+    }
+
+    /// The fixed tile height for a kind (spec 2.3), so rows align.
+    static func height(_ kind: Kind, hasTrend: Bool) -> CGFloat {
+        switch kind {
+        case .ranged: hasTrend ? TileHeight.trend : TileHeight.scale
+        case .plain: hasTrend ? TileHeight.trend : TileHeight.value
+        case .vector: TileHeight.trend
+        case .flag, .empty, .text: TileHeight.value
+        }
+    }
+
+    /// Fresh while younger than three sample periods (BRAND 10.8). Nil when freshness cannot be
+    /// judged (no history to learn the period from).
+    static func isFresh(age: TimeInterval?, period: TimeInterval?) -> Bool? {
+        guard let age, let period, period > 0 else { return nil }
+        return age <= 3 * period
+    }
+
+    /// "min – max" of a series in the descriptor's format.
+    static func minMax(_ samples: [MetricSample], _ d: MetricDescriptor) -> String? {
+        guard samples.count > 1, let stats = SeriesStats(samples) else { return nil }
+        let signed = MetricPresentation.isSigned(d)
+        return HUDFormat.value(stats.min, unit: .none, fractionDigits: d.fractionDigits, signed: signed) + " – "
+            + HUDFormat.value(stats.max, unit: d.unit, fractionDigits: d.fractionDigits, signed: signed)
+    }
+}
+
+/// One metric on a page (tile v2, spec 5.1): a ranged number gets a `ScaleBar` and, with
+/// history, a `Sparkline`; a plain number a sparkline and its min – max; a vector its mean and
+/// one bar per element; a flag a symbol and On/Off; text two lines. A freshness dot sits top
+/// right once the metric's period is known.
 struct MetricCard: View {
     var model: MetricModel
     var selected: Bool
     var onSelect: () -> Void
 
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
         let d = model.descriptor
         // Identifying values (addresses, names) stay masked until their card is selected.
         let masked = d.isIdentifying && !selected
+        let kind = TileLayout.kind(model.reading?.value, descriptor: d)
+        let height = TileLayout.height(kind, hasTrend: model.hasTrend) - 2 * NativeMetrics.padding
         CardChrome(selected: selected, spoken: spoken(masked: masked), onSelect: onSelect) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
                 switch model.reading?.value {
+                case .number(let v)? where d.unit == .seconds && v >= 120:
+                    ValueReadout(label: d.title, value: PowerFlowDiagram.duration(v), state: model.state)
                 case .number(let v)?:
                     ValueReadout(v, descriptor: d, signed: MetricPresentation.isSigned(d), state: model.state)
-                    if d.unit == .percent, let f = MetricPresentation.fraction(v, range: d.range ?? 0...100) {
-                        LevelGauge(level: f, color: metricColor(model.state), label: d.title)
+                    if let range = TileLayout.scaleRange(d) {
+                        ScaleBar(value: v, descriptor: d, samples: model.samples, range: range)
                     }
-                    trend
+                    if model.hasTrend {
+                        Sparkline(samples: model.samples, window: MetricModel.window, color: metricColor(model.state),
+                                  label: "\(d.title) trend", fractionDigits: d.fractionDigits)
+                            .frame(maxHeight: .infinity)
+                        if TileLayout.scaleRange(d) == nil, let text = TileLayout.minMax(model.samples, d) {
+                            caption(text)
+                        }
+                    }
                 case .vector(let values)?:
-                    ValueReadout(label: d.title, value: masked ? "••••" : model.text, state: model.state)
+                    ValueReadout(label: d.title, value: masked ? "••••" : KitText.split(model.text).value,
+                                 unit: masked ? "" : d.unit.symbol, spokenUnit: HUDAccessibilityText.spokenUnit(d.unit),
+                                 state: model.state)
                     VectorBars(values: values, range: d.range, color: metricColor(model.state))
+                        .frame(maxHeight: .infinity)
+                    if let lo = values.filter(\.isFinite).min(), let hi = values.filter(\.isFinite).max() {
+                        caption(HUDFormat.value(lo, unit: .none, fractionDigits: d.fractionDigits) + " – "
+                                + HUDFormat.value(hi, unit: d.unit, fractionDigits: d.fractionDigits))
+                    }
                 case .flag(let on)?:
                     labelText(d.title)
-                    TagLabel(on ? "On" : "Off", tint: on ? .accent : .primary)
+                    HStack(spacing: 4) {
+                        Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(on ? Color.accentColor : Color.secondary)
+                        Text(on ? "On" : "Off").font(.body)
+                    }
                 case .text(let s)?:
                     labelText(d.title)
                     Text(masked ? "••••••••" : s)
-                        .font(.body).foregroundStyle(.primary)
+                        .font(.callout).foregroundStyle(.primary)
                         .lineLimit(2).textSelection(.disabled)
                 case nil:
                     labelText(d.title)
@@ -66,16 +138,33 @@ struct MetricCard: View {
                     TagLabel("Estimated", tint: .muted)
                 }
             }
+            .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .topLeading)
+            .overlay(alignment: .topTrailing) { freshness }
+        }
+        .contrastStroke(contrast)
+    }
+
+    /// A 5 pt dot: filled while fresh, hollow with the age beside it once stale.
+    @ViewBuilder private var freshness: some View {
+        if model.descriptor.keepsHistory, let reading = model.reading,
+           let fresh = TileLayout.isFresh(age: Date().timeIntervalSince(reading.date),
+                                          period: SparklineGeometry.period(model.samples)) {
+            HStack(spacing: 3) {
+                if !fresh {
+                    Text(MetricPresentation.ageLabel(Date().timeIntervalSince(reading.date)))
+                        .font(.caption2).monospacedDigit().foregroundStyle(.tertiary)
+                }
+                Circle()
+                    .strokeBorder(Color.secondary, lineWidth: 1)
+                    .background(Circle().fill(fresh ? Color.secondary : Color.clear))
+                    .frame(width: 5, height: 5)
+            }
+            .accessibilityHidden(true)
         }
     }
 
-    @ViewBuilder private var trend: some View {
-        if model.hasTrend {
-            TrendChart(samples: model.samples, color: metricColor(model.state),
-                       unit: model.descriptor.unit, fractionDigits: model.descriptor.fractionDigits,
-                       label: "\(model.descriptor.title) trend", showsAxis: false)
-                .frame(height: 44)
-        }
+    private func caption(_ text: String) -> some View {
+        Text(text).font(.caption2).monospacedDigit().foregroundStyle(.tertiary).lineLimit(1)
     }
 
     private func labelText(_ text: String) -> some View {
@@ -95,35 +184,9 @@ struct MetricCard: View {
             value = MetricPresentation.copyText(reading, descriptor: model.descriptor)
             unit = ""
         }
-        return HUDAccessibilityText.phrase(label: model.descriptor.title, value: value, unit: unit, state: model.state)
-    }
-}
-
-/// A ring gauge card: used on the Overview for CPU, GPU, memory pressure and SoC temperature.
-struct GaugeCard: View {
-    var model: MetricModel
-    var label: String
-    var selected: Bool
-    var onSelect: () -> Void
-
-    var body: some View {
-        let d = model.descriptor
-        let number = model.reading?.value.number
-        let fraction = number.flatMap { MetricPresentation.fraction($0, range: d.range ?? (d.unit == .percent ? 0...100 : nil)) } ?? 0
-        CardChrome(selected: selected, spoken: HUDAccessibilityText.phrase(
-            label: label, value: number.map { HUDFormat.value($0, unit: .none, fractionDigits: d.fractionDigits) } ?? "no reading",
-            unit: HUDAccessibilityText.spokenUnit(d.unit), state: model.state), onSelect: onSelect) {
-            VStack(spacing: 8) {
-                RingGauge(fraction: fraction, color: metricColor(model.state))
-                    .frame(width: 72, height: 72)
-                    .overlay {
-                        Text(model.text).font(.body.weight(.medium)).monospacedDigit().foregroundStyle(.primary)
-                            .minimumScaleFactor(0.6).lineLimit(1).padding(10)
-                    }
-                Text(label).font(.subheadline).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity)
-        }
+        var text = HUDAccessibilityText.phrase(label: model.descriptor.title, value: value, unit: unit, state: model.state)
+        if model.hasTrend { text += ". " + TrendChart.summary(model.samples, fractionDigits: model.descriptor.fractionDigits) }
+        return text
     }
 }
 

@@ -1,16 +1,69 @@
 import QalmCore
 import SwiftUI
 
-/// Settings > Windows: the saved layouts (rename, delete) and a note on the keys. Layouts are
-/// saved from the command bar ("Save Window Layout…") and applied with "Layout: <name>".
+/// Settings > Windows: the snap ghost and switcher options, the saved layouts (each with a mini
+/// screen; rename, delete) and a note on the keys. Layouts are saved from the command bar ("Save
+/// Window Layout…") and applied with "Layout: <name>".
 struct WindowsSettingsView: View {
+    static let layoutPreviewSize = CGSize(width: 96, height: 60)
+
     let store: WindowLayoutStore
+    let settings: any SettingsStoring
+    /// Screen Recording status and the explicit request (only ever called from the button below).
+    var permissions: (any PermissionChecking)?
+    /// The first display of a layout as a mini screen.
+    var preview: @MainActor (WindowLayout) -> MiniScreenSpec? = { _ in nil }
+
     @State private var renaming: String?
     @State private var draft = ""
     @State private var renameFailed = false
+    @State private var snapGhost = SettingKey<Bool>.windowsSnapGhost.defaultValue
+    @State private var thumbnails = SettingKey<Bool>.windowsThumbnails.defaultValue
+    @State private var screenRecordingGranted = true
+    @State private var style = SettingKey<SwitcherStyle>.windowsSwitcherStyle.defaultValue
 
     var body: some View {
         Form {
+            Section("Snapping") {
+                Toggle("Show where the window lands", isOn: $snapGhost)
+                    .onChange(of: snapGhost) { _, value in settings.set(.windowsSnapGhost, value) }
+            }
+
+            Section {
+                Toggle(isOn: $thumbnails) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Live window previews in the switcher")
+                        Text(WindowsSettings.thumbnailsCaption)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .onChange(of: thumbnails) { _, value in settings.set(.windowsThumbnails, value) }
+                if thumbnails, !screenRecordingGranted {
+                    LabeledContent {
+                        Button("Grant Screen Recording") {
+                            permissions?.request(.screenRecording)
+                            refreshPermission()
+                        }
+                    } label: {
+                        Text("Needs Screen Recording")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Picker("Switcher", selection: $style) {
+                    Text("List").tag(SwitcherStyle.list)
+                    Text("Grid").tag(SwitcherStyle.grid)
+                }
+                .disabled(!thumbnails)
+                .onChange(of: style) { _, value in settings.set(.windowsSwitcherStyle, value) }
+            } header: {
+                Text("Switcher")
+            } footer: {
+                Text("Grid needs live previews. ⌘G switches between list and grid while the switcher is open.")
+            }
+
             Section("Saved layouts") {
                 let layouts = store.layouts
                 if layouts.isEmpty {
@@ -31,10 +84,20 @@ struct WindowsSettingsView: View {
             } header: {
                 Text("Keys")
             } footer: {
-                Text("Quarters, thirds, moving between displays and Restore have no shortcut yet. Bind them in Shortcuts, or run them from the command bar as “Window: …”.")
+                Text("Quarters, thirds, moving between displays, Restore and Arrange window have no shortcut yet. Bind them in Shortcuts, or run them from the command bar as “Window: …” and “Arrange window”.")
             }
         }
         .formStyle(.grouped)
+        .onAppear {
+            snapGhost = settings.get(.windowsSnapGhost)
+            thumbnails = settings.get(.windowsThumbnails)
+            style = settings.get(.windowsSwitcherStyle)
+            refreshPermission()
+        }
+    }
+
+    private func refreshPermission() {
+        screenRecordingGranted = permissions.map { $0.status(.screenRecording) == .granted } ?? true
     }
 
     private func keyNote(_ keys: [String], _ text: String) -> some View {
@@ -47,8 +110,9 @@ struct WindowsSettingsView: View {
 
     @ViewBuilder
     private func row(_ layout: WindowLayout) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             if renaming == layout.name {
+                LayoutMiniScreen(spec: preview(layout))
                 TextField("Name", text: $draft)
                     .onSubmit { commitRename(layout.name) }
                     .onExitCommand { renaming = nil }
@@ -56,14 +120,7 @@ struct WindowsSettingsView: View {
                     StatusBadge("Name taken", state: .caution)
                 }
             } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(layout.name)
-                        .lineLimit(1)
-                    Text("\(layout.windows.count) \(layout.windows.count == 1 ? "window" : "windows") · "
-                         + "\(layout.appCount) \(layout.appCount == 1 ? "app" : "apps")")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                LayoutSummary(layout: layout, spec: preview(layout))
             }
             Spacer(minLength: 8)
             if renaming == layout.name {
@@ -101,5 +158,36 @@ struct WindowsSettingsView: View {
         } else {
             renameFailed = true
         }
+    }
+}
+
+/// The 96 × 60 mini screen of a saved layout (its first display, apps not running dimmed).
+struct LayoutMiniScreen: View {
+    let spec: MiniScreenSpec?
+
+    var body: some View {
+        MiniScreenView(spec: spec ?? .placeholder, showsWallpaper: false)
+            .frame(width: WindowsSettingsView.layoutPreviewSize.width, height: WindowsSettingsView.layoutPreviewSize.height)
+    }
+}
+
+/// A saved layout's mini screen, name and counts (Settings > Windows).
+struct LayoutSummary: View {
+    let layout: WindowLayout
+    let spec: MiniScreenSpec?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            LayoutMiniScreen(spec: spec)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(layout.name)
+                    .lineLimit(1)
+                Text("\(layout.windows.count) \(layout.windows.count == 1 ? "window" : "windows") · "
+                     + "\(layout.appCount) \(layout.appCount == 1 ? "app" : "apps")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }

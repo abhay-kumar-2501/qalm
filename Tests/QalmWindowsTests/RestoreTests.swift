@@ -60,14 +60,14 @@ import Testing
     @Test func maximizeTwiceReturnsToOriginalWithinOnePoint() {
         let window = FakeWindow(original)
         let snapper = makeSnapper(window)
-        #expect(snapper.perform(.maximize) == .placed(rect(0, 37, 1470, 849)))
+        #expect(snapper.perform(.maximize) == .placed(frame: rect(0, 37, 1470, 849)))
         #expect(snapper.hasRestoreFrame(for: window))
-        #expect(snapper.perform(.maximize) == .placed(original))
+        #expect(snapper.perform(.maximize) == .placed(frame: original))
         #expect(SnapGeometry.matches(window.current, original, tolerance: 1))
         #expect(!snapper.hasRestoreFrame(for: window))
         // The entry is cleared: a third press maximizes again, and a fourth restores again.
-        #expect(snapper.perform(.maximize) == .placed(rect(0, 37, 1470, 849)))
-        #expect(snapper.perform(.maximize) == .placed(original))
+        #expect(snapper.perform(.maximize) == .placed(frame: rect(0, 37, 1470, 849)))
+        #expect(snapper.perform(.maximize) == .placed(frame: original))
     }
 
     @Test func restoreFrameIsTheFrameBeforeTheFirstSnapOfASequence() {
@@ -77,7 +77,7 @@ import Testing
         snapper.perform(.leftHalf)
         snapper.perform(.topRight)
         snapper.perform(.maximize)
-        #expect(snapper.restore() == .placed(original))
+        #expect(snapper.restore() == .placed(frame: original))
         #expect(window.current == original)
     }
 
@@ -96,7 +96,7 @@ import Testing
     @Test func maximizedByHandWithoutRestoreFrameIsAFreshMaximize() {
         let window = FakeWindow(rect(0, 37, 1470, 849))
         let snapper = makeSnapper(window)
-        #expect(snapper.perform(.maximize) == .placed(rect(0, 37, 1470, 849)))
+        #expect(snapper.perform(.maximize) == .placed(frame: rect(0, 37, 1470, 849)))
         #expect(!snapper.hasRestoreFrame(for: window))      // nothing sensible to go back to
         #expect(snapper.restore() == .refused(.noRestoreFrame))
     }
@@ -118,7 +118,7 @@ import Testing
         #expect(snapper.restore() == .refused(.noRestoreFrame))
         for action in SnapAction.allCases where action.displayOffset == nil {
             snapper.perform(action)
-            #expect(snapper.restore() == .placed(original), "\(action)")
+            #expect(snapper.restore() == .placed(frame: original), "\(action)")
             #expect(window.current == original)
         }
     }
@@ -128,7 +128,7 @@ import Testing
         let snapper = WindowSnapper(windows: FakeWindowProvider(window), screens: FakeScreens(Layouts.sideBySide))
         snapper.perform(.nextDisplay)
         #expect(window.current.minX >= 1470)
-        #expect(snapper.restore() == .placed(rect(100, 100, 800, 600)))
+        #expect(snapper.restore() == .placed(frame: rect(100, 100, 800, 600)))
         #expect(window.current == rect(100, 100, 800, 600))
     }
 
@@ -146,14 +146,14 @@ import Testing
         window.canSetSize = false
         #expect(snapper.restore() == .refused(.notSettable))
         window.canSetSize = true
-        #expect(snapper.restore() == .placed(original))
+        #expect(snapper.restore() == .placed(frame: original))
     }
 
     @Test func performCommandRestoreAndSnap() {
         let window = FakeWindow(original)
         let snapper = makeSnapper(window)
-        #expect(snapper.perform(.snap(.maximize)) == .placed(rect(0, 37, 1470, 849)))
-        #expect(snapper.perform(.restore) == .placed(original))
+        #expect(snapper.perform(.snap(.maximize)) == .placed(frame: rect(0, 37, 1470, 849)))
+        #expect(snapper.perform(.restore) == .placed(frame: original))
         #expect(WindowCommand.restore.title == "Restore")
         #expect(WindowCommand.snap(.topLeft).title == "Top Left Quarter")
     }
@@ -171,7 +171,7 @@ import Testing
         snapper.perform(.maximize)
         #expect(a.current == original)
         provider.window = b
-        #expect(snapper.restore() == .placed(rect(400, 300, 300, 200)))
+        #expect(snapper.restore() == .placed(frame: rect(400, 300, 300, 200)))
     }
 
     @Test func windowThatStopsAnsweringIsForgotten() {
@@ -237,7 +237,7 @@ import Testing
         let provider = FakeWindowProvider(front)
         provider.windowsByPID[4242] = target
         let snapper = makeSnapper(provider)
-        #expect(snapper.perform(.snap(.maximize), pid: 4242) == .placed(rect(0, 37, 1470, 849)))
+        #expect(snapper.perform(.snap(.maximize), pid: 4242) == .placed(frame: rect(0, 37, 1470, 849)))
         #expect(target.current == rect(0, 37, 1470, 849))
         #expect(front.calls.isEmpty)
         #expect(snapper.perform(.maximize, pid: 9999) == .refused(.noFocusedWindow))
@@ -251,6 +251,6 @@ import Testing
         }
         let window = FakeWindow(original)
         let snapper = WindowSnapper(windows: FrontOnly(window), screens: FakeScreens(Layouts.single))
-        #expect(snapper.perform(.maximize, pid: 77) == .placed(rect(0, 37, 1470, 849)))
+        #expect(snapper.perform(.maximize, pid: 77) == .placed(frame: rect(0, 37, 1470, 849)))
     }
 }

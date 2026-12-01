@@ -75,7 +75,12 @@ final class TestClock: @unchecked Sendable {
 }
 
 @MainActor final class FakeHotkeys: HotkeyRegistering {
-    func declare(_ descriptor: HotkeyDescriptor, handler: @escaping @MainActor () -> Void) {}
+    private(set) var declared: [HotkeyDescriptor] = []
+    private(set) var handlers: [HotkeyID: @MainActor () -> Void] = [:]
+    func declare(_ descriptor: HotkeyDescriptor, handler: @escaping @MainActor () -> Void) {
+        declared.append(descriptor)
+        handlers[descriptor.id] = handler
+    }
     func state(of id: HotkeyID) -> HotkeyState { .unbound }
     var all: [(descriptor: HotkeyDescriptor, state: HotkeyState)] { [] }
     func validate(_ combo: KeyCombo, for id: HotkeyID) -> HotkeyConflict? { nil }
@@ -142,8 +147,8 @@ struct FakeSecrets: SecretStoring {
 
 @MainActor final class FakePower: PowerStateProviding {
     var source: PowerSource { .ac }
-    var isLowPowerMode: Bool { false }
-    var isScreenAsleepOrLocked: Bool { false }
+    var isLowPowerMode = false
+    var isScreenAsleepOrLocked = false
     private var handlers: [(flag: CancelFlag, call: @MainActor () -> Void)] = []
 
     func observe(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken {
@@ -209,6 +214,7 @@ struct FakeSecrets: SecretStoring {
     let opener = FakeOpener()
     let calendar = FakeCalendar()
     let clock = TestClock()
+    let hotkeys = FakeHotkeys()
     let context: AppContext
     let controller: TimeController
     let feature: TimeFeature
@@ -224,7 +230,7 @@ struct FakeSecrets: SecretStoring {
     /// - Parameter listening: attach an activity listener, as the Island does when it is on.
     init(listening: Bool = true, start: Bool = true) {
         center = ActivityCenter(scheduler: activityScheduler)
-        context = AppContext(hotkeys: FakeHotkeys(), settings: settings, secrets: FakeSecrets(),
+        context = AppContext(hotkeys: hotkeys, settings: settings, secrets: FakeSecrets(),
                              permissions: permissions, commandBar: FakeCommandBar(), confirm: FakeConfirm(),
                              keystrokes: FakeKeystrokes(), pasteboardGuard: PasteboardGuard(),
                              fileSearch: FakeFileSearch(), power: power, log: Log(), activities: center)

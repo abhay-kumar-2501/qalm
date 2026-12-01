@@ -64,6 +64,13 @@ public struct ScaleReading: Sendable, Equatable {
     public var net: Double
     public var contacts: Int
     public var isStable: Bool
+    /// Standard deviation of the filtered force over the stability window x |gain|, in grams.
+    public var noise: Double = 0
+    /// What `noise` must stay under to count as stable: max(floor, fraction x |reading|).
+    public var noiseLimit: Double = 0
+    /// 0…1 towards the next settled state: while `settling`, time held steady ÷ `settleHold`;
+    /// while `weighing`, window span ÷ (0.9 x `stableWindow`); 1 while `tared` or `stable`.
+    public var settleProgress: Double = 0
 
     public static let empty = ScaleReading(time: 0, phase: .noContact, filtered: 0, tare: nil, net: 0,
                                            contacts: 0, isStable: false)
@@ -195,7 +202,29 @@ public struct ScaleProcessor: Sendable {
         let net = (phase == .overRange || tare == nil) ? 0 : (filtered - (tare ?? 0)) * config.gain
         last = ScaleReading(time: sample.time, phase: phase, filtered: filtered, tare: tare, net: net,
                             contacts: sample.contacts, isStable: stable)
+        if phase != .overRange {
+            let reading = tare == nil ? filtered : net
+            last.noise = Stability.deviation(window, gain: config.gain)
+            last.noiseLimit = max(config.stableFloorGrams, config.stableFraction * abs(reading))
+        }
+        last.settleProgress = settleProgress(at: sample.time)
         return last
+    }
+
+    /// See `ScaleReading.settleProgress`.
+    private func settleProgress(at time: TimeInterval) -> Double {
+        switch phase {
+        case .settling:
+            guard let since = settledSince, config.settleHold > 0 else { return 0 }
+            return min(max((time - since) / config.settleHold, 0), 1)
+        case .weighing:
+            guard let first = window.first, let lastPoint = window.last, config.stableWindow > 0 else { return 0 }
+            return min(max((lastPoint.time - first.time) / (0.9 * config.stableWindow), 0), 1)
+        case .tared, .stable:
+            return 1
+        case .noContact, .overRange:
+            return 0
+        }
     }
 
     /// 9.3: standard deviation over the window under max(0.4 g, 2% of the reading). The window
@@ -229,8 +258,12 @@ public enum Stability {
                                 reading: Double, floorGrams: Double, fraction: Double) -> Bool {
         guard samples.count >= 3, let first = samples.first, let last = samples.last,
               last.time - first.time >= window * 0.9 else { return false }
-        let deviation = standardDeviation(samples.map(\.value)) * abs(gain)
-        return deviation < max(floorGrams, fraction * abs(reading))
+        return deviation(samples, gain: gain) < max(floorGrams, fraction * abs(reading))
+    }
+
+    /// Standard deviation of the samples' values scaled by |gain|: the noise in display units.
+    public static func deviation(_ samples: [Point], gain: Double) -> Double {
+        standardDeviation(samples.map(\.value)) * abs(gain)
     }
 
     public static func standardDeviation(_ values: [Double]) -> Double {
@@ -244,14 +277,45 @@ public enum Stability {
 // MARK: Formatting
 
 public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
-    case grams = "g", ounces = "oz"
+    case grams = "g", ounces = "oz", carats = "ct"
 
     public static let gramsPerOunce = 28.349523125
+    /// The metric carat.
+    public static let gramsPerCarat = 0.2
 
-    public var next: ScaleUnit { self == .grams ? .ounces : .grams }
+    /// U: g → oz → ct → g.
+    public var next: ScaleUnit {
+        switch self {
+        case .grams: .ounces
+        case .ounces: .carats
+        case .carats: .grams
+        }
+    }
+
+    /// Sentence-case name for pickers.
+    public var title: String {
+        switch self {
+        case .grams: "Grams"
+        case .ounces: "Ounces"
+        case .carats: "Carats"
+        }
+    }
+
+    /// Spoken unit for VoiceOver.
+    public var spoken: String {
+        switch self {
+        case .grams: "grams"
+        case .ounces: "ounces"
+        case .carats: "carats"
+        }
+    }
 
     public func value(fromGrams grams: Double) -> Double {
-        self == .grams ? grams : grams / Self.gramsPerOunce
+        switch self {
+        case .grams: grams
+        case .ounces: grams / Self.gramsPerOunce
+        case .carats: grams / Self.gramsPerCarat
+        }
     }
 }
 
@@ -263,13 +327,14 @@ public struct ScaleDigits: Sendable, Equatable {
     public var unit: String
     public var text: String { lead + last }
 
-    /// Resolution: 0.1 g under 100 g, 1 g above; ounces in hundredths.
+    /// Resolution: 0.1 g under 100 g, 1 g above; ounces in hundredths; carats in tenths.
     public static func format(grams: Double, unit: ScaleUnit) -> ScaleDigits {
         var value = unit.value(fromGrams: grams)
         let digits: Int
         switch unit {
         case .grams: digits = abs(grams) < 100 ? 1 : 0
         case .ounces: digits = 2
+        case .carats: digits = 1
         }
         let scale = pow(10, Double(digits))
         value = (value * scale).rounded() / scale
@@ -287,26 +352,68 @@ public enum ScaleText {
         return "\(digits.text) \(digits.unit)"
     }
 
-    public struct LogEntry: Sendable, Equatable, Identifiable {
+    /// One logged reading. Persisted under `scale.history` (spec 9.5), so it is `Codable`; entries
+    /// stored before `plusMinus` and `calibrated` existed still decode.
+    public struct LogEntry: Codable, Sendable, Equatable, Identifiable {
         public var id = UUID()
         public var name: String
         public var grams: Double
         public var date: Date
-        public init(name: String, grams: Double, date: Date) {
+        /// The ± estimate at the time it was logged, in grams; nil when none was shown.
+        public var plusMinus: Double?
+        /// Whether a calibration for the active engine was in use.
+        public var calibrated: Bool
+
+        public init(name: String, grams: Double, date: Date, plusMinus: Double? = nil, calibrated: Bool = false) {
             self.name = name
             self.grams = grams
             self.date = date
+            self.plusMinus = plusMinus
+            self.calibrated = calibrated
+        }
+
+        enum CodingKeys: String, CodingKey { case id, name, grams, date, plusMinus, calibrated }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+            name = try c.decode(String.self, forKey: .name)
+            grams = try c.decode(Double.self, forKey: .grams)
+            date = try c.decode(Date.self, forKey: .date)
+            plusMinus = try c.decodeIfPresent(Double.self, forKey: .plusMinus)
+            calibrated = try c.decodeIfPresent(Bool.self, forKey: .calibrated) ?? false
         }
     }
 
-    /// The logged list as CSV, in grams, with RFC 4180 quoting.
+    /// The logged list as CSV, in grams, with RFC 4180 quoting. `plus_minus` is empty when the
+    /// entry had no estimate; `calibrated` is `yes` or `no`.
     public static func csv(_ entries: [LogEntry],
                            dateFormatter: (Date) -> String = { ISO8601DateFormatter().string(from: $0) }) -> String {
-        var lines = ["name,grams,time"]
+        var lines = ["name,grams,time,plus_minus,calibrated"]
         for entry in entries {
-            lines.append("\(quote(entry.name)),\(String(format: "%.1f", entry.grams)),\(dateFormatter(entry.date))")
+            let pm = entry.plusMinus.map { String(format: "%.1f", $0) } ?? ""
+            lines.append("\(quote(entry.name)),\(String(format: "%.1f", entry.grams)),\(dateFormatter(entry.date)),\(pm),\(entry.calibrated ? "yes" : "no")")
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// History footer: `n 12 · Σ 284.3 g · mean 23.7 g`.
+    public struct Stats: Sendable, Equatable {
+        public var count: Int
+        public var sum: Double
+        public var mean: Double?
+
+        public init(_ entries: [LogEntry]) {
+            count = entries.count
+            sum = entries.reduce(0) { $0 + $1.grams }
+            mean = entries.isEmpty ? nil : sum / Double(entries.count)
+        }
+
+        public func text(unit: ScaleUnit) -> String {
+            var parts = ["n \(count)", "Σ " + ScaleText.reading(grams: sum, unit: unit)]
+            if let mean { parts.append("mean " + ScaleText.reading(grams: mean, unit: unit)) }
+            return parts.joined(separator: " · ")
+        }
     }
 
     static func quote(_ field: String) -> String {
