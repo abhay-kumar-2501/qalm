@@ -267,13 +267,15 @@ struct MemoryHero: View {
     var model: TelemetryModel
 
     var body: some View {
-        let parts: [(String, MetricID, HUDTint)] = [
-            ("App", "memory.app", .accent), ("Wired", "memory.wired", .caution), ("Compressed", "memory.compressed", .muted),
-            ("Cached", "memory.cached", .normal), ("Free", "memory.free", .primary),
+        // Series colours in their fixed order (BRAND.md 10.8); state colours stay for states.
+        let parts: [(String, MetricID, Color?)] = [
+            ("App", "memory.app", HUDColor.accent), ("Wired", "memory.wired", HUDColor.dusk),
+            ("Compressed", "memory.compressed", HUDColor.muted), ("Cached", "memory.cached", HUDColor.muted.opacity(0.45)),
+            ("Free", "memory.free", nil),
         ]
-        let present = parts.compactMap { label, id, tint -> SegmentedBar.Part? in
+        let present = parts.compactMap { label, id, color -> SegmentedBar.Part? in
             guard let v = model.sampler.model(for: id)?.reading?.value.number else { return nil }
-            return SegmentedBar.Part(id: id.rawValue, label: label, value: v, tint: tint)
+            return SegmentedBar.Part(id: id.rawValue, label: label, value: v, color: color)
         }
         if !present.isEmpty {
             PanelCard(title: "Where memory goes") { SegmentedBar(parts: present) }
