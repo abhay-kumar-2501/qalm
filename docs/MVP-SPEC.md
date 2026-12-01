@@ -129,6 +129,7 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
     public let fileSearch: any FileSearching
     public let power: any PowerStateProviding
     public let log: Log
+    public var navigator: any AppNavigating   // added at integration (section 12.2)
 }
 ```
 
@@ -220,6 +221,7 @@ public protocol SecretStoring: Sendable {
     func read(account: String) throws -> String?
     func write(_ value: String, account: String) throws
     func delete(account: String) throws
+    func exists(account: String) -> Bool    // added at integration (section 12.2)
 }
 ```
 
@@ -745,6 +747,13 @@ Quit and removal:
 3. Decide whether `claude.copyFallback` should default on. It is off because it briefly replaces and restores the pasteboard, which rule C6 is strict about.
 4. Re-verify the app column of the conflict table in the installed versions of Xcode-less tools actually used (VS Code, Terminal, Office).
 
+Status after integration (details and evidence in `docs/RELEASE-CHECK.md`):
+
+1. Measured: a second process registering ⌃⌥⌘Space or ⌃⌥← with `kEventHotKeyExclusive` while MACE runs gets `-9878` (`eventHotKeyExistsErr`), so exclusive-versus-exclusive clashes are detected in both directions. A shared (non-exclusive) Carbon registration does not clash with an exclusive one in either order, and hotkeys implemented with event taps or global monitors are invisible to Carbon. Such clashes cannot be detected; the user sees both apps react and rebinds in Settings > Shortcuts.
+2. Not verifiable without a live key; listed as a manual release item.
+3. Decided: stays **off**. It writes the user's pasteboard, which C6 only allows on an explicit user action; the toggle lives in the Claude tab of Settings.
+4. Manual release item.
+
 ## 12. Core contract changes
 
 Changes the lead made to section 3 while implementing `MACECore`. Every frozen signature in section 3 exists as written; the items below are additions, decisions on points the spec left open, and one build fix.
@@ -786,6 +795,12 @@ Changes the lead made to section 3 while implementing `MACECore`. Every frozen s
   - `onClose`, `closesOnResignKey` and `closesOnEscape`.
   `CommandBarPanel` subclasses it.
 
+- Integration additions:
+  - `MACECoreObjC`, a small Objective-C target that `MACECore` depends on, so `Package.swift` now has one more target than section 2 shows. It exists only to catch the `NSException` that `NSPredicate(fromMetadataQueryString:)` raises on a syntax error. `FileSearch.metadataPredicate(from:)` and `isValidPredicate(_:)` wrap it. Every predicate string from a user, a file or a model goes through it, never through `NSPredicate(fromMetadataQueryString:)` directly.
+  - `AppNavigating` (`openSettings(_: SettingsPane)`, `openOnboarding(at: OnboardingStep)`) and `AppContext.navigator`. The default `NoAppNavigation` opens nothing and records requests for tests; the shell installs its own navigator before any feature starts. The shell's Settings tabs are `SettingsPane`.
+  - `SecretStoring.exists(account:)`, with a default that reads the value; `KeychainStore` asks for attributes only. `Notification.Name.secretStoreDidChange` is posted by `KeychainStore` after a write or delete, with the account name and never the value.
+  - `ActiveTimers.schedule(interval:tolerance:_:)` / `invalidate(_:)` / `count`. Every MACE timer goes through it, and Diagnostics shows the count.
+
 ### 12.3 Decisions on points the spec left open
 
 - **`rebind` refusal.** When steps 1–4 reject a new combo, `rebind` returns `.conflict(newCombo, reason)` and changes nothing: the old binding stays registered and nothing is persisted. Rebinding a hotkey to its default removes the override. Unbinding stores `null`.
@@ -799,3 +814,7 @@ Changes the lead made to section 3 while implementing `MACECore`. Every frozen s
 - **Command bar.** A provider's snapshot stays on screen until that provider yields for the new query. A stream that finishes without yielding clears that provider's rows. Actions are not cancelled when the bar hides. ⌃N and ⌃P also move the selection, and ⌘K opens the secondary-action menu.
 - **`PowerState`** also treats system sleep, an inactive session (fast user switching) and the `com.apple.screenIsLocked` / `com.apple.screenIsUnlocked` distributed notifications as "asleep or locked". Those notifications are public notification names, not SPI.
 - **`ConfirmationPresenter`** activates MACE for the alert and reactivates the previously frontmost app afterwards. Cancel answers Return and Esc. The confirm button answers a click or ⌘Return in every style.
+- **Fallback row.** `CommandRanking.merge` shows at most one fallback item, the first by provider registration order. It is always the last row and keeps its slot when other results fill all nine rows, so "Ask Claude" stays reachable.
+- **Hotkey IDs are global.** `HotkeyCenter.declare` ignores and logs a declaration whose ID another feature has already declared, so no feature can take over another's handler.
+- **`SettingsStore.flush`** writes only when a change is pending, so launching and quitting without changing a setting creates no file.
+- **`claude.copyFallback`** has exactly one toggle, in the shell's Claude tab.
