@@ -242,7 +242,8 @@ import SwiftUI
 
     // MARK: Verbs (3.7, 10B.3)
 
-    /// `claude.ask`: a templated prompt, the answer on the Island or as a notification. Outward:
+    /// `claude.ask`: a templated prompt, the answer on the Island or as a notification (both through the
+    /// Ambient verbs, see `AskRunner`). Outward:
     /// the prompt leaves the Mac. Inside it every tool call asks for confirmation (see `AskRunner`).
     private func registerVerbs() {
         let outputs = AskOutput.allCases.map(\.rawValue)
@@ -261,12 +262,13 @@ import SwiftUI
                 let output = AskOutput(rawValue: params["output"]?.choice ?? "") ?? .island
                 return "Send \"\(prompt)\" to Claude (\(model)) and show the answer \(output == .island ? "on the Island" : "as a notification")."
             },
-            run: { [weak self] params, _ in
+            run: { [weak self] params, verbContext in
                 guard let self, self.isRunning else { return .failed("feature is off") }
                 let model: ClaudeModel = params["model"]?.choice == "opus" ? .opus : .haiku
                 let output = AskOutput(rawValue: params["output"]?.choice ?? "") ?? .island
                 let runner = AskRunner(client: self.client, context: self.context)
-                return await runner.run(prompt: params["prompt"]?.text ?? "", model: model, output: output)
+                return await runner.run(prompt: params["prompt"]?.text ?? "", model: model, output: output,
+                                        initiator: verbContext.initiator)
             }))
     }
 }
