@@ -15,6 +15,9 @@ public extension SettingKey where Value == Bool {
     /// `telemetry.keepHistory`, default on (spec 4.2, 4.3, 11.1): the hub keeps its ring buffers
     /// filling while no dashboard is open. Written by Settings > Telemetry; read by the hub.
     static var telemetryKeepHistory: SettingKey<Bool> { SettingKey("telemetry.keepHistory", default: true) }
+    /// `island.readout.enabled`, default on (spec 8, 11.1, 11.2): the menu bar readout. Written by
+    /// onboarding step 6 and Settings > Island & Menu Bar; read by the readout.
+    static var islandReadoutEnabled: SettingKey<Bool> { SettingKey("island.readout.enabled", default: true) }
 }
 
 /// One field of the menu bar readout (spec 8.1). Encodes exactly like the Island's own field
