@@ -1,6 +1,8 @@
-# MACE MVP: Build Spec
+# Avionics MVP: Build Spec
 
-MACE is a native macOS menu bar app that adds a command bar, Claude, keyboard window snapping, a window switcher and clipboard history. macOS stays the main OS. The operating-system documents elsewhere in `docs/` are background only.
+> Note: this product was renamed from MACE to Avionics.
+
+Avionics is a native macOS menu bar app that adds a command bar, Claude, keyboard window snapping, a window switcher and clipboard history. macOS stays the main OS. The operating-system documents elsewhere in `docs/` are background only.
 
 Verified on the target machine (MacBook Air M4, macOS 26.5.2 build 25F84, Command Line Tools only): Swift 6.2.3 is installed, `Testing.framework` ships with the Command Line Tools, and the hotkey findings in section 4 were measured there.
 
@@ -12,7 +14,7 @@ Verified on the target machine (MacBook Air M4, macOS 26.5.2 build 25F84, Comman
 | UI | AppKit for windows, panels, status item; SwiftUI for content, hosted in `NSHostingView` |
 | Deployment target | macOS 15.0 |
 | App type | Menu bar agent (`LSUIElement = true`), not sandboxed, not hardened-runtime in the MVP |
-| Bundle ID | `dev.mace.MACE` |
+| Bundle ID | `dev.avionics.Avionics` |
 | Dependencies | None beyond the macOS SDK |
 | Claude | Anthropic Messages API over `URLSession`, SSE streaming, tool use. `claude-opus-5-5` default, `claude-haiku-5-5` for quick tasks |
 | Secrets | API key in the login Keychain only |
@@ -26,17 +28,17 @@ These rules override every feature requirement. A feature that cannot meet them 
 | # | Rule | How the design meets it |
 |---|---|---|
 | C1 | Never take a macOS system shortcut or a common app shortcut | Defaults in section 4 were checked against this Mac's enabled system shortcuts and the listed apps. All hotkeys are rebindable. Registration runs the four-step clash check in section 4.3 and reports failures |
-| C2 | Add to built-in features; never replace or disable them | ⌘Tab, ⌘Space, Spotlight clipboard history, Writing Tools, Mission Control and macOS tiling are untouched. MACE has no drag-to-snap, does not observe or react to window moves, and acts on a window only when one of its own hotkeys fires |
-| C3 | No background changes to system state | MACE never writes another app's or the system's preferences, never calls `defaults write`, never changes a system setting on its own. System actions (dark mode, lock, sleep, empty Trash) run only when the user invokes that command, and do exactly what the equivalent macOS control does |
+| C2 | Add to built-in features; never replace or disable them | ⌘Tab, ⌘Space, Spotlight clipboard history, Writing Tools, Mission Control and macOS tiling are untouched. Avionics has no drag-to-snap, does not observe or react to window moves, and acts on a window only when one of its own hotkeys fires |
+| C3 | No background changes to system state | Avionics never writes another app's or the system's preferences, never calls `defaults write`, never changes a system setting on its own. System actions (dark mode, lock, sleep, empty Trash) run only when the user invokes that command, and do exactly what the equivalent macOS control does |
 | C4 | Public APIs only | No private frameworks or SPI, no kernel or system extensions, no privileged helper, no root, no SIP changes, no code injection or swizzling in other processes |
-| C5 | No key interception | MACE creates no `CGEventTap` and no global `NSEvent` monitor. The only keys it receives outside its own windows are its registered Carbon hotkeys. Synthetic key events are limited to three, all posted from `MACECore.KeystrokePoster` after an explicit user action: ⌘C (selection fallback, off by default), ⌘V (paste a chosen clipboard item or Claude result), ⌃⌘Q (the Lock command) |
+| C5 | No key interception | Avionics creates no `CGEventTap` and no global `NSEvent` monitor. The only keys it receives outside its own windows are its registered Carbon hotkeys. Synthetic key events are limited to three, all posted from `AvionicsCore.KeystrokePoster` after an explicit user action: ⌘C (selection fallback, off by default), ⌘V (paste a chosen clipboard item or Claude result), ⌃⌘Q (the Lock command) |
 | C6 | Pasteboard is the user's | The clipboard monitor only reads. The general pasteboard is written only when the user picks a history item, clicks Copy or Replace on a Claude result, or confirms Claude's `write_clipboard` tool. Concealed and transient types are never stored |
 | C7 | Small footprint | Idle CPU under 0.5%, resident memory under 150 MB, no polling except the pasteboard change-count timer (section 5.4), no work while the screen is locked or asleep |
 | C8 | Independent switches | Each of the four features has an enable toggle. Disabling a feature unregisters its hotkeys, stops its timers, observers and queries, and closes its windows, without a restart |
-| C9 | Clean removal | Quitting releases every hotkey at once and leaves nothing running. Complete removal is: delete `MACE.app`, delete the Keychain item, delete the Application Support folder (section 6) |
+| C9 | Clean removal | Quitting releases every hotkey at once and leaves nothing running. Complete removal is: delete `Avionics.app`, delete the Keychain item, delete the Application Support folder (section 6) |
 | C10 | Fail visibly, not silently | A hotkey that cannot be registered, a missing permission, or a failed action is shown in the menu bar menu and Settings, never ignored |
 
-Native full-screen windows, Stage Manager sets and windows macOS has tiled are left alone unless the user presses a MACE snap key on them; in native full screen the snap keys do nothing and beep.
+Native full-screen windows, Stage Manager sets and windows macOS has tiled are left alone unless the user presses an Avionics snap key on them; in native full screen the snap keys do nothing and beep.
 
 ## 2. Package layout and ownership
 
@@ -44,7 +46,7 @@ Native full-screen windows, Stage Manager sets and windows macOS has tiled are l
 Package.swift
 scripts/build-app.sh
 Sources/
-  MACECore/        shared interfaces and infrastructure        owner: lead
+  AvionicsCore/        shared interfaces and infrastructure        owner: lead
     Hotkeys/       KeyCombo, HotkeyCenter, SystemShortcutTable
     Settings/      SettingKey, SettingsStore (JSON file)
     Secrets/       KeychainStore
@@ -53,34 +55,34 @@ Sources/
     UI/            ConfirmationPresenter, FloatingPanel
     System/        KeystrokePoster, PasteboardGuard, FileSearch, PowerState, Log
     Feature.swift  FeatureModule, FeatureID, AppContext
-  MACELauncher/    apps, files, calculator, units, system actions, live queries   owner: A
-  MACEClaude/      API client, chat panel, selection actions, tools               owner: B
-  MACEWindows/     snapping, window switcher                                      owner: C
-  MACEClipboard/   pasteboard monitor, history store, history panel               owner: D
-  MACE/            main.swift, AppDelegate, status item, Settings window, onboarding   owner: E
+  AvionicsLauncher/    apps, files, calculator, units, system actions, live queries   owner: A
+  AvionicsClaude/      API client, chat panel, selection actions, tools               owner: B
+  AvionicsWindows/     snapping, window switcher                                      owner: C
+  AvionicsClipboard/   pasteboard monitor, history store, history panel               owner: D
+  Avionics/            main.swift, AppDelegate, status item, Settings window, onboarding   owner: E
 Tests/
-  MACECoreTests/ MACELauncherTests/ MACEClaudeTests/ MACEWindowsTests/ MACEClipboardTests/
+  AvionicsCoreTests/ AvionicsLauncherTests/ AvionicsClaudeTests/ AvionicsWindowsTests/ AvionicsClipboardTests/
 ```
 
 ```swift
 // swift-tools-version: 6.2
 import PackageDescription
 let package = Package(
-    name: "MACE",
+    name: "Avionics",
     platforms: [.macOS(.v15)],
     targets: [
-        .target(name: "MACECore"),
-        .target(name: "MACELauncher",  dependencies: ["MACECore"]),
-        .target(name: "MACEClaude",    dependencies: ["MACECore"]),
-        .target(name: "MACEWindows",   dependencies: ["MACECore"]),
-        .target(name: "MACEClipboard", dependencies: ["MACECore"]),
-        .executableTarget(name: "MACE", dependencies:
-            ["MACECore", "MACELauncher", "MACEClaude", "MACEWindows", "MACEClipboard"]),
-        .testTarget(name: "MACECoreTests",      dependencies: ["MACECore"]),
-        .testTarget(name: "MACELauncherTests",  dependencies: ["MACELauncher"]),
-        .testTarget(name: "MACEClaudeTests",    dependencies: ["MACEClaude"]),
-        .testTarget(name: "MACEWindowsTests",   dependencies: ["MACEWindows"]),
-        .testTarget(name: "MACEClipboardTests", dependencies: ["MACEClipboard"]),
+        .target(name: "AvionicsCore"),
+        .target(name: "AvionicsLauncher",  dependencies: ["AvionicsCore"]),
+        .target(name: "AvionicsClaude",    dependencies: ["AvionicsCore"]),
+        .target(name: "AvionicsWindows",   dependencies: ["AvionicsCore"]),
+        .target(name: "AvionicsClipboard", dependencies: ["AvionicsCore"]),
+        .executableTarget(name: "Avionics", dependencies:
+            ["AvionicsCore", "AvionicsLauncher", "AvionicsClaude", "AvionicsWindows", "AvionicsClipboard"]),
+        .testTarget(name: "AvionicsCoreTests",      dependencies: ["AvionicsCore"]),
+        .testTarget(name: "AvionicsLauncherTests",  dependencies: ["AvionicsLauncher"]),
+        .testTarget(name: "AvionicsClaudeTests",    dependencies: ["AvionicsClaude"]),
+        .testTarget(name: "AvionicsWindowsTests",   dependencies: ["AvionicsWindows"]),
+        .testTarget(name: "AvionicsClipboardTests", dependencies: ["AvionicsClipboard"]),
     ],
     swiftLanguageModes: [.v6]
 )
@@ -88,12 +90,12 @@ let package = Package(
 
 Rules for parallel work:
 
-- Feature targets depend on `MACECore` only, never on each other. Anything two features need goes in `MACECore`.
+- Feature targets depend on `AvionicsCore` only, never on each other. Anything two features need goes in `AvionicsCore`.
 - Each feature target exposes exactly one public type, its `FeatureModule` (`LauncherFeature`, `ClaudeFeature`, `WindowsFeature`, `ClipboardFeature`). Everything else is `internal`.
-- An engineer edits only their own directory. A change to `MACECore`'s public API goes through the lead.
-- `MACECore`'s public interfaces (section 3) are frozen at the end of day 1. Feature owners code against the protocols; the lead lands working implementations by day 2.
+- An engineer edits only their own directory. A change to `AvionicsCore`'s public API goes through the lead.
+- `AvionicsCore`'s public interfaces (section 3) are frozen at the end of day 1. Feature owners code against the protocols; the lead lands working implementations by day 2.
 
-## 3. MACECore shared interfaces
+## 3. AvionicsCore shared interfaces
 
 All UI-facing types are `@MainActor`. Signatures below are the contract; bodies are the lead's.
 
@@ -133,7 +135,7 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
 }
 ```
 
-Feature enablement is the setting `feature.<id>.enabled` (default `true`). The `MACE` target owns calling `start()` and `stop()`.
+Feature enablement is the setting `feature.<id>.enabled` (default `true`). The `Avionics` target owns calling `start()` and `stop()`.
 
 ### 3.2 Hotkeys
 
@@ -172,7 +174,7 @@ public struct HotkeyDescriptor: Sendable {
 public enum HotkeyConflict: Equatable, Sendable {
     case reservedBySystem(name: String)            // static table, section 4.3 step 1
     case systemShortcutEnabled(name: String?)      // CopySymbolicHotKeys, step 2
-    case duplicateInMACE(HotkeyID)                 // step 3
+    case duplicateInAvionics(HotkeyID)                 // step 3
     case registrationFailed(osStatus: Int32)       // RegisterEventHotKey, step 4
 }
 
@@ -225,7 +227,7 @@ public protocol SecretStoring: Sendable {
 }
 ```
 
-`SettingsStore` persists to `~/Library/Application Support/MACE/settings.json` (atomic write, debounced 500 ms). `UserDefaults` is not used, so MACE creates no preferences plist of its own. `KeychainStore` uses `SecItem*` generic passwords with service `dev.mace.MACE`; the API key is account `anthropic-api-key`.
+`SettingsStore` persists to `~/Library/Application Support/Avionics/settings.json` (atomic write, debounced 500 ms). `UserDefaults` is not used, so Avionics creates no preferences plist of its own. `KeychainStore` uses `SecItem*` generic passwords with service `dev.avionics.Avionics`; the API key is account `anthropic-api-key`.
 
 ### 3.4 Permissions
 
@@ -316,7 +318,7 @@ public enum FuzzyMatcher {
 
 Scoring convention so providers interleave sensibly: exact calculator or conversion result 1.0; app name match `0.6 + 0.4 × fuzzy`; system action and live query `0.5 + 0.4 × fuzzy`; file `0.3 + 0.4 × fuzzy`; fallback items any score with `isFallback = true`. The host sorts by score descending, shows at most 9 rows, and breaks ties by provider registration order.
 
-`CommandBarPanel` is an `NSPanel` with `.nonactivatingPanel`, `canBecomeKey = true`, level `.floating`, collection behaviour `[.canJoinAllSpaces, .fullScreenAuxiliary, .transient]`. It never activates MACE, so the user's app stays frontmost. It closes on Esc, on losing key status, or when the hotkey is pressed again. Keys: ↑↓ move, Return runs, ⌘Return runs the first secondary action, ⌘1 to ⌘9 run by row.
+`CommandBarPanel` is an `NSPanel` with `.nonactivatingPanel`, `canBecomeKey = true`, level `.floating`, collection behaviour `[.canJoinAllSpaces, .fullScreenAuxiliary, .transient]`. It never activates Avionics, so the user's app stays frontmost. It closes on Esc, on losing key status, or when the hotkey is pressed again. Keys: ↑↓ move, Return runs, ⌘Return runs the first secondary action, ⌘1 to ⌘9 run by row.
 
 ### 3.6 Shared helpers
 
@@ -341,7 +343,7 @@ public enum SyntheticKeystroke: Sendable { case copy, paste, lockScreen }
     func post(_ keystroke: SyntheticKeystroke) throws
 }
 
-/// Lets features tell the clipboard monitor which pasteboard writes are MACE's own.
+/// Lets features tell the clipboard monitor which pasteboard writes are Avionics' own.
 @MainActor public final class PasteboardGuard {
     /// Call immediately after writing; the monitor skips this change count.
     public func markOwnWrite(changeCount: Int)
@@ -374,7 +376,7 @@ public enum PowerSource: Sendable { case ac, battery }
     func observe(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken   // notification-driven
 }
 
-public struct Log: Sendable {            // os.Logger wrapper, subsystem "dev.mace.MACE"
+public struct Log: Sendable {            // os.Logger wrapper, subsystem "dev.avionics.Avionics"
     public func info(_ message: String, category: String)
     public func error(_ message: String, category: String)
 }
@@ -386,7 +388,7 @@ public struct Log: Sendable {            // os.Logger wrapper, subsystem "dev.ma
 
 ### 4.1 Defaults
 
-Scheme: MACE panels use ⌃⌥⌘; window placement uses ⌃⌥. Neither prefix is used by macOS for anything enabled by default.
+Scheme: Avionics panels use ⌃⌥⌘; window placement uses ⌃⌥. Neither prefix is used by macOS for anything enabled by default.
 
 | Hotkey ID | Action | Default | Key code |
 |---|---|---|---|
@@ -403,7 +405,7 @@ Scheme: MACE panels use ⌃⌥⌘; window placement uses ⌃⌥. Neither prefix 
 | `windows.center` | Centre without resizing | ⌃⌥C | 8 |
 | `windows.nextDisplay` / `previousDisplay` | Move to next or previous display | ⌃⌥⌘→ / ⌃⌥⌘← | 124 / 123 |
 
-The window keys match the long-standing defaults of the Rectangle window manager, which gives field evidence that they are low-conflict, and means MACE will report a clash rather than fight if Rectangle or Magnet is running.
+The window keys match the long-standing defaults of the Rectangle window manager, which gives field evidence that they are low-conflict, and means Avionics will report a clash rather than fight if Rectangle or Magnet is running.
 
 ### 4.2 Conflict table
 
@@ -424,7 +426,7 @@ System column: checked against `CopySymbolicHotKeys` on the target Mac (macOS 26
 | ⌃Tab, ⌃⇧Tab | None | Next and previous tab in browsers, Terminal, VS Code, Finder | Never used |
 | ⌃⌥Tab, ⌃⌥⇧Tab | None | None found | Used: window switcher |
 | ⌃← → ↑ ↓ | Spaces, Mission Control, App Exposé (enabled) | - | Never used |
-| Globe+⌃ ← → ↑ ↓ F C R, Globe+⌃⇧ arrows, Globe+⌃⌥⇧ arrows | macOS window tiling: halves, fill, centre, restore, arrange (enabled) | - | Never used. Carbon hotkeys cannot include Globe, so MACE cannot shadow these |
+| Globe+⌃ ← → ↑ ↓ F C R, Globe+⌃⇧ arrows, Globe+⌃⌥⇧ arrows | macOS window tiling: halves, fill, centre, restore, arrange (enabled) | - | Never used. Carbon hotkeys cannot include Globe, so Avionics cannot shadow these |
 | ⌃⌥ ← → ↑ ↓ | None | None found | Used: halves |
 | ⌃⌥ U I J K D F G C | None | Emacs, and terminals with "Use Option as Meta" turned on, read these as Control-Meta commands. Off by default in Terminal and iTerm | Used. Users affected add the app to the hotkey exclusion list or rebind |
 | ⌃⌥Return | None (⌃Return alone is the system context-menu key) | None found | Used: maximize |
@@ -433,22 +435,22 @@ System column: checked against `CopySymbolicHotKeys` on the target Mac (macOS 26
 | ⌃⌘Q, ⌃⌘F, ⌃⌘D, ⌥⌘D, ⌥⌘Esc, ⌘⇧/, F11 and other system keys | Lock, full screen, look up, Dock, force quit, help, desktop | - | Never used |
 | Globe alone, Globe+letter | Input, emoji, dictation, Dock, Control Centre, Notification Centre | - | Cannot be registered; never emulated |
 
-Limit of the check: macOS offers no public way to list another app's global hotkeys, so a clash with a third-party tool is caught only if the system refuses the registration. Because Raycast is installed here, the integration step must confirm none of its bindings match MACE's.
+Limit of the check: macOS offers no public way to list another app's global hotkeys, so a clash with a third-party tool is caught only if the system refuses the registration. Because Raycast is installed here, the integration step must confirm none of its bindings match Avionics'.
 
 ### 4.3 Clash detection (`HotkeyCenter.validate`)
 
 Run in order; the first hit is the result.
 
-1. **Static reserve list.** A table in `SystemShortcutTable` of combos MACE never accepts, even if the system would allow them: every row marked "Never used" above, any combo with no modifier or Shift only, and ⌘ or ⌘⇧ with a letter, digit or punctuation key (the application menu space: ⌘C, ⌘Q, ⌘⇧V and so on). Result: `.reservedBySystem`.
+1. **Static reserve list.** A table in `SystemShortcutTable` of combos Avionics never accepts, even if the system would allow them: every row marked "Never used" above, any combo with no modifier or Shift only, and ⌘ or ⌘⇧ with a letter, digit or punctuation key (the application menu space: ⌘C, ⌘Q, ⌘⇧V and so on). Result: `.reservedBySystem`.
 2. **Live system shortcuts.** Call `CopySymbolicHotKeys` and compare against every entry whose `kHISymbolicHotKeyEnabled` is true. For arrow and function keys ignore the function-key flag (`0x20000`) when comparing, which errs toward reporting a conflict. Result: `.systemShortcutEnabled`. This step is required: measured on the target Mac, `RegisterEventHotKey` returns success for ⌘Space even though Spotlight owns it.
-3. **Duplicates inside MACE.** Result: `.duplicateInMACE`.
+3. **Duplicates inside Avionics.** Result: `.duplicateInAvionics`.
 4. **Registration.** `RegisterEventHotKey` with `kEventHotKeyExclusive`. Any status other than `noErr` gives `.registrationFailed`.
 
-On a conflict the hotkey is left unregistered, its state becomes `.conflict`, the status item shows a warning badge, the menu gains a "Shortcut conflicts…" item that opens Settings, and one user notification is posted per launch. MACE never retries in a loop and never picks a substitute combo by itself.
+On a conflict the hotkey is left unregistered, its state becomes `.conflict`, the status item shows a warning badge, the menu gains a "Shortcut conflicts…" item that opens Settings, and one user notification is posted per launch. Avionics never retries in a loop and never picks a substitute combo by itself.
 
 ## 5. Features
 
-### 5.1 Command bar (`MACELauncher`)
+### 5.1 Command bar (`AvionicsLauncher`)
 
 Providers, each a `CommandProvider`:
 
@@ -463,7 +465,7 @@ Providers, each a `CommandProvider`:
 
 Live queries (the BeOS idea on top of Spotlight):
 
-- A live query is `{ id: UUID, name: String, predicate: String, scopes: [URL] }`, stored in `~/Library/Application Support/MACE/live-queries.json`.
+- A live query is `{ id: UUID, name: String, predicate: String, scopes: [URL] }`, stored in `~/Library/Application Support/Avionics/live-queries.json`.
 - Typing `?` then a filter in the command bar builds one. Grammar, terms joined with AND:
 
 | Term | Metadata predicate |
@@ -484,15 +486,15 @@ Predicates use Spotlight's metadata query syntax: `"*text*"` with `*` as the wil
 Acceptance:
 
 1. ⌃⌥⌘Space shows the bar within 100 ms on the display containing the mouse; the previously frontmost app stays frontmost and regains key focus on dismiss.
-2. `saf` ranks Safari first; Return launches it. A newly installed app appears without restarting MACE.
+2. `saf` ranks Safari first; Return launches it. A newly installed app appears without restarting Avionics.
 3. A file created in `~/Documents` is found by name within 5 s (Spotlight latency), and Return opens it.
 4. `2^10 + sqrt(16)` shows `1028`; `12 km in mi` shows `7.456 mi`; `70 F to C` shows `21.11 °C`. Malformed input shows no calculator row and never crashes (fuzz test, 10,000 random strings).
 5. Each system action works; Empty Trash does nothing unless confirmed with a click or ⌘Return, and reports the Automation permission if denied.
 6. `? kind:pdf modified:7d` lists matching files; saved, reopened, and a new matching PDF appears in the open results window without user action. Closing the window stops the query (verified by the query-count debug counter).
-7. With no other match, the last row is "Ask Claude: <query>" (supplied by `MACEClaude`); with Claude disabled or no key, that row is absent.
+7. With no other match, the last row is "Ask Claude: <query>" (supplied by `AvionicsClaude`); with Claude disabled or no key, that row is absent.
 8. With the launcher feature off, the hotkey is unregistered and no `NSMetadataQuery` is running.
 
-### 5.2 Claude (`MACEClaude`)
+### 5.2 Claude (`AvionicsClaude`)
 
 Surfaces:
 
@@ -502,11 +504,11 @@ Surfaces:
 | Selection actions (⌃⌥⌘A) | Small popover at the mouse location: Explain, Rewrite, Summarize, Fix Grammar, Ask… . Result streams in the popover with Copy and Replace buttons. Uses `claude-haiku-5-5` unless the selection exceeds 4,000 characters or the action is Ask…, then the default model |
 | Command bar fallback | A `CommandProvider` that yields one fallback item "Ask Claude: <query>" which opens the chat panel with the query sent |
 
-Getting the selection: read `kAXSelectedTextAttribute` from the system-wide `kAXFocusedUIElementAttribute`. If that yields nothing and the setting `claude.copyFallback` is on (default **off**, because it touches the pasteboard): take a `PasteboardGuard.suspendRecording()` token, snapshot every item and type on the general pasteboard (skip the fallback if the snapshot exceeds 20 MB or contains file promises), post ⌘C, wait up to 300 ms for the change count to move, read the string, restore the snapshot, mark the restore as MACE's own write, release the token. If the fallback is off or fails, the popover says so and offers to use the current clipboard text instead.
+Getting the selection: read `kAXSelectedTextAttribute` from the system-wide `kAXFocusedUIElementAttribute`. If that yields nothing and the setting `claude.copyFallback` is on (default **off**, because it touches the pasteboard): take a `PasteboardGuard.suspendRecording()` token, snapshot every item and type on the general pasteboard (skip the fallback if the snapshot exceeds 20 MB or contains file promises), post ⌘C, wait up to 300 ms for the change count to move, read the string, restore the snapshot, mark the restore as Avionics' own write, release the token. If the fallback is off or fails, the popover says so and offers to use the current clipboard text instead.
 
-Replace: set `kAXSelectedTextAttribute` on the focused element. If it is not settable, write the result to the pasteboard, mark it as MACE's own write, and post ⌘V. Both happen only on the user's click.
+Replace: set `kAXSelectedTextAttribute` on the focused element. If it is not settable, write the result to the pasteboard, mark it as Avionics' own write, and post ⌘V. Both happen only on the user's click.
 
-Screenshot context: `SCScreenshotManager.captureImage` of the display under the mouse (or the frontmost window), excluding MACE's own windows, scaled to at most 2,000 px on the long edge, JPEG quality 0.8, sent as an `image` content block. Requires Screen Recording; the toggle is disabled with an explanation when it is not granted. Never captured automatically.
+Screenshot context: `SCScreenshotManager.captureImage` of the display under the mouse (or the frontmost window), excluding Avionics' own windows, scaled to at most 2,000 px on the long edge, JPEG quality 0.8, sent as an `image` content block. Requires Screen Recording; the toggle is disabled with an explanation when it is not granted. Never captured automatically.
 
 Tools. The effect class is fixed in code per tool; the model has no say in it.
 
@@ -516,7 +518,7 @@ Tools. The effect class is fixed in code per tool; the model has no say in it.
 | `open_file` | `path` | `NSWorkspace.open` | Runs without asking for documents. Confirmation (`.outward`) if the target is an app bundle, script, executable, installer, or a non-file URL |
 | `search_files` | `query`, `limit` (max 50) | `FileSearching.search`; returns names, paths, dates only | Runs without asking |
 | `read_clipboard` | - | Text of the general pasteboard, capped at 20,000 characters; refuses concealed types | Confirmation (`.outward`: "Send clipboard text to Claude?") once per conversation |
-| `write_clipboard` | `text` | Writes and marks as MACE's own write | Confirmation every time, showing the text |
+| `write_clipboard` | `text` | Writes and marks as Avionics' own write | Confirmation every time, showing the text |
 | `run_shortcut` | `name`, `input` (optional) | `/usr/bin/shortcuts run <name>`, 60 s timeout, stdout returned | Confirmation every time (`.outward`), showing name and input |
 | `create_note` | `title`, `body` | Apple event to Notes: `make new note` | Confirmation every time, showing the full note |
 
@@ -540,7 +542,7 @@ API contract (`AnthropicClient`, an `actor`):
 | Errors | 401 prompts for the key; 429 and 529 retry up to 2 times honouring `retry-after`; other 4xx show the API error message; network loss shows a retry button |
 
 ```swift
-// Internal to MACEClaude; listed so tests and the UI agree.
+// Internal to AvionicsClaude; listed so tests and the UI agree.
 enum StreamEvent: Sendable {
     case textDelta(String)
     case toolUse(id: String, name: String, inputJSON: Data)
@@ -574,7 +576,7 @@ Acceptance:
 9. Unit tests replay recorded SSE transcripts for: plain text, one tool call, two parallel tool calls, `max_tokens`, `refusal`, and a mid-stream `error` event.
 10. The key never appears in logs, settings.json, or crash output (grep test over a debug run).
 
-### 5.3 Window manager (`MACEWindows`)
+### 5.3 Window manager (`AvionicsWindows`)
 
 Snapping:
 
@@ -589,7 +591,7 @@ Window switcher:
 
 - Enumerate: `CGWindowListCopyWindowInfo(.optionOnScreenOnly, .excludeDesktopElements)` layer 0 for z-order and process IDs (no window titles are read from this API, so no Screen Recording is needed); for each regular-activation-policy app, `kAXWindowsAttribute` for titles, minimized state and the element to act on. Match the two lists by process ID and frame. Windows the AX list has that are not on screen (other Spaces, minimized) follow, grouped by app.
 - UI: centred non-activating panel, one row per window with app icon, window title, app name. No thumbnails in the MVP.
-- Interaction: the first press opens with the second row selected. While ⌃⌥ stay held, Tab advances and ⇧Tab goes back (each press arrives through the registered hotkeys). Releasing both modifiers commits; this is detected with a local `flagsChanged` monitor on MACE's own key panel, not a global one. If the modifiers are already up when the panel appears, it stays open until Return, Esc or a click. ↑↓ move; typing filters by title or app name.
+- Interaction: the first press opens with the second row selected. While ⌃⌥ stay held, Tab advances and ⇧Tab goes back (each press arrives through the registered hotkeys). Releasing both modifiers commits; this is detected with a local `flagsChanged` monitor on Avionics' own key panel, not a global one. If the modifiers are already up when the panel appears, it stays open until Return, Esc or a click. ↑↓ move; typing filters by title or app name.
 - Commit: un-minimize if needed, `AXRaise` the window, then `NSRunningApplication.activate`.
 
 Acceptance:
@@ -598,12 +600,12 @@ Acceptance:
 2. Snapping Terminal (which resizes in character cells) leaves it anchored to the correct edges with no off-screen overflow.
 3. With two displays, ⌃⌥⌘→ moves the window and keeps its proportions; with one display it beeps.
 4. A native full-screen window is not changed by any snap key.
-5. After using macOS's own tiling (drag to edge, Globe+⌃ arrows, or the green-button menu), MACE has done nothing; then a MACE snap key works on the same window.
+5. After using macOS's own tiling (drag to edge, Globe+⌃ arrows, or the green-button menu), Avionics has done nothing; then an Avionics snap key works on the same window.
 6. ⌃⌥Tab lists two windows of the same app as two rows; quick tap-and-release switches to the previous window; holding and tapping walks the list; Esc cancels with focus unchanged.
 7. Without Accessibility permission, the snap keys and switcher show a single prompt that links to onboarding and do nothing else.
 8. Frame arithmetic has unit tests for every action over three screen layouts (single, external to the right, external above with different scale).
 
-### 5.4 Clipboard history (`MACEClipboard`)
+### 5.4 Clipboard history (`AvionicsClipboard`)
 
 Monitor:
 
@@ -612,9 +614,9 @@ Monitor:
 - Captured kinds, first match wins: file URLs, image (PNG or TIFF, stored as PNG), rich text (RTF, plus its plain string), plain string.
 - Limits: text over 1 MB and images over 10 MB are skipped. An identical consecutive item (SHA-256 of the payload) only refreshes the timestamp.
 
-Store: `~/Library/Application Support/MACE/Clipboard/index.json` plus one blob file per item, directory mode `0700`. Caps: 500 unpinned items and 200 MB total, oldest unpinned evicted first; pinned items are exempt from eviction and capped at 100. Memory holds the index and 200-character previews only; blobs load on demand. "Clear History" in the panel and Settings deletes all unpinned items and their blobs. Nothing is synced or sent anywhere, and Claude has no tool that reads the history.
+Store: `~/Library/Application Support/Avionics/Clipboard/index.json` plus one blob file per item, directory mode `0700`. Caps: 500 unpinned items and 200 MB total, oldest unpinned evicted first; pinned items are exempt from eviction and capped at 100. Memory holds the index and 200-character previews only; blobs load on demand. "Clear History" in the panel and Settings deletes all unpinned items and their blobs. Nothing is synced or sent anywhere, and Claude has no tool that reads the history.
 
-Panel (⌃⌥⌘V): non-activating panel near the mouse; search field (fuzzy over text and source app name); list with preview, source app icon and age; pinned section first. Return puts the item on the pasteboard, marks it as MACE's own write, and posts ⌘V to the app that was frontmost; without Accessibility it copies only and says so. ⌘Return copies without pasting. ⌘P pins or unpins. ⌘⌫ deletes. ⇧Return pastes as plain text.
+Panel (⌃⌥⌘V): non-activating panel near the mouse; search field (fuzzy over text and source app name); list with preview, source app icon and age; pinned section first. Return puts the item on the pasteboard, marks it as Avionics' own write, and posts ⌘V to the app that was frontmost; without Accessibility it copies only and says so. ⌘Return copies without pasting. ⌘P pins or unpins. ⌘⌫ deletes. ⇧Return pastes as plain text.
 
 Acceptance:
 
@@ -627,18 +629,18 @@ Acceptance:
 7. With the feature off, no timer exists and the store is not read.
 8. macOS's own clipboard history in Spotlight still works and is unaffected.
 
-### 5.5 App shell, Settings and onboarding (`MACE` target)
+### 5.5 App shell, Settings and onboarding (`Avionics` target)
 
 - `main.swift` creates `NSApplication`, sets `.accessory` activation policy, builds `AppContext`, constructs the four features, registers their providers, starts the enabled ones.
-- Status item menu: Open Command Bar, Claude Chat, Clipboard History, per-feature items from `menuItems()`, Shortcut conflicts… (only when any exist), Settings…, Quit MACE.
+- Status item menu: Open Command Bar, Claude Chat, Clipboard History, per-feature items from `menuItems()`, Shortcut conflicts… (only when any exist), Settings…, Quit Avionics.
 - Settings window (activates the app while open). Tabs: General (launch at login via `SMAppService.mainApp`, default off; the four feature toggles), Shortcuts (every `HotkeyDescriptor` with a recorder, live `validate` feedback naming the conflict, Reset, and the app exclusion list), Claude (API key field that writes straight to the Keychain and shows only "Key saved", default model, copy-fallback toggle), then one pane per feature from `makeSettingsView()`, and About (version, data locations, Reveal Data Folder, the removal steps from section 6).
-- Onboarding window on first launch, reopenable from Settings: (1) what MACE adds and that it changes no macOS setting; (2) Accessibility, with what needs it (snapping, switcher, paste, selection) and a live status dot; (3) Screen Recording, marked optional, needed only for screenshot context; (4) API key, skippable; (5) the default shortcuts with any conflicts found on this Mac; (6) launch at login, opt-in. Every step can be skipped and each feature degrades as described in its acceptance list.
+- Onboarding window on first launch, reopenable from Settings: (1) what Avionics adds and that it changes no macOS setting; (2) Accessibility, with what needs it (snapping, switcher, paste, selection) and a live status dot; (3) Screen Recording, marked optional, needed only for screenshot context; (4) API key, skippable; (5) the default shortcuts with any conflicts found on this Mac; (6) launch at login, opt-in. Every step can be skipped and each feature degrades as described in its acceptance list.
 
 Acceptance:
 
 1. No Dock icon, no app menu; the status item appears within 1 s of launch.
 2. Toggling a feature off unregisters its hotkeys and removes its command-bar rows immediately; toggling on restores them. No relaunch.
-3. Rebinding to ⌘Space, ⌘Tab, ⌃← or a combo already used by MACE is refused with the specific reason; rebinding to a free combo works at once and persists.
+3. Rebinding to ⌘Space, ⌘Tab, ⌃← or a combo already used by Avionics is refused with the specific reason; rebinding to a free combo works at once and persists.
 4. Launch at login toggles the entry visible in System Settings > General > Login Items, and turning it off removes it.
 5. Granting Accessibility in System Settings updates the onboarding status within 2 s without relaunching.
 
@@ -646,17 +648,17 @@ Acceptance:
 
 | Location | Contents |
 |---|---|
-| `MACE.app` | The app. Recommended install path `/Applications` |
-| Keychain (login), service `dev.mace.MACE`, account `anthropic-api-key` | The API key |
-| `~/Library/Application Support/MACE/` | `settings.json`, `live-queries.json`, `Clipboard/` |
+| `Avionics.app` | The app. Recommended install path `/Applications` |
+| Keychain (login), service `dev.avionics.Avionics`, account `anthropic-api-key` | The API key |
+| `~/Library/Application Support/Avionics/` | `settings.json`, `live-queries.json`, `Clipboard/` |
 
-Complete removal: quit MACE, turn off launch at login (or remove it in System Settings), delete the app, delete the Keychain item (`security delete-generic-password -s dev.mace.MACE`), delete the Application Support folder. Privacy-permission entries remain listed in System Settings until removed there or with `tccutil reset All dev.mace.MACE`; they grant nothing once the app is gone. MACE writes nowhere else: no `UserDefaults`, no window autosave names, no caches (ephemeral `URLSession`), no files in other apps' containers.
+Complete removal: quit Avionics, turn off launch at login (or remove it in System Settings), delete the app, delete the Keychain item (`security delete-generic-password -s dev.avionics.Avionics`), delete the Application Support folder. Privacy-permission entries remain listed in System Settings until removed there or with `tccutil reset All dev.avionics.Avionics`; they grant nothing once the app is gone. Avionics writes nowhere else: no `UserDefaults`, no window autosave names, no caches (ephemeral `URLSession`), no files in other apps' containers.
 
 ## 7. Resource budget
 
 | Measure | Budget | How it is kept |
 |---|---|---|
-| Idle CPU (no MACE window open, 5-minute average) | under 0.5% | One timer (pasteboard change count); everything else is notification-driven |
+| Idle CPU (no Avionics window open, 5-minute average) | under 0.5% | One timer (pasteboard change count); everything else is notification-driven |
 | Resident memory, idle, full clipboard history | under 150 MB | Blobs on disk, previews only in memory, icon cache capped at 200 entries, panels' SwiftUI trees released when hidden |
 | Wake-ups | No timer under 0.5 s; all timers have tolerance | - |
 | Running `NSMetadataQuery` count when idle | 1 (the apps index) | File and live queries stop when their UI closes |
@@ -670,29 +672,29 @@ A debug-only menu item "Diagnostics" shows live timer count, running query count
 `scripts/build-app.sh` (owner E):
 
 1. `swift build -c release --arch arm64`
-2. Create `build/MACE.app/Contents/{MacOS,Resources}`; copy `.build/arm64-apple-macosx/release/MACE` to `Contents/MacOS/MACE`.
-3. Write `Contents/Info.plist` with: `CFBundleIdentifier dev.mace.MACE`, `CFBundleName MACE`, `CFBundleExecutable MACE`, `CFBundlePackageType APPL`, `CFBundleShortVersionString`, `CFBundleVersion`, `LSMinimumSystemVersion 15.0`, `LSUIElement true`, `NSPrincipalClass NSApplication`, `NSHighResolutionCapable true`, `NSAppleEventsUsageDescription` ("MACE sends commands you choose to Finder, System Events and Notes.").
-4. `codesign --force --sign "${MACE_SIGN_IDENTITY:--}" --identifier dev.mace.MACE build/MACE.app`
+2. Create `build/Avionics.app/Contents/{MacOS,Resources}`; copy `.build/arm64-apple-macosx/release/Avionics` to `Contents/MacOS/Avionics`.
+3. Write `Contents/Info.plist` with: `CFBundleIdentifier dev.avionics.Avionics`, `CFBundleName Avionics`, `CFBundleExecutable Avionics`, `CFBundlePackageType APPL`, `CFBundleShortVersionString`, `CFBundleVersion`, `LSMinimumSystemVersion 15.0`, `LSUIElement true`, `NSPrincipalClass NSApplication`, `NSHighResolutionCapable true`, `NSAppleEventsUsageDescription` ("Avionics sends commands you choose to Finder, System Events and Notes.").
+4. `codesign --force --sign "${AVIONICS_SIGN_IDENTITY:--}" --identifier dev.avionics.Avionics build/Avionics.app`
 5. Print the path. With `--install`, copy to `/Applications` after quitting any running copy.
 
-Signing note: with ad-hoc signing (`-`), every rebuild has a new code identity, so macOS drops the Accessibility and Screen Recording grants and the Keychain asks again. For development, create a self-signed code-signing certificate once in Keychain Access and export `MACE_SIGN_IDENTITY` to its name; grants then persist across rebuilds. The release build for the user's own Mac may stay ad-hoc.
+Signing note: with ad-hoc signing (`-`), every rebuild has a new code identity, so macOS drops the Accessibility and Screen Recording grants and the Keychain asks again. For development, create a self-signed code-signing certificate once in Keychain Access and export `AVIONICS_SIGN_IDENTITY` to its name; grants then persist across rebuilds. The release build for the user's own Mac may stay ad-hoc.
 
 Checklist:
 
 - [ ] `swift --version` reports 6.2 or later; `xcode-select -p` points at the Command Line Tools.
 - [ ] `swift build` succeeds with zero warnings in Swift 6 mode.
 - [ ] `swift test` passes.
-- [ ] `scripts/build-app.sh` produces `build/MACE.app`; `codesign --verify --deep --strict build/MACE.app` passes.
-- [ ] `open build/MACE.app` shows the status item and, on first run, onboarding.
+- [ ] `scripts/build-app.sh` produces `build/Avionics.app`; `codesign --verify --deep --strict build/Avionics.app` passes.
+- [ ] `open build/Avionics.app` shows the status item and, on first run, onboarding.
 - [ ] Grant Accessibility; snapping and the switcher work.
 - [ ] Add an API key; a chat message streams.
 - [ ] Each feature's acceptance list passes.
 - [ ] The macOS regression checklist (section 9) passes.
-- [ ] The removal steps in section 6 leave no MACE file on disk (`find ~/Library -iname '*mace*'` returns nothing).
+- [ ] The removal steps in section 6 leave no Avionics file on disk (`find ~/Library -iname '*avionics*'` returns nothing).
 
 ## 9. macOS regression checklist
 
-Run by the integration step on the target Mac with MACE running and all features on, before release. Any failure blocks release.
+Run by the integration step on the target Mac with Avionics running and all features on, before release. Any failure blocks release.
 
 Shortcuts and input:
 
@@ -706,28 +708,28 @@ Shortcuts and input:
 - [ ] ⌃Space completion and ⌃Tab tab switching work in VS Code and Terminal; ⌃C, ⌃A, ⌃E, ⌃K reach the shell.
 - [ ] Writing Tools appears in the context menu of a text field and works.
 - [ ] Dictation and the Fn/Globe function-row keys (brightness, volume, media) work.
-- [ ] Every MACE default shortcut does nothing surprising in Safari, Chrome, Terminal, VS Code, Word and Excel when MACE is not running (so no app function was being shadowed), and the app function list from section 4.2 is re-verified in those apps.
-- [ ] None of Raycast's configured hotkeys equals a MACE default; if one does, MACE reports it or the default is changed.
+- [ ] Every Avionics default shortcut does nothing surprising in Safari, Chrome, Terminal, VS Code, Word and Excel when Avionics is not running (so no app function was being shadowed), and the app function list from section 4.2 is re-verified in those apps.
+- [ ] None of Raycast's configured hotkeys equals an Avionics default; if one does, Avionics reports it or the default is changed.
 
 Behaviour:
 
-- [ ] `changeCount` of the general pasteboard does not change over 10 minutes of idle with MACE running.
+- [ ] `changeCount` of the general pasteboard does not change over 10 minutes of idle with Avionics running.
 - [ ] `defaults read` for `-g`, `com.apple.dock`, `com.apple.symbolichotkeys` and `com.apple.WindowManager` is byte-identical before first launch and after a full feature tour that does not include Toggle Dark Mode.
-- [ ] No MACE process other than the app itself exists (`pgrep -fl MACE`); no launch agent or daemon was installed (`~/Library/LaunchAgents`, `/Library/LaunchAgents`, `/Library/LaunchDaemons` unchanged).
+- [ ] No Avionics process other than the app itself exists (`pgrep -fl Avionics`); no launch agent or daemon was installed (`~/Library/LaunchAgents`, `/Library/LaunchAgents`, `/Library/LaunchDaemons` unchanged).
 - [ ] `log stream` for the process shows no event-tap creation; the binary links no private frameworks (`otool -L`).
 - [ ] Each feature toggled off alone leaves the other three working.
 
 Resources:
 
 - [ ] Idle CPU under 0.5% and memory under 150 MB after one hour of normal use (Activity Monitor, 5-minute average), on battery and on AC.
-- [ ] With the lid closed for 10 minutes, `pmset -g log` shows no wake attributed to MACE.
+- [ ] With the lid closed for 10 minutes, `pmset -g log` shows no wake attributed to Avionics.
 
 Quit and removal:
 
-- [ ] After Quit, every MACE shortcut is inert at once, and each key combination reaches the frontmost app.
-- [ ] After Quit, windows stay where they are, the pasteboard is unchanged, and no MACE window or status item remains.
-- [ ] After the removal steps, the Keychain item is gone and `find ~/Library -iname '*mace*'` is empty.
-- [ ] Force-killing MACE (`kill -9`) leaves the system in the same state as Quit.
+- [ ] After Quit, every Avionics shortcut is inert at once, and each key combination reaches the frontmost app.
+- [ ] After Quit, windows stay where they are, the pasteboard is unchanged, and no Avionics window or status item remains.
+- [ ] After the removal steps, the Keychain item is gone and `find ~/Library -iname '*avionics*'` is empty.
+- [ ] Force-killing Avionics (`kill -9`) leaves the system in the same state as Quit.
 
 ## 10. Work split and schedule
 
@@ -749,14 +751,14 @@ Quit and removal:
 
 Status after integration (details and evidence in `docs/RELEASE-CHECK.md`):
 
-1. Measured: a second process registering ⌃⌥⌘Space or ⌃⌥← with `kEventHotKeyExclusive` while MACE runs gets `-9878` (`eventHotKeyExistsErr`), so exclusive-versus-exclusive clashes are detected in both directions. A shared (non-exclusive) Carbon registration does not clash with an exclusive one in either order, and hotkeys implemented with event taps or global monitors are invisible to Carbon. Such clashes cannot be detected; the user sees both apps react and rebinds in Settings > Shortcuts.
+1. Measured: a second process registering ⌃⌥⌘Space or ⌃⌥← with `kEventHotKeyExclusive` while Avionics runs gets `-9878` (`eventHotKeyExistsErr`), so exclusive-versus-exclusive clashes are detected in both directions. A shared (non-exclusive) Carbon registration does not clash with an exclusive one in either order, and hotkeys implemented with event taps or global monitors are invisible to Carbon. Such clashes cannot be detected; the user sees both apps react and rebinds in Settings > Shortcuts.
 2. Not verifiable without a live key; listed as a manual release item.
 3. Decided: stays **off**. It writes the user's pasteboard, which C6 only allows on an explicit user action; the toggle lives in the Claude tab of Settings.
 4. Manual release item.
 
 ## 12. Core contract changes
 
-Changes the lead made to section 3 while implementing `MACECore`. Every frozen signature in section 3 exists as written; the items below are additions, decisions on points the spec left open, and one build fix.
+Changes the lead made to section 3 while implementing `AvionicsCore`. Every frozen signature in section 3 exists as written; the items below are additions, decisions on points the spec left open, and one build fix.
 
 ### 12.1 Build: running the tests
 
@@ -796,16 +798,16 @@ Changes the lead made to section 3 while implementing `MACECore`. Every frozen s
   `CommandBarPanel` subclasses it.
 
 - Integration additions:
-  - `MACECoreObjC`, a small Objective-C target that `MACECore` depends on, so `Package.swift` now has one more target than section 2 shows. It exists only to catch the `NSException` that `NSPredicate(fromMetadataQueryString:)` raises on a syntax error. `FileSearch.metadataPredicate(from:)` and `isValidPredicate(_:)` wrap it. Every predicate string from a user, a file or a model goes through it, never through `NSPredicate(fromMetadataQueryString:)` directly.
+  - `AvionicsCoreObjC`, a small Objective-C target that `AvionicsCore` depends on, so `Package.swift` now has one more target than section 2 shows. It exists only to catch the `NSException` that `NSPredicate(fromMetadataQueryString:)` raises on a syntax error. `FileSearch.metadataPredicate(from:)` and `isValidPredicate(_:)` wrap it. Every predicate string from a user, a file or a model goes through it, never through `NSPredicate(fromMetadataQueryString:)` directly.
   - `AppNavigating` (`openSettings(_: SettingsPane)`, `openOnboarding(at: OnboardingStep)`) and `AppContext.navigator`. The default `NoAppNavigation` opens nothing and records requests for tests; the shell installs its own navigator before any feature starts. The shell's Settings tabs are `SettingsPane`.
   - `SecretStoring.exists(account:)`, with a default that reads the value; `KeychainStore` asks for attributes only. `Notification.Name.secretStoreDidChange` is posted by `KeychainStore` after a write or delete, with the account name and never the value.
-  - `ActiveTimers.schedule(interval:tolerance:_:)` / `invalidate(_:)` / `count`. Every MACE timer goes through it, and Diagnostics shows the count.
+  - `ActiveTimers.schedule(interval:tolerance:_:)` / `invalidate(_:)` / `count`. Every Avionics timer goes through it, and Diagnostics shows the count.
 
 ### 12.3 Decisions on points the spec left open
 
 - **`rebind` refusal.** When steps 1–4 reject a new combo, `rebind` returns `.conflict(newCombo, reason)` and changes nothing: the old binding stays registered and nothing is persisted. Rebinding a hotkey to its default removes the override. Unbinding stores `null`.
 - **Feature switches.** `HotkeyCenter` observes `feature.<id>.enabled` itself, so turning a feature off unregisters its hotkeys immediately (`.featureDisabled`). The shell still calls `start()` and `stop()`.
-- **Duplicates.** Hotkeys claim combos in declaration order, including hotkeys of disabled features. A later hotkey with the same combo gets `.duplicateInMACE(earlierID)`.
+- **Duplicates.** Hotkeys claim combos in declaration order, including hotkeys of disabled features. A later hotkey with the same combo gets `.duplicateInAvionics(earlierID)`.
 - **Static reserve list (step 1)** also rejects ⌥ or ⌥⇧ with a character key, because those type special characters (rule C1; section 4.2 already rejects ⌥Space and ⌥Tab).
 - **Step 2 names.** `CopySymbolicHotKeys` carries no names, so `.systemShortcutEnabled(name:)` names only well-known shortcuts and is nil otherwise.
 - **`validate` step 4** registers the combo briefly under a probe ID and unregisters it straight away. It skips the probe when the hotkey already holds the combo.
@@ -813,7 +815,7 @@ Changes the lead made to section 3 while implementing `MACECore`. Every frozen s
 - **`FuzzyMatcher`** ignores case, diacritics and spaces in the query. Exact match scores 1.0, prefix match 0.9 to 1.0, anything else below 0.9. An empty query scores 0 with no ranges.
 - **Command bar.** A provider's snapshot stays on screen until that provider yields for the new query. A stream that finishes without yielding clears that provider's rows. Actions are not cancelled when the bar hides. ⌃N and ⌃P also move the selection, and ⌘K opens the secondary-action menu.
 - **`PowerState`** also treats system sleep, an inactive session (fast user switching) and the `com.apple.screenIsLocked` / `com.apple.screenIsUnlocked` distributed notifications as "asleep or locked". Those notifications are public notification names, not SPI.
-- **`ConfirmationPresenter`** activates MACE for the alert and reactivates the previously frontmost app afterwards. Cancel answers Return and Esc. The confirm button answers a click or ⌘Return in every style.
+- **`ConfirmationPresenter`** activates Avionics for the alert and reactivates the previously frontmost app afterwards. Cancel answers Return and Esc. The confirm button answers a click or ⌘Return in every style.
 - **Fallback row.** `CommandRanking.merge` shows at most one fallback item, the first by provider registration order. It is always the last row and keeps its slot when other results fill all nine rows, so "Ask Claude" stays reachable.
 - **Hotkey IDs are global.** `HotkeyCenter.declare` ignores and logs a declaration whose ID another feature has already declared, so no feature can take over another's handler.
 - **`SettingsStore.flush`** writes only when a change is pending, so launching and quitting without changing a setting creates no file.
