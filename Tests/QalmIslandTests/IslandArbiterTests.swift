@@ -286,6 +286,14 @@ func at(_ seconds: Double) -> Date { t0.addingTimeInterval(seconds) }
         #expect(arbiter.presentation().primary?.id == "audio.volume")
     }
 
+    @Test func screenCapturesRankBesideClipboardCapturesAndHaveTheirOwnSwitch() {
+        let ocr = islandActivity("capture.ocr", .capture, .transient(seconds: 3))
+        #expect(IslandRanking.rank(of: ocr).rank == 7)
+        #expect(IslandRanking.rank(of: ocr).isQuietInFocus)
+        #expect(IslandKinds.switchable(focusAvailable: false).contains(.capture))
+        #expect(IslandKinds.title(.capture) == "Text from screen")
+    }
+
     // MARK: Rules 8, 9, 11
 
     @Test func noEchoWhileTheSurfaceIsVisible() {

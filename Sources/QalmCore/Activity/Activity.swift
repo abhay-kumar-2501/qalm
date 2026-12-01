@@ -5,6 +5,8 @@ import Foundation
 public enum ActivityKind: String, Sendable, CaseIterable {
     case power, audio, brightness, privacy, nowPlaying, timer, claude, autopilot, automation, clipboard, windowSnap,
          bluetooth, calendar, focus, keepAwake, network, notice
+    /// Create & capture (`QalmCapture`): text from screen and the like. Added after 3.4 froze.
+    case capture
 }
 
 public enum ActivityLifetime: Sendable, Equatable {

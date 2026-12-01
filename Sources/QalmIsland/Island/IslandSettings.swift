@@ -79,7 +79,7 @@ extension SettingKey where Value == IslandIdleGlyph {
 enum IslandKinds {
     static func switchable(focusAvailable: Bool) -> [ActivityKind] {
         var kinds: [ActivityKind] = [.power, .audio, .privacy, .timer, .claude, .autopilot, .automation,
-                                     .clipboard, .windowSnap, .bluetooth, .calendar, .keepAwake, .network]
+                                     .clipboard, .capture, .windowSnap, .bluetooth, .calendar, .keepAwake, .network]
         if focusAvailable { kinds.append(.focus) }
         return kinds
     }
@@ -96,6 +96,7 @@ enum IslandKinds {
         case .autopilot: "Autopilot"
         case .automation: "Automations"
         case .clipboard: "Clipboard captures"
+        case .capture: "Text from screen"
         case .windowSnap: "Window snaps"
         case .bluetooth: "Bluetooth"
         case .calendar: "Calendar"

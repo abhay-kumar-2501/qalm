@@ -199,7 +199,7 @@ struct CapturedScreen {
 
     private func post(title: String, symbol: String, readout: String) {
         context.activities.post(Activity(
-            id: "capture.ocr", kind: .clipboard, lifetime: .transient(seconds: 3),
+            id: "capture.ocr", kind: .capture, lifetime: .transient(seconds: 3),
             glyph: ActivityGlyph(symbol: symbol, tint: .accent), readout: .text(readout),
             title: title, subtitle: "Copied to the clipboard"))
     }
