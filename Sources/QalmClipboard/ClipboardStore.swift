@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import ImageIO
 import QalmCore
 import Observation
 
@@ -24,6 +25,10 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     @ObservationIgnored var limits: ClipboardStoreLimits
     @ObservationIgnored private let log: Log
     @ObservationIgnored private let fileManager = FileManager.default
+    /// The classifier's path rule; tests substitute a fake.
+    @ObservationIgnored var fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    /// Set when lazily classified items changed in memory but not yet on disk.
+    @ObservationIgnored private(set) var hasPendingIndexWrite = false
 
     init(directory: URL, limits: ClipboardStoreLimits = ClipboardStoreLimits(), log: Log = Log()) {
         self.directory = directory
@@ -85,10 +90,20 @@ struct ClipboardStoreLimits: Equatable, Sendable {
             plainName = name
             size += plainData.count
         }
-        let item = ClipboardItem(
+        var item = ClipboardItem(
             id: id, kind: content.kind, date: now, preview: content.preview, detail: content.detail,
             sourceName: source?.name, sourceBundleID: source?.bundleID, hash: hash,
             blob: blobName, plainBlob: plainName, byteSize: size, isPinned: false)
+        let plain = content.kind == .text ? String(data: content.data, encoding: .utf8) : content.plain
+        let result = ClipboardClassifier.classify(kind: content.kind, preview: content.preview, plain: plain,
+                                                  fileExists: fileExists)
+        item.flavor = result.flavor
+        item.language = result.language
+        item.firstCopied = now
+        if content.kind == .image, let size = Self.pixelSize(of: content.data) {
+            item.pixelWidth = size.width
+            item.pixelHeight = size.height
+        }
         items.insert(item, at: 0)
         evict()
         writeIndex()
@@ -100,6 +115,12 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     func data(for item: ClipboardItem) -> Data? {
         try? Data(contentsOf: blobURL(item.blob))
     }
+
+    /// The payload file, for readers that load off the main actor.
+    func blobURL(for item: ClipboardItem) -> URL { blobURL(item.blob) }
+
+    /// The plain-text companion file of a rich-text item.
+    func plainBlobURL(for item: ClipboardItem) -> URL? { item.plainBlob.map { blobURL($0) } }
 
     /// Plain text of a text or rich-text item.
     func plainText(for item: ClipboardItem) -> String? {
@@ -164,8 +185,64 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         var item = items.remove(at: index)
         item.date = now
+        item.useCount = (item.useCount ?? 0) + 1
         items.insert(item, at: 0)
         writeIndex()
+    }
+
+    // MARK: Lazy classification (items stored before flavours existed)
+
+    /// Classifies one item that has no flavour yet, in memory; `flushPendingIndexWrite()` puts
+    /// it on disk. Returns the updated item, or nil when there was nothing to do.
+    @discardableResult
+    func classifyIfNeeded(id: UUID) -> ClipboardItem? {
+        guard let index = items.firstIndex(where: { $0.id == id }), items[index].flavor == nil else { return nil }
+        let item = items[index]
+        let plain = item.kind == .text ? plainText(for: item) : nil
+        let result = ClipboardClassifier.classify(kind: item.kind, preview: item.preview, plain: plain,
+                                                  fileExists: fileExists)
+        items[index].flavor = result.flavor
+        items[index].language = result.language
+        if item.kind == .image, item.pixelWidth == nil, let data = data(for: item), let size = Self.pixelSize(of: data) {
+            items[index].pixelWidth = size.width
+            items[index].pixelHeight = size.height
+        }
+        hasPendingIndexWrite = true
+        return items[index]
+    }
+
+    /// IDs of items still waiting for a flavour, newest first.
+    var unclassifiedIDs: [UUID] { items.filter { $0.flavor == nil }.map(\.id) }
+
+    func flushPendingIndexWrite() {
+        guard hasPendingIndexWrite else { return }
+        writeIndex()
+    }
+
+    // MARK: Undoable delete (ClipboardUndo)
+
+    /// Removes an item from the index but keeps its blobs, so it can be restored.
+    func removeEntryKeepingBlobs(id: UUID) -> (item: ClipboardItem, index: Int)? {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return nil }
+        let item = items.remove(at: index)
+        writeIndex()
+        return (item, index)
+    }
+
+    /// Puts a removed entry back where it was (clamped), if its blob is still there.
+    @discardableResult
+    func restoreEntry(_ item: ClipboardItem, at index: Int) -> Bool {
+        guard !items.contains(where: { $0.id == item.id }),
+              fileManager.fileExists(atPath: blobURL(item.blob).path) else { return false }
+        items.insert(item, at: min(max(index, 0), items.count))
+        writeIndex()
+        return true
+    }
+
+    /// Deletes the blobs of an entry already removed from the index.
+    func removeBlobs(of item: ClipboardItem) {
+        guard !items.contains(where: { $0.id == item.id }) else { return }
+        remove(item)
     }
 
     /// Deletes every unpinned item and its blobs.
@@ -215,6 +292,7 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     }
 
     private func writeIndex() {
+        hasPendingIndexWrite = false
         do {
             let data = try JSONEncoder.clipboard.encode(IndexFile(items: items))
             try data.write(to: indexURL, options: .atomic)
@@ -229,6 +307,14 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         for file in files where file != "index.json" && !names.contains(file) {
             try? fileManager.removeItem(at: blobURL(file))
         }
+    }
+
+    /// Pixel width and height from the image header, without decoding.
+    static func pixelSize(of data: Data) -> (width: Int, height: Int)? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        return (w, h)
     }
 
     static func hash(of content: CapturedContent) -> String {
