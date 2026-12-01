@@ -19,7 +19,7 @@ struct TelemetryRootView: View {
                 Divider()
                 VStack(spacing: 0) {
                     filterBar
-                    PageView(model: model)
+                    if model.viewMode == .table { MetricTable(model: model) } else { PageView(model: model) }
                 }
                 if model.inspectorVisible {
                     Divider()
@@ -63,6 +63,14 @@ struct TelemetryRootView: View {
                 .focused($filterFocused)
                 .onSubmit { rootFocused = true }
                 .accessibilityLabel("Filter metrics by name")
+            Picker("View", selection: $model.viewMode) {
+                ForEach(TelemetryViewMode.allCases) { Label($0.title, systemImage: $0.systemImage).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
+            .help("Instruments or table (⌘T)")
             if model.isFrozen { TagLabel("Frozen", tint: .muted) }
             Text(model.page.title).font(.caption).foregroundStyle(.secondary)
         }
@@ -105,6 +113,7 @@ struct TelemetryRootView: View {
             Button("Filter") { model.focusFilter() }.keyboardShortcut("f", modifiers: .command)
             Button("Export") { model.exportPresented = true }.keyboardShortcut("e", modifiers: .command)
             Button("Inspector") { model.toggleInspector() }.keyboardShortcut("i", modifiers: .command)
+            Button("Table") { model.toggleViewMode() }.keyboardShortcut("t", modifiers: .command)
         }
         .opacity(0)
         .frame(width: 0, height: 0)
