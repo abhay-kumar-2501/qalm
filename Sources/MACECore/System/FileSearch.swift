@@ -1,4 +1,5 @@
 import Foundation
+internal import MACECoreObjC
 
 public struct FileHit: Sendable, Hashable {
     public let url: URL
@@ -24,8 +25,14 @@ public struct FileHit: Sendable, Hashable {
 /// Spotlight search through `NSMetadataQuery` on the main run loop. Results are sorted by
 /// modification date, newest first. An empty `scopes` array searches the user's home folder.
 ///
-/// Predicates use the metadata query syntax, e.g. `kMDItemDisplayName LIKE[cd] "*report*"`.
+/// Predicates use the Spotlight metadata query syntax, e.g. `kMDItemDisplayName == "*report*"cd`
+/// (`cd` after the closing quote: case and diacritic insensitive; `*` is the wildcard).
+/// `LIKE[cd]` is `NSPredicate` format syntax and is a syntax error here.
 /// Escape user text with `FileSearch.escape(_:)` before embedding it in quotes.
+///
+/// A malformed predicate string never crashes: `NSPredicate(fromMetadataQueryString:)` raises an
+/// Objective-C exception on a syntax error, so parsing goes through `metadataPredicate(from:)`,
+/// which catches it. `search` then returns no hits and `live` finishes without yielding.
 @MainActor public final class FileSearch: FileSearching {
     /// Number of `NSMetadataQuery` objects this instance is running (Diagnostics, acceptance checks).
     public private(set) var runningQueryCount = 0
@@ -77,7 +84,20 @@ public struct FileHit: Sendable, Hashable {
         return stream
     }
 
-    /// Escapes `"`, `\` and `*` for use inside a quoted metadata-query string.
+    /// Parses a metadata query string without risking an Objective-C exception. Nil when the
+    /// string is empty or not valid metadata query syntax. Use this, never
+    /// `NSPredicate(fromMetadataQueryString:)` directly, for any string that came from a user,
+    /// a file or a model.
+    public nonisolated static func metadataPredicate(from string: String) -> NSPredicate? {
+        MACEMetadataPredicateFromString(string)
+    }
+
+    /// True when `string` is a valid metadata query string (see `metadataPredicate(from:)`).
+    public nonisolated static func isValidPredicate(_ string: String) -> Bool {
+        metadataPredicate(from: string) != nil
+    }
+
+    /// Escapes `"`, `\`, `*` and `?` for use inside a quoted metadata-query string.
     public nonisolated static func escape(_ text: String) -> String {
         var out = ""
         for ch in text {
@@ -90,7 +110,7 @@ public struct FileHit: Sendable, Hashable {
     // MARK: Internals
 
     private func makeQuery(predicate: String, scopes: [URL]) -> NSMetadataQuery? {
-        guard let nsPredicate = NSPredicate(fromMetadataQueryString: predicate) else { return nil }
+        guard let nsPredicate = Self.metadataPredicate(from: predicate) else { return nil }
         let query = NSMetadataQuery()
         query.predicate = nsPredicate
         query.searchScopes = scopes.isEmpty ? [NSMetadataQueryUserHomeScope] : scopes
@@ -102,7 +122,7 @@ public struct FileHit: Sendable, Hashable {
     private func start(_ run: QueryRun) {
         guard !run.started else { return }
         run.started = true
-        if run.query.start() {
+        if let predicate = run.query.predicate, MACEMetadataQueryStart(run.query, predicate) {
             runningQueryCount += 1
         } else {
             run.started = false

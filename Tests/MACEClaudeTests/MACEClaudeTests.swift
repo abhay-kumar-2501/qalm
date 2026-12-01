@@ -553,8 +553,8 @@ import MACECore
             guard let predicate = SearchFilesTool.predicate(for: text) else { continue }
             #expect(predicate.hasPrefix(#"kMDItemDisplayName == "*"#))
             #expect(predicate.hasSuffix(#"*"cd"#))
-            // Raises (uncatchable) on invalid syntax; reaching the expectation means it parsed.
-            #expect(NSPredicate(fromMetadataQueryString: predicate) != nil, "\(text.debugDescription)")
+            // FileSearch catches the exception NSPredicate raises on invalid syntax: nil means invalid.
+            #expect(FileSearch.metadataPredicate(from: predicate) != nil, "\(text.debugDescription)")
         }
     }
 }

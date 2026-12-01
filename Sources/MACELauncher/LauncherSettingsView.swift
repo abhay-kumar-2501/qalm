@@ -44,7 +44,7 @@ private struct LiveQueryRow: View {
         _scopes = State(initialValue: query.scopes.map(\.path).joined(separator: ", "))
     }
 
-    private var predicateIsValid: Bool { NSPredicate(fromMetadataQueryString: predicate) != nil }
+    private var predicateIsValid: Bool { FileSearch.metadataPredicate(from: predicate) != nil }
     private var parsedScopes: [URL] {
         scopes.split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespaces) }

@@ -35,13 +35,13 @@ struct LiveQueryParserTests {
     @Test func everyKindProducesAValidPredicate() throws {
         for kind in LiveQueryParser.kinds.keys {
             let parsed = try parse("kind:\(kind)")
-            #expect(NSPredicate(fromMetadataQueryString: parsed.predicate) != nil, "\(kind)")
+            #expect(FileSearch.metadataPredicate(from: parsed.predicate) != nil, "\(kind)")
         }
     }
 
     @Test func allTermTypesTogetherAreAValidMetadataQuery() throws {
         let parsed = try parse("kind:pdf name:\"annual report\" modified:7d created:90d tag:work budget in:~/Documents in:/tmp")
-        #expect(NSPredicate(fromMetadataQueryString: parsed.predicate) != nil)
+        #expect(FileSearch.metadataPredicate(from: parsed.predicate) != nil)
         #expect(parsed.predicate.components(separatedBy: " && ").count == 6)
         #expect(parsed.predicate.contains("*annual report*"))
         #expect(parsed.scopes.map(\.path) == ["/Users/tester/Documents", "/tmp"])
@@ -51,11 +51,11 @@ struct LiveQueryParserTests {
         let parsed = try parse("name:\"a\\b*c?d\" tag:\"x\\y\"")
         #expect(parsed.predicate.contains("\"*a\\\\b\\*c\\?d*\"cd"))
         #expect(parsed.predicate.contains("kMDItemUserTags == \"x\\\\y\""))
-        #expect(NSPredicate(fromMetadataQueryString: parsed.predicate) != nil)
+        #expect(FileSearch.metadataPredicate(from: parsed.predicate) != nil)
     }
 
-    /// `NSPredicate(fromMetadataQueryString:)` raises an uncatchable Objective-C exception on a
-    /// syntax error, so no user text may ever produce one. A crash here fails the whole run.
+    /// `FileSearch` survives a syntax error (it catches the Objective-C exception), but a typed
+    /// filter should still always produce a working query, so no user text may break the string.
     @Test func hostileTextNeverBreaksThePredicate() {
         var rng = SplitMix64(seed: 7)
         let alphabet = Array("ab \"\\*?()&|$'`~!@#%^-_=+[]{}<>,.;:/\n\t\r\u{0}\u{7}\u{2028}\u{202E}é日🙂")
@@ -67,17 +67,17 @@ struct LiveQueryParserTests {
         }
         for text in predicates {
             let name = FilesProvider.predicate(for: text)
-            #expect(NSPredicate(fromMetadataQueryString: name) != nil, "\(text.debugDescription)")
+            #expect(FileSearch.metadataPredicate(from: name) != nil, "\(text.debugDescription)")
             for filter in ["name:\"\(text)\"", "tag:\"\(text)\"", "\"\(text)\"", text] {
                 if case .success(let parsed) = LiveQueryParser.parse(filter) {
-                    #expect(NSPredicate(fromMetadataQueryString: parsed.predicate) != nil, "\(filter.debugDescription)")
+                    #expect(FileSearch.metadataPredicate(from: parsed.predicate) != nil, "\(filter.debugDescription)")
                 }
             }
         }
     }
 
     @Test @MainActor func appIndexPredicateAndScopes() {
-        #expect(NSPredicate(fromMetadataQueryString: AppIndex.predicate) != nil)
+        #expect(FileSearch.metadataPredicate(from: AppIndex.predicate) != nil)
         let scopes = AppIndex.scopes(home: URL(fileURLWithPath: "/Users/tester")).map(\.path)
         #expect(scopes == ["/Applications", "/System/Applications", "/Users/tester/Applications",
                            "/System/Library/CoreServices/Applications"])
@@ -113,7 +113,7 @@ struct LiveQueryParserTests {
     @Test func unknownKeysAreBareWords() throws {
         let parsed = try parse("foo:bar")
         #expect(parsed.predicate.contains("*foo:bar*"))
-        #expect(NSPredicate(fromMetadataQueryString: parsed.predicate) != nil)
+        #expect(FileSearch.metadataPredicate(from: parsed.predicate) != nil)
     }
 
     @Test func tokenizerKeepsQuotedRuns() {

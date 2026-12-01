@@ -166,7 +166,7 @@ struct RankingTests {
         #expect(call?.predicate == "kMDItemDisplayName == \"*re\\*port\\\"*\"cd")
         #expect(call?.scopes == [home])
         #expect(call?.limit == 30)
-        #expect(NSPredicate(fromMetadataQueryString: call?.predicate ?? "") != nil)
+        #expect(FileSearch.metadataPredicate(from: call?.predicate ?? "") != nil)
     }
 
     @Test func itemsOpenRevealAndCopyPath() async throws {

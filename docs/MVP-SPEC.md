@@ -356,7 +356,8 @@ public struct FileHit: Sendable, Hashable {
     public let modified: Date?
 }
 @MainActor public protocol FileSearching: AnyObject {
-    /// One-shot Spotlight search with NSMetadataQuery. `predicate` is a metadata-query format string.
+    /// One-shot Spotlight search with NSMetadataQuery. `predicate` is a metadata-query string,
+    /// e.g. `kMDItemDisplayName == "*report*"cd`. An invalid string returns no hits; it never raises.
     func search(predicate: String, scopes: [URL], limit: Int) async -> [FileHit]
     /// Live search. Yields a full snapshot after the initial gather and after every update.
     /// The query stops when the stream's consumer is cancelled.
@@ -452,7 +453,7 @@ Providers, each a `CommandProvider`:
 | Provider | Behaviour |
 |---|---|
 | Apps | One long-lived `NSMetadataQuery` for `kMDItemContentType == "com.apple.application-bundle"` over `/Applications`, `/System/Applications`, `~/Applications`, `/System/Library/CoreServices/Applications`. Event-driven updates, in-memory index of name, path and bundle ID. Action: `NSWorkspace.openApplication`. Secondary: Reveal in Finder |
-| Files | Starts at 2 characters, debounced 120 ms. `FileSearching.search` with `kMDItemDisplayName LIKE[cd] "*<q>*"` in the home folder, limit 30, re-ranked with `FuzzyMatcher`. Action: open. Secondary: Reveal in Finder, Copy Path |
+| Files | Starts at 2 characters, debounced 120 ms. `FileSearching.search` with `kMDItemDisplayName == "*<q>*"cd` in the home folder, limit 30, re-ranked with `FuzzyMatcher`. Action: open. Secondary: Reveal in Finder, Copy Path |
 | Calculator | Own recursive-descent parser (no `NSExpression`): `+ - * / ^ %`, parentheses, unary minus, `sqrt sin cos tan ln log abs round`, `pi`, `e`. Only yields when the whole input parses and contains an operator or function. Action: copy the result |
 | Units | `<number> <unit> (in|to) <unit>` using Foundation `Measurement`: length, mass, temperature, volume, area, speed, duration, data size, angle, energy, pressure. No currency (needs network) |
 | System | Lock (posts ⌃⌘Q; needs Accessibility), Sleep (`/usr/bin/pmset sleepnow`), Toggle Dark Mode (Apple event to System Events `appearance preferences`), Empty Trash (Apple event to Finder, after `ConfirmationPresenting` with the item count from Finder, style `.destructive`) |
@@ -466,11 +467,13 @@ Live queries (the BeOS idea on top of Spotlight):
 | Term | Metadata predicate |
 |---|---|
 | `kind:pdf` (`image`, `folder`, `text`, `code`, `audio`, `video`, `presentation`, `spreadsheet`, `archive`) | `kMDItemContentTypeTree == "<UTI>"` |
-| `name:<text>` | `kMDItemDisplayName LIKE[cd] "*<text>*"` |
+| `name:<text>` | `kMDItemDisplayName == "*<text>*"cd` |
 | `modified:<N>d` / `created:<N>d` | `kMDItemContentModificationDate >= $time.today(-N)` / creation date |
 | `tag:<name>` | `kMDItemUserTags == "<name>"` |
 | `in:<path>` | adds a search scope |
-| bare word | `kMDItemTextContent LIKE[cd] "*<word>*" || kMDItemDisplayName LIKE[cd] "*<word>*"` |
+| bare word | `(kMDItemTextContent == "*<word>*"cd || kMDItemDisplayName == "*<word>*"cd)` |
+
+Predicates use Spotlight's metadata query syntax: `"*text*"` with `*` as the wildcard and the `cd` suffix after the closing quote for case- and diacritic-insensitive matching. `LIKE[cd]` is `NSPredicate` format syntax and is a syntax error in a metadata query string. User text is escaped with `FileSearch.escape(_:)`. `NSPredicate(fromMetadataQueryString:)` raises an Objective-C exception on a syntax error, so every string is parsed through `FileSearch.metadataPredicate(from:)`, which catches it (section 12.2); a bad predicate finds nothing and never crashes.
 
 - Results show inline; the secondary action "Save as Live Query…" names and stores it.
 - A saved query appears in the bar by name. Opening it shows a results window fed by `FileSearching.live`, which updates as files change. The underlying `NSMetadataQuery` runs only while that window is open.

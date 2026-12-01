@@ -4,7 +4,10 @@ let package = Package(
     name: "MACE",
     platforms: [.macOS(.v15)],
     targets: [
-        .target(name: "MACECore"),
+        // Objective-C shim: catches the NSException that NSPredicate(fromMetadataQueryString:)
+        // raises on a syntax error, which Swift cannot catch.
+        .target(name: "MACECoreObjC"),
+        .target(name: "MACECore", dependencies: ["MACECoreObjC"]),
         .target(name: "MACELauncher",  dependencies: ["MACECore"]),
         .target(name: "MACEClaude",    dependencies: ["MACECore"]),
         .target(name: "MACEWindows",   dependencies: ["MACECore"]),

@@ -19,8 +19,9 @@ struct LiveQuery: Codable, Identifiable, Equatable, Sendable {
 
 /// Text that goes inside a quoted metadata-query string.
 ///
-/// `NSPredicate(fromMetadataQueryString:)` raises an Objective-C exception (which Swift cannot
-/// catch) on a syntax error, so user text must never be able to break the string: control
+/// `NSPredicate(fromMetadataQueryString:)` raises an Objective-C exception on a syntax error.
+/// `FileSearch` catches it (the query then finds nothing), but user text should still never be
+/// able to break the string, so a typed filter always produces a working query: control
 /// characters become spaces and `FileSearch.escape` handles quotes, backslashes and wildcards.
 /// Note the syntax is `kMDItemDisplayName == "*text*"cd`; `LIKE[cd]` is NSPredicate syntax and
 /// is a syntax error here.
