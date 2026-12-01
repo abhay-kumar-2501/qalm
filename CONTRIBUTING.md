@@ -14,7 +14,7 @@
 ```sh
 scripts/test.sh                                  # tests
 swift build -c release -Xswiftc -warnings-as-errors   # CI builds with warnings as errors
-scripts/build-app.sh                             # produces build/Avionics.app
+scripts/build-app.sh                             # produces build/qalm.app
 ```
 
 CI runs the same steps on a macOS runner. Tests must not touch the real Keychain, the user's pasteboard or system settings; use fakes. A test that truly cannot run on a headless runner gets an explicit runtime skip when the `CI` environment variable is set. Do not delete tests to get green.
@@ -25,7 +25,7 @@ Never commit secrets: API keys, tokens, certificates, signing identities or `.en
 
 ## Coexistence rules
 
-Avionics adds to macOS and replaces nothing. The rules are in [docs/MVP-SPEC.md, section 1](docs/MVP-SPEC.md#1-coexistence-with-macos) and override every feature requirement. In short:
+qalm adds to macOS and replaces nothing. The rules are in [docs/MVP-SPEC.md, section 1](docs/MVP-SPEC.md#1-coexistence-with-macos) and override every feature requirement. In short:
 
 - Never take a macOS system shortcut or a common app shortcut; every new shortcut passes the clash check and is rebindable.
 - Add to built-in features; never replace or disable them.

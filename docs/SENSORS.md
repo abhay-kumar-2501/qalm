@@ -1,12 +1,12 @@
-# Avionics Sensors: what this Mac knows that macOS doesn't show
+# qalm Sensors: what this Mac knows that macOS doesn't show
 
 Measured on 2026-12-01 on the target machine: MacBook Air 13" (2025), Mac16,12, Apple M4 (4P + 6E), 16 GB, 2560×1664 built-in panel, no fan, macOS 26.5.2 (25F84). Every value below came from a probe in `tools/probes/` run as a normal user with no root, no `sudo`, no setting changed and no SMC write. Run them all with `tools/probes/run_all.sh`.
 
 **Classes.** **P** = public documented API. **U** = public framework, undocumented keys or symbols (IORegistry properties, AppleSMC user client, `IOHIDEventSystemClient`). **X** = private framework loaded with `dlopen`/`dlsym` (DisplayServices, CoreBrightness, MultitouchSupport, MediaRemote, libIOReport).
 
-**Spec conflict.** `MVP-SPEC.md` rule C4 says "Public APIs only". Everything marked U or X breaks that rule. A `AvionicsSensors` feature must either be a separately switched, clearly labelled opt-in module (rule C8) with C4 amended for read-only sensor access, or ship P-class metrics only. That is a product decision, not something this doc decides.
+**Spec conflict.** `MVP-SPEC.md` rule C4 says "Public APIs only". Everything marked U or X breaks that rule. A `QalmSensors` feature must either be a separately switched, clearly labelled opt-in module (rule C8) with C4 amended for read-only sensor access, or ship P-class metrics only. That is a product decision, not something this doc decides.
 
-**Update cost.** *cheap* = one sub-millisecond syscall or registry read, fine to poll at 1 Hz. *poll at N Hz* = the recommended rate. *event-driven* = a notification or listener exists. Rule C7 (no polling except the pasteboard timer) means any sensor polling must run only while an Avionics sensor view is visible.
+**Update cost.** *cheap* = one sub-millisecond syscall or registry read, fine to poll at 1 Hz. *poll at N Hz* = the recommended rate. *event-driven* = a notification or listener exists. Rule C7 (no polling except the pasteboard timer) means any sensor polling must run only while an qalm sensor view is visible.
 
 Probe files: `power.swift`, `thermal_hid.swift`, `smc.swift`, `ioreport.swift`, `cpu_gpu_mem.swift`, `display.swift`, `notch.swift`, `audio.swift`, `storage.swift`, `network.swift`, `bluetooth.swift`, `trackpad.swift`, `misc.swift`.
 
@@ -32,7 +32,7 @@ Probe files: `power.swift`, `thermal_hid.swift`, `smc.swift`, `ioreport.swift`, 
 | Night Shift | status call ok; `enabled`=0 (off now), mode 0 (no schedule), stored custom schedule 22:00→07:00, strength 0.5, available 1; first byte (`active`)=1 | CoreBrightness `CBBlueLightClient -getBlueLightStatus:(StatusData*)`, `-getStrength:(float*)` | X | none | poll on demand | The `StatusData` struct layout is reverse-engineered: {BOOL active, BOOL enabled, BOOL sunSchedulePermitted, int mode, {int h,int m}×2 schedule, u64 disableFlags, BOOL available}. Treat `enabled` as "on now". `active`=1 with everything else off is unexplained, so don't show it |
 | Panel identity | ManufacturerID 00-10-fa, LegacyManufacturerID 1552 | `IOMobileFramebufferShim` → `DisplayAttributes.ProductAttributes` | U | none | once | |
 
-**Brightness-to-nits method.** Read nits directly from `IOMFBBrightnessLevel ÷ 65536` on the `IOMobileFramebufferShim` entry that carries `BLNitsCap`. That is the luminance the display controller is driving now (180.2 nits here). Its accuracy is only as good as Apple's factory backlight calibration, roughly ±5–10% against a real meter. It reports what the controller commands, not a measurement. Fallback when the key is missing: `nits ≈ 500 × slider^2.2`. For slider 0.6258 that predicts 178.6 nits against 180.2 read, within 1%, so the slider is a gamma-2.2 perceptual mapping of 0–500 nits. The fallback is checked at one point only; the slider was not moved, so the full curve is unverified. The direct read is the BetterDisplay-style number and is what Avionics should show.
+**Brightness-to-nits method.** Read nits directly from `IOMFBBrightnessLevel ÷ 65536` on the `IOMobileFramebufferShim` entry that carries `BLNitsCap`. That is the luminance the display controller is driving now (180.2 nits here). Its accuracy is only as good as Apple's factory backlight calibration, roughly ±5–10% against a real meter. It reports what the controller commands, not a measurement. Fallback when the key is missing: `nits ≈ 500 × slider^2.2`. For slider 0.6258 that predicts 178.6 nits against 180.2 read, within 1%, so the slider is a gamma-2.2 perceptual mapping of 0–500 nits. The fallback is checked at one point only; the slider was not moved, so the full curve is unverified. The direct read is the BetterDisplay-style number and is what qalm should show.
 
 ## 2. Notch geometry
 
@@ -56,7 +56,7 @@ Probe files: `power.swift`, `thermal_hid.swift`, `smc.swift`, `ioreport.swift`, 
 | Bit depth / format | out: lpcm 32-bit 2 ch; in: lpcm 32-bit 1 ch | stream `kAudioStreamPropertyPhysicalFormat` | P | none | event-driven | |
 | Buffer size | 512 frames | `kAudioDevicePropertyBufferFrameSize` | P | none | event-driven | |
 | Latency | out 60 + safety 48 frames; in 14 + 36 frames | `kAudioDevicePropertyLatency`, `kAudioDevicePropertySafetyOffset` (scoped) | P | none | event-driven | Add stream latency and buffer for the true end-to-end figure |
-| Output volume | scalar 0.0625, **−47.6 dB**, mute 0 | `kAudioHardwareServiceDeviceProperty_VirtualMainVolume` (AudioToolbox), `kAudioDevicePropertyVolumeDecibels`, `kAudioDevicePropertyMute` | P | none | event-driven | dB isn't shown anywhere in macOS UI. Good Avionics metric |
+| Output volume | scalar 0.0625, **−47.6 dB**, mute 0 | `kAudioHardwareServiceDeviceProperty_VirtualMainVolume` (AudioToolbox), `kAudioDevicePropertyVolumeDecibels`, `kAudioDevicePropertyMute` | P | none | event-driven | dB isn't shown anywhere in macOS UI. Good qalm metric |
 | Input gain | scalar 0.353, −3.5 dB | same, input scope | P | none | event-driven | |
 | Device running somewhere | out 0, in 0 | `kAudioDevicePropertyDeviceIsRunningSomewhere` | P | none | event-driven | This is the "mic in use" signal, the same as the orange dot |
 | Who uses audio | 31 process objects, none running | `kAudioHardwarePropertyProcessObjectList` → `kAudioProcessPropertyPID`, `…IsRunningInput/Output`, `…BundleID` (macOS 14+) | P | none | event-driven | Names *which app* has the mic open, which macOS only shows in Control Center |
@@ -152,21 +152,21 @@ All `AppleSmartBattery` values are read with `IOServiceGetMatchingService(…, I
 |---|---|---|---|---|---|---|
 | Controller | On, BCM_4388C2, firmware 23.5.224.1477 | `system_profiler SPBluetoothDataType -json` → `controller_properties` | P (CLI) | none | once | |
 | Connected devices + battery | AirPods (product 0x2024): left 89%, right 93%, case 8% | `system_profiler SPBluetoothDataType -json` → `device_connected[]` keys `device_batteryLevelLeft/Right/Case/Main`, `device_minorType`, `device_productID` | P (CLI) | none | poll ≤ 1/min (process spawn, 50 ms here) | The most reliable no-permission path for AirPods. Values are strings like "89%" |
-| IOBluetooth API | **process killed by TCC** (`__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__`) | `IOBluetoothDevice.pairedDevices()`, `IOBluetoothHostController.default()` | P | **Bluetooth** (TCC) + `NSBluetoothAlwaysUsageDescription` in Info.plist | event-driven | Without the Info.plist key macOS kills the process outright. Avionics' hand-built bundle must add the key before touching IOBluetooth. With permission, the undocumented selectors `batteryPercentLeft/Right/Case/Single` exist on `IOBluetoothDevice` (unverified: not run) |
+| IOBluetooth API | **process killed by TCC** (`__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__`) | `IOBluetoothDevice.pairedDevices()`, `IOBluetoothHostController.default()` | P | **Bluetooth** (TCC) + `NSBluetoothAlwaysUsageDescription` in Info.plist | event-driven | Without the Info.plist key macOS kills the process outright. qalm' hand-built bundle must add the key before touching IOBluetooth. With permission, the undocumented selectors `batteryPercentLeft/Right/Case/Single` exist on `IOBluetoothDevice` (unverified: not run) |
 | HID accessory battery | Only the internal keyboard/trackpad (`BatteryPercent` nil) | IORegistry `AppleDeviceManagementHIDEventService` → `BatteryPercent` | U | none | poll 1/min | Magic Keyboard/Mouse/Trackpad show up here when connected. None were connected |
 
 ## 10. Trackpad (Force Touch)
 
 | Metric | Observed | API | Class | Permission | Update cost | Notes |
 |---|---|---|---|---|---|---|
-| NSEvent pressure | API present; a window was shown for 3 s with a `pressureChange(with:)` override; no events (nobody pressed) | `NSView.pressureChange(with:)` → `NSEvent.pressure` (0–1), `.stage` (0/1/2), `.stageTransition`; `NSPressureConfiguration` | P | none | event-driven | Only inside Avionics' own window and only while the cursor is over it. Normalized and nonlinear, saturating at the deep-click stage |
+| NSEvent pressure | API present; a window was shown for 3 s with a `pressureChange(with:)` override; no events (nobody pressed) | `NSView.pressureChange(with:)` → `NSEvent.pressure` (0–1), `.stage` (0/1/2), `.stageTransition`; `NSPressureConfiguration` | P | none | event-driven | Only inside qalm' own window and only while the cursor is over it. Normalized and nonlinear, saturating at the deep-click stage |
 | MultitouchSupport device | 1 device, built-in, surface 121.94 × 74.08 mm, family 110 (0x6e, "26 cols × 18 rows" sensor), `MTDeviceSupportsForce` true; `MTDeviceStart` returned 0; 0 contact frames in 3 s (expected) | `MTDeviceCreateList()`, `MTDeviceIsBuiltIn`, `MTDeviceGetSensorSurfaceDimensions` (1/100 mm), `MTDeviceGetFamilyID`, `MTDeviceSupportsForce`, `MTRegisterContactFrameCallback`, `MTDeviceStart(dev, 0)`, `MTDeviceStop` | X | none observed (worked from Terminal; a hardened, signed app may need Input Monitoring; unverified) | event-driven (~90–125 Hz frames while touched) | Per-finger contact struct has position, velocity, `size`, `zDensity`, `pressure`, ellipse axes and angle. The struct layout is reverse-engineered and changes between OS versions. **This probe couldn't verify per-finger pressure values, since no one touched the trackpad** |
 
 **Weighing-scale verdict.** It works as a novelty, not as an instrument. TrackWeight (open source) uses a fork of the OpenMultitouchSupport wrapper around MultitouchSupport. Its README says the Force Touch pressure arrives already in roughly grams. The trackpad only reports pressure while it senses capacitance, so a finger must stay on the pad: you rest a finger, add the object, and read the lowest pressure that keeps contact. Calibration was done by putting the trackpad on a kitchen scale and adjusting against known weights. It gives no accuracy figure, no maximum load and no linearity data. Metal objects may need paper underneath. My assessment, partly inferred:
 - **Resolution** is about a gram, but finger force is mixed into every reading. The finger's own variable force is the main error, likely several grams.
 - **Maximum load** is set by the force sensors' range, which tops out around the deep-click threshold of a few hundred grams. Heavier objects saturate it or trigger clicks and haptics.
 - **Linearity** is good in the middle of the range and worse near both ends (unverified here).
-- **Calibration** for Avionics would be a tare with the finger alone, then a two-point fit using known masses (for example coins: a US nickel is 5.000 g). Store the coefficients per device.
+- **Calibration** for qalm would be a tare with the finger alone, then a two-point fit using known masses (for example coins: a US nickel is 5.000 g). Store the coefficients per device.
 
 Public `NSEvent.pressure` isn't usable as a scale: it is normalized, tied to click stages and only arrives while clicking. A scale feature requires X-class MultitouchSupport, so it fits a lab or toy section at most.
 
@@ -189,14 +189,14 @@ Public `NSEvent.pressure` isn't usable as a scale: it is normalized, tied to cli
 | Gatekeeper | assessments enabled | `spctl --status` | P (CLI) | none | once | |
 | Serial number | readable (10 chars, not printed) | IORegistry `IOPlatformExpertDevice` `IOPlatformSerialNumber` | U | none | once | **Sensitive.** Never log it, show it unmasked or send it to Claude |
 | Time Machine | "No destinations configured"; `tmutil latestbackup` fails to mount | `tmutil destinationinfo`, `tmutil latestbackup` | P (CLI) | `latestbackup` may need Full Disk Access when a destination exists | on demand | Nothing to show on this Mac |
-| Now Playing (MediaRemote) | `MRMediaRemoteGetNowPlayingInfo` called back with **0 keys**; `…ApplicationIsPlaying` → false. Same from an unsigned `swiftc` binary | MediaRemote `MRMediaRemoteGetNowPlayingInfo(queue, block)` | X | none | event-driven (`MRMediaRemoteRegisterForNowPlayingNotifications`) | **Inconclusive**: nothing was playing. Since macOS 15.4, MediaRemote is widely reported to return nothing to non-Apple processes. Workarounds route through an Apple-signed host such as `/usr/bin/perl`, which is fragile. Assume it's broken for Avionics on macOS 26 |
+| Now Playing (MediaRemote) | `MRMediaRemoteGetNowPlayingInfo` called back with **0 keys**; `…ApplicationIsPlaying` → false. Same from an unsigned `swiftc` binary | MediaRemote `MRMediaRemoteGetNowPlayingInfo(queue, block)` | X | none | event-driven (`MRMediaRemoteRegisterForNowPlayingNotifications`) | **Inconclusive**: nothing was playing. Since macOS 15.4, MediaRemote is widely reported to return nothing to non-Apple processes. Workarounds route through an Apple-signed host such as `/usr/bin/perl`, which is fragile. Assume it's broken for qalm on macOS 26 |
 | Now Playing (fallback) | not run (would trigger an Automation prompt) | AppleScript via `NSAppleScript`: `tell application "Music" to get {name, artist} of current track` / same for "Spotify" | P | **Automation** (TCC per target app) + `NSAppleEventsUsageDescription` | poll on demand | Check `NSRunningApplication` for the bundle ID first so the script never launches the player |
 
 ---
 
-## Recommended Swift implementation notes (`AvionicsSensors`)
+## Recommended Swift implementation notes (`QalmSensors`)
 
-**Module shape.** Make `AvionicsSensors` its own target that depends on nothing but `AvionicsCore` (the existing core target), and make it a `FeatureModule` with its own switch (C8). Give it one `SensorHub` actor that owns a single 1 Hz timer that runs only while a sensor view or the notch overlay is visible (C7). Each source is a small `struct` conforming to `protocol SensorSource { func sample() -> [Reading] }` and reporting `availability: .available | .needsPermission(String) | .unavailable(reason)`. A failed source returns `.unavailable` and the UI hides the row (C10: say why in Settings).
+**Module shape.** Make `QalmSensors` its own target that depends on nothing but `QalmCore` (the existing core target), and make it a `FeatureModule` with its own switch (C8). Give it one `SensorHub` actor that owns a single 1 Hz timer that runs only while a sensor view or the notch overlay is visible (C7). Each source is a small `struct` conforming to `protocol SensorSource { func sample() -> [Reading] }` and reporting `availability: .available | .needsPermission(String) | .unavailable(reason)`. A failed source returns `.unavailable` and the UI hides the row (C10: say why in Settings).
 
 **Loading X frameworks safely.**
 ```swift
@@ -255,7 +255,7 @@ Prefer `dlsym(RTLD_DEFAULT, …)` over `@_silgen_name` in the app so a missing s
 - **IORegistry:** read single keys with `IORegistryEntryCreateCFProperty` rather than whole property dictionaries (`AppleSmartBattery` is large). For battery changes, use `IOPSNotificationCreateRunLoopSource` instead of polling.
 - **Sendability (Swift 6):** wrap IOKit handles and CF objects in `final class … : @unchecked Sendable` boxes owned by the `SensorHub` actor. MultitouchSupport callbacks arrive on a private thread, so hop to the actor.
 - **Privacy:** never read or show `IOPlatformSerialNumber`, the battery `Serial`, adapter `SerialString` or the Wi-Fi MAC unless the user asks, and never send them to Claude. Device names may contain the user's name.
-- **Permissions to declare** in Avionics' Info.plist only if those sources ship: `NSBluetoothAlwaysUsageDescription` (IOBluetooth, required or the process is killed), `NSLocationUsageDescription` (Wi-Fi SSID), `NSAppleEventsUsageDescription` (Music/Spotify fallback).
+- **Permissions to declare** in qalm' Info.plist only if those sources ship: `NSBluetoothAlwaysUsageDescription` (IOBluetooth, required or the process is killed), `NSLocationUsageDescription` (Wi-Fi SSID), `NSAppleEventsUsageDescription` (Music/Spotify fallback).
 
 ## Not available without root (or not available at all) on this Mac
 
