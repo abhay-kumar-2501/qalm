@@ -62,7 +62,7 @@ enum CalendarWindow {
         return best
     }
 
-    struct SoonMark: Equatable, Sendable {
+    struct SoonMark: Hashable, Sendable {
         var eventID: String
         /// 10 or 1.
         var minutes: Int
