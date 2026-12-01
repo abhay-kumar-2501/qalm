@@ -1,6 +1,6 @@
 # qalm
 
-[![CI](https://github.com/abhay-kumar-2501/avionics/actions/workflows/ci.yml/badge.svg)](https://github.com/abhay-kumar-2501/avionics/actions/workflows/ci.yml)
+[![CI](https://github.com/abhay-kumar-2501/qalm/actions/workflows/ci.yml/badge.svg)](https://github.com/abhay-kumar-2501/qalm/actions/workflows/ci.yml)
 
 qalm is a macOS menu bar app that adds four things to your Mac: a command bar, Claude, keyboard window snapping with a window switcher, and clipboard history. It adds to macOS and replaces nothing: it changes no system setting, and ⌘Tab, ⌘Space, Mission Control and macOS window tiling work as before. Each feature has its own switch.
 
