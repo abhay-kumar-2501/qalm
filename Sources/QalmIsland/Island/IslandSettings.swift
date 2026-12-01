@@ -30,15 +30,15 @@ enum IslandDisplayMode: String, Codable, Sendable, CaseIterable {
     }
 }
 
-/// `island.leftGlyph` / `island.rightGlyph`: the idle glyph in a wing.
-enum IslandIdleGlyph: String, Codable, Sendable, CaseIterable {
-    case battery, coreBars, none
-
-    var title: String {
+extension IslandIdleGlyph {
+    /// The name Settings shows; a pinned metric is named by `metricTitle` (its descriptor's title)
+    /// or, without one, its ID.
+    func title(metricTitle: String? = nil) -> String {
         switch self {
         case .battery: "Battery ring"
         case .coreBars: "Core bars"
         case .none: "None"
+        case .metric(let id): metricTitle ?? id.rawValue
         }
     }
 }
@@ -66,11 +66,6 @@ extension SettingKey where Value == IslandExpandOn {
 
 extension SettingKey where Value == IslandDisplayMode {
     static var islandDisplay: SettingKey<IslandDisplayMode> { SettingKey("island.display", default: .notch) }
-}
-
-extension SettingKey where Value == IslandIdleGlyph {
-    static var islandLeftGlyph: SettingKey<IslandIdleGlyph> { SettingKey("island.leftGlyph", default: .battery) }
-    static var islandRightGlyph: SettingKey<IslandIdleGlyph> { SettingKey("island.rightGlyph", default: .coreBars) }
 }
 
 /// The activity kinds that get a switch in Settings, in the order shown. Now Playing (open

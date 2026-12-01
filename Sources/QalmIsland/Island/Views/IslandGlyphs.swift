@@ -131,7 +131,24 @@ struct IslandIdleGlyphView: View {
         case .coreBars:
             HUDCoreBars(loads: content.coreLoads, maxBars: IslandConstants.coreBarCount, style: .compact)
         case .none: EmptyView()
+        case .metric(let id):
+            if let metric = content.metricGlyphs[id] {
+                IslandMetricGlyphView(glyph: metric)
+            }
         }
+    }
+}
+
+/// A pinned metric in a wing: its compact text in the micro face, in the state's tint at caution
+/// and warning, otherwise primary text.
+struct IslandMetricGlyphView: View {
+    let glyph: IslandMetricGlyph
+
+    var body: some View {
+        Text(glyph.text)
+            .font(HUDFont.micro).monospacedDigit()
+            .foregroundStyle(glyph.state == .normal ? HUDColor.textPrimary : glyph.state.tint.color)
+            .lineLimit(1).minimumScaleFactor(0.6)
     }
 }
 

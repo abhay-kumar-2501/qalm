@@ -28,12 +28,13 @@ import Testing
         #expect(next.map(\.metric) == ["a.a", "b.b", "c.c", "e.e"])
     }
 
-    @Test func islandPinWritesTheRightGlyphAndTogglesBack() {
-        let glyphs = IslandIdleGlyphs(left: "cpu.load.perCore", right: nil)
-        let pinned = TelemetryPins.togglingIsland("thermal.soc.max", glyphs: glyphs)
-        #expect(pinned == IslandIdleGlyphs(left: "cpu.load.perCore", right: "thermal.soc.max"))
-        #expect(TelemetryPins.isPinnedToIsland("thermal.soc.max", glyphs: pinned))
-        #expect(TelemetryPins.togglingIsland("thermal.soc.max", glyphs: pinned) == glyphs)
+    @Test func islandPinWritesTheRightGlyphAndTogglesBackToItsDefault() {
+        let pinned = TelemetryPins.togglingIsland("thermal.soc.max", right: .battery)
+        #expect(pinned == .metric("thermal.soc.max"))
+        #expect(TelemetryPins.isPinnedToIsland("thermal.soc.max", right: pinned))
+        #expect(!TelemetryPins.isPinnedToIsland("battery.power", right: pinned))
+        #expect(TelemetryPins.togglingIsland("battery.power", right: pinned) == .metric("battery.power"))   // replaces
+        #expect(TelemetryPins.togglingIsland("thermal.soc.max", right: pinned) == .coreBars)
     }
 
     @Test func onlyNumbersArePinnable() {
@@ -57,10 +58,14 @@ import Testing
         #expect(rig.harness.settings.get(.readoutPinnedFields).last?.metric == "battery.power")
         #expect(rig.model.selectionPinnedToReadout)
         rig.model.toggleIslandPin()
-        #expect(rig.harness.settings.get(.islandIdleGlyphs).right == "battery.power")
+        #expect(rig.harness.settings.get(.islandRightGlyph) == .metric("battery.power"))
         #expect(rig.model.selectionPinnedToIsland)
+        rig.model.toggleIslandPin()                                    // unpin
+        #expect(rig.harness.settings.get(.islandRightGlyph) == .coreBars)
+        #expect(!rig.model.selectionPinnedToIsland)
+        rig.model.toggleIslandPin()
         // A change made elsewhere (the Island's pane) shows up too.
-        rig.harness.settings.set(.islandIdleGlyphs, IslandIdleGlyphs())
+        rig.harness.settings.set(.islandRightGlyph, .battery)
         #expect(!rig.model.selectionPinnedToIsland)
         rig.model.shutDown()
     }

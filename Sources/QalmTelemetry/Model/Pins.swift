@@ -2,7 +2,7 @@ import Foundation
 import QalmCore
 
 /// The inspector's "Pin to menu bar" and "Pin to Island" (spec 7.3): pure rules over the two
-/// shared settings, `island.readout.fields` and `island.idleGlyphs`. The Island reads both.
+/// shared settings, `island.readout.fields` and `island.rightGlyph`. The Island reads both.
 public enum TelemetryPins {
     /// Only numbers can sit in the readout or as an idle glyph (spec 8.1: "any numeric metric").
     public static func canPin(_ descriptor: MetricDescriptor, latest: MetricReading?) -> Bool {
@@ -30,15 +30,13 @@ public enum TelemetryPins {
         return effectiveFields(stored).filter { $0.metric != id }
     }
 
-    public static func isPinnedToIsland(_ id: MetricID, glyphs: IslandIdleGlyphs) -> Bool {
-        glyphs.right == id
+    public static func isPinnedToIsland(_ id: MetricID, right: IslandIdleGlyph) -> Bool {
+        right == .metric(id)
     }
 
-    /// Pin writes the right idle glyph (the left keeps its choice); pinning it again restores the
-    /// right side's default.
-    public static func togglingIsland(_ id: MetricID, glyphs: IslandIdleGlyphs) -> IslandIdleGlyphs {
-        var next = glyphs
-        next.right = glyphs.right == id ? nil : id
-        return next
+    /// Pin makes the metric the right idle glyph (the left keeps its choice); pinning it again
+    /// restores the right side's default (the core bars).
+    public static func togglingIsland(_ id: MetricID, right: IslandIdleGlyph) -> IslandIdleGlyph {
+        isPinnedToIsland(id, right: right) ? SettingKey<IslandIdleGlyph>.islandRightGlyph.defaultValue : .metric(id)
     }
 }

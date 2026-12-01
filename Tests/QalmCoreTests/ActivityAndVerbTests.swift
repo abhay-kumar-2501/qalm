@@ -235,6 +235,24 @@ import Testing
 /// Mutable box for counting from a `@Sendable` main-actor closure.
 @MainActor final class Counter { var value = 0 }
 
+@Suite struct IslandIdleGlyphTests {
+    @Test func storedStringsFromBeforeMetricsStillDecodeAndMetricsRoundTrip() throws {
+        // `island.leftGlyph` / `island.rightGlyph` were stored as the raw values of the Island's enum.
+        let old = Data(#"["battery","coreBars","none"]"#.utf8)
+        #expect(try JSONDecoder().decode([IslandIdleGlyph].self, from: old) == [.battery, .coreBars, .none])
+        let glyphs: [IslandIdleGlyph] = [.coreBars, .metric("thermal.soc.max")]
+        let data = try JSONEncoder().encode(glyphs)
+        #expect(String(decoding: data, as: UTF8.self) == #"["coreBars","metric:thermal.soc.max"]"#)
+        #expect(try JSONDecoder().decode([IslandIdleGlyph].self, from: data) == glyphs)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode([IslandIdleGlyph].self, from: Data(#"["metric:"]"#.utf8)) }
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode([IslandIdleGlyph].self, from: Data(#"["sparkle"]"#.utf8)) }
+        #expect(IslandIdleGlyph.metric("a.b").metric == "a.b" && IslandIdleGlyph.battery.metric == nil)
+        #expect(SettingKey<IslandIdleGlyph>.islandRightGlyph.name == "island.rightGlyph")
+        #expect(SettingKey<IslandIdleGlyph>.islandRightGlyph.defaultValue == .coreBars)
+        #expect(SettingKey<IslandIdleGlyph>.islandLeftGlyph.defaultValue == .battery)
+    }
+}
+
 @MainActor @Suite struct NavigationTests {
     @MainActor private final class PanesOnly: AppNavigating {
         var panes: [SettingsPane] = []
