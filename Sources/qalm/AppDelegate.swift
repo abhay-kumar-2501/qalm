@@ -51,6 +51,9 @@ import UserNotifications
         let settingsExisted = FileManager.default.fileExists(
             atPath: context.settingsDirectory.appendingPathComponent("settings.json").path)
 
+        // Autopilot settings stored under their earlier names or shapes.
+        if let store = context.settings as? SettingsStore { AutopilotSettingsMigration.run(on: store) }
+
         // v1 -> v2 bindings (spec 2.8), before any feature declares a hotkey.
         let migration = HotkeyMigration.migrateIfNeeded(
             settings: context.settings,
