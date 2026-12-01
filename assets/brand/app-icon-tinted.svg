@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="qalm app icon, tinted">
+  <title>qalm app icon, tinted (greyscale; the system applies the tint)</title>
+  <defs>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2E2E2E"/>
+      <stop offset="1" stop-color="#141414"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#water)"/>
+  <g fill="none" stroke="#FFFFFF">
+    <circle cx="512" cy="512" r="336" stroke-width="14" opacity="0.22"/>
+    <circle cx="512" cy="512" r="244" stroke-width="22" opacity="0.5"/>
+    <circle cx="512" cy="512" r="140" stroke-width="32"/>
+  </g>
+  <circle cx="512" cy="512" r="50" fill="#FFFFFF"/>
+</svg>

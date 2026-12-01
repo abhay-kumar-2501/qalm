@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="qalm app icon, small sizes">
+  <title>qalm app icon, optical variant for 16 and 32 px</title>
+  <defs>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7BB0A4"/>
+      <stop offset="1" stop-color="#417469"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#water)"/>
+  <circle cx="512" cy="512" r="232" fill="none" stroke="#F4F8F6" stroke-width="72"/>
+  <circle cx="512" cy="512" r="84" fill="#F4F8F6"/>
+</svg>

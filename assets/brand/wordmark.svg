@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2176 984" role="img" aria-label="qalm">
+  <title>qalm</title>
+  <g fill="none" stroke="#1D2826" stroke-width="64" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M480 496a224 224 0 1 0-448 0a224 224 0 1 0 448 0V820a132 132 0 0 0 132 132h40"/>
+    <path d="M1104 496a224 224 0 1 0-448 0a224 224 0 1 0 448 0V720"/>
+    <path d="M1296 32V656a64 64 0 0 0 64 64"/>
+    <path d="M1536 720V424a152 152 0 0 1 304 0V720M1840 424a152 152 0 0 1 304 0V720"/>
+  </g>
+  <circle cx="256" cy="496" r="68" fill="#559286"/>
+</svg>

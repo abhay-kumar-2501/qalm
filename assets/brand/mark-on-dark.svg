@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="qalm ripple mark">
+  <title>qalm ripple mark</title>
+  <g fill="none" stroke="#8CC7BA">
+    <circle cx="256" cy="256" r="216" stroke-width="22" opacity="0.5"/>
+    <circle cx="256" cy="256" r="124" stroke-width="30"/>
+  </g>
+  <circle cx="256" cy="256" r="44" fill="#8CC7BA"/>
+</svg>

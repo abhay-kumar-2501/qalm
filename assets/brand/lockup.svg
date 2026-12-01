@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2968 984" role="img" aria-label="qalm">
+  <title>qalm lockup: ripple mark and wordmark</title>
+  <g transform="translate(-36 176) scale(1.25)">
+    <g fill="none" stroke="#559286">
+      <circle cx="256" cy="256" r="216" stroke-width="22" opacity="0.5"/>
+      <circle cx="256" cy="256" r="124" stroke-width="30"/>
+    </g>
+    <circle cx="256" cy="256" r="44" fill="#559286"/>
+  </g>
+  <g transform="translate(792 0)" fill="none" stroke="#1D2826" stroke-width="64" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M480 496a224 224 0 1 0-448 0a224 224 0 1 0 448 0V820a132 132 0 0 0 132 132h40"/>
+    <path d="M1104 496a224 224 0 1 0-448 0a224 224 0 1 0 448 0V720"/>
+    <path d="M1296 32V656a64 64 0 0 0 64 64"/>
+    <path d="M1536 720V424a152 152 0 0 1 304 0V720M1840 424a152 152 0 0 1 304 0V720"/>
+  </g>
+</svg>
