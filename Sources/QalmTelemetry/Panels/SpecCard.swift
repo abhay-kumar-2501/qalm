@@ -97,7 +97,6 @@ struct RingGauge: View {
                 .trim(from: 0, to: clamped)
                 .stroke(tint.color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .hudGlow(tint)
         }
         .animation(HUDMotion.resolved(.sweep, for: a11y), value: clamped)
         .accessibilityHidden(true)
@@ -151,7 +150,6 @@ struct SpecCardView: View {
         .padding(40)
         .frame(width: Self.size.width, height: Self.size.height, alignment: .topLeading)
         .background(HUDColor.panel)
-        .overlay(HUDCornerBrackets())
     }
 }
 
