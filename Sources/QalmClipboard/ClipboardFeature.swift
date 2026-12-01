@@ -3,7 +3,7 @@ import QalmCore
 import SwiftUI
 
 /// Clipboard history: a pasteboard change-count monitor, an on-disk history and a searchable
-/// panel on ⌃⌥⌘V. Reads the pasteboard; writes it only when the user picks an item.
+/// panel on ⌃⌥V (spec 2.1; Excel keeps its own ⌃⌥V through pass-through). Reads the pasteboard; writes it only when the user picks an item.
 @MainActor public final class ClipboardFeature: FeatureModule {
     public static let id: FeatureID = .clipboard
 
@@ -31,7 +31,7 @@ import SwiftUI
         self.storeDirectory = storeDirectory
         context.hotkeys.declare(
             HotkeyDescriptor(id: "clipboard.history", title: "Clipboard history", feature: .clipboard,
-                             defaultCombo: KeyCombo(keyCode: KeyCode.v, modifiers: [.control, .option, .command]))
+                             defaultCombo: KeyCombo(keyCode: KeyCode.v, modifiers: [.control, .option]))
         ) { [weak self] in self?.controller?.toggle() }
     }
 
@@ -62,10 +62,12 @@ import SwiftUI
         self.controller = controller
         self.provider = provider
         context.commandBar.register(provider)
+        registerVerbs()
         monitor.start()
     }
 
     public func stop() {
+        context.verbs.unregisterAll(for: .clipboard)
         monitor?.stop()
         monitor = nil
         context.commandBar.unregister(providerID: ClipboardCommandProvider.providerID)
@@ -92,6 +94,30 @@ import SwiftUI
         }
         return [open, clear]
     }
+
+    // MARK: Verbs (3.7, 10B.3)
+
+    /// `clipboard.clearHistory`: the unpinned history, as in the command. `destructive`, so an
+    /// Automation asks for trust before running it; the verb itself never asks (3.7).
+    private func registerVerbs() {
+        context.verbs.register(Verb(
+            id: Self.clearHistoryVerbID, title: "Clear clipboard history", feature: .clipboard,
+            effect: .destructive,
+            describe: { [weak self] _ in
+                guard let store = self?.store else { return "Clipboard history is off." }
+                let count = store.unpinnedCount
+                return count == 0 ? "Nothing to clear: no unpinned clipboard items."
+                    : "Delete \(count) unpinned clipboard item\(count == 1 ? "" : "s"); pinned items stay."
+            },
+            run: { [weak self] _, _ in
+                guard let store = self?.store else { return .failed("feature is off") }
+                let count = store.unpinnedCount
+                store.clearUnpinned()
+                return .done("Cleared \(count) item\(count == 1 ? "" : "s").")
+            }))
+    }
+
+    static let clearHistoryVerbID = "clipboard.clearHistory"
 
     // MARK: Actions
 

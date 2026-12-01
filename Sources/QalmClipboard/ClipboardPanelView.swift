@@ -91,33 +91,65 @@ enum PanelKey { case up, down, paste, pastePlain, copyOnly, togglePin, delete }
     }
 }
 
+/// What the panel's header and footer say, kept out of the view so tests can read it.
+enum ClipboardPanelText {
+    static let keyHints: [HUDKeyHint] = [
+        HUDKeyHint(keys: ["↩"], action: "PASTE"),
+        HUDKeyHint(keys: ["⇧", "↩"], action: "PLAIN"),
+        HUDKeyHint(keys: ["⌘", "↩"], action: "COPY"),
+        HUDKeyHint(keys: ["⌘", "P"], action: "PIN"),
+        HUDKeyHint(keys: ["⌘", "⌫"], action: "DELETE"),
+    ]
+
+    static func caption(items: Int) -> String { items == 1 ? "1 ITEM" : "\(items) ITEMS" }
+
+    /// The footer's left side: a status message wins over the counts.
+    static func context(status: String?, items: Int, pinned: Int) -> String {
+        if let status { return "▲ " + status }
+        return "SRC pasteboard · \(items) kept · \(pinned) pinned"
+    }
+}
+
+/// The history panel in the HUD kit: a `HUDPanel` with a search well, hairline-separated rows and
+/// the key hints in the status line. Every colour, font and shape comes from `HUDTheme.current`.
 struct ClipboardPanelView: View {
     @Bindable var model: ClipboardPanelModel
+    var hud: HUDEnvironment
     @FocusState private var searchFocused: Bool
+    @Environment(\.hudRendering) private var rendering
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search clipboard history", text: $model.query)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 17))
-                    .focused($searchFocused)
-                if model.store.unpinnedCount > 0 {
-                    Button("Clear History") { model.clearHistory() }
-                        .buttonStyle(.link)
-                        .font(.caption)
-                }
+        HUDPanel(title: "Clipboard", captions: [ClipboardPanelText.caption(items: model.store.items.count)],
+                 status: HUDStatusLine(context: ClipboardPanelText.context(status: model.status,
+                                                                          items: model.store.items.count,
+                                                                          pinned: model.store.pinnedCount),
+                                       keyHints: ClipboardPanelText.keyHints)) {
+            VStack(spacing: 0) {
+                searchBar
+                list
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            Divider()
-            list
-            Divider()
-            footer
         }
         .frame(width: 580, height: 440)
+        .hudEnvironment(hud)
         .onAppear { searchFocused = true }
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(HUDColor.secondaryText(rendering.accessibility))
+                .accessibilityHidden(true)
+            TextField("Search clipboard history", text: $model.query)
+                .textFieldStyle(.hud)
+                .focused($searchFocused)
+                .hudFocusBorder(searchFocused)
+            if model.store.unpinnedCount > 0 {
+                Button("Clear history") { model.clearHistory() }
+                    .buttonStyle(.hudSecondary)
+            }
+        }
+        .padding(.horizontal, HUDMetrics.cardPadding)
+        .padding(.vertical, 8)
     }
 
     private var list: some View {
@@ -126,13 +158,15 @@ struct ClipboardPanelView: View {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, item in
                         if let title = sectionTitle(at: index) {
-                            Text(title)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                            Text(HUDFormat.label(title))
+                                .font(HUDFont.label)
+                                .tracking(HUDFont.labelTracking)
+                                .foregroundStyle(HUDColor.textTertiary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 14)
+                                .padding(.horizontal, 12)
                                 .padding(.top, 8)
                                 .padding(.bottom, 2)
+                                .accessibilityAddTraits(.isHeader)
                         }
                         ClipboardRow(item: item, store: model.store, selected: item.id == model.selectedID)
                             .id(item.id)
@@ -143,7 +177,8 @@ struct ClipboardPanelView: View {
                     }
                     if model.rows.isEmpty {
                         Text(model.query.isEmpty ? "Nothing copied yet." : "No matches.")
-                            .foregroundStyle(.secondary)
+                            .font(HUDFont.body)
+                            .foregroundStyle(HUDColor.secondaryText(rendering.accessibility))
                             .frame(maxWidth: .infinity)
                             .padding(.top, 60)
                     }
@@ -163,22 +198,6 @@ struct ClipboardPanelView: View {
         let previous = rows[index - 1].isPinned
         return (previous && !pinned) ? "Recent" : nil
     }
-
-    private var footer: some View {
-        HStack {
-            if let status = model.status {
-                Text(status).foregroundStyle(.orange)
-            } else {
-                Text("↩ paste   ⇧↩ plain text   ⌘↩ copy   ⌘P pin   ⌘⌫ delete")
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-        }
-        .font(.caption)
-        .lineLimit(1)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-    }
 }
 
 private struct ClipboardRow: View {
@@ -186,6 +205,7 @@ private struct ClipboardRow: View {
     let store: ClipboardStore
     let selected: Bool
     @State private var thumbnail: NSImage?
+    @Environment(\.hudRendering) private var rendering
 
     private static let formatter: RelativeDateTimeFormatter = {
         let f = RelativeDateTimeFormatter()
@@ -194,26 +214,29 @@ private struct ClipboardRow: View {
     }()
 
     var body: some View {
+        let a11y = rendering.accessibility
         HStack(spacing: 10) {
             leading
                 .frame(width: 28, height: 28)
-            VStack(alignment: .leading, spacing: 1) {
+                .clipShape(RoundedRectangle(cornerRadius: HUDMetrics.radiusChip, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
                 Text(titleText)
                     .lineLimit(2)
-                    .font(.system(size: 13))
+                    .font(HUDFont.prose)
+                    .foregroundStyle(HUDColor.textPrimary)
                 Text(subtitleText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(HUDFont.micro)
+                    .foregroundStyle(HUDColor.secondaryText(a11y))
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            if item.isPinned { Image(systemName: "pin.fill").foregroundStyle(.orange).font(.caption) }
+            if item.isPinned { HUDChip("Pinned", tint: .caution, glyph: "▲") }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 5)
-        .background(selected ? Color.accentColor.opacity(0.25) : Color.clear)
+        .hudListRow(selected: selected)
         .contentShape(Rectangle())
         .onAppear { loadThumbnail() }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(titleText), \(subtitleText)\(item.isPinned ? ", pinned" : "")")
     }
 
     @ViewBuilder private var leading: some View {
@@ -222,7 +245,7 @@ private struct ClipboardRow: View {
         } else if let icon = sourceIcon {
             Image(nsImage: icon).resizable().scaledToFit()
         } else {
-            Image(systemName: symbol).foregroundStyle(.secondary).font(.title3)
+            Image(systemName: symbol).foregroundStyle(HUDColor.secondaryText(rendering.accessibility)).font(HUDFont.value)
         }
     }
 

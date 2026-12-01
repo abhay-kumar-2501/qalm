@@ -290,6 +290,8 @@ func collect(_ stream: AsyncThrowingStream<StreamEvent, Error>) async -> [Stream
     let fileSearch: FakeFileSearch
     let settings: FakeSettings
     let hotkeys: FakeHotkeys
+    let notices = RecordingNoticePresenter()
+    let activities = ActivityCenter()
 
     init(confirmer: FakeConfirmer = FakeConfirmer(), key: String? = "sk-test-key") {
         self.confirmer = confirmer
@@ -299,7 +301,7 @@ func collect(_ stream: AsyncThrowingStream<StreamEvent, Error>) async -> [Stream
         context = AppContext(hotkeys: hotkeys, settings: settings, secrets: FakeSecrets(key: key),
                              permissions: FakePermissions(), commandBar: FakeCommandBar(), confirm: confirmer,
                              keystrokes: FakeKeystrokes(), pasteboardGuard: PasteboardGuard(), fileSearch: fileSearch,
-                             power: FakePower(), log: Log())
+                             power: FakePower(), log: Log(), activities: activities, notices: notices)
     }
 }
 

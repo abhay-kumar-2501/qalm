@@ -95,19 +95,35 @@ extension ClaudeTool {
     /// Fixed order, so the tool definitions (and the prompt-cache prefix) never change.
     nonisolated static let standardTools: [any ClaudeTool] = [
         OpenAppTool(), OpenFileTool(), SearchFilesTool(), ReadClipboardTool(),
-        WriteClipboardTool(), RunShortcutTool(), CreateNoteTool(),
+        WriteClipboardTool(), RunShortcutTool(), CreateNoteTool(), ReadTelemetryTool(),
     ]
 
     let tools: [any ClaudeTool]
     private let context: AppContext
     private let confirmer: any ConfirmationPresenting
     private var consented: Set<String> = []
+    /// Spec 10B.3: inside an Automation, "any tool call Claude makes asks for confirmation,
+    /// including tools that run without asking in chat. No silent tool use." With this on, every
+    /// call is confirmed each time, whatever the tool's own policy says.
+    let alwaysConfirm: Bool
 
     init(tools: [any ClaudeTool] = ToolBox.standardTools, context: AppContext,
-         confirmer: (any ConfirmationPresenting)? = nil) {
+         confirmer: (any ConfirmationPresenting)? = nil, alwaysConfirm: Bool = false) {
         self.tools = tools
         self.context = context
         self.confirmer = confirmer ?? context.confirm
+        self.alwaysConfirm = alwaysConfirm
+    }
+
+    /// The policy that applies: the tool's own, raised to "every time" when `alwaysConfirm`.
+    func effectivePolicy(of tool: any ClaudeTool, for input: [String: JSON]) -> ToolPolicy {
+        let own = tool.policy(for: input)
+        guard alwaysConfirm else { return own }
+        switch own {
+        case .auto: return .confirmEveryTime(.normal)
+        case .confirmOncePerConversation(let style): return .confirmEveryTime(style)
+        case .confirmEveryTime: return own
+        }
     }
 
     var definitions: [JSON] { tools.map { type(of: $0).definition } }
@@ -133,7 +149,7 @@ extension ClaudeTool {
         }
         if let problem = type(of: tool).validate(input) { return .error(problem) }
 
-        switch tool.policy(for: input) {
+        switch effectivePolicy(of: tool, for: input) {
         case .auto:
             break
         case .confirmEveryTime(let style):

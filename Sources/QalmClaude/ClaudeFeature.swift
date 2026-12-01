@@ -2,20 +2,31 @@ import AppKit
 import QalmCore
 import SwiftUI
 
-/// Claude: chat panel (⌃⌥⌘C), selection actions (⌃⌥⌘A) and the "Ask Claude" command-bar fallback.
+/// Claude: one key (`claude.invoke`, ⌃⌥A) that opens the selection actions when text is selected
+/// and chat otherwise (spec 2.5), the "Ask Claude" command-bar fallback, the `read_telemetry`
+/// tool (10.8) and the `claude.ask` verb (10B.3).
+///
+/// `claude.chat` and `claude.selection` keep their IDs but have no default binding in v2 (2.1);
+/// each is a command and can be bound in Settings > Shortcuts. `claude.selection`, when bound, runs
+/// the explicit v1 path directly, copy fallback included.
 @MainActor public final class ClaudeFeature: FeatureModule {
     public static let id: FeatureID = .claude
 
     /// Shared with the app shell's Settings (model picker). Value is a model id.
     static let modelKey = SettingKey<String>("claude.model", default: ClaudeModel.opus.rawValue)
-    /// ⌘C selection fallback. Default off (it briefly replaces and restores the pasteboard).
+    /// ⌘C selection fallback. Default off (it briefly replaces and restores the pasteboard). It
+    /// applies to `claude.selection` and the chat chip, never to `claude.invoke`'s detection.
     static let copyFallbackKey = SettingKey<Bool>("claude.copyFallback", default: false)
 
+    static let invokeHotkey: HotkeyID = "claude.invoke"
     static let chatHotkey: HotkeyID = "claude.chat"
     static let selectionHotkey: HotkeyID = "claude.selection"
+    static let askVerbID = "claude.ask"
 
     private let context: AppContext
     private let client: AnthropicClient
+    private let reader: any FocusedElementReading
+    private let scheduler: any OneShotScheduling
     private lazy var askProvider = AskClaudeProvider(hasKey: { [weak self] in self?.hasKey() ?? false },
                                                      ask: { [weak self] query in self?.openChat(sending: query) })
     private var isRunning = false
@@ -31,16 +42,26 @@ import SwiftUI
     private var cachedHasKey: Bool?
     private var secretObserver: (any NSObjectProtocol)?
 
-    public init(context: AppContext) {
+    public convenience init(context: AppContext) {
+        self.init(context: context, client: AnthropicClient(secrets: context.secrets),
+                  reader: AXFocusedElementReader(), scheduler: RunLoopScheduler())
+    }
+
+    init(context: AppContext, client: AnthropicClient, reader: any FocusedElementReading, scheduler: any OneShotScheduling) {
         self.context = context
-        self.client = AnthropicClient(secrets: context.secrets)
+        self.client = client
+        self.reader = reader
+        self.scheduler = scheduler
         context.hotkeys.declare(
-            HotkeyDescriptor(id: Self.chatHotkey, title: "Claude chat", feature: .claude,
-                             defaultCombo: KeyCombo(keyCode: KeyCode.c, modifiers: [.control, .option, .command])),
+            HotkeyDescriptor(id: Self.invokeHotkey, title: "Claude: selection actions, or chat", feature: .claude,
+                             defaultCombo: KeyCombo(keyCode: KeyCode.a, modifiers: [.control, .option])),
+            handler: { [weak self] in self?.invoke() })
+        context.hotkeys.declare(
+            HotkeyDescriptor(id: Self.chatHotkey, title: "Claude chat", feature: .claude, defaultCombo: nil),
             handler: { [weak self] in self?.toggleChat() })
         context.hotkeys.declare(
             HotkeyDescriptor(id: Self.selectionHotkey, title: "Claude actions on selected text", feature: .claude,
-                             defaultCombo: KeyCombo(keyCode: KeyCode.a, modifiers: [.control, .option, .command])),
+                             defaultCombo: nil),
             handler: { [weak self] in self?.showSelectionActions() })
     }
 
@@ -52,10 +73,12 @@ import SwiftUI
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.cachedHasKey = nil }
         }
+        registerVerbs()
     }
 
     public func stop() {
         isRunning = false
+        context.verbs.unregisterAll(for: .claude)
         if let secretObserver { NotificationCenter.default.removeObserver(secretObserver) }
         secretObserver = nil
         cachedHasKey = nil
@@ -103,6 +126,33 @@ import SwiftUI
         return present
     }
 
+    // MARK: The one key (2.5)
+
+    var isChatVisible: Bool { chatPanel?.isVisible ?? false }
+    var isSelectionVisible: Bool { selectionPanel?.isVisible ?? false }
+
+    /// ⌃⌥A. In order: a visible chat or popover closes (the key toggles); otherwise the focused
+    /// element's selection is read through Accessibility (never the ⌘C fallback) and decides
+    /// between the popover at the mouse and chat. See `SelectionProbe` for the rules.
+    func invoke() {
+        guard isRunning else { return }
+        if isChatVisible || isSelectionVisible {
+            chatPanel?.close()
+            selectionPanel?.close()
+            return
+        }
+        selectionTask?.cancel()
+        switch SelectionProbe.classify(reader) {
+        case .selection(let text):
+            let element = (reader as? AXFocusedElementReader)?.element
+            presentSelection(.success(CapturedSelection(text: text, source: .accessibility, element: element,
+                                                        targetApp: NSWorkspace.shared.frontmostApplication)))
+        case .chat(let reason):
+            openChat()
+            if reason.offersSelectionChip { chatModel?.offerSelectionChip() }
+        }
+    }
+
     // MARK: Chat panel
 
     func toggleChat() {
@@ -123,11 +173,13 @@ import SwiftUI
             panel = existingPanel
         } else {
             model = ChatModel(engine: ChatEngine(client: client, toolBox: ToolBox(context: context)),
-                              context: context, model: defaultModel)
+                              context: context, model: defaultModel, scheduler: scheduler)
+            model.onUseSelection = { [weak self] in self?.useSelectedTextFromChat() }
             panel = FloatingPanel(size: NSSize(width: 460, height: 580), resizable: true, titled: false)
             panel.closesOnResignKey = false
             panel.minSize = NSSize(width: 360, height: 320)
-            panel.setContent(ChatView(model: model, close: { [weak panel] in panel?.close() }))
+            panel.setContent(ChatView(model: model, hud: context.hud, close: { [weak panel] in panel?.close() }))
+            panel.onClose = { [weak model] in model?.hideSelectionChip() }
             chatModel = model
             chatPanel = panel
             panel.show(.centeredOnMouseScreen)
@@ -138,6 +190,20 @@ import SwiftUI
             if model.isBusy { model.stop() }
             model.send(text: query)
         }
+    }
+
+    /// The chip's action: the explicit v1 path (copy fallback when the setting is on). The chat
+    /// panel steps aside so the app that holds the selection is the one the keystroke reaches.
+    private func useSelectedTextFromChat() {
+        chatPanel?.close()
+        showSelectionActions()
+    }
+
+    /// "Open in chat" in the popover: the selection arrives as a quoted block in the input.
+    func openChatQuoting(_ text: String) {
+        selectionPanel?.close()
+        openChat()
+        chatModel?.insertQuotedSelection(text)
     }
 
     // MARK: Selection actions
@@ -154,7 +220,7 @@ import SwiftUI
         }
     }
 
-    private func presentSelection(_ captured: Result<CapturedSelection, SelectionFailure>) {
+    func presentSelection(_ captured: Result<CapturedSelection, SelectionFailure>) {
         let model: SelectionModel
         let panel: FloatingPanel
         if let m = selectionModel, let p = selectionPanel {
@@ -163,14 +229,45 @@ import SwiftUI
         } else {
             model = SelectionModel(client: client, context: context, defaultModel: { [weak self] in self?.defaultModel ?? .opus })
             panel = FloatingPanel(size: NSSize(width: 420, height: 200))
-            panel.setContent(SelectionView(model: model))
+            panel.setContent(SelectionView(model: model, hud: context.hud))
             panel.onClose = { [weak model] in model?.cancelAll() }
             model.closePanel = { [weak panel] in panel?.close() }
+            model.openInChat = { [weak self] text in self?.openChatQuoting(text) }
             selectionModel = model
             selectionPanel = panel
         }
         model.load(captured, hasKey: hasKey())
         panel.show(.nearMouse)
+    }
+
+    // MARK: Verbs (3.7, 10B.3)
+
+    /// `claude.ask`: a templated prompt, the answer on the Island or as a notification. Outward:
+    /// the prompt leaves the Mac. Inside it every tool call asks for confirmation (see `AskRunner`).
+    private func registerVerbs() {
+        let outputs = AskOutput.allCases.map(\.rawValue)
+        let models = [ClaudeModel.haiku, ClaudeModel.opus].map { $0.displayName.lowercased() }
+        context.verbs.register(Verb(
+            id: Self.askVerbID, title: "Ask Claude", feature: .claude,
+            parameters: [
+                VerbParameter(name: "prompt", title: "Prompt", kind: .text),
+                VerbParameter(name: "output", title: "Show the answer", kind: .choice(outputs), isRequired: false),
+                VerbParameter(name: "model", title: "Model", kind: .choice(models), isRequired: false),
+            ],
+            effect: .outward,
+            describe: { params in
+                let prompt = AskRunner.shortened(params["prompt"]?.text ?? "")
+                let model = params["model"]?.choice ?? "haiku"
+                let output = AskOutput(rawValue: params["output"]?.choice ?? "") ?? .island
+                return "Send \"\(prompt)\" to Claude (\(model)) and show the answer \(output == .island ? "on the Island" : "as a notification")."
+            },
+            run: { [weak self] params, _ in
+                guard let self, self.isRunning else { return .failed("feature is off") }
+                let model: ClaudeModel = params["model"]?.choice == "opus" ? .opus : .haiku
+                let output = AskOutput(rawValue: params["output"]?.choice ?? "") ?? .island
+                let runner = AskRunner(client: self.client, context: self.context)
+                return await runner.run(prompt: params["prompt"]?.text ?? "", model: model, output: output)
+            }))
     }
 }
 
@@ -223,6 +320,10 @@ struct ClaudeSettingsView: View {
     let settings: any SettingsStoring
     let permissions: any PermissionChecking
     @State private var screenRecording = false
+    @State private var accessibility = false
+
+    /// What leaves the Mac, as the settings pane lists it (and the shell's "What leaves the Mac").
+    static let whatLeavesTheMac = "Sent to Anthropic only when you act: your messages, the selected text for a selection action, a screenshot when you tick its box, tool results. When you ask about this Mac, a snapshot of its sensor readings (battery, temperatures, CPU, memory, storage, display, network and similar) goes with that answer; serial numbers, the Wi-Fi name and addresses never do. Clipboard text, Shortcuts, notes and opening apps or scripts ask first."
 
     var body: some View {
         Form {
@@ -230,11 +331,18 @@ struct ClaudeSettingsView: View {
                 Text(screenRecording ? "Available" : "Needs Screen Recording permission")
                     .foregroundStyle(screenRecording ? Color.secondary : Color.orange)
             }
-            Text("Sent to Anthropic only when you act: your messages, the selected text for a selection action, a screenshot when you tick its box, tool results. Clipboard text, Shortcuts, notes and opening apps or scripts ask first.")
+            LabeledContent("Selection actions") {
+                Text(accessibility ? "Available" : "Needs Accessibility; chat works without it")
+                    .foregroundStyle(accessibility ? Color.secondary : Color.orange)
+            }
+            Text("One key does both: press ⌃⌥A with text selected for the selection actions, or with nothing selected for chat. In apps that do not expose their selection, chat opens with a \"Use selected text\" chip.")
+                .font(.caption).foregroundStyle(.secondary)
+            Text(Self.whatLeavesTheMac)
                 .font(.caption).foregroundStyle(.secondary)
         }
         .onAppear {
             screenRecording = permissions.status(.screenRecording) == .granted
+            accessibility = permissions.status(.accessibility) == .granted
         }
     }
 }
