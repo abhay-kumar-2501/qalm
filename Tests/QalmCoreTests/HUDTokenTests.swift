@@ -1,25 +1,53 @@
+import AppKit
 import Foundation
 import SwiftUI
 import Testing
 @testable import QalmCore
 
 @Suite struct HUDContrastTests {
-    /// Spec 5.9 item 1: every text token on every surface token is at least 4.5:1.
-    @Test func everyTextTokenMeetsAAOnEverySurface() {
-        for surface in HUDHex.surfaces {
-            for text in HUDHex.texts {
-                let ratio = HUDHex.contrast(text.hex, surface.hex)
-                #expect(ratio >= 4.5, "\(text.name) on \(surface.name): \(ratio)")
+    /// Spec 5.9 item 1: every text and state token on every surface token, in both palettes.
+    @Test func everyTextTokenMeetsAAOnEverySurfaceInBothAppearances() {
+        for dark in [false, true] {
+            for surface in HUDHex.surfaces(dark: dark) {
+                for text in HUDHex.texts(dark: dark) {
+                    let ratio = HUDHex.contrast(text.hex, surface.hex)
+                    #expect(ratio >= 4.5, "\(dark ? "dark" : "light") \(text.name) on \(surface.name): \(ratio)")
+                }
             }
         }
     }
 
-    @Test func publishedRatiosAgainstPanel() {
-        func ratio(_ hex: UInt32) -> Double { (HUDHex.contrast(hex, HUDHex.panel) * 10).rounded() / 10 }
-        #expect(ratio(HUDHex.textPrimary) == 16.8)
-        #expect(ratio(HUDHex.textSecondary) == 8.6)
-        #expect(ratio(HUDHex.textTertiary) == 5.3)
+    /// `brand` (sage) is for the mark and large fills, never text: 3:1 is enough.
+    @Test func brandMeetsGraphicContrast() {
+        for dark in [false, true] {
+            for surface in HUDHex.surfaces(dark: dark) where surface.name != "void" {
+                let ratio = HUDHex.contrast(HUDHex.palette(dark: dark).brand, surface.hex)
+                #expect(ratio >= 3, "\(dark ? "dark" : "light") brand on \(surface.name): \(ratio)")
+            }
+        }
+    }
+
+    @Test func filledButtonTextMeetsAA() {
+        let light = HUDTheme.current.palette, dark = HUDTheme.current.darkPalette
+        #expect(HUDHex.contrast(light.raised, light.accent) >= 4.5)
+        #expect(HUDHex.contrast(dark.canvas, dark.accent) >= 4.5)
+    }
+
+    @Test func publishedRatios() {
+        func r(_ a: UInt32, _ b: UInt32) -> Double { (HUDHex.contrast(a, b) * 100).rounded() / 100 }
+        let l = HUDTheme.current.palette, d = HUDTheme.current.darkPalette
+        #expect(r(l.textPrimary, l.canvas) == 13.83)
+        #expect(r(l.textTertiary, l.inset) == 4.63)
+        #expect(r(l.accent, l.raised) == 5.97)
+        #expect(r(d.textPrimary, d.canvas) == 15.55)
+        #expect(r(d.textTertiary, d.raised) == 4.82)
         #expect(HUDHex.contrast(0xFFFFFF, 0x000000) > 20.9)
+    }
+
+    @Test func bothPalettesAreDistinctAndTheIslandIsVoid() {
+        #expect(HUDHex.palette(dark: false) != HUDHex.palette(dark: true))
+        #expect(HUDHex.palette(dark: false).void == 0x000000 && HUDHex.palette(dark: true).void == 0x000000)
+        #expect(HUDHex.panel == 0xF8FAF9 && HUDHex.palette(dark: true).panel == 0x141D1C)
     }
 
     @Test func stateGlyphsCarryStateWithoutColour() {
@@ -33,10 +61,13 @@ import Testing
 @Suite struct HUDMotionTests {
     let reduced = HUDAccessibility(reduceMotion: true)
 
-    /// Spec 5.9 item 3: with Reduce Motion no view runs a spring.
+    /// Spec 5.9 item 3: with Reduce Motion no view runs a spring, a ripple or a breath.
     @Test func reduceMotionTurnsEverythingIntoFade() {
         for kind in HUDMotion.Kind.allCases {
             #expect(HUDMotion.resolved(kind, for: reduced) == HUDMotion.fade)
+        }
+        for kind in HUDMotion.BreathKind.allCases {
+            #expect(HUDMotion.breath(kind, for: reduced).count == 0)
         }
         #expect(HUDMotion.bootDelay(row: 5, for: reduced) == 0)
         #expect(!HUDMotion.allowsDecorativeMotion(reduced))
@@ -47,35 +78,76 @@ import Testing
         #expect(HUDMotion.resolved(.snap, for: .standard) == HUDMotion.snap)
         #expect(HUDMotion.resolved(.island, for: .standard) == HUDMotion.island)
         #expect(HUDMotion.resolved(.sweep, for: .standard) == HUDMotion.sweep)
+        #expect(HUDMotion.resolved(.appear, for: .standard) == HUDMotion.appear)
         #expect(HUDMotion.bootDelay(row: 0, for: .standard) == 0)
-        #expect(abs(HUDMotion.bootDelay(row: 3, for: .standard) - 0.06) < 1e-9)
+        #expect(abs(HUDMotion.bootDelay(row: 3, for: .standard) - 0.072) < 1e-9)
         #expect(HUDMotion.bootDelay(row: 50, for: .standard) == HUDMotion.bootStaggerCap)
         #expect(HUDMotion.pulseCount(for: .standard) == 2)
+    }
+
+    /// Spec 5.9 item 10: a breath group is finite (at most six), shallower each cycle, and ends
+    /// within a minute at the resting rate.
+    @Test func breathGroupsAreFiniteAndSettle() {
+        for kind in HUDMotion.BreathKind.allCases {
+            let g = HUDMotion.breath(kind, for: .standard)
+            #expect(g.count >= 1 && g.count <= 6)
+            #expect(g.cycle >= 6)   // never faster than 10 breaths a minute
+            #expect(g.amplitude(1) < g.amplitude(0))
+        }
+        #expect(HUDMotion.breath(.resting, for: .standard).duration <= 60)
+        #expect(BreathGroup(cycle: 10, inhale: 0.4, count: 99, decay: 0.8).count == 6)
+        let schedule = HUDMotion.breath(.resting, for: .standard).opacitySchedule(low: HUDMotion.breathLow)
+        #expect(schedule.count == 12)
+        #expect(abs(schedule.map(\.duration).reduce(0, +) - 60) < 1e-9)
+        #expect(schedule.last?.value == 1)   // ends lit
+        #expect(abs(schedule[0].value - 0.72) < 1e-9 && schedule[2].value > schedule[0].value)
+    }
+
+    @Test func noRepeatForeverAnywhere() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/QalmCore/UI/HUD")
+        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+        for file in files where file.pathExtension == "swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            let code = text.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+            #expect(!code.contains { $0.contains("repeatForever") }, "\(file.lastPathComponent)")
+        }
     }
 }
 
 @Suite struct HUDRenderingTests {
-    @Test func increaseContrastRemovesGlowGridAndScanlines() {
-        let r = HUDRendering(accessibility: HUDAccessibility(increaseContrast: true))
-        #expect(!r.showsGlow && !r.showsGrid && !r.showsScanlines && r.opaqueBackground)
+    @Test func cockpitTextureIsGone() {
+        for r in [HUDRendering.standard, HUDRendering(accessibility: HUDAccessibility(increaseContrast: true))] {
+            #expect(!r.showsGlow && !r.showsGrid && !r.showsScanlines)
+        }
+        #expect(HUDMetrics.glowOpacity == 0 && HUDMetrics.scanlineOpacity == 0 && HUDMetrics.bracket == 0
+                && HUDMetrics.backgroundGrid == 0)
+        #expect(HUDGridBackground.lines(length: 100).isEmpty)
     }
 
-    @Test func reduceTransparencyRemovesScanlinesOnly() {
-        let r = HUDRendering(accessibility: HUDAccessibility(reduceTransparency: true))
-        #expect(r.showsGlow && r.showsGrid && !r.showsScanlines && r.opaqueBackground)
+    @Test func increaseContrastAndReduceTransparencyMakeAnOpaquePanel() {
+        #expect(HUDRendering(accessibility: HUDAccessibility(increaseContrast: true)).opaqueBackground)
+        #expect(HUDRendering(accessibility: HUDAccessibility(reduceTransparency: true)).opaqueBackground)
+        #expect(!HUDRendering.standard.opaqueBackground)
     }
 
-    @Test func settingsSwitchLayersOff() {
-        let r = HUDRendering(glowSetting: false, gridSetting: false, scanlinesSetting: false)
-        #expect(!r.showsGlow && !r.showsGrid && !r.showsScanlines && !r.opaqueBackground)
-        #expect(HUDRendering.standard.showsGlow)
+    @Test func rippleAndBreathingFollowSettingsAndReduceMotion() {
+        #expect(HUDRendering.standard.showsRipple && HUDRendering.standard.breathes)
+        #expect(!HUDRendering(rippleSetting: false).showsRipple)
+        #expect(!HUDRendering(breathingSetting: false).breathes)
+        let reduced = HUDRendering(accessibility: HUDAccessibility(reduceMotion: true))
+        #expect(!reduced.showsRipple && !reduced.breathes)
     }
 
     @Test func hcTokensUnderIncreaseContrast() {
         let hc = HUDAccessibility(increaseContrast: true)
-        #expect(HUDColor.line(hc) == HUDColor.hcLine)
-        #expect(HUDColor.line(.standard) == HUDColor.lineStrong)
-        #expect(HUDColor.secondaryText(hc) == HUDColor.hcTextSecondary)
+        for dark in [false, true] {
+            let q = HUDHex.palette(dark: dark)
+            #expect(hex(HUDColor.line(hc), dark: dark) == q.hcLine)
+            #expect(hex(HUDColor.line(.standard), dark: dark) == q.lineStrong)
+            #expect(hex(HUDColor.secondaryText(hc), dark: dark) == q.hcTextSecondary)
+        }
+        #expect(HUDMetrics.focusRing(hc) == 3 && HUDMetrics.focusRing(.standard) == 2)
     }
 
     @MainActor @Test func environmentFollowsFlagsAndSettings() {
@@ -88,8 +160,8 @@ import Testing
         flags.reduceMotion = true
         env.refresh()
         #expect(env.accessibility.reduceMotion)
-        settings.set(.appearanceGlow, false)
-        #expect(!env.rendering.showsGlow)
+        settings.set(.appearanceRipple, false)
+        #expect(!env.rendering.rippleSetting)
         env.refresh()   // unchanged: no notification
         #expect(seen.count == 2)
         _ = token

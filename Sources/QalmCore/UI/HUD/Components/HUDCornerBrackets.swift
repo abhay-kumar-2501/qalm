@@ -47,8 +47,8 @@ public struct HUDCornerBracketShape: Shape {
     }
 }
 
-/// Corner brackets (spec 5.5): fill the parent, 1 pt, `HUDColor.line`; `focused` turns them accent
-/// and adds the centre ticks. Decorative: hidden from VoiceOver, never intercepts clicks.
+/// Corner brackets: not drawn in the qalm look (theme `bracket` is 0); kept so call sites compile.
+/// Draws only if a theme sets a bracket length.
 public struct HUDCornerBrackets: View {
     public var focused: Bool
     public var inset: CGFloat
@@ -59,11 +59,13 @@ public struct HUDCornerBrackets: View {
         self.inset = inset
     }
 
-    public var body: some View {
-        HUDCornerBracketShape(focused: focused, inset: inset)
-            .stroke(focused ? HUDColor.accent : HUDColor.line(rendering.accessibility),
-                    style: StrokeStyle(lineWidth: HUDMetrics.hairline, lineCap: .square, lineJoin: .miter))
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+    @ViewBuilder public var body: some View {
+        if HUDMetrics.bracket > 0 {
+            HUDCornerBracketShape(focused: focused, inset: inset)
+                .stroke(focused ? HUDColor.accent : HUDColor.line(rendering.accessibility),
+                        style: StrokeStyle(lineWidth: HUDMetrics.hairline, lineCap: .square, lineJoin: .miter))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 }
