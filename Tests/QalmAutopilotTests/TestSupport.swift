@@ -300,7 +300,7 @@ struct FakeCapture: WindowCapturing {
 // MARK: - Engine harness
 
 @MainActor final class Harness {
-    let dir = TempDir()
+    let dir: TempDir
     let settings = InMemorySettings()
     let notices = RecordingNoticePresenter()
     let registry = AutopilotToolRegistry()
@@ -316,8 +316,12 @@ struct FakeCapture: WindowCapturing {
 
     /// `courtesyTimeout` defaults to never: a test that is not about the timeout must not depend
     /// on how many one-second courtesy waits (scaled to 10 ms here) run before it looks.
+    /// `dir` lets a second harness open the same task folders (a relaunch); `writeProbe` sees
+    /// every checkpoint write and write-ahead point.
     init(model: TestModel, tools: [any AutopilotTool] = [], screenRecording: Bool = true,
-         courtesyTimeout: TimeInterval = .infinity) {
+         courtesyTimeout: TimeInterval = .infinity, dir: TempDir = TempDir(),
+         writeProbe: (@Sendable (String) -> Void)? = nil, models: (any AutopilotModel)? = nil) {
+        self.dir = dir
         self.model = model
         roots = dir.folder("Root")
         settings.set(.autopilotAllowedRoots, [roots.path])
@@ -326,9 +330,9 @@ struct FakeCapture: WindowCapturing {
             registry.register(tool)
             (tool as? FakeTool)?.changes.add(changes)
         }
-        let store = AuditStore(root: dir.folder("tasks"), trash: fakeTrash(dir))
+        let store = AuditStore(root: dir.folder("tasks"), trash: fakeTrash(dir), writeProbe: writeProbe)
         engine = AutopilotEngine(environment: AutopilotEnvironment(
-            model: model, tools: registry, settings: settings, notices: notices, ax: ax, capture: FakeCapture(),
+            model: models ?? model, tools: registry, settings: settings, notices: notices, ax: ax, capture: FakeCapture(),
             screenRecordingGranted: { screenRecording },
             frontmostApp: { [weak self] in self?.frontmost },
             auditStore: store,

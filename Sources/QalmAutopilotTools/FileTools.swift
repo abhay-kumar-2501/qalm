@@ -200,6 +200,8 @@ struct FilesMakeFolderTool: AutopilotTool {
     let description = "Create folders (with missing parents) inside the allowed folders. A folder that exists is left alone."
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.localReversible
+    /// Creating a folder that exists leaves it alone: safe to run again (PRD 4.9 rule 3).
+    let idempotency = ToolIdempotency.idempotent
     var inputSchema: JSON { Schema.object([("paths", Schema.array(of: ["type": "string"], "Absolute paths of the folders."))]) }
 
     func effect(for input: JSON) -> ToolEffect {
@@ -234,8 +236,10 @@ struct FilesMakeFolderTool: AutopilotTool {
                 cursor = cursor.deletingLastPathComponent()
             }
             do {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                for url in missing { scope.journal.record(.created(url)) }
+                // Write-ahead (PRD 4.9): each folder's inverse is journaled before it is created.
+                for url in missing {
+                    try scope.journal.journaled(.created(url)) { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false) }
+                }
                 created.append(folder.path)
             } catch {
                 failed.append(["path": .string(raw), "error": .string(error.localizedDescription)])
@@ -299,8 +303,7 @@ struct FilesMoveTool: AutopilotTool {
             do {
                 try ensureFolder(folder, journal: scope.journal)
                 let target = UniqueName.url(for: folder.appendingPathComponent(source.lastPathComponent))
-                try FileManager.default.moveItem(at: source, to: target)
-                scope.journal.record(.moved(from: source, to: target))
+                try scope.journal.journaled(.moved(from: source, to: target)) { try FileManager.default.moveItem(at: source, to: target) }
                 moved.append(["from": .string(source.path), "to": .string(target.path)])
             } catch {
                 failed.append(["source": .string(source.path), "error": .string(error.localizedDescription)])
@@ -311,7 +314,7 @@ struct FilesMoveTool: AutopilotTool {
     }
 }
 
-/// Creates `folder` and its missing parents, journaling each one created.
+/// Creates `folder` and its missing parents, journaling each one before it is created.
 private func ensureFolder(_ folder: URL, journal: any UndoJournaling) throws {
     var missing: [URL] = []
     var cursor = folder
@@ -319,9 +322,9 @@ private func ensureFolder(_ folder: URL, journal: any UndoJournaling) throws {
         missing.insert(cursor, at: 0)
         cursor = cursor.deletingLastPathComponent()
     }
-    guard !missing.isEmpty else { return }
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    for url in missing { journal.record(.created(url)) }
+    for url in missing {
+        try journal.journaled(.created(url)) { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false) }
+    }
 }
 
 struct FilesRenameTool: AutopilotTool {
@@ -377,8 +380,7 @@ struct FilesRenameTool: AutopilotTool {
             }
             let target = UniqueName.url(for: source.deletingLastPathComponent().appendingPathComponent(newName))
             do {
-                try FileManager.default.moveItem(at: source, to: target)
-                scope.journal.record(.renamed(from: source, to: target))
+                try scope.journal.journaled(.renamed(from: source, to: target)) { try FileManager.default.moveItem(at: source, to: target) }
                 renamed.append(["from": .string(source.path), "to": .string(target.path)])
             } catch {
                 failed.append(["path": .string(source.path), "error": .string(error.localizedDescription)])
@@ -429,8 +431,7 @@ struct FilesCopyTool: AutopilotTool {
             do {
                 try ensureFolder(folder, journal: scope.journal)
                 let target = UniqueName.url(for: folder.appendingPathComponent(source.lastPathComponent))
-                try FileManager.default.copyItem(at: source, to: target)
-                scope.journal.record(.created(target))
+                try scope.journal.journaled(.created(target)) { try FileManager.default.copyItem(at: source, to: target) }
                 copied.append(["from": .string(source.path), "to": .string(target.path)])
             } catch {
                 failed.append(["source": .string(source.path), "error": .string(error.localizedDescription)])

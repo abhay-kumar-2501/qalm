@@ -27,6 +27,21 @@ import QalmCore
     var heldConditions: [Int: [Postcondition]] = [:]
     /// The step conversation running now.
     var conversation: StepConversation?
+    /// What the user submitted (PRD 3), kept in `task.json`.
+    var submission: AutopilotSubmission
+    /// Per step id: the journal length when its conversation opened (a resumed step keeps the
+    /// original, so a rollback undoes the whole step).
+    var journalStart: [Int: Int] = [:]
+    /// Per step id: conversations opened so far.
+    var conversationCount: [Int: Int] = [:]
+    /// Standing grants that let calls run without asking (P2; empty until grants exist).
+    var grantsUsed: [AutonomyGrant] = []
+    /// Where a resumed task picks up (PRD 4.9), consumed by the first step it runs.
+    var resume: ResumePoint?
+    /// The one interruption notification was shown.
+    var resumeNotified = false
+    /// Changing calls so far, for idempotency keys.
+    var intentSeq = 0
     /// The user's answers to the planner's clarifications.
     var clarifications: [String] = []
     var replans = 0
@@ -64,6 +79,7 @@ import QalmCore
          maxRounds: Int, maxActiveSeconds: Double, maxUSD: Double) {
         self.id = id
         self.snapshot = AutopilotTaskSnapshot(id: id, instruction: instruction)
+        self.submission = AutopilotSubmission(instruction: instruction)
         self.journal = journal
         self.log = log
         self.taint = TaintTracker(instruction: instruction)
@@ -115,6 +131,12 @@ enum CallOutcome {
     let allowance: Int
     /// Journal entries before the step: a failed post-condition undoes everything after.
     let journalStart: Int
+    /// 1 for the step's first conversation; a resumed step opens the next (PRD 4.9 rule 4).
+    let attempt: Int
+    /// Opened by a resume.
+    let resumed: Bool
+    /// Messages already appended to `steps/<n>/conversation.jsonl`.
+    var persisted = 0
 
     var actions = 0
     var turns = 0
@@ -133,7 +155,9 @@ enum CallOutcome {
     var end: End?
 
     init(index: Int, stepID: Int, toolset: String, tools: [JSON], offered: Set<String>, brief: String,
-         allowance: Int, journalStart: Int) {
+         allowance: Int, journalStart: Int, attempt: Int = 1, resumed: Bool = false) {
+        self.attempt = attempt
+        self.resumed = resumed
         self.index = index
         self.stepID = stepID
         self.toolset = toolset
