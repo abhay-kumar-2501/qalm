@@ -69,40 +69,6 @@ struct IslandBatteryRing: View {
     }
 }
 
-/// The idle core-bars glyph: ten thin vertical bars, 10 pt tall, one per core (the first ten).
-/// Core has no `HUDCoreBars` yet, so the Island draws its own from the tokens.
-struct IslandCoreBars: View {
-    let loads: [Double]
-    static let barWidth: CGFloat = 2
-    static let gap: CGFloat = 1
-    @Environment(\.hudRendering) private var rendering
-
-    static func heights(_ loads: [Double], count: Int = IslandConstants.coreBarCount,
-                        height: CGFloat = IslandConstants.coreBarHeight) -> [CGFloat] {
-        (0..<count).map { index in
-            guard index < loads.count, loads[index].isFinite else { return 0 }
-            return CGFloat(min(max(loads[index], 0), 100) / 100) * height
-        }
-    }
-
-    var body: some View {
-        let height = IslandConstants.coreBarHeight
-        HStack(alignment: .bottom, spacing: Self.gap) {
-            ForEach(Array(Self.heights(loads).enumerated()), id: \.offset) { _, barHeight in
-                ZStack(alignment: .bottom) {
-                    Rectangle().fill(HUDColor.divider(rendering.accessibility))
-                    Rectangle().fill(HUDColor.accent).frame(height: max(barHeight, 1))
-                }
-                .frame(width: Self.barWidth, height: height)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("CPU cores")
-        .accessibilityValue(loads.isEmpty ? "unknown"
-                            : "average \(Int((loads.reduce(0, +) / Double(loads.count)).rounded())) percent")
-    }
-}
-
 /// A collapsed readout: text, level bar, countdown, stopwatch. Countdowns use
 /// `Text(timerInterval:)` and `Text(_:style: .timer)`, which the system updates without an app timer.
 struct IslandReadoutView: View {
@@ -162,7 +128,8 @@ struct IslandIdleGlyphView: View {
     var body: some View {
         switch glyph {
         case .battery: IslandBatteryRing(percent: content.batteryPercent, charging: content.isCharging)
-        case .coreBars: IslandCoreBars(loads: content.coreLoads)
+        case .coreBars:
+            HUDCoreBars(loads: content.coreLoads, maxBars: IslandConstants.coreBarCount, style: .compact)
         case .none: EmptyView()
         }
     }
