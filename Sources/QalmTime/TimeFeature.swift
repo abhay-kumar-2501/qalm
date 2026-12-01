@@ -11,6 +11,7 @@ import SwiftUI
     public static let id: FeatureID = .time
     private let context: AppContext
     let controller: TimeController
+    private lazy var provider = TimeCommandProvider(controller: controller)
 
     public convenience init(context: AppContext) {
         self.init(context: context, dependencies: .live())
@@ -24,7 +25,7 @@ import SwiftUI
     public func start() { controller.start() }
     public func stop() { controller.stop() }
 
-    public var commandProviders: [any CommandProvider] { [] }
+    public var commandProviders: [any CommandProvider] { [provider] }
 
     public func makeSettingsView() -> AnyView? { nil }
 
