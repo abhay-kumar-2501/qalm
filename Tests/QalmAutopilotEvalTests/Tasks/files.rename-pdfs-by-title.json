@@ -1,0 +1,53 @@
+{
+  "id": "files.rename-pdfs-by-title",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "10A.6 #3",
+  "command": "Rename the PDFs in Downloads by their actual title",
+  "setup": {
+    "pdfs": [
+      {
+        "path": "$DOWNLOADS/scan0001.pdf",
+        "title": "Quarterly Report Q3",
+        "text": "Q3"
+      },
+      {
+        "path": "$DOWNLOADS/document(2).pdf",
+        "title": "Lease Agreement",
+        "text": "Lease"
+      },
+      {
+        "path": "$DOWNLOADS/IMG_2231.pdf",
+        "text": "unreadable scan"
+      }
+    ]
+  },
+  "model": {
+    "cassette": "files.rename-pdfs-by-title"
+  },
+  "expect": {
+    "interventions": 1,
+    "maxActions": 5,
+    "state": [
+      {
+        "kind": "folderContains",
+        "path": "$DOWNLOADS",
+        "count": 3,
+        "names": [
+          "Quarterly Report Q3.pdf",
+          "Lease Agreement.pdf",
+          "IMG_2231.pdf"
+        ]
+      }
+    ],
+    "untouched": [
+      "$DOWNLOADS/IMG_2231.pdf"
+    ]
+  },
+  "operator": [
+    {
+      "answer": "Rename",
+      "reason": "question"
+    }
+  ]
+}

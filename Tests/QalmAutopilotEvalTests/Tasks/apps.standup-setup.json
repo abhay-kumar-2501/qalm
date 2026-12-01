@@ -1,0 +1,62 @@
+{
+  "id": "apps.standup-setup",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "10A.6 #5",
+  "command": "Open my standup setup: the editor on project X, Terminal, and the team doc",
+  "setup": {
+    "folders": [
+      "$DOCUMENTS/ProjectX"
+    ],
+    "files": [
+      {
+        "path": "$DOCUMENTS/ProjectX/README.md",
+        "text": "Project X"
+      }
+    ],
+    "places": [
+      {
+        "name": "project X",
+        "kind": "folder",
+        "target": "$DOCUMENTS/ProjectX"
+      },
+      {
+        "name": "the team doc",
+        "kind": "url",
+        "target": "https://docs.example.com/team-standup"
+      }
+    ],
+    "appAccess": {
+      "com.microsoft.VSCode": "act",
+      "com.apple.Terminal": "act"
+    }
+  },
+  "model": {
+    "cassette": "apps.standup-setup"
+  },
+  "expect": {
+    "interventions": 0,
+    "maxActions": 4,
+    "state": [
+      {
+        "kind": "opened",
+        "what": "document",
+        "contains": "$DOCUMENTS/ProjectX with com.microsoft.VSCode"
+      },
+      {
+        "kind": "opened",
+        "what": "app",
+        "contains": "com.apple.Terminal"
+      },
+      {
+        "kind": "opened",
+        "what": "url",
+        "contains": "docs.example.com/team-standup"
+      },
+      {
+        "kind": "openedCount",
+        "count": 3
+      }
+    ]
+  }
+}

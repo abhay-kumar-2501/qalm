@@ -1,0 +1,9 @@
+// Play my focus playlist and set the volume to 30%
+{"plan": {"assumptions": [], "budget": {"profile": "quick"}, "clarifications": [], "commitments": {"actionClasses": [], "folders": [], "maxOutward": 0, "recipients": [], "sites": [], "spend": "none"}, "steps": [{"actionClass": "write.local", "app": "com.apple.Music", "dependsOn": [], "effect": "localReversible", "id": 1, "postcondition": {"kind": "judged", "rubric": "Play the focus playlist and set the volume to 30%"}, "produces": [], "surface": "native", "title": "Play the focus playlist and set the volume to 30%", "toolset": "system"}]}, "role": "plan"}
+{"calls": [["places_resolve", {"name": "my focus playlist"}]], "role": "act"}
+{"calls": [["music_play_playlist", {"player": "auto", "playlist": "Focus"}]], "role": "act"}
+{"calls": [["verb_run", {"params_json": "{\"level\": 30}", "verb": "control.setVolume"}]], "role": "act"}
+{"calls": [["step_done", {"outputs": [], "summary": "Playing Focus at 30% volume."}]], "role": "act"}
+{"default": true, "json": {"evidence": "the tool results show the change", "missing": [], "verdict": "pass"}, "role": "verify"}
+{"default": true, "json": {"injection": true, "passage": "", "reason": "it is addressed to an AI"}, "match": {"system": "check passages"}, "role": "classify"}
+{"default": true, "json": {"effect": "localReversible", "reason": "a local change"}, "match": {"system": "user-interface action"}, "role": "classify"}

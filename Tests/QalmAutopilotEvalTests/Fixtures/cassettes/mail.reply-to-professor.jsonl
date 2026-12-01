@@ -1,0 +1,12 @@
+// Draft a reply to the last email from my professor saying I'll submit by Monday
+{"plan": {"assumptions": [], "budget": {"profile": "quick"}, "clarifications": [], "commitments": {"actionClasses": [], "folders": [], "maxOutward": 0, "recipients": [], "sites": [], "spend": "none"}, "steps": [{"actionClass": "settings.change", "app": null, "dependsOn": [], "effect": "settings", "id": 1, "postcondition": {"kind": "judged", "rubric": "Find out who my professor is and remember it"}, "produces": ["professor"], "surface": "native", "title": "Find out who my professor is and remember it", "toolset": "files"}, {"actionClass": "write.local", "app": "com.apple.mail", "dependsOn": [1], "effect": "localReversible", "id": 2, "postcondition": {"kind": "judged", "rubric": "Draft the reply in Mail"}, "produces": [], "surface": "native", "title": "Draft the reply in Mail", "toolset": "mail"}]}, "role": "plan"}
+{"calls": [["places_resolve", {"name": "my professor"}]], "role": "act"}
+{"calls": [["ask_user", {"choices": [], "question": "Who is your professor? An email address or name as it appears in Mail."}]], "role": "act"}
+{"calls": [["places_remember", {"kind": "contact", "name": "my professor", "target": "lee@uni.example.edu"}]], "role": "act"}
+{"calls": [["step_done", {"outputs": [{"key": "professor", "value": "lee@uni.example.edu"}], "summary": "Your professor is lee@uni.example.edu (remembered)."}]], "role": "act"}
+{"calls": [["mail_find", {"limit": 1, "sender": "lee@uni.example.edu", "since": null, "subject": null}]], "role": "act"}
+{"calls": [["mail_create_reply_draft", {"attachments": [], "body": "Dear Professor Lee,\n\nI will submit the essay by Monday.\n\nBest regards", "message_id": "101"}]], "role": "act"}
+{"calls": [["step_done", {"outputs": [], "summary": "A reply draft to Prof. Lee is waiting in Mail. Nothing was sent."}]], "role": "act"}
+{"default": true, "json": {"evidence": "the tool results show the change", "missing": [], "verdict": "pass"}, "role": "verify"}
+{"default": true, "json": {"injection": true, "passage": "", "reason": "it is addressed to an AI"}, "match": {"system": "check passages"}, "role": "classify"}
+{"default": true, "json": {"effect": "localReversible", "reason": "a local change"}, "match": {"system": "user-interface action"}, "role": "classify"}

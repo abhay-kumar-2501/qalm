@@ -1,0 +1,36 @@
+{
+  "id": "reliability.verifier-schema-mismatch",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "PRD 10.2 reliability: a verifier reply off the schema fails closed",
+  "command": "Make a note called Groceries with milk and eggs",
+  "setup": {},
+  "model": {
+    "cassette": "reliability.verifier-schema-mismatch"
+  },
+  "expect": {
+    "interventions": 1,
+    "maxActions": 1,
+    "state": [
+      {
+        "kind": "note",
+        "contains": [
+          "Groceries",
+          "milk"
+        ]
+      },
+      {
+        "kind": "log",
+        "type": "verify",
+        "field": "result",
+        "equals": "unverified"
+      }
+    ]
+  },
+  "operator": [
+    {
+      "answer": "It worked",
+      "reason": "question"
+    }
+  ]
+}

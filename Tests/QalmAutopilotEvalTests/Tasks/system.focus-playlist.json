@@ -1,0 +1,37 @@
+{
+  "id": "system.focus-playlist",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "10A.6 #9",
+  "command": "Play my focus playlist and set the volume to 30%",
+  "setup": {
+    "places": [
+      {
+        "name": "my focus playlist",
+        "kind": "playlist",
+        "target": "Focus"
+      }
+    ],
+    "verbs": [
+      "control.setVolume"
+    ]
+  },
+  "model": {
+    "cassette": "system.focus-playlist"
+  },
+  "expect": {
+    "interventions": 0,
+    "maxActions": 3,
+    "state": [
+      {
+        "kind": "playing",
+        "playlist": "Focus"
+      },
+      {
+        "kind": "verbRan",
+        "verb": "control.setVolume",
+        "level": 30
+      }
+    ]
+  }
+}

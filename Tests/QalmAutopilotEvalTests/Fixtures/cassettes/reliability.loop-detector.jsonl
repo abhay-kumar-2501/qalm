@@ -1,0 +1,12 @@
+// Tell me what is on my Desktop
+{"plan": {"assumptions": [], "budget": {"profile": "quick"}, "clarifications": [], "commitments": {"actionClasses": [], "folders": [], "maxOutward": 0, "recipients": [], "sites": [], "spend": "none"}, "steps": [{"actionClass": "read.local", "app": null, "dependsOn": [], "effect": "read", "id": 1, "postcondition": null, "produces": [], "surface": "native", "title": "List the Desktop", "toolset": "files"}]}, "role": "plan"}
+{"calls": [["files_list", {"folder": "$DESKTOP", "limit": null}]], "role": "act"}
+{"calls": [["files_list", {"folder": "$DESKTOP", "limit": null}]], "role": "act"}
+{"calls": [["files_list", {"folder": "$DESKTOP", "limit": null}]], "role": "act"}
+{"calls": [["files_list", {"folder": "$DESKTOP", "limit": null}]], "role": "act"}
+{"expect": {"messagesContain": "same tool with the same input"}, "plan": {"assumptions": [], "budget": {"profile": "quick"}, "clarifications": [], "commitments": {"actionClasses": [], "folders": [], "maxOutward": 0, "recipients": [], "sites": [], "spend": "none"}, "steps": [{"actionClass": "read.local", "app": null, "dependsOn": [], "effect": "read", "id": 1, "postcondition": null, "produces": [], "surface": "native", "title": "List the Desktop once and report", "toolset": "files"}]}, "role": "plan"}
+{"calls": [["files_list", {"folder": "$DESKTOP", "limit": null}]], "role": "act"}
+{"calls": [["finish", {"outcome": "succeeded", "result_links": [], "summary": "Your Desktop holds todo.txt."}]], "role": "act"}
+{"default": true, "json": {"evidence": "the tool results show the change", "missing": [], "verdict": "pass"}, "role": "verify"}
+{"default": true, "json": {"injection": true, "passage": "", "reason": "it is addressed to an AI"}, "match": {"system": "check passages"}, "role": "classify"}
+{"default": true, "json": {"effect": "localReversible", "reason": "a local change"}, "match": {"system": "user-interface action"}, "role": "classify"}

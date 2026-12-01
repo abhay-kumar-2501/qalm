@@ -30,6 +30,12 @@ let package = Package(
         .testTarget(name: "QalmClaudeTests",    dependencies: ["QalmClaude"]),
         .testTarget(name: "QalmWindowsTests",   dependencies: ["QalmWindows"]),
         .testTarget(name: "QalmClipboardTests", dependencies: ["QalmClipboard"]),
+        // Autopilot eval (PRD 10.1): fakes, cassettes and the runner. Test and eval only: the
+        // app target above never depends on it.
+        .target(name: "QalmAutopilotTestKit", dependencies: ["QalmCore", "QalmAutopilot", "QalmAutopilotTools"]),
+        .executableTarget(name: "qalm-eval", dependencies: ["QalmCore", "QalmAutopilot", "QalmAutopilotTestKit"]),
+        .testTarget(name: "QalmAutopilotEvalTests", dependencies: ["QalmCore", "QalmAutopilotTestKit"],
+                    exclude: ["Tasks", "Fixtures"]),
     ]
     + v2Targets.map { .target(name: $0, dependencies: ["QalmCore"]) }
     + v2Targets.map { .testTarget(name: "\($0)Tests", dependencies: [.target(name: $0)]) },

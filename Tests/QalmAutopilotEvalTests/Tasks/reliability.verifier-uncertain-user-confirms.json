@@ -1,0 +1,37 @@
+{
+  "id": "reliability.verifier-uncertain-user-confirms",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "PRD 6.3 Unverifiable: uncertain three times, the user confirms",
+  "command": "Make a note called Groceries with milk and eggs",
+  "setup": {},
+  "model": {
+    "cassette": "reliability.verifier-uncertain-user-confirms"
+  },
+  "expect": {
+    "interventions": 1,
+    "maxActions": 1,
+    "state": [
+      {
+        "kind": "note",
+        "contains": [
+          "Groceries",
+          "milk"
+        ]
+      },
+      {
+        "kind": "log",
+        "type": "verify",
+        "field": "mode",
+        "equals": "user"
+      }
+    ]
+  },
+  "operator": [
+    {
+      "answer": "It worked",
+      "reason": "question",
+      "promptContains": "could not confirm"
+    }
+  ]
+}

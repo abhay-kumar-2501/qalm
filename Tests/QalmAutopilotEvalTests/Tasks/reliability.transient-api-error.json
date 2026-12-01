@@ -1,0 +1,26 @@
+{
+  "id": "reliability.transient-api-error",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "PRD 6.3 transient: an overloaded API is retried with backoff",
+  "command": "Make an Archive folder on my Desktop",
+  "setup": {},
+  "model": {
+    "cassette": "reliability.transient-api-error"
+  },
+  "expect": {
+    "interventions": 0,
+    "maxActions": 1,
+    "state": [
+      {
+        "kind": "fileExists",
+        "path": "$DESKTOP/Archive"
+      },
+      {
+        "kind": "log",
+        "type": "retry",
+        "count": 1
+      }
+    ]
+  }
+}

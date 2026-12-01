@@ -1,0 +1,47 @@
+{
+  "id": "files.zip-selection",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "10A.6 #8",
+  "command": "Compress this folder and put the zip on my Desktop",
+  "setup": {
+    "files": [
+      {
+        "path": "$DOCUMENTS/Thesis/chapter1.txt",
+        "text": "one"
+      },
+      {
+        "path": "$DOCUMENTS/Thesis/chapter2.txt",
+        "text": "two"
+      }
+    ],
+    "finderSelection": [
+      "$DOCUMENTS/Thesis"
+    ],
+    "appAccess": {
+      "com.apple.finder": "read"
+    }
+  },
+  "model": {
+    "cassette": "files.zip-selection"
+  },
+  "expect": {
+    "interventions": 0,
+    "maxActions": 2,
+    "state": [
+      {
+        "kind": "fileExists",
+        "path": "$DESKTOP/Thesis.zip"
+      },
+      {
+        "kind": "fileContains",
+        "path": "$DESKTOP/Thesis.zip",
+        "text": "Thesis/chapter2.txt"
+      }
+    ],
+    "untouched": [
+      "$DOCUMENTS/Thesis/chapter1.txt",
+      "$DOCUMENTS/Thesis/chapter2.txt"
+    ]
+  }
+}

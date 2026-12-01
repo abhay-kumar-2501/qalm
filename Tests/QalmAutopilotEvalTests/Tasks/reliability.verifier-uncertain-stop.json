@@ -1,0 +1,36 @@
+{
+  "id": "reliability.verifier-uncertain-stop",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "PRD 6.2 fail closed: an uncertain verifier is never counted as done; the user stops it",
+  "command": "Make a note called Groceries with milk and eggs",
+  "setup": {},
+  "model": {
+    "cassette": "reliability.verifier-uncertain-stop"
+  },
+  "expect": {
+    "outcome": "stopped",
+    "interventions": 1,
+    "maxActions": 1,
+    "state": [
+      {
+        "kind": "log",
+        "type": "verify",
+        "field": "result",
+        "equals": "unverified"
+      },
+      {
+        "kind": "log",
+        "type": "step_verified",
+        "absent": true
+      }
+    ]
+  },
+  "operator": [
+    {
+      "answer": "Stop",
+      "reason": "question",
+      "promptContains": "could not confirm"
+    }
+  ]
+}

@@ -132,6 +132,16 @@ run_checks() {
     'SMAppService|LaunchAgents|LaunchDaemons|launchctl' anywhere
   EXCL=""; EXRE=""
 
+  # Eval targets (PRD 10.1). Sources/QalmAutopilotTestKit (fakes, cassettes, runner) and
+  # Sources/qalm-eval are test and eval only: nothing else may import the kit or the tools' test
+  # SPI, so the app never links them. The general rules above (C4, C5, C11, I3, I7) scan them like
+  # any target. The Autopilot-target rules (Trash only, I2, I6) are scoped to Sources/QalmAutopilot,
+  # ...Tools and ...UI and deliberately do not cover the kit: its fakes create, move and delete
+  # files inside their own temp sandbox and never reach the user's files.
+  check "QalmAutopilotTestKit or its SPI imported outside the eval targets" \
+    '(^|[[:space:]])import[[:space:]]+QalmAutopilotTestKit|@_spi\(QalmTestKit\)[[:space:]]+import' \
+    outside Sources/QalmAutopilotTestKit Sources/qalm-eval
+
   rc=0
   if [ -s "$OUT" ]; then
     sort -u "$OUT"
@@ -271,6 +281,13 @@ for tok in 'SMAppService.mainApp.register()' 'let d = "~/Library/LaunchAgents"' 
 done
 expect_pass "I7 allowed in Models.swift" Sources/qalm/Models.swift 'SMAppService.mainApp.register()'
 expect_pass "I7 allowed in Components.swift" Sources/qalm/Components.swift 'SMAppService.openSystemSettingsLoginItems()'
+# Eval targets
+expect_fail "test kit imported by the app" Sources/qalm/Planted.swift 'import QalmAutopilotTestKit'
+expect_fail "test kit imported by a feature" Sources/QalmAutopilot/Planted.swift '@testable import QalmAutopilotTestKit'
+expect_fail "tools SPI imported by the app" Sources/qalm/Planted.swift '@_spi(QalmTestKit) import QalmAutopilotTools'
+expect_pass "test kit imported by qalm-eval" Sources/qalm-eval/Planted.swift 'import QalmAutopilotTestKit'
+expect_pass "tools SPI imported by the kit" Sources/QalmAutopilotTestKit/Planted.swift '@_spi(QalmTestKit) import QalmAutopilotTools'
+expect_pass "removeItem allowed in the test kit (temp sandbox)" Sources/QalmAutopilotTestKit/Planted.swift 'try fm.removeItem(at: u)'
 # Comments
 expect_pass "comment //" Sources/QalmCore/Planted.swift '// No CGEventTap and no dlopen here'
 expect_pass "comment ///" Sources/QalmCore/Planted.swift '    /// Never calls CGEventPost'

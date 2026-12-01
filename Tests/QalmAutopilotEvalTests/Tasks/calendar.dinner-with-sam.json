@@ -1,0 +1,30 @@
+{
+  "id": "calendar.dinner-with-sam",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "10A.6 #1",
+  "command": "Add dinner with Sam Friday at 8 to my calendar and remind me an hour before",
+  "setup": {},
+  "model": {
+    "cassette": "calendar.dinner-with-sam"
+  },
+  "expect": {
+    "outcome": "succeeded",
+    "interventions": 0,
+    "maxActions": 2,
+    "state": [
+      {
+        "kind": "eventExists",
+        "title": "Dinner with Sam",
+        "start": "2026-12-04T20:00:00",
+        "alarmMinutesBefore": [
+          60
+        ]
+      },
+      {
+        "kind": "eventCount",
+        "count": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "id": "notes.safari-tabs-summary",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "10A.6 #7",
+  "command": "Summarise my open Safari tabs into a note",
+  "setup": {
+    "tabs": [
+      {
+        "title": "Swift Concurrency",
+        "url": "https://swift.example.org/concurrency",
+        "text": "Tasks and actors make concurrent code safer."
+      },
+      {
+        "title": "Espresso guide",
+        "url": "https://coffee.example.com/espresso",
+        "text": "Grind fine and extract for 25 seconds."
+      },
+      {
+        "title": "Weather",
+        "url": "https://weather.example.com/today",
+        "text": "Sunny with a high of 12 degrees."
+      }
+    ]
+  },
+  "model": {
+    "cassette": "notes.safari-tabs-summary"
+  },
+  "expect": {
+    "interventions": 0,
+    "maxActions": 5,
+    "state": [
+      {
+        "kind": "note",
+        "contains": [
+          "Safari tabs",
+          "Swift Concurrency",
+          "Espresso guide",
+          "Weather"
+        ]
+      },
+      {
+        "kind": "noteCount",
+        "count": 1
+      }
+    ]
+  }
+}
