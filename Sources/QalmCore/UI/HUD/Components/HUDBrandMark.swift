@@ -36,10 +36,6 @@ public struct HUDBrandMark: View {
         return image
     }
 
-    /// The status item's glyph: an 18 x 18 pt template image (BRAND.md section 8). The shell sets
-    /// it as the status button's image; macOS colours it for light, dark and selected states.
-    public static func menuBarTemplateImage() -> NSImage { templateImage(size: 18) }
-
     /// One ring of the mark in unit coordinates (radius and stroke as fractions of the width).
     struct Ring: Equatable { var radius: CGFloat; var stroke: CGFloat; var alpha: CGFloat }
 

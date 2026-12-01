@@ -1,6 +1,7 @@
 import SwiftUI
 
-// Controls (spec 5.5, 5.6). Focus is a 2 pt accent ring offset 2 pt from the control and following
+// HUD controls, kept for the Island only: every other surface uses the system button and toggle
+// styles. (spec 5.5, 5.6). Focus is a 2 pt accent ring offset 2 pt from the control and following
 // its corner radius plus 2 (3 pt under Increase Contrast). No brackets, no glow.
 
 public extension HUDColor {
@@ -123,66 +124,6 @@ public struct HUDToggleStyle: ToggleStyle {
     }
 }
 
-/// Text field style: an `inset` well with a hairline edge and control radius. The system draws the
-/// caret; add `.hudFocusBorder(isFocused)` with a `@FocusState` for the accent ring.
-public struct HUDTextFieldStyle: @preconcurrency TextFieldStyle {
-    public init() {}
-
-    @MainActor public func _body(configuration: TextField<Self._Label>) -> some View {
-        StyledField(field: configuration)
-    }
-
-    private struct StyledField: View {
-        let field: TextField<HUDTextFieldStyle._Label>
-        @Environment(\.hudRendering) private var rendering
-
-        var body: some View {
-            let shape = RoundedRectangle(cornerRadius: HUDMetrics.radiusControl, style: .continuous)
-            field
-                .textFieldStyle(.plain)
-                .font(HUDFont.body)
-                .foregroundStyle(HUDColor.textPrimary)
-                .tint(HUDColor.accent)
-                .padding(.horizontal, 8)
-                .frame(minHeight: 28)
-                .background(HUDColor.inset, in: shape)
-                .overlay(shape.strokeBorder(rendering.accessibility.increaseContrast ? HUDColor.hcLine : Color.clear,
-                                            lineWidth: HUDMetrics.hairline))
-        }
-    }
-}
-
-/// Row treatment for lists: padding, and on selection the `raised` background at control radius.
-public struct HUDListRowStyle: ViewModifier {
-    public var selected: Bool
-    @Environment(\.hudRendering) private var rendering
-
-    public init(selected: Bool) { self.selected = selected }
-
-    public func body(content: Content) -> some View {
-        let a11y = rendering.accessibility
-        let shape = RoundedRectangle(cornerRadius: HUDMetrics.radiusControl, style: .continuous)
-        content
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? HUDColor.raised : Color.clear, in: shape)
-            .overlay { if selected && a11y.increaseContrast { shape.strokeBorder(HUDColor.hcLine, lineWidth: HUDMetrics.hairline) } }
-            .animation(HUDMotion.resolved(.snap, for: a11y), value: selected)
-            .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-public extension View {
-    /// A list row in HUD style; `selected` raises it.
-    func hudListRow(selected: Bool) -> some View { modifier(HUDListRowStyle(selected: selected)) }
-
-    /// The 2 pt `accent` focus ring while `focused`, for controls that track focus themselves.
-    func hudFocusBorder(_ focused: Bool, radius: CGFloat = HUDMetrics.radiusControl) -> some View {
-        overlay { if focused { HUDFocusMark(radius: radius) } }
-    }
-}
-
 public extension ButtonStyle where Self == HUDButtonStyle {
     static var hudPrimary: HUDButtonStyle { HUDButtonStyle(.primary) }
     static var hudSecondary: HUDButtonStyle { HUDButtonStyle(.secondary) }
@@ -190,8 +131,4 @@ public extension ButtonStyle where Self == HUDButtonStyle {
 
 public extension ToggleStyle where Self == HUDToggleStyle {
     static var hud: HUDToggleStyle { HUDToggleStyle() }
-}
-
-public extension TextFieldStyle where Self == HUDTextFieldStyle {
-    static var hud: HUDTextFieldStyle { HUDTextFieldStyle() }
 }
