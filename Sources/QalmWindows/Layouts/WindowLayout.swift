@@ -194,7 +194,11 @@ struct LayoutApplyResult: Equatable, Sendable {
     }
 
     @discardableResult
-    func apply(_ layout: WindowLayout) -> LayoutApplyResult {
+    func apply(_ layout: WindowLayout) -> LayoutApplyResult { applyRecordingMoves(layout).result }
+
+    /// `apply`, plus every moved window's frame before and after (one snap ghost each).
+    func applyRecordingMoves(_ layout: WindowLayout) -> (result: LayoutApplyResult, moves: [WindowMove]) {
+        var moves: [WindowMove] = []
         var result = LayoutApplyResult()
         let axScreens = currentScreens()
         let roles = LayoutMath.roles(for: axScreens)
@@ -217,12 +221,13 @@ struct LayoutApplyResult: Equatable, Sendable {
                 result.skipped += 1
                 continue
             }
-            if WindowSnapper.place(window, target: target, visible: visible, resize: resize) != nil {
+            if let placed = WindowSnapper.place(window, target: target, visible: visible, resize: resize) {
                 result.moved += 1
+                if !SnapGeometry.matches(placed, current) { moves.append(WindowMove(from: current, to: placed)) }
             } else {
                 result.skipped += 1
             }
         }
-        return result
+        return (result, moves)
     }
 }
