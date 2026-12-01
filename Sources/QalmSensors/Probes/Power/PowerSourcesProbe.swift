@@ -1,0 +1,163 @@
+import Foundation
+import IOKit.ps
+import QalmCore
+
+/// Charge, charging state, time remaining, power source, adapter and Low Power Mode from the
+/// public IOPowerSources API (spec 4.5 "Battery and power", class P). Event-driven through
+/// `IOPSNotificationCreateRunLoopSource` and `NSProcessInfoPowerStateDidChange`; no timer needed.
+/// The adapter's `SerialString` and the pack's "Hardware Serial Number" are never read.
+final class PowerSourcesProbe: SensorProbe, @unchecked Sendable {
+    static let id = "power.sources"
+    static let isUndocumented = false
+    static let title = "Battery charge and adapter (IOPowerSources)"
+    static let metricIDs: [MetricID] = [
+        "battery.percent", "battery.isCharging", "battery.timeRemaining", "power.source",
+        "power.adapter.watts", "power.adapter.name", "power.adapter.contract", "battery.chargeLimit",
+        "power.lowPowerMode",
+    ]
+
+    private var runLoopSource: CFRunLoopSource?
+    private var lowPowerObserver: (any NSObjectProtocol)?
+    private var emitBox: Unmanaged<EmitBox>?
+
+    var hasEvents: Bool { true }
+
+    func discover() -> [MetricDescriptor] {
+        let src = MetricSource.publicAPI("IOPSCopyPowerSourcesInfo")
+        let adapter = MetricSource.publicAPI("IOPSCopyExternalPowerAdapterDetails")
+        var out: [MetricDescriptor] = []
+        let hasBattery = Self.batteryDescription() != nil
+        if hasBattery {
+            out += [
+                .leaf("battery.percent", "Battery charge", short: "BAT", unit: .percent, source: src, maxDemand: .event,
+                      range: 0...100, warnBelow: 20, criticalBelow: 10, history: true),
+                .leaf("battery.isCharging", "Charging", short: "CHG", unit: .none, source: src, maxDemand: .event),
+                .leaf("battery.timeRemaining", "Time remaining", short: "TIME", unit: .seconds, source: src, maxDemand: .event,
+                      note: "To full while charging, to empty on battery; hidden while macOS is still estimating"),
+            ]
+        }
+        out += [
+            .leaf("power.source", "Power source", short: "SRC", unit: .none, source: src, maxDemand: .event),
+            .leaf("power.adapter.watts", "Adapter rating", short: "ADPT", unit: .watts, source: adapter, maxDemand: .event),
+            .leaf("power.adapter.name", "Adapter", short: "ADPT", unit: .none, source: adapter, maxDemand: .event),
+            .leaf("power.adapter.contract", "Adapter contract", short: "PD", unit: .none, source: adapter, maxDemand: .event,
+                  note: "Negotiated USB-PD voltage and current"),
+            .leaf("power.lowPowerMode", "Low Power Mode", short: "LPM", unit: .none,
+                  source: .publicAPI("ProcessInfo.isLowPowerModeEnabled"), maxDemand: .event),
+        ]
+        return out
+    }
+
+    func sample() -> [MetricReading] {
+        Self.read(battery: Self.batteryDescription(), adapter: Self.adapterDetails(),
+                  providing: Self.providingType(), lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+    }
+
+    /// Pure conversion from the IOPS dictionaries, unit-tested with recorded fixtures.
+    static func read(battery: [String: Any]?, adapter: [String: Any]?, providing: String?, lowPower: Bool,
+                     now: Date = Date()) -> [MetricReading] {
+        var out: [MetricReading] = []
+        if let b = battery {
+            if let current = (b[kIOPSCurrentCapacityKey] as? NSNumber)?.doubleValue,
+               let max = (b[kIOPSMaxCapacityKey] as? NSNumber)?.doubleValue, max > 0 {
+                out.append(.number("battery.percent", (current / max * 100).rounded(), at: now))
+            }
+            let charging = (b[kIOPSIsChargingKey] as? Bool) ?? false
+            out.append(.flag("battery.isCharging", charging, at: now))
+            // Minutes; -1 while estimating, 65535 unknown. Hidden (stale) rather than faked.
+            let key = charging ? kIOPSTimeToFullChargeKey : kIOPSTimeToEmptyKey
+            if let minutes = (b[key] as? NSNumber)?.intValue, minutes > 0, minutes < 65535 {
+                out.append(.number("battery.timeRemaining", Double(minutes * 60), at: now))
+            }
+            if let engaged = b["Optimized Battery Charging Engaged"] as? Bool {
+                out.append(.text("battery.chargeLimit", engaged ? "Optimised charging engaged" : "Not engaged", at: now))
+            }
+        }
+        let source: String = switch providing {
+        case kIOPMBatteryPowerKey: "Battery"
+        case kIOPMACPowerKey: "AC"
+        case kIOPMUPSPowerKey: "UPS"
+        default: "Unknown"
+        }
+        out.append(.text("power.source", source, at: now))
+        if let a = adapter, source == "AC" {
+            if let watts = (a[kIOPSPowerAdapterWattsKey] as? NSNumber)?.doubleValue, watts > 0 {
+                out.append(.number("power.adapter.watts", watts, at: now))
+            }
+            if let name = a["Name"] as? String ?? a["Description"] as? String {
+                out.append(.text("power.adapter.name", name, at: now))
+            }
+            if let mv = (a["AdapterVoltage"] as? NSNumber)?.doubleValue, mv > 0,
+               let ma = (a[kIOPSPowerAdapterCurrentKey] as? NSNumber)?.doubleValue, ma > 0 {
+                out.append(.text("power.adapter.contract",
+                                 String(format: "%.0f V / %.2f A", mv / 1000, ma / 1000), at: now))
+            }
+        }
+        out.append(.flag("power.lowPowerMode", lowPower, at: now))
+        return out
+    }
+
+    // MARK: Events
+
+    private final class EmitBox {
+        let emit: @Sendable ([MetricReading]) -> Void
+        let probe: PowerSourcesProbe
+        init(_ emit: @escaping @Sendable ([MetricReading]) -> Void, _ probe: PowerSourcesProbe) {
+            self.emit = emit
+            self.probe = probe
+        }
+    }
+
+    func startEvents(_ emit: @escaping @Sendable ([MetricReading]) -> Void) {
+        let box = Unmanaged.passRetained(EmitBox(emit, self))
+        emitBox = box
+        if let rls = IOPSNotificationCreateRunLoopSource({ context in
+            guard let context else { return }
+            let box = Unmanaged<EmitBox>.fromOpaque(context).takeUnretainedValue()
+            box.emit(box.probe.sample())
+        }, box.toOpaque())?.takeRetainedValue() {
+            CFRunLoopAddSource(CFRunLoopGetMain(), rls, .commonModes)
+            runLoopSource = rls
+        }
+        lowPowerObserver = NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: nil) { _ in
+            emit([.flag("power.lowPowerMode", ProcessInfo.processInfo.isLowPowerModeEnabled)])
+        }
+    }
+
+    func stopEvents() {
+        if let rls = runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), rls, .commonModes)
+            runLoopSource = nil
+        }
+        if let observer = lowPowerObserver {
+            NotificationCenter.default.removeObserver(observer)
+            lowPowerObserver = nil
+        }
+        emitBox?.release()
+        emitBox = nil
+    }
+
+    // MARK: Reads
+
+    static func batteryDescription() -> [String: Any]? {
+        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
+        for source in list {
+            guard let d = IOPSGetPowerSourceDescription(blob, source)?.takeUnretainedValue() as? [String: Any],
+                  d[kIOPSTypeKey] as? String == kIOPSInternalBatteryType else { continue }
+            return d.filter { $0.key != kIOPSHardwareSerialNumberKey }
+        }
+        return nil
+    }
+
+    static func adapterDetails() -> [String: Any]? {
+        guard let d = IOPSCopyExternalPowerAdapterDetails()?.takeRetainedValue() as? [String: Any] else { return nil }
+        return d.filter { $0.key != "SerialString" && $0.key != "SerialNumber" }
+    }
+
+    static func providingType() -> String? {
+        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else { return nil }
+        return IOPSGetProvidingPowerSourceType(blob)?.takeUnretainedValue() as String?
+    }
+}

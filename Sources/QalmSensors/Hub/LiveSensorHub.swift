@@ -1,0 +1,454 @@
+import Foundation
+import QalmCore
+
+/// Settings owned by the sensors feature (Settings > Sensors, spec 11.1).
+enum SensorSettings {
+    /// "Undocumented sensors" (default on). Off: probes with `isUndocumented` are never constructed.
+    static let undocumented = SettingKey<Bool>("sensors.undocumented", default: true)
+    /// "Show Wi-Fi network name" (opt-in, needs Location).
+    static let showWiFiName = SettingKey<Bool>("sensors.showWiFiName", default: false)
+    /// "All Bluetooth devices" (opt-in, needs the Bluetooth permission and the plist key).
+    static let allBluetoothDevices = SettingKey<Bool>("sensors.allBluetoothDevices", default: false)
+    /// Telemetry's "Keep history in the background" (default on, spec 4.2 and 4.3). The key is the
+    /// one Telemetry's pane writes; see the Core change requests in the PR.
+    static let backgroundHistory = SettingKey<Bool>("telemetry.keepHistory", default: true)
+}
+
+/// The live sensor hub (spec 4.1). One of the two public things in this target.
+///
+/// ```
+/// LiveSensorHub (@MainActor)
+///   ├─ SensorEngine      the probes, on one serial queue "dev.qalm.sensors"
+///   ├─ timers            one DispatchSourceTimer per active tier
+///   ├─ HistoryStore      ring buffers
+///   ├─ Quarantine        crash-loop breaker for undocumented probes
+///   └─ LiveTrackpadForce TrackpadForceProviding (private MultitouchSupport path)
+/// ```
+///
+/// Each probe runs at the highest demand of its live subscribers, capped by its metrics'
+/// `maxDemand`; `passive` subscribers receive everything but never start or speed up a timer.
+/// A tick samples every probe due in its tier and makes one hop to the main actor with the batch.
+@MainActor public final class LiveSensorHub: SensorHubProviding {
+    /// The force stream, installed in `AppContext.force` together with the hub.
+    public let force: any TrackpadForceProviding
+
+    // Collaborators
+    private let power: any PowerStateProviding
+    private let settings: any SettingsStoring
+    private let log: Log
+    private let factories: [ProbeFactory]
+    private let executor: any SensorExecutor
+    private let timerScheduler: any SensorTimerScheduling
+    private let engine: SensorEngine
+    private let makeQuarantine: @Sendable () -> Quarantine?
+    private let wallClock: @Sendable () -> Date
+
+    // Catalogue
+    private(set) var options: SensorOptions
+    private var generation = 0
+    private var descriptors: [MetricID: MetricDescriptor] = [:]
+    private var catalogOrder: [MetricDescriptor] = []
+    private var probeOfMetric: [MetricID: String] = [:]
+    private var metricsOfProbe: [String: [MetricID]] = [:]
+    private var eventProbes: Set<String> = []
+    private(set) var quarantine: Quarantine?
+    /// Probes found `inflight` at launch and quarantined now, until the feature shows its notice.
+    private(set) var pendingQuarantineNotice: [String] = []
+    private(set) var isDiscovered = false
+    private var isShutDown = false
+
+    // Subscriptions and values
+    private struct Subscription {
+        let ids: Set<MetricID>
+        let demand: SampleDemand
+        let onUpdate: @MainActor ([MetricReading]) -> Void
+    }
+    private var subscriptions: [UInt64: Subscription] = [:]
+    private var nextSubscriptionID: UInt64 = 0
+    private var latestByID: [MetricID: MetricReading] = [:]
+    let historyStore: HistoryStore
+    private var catalogObservers: [UInt64: @MainActor () -> Void] = [:]
+    private var nextObserverID: UInt64 = 0
+
+    // Scheduling
+    private struct TierTimer {
+        let interval: TimeInterval
+        let probes: [String]
+        let timer: any SensorTimer
+    }
+    private var tierTimers: [SampleDemand: TierTimer] = [:]
+    private var runningEvents: Set<String> = []
+    private var demotions: [String: Int] = [:]
+    private var sampleLog: [(time: Date, count: Int)] = []
+    private var tokens: [ObservationToken] = []
+    private var backgroundHistoryToken: ObservationToken?
+
+    /// The core set sampled at `ambient` in the background so the dashboard opens with 10 minutes
+    /// of context (spec 4.3).
+    static let backgroundHistoryMetrics: Set<MetricID> = [
+        "cpu.load.total", "cpu.load.pCluster", "cpu.load.eCluster", "gpu.utilization",
+        "memory.pressure", "memory.used", "memory.swapUsed",
+        "battery.percent", "battery.power", "power.systemLoad", "thermal.battery", "thermal.soc.max",
+        "network.down", "network.up", "storage.read", "storage.write", "display.brightness",
+    ]
+
+    /// The shell's initializer: the real probes on the "dev.qalm.sensors" queue, the quarantine
+    /// file next to `settings.json`.
+    public convenience init(power: any PowerStateProviding, settings: any SettingsStoring, log: Log) {
+        let queue = DispatchQueue(label: "dev.qalm.sensors", qos: .utility)
+        let directory = SettingsStore.defaultDirectory
+        self.init(power: power, settings: settings, log: log,
+                  factories: ProbeRegistry.all,
+                  executor: SerialQueueExecutor(queue: queue),
+                  timers: DispatchTimerScheduler(queue: queue),
+                  quarantine: { Quarantine(directory: directory) },
+                  force: nil)
+    }
+
+    init(power: any PowerStateProviding, settings: any SettingsStoring, log: Log,
+         factories: [ProbeFactory], executor: any SensorExecutor, timers: any SensorTimerScheduling,
+         quarantine: @escaping @Sendable () -> Quarantine?,
+         clock: @escaping SensorClock = monotonicClock,
+         now: @escaping @Sendable () -> Date = { Date() },
+         osMajor: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+         force: (any TrackpadForceProviding)?) {
+        self.power = power
+        self.settings = settings
+        self.log = log
+        self.factories = factories
+        self.executor = executor
+        self.timerScheduler = timers
+        self.engine = SensorEngine(clock: clock, log: log, osMajor: osMajor)
+        self.makeQuarantine = quarantine
+        self.wallClock = now
+        self.historyStore = HistoryStore(start: now(), now: now)
+        self.options = Self.readOptions(settings)
+        self.force = force ?? LiveTrackpadForce(enabled: Self.readOptions(settings).undocumented, quarantine: quarantine)
+
+        tokens.append(power.observe { [weak self] in self?.recompute() })
+        for key in [SensorSettings.undocumented, SensorSettings.showWiFiName, SensorSettings.allBluetoothDevices] {
+            tokens.append(settings.observe(key) { [weak self] _ in self?.optionsChanged() })
+        }
+        tokens.append(settings.observe(SensorSettings.backgroundHistory) { [weak self] _ in
+            self?.updateBackgroundHistory()
+        })
+        rebuild()
+        updateBackgroundHistory()
+    }
+
+    private static func readOptions(_ settings: any SettingsStoring) -> SensorOptions {
+        SensorOptions(undocumented: settings.get(SensorSettings.undocumented),
+                      showWiFiName: settings.get(SensorSettings.showWiFiName),
+                      allBluetoothDevices: settings.get(SensorSettings.allBluetoothDevices))
+    }
+
+    // MARK: SensorHubProviding
+
+    public var catalog: [MetricDescriptor] { catalogOrder }
+    public func descriptor(_ id: MetricID) -> MetricDescriptor? { descriptors[id] }
+    public func latest(_ id: MetricID) -> MetricReading? { latestByID[id] }
+
+    /// Oldest first, the last 10 minutes. Elements of a vector metric are `"<id>[<n>]"`.
+    public func history(_ id: MetricID) -> [MetricSample] { historyStore.history(id) }
+
+    public func subscribe(_ ids: Set<MetricID>, demand: SampleDemand,
+                          _ onUpdate: @escaping @MainActor ([MetricReading]) -> Void) -> ObservationToken {
+        nextSubscriptionID += 1
+        let key = nextSubscriptionID
+        subscriptions[key] = Subscription(ids: ids, demand: demand, onUpdate: onUpdate)
+        recompute()
+        if demand != .passive { primeValues(for: ids) }
+        return ObservationToken { [weak self] in
+            onMain { self?.unsubscribe(key) }
+        }
+    }
+
+    public func snapshot(_ categories: Set<MetricCategory>) async -> [MetricReading] {
+        let ids = catalogOrder.filter { categories.contains($0.category) }.map(\.id)
+        let probes = orderedProbes(for: Set(ids))
+        let engine = self.engine
+        let generation = self.generation
+        let tick: SensorEngine.Tick = await withCheckedContinuation { continuation in
+            executor.run { continuation.resume(returning: engine.sample(probes)) }
+        }
+        deliver(tick, generation: generation)
+        return ids.compactMap { latestByID[$0] }
+    }
+
+    public func observeCatalog(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken {
+        nextObserverID += 1
+        let key = nextObserverID
+        catalogObservers[key] = onChange
+        return ObservationToken { [weak self] in
+            onMain { self?.catalogObservers.removeValue(forKey: key) }
+        }
+    }
+
+    public var load: SensorLoad {
+        let cutoff = wallClock().addingTimeInterval(-60)
+        let recent = sampleLog.filter { $0.time >= cutoff }.reduce(0) { $0 + $1.count }
+        let running = Set(tierTimers.values.flatMap(\.probes)).union(runningEvents)
+        return SensorLoad(timedTiers: Set(tierTimers.keys), runningProbes: running.count, timers: tierTimers.count,
+                          samplesPerSecond: Double(recent) / 60,
+                          forceSubscribers: (force as? LiveTrackpadForce)?.subscriberCount ?? 0,
+                          privateSymbolLoads: PrivateSymbol.loads)
+    }
+
+    /// Stops every timer, listener and force subscription (Quit, or sensors switched off).
+    public func shutDown() {
+        guard !isShutDown else { return }
+        isShutDown = true
+        tokens.forEach { $0.cancel() }
+        tokens = []
+        backgroundHistoryToken?.cancel()
+        backgroundHistoryToken = nil
+        teardownProbes()
+        subscriptions.removeAll()
+        (force as? LiveTrackpadForce)?.stopAll()
+    }
+
+    // MARK: For the Sensors pane and tests
+
+    /// Factories of every probe this hub knows, constructed or not.
+    var probeFactories: [ProbeFactory] { factories }
+
+    /// The probe that produces a metric, if it is in the catalogue.
+    func probe(of id: MetricID) -> String? { probeOfMetric[id] }
+
+    /// "Try again" in Settings > Sensors: clears the probe's quarantine entry and rebuilds.
+    func retry(_ probeID: String) {
+        quarantine?.reset(probeID)
+        rebuild()
+    }
+
+    /// The feature took the pending quarantine notice.
+    func consumeQuarantineNotice() -> [String] {
+        defer { pendingQuarantineNotice = [] }
+        return pendingQuarantineNotice
+    }
+
+    /// Ticks of each tier, for tests and Diagnostics.
+    var timerIntervals: [SampleDemand: TimeInterval] { tierTimers.mapValues(\.interval) }
+    var eventListeners: Set<String> { runningEvents }
+
+    // MARK: Catalogue
+
+    private func optionsChanged() {
+        let next = Self.readOptions(settings)
+        guard next != options else { return }
+        options = next
+        (force as? LiveTrackpadForce)?.setEnabled(next.undocumented)
+        rebuild()
+    }
+
+    /// Drops every probe and discovers again (start, an option changed, "Try again").
+    private func rebuild() {
+        guard !isShutDown else { return }
+        teardownProbes()
+        generation += 1
+        let generation = self.generation
+        let engine = self.engine
+        let factories = self.factories
+        let options = self.options
+        let makeQuarantine = self.makeQuarantine
+        let existing = self.quarantine
+        executor.run {
+            let quarantine = existing ?? makeQuarantine()
+            let discovery = engine.discover(factories, options: options, quarantine: quarantine)
+            onMain { [weak self] in self?.apply(discovery, quarantine: quarantine, generation: generation) }
+        }
+    }
+
+    private func apply(_ discovery: SensorEngine.Discovery, quarantine: Quarantine?, generation: Int) {
+        guard generation == self.generation, !isShutDown else { return }
+        if self.quarantine == nil, let quarantine {
+            self.quarantine = quarantine
+            pendingQuarantineNotice = quarantine.newlyQuarantined
+        }
+        var order: [MetricDescriptor] = []
+        var seen: Set<MetricID> = []
+        for probeID in discovery.order {
+            for d in discovery.descriptors[probeID] ?? [] where !seen.contains(d.id) {
+                seen.insert(d.id)
+                order.append(d)
+                descriptors[d.id] = d
+                probeOfMetric[d.id] = probeID
+                metricsOfProbe[probeID, default: []].append(d.id)
+            }
+        }
+        catalogOrder = order
+        eventProbes = discovery.eventProbes
+        isDiscovered = true
+        if !discovery.failedSelfTest.isEmpty {
+            pendingQuarantineNotice += discovery.failedSelfTest
+        }
+        deliver(SensorEngine.Tick(readings: discovery.initial), generation: generation)
+        recompute()
+        // Every live subscription gets values for metrics it asked for before discovery finished.
+        let wanted = subscriptions.values.filter { $0.demand != .passive }.flatMap(\.ids)
+        primeValues(for: Set(wanted))
+        catalogObservers.values.forEach { $0() }
+    }
+
+    private func teardownProbes() {
+        for (_, t) in tierTimers { t.timer.cancel() }
+        tierTimers.removeAll()
+        runningEvents.removeAll()
+        let engine = self.engine
+        executor.run { engine.shutDown() }
+        let hadCatalog = !catalogOrder.isEmpty
+        descriptors.removeAll()
+        catalogOrder.removeAll()
+        probeOfMetric.removeAll()
+        metricsOfProbe.removeAll()
+        eventProbes.removeAll()
+        demotions.removeAll()
+        latestByID.removeAll()
+        historyStore.removeAll()
+        isDiscovered = false
+        if hadCatalog { catalogObservers.values.forEach { $0() } }
+    }
+
+    // MARK: Scheduling
+
+    private func unsubscribe(_ key: UInt64) {
+        guard subscriptions.removeValue(forKey: key) != nil else { return }
+        recompute()
+    }
+
+    private func updateBackgroundHistory() {
+        let on = settings.get(SensorSettings.backgroundHistory)
+        if on, backgroundHistoryToken == nil, !isShutDown {
+            backgroundHistoryToken = subscribe(Self.backgroundHistoryMetrics, demand: .ambient) { _ in }
+        } else if !on, let token = backgroundHistoryToken {
+            backgroundHistoryToken = nil
+            token.cancel()
+        }
+    }
+
+    /// Probes in catalogue order for a set of metrics.
+    private func orderedProbes(for ids: Set<MetricID>) -> [String] {
+        var seen: Set<String> = []
+        var out: [String] = []
+        for d in catalogOrder where ids.contains(d.id) {
+            if let p = probeOfMetric[d.id], seen.insert(p).inserted { out.append(p) }
+        }
+        return out
+    }
+
+    /// Recomputes each probe's tier, the tier timers and the event listeners from the live
+    /// subscriptions, the power conditions and the demotions (spec 4.1).
+    func recompute() {
+        guard !isShutDown, isDiscovered else { return }
+        let conditions = PowerConditions(power)
+        var demands: [String: [(demand: SampleDemand, maxDemand: SampleDemand)]] = [:]
+        var listened: Set<String> = []
+        for sub in subscriptions.values {
+            for id in sub.ids {
+                guard let probe = probeOfMetric[id], let d = descriptors[id] else { continue }
+                demands[probe, default: []].append((sub.demand, d.maxDemand))
+                listened.insert(probe)
+            }
+        }
+        var members: [SampleDemand: [String]] = [:]
+        for probe in orderedProbes(for: Set(subscriptions.values.flatMap(\.ids))) {
+            guard let list = demands[probe],
+                  let tier = TierPolicy.effectiveDemand(subscriberDemands: list, demotions: demotions[probe] ?? 0),
+                  tier.isTimed else { continue }
+            members[tier, default: []].append(probe)
+        }
+        for tier in [SampleDemand.slow, .ambient, .live, .fast] {
+            let probes = members[tier] ?? []
+            let interval = probes.isEmpty ? nil : TierPolicy.interval(tier, conditions)
+            let current = tierTimers[tier]
+            if let interval {
+                if let current, current.interval == interval, current.probes == probes { continue }
+                current?.timer.cancel()
+                tierTimers[tier] = TierTimer(interval: interval, probes: probes,
+                                             timer: makeTimer(tier, interval: interval, probes: probes))
+            } else if let current {
+                current.timer.cancel()
+                tierTimers[tier] = nil
+            }
+        }
+        // Event listeners: installed while anyone (passive included) listens; they start no timer.
+        let wantedEvents = listened.intersection(eventProbes)
+        let engine = self.engine
+        for probe in runningEvents.subtracting(wantedEvents) {
+            executor.run { engine.stopEvents(probe) }
+        }
+        for probe in wantedEvents.subtracting(runningEvents) {
+            let generation = self.generation
+            let executor = self.executor
+            let emit: @Sendable ([MetricReading]) -> Void = { [weak self] readings in
+                executor.run {
+                    let accepted = engine.ingestEvent(probe, readings)
+                    guard !accepted.isEmpty else { return }
+                    onMain { self?.deliver(SensorEngine.Tick(readings: accepted), generation: generation) }
+                }
+            }
+            executor.run { engine.startEvents(probe, emit) }
+        }
+        runningEvents = wantedEvents
+    }
+
+    private func makeTimer(_ tier: SampleDemand, interval: TimeInterval, probes: [String]) -> any SensorTimer {
+        let engine = self.engine
+        let generation = self.generation
+        return timerScheduler.repeating(interval: interval, leeway: TierPolicy.leeway(tier, interval: interval)) { [weak self] in
+            let tick = engine.sample(probes)
+            onMain { self?.deliver(tick, generation: generation) }
+        }
+    }
+
+    /// One read of the probes behind `ids` that have no value yet, so a new subscriber does not
+    /// wait a whole tier for its first value. This is a one-off read, not a timer.
+    private func primeValues(for ids: Set<MetricID>) {
+        guard isDiscovered, !isShutDown else { return }
+        let missing = ids.filter { latestByID[$0] == nil && descriptors[$0] != nil }
+        guard !missing.isEmpty else { return }
+        let probes = orderedProbes(for: missing)
+        let engine = self.engine
+        let generation = self.generation
+        executor.run {
+            let tick = engine.sample(probes)
+            onMain { [weak self] in self?.deliver(tick, generation: generation) }
+        }
+    }
+
+    // MARK: Delivery
+
+    /// Stores a tick's readings and hands each subscriber the part it asked for, once.
+    private func deliver(_ tick: SensorEngine.Tick, generation: Int) {
+        guard generation == self.generation, !isShutDown else { return }
+        var batch: [MetricReading] = []
+        for reading in tick.readings {
+            guard let d = descriptors[reading.id] else { continue }
+            latestByID[reading.id] = reading
+            historyStore.record(reading, descriptor: d)
+            batch.append(reading)
+        }
+        for id in tick.stale {
+            guard let last = latestByID[id], last.quality != .stale else { continue }
+            let stale = MetricReading(id: id, value: last.value, date: last.date, quality: .stale)
+            latestByID[id] = stale
+            batch.append(stale)
+        }
+        if tick.sampledProbes > 0 || !tick.readings.isEmpty {
+            let now = wallClock()
+            sampleLog.append((now, tick.readings.count))
+            let cutoff = now.addingTimeInterval(-60)
+            if let first = sampleLog.first, first.time < cutoff { sampleLog.removeAll { $0.time < cutoff } }
+        }
+        if !tick.demoted.isEmpty {
+            for (probe, count) in tick.demoted { demotions[probe] = count }
+            recompute()
+        }
+        guard !batch.isEmpty else { return }
+        for key in subscriptions.keys.sorted() {
+            guard let sub = subscriptions[key] else { continue }
+            let part = batch.filter { sub.ids.contains($0.id) }
+            if !part.isEmpty { sub.onUpdate(part) }
+        }
+    }
+}
