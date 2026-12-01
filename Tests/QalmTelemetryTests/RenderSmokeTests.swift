@@ -6,6 +6,10 @@ import Testing
 
 /// Hosts the real dashboard view offscreen and draws every page: a crash or an empty view fails.
 /// Needs a window server, so it is skipped on CI runners (CONTRIBUTING.md).
+///
+/// Drawing is synchronous main-actor work (about 6 s for all pages, far more on a loaded
+/// machine), and every `@MainActor` test of the bundle shares that actor. The test yields after
+/// each page so it never holds the main actor for more than one draw.
 @MainActor @Suite struct RenderSmokeTests {
     nonisolated static var onCI: Bool { ProcessInfo.processInfo.environment["CI"] != nil }
 
@@ -36,7 +40,7 @@ import Testing
     }
 
     @Test(.disabled(if: RenderSmokeTests.onCI, "needs a window server"))
-    func everyPageDrawsWithAndWithoutData() throws {
+    func everyPageDrawsWithAndWithoutData() async throws {
         for withData in [true, false] {
             let h = Harness(catalog: withData ? Catalog.small : [])
             if withData {
@@ -56,6 +60,7 @@ import Testing
             for page in withData ? TelemetryPage.all : [.overview, .category(.power), .category(.connectivity)] {
                 model.select(page: page)
                 #expect(distinctColours(try drawn(model)) > 8, "page \(page.code) drew nothing (data: \(withData))")
+                await Task.yield()
             }
             model.exportPresented = true
             #expect(distinctColours(try drawn(model)) > 8)
