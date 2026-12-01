@@ -107,9 +107,9 @@ public struct AuditStore: Sendable {
     /// Marks every log without a `finished` record as interrupted (a quit or crash during a
     /// task: 10A.4 Lifecycle). Nothing resumes. Returns the IDs it marked.
     @discardableResult
-    public func markUnfinishedAsInterrupted(now: Date = Date()) -> [String] {
+    public func markUnfinishedAsInterrupted(now: Date = Date(), isLive: @Sendable (String) -> Bool = { _ in false }) -> [String] {
         var marked: [String] = []
-        for dir in taskDirectories() {
+        for dir in taskDirectories() where !isLive(dir.lastPathComponent) {
             let log = AuditLog(directory: dir, now: { now })
             let records = log.records()
             guard !records.isEmpty, !records.contains(where: { $0["type"]?.stringValue == "finished" }) else { continue }
@@ -119,21 +119,55 @@ public struct AuditStore: Sendable {
         return marked
     }
 
-    /// Moves logs older than 30 days, then the oldest until the folder is under 200 MB, to the
-    /// Trash. `keep` is never pruned (the running task).
-    public func prune(now: Date = Date(), keep: Set<String> = []) {
+    /// What `prune` keeps: logs younger than `maxAge`, and at most `maxBytes` in all.
+    public struct Retention: Sendable, Equatable {
+        public var maxAge: TimeInterval
+        public var maxBytes: Int64
+
+        public init(maxAge: TimeInterval = AuditStore.maxAge, maxBytes: Int64 = AuditStore.maxBytes) {
+            self.maxAge = maxAge
+            self.maxBytes = maxBytes
+        }
+
+        /// From Settings > Autopilot > Logs (`autopilot.log.retentionDays`, `autopilot.log.maxMB`).
+        public init(days: Int, megabytes: Int) {
+            self.init(maxAge: TimeInterval(max(1, days)) * 24 * 3600, maxBytes: Int64(max(1, megabytes)) * 1024 * 1024)
+        }
+    }
+
+    /// Moves task logs older than `retention.maxAge`, then the oldest until the folder is under
+    /// `retention.maxBytes`, to the Trash (never deleted: the isolation rules forbid it). A log's
+    /// age is the newer of its folder's and its `log.jsonl`'s modification dates. A folder in
+    /// `keep`, or one `isLive` names when its turn comes, is never pruned (a task running or
+    /// queued). Blocking file I/O: call it off the main actor. Returns the names it trashed.
+    @discardableResult
+    public func prune(now: Date = Date(), keep: Set<String> = [], retention: Retention = Retention(),
+                      isLive: @Sendable (String) -> Bool = { _ in false }) -> [String] {
         let fm = FileManager.default
         var dirs = taskDirectories().compactMap { dir -> (URL, Date, Int64)? in
             guard !keep.contains(dir.lastPathComponent) else { return nil }
-            let date = (try? dir.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            return (dir, date, size(of: dir, fm: fm))
+            return (dir, lastModified(dir), size(of: dir, fm: fm))
         }.sorted { $0.1 < $1.1 }
         var total = dirs.reduce(Int64(0)) { $0 + $1.2 } + keep.reduce(Int64(0)) { $0 + size(of: root.appendingPathComponent($1), fm: fm) }
-        while let (dir, date, bytes) = dirs.first, now.timeIntervalSince(date) > Self.maxAge || total > Self.maxBytes {
-            try? trash(dir)
-            total -= bytes
+        var trashed: [String] = []
+        while let (dir, date, bytes) = dirs.first, now.timeIntervalSince(date) > retention.maxAge || total > retention.maxBytes {
             dirs.removeFirst()
+            guard !isLive(dir.lastPathComponent) else { continue }
+            do {
+                try trash(dir)
+                total -= bytes
+                trashed.append(dir.lastPathComponent)
+            } catch {
+                continue                             // left in place; the next pass tries again
+            }
         }
+        return trashed
+    }
+
+    private func lastModified(_ dir: URL) -> Date {
+        let folder = (try? dir.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        let log = (try? dir.appendingPathComponent("log.jsonl").resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        return max(folder, log)
     }
 
     func taskDirectories() -> [URL] {

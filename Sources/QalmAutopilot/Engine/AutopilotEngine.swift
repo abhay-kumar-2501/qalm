@@ -17,6 +17,8 @@ import QalmCore
     private var nextObserverID: UInt64 = 0
     private var lifecycleInstalled = false
     let inspector: CallInspector
+    /// Queued and running tasks, for housekeeping off the main actor.
+    let liveTasks = LiveTaskIDs()
 
     public init(environment: AutopilotEnvironment) {
         env = environment
@@ -34,6 +36,7 @@ import QalmCore
         let record = makeRecord(id: id, instruction: instruction)
         record.originApp = originApp
         records.append(record)
+        liveTasks.insert(id)
         record.log.write("instruction", ["instruction": .string(instruction),
                                          "origin_app": originApp.map { .string($0.bundleID ?? "pid \($0.pid)") } ?? .null])
         let queued = records.filter { $0.state == .queued }.count
@@ -232,13 +235,17 @@ import QalmCore
         r.snapshot.canUndo = !r.journal.isEmpty
         r.snapshot.currentActivity = nil
         r.snapshot.state = .done(outcome)
+        liveTasks.remove(r.id)
         r.log.write("finished", ["outcome": .string(outcome.rawValue), "summary": .string(summary),
                                  "cost_usd": .double(r.snapshot.costUSD), "rounds": .int(Int64(r.snapshot.toolRounds)),
                                  "elapsed_s": .double(r.snapshot.elapsed)])
         if let w = r.waiter { r.waiter = nil; w.resume(returning: .decline) }
         if let w = r.pauseWaiter { r.pauseWaiter = nil; w.resume() }
         publish()
-        if pumpNext { pump() }
+        if pumpNext {
+            pump()
+            pruneLogs()
+        }
     }
 
     /// Starts the oldest queued task when none is active.
@@ -316,7 +323,6 @@ import QalmCore
         r.snapshot.startedAt = env.now()
         startActiveClock(r)
         setState(r, .planning)
-        env.auditStore.prune(now: env.now(), keep: [r.id.rawValue])
         r.runner = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.runLoop(r)
