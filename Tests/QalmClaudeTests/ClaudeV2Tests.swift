@@ -171,7 +171,7 @@ import Testing
         #expect(text.contains("serial numbers"))
     }
 
-    @Test func theAskVerbIsOutwardAndLivesWhileRunning() {
+    @Test func theAskVerbIsOutwardAndLivesWhileRunning() throws {
         let env = TestEnvironment(key: nil)
         let feature = ClaudeFeature(context: env.context)
         #expect(env.context.verbs.verb("claude.ask") == nil)
@@ -181,6 +181,7 @@ import Testing
         #expect(verb?.effect([:]) == .outward)
         #expect(verb?.parameters.map(\.name) == ["prompt", "output", "model"])
         #expect(verb?.parameters.map(\.isRequired) == [true, false, false])
+        try VerbSignatureSync.check(env.context.verbs.all.filter { $0.feature == .claude }, prefix: "claude.")
         feature.stop()
         #expect(env.context.verbs.verb("claude.ask") == nil)
     }

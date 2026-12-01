@@ -5,13 +5,14 @@ import Testing
 
 /// `autopilot.runSaved` (10B.3): the shape Automations call, and it never bypasses the plan card.
 @MainActor @Suite struct RunSavedVerbTests {
-    @Test func theShapeAutomationsCall() {
+    @Test func theShapeAutomationsCall() throws {
         let verb = RunSavedVerb.make(autopilot: { NoAutopilot() })
         #expect(verb.id == "autopilot.runSaved" && verb.feature == .autopilot)
         #expect(verb.parameters.map(\.name) == ["task"] && verb.parameters.first?.isRequired == true)
         if case .text = verb.parameters[0].kind {} else { Issue.record("task must be text") }
         #expect(verb.effect(["task": .text("x")]) == .outward)
         #expect(verb.validate(["task": .text("Tidy Downloads")]).isEmpty)
+        try VerbSignatureSync.check([verb], prefix: "autopilot.")
     }
 
     @Test func itQueuesTheTaskAndLeavesThePlanCardToTheUser() async {

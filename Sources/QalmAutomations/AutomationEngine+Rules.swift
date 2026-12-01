@@ -27,36 +27,6 @@ public struct ScriptInspector: Sendable {
         })
 }
 
-/// "Run a saved Autopilot task" (10B.3) goes through Core's `AutopilotControlling`, not a verb:
-/// nobody else registers `autopilot.runSaved`, and the engine may not own verbs. It is treated
-/// like a verb everywhere (listed in the editor, classed `outward`, described by Test run), so it
-/// always needs the rule's trust confirmation; inside the run every Autopilot confirmation of
-/// 10A.5 still applies because the task is submitted, planned and approved by Autopilot itself.
-enum AutopilotAction {
-    static let id = "autopilot.runSaved"
-
-    @MainActor static func verb(context: AppContext) -> Verb {
-        Verb(id: id, title: "Run Autopilot task", feature: .autopilot,
-             parameters: [VerbParameter(name: "task", title: "Task", kind: .text)],
-             effect: .outward,
-             describe: { params in
-                 "Would ask Autopilot to: \(params["task"]?.text ?? "") (Autopilot still asks before risky steps)"
-             },
-             run: { params, _ in
-                 guard let task = params["task"]?.text, !task.trimmingCharacters(in: .whitespaces).isEmpty else {
-                     return .failed("the task is empty")
-                 }
-                 let autopilot = context.autopilot
-                 let taskID = autopilot.submit(instruction: task)
-                 if let snapshot = autopilot.tasks.first(where: { $0.id == taskID }), snapshot.state.isFinished {
-                     return .failed(snapshot.summary ?? "Autopilot could not start the task")
-                 }
-                 autopilot.approvePlan(taskID)
-                 return .done("Autopilot task started")
-             })
-    }
-}
-
 public enum EnableResult: Equatable {
     case enabled
     /// The rule needs the trust sheet (or "ask every time") first.
@@ -326,16 +296,11 @@ extension AutomationEngine {
         sensors.catalog.sorted { $0.id < $1.id }
     }
 
-    /// The verbs of every feature that is on, plus "Run Autopilot task".
+    /// The verbs of every feature that is on (including `autopilot.runSaved` while Autopilot is on).
     public func availableActions() -> [ActionEntry] {
-        var entries = context.verbs.all.map {
+        context.verbs.all.map {
             ActionEntry(id: $0.id, title: $0.title, parameters: $0.parameters, effect: $0.effect([:]))
         }
-        if !entries.contains(where: { $0.id == AutopilotAction.id }) {
-            let verb = AutopilotAction.verb(context: context)
-            entries.append(ActionEntry(id: verb.id, title: verb.title, parameters: verb.parameters, effect: .outward))
-        }
-        return entries
     }
 
     // MARK: Import and export

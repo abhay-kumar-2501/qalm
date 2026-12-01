@@ -33,11 +33,12 @@ import Testing
         #expect(h.hub.activeSubscriptions.isEmpty)
     }
 
-    @Test func startRegistersVerbsAndCommandsAndOnePassiveSubscription() {
+    @Test func startRegistersVerbsAndCommandsAndOnePassiveSubscription() throws {
         let h = Harness(catalog: Catalog.small)
         let f = feature(h)
         f.start()
         #expect(Set(h.context.verbs.all.map(\.id)) == ["telemetry.networkTest", "telemetry.specCard"])
+        try VerbSignatureSync.check(h.context.verbs.all, prefix: "telemetry.")
         #expect(h.commandBar.providers.map(\.id) == ["telemetry"])
         #expect(f.commandProviders.count == 1)
         #expect(h.hub.activeSubscriptions.map(\.demand) == [.passive], "no dashboard, so nothing above passive")

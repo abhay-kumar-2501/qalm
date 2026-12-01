@@ -42,11 +42,12 @@ import Testing
         #expect(rig.feature.commandProviders.allSatisfy { $0.feature == .launcher })
     }
 
-    @Test func verbsComeAndGoWithTheFeature() {
+    @Test func verbsComeAndGoWithTheFeature() throws {
         let rig = Rig()
         #expect(rig.verbs.verbs(of: .launcher).isEmpty)
         rig.feature.start()
         #expect(rig.verbs.verbs(of: .launcher).map(\.id) == ["launcher.runScript", "launcher.openQuicklink", "launcher.openApp"])
+        try VerbSignatureSync.check(rig.verbs.verbs(of: .launcher), prefix: "launcher.")
         #expect(rig.verbs.effect(of: "launcher.openQuicklink", ["keyword": .text("gh")]) == .outward)
         #expect(rig.verbs.effect(of: "launcher.openApp", ["app": .text("Safari")]) == .benign)
         #expect(rig.verbs.effect(of: "launcher.runScript", ["script": .text("nothing-here")]) == .destructive)

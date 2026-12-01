@@ -31,12 +31,12 @@ public enum RuleTemplates {
     public static let all: [RuleTemplate] = [
         RuleTemplate(
             id: "lowBattery", title: "Low battery: dim and alert",
-            summary: "Unplugged and battery below 20%: dim one step and show an Island alert.",
+            summary: "Unplugged and battery below 20%: dim the screen by 30% and show an Island alert.",
             needs: "Nothing", requiredLeaves: ["power.source"]) {
                 Rule(name: "Low battery: dim and alert",
                      trigger: Trigger(type: "battery.below", params: ["percent": .number(20)]),
                      conditions: [.leaf("power.source", .equal, .string("battery"))],
-                     actions: [ActionSpec(verb: "control.dim", params: ["step": .number(1)]),
+                     actions: [ActionSpec(verb: "control.setDim", params: ["level": .number(30)]),
                                ActionSpec(verb: "ambient.alert", params: ["text": .text("Battery at {battery.percent}")],
                                           continueOnError: true)])
             },
@@ -46,7 +46,7 @@ public enum RuleTemplates {
             needs: "A saved window layout", requiredLeaves: []) {
                 Rule(name: "Desk mode",
                      trigger: Trigger(type: "display.externalConnected"),
-                     actions: [ActionSpec(verb: "windows.applyLayout", params: ["layout": .text("")])])
+                     actions: [ActionSpec(verb: "windows.applyLayout", params: ["name": .text("")])])
             },
         RuleTemplate(
             id: "airpods", title: "AirPods: switch output",
@@ -54,7 +54,7 @@ public enum RuleTemplates {
             needs: "The device", requiredLeaves: []) {
                 Rule(name: "AirPods: switch output",
                      trigger: Trigger(type: "audio.airpodsConnected"),
-                     actions: [ActionSpec(verb: "control.setAudioOutput", params: ["device": .text("")])])
+                     actions: [ActionSpec(verb: "control.setOutputDevice", params: ["name": .text("")])])
             },
         RuleTemplate(
             id: "thermalWarning", title: "Thermal warning",
@@ -67,12 +67,11 @@ public enum RuleTemplates {
             },
         RuleTemplate(
             id: "micInUse", title: "Microphone in use",
-            summary: "Microphone starts being used: show an Island indicator and pause media.",
-            needs: "Media pausing (control.pauseMedia), which ships only if it works on this Mac", requiredLeaves: []) {
+            summary: "Microphone starts being used: show an Island indicator.",
+            needs: "Nothing. Pausing media is not offered: no media verb exists yet", requiredLeaves: []) {
                 Rule(name: "Microphone in use",
                      trigger: Trigger(type: "mic.started"),
-                     actions: [ActionSpec(verb: "ambient.alert", params: ["text": .text("Microphone in use")]),
-                               ActionSpec(verb: "control.pauseMedia", continueOnError: true)])
+                     actions: [ActionSpec(verb: "ambient.alert", params: ["text": .text("Microphone in use")])])
             },
         RuleTemplate(
             id: "homeWiFi", title: "Home Wi-Fi: morning apps",
@@ -80,7 +79,7 @@ public enum RuleTemplates {
             needs: "Location permission; the network name; the apps", requiredLeaves: []) {
                 Rule(name: "Home Wi-Fi: morning apps",
                      trigger: Trigger(type: "wifi.joined", params: ["ssid": .string("")]),
-                     actions: [ActionSpec(verb: "launcher.open", params: ["target": .text("")])])
+                     actions: [ActionSpec(verb: "launcher.openApp", params: ["app": .text("")])])
             },
         RuleTemplate(
             id: "idleKeepAwake", title: "Idle on battery: keep awake off",
@@ -89,7 +88,7 @@ public enum RuleTemplates {
                 Rule(name: "Idle on battery: keep awake off",
                      trigger: Trigger(type: "idle.for", params: ["minutes": .number(30)]),
                      conditions: [.leaf("power.source", .equal, .string("battery"))],
-                     actions: [ActionSpec(verb: "control.keepAwake", params: ["state": .choice("off")])])
+                     actions: [ActionSpec(verb: "control.keepAwakeOff")])
             },
         RuleTemplate(
             id: "wrapUp", title: "Wrap up at 18:00",
