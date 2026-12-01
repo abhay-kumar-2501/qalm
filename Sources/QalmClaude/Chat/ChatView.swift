@@ -50,7 +50,7 @@ struct ChatView: View {
     private var toolbar: some View {
         HStack(spacing: 8) {
             Picker("Model", selection: $model.model) {
-                ForEach(ClaudeModel.allCases) { m in Text(m.displayName).tag(m) }
+                ForEach(ClaudeModel.chatModels) { m in Text(m.displayName).tag(m) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()

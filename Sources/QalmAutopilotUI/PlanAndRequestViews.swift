@@ -42,6 +42,8 @@ extension AutopilotTier {
         case .directAPI: .normal
         case .accessibility: .accent
         case .vision: .caution
+        case .web: .accent
+        case .isolated: .muted
         }
     }
 

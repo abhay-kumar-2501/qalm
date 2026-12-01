@@ -125,7 +125,7 @@ private struct TaskRow: View {
 
     static func tint(_ state: AutopilotTaskState) -> HUDTint {
         switch state {
-        case .queued, .planning, .paused: .muted
+        case .queued, .planning, .paused, .waiting: .muted
         case .awaitingStart, .awaitingUser: .caution
         case .running: .accent
         case .done(let outcome): outcome == .succeeded ? .normal : (outcome == .failed ? .warning : .caution)
@@ -243,7 +243,7 @@ private struct Controls: View {
             case .paused:
                 Button("Resume") { model.resume(task.id) }.buttonStyle(.borderedProminent)
                 Button("Stop") { model.stop(task.id) }.buttonStyle(.bordered)
-            case .planning, .queued, .awaitingUser:
+            case .planning, .queued, .awaitingUser, .waiting:
                 Button("Stop") { model.stop(task.id) }.buttonStyle(.bordered)
             case .awaitingStart, .done:
                 EmptyView()

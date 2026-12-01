@@ -222,6 +222,9 @@ public struct AutopilotPriceTable: Codable, Sendable, Equatable {
         AutopilotModelPrice(model: ClaudeModel.haiku.rawValue, inputPerMTok: 0.10, outputPerMTok: 0.50,
                             cacheWritePerMTok: 0.125, cacheReadPerMTok: 0.01, longContextThreshold: 100_000,
                             longInputPerMTok: 0.50, longOutputPerMTok: 2.50),
+        // Sonnet 5.5 (r3: the verifier's escalation model): $2 / $10, cache reads $0.10.
+        AutopilotModelPrice(model: ClaudeModel.sonnet.rawValue, inputPerMTok: 2.00, outputPerMTok: 10.00,
+                            cacheWritePerMTok: 2.50, cacheReadPerMTok: 0.10),
     ])
 
     /// The row for `model`. A model with no row is priced as the default model (this table's

@@ -2,7 +2,9 @@ import Foundation
 
 // Autopilot contracts, spec section 3.8 (behaviour in 10A). The engine (F, QalmAutopilot),
 // the tools (G, QalmAutopilotTools) and the UI (G, QalmAutopilotUI) meet only through
-// these types. Frozen once merged.
+// these types. Frozen once merged; revised explicitly as contract r3 (Autopilot v3 PRD 12.1,
+// recorded in docs/V2-SPEC.md "v3 Core contract changes (Autopilot r3)"). The r3 types live in
+// AutopilotContractR3.swift.
 
 /// Identifies one Autopilot task.
 public struct TaskID: RawRepresentable, Hashable, Codable, Sendable, CustomStringConvertible {
@@ -31,12 +33,15 @@ public enum ToolEffect: String, Sendable, Codable, CaseIterable, Comparable {
     public var needsConfirmation: Bool { self == .destructive || self == .outward || self == .settings }
 }
 
-/// Execution tier (10A.3). Lower is preferred.
+/// Execution tier (10A.3). `Comparable` compares raw values (kept for v2 callers); ladder
+/// preference (PRD D1: native, AX, web, vision, isolated) is `ladderRank` (r3).
 public enum AutopilotTier: Int, Sendable, Codable, CaseIterable, Comparable {
     case directAPI = 1        // `API` chip
     case accessibility = 2    // `AX`
     case vision = 3           // `VISION`
-    // 4 (foreground takeover) is later (10A.8) and deliberately absent.
+    case web = 4              // `WEB`: the qalm-owned web runtime (r3)
+    case isolated = 5         // `VM`: the opt-in isolated mode (r3)
+    // Foreground takeover (10A.8) is deliberately absent.
 
     public static func < (lhs: AutopilotTier, rhs: AutopilotTier) -> Bool { lhs.rawValue < rhs.rawValue }
 
@@ -45,6 +50,31 @@ public enum AutopilotTier: Int, Sendable, Codable, CaseIterable, Comparable {
         case .directAPI: "API"
         case .accessibility: "AX"
         case .vision: "VISION"
+        case .web: "WEB"
+        case .isolated: "VM"
+        }
+    }
+
+    /// Position on the execution ladder, lower preferred (PRD D1): native 1, accessibility 2,
+    /// web 3, vision 4, isolated 5.
+    public var ladderRank: Int {
+        switch self {
+        case .directAPI: 1
+        case .accessibility: 2
+        case .web: 3
+        case .vision: 4
+        case .isolated: 5
+        }
+    }
+
+    /// The r3 surface this tier runs on.
+    public var surface: ToolSurface {
+        switch self {
+        case .directAPI: .native
+        case .accessibility: .ax
+        case .vision: .vision
+        case .web: .web
+        case .isolated: .isolated
         }
     }
 }
@@ -63,14 +93,21 @@ public struct AutopilotToolOutput: Sendable, Equatable {
     public var isError: Bool
     /// Paths, URLs or IDs of what the call produced, for the result card's links.
     public var resultLinks: [String]
+    /// Values a post-condition can check (identifiers, paths, sizes, hashes); never sent to the
+    /// model (r3).
+    public var evidence: [String: JSON]
+    /// Taint labels this output carries (r3, PRD 8.5).
+    public var taint: Set<TaintLabel>
 
     public init(content: String, untrusted: Bool = false, source: String? = nil, isError: Bool = false,
-                resultLinks: [String] = []) {
+                resultLinks: [String] = [], evidence: [String: JSON] = [:], taint: Set<TaintLabel> = []) {
         self.content = content
         self.untrusted = untrusted
         self.source = source
         self.isError = isError
         self.resultLinks = resultLinks
+        self.evidence = evidence
+        self.taint = taint
     }
 
     public static func error(_ message: String) -> AutopilotToolOutput { AutopilotToolOutput(content: message, isError: true) }
@@ -87,6 +124,15 @@ public enum UndoEntry: Sendable, Equatable, Codable {
     case createdNote(identifier: String)
     case createdDraft(identifier: String)              // Mail draft
     case other(description: String, payload: String)   // tool-specific; the tool's own undo handles it
+    // r3 (PRD 6.6): transactional per-task undo.
+    case modifiedFile(original: URL, backup: URL)      // undo puts the backup back
+    case modifiedEvent(identifier: String, before: Data)
+    case mailMoved(messageID: String, from: String)    // `from`: the mailbox it came from
+    case mailFlagged(messageID: String, before: Data)
+    case createdContact(identifier: String)
+    case downloaded(URL)                               // undo moves it to the Trash
+    case wroteMemory(path: String, before: Data?)      // nil: the memory file was new
+    case createdJob(identifier: String)
 }
 
 /// The task's undo journal, owned by the engine (F) and written by tools (G).
@@ -105,12 +151,19 @@ public struct AutopilotScope: Sendable, Equatable {
     public var maxEffect: ToolEffect
     /// Settings' allowed roots (default Desktop, Documents, Downloads).
     public var allowedRoots: [URL]
+    /// Registrable domains the plan may visit (r3; empty until the web runtime exists).
+    public var sites: Set<String>
+    /// What plan pinning froze (r3, PRD 8.4); nil for v2 plans.
+    public var commitments: PlanCommitments?
 
-    public init(apps: Set<String> = [], folders: [URL] = [], maxEffect: ToolEffect = .read, allowedRoots: [URL] = []) {
+    public init(apps: Set<String> = [], folders: [URL] = [], maxEffect: ToolEffect = .read, allowedRoots: [URL] = [],
+                sites: Set<String> = [], commitments: PlanCommitments? = nil) {
         self.apps = apps
         self.folders = folders
         self.maxEffect = maxEffect
         self.allowedRoots = allowedRoots
+        self.sites = sites
+        self.commitments = commitments
     }
 
     /// True when `url` is inside one of the allowed roots, is not hidden and is not in `~/Library`,
@@ -146,12 +199,23 @@ public struct AutopilotToolCallContext: Sendable {
     public let journal: any UndoJournaling
     /// The app the task was typed in front of, when the submitter knew it.
     public let originApp: AutopilotTaskOrigin?
+    /// Read access to the blackboard values the step declared (r3, PRD 4.4); empty until the
+    /// planner split lands.
+    public let blackboard: [String: JSON]
+    /// True when the call must only describe what it would do (r3, PRD 8.10).
+    public let isDryRun: Bool
+    /// The standing grant that let this call run without asking, if any (r3, PRD 8.2).
+    public let grantUsed: AutonomyGrant?
 
-    public init(taskID: TaskID, scope: AutopilotScope, journal: any UndoJournaling, originApp: AutopilotTaskOrigin? = nil) {
+    public init(taskID: TaskID, scope: AutopilotScope, journal: any UndoJournaling, originApp: AutopilotTaskOrigin? = nil,
+                blackboard: [String: JSON] = [:], isDryRun: Bool = false, grantUsed: AutonomyGrant? = nil) {
         self.taskID = taskID
         self.scope = scope
         self.journal = journal
         self.originApp = originApp
+        self.blackboard = blackboard
+        self.isDryRun = isDryRun
+        self.grantUsed = grantUsed
     }
 }
 
@@ -180,12 +244,38 @@ public protocol AutopilotTool: Sendable {
     /// Runs the call. Never throws: failures are `AutopilotToolOutput.error`. Must honour task
     /// cancellation promptly (Stop: under 500 ms).
     func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput
+
+    // r3 metadata (PRD 5.1). Every member has a default, so v2 tools compile unchanged.
+
+    /// The surface the tool acts on. Default: derived from `tier`.
+    var surface: ToolSurface { get }
+    /// The finer class grants attach to ("send.email"). Default: nil.
+    func actionClass(for input: JSON) -> ActionClass?
+    /// The machine-checkable check the engine runs after a successful call, built from the
+    /// input and the output's `evidence`. Default: nil (no deterministic check).
+    func postcondition(input: JSON, output: AutopilotToolOutput) -> Postcondition?
+    /// Default: `.nonIdempotent` for outward, `.checkable` otherwise.
+    var idempotency: ToolIdempotency { get }
+    /// Default: `effect == .read`.
+    var parallelSafe: Bool { get }
+    /// What the call would do now, changing nothing (PRD 8.10). Default: `describe(input:)`.
+    func dryRun(input: JSON) -> String
+    /// Post-condition kinds (`Postcondition.kind`) the tool can produce. Default: empty.
+    var supportedPostconditions: Set<String> { get }
 }
 
 public extension AutopilotTool {
     func effect(for input: JSON) -> ToolEffect { effect }
     func describe(input: JSON) -> String { name }
     func previewLines(input: JSON) -> [String] { [describe(input: input)] }
+
+    var surface: ToolSurface { tier.surface }
+    func actionClass(for input: JSON) -> ActionClass? { nil }
+    func postcondition(input: JSON, output: AutopilotToolOutput) -> Postcondition? { nil }
+    var idempotency: ToolIdempotency { effect == .outward ? .nonIdempotent : .checkable }
+    var parallelSafe: Bool { effect == .read }
+    func dryRun(input: JSON) -> String { describe(input: input) }
+    var supportedPostconditions: Set<String> { [] }
 
     /// The definition sent to the Messages API: name, description, strict input schema.
     var definition: JSON {
@@ -201,6 +291,15 @@ public extension AutopilotTool {
     func tool(named name: String) -> (any AutopilotTool)?
     /// In registration order: the fixed order the engine sends them in.
     var tools: [any AutopilotTool] { get }
+    /// Post-condition evaluators a tools target contributes for kinds only it can read (an
+    /// EventKit store, Mail). An evaluator replaces earlier ones that share a kind (r3).
+    func registerEvaluator(_ evaluator: any PostconditionEvaluating)
+    var evaluators: [any PostconditionEvaluating] { get }
+}
+
+public extension AutopilotToolRegistering {
+    func registerEvaluator(_ evaluator: any PostconditionEvaluating) {}
+    var evaluators: [any PostconditionEvaluating] { [] }
 }
 
 /// Core's tool registry. The engine reads it; the tools target fills it in its `start()`.
@@ -223,6 +322,15 @@ public extension AutopilotTool {
     public func tool(named name: String) -> (any AutopilotTool)? { byName[name] }
 
     public var tools: [any AutopilotTool] { order.compactMap { byName[$0] } }
+
+    private var evaluatorList: [any PostconditionEvaluating] = []
+
+    public func registerEvaluator(_ evaluator: any PostconditionEvaluating) {
+        evaluatorList.removeAll { !$0.kinds.isDisjoint(with: evaluator.kinds) }
+        evaluatorList.append(evaluator)
+    }
+
+    public var evaluators: [any PostconditionEvaluating] { evaluatorList }
 }
 
 // MARK: - Task state, for the UI and the Island
@@ -235,16 +343,38 @@ public struct AutopilotPlanStep: Sendable, Equatable, Identifiable {
     public var tier: AutopilotTier
     public var effect: ToolEffect            // expected class
     public var asksConfirmation: Bool
+    // r3 (PRD 4.3).
+    public var surface: ToolSurface
+    public var actionClass: ActionClass?
+    /// 1-based ids of the steps this one needs.
+    public var dependsOn: [Int]
+    public var postcondition: Postcondition?
+    public var status: StepStatus
+    /// Registrable domain for web steps.
+    public var site: String?
 
     public init(id: Int, title: String, app: String? = nil, tier: AutopilotTier = .directAPI,
-                effect: ToolEffect = .read, asksConfirmation: Bool = false) {
+                effect: ToolEffect = .read, asksConfirmation: Bool = false, surface: ToolSurface? = nil,
+                actionClass: ActionClass? = nil, dependsOn: [Int] = [], postcondition: Postcondition? = nil,
+                status: StepStatus = .pending, site: String? = nil) {
         self.id = id
         self.title = title
         self.app = app
         self.tier = tier
         self.effect = effect
         self.asksConfirmation = asksConfirmation
+        self.surface = surface ?? tier.surface
+        self.actionClass = actionClass
+        self.dependsOn = dependsOn
+        self.postcondition = postcondition
+        self.status = status
+        self.site = site
     }
+}
+
+/// Where a plan step stands (r3).
+public enum StepStatus: String, Sendable, Equatable, Codable, CaseIterable {
+    case pending, running, verified, failed, skipped
 }
 
 public struct AutopilotPlan: Sendable, Equatable {
@@ -252,16 +382,38 @@ public struct AutopilotPlan: Sendable, Equatable {
     public var steps: [AutopilotPlanStep]
     /// The scope approving this plan fixes.
     public var scope: AutopilotScope
+    // r3 (PRD 4.3, 8.4).
+    public var assumptions: [String]
+    public var commitments: PlanCommitments?
+    /// Budget profile name ("quick", "standard", "long").
+    public var budgetProfile: String
+    /// 0 for the first plan; each re-plan adds one.
+    public var revision: Int
 
-    public init(steps: [AutopilotPlanStep], scope: AutopilotScope) {
+    public init(steps: [AutopilotPlanStep], scope: AutopilotScope, assumptions: [String] = [],
+                commitments: PlanCommitments? = nil, budgetProfile: String = "standard", revision: Int = 0) {
         self.steps = steps
         self.scope = scope
+        self.assumptions = assumptions
+        self.commitments = commitments
+        self.budgetProfile = budgetProfile
+        self.revision = revision
     }
 }
 
 /// Why a task waits for the user (10A.4 `awaitingUser`).
 public enum AutopilotWaitReason: String, Sendable, Equatable, CaseIterable {
     case confirmation, question, handover, outOfScope, budget
+    /// A job, rule or skill proposal awaiting approval (r3, PRD D5).
+    case proposal
+    /// An interrupted task offering Resume (r3, PRD 4.9).
+    case resume
+}
+
+/// Why a task holds without it being the user's to answer (r3): before r3 these were folded
+/// into `paused`, which the UI could not explain.
+public enum AutopilotHoldReason: String, Sendable, Equatable, Codable, CaseIterable {
+    case courtesy, locked, thermal, battery, offline, resourceBusy, rateLimited
 }
 
 /// How a finished task ended.
@@ -278,6 +430,8 @@ public enum AutopilotTaskState: Sendable, Equatable {
     case running
     case paused
     case awaitingUser(AutopilotWaitReason)
+    /// Holding for a reason that is not the user's to answer (r3).
+    case waiting(AutopilotHoldReason)
     case done(AutopilotOutcome)
 
     public var isFinished: Bool { if case .done = self { true } else { false } }
@@ -299,9 +453,16 @@ public struct AutopilotPendingRequest: Sendable, Equatable, Identifiable {
     public var flaggedProvenance: [String]
     /// JPEG of the window crop with the element outlined, for AX confirmations.
     public var screenshot: Data?
+    // r3 (PRD 8.2, 8.5, 6.3).
+    public var actionClass: ActionClass?
+    public var suggestedGrant: AutonomyGrant?
+    public var taint: Set<TaintLabel>
+    public var requestKind: AutopilotRequestKind
 
     public init(id: String = UUID().uuidString, reason: AutopilotWaitReason, prompt: String, details: [String] = [],
-                choices: [String] = [], tainted: Bool = false, flaggedProvenance: [String] = [], screenshot: Data? = nil) {
+                choices: [String] = [], tainted: Bool = false, flaggedProvenance: [String] = [], screenshot: Data? = nil,
+                actionClass: ActionClass? = nil, suggestedGrant: AutonomyGrant? = nil, taint: Set<TaintLabel> = [],
+                requestKind: AutopilotRequestKind? = nil) {
         self.id = id
         self.reason = reason
         self.prompt = prompt
@@ -310,6 +471,10 @@ public struct AutopilotPendingRequest: Sendable, Equatable, Identifiable {
         self.tainted = tainted
         self.flaggedProvenance = flaggedProvenance
         self.screenshot = screenshot
+        self.actionClass = actionClass
+        self.suggestedGrant = suggestedGrant
+        self.taint = taint
+        self.requestKind = requestKind ?? AutopilotRequestKind(reason)
     }
 }
 
@@ -320,6 +485,16 @@ public enum AutopilotAnswer: Sendable, Equatable {
     case choice(String)          // one of `choices`
     case text(String)            // a typed answer
     case rememberAndApprove      // approve and remember (a named place)
+    /// Approve and remember the grant the user edited (r3, PRD 8.2).
+    case grant(AutonomyGrant)
+
+    /// True for every answer that approves outright (approve, remember, a grant).
+    public var approves: Bool {
+        switch self {
+        case .approve, .rememberAndApprove, .grant: true
+        case .decline, .choice, .text: false
+        }
+    }
 }
 
 /// Plain values describing one task, so the UI and the Island never touch engine internals.
@@ -348,12 +523,22 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
     public var resultLinks: [String]
     /// True when an undo journal with entries exists.
     public var canUndo: Bool
+    // r3 (PRD 3, 4.9, 9.5).
+    public var entry: AutopilotSubmission.Entry
+    public var surface: ToolSurface?
+    public var receipt: AutopilotReceipt?
+    public var canResume: Bool
+    public var jobID: String?
+    /// Share of input tokens read from the prompt cache on act turns after the first.
+    public var cacheHitRate: Double?
 
     public init(id: TaskID, instruction: String, state: AutopilotTaskState = .queued, plan: AutopilotPlan? = nil,
                 currentStep: Int? = nil, currentActivity: String? = nil, tier: AutopilotTier? = nil, app: String? = nil,
                 startedAt: Date? = nil, elapsed: TimeInterval = 0, costUSD: Double = 0, usage: Usage = Usage(),
                 toolRounds: Int = 0, pending: AutopilotPendingRequest? = nil, summary: String? = nil,
-                resultLinks: [String] = [], canUndo: Bool = false) {
+                resultLinks: [String] = [], canUndo: Bool = false, entry: AutopilotSubmission.Entry = .commandBar,
+                surface: ToolSurface? = nil, receipt: AutopilotReceipt? = nil, canResume: Bool = false,
+                jobID: String? = nil, cacheHitRate: Double? = nil) {
         self.id = id
         self.instruction = instruction
         self.state = state
@@ -371,6 +556,12 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
         self.summary = summary
         self.resultLinks = resultLinks
         self.canUndo = canUndo
+        self.entry = entry
+        self.surface = surface
+        self.receipt = receipt
+        self.canResume = canResume
+        self.jobID = jobID
+        self.cacheHitRate = cacheHitRate
     }
 }
 
@@ -404,6 +595,35 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
     func stepLog(for id: TaskID) async -> [AutopilotStepLogEntry]
     var tasks: [AutopilotTaskSnapshot] { get }
     func observe(_ onChange: @escaping @MainActor ([AutopilotTaskSnapshot]) -> Void) -> ObservationToken
+
+    // r3 (PRD 12.1). Defaults in the extension below.
+
+    /// Queues a structured submission. Default: forwards to `submit(instruction:originApp:)`.
+    func submit(_ submission: AutopilotSubmission) -> TaskID
+    /// Resumes an interrupted task from its first unverified step. Default: no-op.
+    func resumeInterrupted(_ id: TaskID)
+    /// The user takes over the step in flight. Default: no-op.
+    func takeOver(_ id: TaskID)
+    /// The user hands the step back. Default: no-op.
+    func handBack(_ id: TaskID)
+    /// Stops every running and queued task. Default: no-op.
+    func stopAll()
+    /// Approved recurring jobs. Default: empty.
+    var jobs: [AutopilotJobSummary] { get }
+    /// The receipt of a finished task. Default: nil.
+    func receipt(for id: TaskID) async -> AutopilotReceipt?
+}
+
+public extension AutopilotControlling {
+    func submit(_ submission: AutopilotSubmission) -> TaskID {
+        submit(instruction: submission.instruction, originApp: submission.originApp)
+    }
+    func resumeInterrupted(_ id: TaskID) {}
+    func takeOver(_ id: TaskID) {}
+    func handBack(_ id: TaskID) {}
+    func stopAll() {}
+    var jobs: [AutopilotJobSummary] { [] }
+    func receipt(for id: TaskID) async -> AutopilotReceipt? { nil }
 }
 
 /// Default while Autopilot is off or not installed: submitting yields a task that ends at once

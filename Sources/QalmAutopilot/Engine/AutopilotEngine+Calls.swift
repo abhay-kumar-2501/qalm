@@ -49,7 +49,7 @@ extension AutopilotEngine {
             let answer = await waitForUser(r, nil, state: .awaitingStart)
             if r.stopped { return .halt }
             switch answer {
-            case .approve, .rememberAndApprove, .choice:
+            case .approve, .rememberAndApprove, .grant, .choice:
                 r.approved = true
                 r.log.write("plan_approved", ["by": "user"])
                 setActive(r)
@@ -98,7 +98,7 @@ extension AutopilotEngine {
             r.taint.trust(s)
             return .ok("The user answered: \(s)")
         case .approve: return .ok("The user answered: yes.")
-        case .rememberAndApprove: return .ok("The user answered: yes, and asked to remember it.")
+        case .rememberAndApprove, .grant: return .ok("The user answered: yes, and asked to remember it.")
         case .decline: return .ok("The user did not answer. Do without it, or finish.")
         }
     }

@@ -49,7 +49,7 @@ import Testing
         #expect(row.cacheWritePerMTok == 10 && row.cacheReadPerMTok == 0.8)
         let decoded = try JSONDecoder().decode(AutopilotPriceTable.self, from: JSONEncoder().encode(AutopilotPriceTable.defaults))
         #expect(decoded == .defaults)
-        #expect(AutopilotPriceTable.defaults.upserting(row).rows.count == 3)
+        #expect(AutopilotPriceTable.defaults.upserting(row).rows.count == 4)  // Opus, Haiku, Sonnet (r3), x
     }
 
     @Test func zeroOrNegativeUserRowsNeverMakeATaskFree() {

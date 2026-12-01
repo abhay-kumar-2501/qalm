@@ -102,7 +102,7 @@ import QalmCore
         if case .awaitingStart = r.state {
             // The plan card answers through approvePlan and revisePlan; accept the equivalents.
             switch answer {
-            case .approve, .rememberAndApprove: resumeWaiter(r, with: .approve)
+            case .approve, .rememberAndApprove, .grant: resumeWaiter(r, with: .approve)
             case .text: resumeWaiter(r, with: answer)
             case .decline: stop(id)
             case .choice: resumeWaiter(r, with: .approve)
@@ -576,7 +576,7 @@ import QalmCore
 
     static func isYes(_ answer: AutopilotAnswer, yes: String) -> Bool {
         switch answer {
-        case .approve, .rememberAndApprove: true
+        case .approve, .rememberAndApprove, .grant: true
         case .choice(let c): c == yes
         case .decline, .text: false
         }
@@ -599,6 +599,7 @@ import QalmCore
         case .approve: "approve"
         case .decline: "decline"
         case .choice(let c): "choice: \(c)"
+        case .waiting(let hold): "waiting(\(hold.rawValue))"
         case .text(let t): "text: \(t)"
         case .rememberAndApprove: "rememberAndApprove"
         }
@@ -608,3 +609,4 @@ import QalmCore
 extension Comparable {
     func clamped(to range: ClosedRange<Self>) -> Self { min(max(self, range.lowerBound), range.upperBound) }
 }
+        case .grant(let g): "grant: \(g.actionClass.rawValue)"
