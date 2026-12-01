@@ -75,6 +75,18 @@ struct InspectorView: View {
             Button("Copy value") { model.copyFocusedValue() }.buttonStyle(.hudPrimary)
             Button("Copy JSON") { model.copyFocusedJSON() }.buttonStyle(.hudSecondary)
         }
+        if model.canPinSelection {
+            HStack(spacing: 8) {
+                Button(model.selectionPinnedToReadout ? "Pinned to menu bar" : "Pin to menu bar",
+                       systemImage: model.selectionPinnedToReadout ? "pin.fill" : "pin") { model.toggleReadoutPin() }
+                    .buttonStyle(.hudSecondary)
+                    .accessibilityValue(model.selectionPinnedToReadout ? "Pinned" : "Not pinned")
+                Button(model.selectionPinnedToIsland ? "Pinned to Island" : "Pin to Island",
+                       systemImage: model.selectionPinnedToIsland ? "pin.fill" : "pin") { model.toggleIslandPin() }
+                    .buttonStyle(.hudSecondary)
+                    .accessibilityValue(model.selectionPinnedToIsland ? "Pinned" : "Not pinned")
+            }
+        }
         if let title = model.onDemandTitle {
             Button(title) { Task { await model.runOnDemand() } }
                 .buttonStyle(.hudSecondary)
