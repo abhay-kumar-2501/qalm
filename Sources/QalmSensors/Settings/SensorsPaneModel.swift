@@ -39,8 +39,8 @@ import QalmCore
         self.settings = settings
         self.permissions = permissions
         self.hubProvider = hub
-        for key in [SettingKey<Bool>.featureEnabled(.sensors), SensorSettings.undocumented,
-                    SensorSettings.showWiFiName, SensorSettings.allBluetoothDevices] {
+        for key in [SettingKey<Bool>.featureEnabled(.sensors), SettingKey<Bool>.sensorsUndocumented,
+                    SettingKey<Bool>.sensorsShowWiFiName, SettingKey<Bool>.sensorsAllBluetoothDevices] {
             tokens.append(settings.observe(key) { [weak self] _ in self?.refresh() })
         }
         refresh()
@@ -66,7 +66,7 @@ import QalmCore
 
     var undocumented: Bool {
         get { undocumentedMirror }
-        set { settings.set(SensorSettings.undocumented, newValue) }
+        set { settings.set(SettingKey<Bool>.sensorsUndocumented, newValue) }
     }
 
     /// Opt-in; asks for Location the first time it is switched on (C14). Without the permission
@@ -74,7 +74,7 @@ import QalmCore
     var showWiFiName: Bool {
         get { wifiNameMirror }
         set {
-            settings.set(SensorSettings.showWiFiName, newValue)
+            settings.set(SettingKey<Bool>.sensorsShowWiFiName, newValue)
             if newValue, permissions?.status(.location) == .notDetermined { permissions?.request(.location) }
         }
     }
@@ -90,8 +90,8 @@ import QalmCore
 
     func refresh() {
         sensorsOnMirror = settings.get(.featureEnabled(.sensors))
-        undocumentedMirror = settings.get(SensorSettings.undocumented)
-        wifiNameMirror = settings.get(SensorSettings.showWiFiName)
+        undocumentedMirror = settings.get(SettingKey<Bool>.sensorsUndocumented)
+        wifiNameMirror = settings.get(SettingKey<Bool>.sensorsShowWiFiName)
         let hub = hubProvider()
         if hub !== observedHub {
             observedHub = hub
@@ -102,7 +102,7 @@ import QalmCore
                          probeOf: { hub?.probe(of: $0) },
                          quarantined: Set(hub?.quarantine?.quarantinedProbes ?? []),
                          sensorsOn: settings.get(.featureEnabled(.sensors)) && hub != nil,
-                         undocumentedOn: settings.get(SensorSettings.undocumented))
+                         undocumentedOn: settings.get(SettingKey<Bool>.sensorsUndocumented))
         rows.append(Self.forceRow(quarantined: hub?.quarantine?.isQuarantined(LiveTrackpadForce.probeID) ?? false,
                                   sensorsOn: hub != nil && sensorsOnMirror, undocumentedOn: undocumentedMirror,
                                   available: (hub?.force.isAvailable) ?? false))

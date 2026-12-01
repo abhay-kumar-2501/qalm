@@ -85,7 +85,7 @@ import Testing
 
     @Test func relativeCaptionNamesTheSettingWhenUndocumentedReadsAreOff() {
         let rig = SessionRig(available: false)
-        rig.settings.set(ScaleSettings.undocumentedReads, false)
+        rig.settings.set(SettingKey<Bool>.sensorsUndocumented, false)
         rig.session.open()
         #expect(rig.session.relativeCaption == "Relative only. Weighing needs undocumented sensors.")
     }

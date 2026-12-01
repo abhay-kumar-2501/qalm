@@ -21,7 +21,7 @@ struct LiveHubTests {
 
     @Test func discoversSubscribesAndStops() async throws {
         let settings = MemorySettings()
-        settings.set(SensorSettings.backgroundHistory, false)
+        settings.set(SettingKey<Bool>.telemetryKeepHistory, false)
         let directory = temporaryDirectory()
         let hub = makeHub(settings, directory)
         await waitFor(10) { hub.isDiscovered }
@@ -41,7 +41,7 @@ struct LiveHubTests {
         let text = try String(contentsOf: directory.appendingPathComponent(Quarantine.fileName), encoding: .utf8)
         #expect(!text.contains("inflight"))
 
-        settings.set(SensorSettings.undocumented, false)
+        settings.set(SettingKey<Bool>.sensorsUndocumented, false)
         await waitFor(10) { hub.isDiscovered }
         #expect(!hub.catalog.contains { $0.source.isUndocumented })
         hub.shutDown()
