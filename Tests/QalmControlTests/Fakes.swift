@@ -312,6 +312,32 @@ struct FakeSecrets: SecretStoring {
     func reset() { factors.removeAll() }
 }
 
+/// Records what the feature asks of the panel window; opens no window.
+@MainActor final class FakePanelPresenter: ControlPanelPresenting {
+    private(set) var isVisible = false
+    var onClosed: (@MainActor () -> Void)?
+    private(set) var shows: [ControlPanelPlacement] = []
+    private(set) var closeCount = 0
+    private(set) var tearDownCount = 0
+
+    func show(_ placement: ControlPanelPlacement) {
+        isVisible = true
+        shows.append(placement)
+    }
+
+    func close() {
+        guard isVisible else { return }
+        isVisible = false
+        closeCount += 1
+        onClosed?()
+    }
+
+    func tearDown() {
+        close()
+        tearDownCount += 1
+    }
+}
+
 // MARK: - Harness
 
 @MainActor final class ControlHarness {
@@ -335,6 +361,9 @@ struct FakeSecrets: SecretStoring {
     let gamma = FakeGamma()
     let center = NotificationCenter()
     let workspaceCenter = NotificationCenter()
+    let hub = FakeSensorHub()
+    let panel = FakePanelPresenter()
+    let dark = Flag()
     let context: AppContext
     let feature: ControlFeature
 
@@ -344,14 +373,27 @@ struct FakeSecrets: SecretStoring {
                              permissions: permissions, commandBar: host, confirm: confirm,
                              keystrokes: keys, pasteboardGuard: PasteboardGuard(),
                              fileSearch: FakeFileSearch(), power: power, log: Log(),
-                             activities: activities, verbs: verbs, notices: notices)
+                             sensors: hub, activities: activities, verbs: verbs, notices: notices)
         let clock = clock
+        let panel = panel
+        let dark = dark
         let deps = ControlDependencies(
             assertions: assertions, battery: battery, audio: audio, gamma: gamma, scheduler: clock,
             scripts: scripts, processes: processes, notifier: notifier, now: { clock.now },
             notificationCenter: center, workspaceCenter: workspaceCenter,
-            systemSettleDelay: .milliseconds(1))
+            systemSettleDelay: .milliseconds(1),
+            isDarkMode: { dark.value },
+            makePanel: { _ in panel },
+            // A status stays until the panel closes (the clearing is tested with its own model).
+            statusSleep: { _ in try await Task.sleep(for: .seconds(3600)) })
         feature = ControlFeature(context: context, dependencies: deps)
+    }
+
+    /// Starts the feature and opens the panel; returns its model.
+    @discardableResult func openPanel(part: ControlPart? = nil) -> ControlPanelModel {
+        if !feature.isRunning { feature.start() }
+        feature.showPanel(.centered, part: part)
+        return feature.panelModel!
     }
 
     func provider(_ id: String) -> any CommandProvider {

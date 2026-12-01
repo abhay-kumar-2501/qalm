@@ -47,6 +47,10 @@ enum ControlPart: String, CaseIterable, Sendable {
     var notificationCenter: NotificationCenter
     var workspaceCenter: NotificationCenter
     var systemSettleDelay: Duration = .milliseconds(200)
+    var isDarkMode: @MainActor () -> Bool = systemIsDarkMode
+    /// Builds the panel window; tests pass a fake so no window opens.
+    var makePanel: @MainActor (ControlPanelModel) -> any ControlPanelPresenting = { ControlPanelController(model: $0) }
+    var statusSleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
     static func live(_ context: AppContext) -> ControlDependencies {
         ControlDependencies(
@@ -79,6 +83,10 @@ enum ControlPart: String, CaseIterable, Sendable {
     private var tokens: [ObservationToken] = []
     private var wakeToken: (any NSObjectProtocol)?
     let model = ControlSettingsModel()
+    /// The control panel's model and window, built on first open and dropped on `stop()` or
+    /// when every part is off.
+    private(set) var panelModel: ControlPanelModel?
+    private(set) var panelPresenter: (any ControlPanelPresenting)?
 
     public convenience init(context: AppContext) {
         self.init(context: context, dependencies: .live(context))
@@ -102,6 +110,8 @@ enum ControlPart: String, CaseIterable, Sendable {
         keepAwake.onChange = { [weak self] in self?.keepAwakeChanged() }
         audio.onChange = { [weak self] in self?.refreshModel() }
         dimming.onChange = { [weak self] in self?.refreshModel() }
+        // The panel follows the same `onChange` callbacks (forwarded from `refreshModel`): no
+        // observer of its own.
         declareHotkeys()
     }
 
@@ -134,6 +144,7 @@ enum ControlPart: String, CaseIterable, Sendable {
         if let wakeToken { deps.workspaceCenter.removeObserver(wakeToken) }
         wakeToken = nil
         context.verbs.unregisterAll(for: .control)
+        tearDownPanel()
         release(.keepAwake)
         // The spec says quitting "offers to unmute". stop() runs synchronously during quit and
         // cannot wait for an answer, so qalm simply undoes its own mic mute here (C15).
@@ -176,6 +187,13 @@ enum ControlPart: String, CaseIterable, Sendable {
         guard isRunning else { return }
         if !enabled { release(part) }
         registerVerbs()
+        if !ControlPart.allCases.contains(where: isEnabled) {
+            tearDownPanel()
+        } else if let panelModel, panelModel.isOpen {
+            // Modules come and go; the hub subscription follows the audio part.
+            panelModel.close()
+            panelModel.open()
+        }
         refreshModel()
     }
 
@@ -192,15 +210,74 @@ enum ControlPart: String, CaseIterable, Sendable {
     private func makeProviders() -> [any CommandProvider] {
         let isOn: (ControlPart) -> @MainActor () -> Bool = { part in { [weak self] in self?.isEnabled(part) ?? false } }
         let settings = context.settings
+        let context = context
         return [
-            SystemProvider(actions: system, isEnabled: isOn(.system)),
+            SystemProvider(actions: system, isEnabled: isOn(.system), isDarkMode: deps.isDarkMode),
             KeepAwakeProvider(controller: keepAwake,
                               displayByDefault: { settings.get(.controlKeepAwakeDisplay) },
                               isEnabled: isOn(.keepAwake), now: deps.now,
-                              report: { [weak self] result in self?.reportKeepAwake(result) }),
-            AudioProvider(controller: audio, isEnabled: isOn(.audio)),
+                              report: { [weak self] result in self?.reportKeepAwake(result) },
+                              batteryFloor: { settings.get(.controlKeepAwakeBatteryFloor) }),
+            AudioProvider(controller: audio, isEnabled: isOn(.audio), sensors: { context.sensors }),
             DimProvider(controller: dimming, isEnabled: isOn(.dim)),
+            ControlPanelProvider(isEnabled: { [weak self] part in self?.isEnabled(part) ?? false },
+                                 open: { [weak self] part in self?.showPanel(.centered, part: part) }),
         ]
+    }
+
+    // MARK: Control panel (spec 5.1)
+
+    /// Opens the panel (near the mouse from the hotkey, centred from the command bar). Absent
+    /// while every part is off.
+    func showPanel(_ placement: ControlPanelPlacement, part: ControlPart? = nil) {
+        guard isRunning, ControlPart.allCases.contains(where: isEnabled) else { return }
+        let model = panelModel ?? makePanelModel()
+        let presenter = panelPresenter ?? deps.makePanel(model)
+        if panelPresenter == nil {
+            presenter.onClosed = { [weak model] in model?.close() }
+            panelPresenter = presenter
+        }
+        model.open(part: part)
+        presenter.show(placement)
+    }
+
+    /// The hotkey: opens near the mouse, or closes the panel when it is showing.
+    func togglePanel() {
+        if let panelPresenter, panelPresenter.isVisible {
+            panelPresenter.close()
+        } else {
+            showPanel(.nearMouse)
+        }
+    }
+
+    /// The panel's view of Control: the same controllers the verbs and rows use.
+    func panelServices() -> ControlPanelServices {
+        let context = context
+        return ControlPanelServices(
+            audio: audio, keepAwake: keepAwake, dimming: dimming, system: system, settings: context.settings,
+            sensors: { context.sensors }, commandBar: context.commandBar,
+            isEnabled: { [weak self] part in self?.isEnabled(part) ?? false },
+            isDarkMode: deps.isDarkMode, now: deps.now, sleep: deps.statusSleep)
+    }
+
+    private func makePanelModel() -> ControlPanelModel {
+        let model = ControlPanelModel(services: panelServices())
+        model.onRequestClose = { [weak self] in self?.panelPresenter?.close() }
+        model.onHandOff = { [weak self] text in
+            guard let self else { return }
+            self.panelPresenter?.close()
+            self.context.commandBar.show(prefill: text)
+        }
+        panelModel = model
+        return model
+    }
+
+    /// Feature stopped or every part off: no window, no model, no subscription left.
+    private func tearDownPanel() {
+        panelPresenter?.tearDown()
+        panelModel?.close()
+        panelPresenter = nil
+        panelModel = nil
     }
 
     // MARK: Hotkeys (declared in init; none has a default, spec 10)
@@ -211,6 +288,7 @@ enum ControlPart: String, CaseIterable, Sendable {
             ("control.micMute", "Mute or unmute the microphone", { $0.toggleMic() }),
             ("control.audioOutput", "Choose audio output", { $0.chooseOutput() }),
             ("control.dim", "Software dimming on or off", { $0.toggleDim() }),
+            ("control.panel", "Control panel", { $0.togglePanel() }),
         ]
         for (id, title, action) in hotkeys {
             context.hotkeys.declare(HotkeyDescriptor(id: id, title: title, feature: .control, defaultCombo: nil)) { [weak self] in
@@ -398,6 +476,7 @@ enum ControlPart: String, CaseIterable, Sendable {
         model.keepAwakeOn = keepAwake.isOn
         model.dimmed = dimming.isDimmed
         model.micMutedByQalm = audio.micMutedByQalm != nil
+        panelModel?.controllerChanged()
     }
 }
 
