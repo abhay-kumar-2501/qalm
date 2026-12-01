@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 public enum FeatureID: String, Codable, Sendable, CaseIterable {
-    case launcher, claude, windows, clipboard
+    case launcher, claude, windows, clipboard          // v1
+    case island, telemetry, scale, capture, control, time, autopilot, automations, sensors     // v2
 }
 
 @MainActor public protocol FeatureModule: AnyObject {
@@ -34,6 +35,27 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
     /// right after building the context, before any feature starts.
     public var navigator: any AppNavigating
 
+    // v2 (spec 3.2). `sensors`, `activities` and `force` are set by the shell before any feature
+    // starts, like `navigator`, so Core needs no knowledge of AvionicsSensors.
+
+    /// Default `NoSensors()`; the shell installs `LiveSensorHub` (and `NoSensors` again when
+    /// `feature.sensors.enabled` is off, whose empty catalogue every consumer shows as "sensors off").
+    public var sensors: any SensorHubProviding
+    /// Default `ActivityCenter()`; always present. With the Island off a post costs nothing.
+    public var activities: any ActivityPosting
+    /// Default `NoTrackpadForce()`; installed with the hub. Only AvionicsScale may start it.
+    public var force: any TrackpadForceProviding
+    /// The verb registry (3.7).
+    public let verbs: any VerbRegistering
+    /// Default `NoAutopilot()`; the Autopilot engine installs itself (3.8).
+    public var autopilot: any AutopilotControlling
+    /// Where AvionicsAutopilotTools hands its tools to the engine (3.8). Addition to 3.2.
+    public let autopilotTools: any AutopilotToolRegistering
+    /// Appearance setting and accessibility flags (5.7).
+    public let hud: HUDEnvironment
+    /// One-time notices, routed to the Island or a HUD panel (3.6).
+    public var notices: any NoticePresenting
+
     public init(hotkeys: any HotkeyRegistering,
                 settings: any SettingsStoring,
                 secrets: any SecretStoring,
@@ -45,7 +67,15 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
                 fileSearch: any FileSearching,
                 power: any PowerStateProviding,
                 log: Log,
-                navigator: (any AppNavigating)? = nil) {
+                navigator: (any AppNavigating)? = nil,
+                sensors: (any SensorHubProviding)? = nil,
+                activities: (any ActivityPosting)? = nil,
+                force: (any TrackpadForceProviding)? = nil,
+                verbs: (any VerbRegistering)? = nil,
+                autopilot: (any AutopilotControlling)? = nil,
+                autopilotTools: (any AutopilotToolRegistering)? = nil,
+                hud: HUDEnvironment? = nil,
+                notices: (any NoticePresenting)? = nil) {
         self.hotkeys = hotkeys
         self.settings = settings
         self.secrets = secrets
@@ -58,6 +88,15 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
         self.power = power
         self.log = log
         self.navigator = navigator ?? NoAppNavigation()
+        self.sensors = sensors ?? NoSensors()
+        let activities = activities ?? ActivityCenter()
+        self.activities = activities
+        self.force = force ?? NoTrackpadForce()
+        self.verbs = verbs ?? VerbRegistry(settings: settings, log: log)
+        self.autopilot = autopilot ?? NoAutopilot()
+        self.autopilotTools = autopilotTools ?? AutopilotToolRegistry()
+        self.hud = hud ?? HUDEnvironment(settings: settings, observeSystem: false)
+        self.notices = notices ?? NoticeCenter(activities: activities)
     }
 
     /// Builds the production context: settings in Application Support, the login Keychain,
@@ -77,7 +116,8 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
             pasteboardGuard: PasteboardGuard(),
             fileSearch: FileSearch(),
             power: PowerState(),
-            log: log)
+            log: log,
+            hud: HUDEnvironment(settings: settings))
     }
 }
 

@@ -41,7 +41,8 @@ import Foundation
     // MARK: SettingsStoring
 
     public func get<V>(_ key: SettingKey<V>) -> V {
-        if let cached = cache[key.name] as? V { return cached }
+        // Two steps: `cache[name] as? V` would succeed with nil for an absent entry when V is Optional.
+        if let entry = cache[key.name], let cached = entry as? V { return cached }
         guard let raw = values[key.name] else { return key.defaultValue }
         do {
             let value = try raw.decode(as: V.self)

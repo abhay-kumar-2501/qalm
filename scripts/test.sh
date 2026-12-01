@@ -8,6 +8,8 @@
 # overlays off. With Xcode selected, it is plain `swift test`. Extra arguments pass through,
 # e.g. `scripts/test.sh --filter FuzzyMatcherTests`.
 set -eu
+# Isolation rules first (spec section 13); a violation stops the run before swift test.
+"$(dirname "$0")/check-isolation.sh"
 DEV_DIR="$(xcode-select -p 2>/dev/null || echo /Library/Developer/CommandLineTools)"
 FRAMEWORKS="$DEV_DIR/Library/Developer/Frameworks"
 case "$DEV_DIR" in

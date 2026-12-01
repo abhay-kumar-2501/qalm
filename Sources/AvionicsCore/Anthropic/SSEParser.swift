@@ -6,18 +6,18 @@ import Foundation
 /// Every line that starts with `data:` is one JSON event, switched on its `type`. `event:`,
 /// `id:`, comment and blank lines are ignored, so the parser does not depend on blank-line
 /// delimiters.
-struct SSEAccumulator {
+public struct SSEAccumulator {
     private var blocks: [Int: [String: JSON]] = [:]
     private var partialJSON: [Int: String] = [:]
     private var stopReason: String?
     private var usage = Usage()
-    private(set) var model: String?
+    public private(set) var model: String?
     /// True after `message_stop` or an `error` event; later lines are ignored.
-    private(set) var isFinished = false
+    public private(set) var isFinished = false
 
-    init() {}
+    public init() {}
 
-    mutating func consume(line rawLine: some StringProtocol) -> [StreamEvent] {
+    public mutating func consume(line rawLine: some StringProtocol) -> [StreamEvent] {
         guard !isFinished else { return [] }
         var line = Substring(rawLine)
         if line.hasSuffix("\r") { line = line.dropLast() }
@@ -71,11 +71,11 @@ struct SSEAccumulator {
     }
 
     /// The content array so far, ordered by block index.
-    var content: [JSON] {
+    public var content: [JSON] {
         blocks.keys.sorted().compactMap { index in blocks[index].map(JSON.object) }
     }
 
-    func contentData() -> Data { JSON.array(content).encoded() }
+    public func contentData() -> Data { JSON.array(content).encoded() }
 
     // MARK: Private
 

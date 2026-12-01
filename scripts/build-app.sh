@@ -54,7 +54,15 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>LSUIElement</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>Avionics sends commands you choose to Finder, System Events and Notes.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Avionics sends commands you choose, and steps of Autopilot tasks you start, to Finder, System Events, Notes, Mail, Safari, Music and Spotify.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Avionics reads your calendar only when you switch on the calendar activity or run an Autopilot task that needs it.</string>
+  <key>NSRemindersFullAccessUsageDescription</key><string>Avionics reads and updates your reminders only when you use a reminders feature or run an Autopilot task that needs them.</string>
+  <key>NSContactsUsageDescription</key><string>Avionics looks up contact names only when a feature or an Autopilot task you start needs them.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Avionics shows the battery level and connection state of your Bluetooth devices.</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>Avionics needs location permission only to show the name of the Wi-Fi network you are on, and only if you switch that on.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Avionics reads or changes files on your Desktop only when you run a command or an Autopilot task that works with them.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Avionics reads or changes files in Documents only when you run a command or an Autopilot task that works with them.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Avionics reads or changes files in Downloads only when you run a command or an Autopilot task that works with them.</string>
 </dict>
 </plist>
 EOF
@@ -63,6 +71,9 @@ plutil -lint "$APP/Contents/Info.plist" >/dev/null
 echo "Signing (identity: ${AVIONICS_SIGN_IDENTITY:--})"
 codesign --force --sign "${AVIONICS_SIGN_IDENTITY:--}" --identifier dev.avionics.Avionics "$APP"
 codesign --verify --deep --strict "$APP"
+
+echo "Checking isolation rules..."
+"$ROOT/scripts/check-isolation.sh"
 
 if [ "$INSTALL" -eq 1 ]; then
   if pgrep -x Avionics >/dev/null 2>&1; then

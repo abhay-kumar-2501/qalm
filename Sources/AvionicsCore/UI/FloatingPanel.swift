@@ -14,6 +14,9 @@ import SwiftUI
 /// ```
 /// Closing hides the panel (`orderOut`); it does not release it. Call `setContent(nil as EmptyView?)`
 /// or drop the panel to free the SwiftUI tree when it will not be shown again soon.
+/// Panel background style (spec 3.5). `system` is the v1 material look.
+public enum PanelChrome: Sendable, Equatable { case hud, system }
+
 @MainActor open class FloatingPanel: NSPanel {
     public enum Placement {
         /// Centred on the screen that contains the mouse, a little above the middle.
@@ -65,30 +68,56 @@ import SwiftUI
     open override var canBecomeKey: Bool { true }
     open override var canBecomeMain: Bool { false }
 
-    /// Hosts a SwiftUI view on a rounded material background.
+    /// The chrome `setContent(_:)` uses: the `appearance.style` setting, kept current by
+    /// `HUDEnvironment` (the shell's instance). Default `.hud`, the setting's default.
+    public static var defaultChrome: PanelChrome = .hud
+
+    /// Hosts a SwiftUI view with the current `appearance.style` chrome (v1 entry point).
     public func setContent<Content: View>(_ view: Content?) {
+        setContent(view, chrome: Self.defaultChrome)
+    }
+
+    /// Hosts a SwiftUI view on the given chrome (spec 3.5):
+    /// - `.system`: the v1 look, a rounded `.popover` material.
+    /// - `.hud`: always dark (`darkAqua`), `.hudWindow` material under `panel` at 0.88 opacity
+    ///   with a 1 pt `lineStrong` border and 10 pt continuous corners; opaque `panel` with an
+    ///   `hcLine` border under Reduce Transparency or Increase Contrast (spec 5.5).
+    public func setContent<Content: View>(_ view: Content?, chrome: PanelChrome) {
         guard let view else {
             contentView = nil
             return
         }
-        let effect = NSVisualEffectView()
-        effect.material = .popover
-        effect.blendingMode = .behindWindow
-        effect.state = .active
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = 12
-        effect.layer?.masksToBounds = true
         let host = NSHostingView(rootView: view)
         host.translatesAutoresizingMaskIntoConstraints = false
-        effect.addSubview(host)
+        let container: NSView
+        switch chrome {
+        case .system:
+            appearance = nil
+            let effect = NSVisualEffectView()
+            effect.material = .popover
+            effect.blendingMode = .behindWindow
+            effect.state = .active
+            effect.wantsLayer = true
+            effect.layer?.cornerRadius = 12
+            effect.layer?.masksToBounds = true
+            container = effect
+        case .hud:
+            appearance = NSAppearance(named: .darkAqua)
+            container = HUDPanelBackgroundView(accessibility: HUDAccessibility.current())
+        }
+        container.addSubview(host)
         NSLayoutConstraint.activate([
-            host.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
-            host.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
-            host.topAnchor.constraint(equalTo: effect.topAnchor),
-            host.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
+            host.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            host.topAnchor.constraint(equalTo: container.topAnchor),
+            host.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
-        contentView = effect
+        contentView = container
+        currentChrome = chrome
     }
+
+    /// The chrome of the content set last.
+    public private(set) var currentChrome: PanelChrome?
 
     /// Positions, shows and makes the panel key without activating Avionics.
     public func show(_ placement: Placement = .centeredOnMouseScreen) {
@@ -124,5 +153,47 @@ import SwiftUI
         let wasVisible = isVisible
         orderOut(nil)
         if wasVisible { onClose?() }
+    }
+}
+
+/// The AppKit background of a HUD panel: blur plus a tinted layer and border, or opaque.
+@MainActor final class HUDPanelBackgroundView: NSView {
+    init(accessibility: HUDAccessibility) {
+        super.init(frame: .zero)
+        let opaque = accessibility.reduceTransparency || accessibility.increaseContrast
+        wantsLayer = true
+        guard let layer else { return }
+        layer.cornerRadius = HUDMetrics.radiusPanel
+        layer.cornerCurve = .continuous
+        layer.masksToBounds = true
+        layer.borderWidth = HUDMetrics.hairline
+        layer.borderColor = NSColor(hex: accessibility.increaseContrast ? HUDHex.hcLine : HUDHex.lineStrong).cgColor
+        if opaque {
+            layer.backgroundColor = NSColor(hex: HUDHex.panel).cgColor
+        } else {
+            let effect = NSVisualEffectView()
+            effect.material = .hudWindow
+            effect.blendingMode = .behindWindow
+            effect.state = .active
+            effect.appearance = NSAppearance(named: .darkAqua)
+            effect.autoresizingMask = [.width, .height]
+            addSubview(effect)
+            let tint = NSView()
+            tint.wantsLayer = true
+            tint.layer?.backgroundColor = NSColor(hex: HUDHex.panel).withAlphaComponent(HUDMetrics.panelBackgroundOpacity).cgColor
+            tint.autoresizingMask = [.width, .height]
+            addSubview(tint)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+}
+
+public extension NSColor {
+    /// sRGB colour from a 24-bit hex value; AppKit twin of `Color(hex:)`.
+    convenience init(hex: UInt32, alpha: CGFloat = 1) {
+        self.init(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                  blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
     }
 }

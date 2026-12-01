@@ -1,6 +1,10 @@
 import AppKit
 import ApplicationServices
+import Contacts
+import CoreBluetooth
 import CoreGraphics
+import CoreLocation
+import EventKit
 
 public enum Permission: String, Sendable, CaseIterable {
     case accessibility            // AXIsProcessTrusted
@@ -8,6 +12,12 @@ public enum Permission: String, Sendable, CaseIterable {
     case automationSystemEvents   // dark mode toggle
     case automationFinder         // empty Trash
     case automationNotes          // create_note tool
+    // v2 (spec 3.2, 11.3). Each is asked only when the user switches on what needs it (C14).
+    case calendar          // EKEventStore.requestFullAccessToEvents
+    case bluetooth         // IOBluetooth / CoreBluetooth authorization
+    case location          // CLLocationManager; only to read the Wi-Fi network name
+    case reminders         // EKEventStore.requestFullAccessToReminders (Autopilot)
+    case contacts          // CNContactStore (Autopilot, optional)
 
     /// Bundle ID of the Apple-event target for the automation permissions.
     public var automationTargetBundleID: String? {
@@ -15,7 +25,7 @@ public enum Permission: String, Sendable, CaseIterable {
         case .automationSystemEvents: return "com.apple.systemevents"
         case .automationFinder: return "com.apple.finder"
         case .automationNotes: return "com.apple.Notes"
-        case .accessibility, .screenRecording: return nil
+        default: return nil
         }
     }
 }
@@ -55,7 +65,51 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
         case .automationSystemEvents, .automationFinder, .automationNotes:
             guard let bundleID = permission.automationTargetBundleID else { return .notDetermined }
             return Self.automationStatus(bundleID: bundleID, askUserIfNeeded: false)
+        case .calendar:
+            return Self.map(EKEventStore.authorizationStatus(for: .event))
+        case .reminders:
+            return Self.map(EKEventStore.authorizationStatus(for: .reminder))
+        case .contacts:
+            switch CNContactStore.authorizationStatus(for: .contacts) {
+            case .authorized, .limited: return .granted
+            case .denied, .restricted: return .denied
+            case .notDetermined: return .notDetermined
+            @unknown default: return .notDetermined
+            }
+        case .bluetooth:
+            switch CBManager.authorization {
+            case .allowedAlways: return .granted
+            case .denied, .restricted: return .denied
+            case .notDetermined: return .notDetermined
+            @unknown default: return .notDetermined
+            }
+        case .location:
+            switch locationManager.authorizationStatus {
+            case .authorizedAlways: return .granted
+            case .denied, .restricted: return .denied
+            case .notDetermined: return .notDetermined
+            @unknown default: return .notDetermined
+            }
         }
+    }
+
+    private static func map(_ status: EKAuthorizationStatus) -> PermissionStatus {
+        switch status {
+        case .fullAccess: return .granted
+        case .denied, .restricted, .writeOnly: return .denied
+        case .notDetermined: return .notDetermined
+        @unknown default: return .notDetermined
+        }
+    }
+
+    private lazy var locationManager = CLLocationManager()
+    private var eventStore: EKEventStore?
+    private var bluetoothManager: CBCentralManager?
+
+    /// Tells observers the status of `permission` after an asynchronous request finished.
+    private func requestFinished(_ permission: Permission) {
+        let now = status(permission)
+        observers.all.forEach { $0(permission, now) }
     }
 
     public func request(_ permission: Permission) {
@@ -75,6 +129,30 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
                     await MainActor.run { self.openSystemSettings(for: permission) }
                 }
             }
+        case .calendar, .reminders:
+            guard status(permission) == .notDetermined else { openSystemSettings(for: permission); return }
+            let store = eventStore ?? EKEventStore()
+            eventStore = store
+            let done: @Sendable (Bool, (any Error)?) -> Void = { _, _ in
+                Task { @MainActor in self.requestFinished(permission) }
+            }
+            if permission == .calendar {
+                store.requestFullAccessToEvents(completion: done)
+            } else {
+                store.requestFullAccessToReminders(completion: done)
+            }
+        case .contacts:
+            guard status(.contacts) == .notDetermined else { openSystemSettings(for: .contacts); return }
+            CNContactStore().requestAccess(for: .contacts) { _, _ in
+                Task { @MainActor in self.requestFinished(.contacts) }
+            }
+        case .bluetooth:
+            guard status(.bluetooth) == .notDetermined else { openSystemSettings(for: .bluetooth); return }
+            // Creating a central manager is what makes macOS ask. Kept until the app quits.
+            if bluetoothManager == nil { bluetoothManager = CBCentralManager(delegate: nil, queue: nil) }
+        case .location:
+            guard status(.location) == .notDetermined else { openSystemSettings(for: .location); return }
+            locationManager.requestWhenInUseAuthorization()
         }
     }
 
@@ -84,6 +162,11 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
         case .accessibility: anchor = "Privacy_Accessibility"
         case .screenRecording: anchor = "Privacy_ScreenCapture"
         case .automationSystemEvents, .automationFinder, .automationNotes: anchor = "Privacy_Automation"
+        case .calendar: anchor = "Privacy_Calendars"
+        case .reminders: anchor = "Privacy_Reminders"
+        case .contacts: anchor = "Privacy_Contacts"
+        case .bluetooth: anchor = "Privacy_Bluetooth"
+        case .location: anchor = "Privacy_LocationServices"
         }
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
             NSWorkspace.shared.open(url)

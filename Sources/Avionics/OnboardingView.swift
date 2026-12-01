@@ -50,6 +50,7 @@ struct OnboardingView: View {
         case .screenRecording: screenRecording
         case .apiKey: apiKey
         case .shortcuts: shortcutList
+        case .hud: cockpit
         case .launchAtLogin: launchAtLogin
         }
     }
@@ -123,6 +124,17 @@ struct OnboardingView: View {
                     Text(conflict.message).font(.caption).foregroundStyle(.red)
                 }
             }
+        }
+    }
+
+    /// Step 6, "Your cockpit" (v2 spec 11.2). The Island demo, readout and sensor switches arrive
+    /// with those features; until then this step only explains them.
+    private var cockpit: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            heading("Your cockpit", symbol: "gauge.with.dots.needle.67percent")
+            Text("Avionics can show your Mac's instruments: an Island around the notch, readouts in the menu bar and a telemetry dashboard. Each has its own switch in Settings.")
+            Text("Some readings come from undocumented sensors. Avionics only reads them; an update to macOS can break individual readings, and Avionics hides any that fail.")
+                .foregroundStyle(.secondary)
         }
     }
 

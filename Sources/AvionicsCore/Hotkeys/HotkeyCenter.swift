@@ -15,12 +15,25 @@ public extension SettingKey where Value == [String] {
     }
 }
 
+public extension SettingKey where Value == [String: [String]] {
+    /// `hotkeys.passthrough` (v2 spec 2.4): hotkey ID -> bundle IDs in which that one hotkey is
+    /// released to the app. While such an app is frontmost the hotkey is `.suspended(combo)`.
+    static var hotkeyPassthrough: SettingKey<[String: [String]]> {
+        SettingKey<[String: [String]]>("hotkeys.passthrough", default: ["clipboard.history": ["com.microsoft.Excel"]])
+    }
+}
+
 /// Registers Avionics' global hotkeys with Carbon and runs the clash check of section 4.3.
 ///
 /// Feature enablement comes from the `feature.<id>.enabled` settings, which the centre
 /// observes: disabling a feature unregisters its hotkeys at once. Bindings are re-validated at
 /// declaration, after wake, when the exclusion list or a feature switch changes, and whenever the
-/// shell calls `revalidateAll()` (do so when Settings opens).
+/// shell calls `revalidateAll()` (do so when Settings opens, and from `InputSourceWatcher`).
+///
+/// v2 (spec 2.4, 2.8): combos are claimed in two passes, first every hotkey with a user override
+/// (in declaration order), then every hotkey on its default, so a new default never takes a key
+/// the user chose. A hotkey listed in `hotkeys.passthrough` for the frontmost app is suspended
+/// while that app is frontmost; the others stay active.
 @MainActor public final class HotkeyCenter: HotkeyRegistering {
     private struct Entry {
         var descriptor: HotkeyDescriptor
@@ -44,6 +57,8 @@ public extension SettingKey where Value == [String] {
     private var settingTokens: [ObservationToken] = []
     private var workspaceObservers: [any NSObjectProtocol] = []
     private var frontmostBundleID: String?
+    /// `hotkeys.passthrough` inverted: bundle ID -> hotkey IDs released in that app.
+    private var passthroughByBundle: [String: Set<String>] = [:]
 
     /// Production centre: Carbon registration and the live `CopySymbolicHotKeys` table.
     public convenience init(settings: any SettingsStoring, log: Log = Log()) {
@@ -69,6 +84,11 @@ public extension SettingKey where Value == [String] {
             })
         }
         settingTokens.append(settings.observe(.hotkeyExcludedBundleIDs) { [weak self] _ in
+            self?.revalidateAll()
+        })
+        rebuildPassthrough()
+        settingTokens.append(settings.observe(.hotkeyPassthrough) { [weak self] _ in
+            self?.rebuildPassthrough()
             self?.revalidateAll()
         })
         if observeWorkspace { startWorkspaceObservers() }
@@ -169,9 +189,13 @@ public extension SettingKey where Value == [String] {
         let suspended = isSuspendedByFrontmostApp
         var claimed: [KeyCombo: HotkeyID] = [:]
         var desired: [HotkeyID: HotkeyState] = [:]
+        let released = passthroughByBundle[frontmostBundleID ?? ""] ?? []
 
-        // Pass 1: decide each state from steps 1-3 (claims follow declaration order).
-        for id in order {
+        // Pass 1: decide each state from steps 1-3. Claims go to user overrides first (in
+        // declaration order), then to defaults (v2 spec 2.8 step 3).
+        let overrides = settings.get(.hotkeyBindings)
+        let claimOrder = order.filter { overrides[$0.rawValue] != nil } + order.filter { overrides[$0.rawValue] == nil }
+        for id in claimOrder {
             guard let entry = entries[id] else { continue }
             guard let combo = binding(for: entry) else { desired[id] = .unbound; continue }
             let earlier = claimed[combo]
@@ -184,7 +208,7 @@ public extension SettingKey where Value == [String] {
                 desired[id] = .conflict(combo, .systemShortcutEnabled(name: SystemShortcutTable.systemName(for: combo)))
             } else if let earlier {
                 desired[id] = .conflict(combo, .duplicateInAvionics(earlier))
-            } else if suspended {
+            } else if suspended || released.contains(id.rawValue) {
                 desired[id] = .suspended(combo)
             } else {
                 desired[id] = .active(combo)
@@ -238,11 +262,31 @@ public extension SettingKey where Value == [String] {
     /// notification; exposed for tests.
     public func frontmostApplicationChanged(bundleID: String?) {
         let wasSuspended = isSuspendedByFrontmostApp
+        let wasReleased = passthroughByBundle[frontmostBundleID ?? ""] ?? []
         frontmostBundleID = bundleID
-        if wasSuspended != isSuspendedByFrontmostApp { revalidateAll() }
+        let released = passthroughByBundle[bundleID ?? ""] ?? []
+        if wasSuspended != isSuspendedByFrontmostApp || wasReleased != released { revalidateAll() }
+    }
+
+    /// Every declared hotkey's descriptor, in declaration order (cheat sheet, presets).
+    public var descriptors: [HotkeyDescriptor] { order.compactMap { entries[$0]?.descriptor } }
+
+    /// Replaces every override with the preset's (Settings > Shortcuts > Preset, and the v2
+    /// notice's "Keep my v1 shortcuts"). The caller asks for confirmation first.
+    public func applyPreset(_ preset: HotkeyPreset) {
+        settings.set(.hotkeyBindings, preset.overrides(declared: descriptors))
+        revalidateAll()
     }
 
     // MARK: Internals
+
+    private func rebuildPassthrough() {
+        var map: [String: Set<String>] = [:]
+        for (hotkey, bundles) in settings.get(.hotkeyPassthrough) {
+            for bundle in bundles { map[bundle, default: []].insert(hotkey) }
+        }
+        passthroughByBundle = map
+    }
 
     private var isSuspendedByFrontmostApp: Bool {
         guard let frontmostBundleID else { return false }
