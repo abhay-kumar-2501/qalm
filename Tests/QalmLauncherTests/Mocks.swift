@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import QalmCore
+import Synchronization
 @testable import QalmLauncher
 
 @MainActor final class MockConfirm: ConfirmationPresenting {
@@ -63,11 +64,39 @@ final class FakeScriptRunner: ScriptProcessRunning, @unchecked Sendable {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue } }
     }
+    private var countWaiters: [(count: Int, waiter: CheckedContinuation<Void, Never>)] = []
     var requests: [ScriptRunRequest] { lock.withLock { recorded } }
     func run(_ request: ScriptRunRequest) async -> ScriptRunResult {
-        lock.withLock {
+        let (result, ready) = lock.withLock {
             recorded.append(request)
-            return stored
+            let count = recorded.count
+            let ready = countWaiters.filter { $0.count <= count }.map(\.waiter)
+            countWaiters.removeAll { $0.count <= count }
+            return (stored, ready)
+        }
+        ready.forEach { $0.resume() }
+        return result
+    }
+
+    /// Returns once `count` runs were requested: the signal for runs started on a task of their own.
+    /// Also returns when the waiting test is cancelled (its time limit ran out).
+    func waitForRequests(_ count: Int) async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                let ready = lock.withLock {
+                    if recorded.count >= count || Task.isCancelled { return true }
+                    countWaiters.append((count, c))
+                    return false
+                }
+                if ready { c.resume() }
+            }
+        } onCancel: {
+            let waiters = lock.withLock {
+                let waiters = countWaiters.map(\.waiter)
+                countWaiters = []
+                return waiters
+            }
+            waiters.forEach { $0.resume() }
         }
     }
 }
@@ -113,9 +142,12 @@ func writeScript(_ text: String, named name: String, in folder: URL, permissions
 @MainActor final class MockFileSearch: FileSearching {
     var searchHits: [FileHit] = []
     var searches: [(predicate: String, scopes: [URL], limit: Int)] = []
-    var liveStarted = 0
-    private(set) var liveRunning = 0
-    var liveContinuations: [AsyncStream<[FileHit]>.Continuation] = []
+    /// One feed per `live` call, in order.
+    private(set) var liveFeeds: [FakeLiveFeed] = []
+    var liveStarted: Int { liveFeeds.count }
+    /// Live queries whose consumer has not ended yet. Exact as soon as `FakeLiveFeed.ended()`
+    /// returns: no main-actor hop is involved.
+    var liveRunning: Int { liveFeeds.filter { !$0.isEnded }.count }
 
     func search(predicate: String, scopes: [URL], limit: Int) async -> [FileHit] {
         searches.append((predicate, scopes, limit))
@@ -123,14 +155,137 @@ func writeScript(_ text: String, named name: String, in folder: URL, permissions
     }
 
     func live(predicate: String, scopes: [URL], limit: Int) -> AsyncStream<[FileHit]> {
-        liveStarted += 1
-        liveRunning += 1
-        let (stream, continuation) = AsyncStream<[FileHit]>.makeStream()
-        liveContinuations.append(continuation)
-        continuation.onTermination = { [weak self] _ in
-            Task { @MainActor in self?.liveRunning -= 1 }
+        let feed = FakeLiveFeed()
+        liveFeeds.append(feed)
+        return feed.stream
+    }
+}
+
+/// A live query driven by the test, with explicit completion signals instead of polling:
+/// `send` returns once the consumer has handled the snapshot (it came back for the next one),
+/// `ended()` returns once the consumer stopped listening (cancelled). Both also return when the
+/// waiting test is cancelled, so a suite's time limit turns a missing signal into a failure.
+///
+/// The stream is pull-based (`AsyncStream(unfolding:)`), so each `next()` of the consumer is
+/// observed. Nothing here depends on how quickly the main actor gets to the consumer.
+final class FakeLiveFeed: Sendable {
+    private struct State {
+        var queued: [[FileHit]] = []
+        var consumer: CheckedContinuation<[FileHit]?, Never>?
+        var sent = 0
+        var pulls = 0
+        var ended = false
+        var pullWaiters: [(pulls: Int, waiter: CheckedContinuation<Void, Never>)] = []
+        var endWaiters: [CheckedContinuation<Void, Never>] = []
+    }
+
+    private let state = Mutex(State())
+
+    var stream: AsyncStream<[FileHit]> {
+        // A consumer cancelled before its first `next()` never reaches `next()` here: the
+        // stream's own onCancel is what reports that.
+        AsyncStream(unfolding: { [self] in await next() }, onCancel: { [self] in end() })
+    }
+
+    var isEnded: Bool { state.withLock { $0.ended } }
+
+    /// Queues a snapshot without waiting for the consumer.
+    func push(_ hits: [FileHit]) { _ = enqueue(hits) }
+
+    /// Queues a snapshot and returns once the consumer has handled it (or stopped listening).
+    func send(_ hits: [FileHit]) async {
+        let number = enqueue(hits)
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                let ready = state.withLock { s -> Bool in
+                    // The consumer handled snapshot n when it asks for snapshot n + 1.
+                    if s.ended || s.pulls > number || Task.isCancelled { return true }
+                    s.pullWaiters.append((number + 1, c))
+                    return false
+                }
+                if ready { c.resume() }
+            }
+        } onCancel: {
+            releaseWaiters()
         }
-        return stream
+    }
+
+    /// Returns once the consumer stopped listening.
+    func ended() async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                let done = state.withLock { s -> Bool in
+                    if s.ended || Task.isCancelled { return true }
+                    s.endWaiters.append(c)
+                    return false
+                }
+                if done { c.resume() }
+            }
+        } onCancel: {
+            releaseWaiters()
+        }
+    }
+
+    /// A waiting test was cancelled (its time limit ran out): let it finish and fail.
+    private func releaseWaiters() {
+        let waiters = state.withLock { s in
+            let waiters = s.endWaiters + s.pullWaiters.map(\.waiter)
+            s.endWaiters = []
+            s.pullWaiters = []
+            return waiters
+        }
+        waiters.forEach { $0.resume() }
+    }
+
+    private func enqueue(_ hits: [FileHit]) -> Int {
+        let (number, consumer) = state.withLock { s -> (Int, CheckedContinuation<[FileHit]?, Never>?) in
+            s.sent += 1
+            if let consumer = s.consumer {
+                s.consumer = nil
+                return (s.sent, consumer)
+            }
+            s.queued.append(hits)
+            return (s.sent, nil)
+        }
+        consumer?.resume(returning: hits)
+        return number
+    }
+
+    /// The consumer's `next()`.
+    private func next() async -> [FileHit]? {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<[FileHit]?, Never>) in
+                let (now, ready): ([FileHit]??, [CheckedContinuation<Void, Never>]) = state.withLock { s in
+                    s.pulls += 1
+                    let pulls = s.pulls
+                    let ready = s.pullWaiters.filter { $0.pulls <= pulls }.map(\.waiter)
+                    s.pullWaiters.removeAll { $0.pulls <= pulls }
+                    if s.ended || Task.isCancelled { return (.some(nil), ready) }
+                    if !s.queued.isEmpty { return (.some(s.queued.removeFirst()), ready) }
+                    s.consumer = c
+                    return (nil, ready)
+                }
+                ready.forEach { $0.resume() }
+                if let now { c.resume(returning: now) }
+            }
+        } onCancel: {
+            end()
+        }
+    }
+
+    private func end() {
+        let (consumer, waiters) = state.withLock { s -> (CheckedContinuation<[FileHit]?, Never>?, [CheckedContinuation<Void, Never>]) in
+            guard !s.ended else { return (nil, []) }
+            s.ended = true
+            let consumer = s.consumer
+            s.consumer = nil
+            let waiters = s.endWaiters + s.pullWaiters.map(\.waiter)
+            s.endWaiters = []
+            s.pullWaiters = []
+            return (consumer, waiters)
+        }
+        consumer?.resume(returning: nil)
+        waiters.forEach { $0.resume() }
     }
 }
 

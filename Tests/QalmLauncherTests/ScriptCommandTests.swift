@@ -267,7 +267,7 @@ import Testing
     }
 }
 
-@MainActor struct ScriptsProviderTests {
+@MainActor @Suite(.timeLimit(.minutes(2))) struct ScriptsProviderTests {
     @Test func titleThenArguments() async throws {
         let rig = try ScriptRig()
         defer { rig.cleanUp() }
@@ -283,7 +283,7 @@ import Testing
         let outcome = await row.action(command("Search Notes 'swift testing' now", host: host))
         #expect(isDismiss(outcome))
         #expect(host.hideCount == 1)
-        try await waitUntil { rig.runner.requests.count == 1 }
+        await rig.runner.waitForRequests(1)   // the run starts on a task of its own
         #expect(rig.runner.requests.first?.arguments == ["swift testing", "now"])
         let fuzzy = try #require(await collect(provider, "srch").first?.first)
         #expect(fuzzy.score < 0.97)
