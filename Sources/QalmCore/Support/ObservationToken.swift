@@ -26,8 +26,9 @@ public final class ObservationToken: Sendable {
 }
 
 /// Runs `body` on the main actor: synchronously when already on the main thread, otherwise
-/// asynchronously. Used by tokens, whose release can happen on any thread.
-func performOnMain(_ body: @escaping @MainActor @Sendable () -> Void) {
+/// asynchronously. Used by tokens, whose release can happen on any thread; features use it in
+/// their own `ObservationToken` cancel closures instead of keeping a private copy.
+public func performOnMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     if Thread.isMainThread {
         MainActor.assumeIsolated { body() }
     } else {
