@@ -92,7 +92,12 @@ public enum FuzzyMatcher {
     }
 
     private static func fold(_ ch: Character) -> String {
-        String(ch).folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        // ASCII needs only lower-casing; Foundation folding per character is the hot spot of
+        // highlighting a full result list (spec 8: keystroke → rows ≤ 8 ms).
+        if let ascii = ch.asciiValue {
+            return String(UnicodeScalar((65...90).contains(ascii) ? ascii + 32 : ascii))
+        }
+        return String(ch).folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
     }
 }
 

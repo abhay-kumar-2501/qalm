@@ -2,27 +2,36 @@ import AppKit
 
 /// The command bar window: a non-activating, floating panel that can become key, joins all
 /// Spaces and full-screen apps, and closes on Esc or when it loses key status.
+///
+/// Keys are read only here, in our own key window (`sendEvent`), never globally: `keyDown`
+/// goes to `keyHandler`, and `flagsChanged` (⌘ held → `⌘n` badges) to `flagsHandler`.
 @MainActor public final class CommandBarPanel: FloatingPanel {
-    /// Gets every keyDown before normal dispatch; return true to consume it. Used for
-    /// ↑ ↓ Return ⌘Return ⌘1-9 ⌘K Esc while the search field has focus.
+    /// Gets every keyDown before normal dispatch; return true to consume it.
     var keyHandler: ((NSEvent) -> Bool)?
+    /// Gets the modifier flags whenever they change while the panel is key.
+    var flagsHandler: ((NSEvent.ModifierFlags) -> Void)?
 
-    public static let width: CGFloat = 680
+    public static let width: CGFloat = CommandBarLayout.width
 
     public init() {
-        super.init(size: NSSize(width: Self.width, height: CommandBarLayout.fieldHeight))
+        super.init(size: NSSize(width: Self.width, height: CommandBarLayout.fieldHeight + CommandBarLayout.actionBarHeight))
         isMovableByWindowBackground = false
     }
 
     public override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, let keyHandler, keyHandler(event) { return }
+        switch event.type {
+        case .keyDown:
+            if let keyHandler, keyHandler(event) { return }
+        case .flagsChanged:
+            flagsHandler?(event.modifierFlags)
+        default:
+            break
+        }
         super.sendEvent(event)
     }
-}
 
-enum CommandBarLayout {
-    static let fieldHeight: CGFloat = 56
-    static let rowHeight: CGFloat = 44
-    static let listPadding: CGFloat = 6
-    static let footerHeight: CGFloat = 30
+    public override func resignKey() {
+        super.resignKey()
+        flagsHandler?([])
+    }
 }
