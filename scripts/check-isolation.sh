@@ -1,0 +1,214 @@
+#!/bin/sh
+# Isolation checks for Avionics (docs/V2-SPEC.md section 13, rules C4 and C11).
+#
+#   scripts/check-isolation.sh              scan Sources/ of this repo
+#   scripts/check-isolation.sh --root DIR   scan DIR/Sources instead
+#   scripts/check-isolation.sh --self-test  plant each violation in a temp copy of Sources/
+#
+# Scans *.swift, *.m, *.h and *.c under Sources/ only (never tools/, Tests/, docs/).
+# Lines whose first non-blank characters are //, ///, * or /* are ignored, so documentation
+# that names a forbidden API does not trip a rule. A trailing comment after code is NOT
+# ignored. Every violation prints as `file:line: rule`; exit 1 if any, else one OK line.
+#
+# SMC heuristic (rule "SMC command other than 5, 8, 9"): there is no SMC code to parse, so the
+# check flags (a) an explicit `data8 = <n>` / `data8: <n>` with n not in {5, 8, 9}, and
+# (b) write-style selector names: kSMCWrite*, kSMCSet*, kSMCUpdate*, kSMCReset*, SMCWrite*,
+# SMCSet*, and SMC_CMD_* names containing WRITE, SET, UPDATE or RESET.
+set -eu
+
+SELF="$0"
+ROOT=""
+SELFTEST=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --self-test) SELFTEST=1 ;;
+    --root) [ $# -ge 2 ] || { echo "--root needs a directory" >&2; exit 2; }; ROOT="$2"; shift ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    *) echo "Unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+if [ -z "$ROOT" ]; then
+  ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
+fi
+
+# ---------------------------------------------------------------------------------------------
+# check <rule description> <ERE> <mode> [prefix...]
+#   mode anywhere: violation wherever it appears
+#   mode outside:  violation unless the file is at/under one of the prefixes
+#   mode inside:   violation only if the file is at/under one of the prefixes
+# ---------------------------------------------------------------------------------------------
+run_checks() {
+  cd "$ROOT"
+  [ -d Sources ] || { echo "No Sources/ directory under $ROOT" >&2; return 2; }
+  OUT="$(mktemp)"
+
+  check() {
+    desc="$1"; re="$2"; mode="$3"; shift 3
+    # One recursive grep per rule; awk applies the path scope and the comment-line filter.
+    LC_ALL=C grep -rnE --include='*.swift' --include='*.m' --include='*.h' --include='*.c' -- "$re" Sources 2>/dev/null |
+    awk -v d="$desc" -v mode="$mode" -v prefixes="$*" '
+      BEGIN { np = split(prefixes, P, " ") }
+      {
+        i = index($0, ":"); f = substr($0, 1, i - 1); rest = substr($0, i + 1)
+        j = index(rest, ":"); n = substr(rest, 1, j - 1); line = substr(rest, j + 1)
+        hit = 0
+        for (k = 1; k <= np; k++) if (f == P[k] || index(f, P[k] "/") == 1) hit = 1
+        if (mode == "outside" && hit) next
+        if (mode == "inside" && !hit) next
+        if (line ~ /^[ \t]*(\/\/|\*|\/\*)/) next
+        print f ":" n ": " d
+      }' >> "$OUT" || true
+  }
+
+  check "private API / dynamic loading outside Sources/AvionicsSensors (C4)" \
+    'dlopen|dlsym|PrivateFrameworks|@_silgen_name|IOConnectCallStructMethod|IOHIDEventSystemClient|MTDevice|IOReport' \
+    outside Sources/AvionicsSensors
+  check "global event monitoring is forbidden (C5)" \
+    'CGEventTap|addGlobalMonitorForEvents' anywhere
+  check "sensor/preference write call is forbidden (C11)" \
+    'IORegistryEntrySetCFProperty|CFPreferencesSet' anywhere
+  check "SMC command other than 5, 8, 9 (C11)" \
+    'data8[[:space:]]*[=:][[:space:]]*([0-46-7]|[0-9][0-9]+)([^0-9]|$)|kSMC(Write|Set|Update|Reset)|SMC(Write|Set)[A-Za-z]|SMC_CMD_[A-Z_]*(WRITE|SET|UPDATE|RESET)' \
+    anywhere
+  check "AudioObjectSetPropertyData outside Sources/AvionicsControl/Audio" \
+    'AudioObjectSetPropertyData' outside Sources/AvionicsControl/Audio
+  check "CGSetDisplayTransfer outside Sources/AvionicsControl/Dimming" \
+    'CGSetDisplayTransfer' outside Sources/AvionicsControl/Dimming
+  check "Automations may only invoke verbs: no AudioObject, AXUIElement, NSAppleScript, Process( or mutating FileManager call" \
+    'AudioObject|AXUIElement|NSAppleScript|Process\(|\.(moveItem|copyItem|removeItem|trashItem|createDirectory|createFile|linkItem|replaceItem|setAttributes)\(' \
+    inside Sources/AvionicsAutomations
+  check "AX action/set-value outside AvionicsWindows, AvionicsClaude/Selection, AvionicsAutopilot/AX" \
+    'AXUIElementPerformAction|AXUIElementSetAttributeValue' \
+    outside Sources/AvionicsWindows Sources/AvionicsClaude/Selection Sources/AvionicsAutopilot/AX
+  check "CGEvent posting outside AvionicsCore/System/KeystrokePoster.swift" \
+    '\.post\(tap:|CGEventPost|\.postToPid|CGEventPostToPid' \
+    outside Sources/AvionicsCore/System/KeystrokePoster.swift
+  check "removeItem( in an Autopilot target (Trash only)" \
+    'removeItem\(' \
+    inside Sources/AvionicsAutopilot Sources/AvionicsAutopilotTools Sources/AvionicsAutopilotUI
+  check "context.force.start outside Sources/AvionicsScale" \
+    'context\.force\.start|\.force\.start\(' outside Sources/AvionicsScale
+
+  rc=0
+  if [ -s "$OUT" ]; then
+    sort -u "$OUT"
+    rc=1
+  fi
+  rm -f "$OUT"
+  return $rc
+}
+
+if [ "$SELFTEST" -eq 0 ]; then
+  if (run_checks); then
+    echo "check-isolation: OK"
+    exit 0
+  fi
+  echo "check-isolation: FAILED" >&2
+  exit 1
+fi
+
+# ---------------------------------------------------------------------------------------------
+# Self-test: every case runs the checker on a fresh temp copy of Sources/ with one planted file.
+# ---------------------------------------------------------------------------------------------
+[ -d "$ROOT/Sources" ] || { echo "No Sources/ under $ROOT" >&2; exit 2; }
+TMP="$(mktemp -d)"
+[ -n "$TMP" ] && [ -d "$TMP" ] || { echo "mktemp failed" >&2; exit 2; }
+trap 'rm -rf "${TMP:?}"' EXIT INT TERM
+PASS=0
+FAILN=0
+
+# fresh_copy: reset $TMP/Sources to a pristine copy
+fresh_copy() {
+  rm -rf "${TMP:?}/Sources"
+  cp -R "$ROOT/Sources" "$TMP/Sources"
+}
+scan() { "$SELF" --root "$TMP" >/dev/null 2>&1; }
+ok()  { PASS=$((PASS + 1)); }
+bad() { FAILN=$((FAILN + 1)); echo "SELF-TEST FAIL: $1" >&2; }
+
+# plant <relative path> <content>: writes a new file into the fresh copy
+plant() {
+  fresh_copy
+  mkdir -p "$TMP/$(dirname "$1")"
+  printf '%s\n' "$2" > "$TMP/$1"
+}
+# expect_fail <label> <path> <content> ; expect_pass <label> <path> <content>
+expect_fail() {
+  plant "$2" "$3"
+  if scan; then bad "$1: violation not detected ($2)"; else ok; fi
+}
+expect_pass() {
+  plant "$2" "$3"
+  if scan; then ok; else bad "$1: wrongly rejected ($2)"; fi
+}
+
+fresh_copy
+if scan; then ok; else bad "clean copy of Sources/ should pass"; fi
+
+# Rule 1: private API outside Sensors
+for tok in dlopen dlsym PrivateFrameworks @_silgen_name IOConnectCallStructMethod IOHIDEventSystemClient MTDevice IOReport; do
+  expect_fail "private:$tok" Sources/AvionicsCore/Planted.swift "let x = $tok(1)"
+  expect_pass "private:$tok allowed in Sensors" Sources/AvionicsSensors/Planted.swift "let x = $tok(1)"
+done
+# Rule 2
+expect_fail "CGEventTap" Sources/AvionicsCore/Planted.swift 'let t = CGEventTapCreate(a)'
+expect_fail "CGEventTap in Sensors" Sources/AvionicsSensors/Planted.swift 'let t = CGEventTapCreate(a)'
+expect_fail "addGlobalMonitor" Sources/AvionicsIsland/Planted.swift 'NSEvent.addGlobalMonitorForEvents(matching: .any) { _ in }'
+# Rule 3
+expect_fail "IORegistrySet" Sources/AvionicsSensors/Planted.swift 'IORegistryEntrySetCFProperty(e, k, v)'
+expect_fail "CFPreferencesSet" Sources/AvionicsCore/Planted.swift 'CFPreferencesSetValue(k, v, a, b, c)'
+expect_fail "SMC data8=6" Sources/AvionicsSensors/Planted.swift 'input.data8 = 6'
+expect_fail "SMC data8=10" Sources/AvionicsSensors/Planted.swift 'input.data8 = 10'
+expect_fail "SMC kSMCWriteKey" Sources/AvionicsSensors/Planted.swift 'let c = kSMCWriteKey'
+expect_fail "SMC SMC_CMD_WRITE" Sources/AvionicsSensors/Planted.h '#define SMC_CMD_WRITE_BYTES 6'
+for n in 5 8 9; do
+  expect_pass "SMC data8=$n allowed" Sources/AvionicsSensors/Planted.swift "input.data8 = $n"
+done
+# Rule 4
+expect_fail "AudioObjectSetPropertyData" Sources/AvionicsCore/Planted.swift 'AudioObjectSetPropertyData(a, b, 0, nil, 4, c)'
+expect_pass "AudioObjectSetPropertyData allowed" Sources/AvionicsControl/Audio/Planted.swift 'AudioObjectSetPropertyData(a, b, 0, nil, 4, c)'
+# Rule 5
+expect_fail "CGSetDisplayTransfer" Sources/AvionicsControl/Planted.swift 'CGSetDisplayTransferByTable(d, 1, r, g, b)'
+expect_pass "CGSetDisplayTransfer allowed" Sources/AvionicsControl/Dimming/Planted.swift 'CGSetDisplayTransferByTable(d, 1, r, g, b)'
+# Rule 6
+for tok in 'AudioObjectGetPropertyData(a)' 'AXUIElementCreateSystemWide()' 'NSAppleScript(source: s)' 'let p = Process()' \
+           'try fm.moveItem(at: a, to: b)' 'try fm.copyItem(at: a, to: b)' 'try fm.removeItem(at: a)' 'try fm.trashItem(at: a, resultingItemURL: nil)' \
+           'try fm.createDirectory(at: a, withIntermediateDirectories: true)' 'fm.createFile(atPath: a, contents: nil)' \
+           'try fm.linkItem(at: a, to: b)' 'try fm.replaceItem(at: a, withItemAt: b)' 'try fm.setAttributes([:], ofItemAtPath: a)'; do
+  expect_fail "automations:$tok" Sources/AvionicsAutomations/Planted.swift "$tok"
+done
+expect_pass "Process( allowed outside Automations" Sources/AvionicsCore/Planted.swift 'let p = Process()'
+expect_pass "read-only FileManager allowed in Automations" Sources/AvionicsAutomations/Planted.swift 'let e = fm.fileExists(atPath: a)'
+# Rule 7
+expect_fail "AX perform" Sources/AvionicsCore/Planted.swift 'AXUIElementPerformAction(e, a)'
+expect_fail "AX set" Sources/AvionicsAutopilot/Planted.swift 'AXUIElementSetAttributeValue(e, a, v)'
+expect_pass "AX allowed Windows" Sources/AvionicsWindows/Planted.swift 'AXUIElementPerformAction(e, a)'
+expect_pass "AX allowed Claude/Selection" Sources/AvionicsClaude/Selection/Planted.swift 'AXUIElementSetAttributeValue(e, a, v)'
+expect_pass "AX allowed Autopilot/AX" Sources/AvionicsAutopilot/AX/Planted.swift 'AXUIElementPerformAction(e, a)'
+# Rule 8
+for tok in 'ev.post(tap: .cghidEventTap)' 'CGEventPost(t, e)' 'ev.postToPid(p)' 'CGEventPostToPid(p, e)'; do
+  expect_fail "post:$tok" Sources/AvionicsCore/Planted.swift "$tok"
+  expect_pass "post:$tok allowed" Sources/AvionicsCore/System/KeystrokePoster.swift "$tok"
+done
+# Rule 9
+for t in AvionicsAutopilot AvionicsAutopilotTools AvionicsAutopilotUI; do
+  expect_fail "removeItem in $t" "Sources/$t/Planted.swift" 'try fm.removeItem(at: u)'
+done
+expect_pass "removeItem allowed elsewhere" Sources/AvionicsCore/Planted.swift 'try fm.removeItem(at: u)'
+# Rule 10
+expect_fail "force.start" Sources/AvionicsCore/Planted.swift 'context.force.start(x)'
+expect_fail "force.start 2" Sources/AvionicsClaude/Planted.swift 'self.force.start(x)'
+expect_pass "force.start allowed" Sources/AvionicsScale/Planted.swift 'context.force.start(x)'
+# Comments
+expect_pass "comment //" Sources/AvionicsCore/Planted.swift '// No CGEventTap and no dlopen here'
+expect_pass "comment ///" Sources/AvionicsCore/Planted.swift '    /// Never calls CGEventPost'
+expect_pass "comment *" Sources/AvionicsCore/Planted.swift ' * addGlobalMonitorForEvents is forbidden'
+expect_pass "comment /*" Sources/AvionicsCore/Planted.swift '/* IORegistryEntrySetCFProperty */'
+expect_fail "trailing comment does not hide code" Sources/AvionicsCore/Planted.swift 'let t = CGEventTapCreate(a) // sneaky'
+# Out-of-scope file types
+expect_pass "non-source extension ignored" Sources/AvionicsCore/Planted.md 'CGEventTap dlopen'
+
+echo "check-isolation self-test: $PASS passed, $FAILN failed"
+[ "$FAILN" -eq 0 ]

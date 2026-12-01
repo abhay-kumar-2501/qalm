@@ -35,6 +35,9 @@ jobs:
             spm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
             spm-${{ runner.os }}-${{ runner.arch }}-
 
+      - name: Isolation rules self-test
+        run: scripts/check-isolation.sh --self-test
+
       - name: Build (release, warnings as errors)
         run: swift build -c release -Xswiftc -warnings-as-errors
 
