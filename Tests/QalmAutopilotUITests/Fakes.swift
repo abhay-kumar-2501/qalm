@@ -22,6 +22,14 @@ import QalmCore
 
     func stepLog(for id: TaskID) async -> [AutopilotStepLogEntry] { stepLogs[id] ?? [] }
 
+    /// The origin app of each submission through `submit(instruction:originApp:)`.
+    private(set) var origins: [AutopilotTaskOrigin?] = []
+
+    func submit(instruction: String, originApp: AutopilotTaskOrigin?) -> TaskID {
+        origins.append(originApp)
+        return submit(instruction: instruction)
+    }
+
     func submit(instruction: String) -> TaskID {
         calls.append(.submit(instruction))
         let id = nextID

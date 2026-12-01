@@ -2,7 +2,7 @@ import AppKit
 import QalmCore
 import SwiftUI
 
-/// What the tools reach the system through. `live(context:origin:)` is the production set; tests
+/// What the tools reach the system through. `live(context:)` is the production set; tests
 /// pass fakes.
 struct ToolDependencies: Sendable {
     var calendar: any CalendarStoring
@@ -14,12 +14,11 @@ struct ToolDependencies: Sendable {
     var trash: any TrashService
     var search: @Sendable (_ predicate: String, _ scopes: [URL], _ limit: Int) async -> [FileHit]
     var frontmost: any FrontmostDocumentLocating
-    var origin: TaskOriginTracker
     var verbs: VerbBridge
     var places: PlacesAccess
     var mailDrafts: MailDraftOptions
 
-    @MainActor static func live(context: AppContext, origin: TaskOriginTracker) -> ToolDependencies {
+    @MainActor static func live(context: AppContext) -> ToolDependencies {
         let eventKit = EventKitStore()
         return ToolDependencies(
             calendar: eventKit, reminders: eventKit,
@@ -27,7 +26,7 @@ struct ToolDependencies: Sendable {
             appleEvents: SystemAppleEventRunner(), workspace: SystemWorkspace(), processes: SystemProcessRunner(),
             trash: SystemTrash(),
             search: { predicate, scopes, limit in await runSearch(context, predicate, scopes, limit) },
-            frontmost: AccessibilityDocumentLocator(), origin: origin, verbs: VerbBridge(context.verbs),
+            frontmost: AccessibilityDocumentLocator(), verbs: VerbBridge(context.verbs),
             places: PlacesAccess(
                 all: { await MainActor.run { context.settings.get(.autopilotPlaces) } },
                 save: { places in await MainActor.run { context.settings.set(.autopilotPlaces, places) } }),
@@ -63,7 +62,7 @@ enum ToolCatalog {
             DocumentsOpenTool(workspace: deps.workspace),
             URLsOpenTool(workspace: deps.workspace),
             FinderSelectionTool(apps: deps.appleEvents),
-            FrontmostDocumentTool(locator: deps.frontmost, origin: deps.origin),
+            FrontmostDocumentTool(locator: deps.frontmost),
             MailFindTool(apps: deps.appleEvents),
             MailCreateDraftTool(apps: deps.appleEvents, options: deps.mailDrafts),
             MailCreateReplyDraftTool(apps: deps.appleEvents, options: deps.mailDrafts),
@@ -91,21 +90,21 @@ enum ToolCatalog {
 
 /// Autopilot tier 1 tools, handed to the engine through `context.autopilotTools` (spec 10A.3).
 ///
-/// Nothing runs until a task calls a tool: `start()` registers the catalogue and listens for the
-/// "task typed in front of this app" note; there is no timer, no system observer and no network.
+/// Nothing runs until a task calls a tool: `start()` registers the catalogue; there is no timer,
+/// no observer and no network. The app a task was typed in front of arrives with each call
+/// (`AutopilotToolCallContext.originApp`).
 @MainActor public final class AutopilotToolsFeature: FeatureModule {
     public static let id: FeatureID = .autopilot
     private let context: AppContext
-    private let origin = TaskOriginTracker()
     private var registered: [String] = []
-    private let makeDependencies: @MainActor (AppContext, TaskOriginTracker) -> ToolDependencies
+    private let makeDependencies: @MainActor (AppContext) -> ToolDependencies
 
     public init(context: AppContext) {
         self.context = context
-        self.makeDependencies = { ToolDependencies.live(context: $0, origin: $1) }
+        self.makeDependencies = { ToolDependencies.live(context: $0) }
     }
 
-    init(context: AppContext, dependencies: @escaping @MainActor (AppContext, TaskOriginTracker) -> ToolDependencies) {
+    init(context: AppContext, dependencies: @escaping @MainActor (AppContext) -> ToolDependencies) {
         self.context = context
         self.makeDependencies = dependencies
     }
@@ -115,8 +114,7 @@ enum ToolCatalog {
 
     public func start() {
         stop()
-        origin.start()
-        for tool in ToolCatalog.tools(makeDependencies(context, origin)) {
+        for tool in ToolCatalog.tools(makeDependencies(context)) {
             context.autopilotTools.register(tool)
             registered.append(tool.name)
         }
@@ -125,7 +123,6 @@ enum ToolCatalog {
     public func stop() {
         for name in registered { context.autopilotTools.unregister(name: name) }
         registered = []
-        origin.stop()
     }
 
     public var commandProviders: [any CommandProvider] { [] }

@@ -127,16 +127,31 @@ public struct AutopilotScope: Sendable, Equatable {
     }
 }
 
+/// The app that was frontmost when the task was typed: what "this document" and "this window"
+/// mean (10A.3 `frontmost_document`). Never qalm itself.
+public struct AutopilotTaskOrigin: Sendable, Equatable, Codable {
+    public var pid: Int32
+    public var bundleID: String?
+
+    public init(pid: Int32, bundleID: String? = nil) {
+        self.pid = pid
+        self.bundleID = bundleID
+    }
+}
+
 /// What a tool gets for one call besides its input.
 public struct AutopilotToolCallContext: Sendable {
     public let taskID: TaskID
     public let scope: AutopilotScope
     public let journal: any UndoJournaling
+    /// The app the task was typed in front of, when the submitter knew it.
+    public let originApp: AutopilotTaskOrigin?
 
-    public init(taskID: TaskID, scope: AutopilotScope, journal: any UndoJournaling) {
+    public init(taskID: TaskID, scope: AutopilotScope, journal: any UndoJournaling, originApp: AutopilotTaskOrigin? = nil) {
         self.taskID = taskID
         self.scope = scope
         self.journal = journal
+        self.originApp = originApp
     }
 }
 
@@ -367,6 +382,10 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
     /// Queues a task from a typed instruction (or a saved task's text). Planning starts when it
     /// is the task's turn; the plan then waits in `awaitingStart` for `approvePlan`.
     func submit(instruction: String) -> TaskID
+    /// The same, recording the app that was frontmost when the task was typed; the engine passes
+    /// it to every tool call (`AutopilotToolCallContext.originApp`). Default (protocol
+    /// extension): forwards to `submit(instruction:)`.
+    func submit(instruction: String, originApp: AutopilotTaskOrigin?) -> TaskID
     /// Starts the task with its current plan; fixes the scope.
     func approvePlan(_ id: TaskID)
     /// Re-plans with an edited instruction ("…but only PNGs"); back to `planning`.
