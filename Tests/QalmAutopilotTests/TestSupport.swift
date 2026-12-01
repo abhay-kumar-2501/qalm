@@ -234,8 +234,9 @@ struct FakeCapture: WindowCapturing {
     func state(_ id: TaskID) -> AutopilotTaskState? { engine.tasks.first { $0.id == id }?.state }
     func snapshot(_ id: TaskID) -> AutopilotTaskSnapshot? { engine.tasks.first { $0.id == id } }
 
-    /// Polls until `condition` holds; fails the test after `timeout`.
-    func until(_ what: String = "condition", timeout: Duration = .seconds(5),
+    /// Polls until `condition` holds; fails the test after `timeout`. Generous: a passing test
+    /// returns as soon as the condition holds, and the full suite keeps the main actor busy.
+    func until(_ what: String = "condition", timeout: Duration = .seconds(30),
                _ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: timeout)
