@@ -77,8 +77,16 @@ enum Layouts {
 
 @MainActor final class FakeWindowProvider: WindowProviding {
     var window: FakeWindow?
+    /// Windows by app, for the command bar's target app.
+    var windowsByPID: [pid_t: FakeWindow] = [:]
+    private(set) var requestedPIDs: [pid_t?] = []
     init(_ window: FakeWindow?) { self.window = window }
     func focusedWindow() -> (any SnappableWindow)? { window }
+    func focusedWindow(of pid: pid_t?) -> (any SnappableWindow)? {
+        requestedPIDs.append(pid)
+        guard let pid else { return window }
+        return windowsByPID[pid]
+    }
 }
 
 @MainActor final class FakeScreens: ScreenProviding {
@@ -138,8 +146,10 @@ enum Layouts {
         handlers[descriptor.id] = handler
     }
     func fire(_ id: HotkeyID) { handlers[id]?() }
-    func state(of id: HotkeyID) -> HotkeyState { .unbound }
-    var all: [(descriptor: HotkeyDescriptor, state: HotkeyState)] { descriptors.map { ($0, .unbound) } }
+    /// States the test wants `state(of:)` to report; everything else is unbound.
+    var states: [HotkeyID: HotkeyState] = [:]
+    func state(of id: HotkeyID) -> HotkeyState { states[id] ?? .unbound }
+    var all: [(descriptor: HotkeyDescriptor, state: HotkeyState)] { descriptors.map { ($0, state(of: $0.id)) } }
     func validate(_ combo: KeyCombo, for id: HotkeyID) -> HotkeyConflict? { nil }
     func rebind(_ id: HotkeyID, to combo: KeyCombo?) -> HotkeyState { .unbound }
     func resetToDefault(_ id: HotkeyID) -> HotkeyState { .unbound }
@@ -210,11 +220,28 @@ struct FakeSecrets: SecretStoring {
     func observe(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken { ObservationToken {} }
 }
 
+/// Keeps every posted activity (the real centre keeps transients only while the Island listens).
+@MainActor final class FakeActivities: ActivityPosting {
+    private(set) var current: [Activity] = []
+    func post(_ activity: Activity) {
+        if let i = current.firstIndex(where: { $0.id == activity.id }) {
+            current[i] = activity
+        } else {
+            current.append(activity)
+        }
+    }
+    func end(id: String) { current.removeAll { $0.id == id } }
+    func observe(_ onChange: @escaping @MainActor (ActivityEvent) -> Void) -> ObservationToken {
+        ObservationToken {}
+    }
+}
+
 @MainActor struct FeatureHarness {
     let hotkeys = FakeHotkeys()
     let permissions = FakePermissions()
     let confirm = FakeConfirm()
     let navigator = NoAppNavigation()
+    let activities = FakeActivities()
     let context: AppContext
 
     init() {
@@ -222,10 +249,43 @@ struct FakeSecrets: SecretStoring {
                              permissions: permissions, commandBar: FakeCommandBar(), confirm: confirm,
                              keystrokes: FakeKeystrokes(), pasteboardGuard: PasteboardGuard(),
                              fileSearch: FakeFileSearch(), power: FakePower(), log: Log(),
-                             navigator: navigator)
+                             navigator: navigator, activities: activities)
     }
 }
 
 func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
     CGRect(x: x, y: y, width: w, height: h)
+}
+
+// MARK: - Layout fakes
+
+@MainActor final class FakeLayoutEnumerator: LayoutWindowEnumerating {
+    var entries: [(info: LayoutWindowInfo, window: FakeWindow)] = []
+    func enumerateForLayout() -> [(info: LayoutWindowInfo, window: any SnappableWindow)] {
+        entries.map { ($0.info, $0.window) }
+    }
+    @discardableResult
+    func add(_ bundleID: String, order: Int = 0, _ frame: CGRect, onScreen: Bool = true,
+             minimized: Bool = false) -> FakeWindow {
+        let window = FakeWindow(frame)
+        entries.append((LayoutWindowInfo(bundleID: bundleID, order: order, frame: frame, isOnScreen: onScreen,
+                                         isMinimized: minimized), window))
+        return window
+    }
+}
+
+@MainActor final class FakeNamePrompter: LayoutNamePrompting {
+    var answer: String?
+    private(set) var suggestions: [String] = []
+    func askName(suggestion: String) async -> String? {
+        suggestions.append(suggestion)
+        return answer
+    }
+}
+
+func temporaryDirectory() -> URL {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("qalm-windows-tests-\(UUID().uuidString)", isDirectory: true)
+    try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
 }

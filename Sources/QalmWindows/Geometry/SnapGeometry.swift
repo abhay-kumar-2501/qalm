@@ -4,22 +4,22 @@ import CoreGraphics
 /// the primary display, y down), and `visible` is the target screen's converted `visibleFrame`,
 /// so results stay clear of the menu bar (including the taller notch menu bar) and the Dock.
 enum SnapGeometry {
-    /// Width (or height) fractions a half key cycles through on repeated presses.
+    /// Width fractions a side-half key cycles through on repeated presses.
     static let halfCycle: [CGFloat] = [1.0 / 2.0, 2.0 / 3.0, 1.0 / 3.0]
 
     /// Tolerance in points for "the window is where we put it".
     static let tolerance: CGFloat = 1
 
-    /// The frame for a placement action. `step` indexes `halfCycle` for the half actions and is
-    /// ignored otherwise. Not used for the display moves (see `moved(_:from:to:)`).
+    /// The frame for a placement action. `step` indexes `halfCycle` for the left and right halves
+    /// and is ignored otherwise (top and bottom are always the half). Not used for the display moves (see `moved(_:from:to:)`).
     static func frame(for action: SnapAction, step: Int = 0, window: CGRect, visible: CGRect) -> CGRect {
-        let f = halfCycle[((step % halfCycle.count) + halfCycle.count) % halfCycle.count]
+        let f = action.cyclesSize ? halfCycle[((step % halfCycle.count) + halfCycle.count) % halfCycle.count] : 0.5
         let portrait = visible.height > visible.width
         switch action {
         case .leftHalf: return region(visible, x: 0, f, y: 0, 1)
         case .rightHalf: return region(visible, x: 1 - f, 1, y: 0, 1)
-        case .topHalf: return region(visible, x: 0, 1, y: 0, f)
-        case .bottomHalf: return region(visible, x: 0, 1, y: 1 - f, 1)
+        case .topHalf: return region(visible, x: 0, 1, y: 0, 0.5)
+        case .bottomHalf: return region(visible, x: 0, 1, y: 0.5, 1)
         case .topLeft: return region(visible, x: 0, 0.5, y: 0, 0.5)
         case .topRight: return region(visible, x: 0.5, 1, y: 0, 0.5)
         case .bottomLeft: return region(visible, x: 0, 0.5, y: 0.5, 1)
@@ -82,7 +82,7 @@ enum SnapGeometry {
             && abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance
     }
 
-    /// Which step of `halfCycle` a half key should use: the next one when the same key was the
+    /// Which step of `halfCycle` a side-half key should use: the next one when the same key was the
     /// last snap of this window and the window has not moved since, else the first.
     static func cycleStep(action: SnapAction, previous: (action: SnapAction, step: Int, frame: CGRect)?,
                           current: CGRect) -> Int {
