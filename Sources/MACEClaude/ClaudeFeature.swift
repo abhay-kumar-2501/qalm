@@ -217,19 +217,15 @@ import SwiftUI
     @objc func run() { handler() }
 }
 
-/// Settings pane, shown under the shell's API key field and model picker.
+/// Settings pane, shown under the shell's API key field, model picker and copy-fallback toggle
+/// (the shell's Claude tab owns `claude.copyFallback`; this pane does not repeat it).
 struct ClaudeSettingsView: View {
     let settings: any SettingsStoring
     let permissions: any PermissionChecking
-    @State private var copyFallback = false
     @State private var screenRecording = false
 
     var body: some View {
         Form {
-            Toggle("Use ⌘C to read the selection when Accessibility can't", isOn: $copyFallback)
-                .onChange(of: copyFallback) { _, value in settings.set(ClaudeFeature.copyFallbackKey, value) }
-            Text("Off by default. When on, MACE briefly copies the selection and then restores your clipboard exactly; the clipboard history does not record it.")
-                .font(.caption).foregroundStyle(.secondary)
             LabeledContent("Screenshot context") {
                 Text(screenRecording ? "Available" : "Needs Screen Recording permission")
                     .foregroundStyle(screenRecording ? Color.secondary : Color.orange)
@@ -238,7 +234,6 @@ struct ClaudeSettingsView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         .onAppear {
-            copyFallback = settings.get(ClaudeFeature.copyFallbackKey)
             screenRecording = permissions.status(.screenRecording) == .granted
         }
     }

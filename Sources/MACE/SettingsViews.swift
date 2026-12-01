@@ -137,14 +137,8 @@ struct ClaudePane: View {
             }
             Section("Selected text") {
                 SettingToggle(title: "Use the clipboard to read selected text when Accessibility cannot",
-                              detail: "Off by default. When on, MACE briefly copies the selection and restores your clipboard afterwards.",
+                              detail: "Off by default. When on, MACE briefly presses ⌘C, then restores your clipboard exactly; clipboard history does not record it.",
                               key: .claudeCopyFallback, settings: env.context.settings)
-            }
-            if !permissions.screenRecording {
-                Section {
-                    Label("Screenshot context needs Screen Recording permission (General tab).", systemImage: "info.circle")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
             }
             if let featureView {
                 Section("More") { featureView }
