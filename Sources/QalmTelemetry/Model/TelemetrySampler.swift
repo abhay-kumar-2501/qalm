@@ -14,6 +14,14 @@ import QalmCore
     private var tokens: [ObservationToken] = []
     private var models: [MetricID: MetricModel] = [:]
     private var plan: Plan?
+    /// Client-side trails for vector metrics the hub keeps no history for (spec 5.2). Created when
+    /// the metric first appears in a plan, kept until `close()`.
+    private var trails: [MetricID: VectorTrail] = [:]
+
+    /// The vector metrics that get a trail, with the range their bytes are scaled to.
+    public nonisolated static let trailRanges: [MetricID: ClosedRange<Double>] = [
+        "cpu.load.perCore": 0...100, "thermal.soc.sensors": 20...110,
+    ]
 
     /// Called after each batch of readings has been applied to the models (not while frozen).
     public var onTick: (@MainActor () -> Void)?
@@ -26,6 +34,8 @@ import QalmCore
         var live: [MetricID]
         var fast: [MetricID]
         var header: [MetricID]
+        /// Received when something else samples them; never places demand (sidebar glances).
+        var passive: [MetricID] = []
     }
 
     public init(hub: @escaping @MainActor () -> any SensorHubProviding, now: @escaping @MainActor () -> Date = { Date() }) {
@@ -50,13 +60,22 @@ import QalmCore
 
     /// Starts or swaps the subscriptions. `visible` is everything on screen (the page, or the
     /// filter's matches); the fast subset is derived from `TelemetryLayout.fastIDs`.
-    public func show(visible: [MetricID], header: [MetricID] = TelemetryLayout.headerIDs) {
+    public func show(visible: [MetricID], header: [MetricID] = TelemetryLayout.headerIDs,
+                     passive: [MetricID] = []) {
         let fast = visible.filter { TelemetryLayout.fastIDs.contains($0) }
         let live = visible.filter { !TelemetryLayout.fastIDs.contains($0) }
-        plan = Plan(live: live, fast: fast, header: header.filter { !visible.contains($0) })
+        let shown = Set(visible).union(header)
+        plan = Plan(live: live, fast: fast, header: header.filter { !visible.contains($0) },
+                    passive: passive.filter { !shown.contains($0) })
         isOpen = true
+        for id in visible where trails[id] == nil {
+            if let range = Self.trailRanges[id] { trails[id] = VectorTrail(range: range) }
+        }
         resubscribe()
     }
+
+    /// The trail of a vector metric, once its page has been shown in this session.
+    public func trail(for id: MetricID) -> VectorTrail? { trails[id] }
 
     /// Cancels every subscription and forgets the models: the panel is closed.
     public func close() {
@@ -67,6 +86,7 @@ import QalmCore
         isFrozen = false
         isCovered = false
         models = [:]
+        trails = [:]
     }
 
     /// Spec 7.6: covered for 2 s drops everything to `ambient`; becoming visible restores `live`.
@@ -110,11 +130,13 @@ import QalmCore
         if isCovered {
             let all = Set(plan.live + plan.fast + plan.header)
             if !all.isEmpty { tokens.append(subscribe(hub, all, .ambient)) }
+            if !plan.passive.isEmpty { tokens.append(subscribe(hub, Set(plan.passive), .passive)) }
             return
         }
         if !plan.live.isEmpty { tokens.append(subscribe(hub, Set(plan.live), .live)) }
         if !plan.fast.isEmpty { tokens.append(subscribe(hub, Set(plan.fast), .fast)) }
         if !plan.header.isEmpty { tokens.append(subscribe(hub, Set(plan.header), .live)) }
+        if !plan.passive.isEmpty { tokens.append(subscribe(hub, Set(plan.passive), .passive)) }
     }
 
     private func subscribe(_ hub: any SensorHubProviding, _ ids: Set<MetricID>, _ demand: SampleDemand) -> ObservationToken {
@@ -124,7 +146,14 @@ import QalmCore
     }
 
     private func receive(_ readings: [MetricReading]) {
-        guard isOpen, !isFrozen else { return }
+        guard isOpen else { return }
+        // Trails are fed before the frozen check, so freezing does not punch holes in them.
+        for reading in readings {
+            if let trail = trails[reading.id], case .vector(let values) = reading.value {
+                trail.append(values, at: reading.date)
+            }
+        }
+        guard !isFrozen else { return }
         let stamp = now()
         for reading in readings {
             if let model = model(for: reading.id) {
