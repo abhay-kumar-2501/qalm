@@ -46,6 +46,7 @@ import Testing
             switch event {
             case .posted(let a): events.append("posted \(a.id) \(a.title)")
             case .ended(let id): events.append("ended \(id)")
+            case .expired(let id): events.append("expired \(id)")
             }
         }
         center.post(activity("a", .ongoing))
@@ -56,7 +57,27 @@ import Testing
         #expect(scheduler.scheduledCount == 1)   // the first clock was cancelled
         scheduler.fireAll()
         #expect(center.current.map(\.id) == ["a"])
-        #expect(events == ["posted a t", "posted audio.volume 30%", "posted audio.volume 40%", "ended audio.volume"])
+        #expect(events == ["posted a t", "posted audio.volume 30%", "posted audio.volume 40%", "expired audio.volume"])
+        _ = token
+    }
+
+    @Test func anExplicitEndIsEndedAndTheClockIsExpired() {
+        let scheduler = ManualScheduler()
+        let center = ActivityCenter(scheduler: scheduler)
+        var events: [String] = []
+        let token = center.observe { event in
+            switch event {
+            case .ended(let id): events.append("ended \(id)")
+            case .expired(let id): events.append("expired \(id)")
+            default: break
+            }
+        }
+        center.post(activity("a", .transient(seconds: 2)))
+        center.post(activity("b", .transient(seconds: 2)))
+        center.end(id: "a")
+        scheduler.fireAll()
+        #expect(events == ["ended a", "expired b"])
+        #expect(center.current.isEmpty)
         _ = token
     }
 

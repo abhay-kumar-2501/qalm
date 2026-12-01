@@ -34,8 +34,8 @@ func at(_ seconds: Double) -> Date { t0.addingTimeInterval(seconds) }
         arbiter.post(snap, now: at(0.3))
         #expect(arbiter.presentation().primary?.id == "audio.volume")
         #expect(arbiter.presentation().queued.map(\.id) == ["windows.snapped"])
-        // The bus ends the snap 0.9 s after its post: its natural expiry, which the arbiter ignores.
-        arbiter.end(id: "windows.snapped", now: at(1.2))
+        // The bus expires the snap 0.9 s after its post; the arbiter keeps its own clock.
+        arbiter.expire(id: "windows.snapped", now: at(1.2))
         #expect(arbiter.presentation().queued.map(\.id) == ["windows.snapped"])
         #expect(arbiter.nextDeadline == at(1.6))
         arbiter.advance(now: at(1.6))
@@ -264,8 +264,8 @@ func at(_ seconds: Double) -> Date { t0.addingTimeInterval(seconds) }
         #expect(arbiter.nextDeadline == at(2.6))
         arbiter.advance(now: at(2))
         #expect(arbiter.presentation().primary?.activity.readout == .level(0.8))
-        // The bus's own expiry (2.6 s, it also restarts on a re-post) is a natural expiry.
-        arbiter.end(id: "audio.volume", now: at(2.6))
+        // The bus's own expiry (2.6 s, it also restarts on a re-post) matches the arbiter's.
+        arbiter.expire(id: "audio.volume", now: at(2.6))
         #expect(arbiter.presentation().isIdle)
     }
 
