@@ -120,3 +120,11 @@ import Testing
         #expect(!timer.isValid)
     }
 }
+
+@MainActor @Suite struct PermissionPollingTests {
+    /// Automation checks are TCC round trips; they must not run once a second while Settings or
+    /// onboarding is open.
+    @Test func pollsOnlyAccessibilityAndScreenRecording() {
+        #expect(PermissionCenter.polled == [.accessibility, .screenRecording])
+    }
+}

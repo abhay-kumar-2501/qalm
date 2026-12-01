@@ -28,6 +28,7 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
     func request(_ permission: Permission)
     func openSystemSettings(for permission: Permission)
     /// Polls once per second, only while at least one observer is attached (onboarding, Settings).
+    /// Only Accessibility and Screen Recording are polled; Automation is checked on demand.
     func observe(_ onChange: @escaping @MainActor (Permission, PermissionStatus) -> Void) -> ObservationToken
 }
 
@@ -97,7 +98,7 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
 
     private func updatePolling(observerCount: Int) {
         if observerCount > 0, pollTimer == nil {
-            for p in Permission.allCases { lastStatus[p] = status(p) }
+            for p in Self.polled { lastStatus[p] = status(p) }
             pollTimer = ActiveTimers.schedule(interval: 1.0, tolerance: 0.2) { [weak self] in self?.poll() }
         } else if observerCount == 0 {
             ActiveTimers.invalidate(pollTimer)
@@ -105,8 +106,14 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
         }
     }
 
+    /// Permissions whose status is polled while observed. Automation is left out: each check is
+    /// a TCC round trip through the Apple Event Manager (measured at integration: one
+    /// `AEDeterminePermissionToAutomateTarget` per second while onboarding was open), and no UI
+    /// shows it live; actions check it when they run.
+    static let polled: [Permission] = [.accessibility, .screenRecording]
+
     private func poll() {
-        for p in Permission.allCases {
+        for p in Self.polled {
             let now = status(p)
             if lastStatus[p] != now {
                 lastStatus[p] = now
