@@ -85,7 +85,7 @@ enum SensorSettings {
 
     /// The core set sampled at `ambient` in the background so the dashboard opens with 10 minutes
     /// of context (spec 4.3).
-    static let backgroundHistoryMetrics: Set<MetricID> = [
+    nonisolated static let backgroundHistoryMetrics: Set<MetricID> = [
         "cpu.load.total", "cpu.load.pCluster", "cpu.load.eCluster", "gpu.utilization",
         "memory.pressure", "memory.used", "memory.swapUsed",
         "battery.percent", "battery.power", "power.systemLoad", "thermal.battery", "thermal.soc.max",

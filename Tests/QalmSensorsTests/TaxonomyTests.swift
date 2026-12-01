@@ -1,0 +1,81 @@
+import Foundation
+import QalmCore
+import Testing
+@testable import QalmSensors
+
+/// The data taxonomy (spec 0A) enforced against the live catalogue: one category per leaf, one
+/// probe per ID, no N leaf ever produced, every category a dashboard page.
+@Suite struct TaxonomyTests {
+    let factories = ProbeRegistry.all
+
+    @Test func everyDeclaredMetricIsALeaf() {
+        for f in factories {
+            for id in f.metricIDs {
+                #expect(MetricTaxonomy.leaf(id) != nil, "\(f.id) declares \(id), which is not in 0A")
+            }
+        }
+    }
+
+    @Test func noIDIsDeclaredByTwoProbes() {
+        var owner: [MetricID: String] = [:]
+        for f in factories {
+            for id in f.metricIDs {
+                #expect(owner[id] == nil, "\(id) is declared by \(owner[id] ?? "") and \(f.id)")
+                owner[id] = f.id
+            }
+        }
+    }
+
+    @Test func probeIDsAreUnique() {
+        let ids = factories.map(\.id)
+        #expect(Set(ids).count == ids.count)
+    }
+
+    @Test func notAvailableLeavesHaveNoProbe() {
+        let declared = Set(factories.flatMap(\.metricIDs))
+        for leaf in MetricTaxonomy.leaves where leaf.status == .notAvailable {
+            #expect(!declared.contains(leaf.id), "\(leaf.id) is N and must never be produced")
+        }
+        #expect(!declared.contains("display.brightnessEvents"))   // no probe per 4.5
+    }
+
+    @Test func everyCategoryHasAPage() {
+        let codes = MetricCategory.allCases.map(\.pageCode)
+        #expect(Set(codes).count == 12)
+    }
+
+    /// Every verified leaf has a probe, except the few the spec routes elsewhere. Unverified leaves
+    /// without a probe are hidden on purpose (decisions in the PR).
+    @Test func verifiedLeavesAreCovered() {
+        let declared = Set(factories.flatMap(\.metricIDs))
+        let missing = MetricTaxonomy.leaves
+            .filter { $0.status == .verified && !declared.contains($0.id) }
+            .map(\.id.rawValue)
+        #expect(missing.isEmpty, "verified leaves without a probe: \(missing)")
+    }
+
+    /// Discovers every probe on this Mac (no sampling) and checks each live descriptor: its
+    /// category is the leaf's, its ID was declared by its probe, and no ID comes from two probes.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CI"] == nil))
+    func liveCatalogueMatchesTheTaxonomy() {
+        var seen: [MetricID: String] = [:]
+        for f in factories {
+            let declared = Set(f.metricIDs)
+            for d in f.make(SensorOptions()).discover() {
+                #expect(d.category == MetricTaxonomy.leaf(d.id)?.category, "\(d.id) filed under \(d.category)")
+                #expect(declared.contains(d.id), "\(f.id) discovered undeclared \(d.id)")
+                #expect(seen[d.id] == nil, "\(d.id) discovered by two probes")
+                #expect(d.shortLabel.count <= 4)
+                if f.isUndocumented == false { #expect(!d.source.isUndocumented, "\(d.id) in public probe \(f.id)") }
+                seen[d.id] = f.id
+            }
+        }
+    }
+
+    /// The views' references (spec 0A "Views that reference them") that the hub itself places.
+    @Test func backgroundHistoryMetricsExist() {
+        for id in LiveSensorHub.backgroundHistoryMetrics {
+            #expect(MetricTaxonomy.leaf(id) != nil)
+        }
+    }
+}
