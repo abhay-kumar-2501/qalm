@@ -1,13 +1,13 @@
 import Foundation
 
 /// The two models Avionics uses. Ids come from the Claude API model table (no date suffixes).
-enum ClaudeModel: String, Codable, Sendable, CaseIterable, Identifiable {
+public enum ClaudeModel: String, Codable, Sendable, CaseIterable, Identifiable {
     case opus = "claude-opus-5-5"
     case haiku = "claude-haiku-5-5"
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .opus: return "Opus"
         case .haiku: return "Haiku"
@@ -16,10 +16,10 @@ enum ClaudeModel: String, Codable, Sendable, CaseIterable, Identifiable {
 
     /// Server-side refusal fallback (`fallbacks: "default"`) exists for Opus 5.5. Haiku 5.5 has
     /// no server-side fallback, and sending the parameter for it is pointless or an error.
-    var supportsServerFallback: Bool { self == .opus }
+    public var supportsServerFallback: Bool { self == .opus }
 }
 
-enum RequestPurpose: Sendable, Equatable {
+public enum RequestPurpose: Sendable, Equatable {
     /// Chat panel: tools, 64k output, medium effort.
     case chat
     /// Selection actions: no tools, 4k output, low effort.
@@ -27,18 +27,18 @@ enum RequestPurpose: Sendable, Equatable {
 }
 
 /// One Messages API request. `body` produces the exact JSON sent.
-struct MessagesRequest: Sendable, Equatable {
-    static let apiVersion = "2026-10-21"
-    static let fallbackBeta = "server-side-fallback-2026-07-01"
+public struct MessagesRequest: Sendable, Equatable {
+    public static let apiVersion = "2026-10-21"
+    public static let fallbackBeta = "server-side-fallback-2026-07-01"
 
-    var model: ClaudeModel
-    var purpose: RequestPurpose
-    var system: String
-    var messages: [JSON]
+    public var model: ClaudeModel
+    public var purpose: RequestPurpose
+    public var system: String
+    public var messages: [JSON]
     /// Tool definitions in their fixed order. Ignored for `.quick`.
-    var tools: [JSON]
+    public var tools: [JSON]
 
-    init(model: ClaudeModel, purpose: RequestPurpose, system: String, messages: [JSON], tools: [JSON] = []) {
+    public init(model: ClaudeModel, purpose: RequestPurpose, system: String, messages: [JSON], tools: [JSON] = []) {
         self.model = model
         self.purpose = purpose
         self.system = system
@@ -46,14 +46,14 @@ struct MessagesRequest: Sendable, Equatable {
         self.tools = tools
     }
 
-    var maxTokens: Int { purpose == .chat ? 64_000 : 4_096 }
-    var effort: String { purpose == .chat ? "medium" : "low" }
-    var usesFallbacks: Bool { model.supportsServerFallback }
+    public var maxTokens: Int { purpose == .chat ? 64_000 : 4_096 }
+    public var effort: String { purpose == .chat ? "medium" : "low" }
+    public var usesFallbacks: Bool { model.supportsServerFallback }
 
     /// Extra headers beyond key, version and content type.
-    var betaHeader: String? { usesFallbacks ? Self.fallbackBeta : nil }
+    public var betaHeader: String? { usesFallbacks ? Self.fallbackBeta : nil }
 
-    var body: JSON {
+    public var body: JSON {
         var o: [String: JSON] = [
             "model": .string(model.rawValue),
             "max_tokens": .int(Int64(maxTokens)),
@@ -74,14 +74,22 @@ struct MessagesRequest: Sendable, Equatable {
     }
 }
 
-struct Usage: Sendable, Equatable {
-    var inputTokens = 0
-    var outputTokens = 0
-    var cacheReadInputTokens = 0
-    var cacheCreationInputTokens = 0
+public struct Usage: Sendable, Equatable {
+    public var inputTokens = 0
+    public var outputTokens = 0
+    public var cacheReadInputTokens = 0
+    public var cacheCreationInputTokens = 0
+
+    public init(inputTokens: Int = 0, outputTokens: Int = 0, cacheReadInputTokens: Int = 0,
+                cacheCreationInputTokens: Int = 0) {
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.cacheReadInputTokens = cacheReadInputTokens
+        self.cacheCreationInputTokens = cacheCreationInputTokens
+    }
 }
 
-enum ClaudeError: Error, Sendable, Equatable {
+public enum ClaudeError: Error, Sendable, Equatable {
     /// No API key in the Keychain. Nothing was sent.
     case missingKey
     /// 401: the key was rejected.
@@ -93,7 +101,7 @@ enum ClaudeError: Error, Sendable, Equatable {
     /// The response could not be understood.
     case invalidResponse(String)
 
-    var userMessage: String {
+    public var userMessage: String {
         switch self {
         case .missingKey: return "Add an Anthropic API key to use Claude."
         case .unauthorized: return "The API key was rejected. Enter a valid key."
@@ -107,7 +115,7 @@ enum ClaudeError: Error, Sendable, Equatable {
     }
 
     /// Whether offering a Retry button makes sense.
-    var isRetryable: Bool {
+    public var isRetryable: Bool {
         switch self {
         case .network: return true
         case .api(let status, let type, _):
@@ -118,7 +126,7 @@ enum ClaudeError: Error, Sendable, Equatable {
     }
 }
 
-enum StreamEvent: Sendable, Equatable {
+public enum StreamEvent: Sendable, Equatable {
     case textDelta(String)
     /// A finished `tool_use` block. `inputJSON` is the accumulated input as received; it may be
     /// invalid JSON, which the tool loop answers with an `INVALID_JSON` error result.

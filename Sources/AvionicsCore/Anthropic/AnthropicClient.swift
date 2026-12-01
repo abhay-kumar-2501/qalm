@@ -1,23 +1,24 @@
 import Foundation
-import AvionicsCore
 
 /// Messages API client over `URLSession` with SSE streaming.
 ///
 /// The API key is read from the Keychain for each request and only ever placed in the
 /// `x-api-key` header. Nothing here logs request or response content.
-actor AnthropicClient {
-    static let defaultEndpoint = URL(string: "https://api.anthropic.com/v1/messages")!
+///
+/// Moved from AvionicsClaude to Core unchanged (spec 3.8) so Assist and Autopilot share it.
+public actor AnthropicClient {
+    public static let defaultEndpoint = URL(string: "https://api.anthropic.com/v1/messages")!
     /// Retries for 429 and 529 before giving up.
-    static let maxRetries = 2
+    public static let maxRetries = 2
 
-    typealias Sleeper = @Sendable (Double) async throws -> Void
+    public typealias Sleeper = @Sendable (Double) async throws -> Void
 
     private let secrets: any SecretStoring
     private let session: URLSession
     private let endpoint: URL
     private let sleeper: Sleeper
 
-    init(secrets: any SecretStoring, session: URLSession = AnthropicClient.makeSession(),
+    public init(secrets: any SecretStoring, session: URLSession = AnthropicClient.makeSession(),
          endpoint: URL = AnthropicClient.defaultEndpoint,
          sleeper: @escaping Sleeper = { seconds in try await Task.sleep(for: .seconds(seconds)) }) {
         self.secrets = secrets
@@ -27,7 +28,7 @@ actor AnthropicClient {
     }
 
     /// Ephemeral session: no cookies, no cache, 600 s resource timeout.
-    nonisolated static func makeSession(protocolClasses: [AnyClass]? = nil) -> URLSession {
+    public nonisolated static func makeSession(protocolClasses: [AnyClass]? = nil) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
@@ -42,7 +43,7 @@ actor AnthropicClient {
 
     /// Streams one request. Ends after `.turnEnded` or `.failed`. Cancelling the consuming task
     /// cancels the HTTP request immediately.
-    nonisolated func stream(_ request: MessagesRequest) -> AsyncThrowingStream<StreamEvent, Error> {
+    public nonisolated func stream(_ request: MessagesRequest) -> AsyncThrowingStream<StreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 await self.run(request, continuation: continuation)
@@ -52,7 +53,7 @@ actor AnthropicClient {
     }
 
     /// Builds the URLRequest. Internal so tests can check the encoding.
-    nonisolated func urlRequest(for request: MessagesRequest, apiKey: String) -> URLRequest {
+    public nonisolated func urlRequest(for request: MessagesRequest, apiKey: String) -> URLRequest {
         var r = URLRequest(url: endpoint)
         r.httpMethod = "POST"
         r.setValue(apiKey, forHTTPHeaderField: "x-api-key")
@@ -126,14 +127,14 @@ actor AnthropicClient {
     // MARK: Helpers (static so tests can call them)
 
     /// `retry-after` in seconds when present (capped at 60), otherwise 1 s, 2 s.
-    static func retryDelay(header: String?, attempt: Int) -> Double {
+    public static func retryDelay(header: String?, attempt: Int) -> Double {
         if let header, let seconds = Double(header.trimmingCharacters(in: .whitespaces)), seconds >= 0 {
             return min(seconds, 60)
         }
         return pow(2, Double(attempt))
     }
 
-    static func error(status: Int, body: Data) -> ClaudeError {
+    public static func error(status: Int, body: Data) -> ClaudeError {
         let parsed = try? JSON.parse(body)
         let type = parsed?["error"]?["type"]?.stringValue
         let message = parsed?["error"]?["message"]?.stringValue

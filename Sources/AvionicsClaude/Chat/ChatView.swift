@@ -1,3 +1,4 @@
+import AvionicsCore
 import SwiftUI
 
 struct ChatView: View {

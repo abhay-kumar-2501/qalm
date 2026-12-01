@@ -2,7 +2,7 @@ import Foundation
 
 /// Untyped, Sendable JSON tree. Used for request bodies, the conversation history (assistant
 /// content is stored exactly as received) and tool inputs.
-enum JSON: Codable, Sendable, Equatable, Hashable {
+public enum JSON: Codable, Sendable, Equatable, Hashable {
     case null
     case bool(Bool)
     case int(Int64)
@@ -11,7 +11,7 @@ enum JSON: Codable, Sendable, Equatable, Hashable {
     case array([JSON])
     case object([String: JSON])
 
-    init(from decoder: any Decoder) throws {
+    public init(from decoder: any Decoder) throws {
         let c = try decoder.singleValueContainer()
         if c.decodeNil() { self = .null }
         else if let b = try? c.decode(Bool.self) { self = .bool(b) }
@@ -25,7 +25,7 @@ enum JSON: Codable, Sendable, Equatable, Hashable {
         }
     }
 
-    func encode(to encoder: any Encoder) throws {
+    public func encode(to encoder: any Encoder) throws {
         var c = encoder.singleValueContainer()
         switch self {
         case .null: try c.encodeNil()
@@ -39,37 +39,37 @@ enum JSON: Codable, Sendable, Equatable, Hashable {
     }
 
     /// Strict parse. Throws on anything that is not complete, valid JSON.
-    static func parse(_ data: Data) throws -> JSON {
+    public static func parse(_ data: Data) throws -> JSON {
         try JSONDecoder().decode(JSON.self, from: data)
     }
 
-    static func parse(_ text: String) throws -> JSON {
+    public static func parse(_ text: String) throws -> JSON {
         try parse(Data(text.utf8))
     }
 
     /// Deterministic encoding (sorted keys) so identical histories produce identical bytes,
     /// which keeps the prompt-cache prefix stable.
-    func encoded() -> Data {
+    public func encoded() -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return (try? encoder.encode(self)) ?? Data("null".utf8)
     }
 
-    var encodedString: String { String(decoding: encoded(), as: UTF8.self) }
+    public var encodedString: String { String(decoding: encoded(), as: UTF8.self) }
 
     // MARK: Accessors
 
-    subscript(key: String) -> JSON? {
+    public subscript(key: String) -> JSON? {
         if case .object(let o) = self { return o[key] }
         return nil
     }
 
-    var stringValue: String? {
+    public var stringValue: String? {
         if case .string(let s) = self { return s }
         return nil
     }
 
-    var intValue: Int? {
+    public var intValue: Int? {
         switch self {
         case .int(let i): return Int(exactly: i)
         case .double(let d): return d.rounded() == d ? Int(exactly: d) : nil
@@ -77,7 +77,7 @@ enum JSON: Codable, Sendable, Equatable, Hashable {
         }
     }
 
-    var doubleValue: Double? {
+    public var doubleValue: Double? {
         switch self {
         case .int(let i): return Double(i)
         case .double(let d): return d
@@ -85,17 +85,17 @@ enum JSON: Codable, Sendable, Equatable, Hashable {
         }
     }
 
-    var boolValue: Bool? {
+    public var boolValue: Bool? {
         if case .bool(let b) = self { return b }
         return nil
     }
 
-    var arrayValue: [JSON]? {
+    public var arrayValue: [JSON]? {
         if case .array(let a) = self { return a }
         return nil
     }
 
-    var objectValue: [String: JSON]? {
+    public var objectValue: [String: JSON]? {
         if case .object(let o) = self { return o }
         return nil
     }
@@ -103,11 +103,11 @@ enum JSON: Codable, Sendable, Equatable, Hashable {
 
 extension JSON: ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, ExpressibleByBooleanLiteral,
                 ExpressibleByArrayLiteral, ExpressibleByDictionaryLiteral {
-    init(stringLiteral value: String) { self = .string(value) }
-    init(integerLiteral value: Int64) { self = .int(value) }
-    init(booleanLiteral value: Bool) { self = .bool(value) }
-    init(arrayLiteral elements: JSON...) { self = .array(elements) }
-    init(dictionaryLiteral elements: (String, JSON)...) {
+    public init(stringLiteral value: String) { self = .string(value) }
+    public init(integerLiteral value: Int64) { self = .int(value) }
+    public init(booleanLiteral value: Bool) { self = .bool(value) }
+    public init(arrayLiteral elements: JSON...) { self = .array(elements) }
+    public init(dictionaryLiteral elements: (String, JSON)...) {
         self = .object(Dictionary(elements, uniquingKeysWith: { _, last in last }))
     }
 }
