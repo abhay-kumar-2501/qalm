@@ -16,7 +16,7 @@ import SwiftUI
     private var menuTargets: [CaptureMenuAction] = []
 
     public convenience init(context: AppContext) {
-        self.init(context: context, snippetStore: SnippetStore(log: context.log))
+        self.init(context: context, snippetStore: SnippetStore(fileURL: context.settingsDirectory.appendingPathComponent("snippets.json"), log: context.log))
     }
 
     init(context: AppContext, snippetStore: SnippetStore) {

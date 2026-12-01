@@ -102,11 +102,12 @@ struct RunLogFile: Codable {
         return write(try? RulesCoding.encoder().encode(file), to: logURL)
     }
 
-    /// Returns an error message, or nil on success. The folder is Application Support/qalm, which
-    /// the settings store creates; a missing folder is reported rather than created here.
+    /// Returns an error message, or nil on success. A missing folder is created (0700) through
+    /// Core's `ensureDirectory(at:)`; this target never creates folders itself.
     private func write(_ data: Data?, to url: URL) -> String? {
         guard let data else { return "Could not encode \(url.lastPathComponent)" }
         do {
+            try FileManager.default.ensureDirectory(at: url.deletingLastPathComponent())
             try data.write(to: url, options: .atomic)
             return nil
         } catch {

@@ -122,7 +122,17 @@ import Testing
         #expect(loaded[0].actions[0].detail?.count == 500)
     }
 
-    @Test func aMissingFolderIsReportedNotCreated() {
+    @Test func aMissingFolderIsCreatedOwnerOnly() throws {
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent("qalm-rules-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let store = RuleStore(directory: parent.appendingPathComponent("qalm", isDirectory: true))
+        #expect(store.saveRules([]) == nil)
+        #expect(store.loadRules().error == nil)
+        let attributes = try FileManager.default.attributesOfItem(atPath: parent.appendingPathComponent("qalm").path)
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o700)
+    }
+
+    @Test func aFolderThatCannotBeCreatedIsReported() {
         let store = RuleStore(directory: URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)"))
         #expect(store.saveRules([]) != nil)
         #expect(store.loadRules().rules.isEmpty)

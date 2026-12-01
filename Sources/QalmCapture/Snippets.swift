@@ -187,7 +187,7 @@ public struct SnippetExpander: Sendable {
     }
 
     private func write() throws {
-        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.ensureDirectory(at: fileURL.deletingLastPathComponent())
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(File(snippets: snippets)).write(to: fileURL, options: .atomic)
