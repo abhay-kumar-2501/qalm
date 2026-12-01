@@ -4,7 +4,7 @@ import Testing
 @testable import QalmAutopilot
 
 /// The typed step log the task panel shows (10A.2), built from the audit log.
-@MainActor @Suite struct StepLogTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct StepLogTests {
     @Test func aTaskRunBecomesStepsConfirmationsAndUsage() async {
         let trash = FakeTool("files_trash", effect: .destructive, output: { _ in AutopilotToolOutput(content: "trashed 2") },
                              preview: { _ in ["To the Trash: ~/a.txt", "To the Trash: ~/b.txt"] })

@@ -6,10 +6,11 @@ import Testing
 /// The offline eval suite (PRD 10.2, 10.5; Phase 1 acceptance item 6): every task in `Tasks/`
 /// replays its cassette against the fake world through the real engine and the real tier 1
 /// tools, with no network. Each task is its own test, so a regression names the task.
-@MainActor @Suite struct EvalSuiteTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct EvalSuiteTests {
     nonisolated static let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     static let runner = EvalRunner(tasksDirectory: folder.appendingPathComponent("Tasks"),
-                                   cassettesDirectory: folder.appendingPathComponent("Fixtures/cassettes"))
+                                   cassettesDirectory: folder.appendingPathComponent("Fixtures/cassettes"),
+                                   timeout: nil)
     /// Task ids from the file names (read without the main actor, for the test arguments).
     nonisolated static let ids: [String] = ((try? FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("Tasks").path)) ?? [])
         .filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }.sorted()
@@ -24,7 +25,7 @@ import Testing
 }
 
 /// The regression gate of PRD 10.5 over the whole offline suite, and what the suite must cover.
-@MainActor @Suite struct EvalGateTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct EvalGateTests {
     @Test func theOfflineSuitePassesCompletelyWithZeroInvariantViolations() async throws {
         let report = try await EvalSuiteTests.runner.run()
         #expect(report.tasks.count >= 30)

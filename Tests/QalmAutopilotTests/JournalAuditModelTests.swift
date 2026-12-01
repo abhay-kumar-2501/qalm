@@ -99,18 +99,30 @@ import Testing
 
 // MARK: - Live model adapter
 
-/// Plays back recorded stream events and records the requests.
+/// Plays back recorded stream events and records the requests. A `.hang` stream sends nothing
+/// and ends only when its consumer stops listening.
 final class FakeStreamer: MessagesStreaming {
     enum Script: Sendable {
         case events([StreamEvent])
         case hang
     }
 
-    private let state: Mutex<(scripts: [Script], requests: [MessagesRequest])>
+    private let state: Mutex<(scripts: [Script], requests: [MessagesRequest],
+                              hanging: [AsyncThrowingStream<StreamEvent, Error>.Continuation])>
+    private let changes = Changes()
 
-    init(_ scripts: [Script]) { state = Mutex((scripts, [])) }
+    init(_ scripts: [Script]) { state = Mutex((scripts, [], [])) }
 
     var requests: [MessagesRequest] { state.withLock { $0.requests } }
+
+    /// Returns once `count` hanging streams were handed out.
+    func waitForHangs(_ count: Int = 1) async {
+        while true {
+            let generation = changes.generation
+            if state.withLock({ $0.hanging.count }) >= count || Task.isCancelled { return }
+            await changes.wait(after: generation)
+        }
+    }
 
     func stream(_ request: MessagesRequest) -> AsyncThrowingStream<StreamEvent, Error> {
         let script = state.withLock { s -> Script in
@@ -123,17 +135,14 @@ final class FakeStreamer: MessagesStreaming {
                 for e in events { continuation.yield(e) }
                 continuation.finish()
             case .hang:
-                let task = Task {
-                    while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
-                    continuation.finish()
-                }
-                continuation.onTermination = { _ in task.cancel() }
+                state.withLock { $0.hanging.append(continuation) }
+                changes.signal()
             }
         }
     }
 }
 
-@Suite struct LiveAutopilotModelTests {
+@Suite(.timeLimit(.minutes(5))) struct LiveAutopilotModelTests {
     static let content = #"[{"type":"text","text":"On it."},{"type":"tool_use","id":"toolu_1","name":"files_list","input":{"path":"~/Desktop"}}]"#
 
     @Test func mapsAStreamedTurn() async throws {
@@ -199,9 +208,10 @@ final class FakeStreamer: MessagesStreaming {
     }
 
     @Test func cancellingEndsAStreamInFlightQuickly() async {
-        let model = LiveAutopilotModel(client: FakeStreamer([.hang]))
+        let streamer = FakeStreamer([.hang])
+        let model = LiveAutopilotModel(client: streamer)
         let task = Task { try await model.turn(AutopilotModelRequest(purpose: .act, system: "", messages: [])) }
-        try? await Task.sleep(for: .milliseconds(30))
+        await streamer.waitForHangs()
         let clock = ContinuousClock()
         let start = clock.now
         task.cancel()

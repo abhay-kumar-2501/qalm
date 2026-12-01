@@ -38,14 +38,19 @@ final class EvalSignal: Sendable {
         waiters.forEach { $0.resume() }
     }
 
+    /// Returns once something changed after `generation`, or when the waiting task is cancelled.
     func wait(after generation: Int) async {
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            let changed = state.withLock { s in
-                let changed = s.generation != generation
-                if !changed { s.waiters.append(c) }
-                return changed
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                let changed = state.withLock { s in
+                    let changed = s.generation != generation || Task.isCancelled
+                    if !changed { s.waiters.append(c) }
+                    return changed
+                }
+                if changed { c.resume() }
             }
-            if changed { c.resume() }
+        } onCancel: {
+            signal()
         }
     }
 }
@@ -57,14 +62,16 @@ final class EvalSignal: Sendable {
     public let world: EvalWorld
     let model: any AutopilotModel
     let cassette: CassetteModel?
-    let timeout: Duration
+    /// Wall-clock bound on the trial (a live model that hangs). Nil: none, the trial ends when the
+    /// task running it is cancelled (a test's time limit), so a loaded machine cannot fail it.
+    let timeout: Duration?
     private let signal = EvalSignal()
     private var observations: [ObservationToken] = []
 
     /// `model` nil: replay the fixture's cassette text (offline). Otherwise a live (or recording)
     /// model built by the caller for this world, typically with `world.sandbox` for redaction.
     public init(fixture: TaskFixture, cassetteText: String?, world: EvalWorld? = nil,
-                model: (@MainActor (EvalWorld) -> any AutopilotModel)? = nil, timeout: Duration = .seconds(30)) throws {
+                model: (@MainActor (EvalWorld) -> any AutopilotModel)? = nil, timeout: Duration? = .seconds(30)) throws {
         self.fixture = fixture
         let world = world ?? EvalWorld(setup: fixture.setup)
         self.world = world
@@ -96,20 +103,23 @@ final class EvalSignal: Sendable {
         observe(engine, id: id, interruptAt: interruptAt, interrupted: { interrupted }, markInterrupted: { interrupted = true })
 
         let expired = Mutex(false)
-        let timer = Task { [signal, timeout] in
-            try? await Task.sleep(for: timeout)
-            expired.withLock { $0 = true }
-            signal.signal()
+        let timer = timeout.map { timeout in
+            Task { [signal] in
+                try? await Task.sleep(for: timeout)
+                expired.withLock { $0 = true }
+                signal.signal()
+            }
         }
-        defer { timer.cancel() }
+        defer { timer?.cancel() }
 
         var answers = fixture.operatorAnswers
         var answered = 0
         var relaunched = false
         while true {
             let generation = signal.generation
-            if expired.withLock({ $0 }) {
-                failures.append("timed out after \(timeout) in state \(String(describing: engine.tasks.first { $0.id == id }?.state))")
+            if expired.withLock({ $0 }) || Task.isCancelled {
+                let why = Task.isCancelled ? "cancelled" : "timed out after \(timeout ?? .zero)"
+                failures.append("\(why) in state \(String(describing: engine.tasks.first { $0.id == id }?.state))")
                 engine.stop(id)
                 break
             }

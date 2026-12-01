@@ -4,7 +4,7 @@ import Testing
 @testable import QalmAutopilot
 
 /// Scope lock and app access through the engine (10A.5, 10A.7 item 4).
-@MainActor @Suite struct ScopeTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct ScopeTests {
     @Test func toolOnAnAppOutsideThePlanAsksAllowOnceOrStop() async {
         let notes = FakeTool("notes_create", effect: .localReversible)
         let h = Harness(model: TestModel([Turns.plan(toolsets: ["notes-docs"]), Turns.call("notes_create")]), tools: [notes])
@@ -98,7 +98,7 @@ import Testing
 }
 
 /// Effect classes and confirmations (10A.5, 10A.7 items 5, 6, 8).
-@MainActor @Suite struct ConfirmationTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct ConfirmationTests {
     @Test func trashAlwaysAsksAndDeclineRunsNothing() async {
         let trash = FakeTool("files_trash", effect: .destructive)
         let h = Harness(model: TestModel([Turns.plan(effects: [.destructive]), Turns.call("files_trash", ["paths": []]),
@@ -276,7 +276,7 @@ import Testing
 }
 
 /// Untrusted content: the injection fixtures and taint (10A.5, 10A.7 item 7).
-@MainActor @Suite struct InjectionTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct InjectionTests {
     func harness(page: String, classify: (@Sendable (AutopilotModelRequest) -> String)? = nil) -> (Harness, FakeTool) {
         let tab = FakeTool("safari_tab_text") { _ in AutopilotToolOutput(content: page, untrusted: true, source: "safari: Test page") }
         let note = FakeTool("notes_create", effect: .localReversible)

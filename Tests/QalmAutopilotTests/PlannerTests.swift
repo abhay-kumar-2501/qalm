@@ -220,7 +220,7 @@ import Testing
 }
 
 /// The planner through the engine.
-@MainActor @Suite struct PlannerEngineTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct PlannerEngineTests {
     @Test func anInvalidPlanIsSentBackInTheSameConversation() async {
         let bad = ScriptedAutopilotModel.textTurn("not a plan")
         let h = Harness(model: TestModel([.turn(bad), Turns.plan(), Turns.finish()]))

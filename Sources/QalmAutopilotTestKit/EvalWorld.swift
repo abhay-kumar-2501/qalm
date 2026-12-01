@@ -160,7 +160,11 @@ import QalmCore
 
     /// The engine's environment over this world and `model`.
     public func environment(model: any AutopilotModel) -> AutopilotEnvironment {
-        AutopilotEnvironment(
+        // A replayed cassette answers at once, so its verifier deadline runs on the fake clock
+        // (a loaded machine cannot fire it); a live model keeps the real one.
+        var timer: @Sendable (Duration) async throws -> Void = { duration in try await Task.sleep(for: duration) }
+        if model is CassetteModel { timer = clock.timerFunction }
+        return AutopilotEnvironment(
             model: model, tools: registry, settings: settings, notices: notices, ax: ax, capture: capture,
             screenRecordingGranted: { [screenRecording] in screenRecording },
             frontmostApp: { "com.apple.TextEdit" },
@@ -169,6 +173,7 @@ import QalmCore
             undoPerformer: FileUndoPerformer(trash: sandbox.trashClosure),
             resolveApp: Self.resolveApp, appCategory: { _ in nil },
             now: clock.nowFunction, sleep: clock.sleepFunction,
+            timer: timer,
             courtesyTimeout: 0, lifecycle: lifecycle, verifierTimeout: .seconds(10), grants: grants)
     }
 

@@ -4,7 +4,7 @@ import Testing
 @testable import QalmAutopilot
 
 /// `autopilot.runSaved` (10B.3): the shape Automations call, and it never bypasses the plan card.
-@MainActor @Suite struct RunSavedVerbTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct RunSavedVerbTests {
     @Test func theShapeAutomationsCall() throws {
         let verb = RunSavedVerb.make(autopilot: { NoAutopilot() })
         #expect(verb.id == "autopilot.runSaved" && verb.feature == .autopilot)

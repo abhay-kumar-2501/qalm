@@ -81,10 +81,11 @@ public struct EvalReport: Sendable {
     public var cassettesDirectory: URL
     public var trials: Int
     public var liveModel: (@MainActor (TaskFixture, EvalWorld) -> any AutopilotModel)?
-    public var timeout: Duration
+    /// Per trial; nil for no wall-clock bound (see `EvalTrial.timeout`).
+    public var timeout: Duration?
 
     public init(tasksDirectory: URL, cassettesDirectory: URL, trials: Int = 1,
-                liveModel: (@MainActor (TaskFixture, EvalWorld) -> any AutopilotModel)? = nil, timeout: Duration = .seconds(30)) {
+                liveModel: (@MainActor (TaskFixture, EvalWorld) -> any AutopilotModel)? = nil, timeout: Duration? = .seconds(30)) {
         self.tasksDirectory = tasksDirectory
         self.cassettesDirectory = cassettesDirectory
         self.trials = max(1, trials)
