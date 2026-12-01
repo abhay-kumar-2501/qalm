@@ -38,7 +38,7 @@ import Foundation
 
     /// A descriptor with sensible defaults for tests: category from `MetricTaxonomy` when the ID
     /// is a known leaf (otherwise `.system`), public source, `fast` max demand, history kept.
-    public static func descriptor(_ id: MetricID, unit: MetricUnit = .none, title: String? = nil,
+    public nonisolated static func descriptor(_ id: MetricID, unit: MetricUnit = .none, title: String? = nil,
                                   range: ClosedRange<Double>? = nil,
                                   warnAbove: Double? = nil, criticalAbove: Double? = nil,
                                   warnBelow: Double? = nil, criticalBelow: Double? = nil,

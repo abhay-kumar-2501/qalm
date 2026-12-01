@@ -68,7 +68,8 @@ public extension SettingKey where Value == Bool {
             guard id == Self.hotkeyID else { return }
             self?.evaluate()
         }
-        evaluate()
+        // Sources may have changed since the hotkeys were declared.
+        inputSourcesChanged()
     }
 
     public func stop() {
