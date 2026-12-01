@@ -12,12 +12,20 @@ private struct ContactBytes {
     var zTotal: Float = 0.5
     var x: Float = 0.5
     var y: Float = 0.5
+    var id: Int32 = 1
+    var angle: Float = 1.5708
+    var major: Float = 8
+    var minor: Float = 7
 
     static func frame(_ contacts: [ContactBytes], layout: ContactLayout = .mtTouch96) -> [UInt8] {
         var bytes = [UInt8](repeating: 0, count: contacts.count * layout.stride)
         bytes.withUnsafeMutableBytes { raw in
             for (i, c) in contacts.enumerated() {
                 let base = i * layout.stride
+                raw.storeBytes(of: c.id, toByteOffset: base + layout.identifierOffset, as: Int32.self)
+                raw.storeBytes(of: c.angle, toByteOffset: base + layout.angleOffset, as: Float.self)
+                raw.storeBytes(of: c.major, toByteOffset: base + layout.majorAxisOffset, as: Float.self)
+                raw.storeBytes(of: c.minor, toByteOffset: base + layout.minorAxisOffset, as: Float.self)
                 raw.storeBytes(of: c.state, toByteOffset: base + layout.stateOffset, as: Int32.self)
                 raw.storeBytes(of: c.pressure, toByteOffset: base + layout.pressureOffset, as: Float.self)
                 raw.storeBytes(of: c.zTotal, toByteOffset: base + layout.zTotalOffset, as: Float.self)
@@ -55,7 +63,14 @@ struct ForceParserTests {
         let bytes = Self.recordedLanding
         #expect(bytes.count == 96)
         let contacts = try #require(bytes.withUnsafeBytes { ContactFrameParser.contacts($0, count: 1, layout: .mtTouch96) })
-        #expect(contacts == [ContactSample(state: 1, pressure: 0, zTotal: 0.125)])
+        let contact = try #require(contacts.first)
+        #expect(contacts.count == 1)
+        #expect(contact.state == 1 && contact.pressure == 0 && contact.zTotal == 0.125)
+        // The drawing fields of the same recorded contact (offsets 16, 32/36, 56, 60, 64).
+        #expect(contact.id == 3)
+        #expect(abs(contact.x - 0.5226) < 0.001 && abs(contact.y - 0.3217) < 0.001)
+        #expect(abs(contact.angle - 1.2986) < 0.001)
+        #expect(abs(contact.major - 8.31) < 0.01 && abs(contact.minor - 7.23) < 0.01)
         bytes.withUnsafeBytes { raw in
             #expect(raw.loadUnaligned(fromByteOffset: 0, as: Int32.self) == 184)              // frame
             #expect(raw.loadUnaligned(fromByteOffset: 16, as: Int32.self) == 3)               // identifier
@@ -66,13 +81,20 @@ struct ForceParserTests {
         #expect(parse(bytes, count: 1) == ForceFrame(grams: 0, normalized: 0, contacts: 0, timestamp: 100))
     }
 
-    @Test func recordedBytesWithTouchingStateCountPressure() {
+    @Test func recordedBytesWithTouchingStateCountPressure() throws {
         var bytes = Self.recordedLanding
         bytes.withUnsafeMutableBytes { raw in
             raw.storeBytes(of: Int32(4), toByteOffset: 20, as: Int32.self)
             raw.storeBytes(of: Float(58), toByteOffset: 52, as: Float.self)
         }
-        #expect(parse(bytes, count: 1) == ForceFrame(grams: 58, normalized: 58 / 500, contacts: 1, timestamp: 100))
+        let frame = parse(bytes, count: 1)
+        #expect(frame?.grams == 58 && frame?.normalized == 58.0 / 500 && frame?.contacts == 1 && frame?.timestamp == 100)
+        // The touching contact comes through for the diagram, as recorded.
+        let touch = try #require(frame?.touches.first)
+        #expect(frame?.touches.count == 1)
+        #expect(touch.id == 3 && touch.pressure == 58)
+        #expect(abs(touch.x - 0.5226) < 0.001 && abs(touch.y - 0.3217) < 0.001)
+        #expect(abs(touch.angle - 1.2986) < 0.001 && abs(touch.majorAxis - 8.31) < 0.01 && abs(touch.minorAxis - 7.23) < 0.01)
     }
 
     @Test func sumsOnlyTouchingContacts() {
@@ -116,6 +138,62 @@ struct ForceParserTests {
         #expect(parse([], count: -1) == nil)
         #expect(parse(ContactBytes.frame([good]), count: 1, timestamp: .nan) == nil)
         #expect(parse(ContactBytes.frame([good]), count: 1, timestamp: -1) == nil)
+    }
+
+    // MARK: Per-contact touches (design spec D2)
+
+    @Test func touchesCarryPositionAxesAngleAndIdentifier() throws {
+        let bytes = ContactBytes.frame([ContactBytes(state: 4, pressure: 35, x: 0.12, y: 0.16, id: 2, angle: 1.3, major: 8.3, minor: 7.2),
+                                        ContactBytes(state: 4, pressure: 23, x: 0.56, y: 0.5, id: 5, angle: 0.4, major: 16, minor: 13)])
+        let frame = try #require(parse(bytes, count: 2))
+        #expect(frame.touches.count == 2)
+        let finger = frame.touches[0], object = frame.touches[1]
+        #expect(finger.id == 2 && object.id == 5)
+        #expect(abs(finger.x - 0.12) < 1e-6 && abs(finger.y - 0.16) < 1e-6)
+        #expect(abs(object.x - 0.56) < 1e-6 && abs(object.y - 0.5) < 1e-6)
+        #expect(finger.pressure == 35 && object.pressure == 23)
+        #expect(abs(finger.angle - 1.3) < 1e-6 && abs(object.angle - 0.4) < 1e-6)
+        #expect(abs(finger.majorAxis - 8.3) < 1e-5 && abs(finger.minorAxis - 7.2) < 1e-5)
+        #expect(abs(object.majorAxis - 16) < 1e-6 && abs(object.minorAxis - 13) < 1e-6)
+        // The summed force is unchanged by the new fields.
+        #expect(frame.grams == 58 && frame.contacts == 2)
+    }
+
+    @Test func nonTouchingContactsAreExcludedFromTouches() {
+        let bytes = ContactBytes.frame([ContactBytes(state: 2, pressure: 5, id: 1),        // hovering
+                                        ContactBytes(state: 3, pressure: 12, id: 2),       // making
+                                        ContactBytes(state: 4, pressure: 30, id: 3),       // touching
+                                        ContactBytes(state: 5, pressure: 10, id: 4),       // breaking
+                                        ContactBytes(state: 7, pressure: 3, id: 5)])       // leaving
+        let frame = parse(bytes, count: 5)
+        #expect(frame?.touches.map(\.id) == [2, 3, 4])
+        #expect(frame?.touches.count == frame?.contacts)
+    }
+
+    @Test func positionsAreClampedAndOddAxesNeverDropTheFrame() throws {
+        // Positions inside the -1…2 range check but outside the pad are clamped to 0…1.
+        let edge = ContactBytes.frame([ContactBytes(state: 4, pressure: 20, x: -0.4, y: 1.7),
+                                       ContactBytes(state: 4, pressure: 20, x: 1.3, y: -0.2)])
+        let frame = try #require(parse(edge, count: 2))
+        #expect(frame.touches[0].x == 0 && frame.touches[0].y == 1)
+        #expect(frame.touches[1].x == 1 && frame.touches[1].y == 0)
+        // Axes and angle only draw the contact: odd values are clamped, not fatal.
+        let odd = ContactBytes.frame([ContactBytes(state: 4, pressure: 20, angle: .nan, major: 1e6, minor: -3)])
+        let oddFrame = try #require(parse(odd, count: 1))
+        #expect(oddFrame.touches[0].angle == 0)
+        #expect(oddFrame.touches[0].majorAxis == ContactFrameParser.maxAxisMillimeters)
+        #expect(oddFrame.touches[0].minorAxis == 0)
+        let infinite = ContactBytes.frame([ContactBytes(state: 4, pressure: 20, major: .infinity)])
+        #expect(parse(infinite, count: 1)?.touches.first?.majorAxis == 0)
+        // The existing range checks still drop a frame with a bad position.
+        #expect(parse(ContactBytes.frame([ContactBytes(state: 4, pressure: 20, x: 2.5)]), count: 1) == nil)
+    }
+
+    @Test func layoutKeepsTheDocumentedDrawingOffsets() {
+        let layout = ContactLayout.mtTouch96
+        #expect(layout.identifierOffset == 16)
+        #expect(layout.angleOffset == 56 && layout.majorAxisOffset == 60 && layout.minorAxisOffset == 64)
+        #expect(layout.minorAxisOffset + 4 <= layout.stride)
     }
 
     @Test func layoutIsKnownOnlyOnAllowlistedMajors() {

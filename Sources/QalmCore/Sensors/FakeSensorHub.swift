@@ -197,6 +197,14 @@ import Foundation
         observers.all.forEach { $0(frame) }
     }
 
+    /// Emits a frame built from `touches`, as the contact path would: grams is their summed
+    /// pressure and `contacts` their count.
+    public func emit(touches: [ForceContact], timestamp: TimeInterval, fullScale: Double = 500) {
+        let sum = touches.reduce(0) { $0 + $1.pressure }
+        emit(ForceFrame(grams: sum, normalized: min(max(sum / fullScale, 0), 1), contacts: touches.count,
+                        timestamp: timestamp, touches: touches))
+    }
+
     public func start(_ onFrame: @escaping @MainActor (ForceFrame) -> Void) -> ObservationToken {
         guard isAvailable else { return ObservationToken {} }
         return observers.add(onFrame)

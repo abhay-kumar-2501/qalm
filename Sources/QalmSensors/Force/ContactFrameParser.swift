@@ -27,11 +27,15 @@ struct ContactLayout: Sendable, Equatable {
     var zTotalOffset: Int
     var pressureOffset: Int
     var densityOffset: Int
+    var angleOffset: Int
+    var majorAxisOffset: Int
+    var minorAxisOffset: Int
 
     /// macOS 14 through 26 on Apple silicon: a 96-byte stride.
     static let mtTouch96 = ContactLayout(stride: 96, frameOffset: 0, timestampOffset: 8, identifierOffset: 16,
                                          stateOffset: 20, fingerOffset: 24, positionXOffset: 32, positionYOffset: 36,
-                                         zTotalOffset: 48, pressureOffset: 52, densityOffset: 92)
+                                         zTotalOffset: 48, pressureOffset: 52, densityOffset: 92,
+                                         angleOffset: 56, majorAxisOffset: 60, minorAxisOffset: 64)
 
     /// The layout for a macOS major version, or nil when the layout is unknown there. The stride
     /// is read by the frame callback before any check can run, so a wrong one would crash: an
@@ -46,6 +50,15 @@ struct ContactSample: Sendable, Equatable {
     var state: Int32
     var pressure: Double
     var zTotal: Double
+    var id: Int32 = 0
+    /// Normalised position as read (the range check allows -1…2; `parse` clamps to 0…1).
+    var x: Double = 0
+    var y: Double = 0
+    /// Radians; 0 when the field is not finite.
+    var angle: Double = 0
+    /// Millimetres, 0…`ContactFrameParser.maxAxisMillimeters`; 0 when the field is not finite.
+    var major: Double = 0
+    var minor: Double = 0
 }
 
 /// Turns one contact frame (raw `MTTouch` bytes) into a `ForceFrame`. Pure, so it is unit-tested
@@ -62,6 +75,9 @@ enum ContactFrameParser {
     static let maxContacts = 32
     /// One contact above this is implausible (a deep click is a few hundred grams).
     static let maxContactPressure = 2000.0
+    /// Ellipse axes are clamped to this (the whole pad is about 120 mm wide). The axes and angle
+    /// only draw the contact, so an odd value is clamped rather than dropping the frame.
+    static let maxAxisMillimeters = 100.0
 
     /// MTTouchState: 0 not tracking, 1 starting, 2 hovering, 3 making, 4 touching, 5 breaking,
     /// 6 lingering, 7 leaving. Making, touching and breaking are on the pad.
@@ -85,9 +101,19 @@ enum ContactFrameParser {
                   pressure.isFinite, pressure >= 0, pressure <= maxContactPressure,
                   zTotal.isFinite, zTotal >= 0,
                   x.isFinite, y.isFinite, (-1...2).contains(x), (-1...2).contains(y) else { return nil }
-            result.append(ContactSample(state: state, pressure: pressure, zTotal: zTotal))
+            let id = contact.loadUnaligned(fromByteOffset: layout.identifierOffset, as: Int32.self)
+            let angle = Double(contact.loadUnaligned(fromByteOffset: layout.angleOffset, as: Float.self))
+            let major = Double(contact.loadUnaligned(fromByteOffset: layout.majorAxisOffset, as: Float.self))
+            let minor = Double(contact.loadUnaligned(fromByteOffset: layout.minorAxisOffset, as: Float.self))
+            result.append(ContactSample(state: state, pressure: pressure, zTotal: zTotal, id: id, x: x, y: y,
+                                        angle: angle.isFinite ? angle : 0,
+                                        major: axis(major), minor: axis(minor)))
         }
         return result
+    }
+
+    static func axis(_ value: Double) -> Double {
+        value.isFinite ? min(max(value, 0), maxAxisMillimeters) : 0
     }
 
     /// The frame, or nil when it must be dropped (bad count, NaN, negative or implausible values,
@@ -101,6 +127,15 @@ enum ContactFrameParser {
         return ForceFrame(grams: reportsGrams ? sum : nil,
                           normalized: min(max(sum / fullScale, 0), 1),
                           contacts: touching.count,
-                          timestamp: timestamp)
+                          timestamp: timestamp,
+                          touches: touching.map(touch))
+    }
+
+    /// A touching contact for the panel's diagram: position clamped to 0…1. Read-only; nothing
+    /// is kept beyond the frame.
+    static func touch(_ sample: ContactSample) -> ForceContact {
+        ForceContact(id: Int(sample.id), x: min(max(sample.x, 0), 1), y: min(max(sample.y, 0), 1),
+                     pressure: sample.pressure, majorAxis: sample.major, minorAxis: sample.minor,
+                     angle: sample.angle)
     }
 }
