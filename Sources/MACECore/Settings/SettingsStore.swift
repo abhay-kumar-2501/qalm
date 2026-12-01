@@ -1,0 +1,139 @@
+import AppKit
+import Foundation
+
+/// Settings persisted as one JSON object at `~/Library/Application Support/MACE/settings.json`.
+/// No `UserDefaults`. Writes are atomic and debounced by 500 ms; `flush()` writes immediately
+/// and runs automatically when the app terminates.
+@MainActor public final class SettingsStore: SettingsStoring {
+    /// `~/Library/Application Support/MACE`
+    public nonisolated static var defaultDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("MACE", isDirectory: true)
+    }
+
+    public let fileURL: URL
+    private let log: Log
+    private let debounce: Duration
+    private var values: [String: JSONValue] = [:]
+    /// Decoded values keyed by setting name, so `get` does not re-decode on every call.
+    private var cache: [String: any Sendable] = [:]
+    private var observers: [String: ObserverList<() -> Void>] = [:]
+    private var saveTask: Task<Void, Never>?
+    private var terminationObserver: (any NSObjectProtocol)?
+
+    /// Uses `<directory>/settings.json`.
+    public convenience init(directory: URL = SettingsStore.defaultDirectory, log: Log = Log()) {
+        self.init(fileURL: directory.appendingPathComponent("settings.json"), log: log)
+    }
+
+    public init(fileURL: URL, log: Log = Log(), debounce: Duration = .milliseconds(500)) {
+        self.fileURL = fileURL
+        self.log = log
+        self.debounce = debounce
+        load()
+        terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.flush() }
+        }
+    }
+
+    // MARK: SettingsStoring
+
+    public func get<V>(_ key: SettingKey<V>) -> V {
+        if let cached = cache[key.name] as? V { return cached }
+        guard let raw = values[key.name] else { return key.defaultValue }
+        do {
+            let value = try raw.decode(as: V.self)
+            cache[key.name] = value
+            return value
+        } catch {
+            log.error("Setting \(key.name) has an unexpected type; using the default", category: "settings")
+            return key.defaultValue
+        }
+    }
+
+    public func set<V>(_ key: SettingKey<V>, _ value: V) {
+        if get(key) == value { return }   // unchanged (including "default, never set")
+        do {
+            values[key.name] = try JSONValue.from(value)
+        } catch {
+            log.error("Could not encode setting \(key.name)", category: "settings")
+            return
+        }
+        cache[key.name] = value
+        scheduleSave()
+        observers[key.name]?.all.forEach { $0() }
+    }
+
+    public func observe<V>(_ key: SettingKey<V>, _ onChange: @escaping @MainActor (V) -> Void) -> ObservationToken {
+        let list = observers[key.name] ?? {
+            let l = ObserverList<() -> Void>()
+            observers[key.name] = l
+            return l
+        }()
+        return list.add { [weak self] in
+            guard let self else { return }
+            onChange(self.get(key))
+        }
+    }
+
+    // MARK: Extras
+
+    /// Removes a stored value so the key reads as its default again. Notifies observers.
+    public func reset<V>(_ key: SettingKey<V>) {
+        guard values.removeValue(forKey: key.name) != nil else { return }
+        cache.removeValue(forKey: key.name)
+        scheduleSave()
+        observers[key.name]?.all.forEach { $0() }
+    }
+
+    /// Writes pending changes now.
+    public func flush() {
+        saveTask?.cancel()
+        saveTask = nil
+        save()
+    }
+
+    public var hasPendingWrite: Bool { saveTask != nil }
+
+    // MARK: Persistence
+
+    private func load() {
+        guard let data = try? Data(contentsOf: fileURL) else { return }
+        do {
+            values = try JSONDecoder().decode([String: JSONValue].self, from: data)
+        } catch {
+            log.error("settings.json is unreadable; starting from defaults", category: "settings")
+            // Keep the damaged file for inspection instead of silently overwriting it.
+            let backup = fileURL.deletingPathExtension().appendingPathExtension("corrupt.json")
+            try? FileManager.default.removeItem(at: backup)
+            try? FileManager.default.moveItem(at: fileURL, to: backup)
+        }
+    }
+
+    private func scheduleSave() {
+        saveTask?.cancel()
+        let delay = debounce
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.saveTask = nil
+            self?.save()
+        }
+    }
+
+    private func save() {
+        do {
+            let dir = fileURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(
+                at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(values)
+            try data.write(to: fileURL, options: .atomic)
+        } catch {
+            log.error("Could not write settings.json: \(error.localizedDescription)", category: "settings")
+        }
+    }
+}

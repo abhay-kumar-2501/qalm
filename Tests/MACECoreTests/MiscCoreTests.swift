@@ -1,0 +1,101 @@
+import Foundation
+import Testing
+@testable import MACECore
+
+@MainActor @Suite struct CommandRankingTests {
+    func item(_ id: String, _ score: Double, fallback: Bool = false) -> CommandItem {
+        CommandItem(id: id, title: id, score: score, isFallback: fallback, action: { _ in .dismiss })
+    }
+
+    @Test func sortsByScoreThenProviderOrderWithFallbacksLast() {
+        let apps = [item("apps:safari", 0.95), item("apps:mail", 0.7)]
+        let calc = [item("calc:1", 1.0)]
+        let claude = [item("claude:ask", 2.0, fallback: true)]
+        let files = [item("files:a", 0.7), item("files:b", 0.5)]
+        let merged = CommandRanking.merge([apps, calc, claude, files])
+        #expect(merged.map(\.id) == ["calc:1", "apps:safari", "apps:mail", "files:a", "files:b", "claude:ask"])
+    }
+
+    @Test func capsAtNineRows() {
+        let many = (0..<20).map { item("p:\($0)", Double($0) / 20) }
+        let merged = CommandRanking.merge([many, [item("f:x", 1, fallback: true)]])
+        #expect(merged.count == 9)
+        #expect(merged.first?.id == "p:19")
+        #expect(!merged.contains { $0.isFallback })
+    }
+
+    @Test func stableWithinProvider() {
+        let merged = CommandRanking.merge([[item("p:b", 0.5), item("p:a", 0.5)]])
+        #expect(merged.map(\.id) == ["p:b", "p:a"])
+    }
+}
+
+@MainActor @Suite struct PasteboardGuardTests {
+    @Test func ownWrites() {
+        let guardian = PasteboardGuard()
+        guardian.markOwnWrite(changeCount: 41)
+        #expect(guardian.isOwnWrite(changeCount: 41))
+        #expect(!guardian.isOwnWrite(changeCount: 42))
+        for i in 100..<200 { guardian.markOwnWrite(changeCount: i) }
+        #expect(!guardian.isOwnWrite(changeCount: 41))   // only recent writes are remembered
+        #expect(guardian.isOwnWrite(changeCount: 199))
+    }
+
+    @Test func suspensionNests() {
+        let guardian = PasteboardGuard()
+        #expect(!guardian.isRecordingSuspended)
+        let a = guardian.suspendRecording()
+        var b: ObservationToken? = guardian.suspendRecording()
+        #expect(guardian.isRecordingSuspended)
+        a.cancel()
+        #expect(guardian.isRecordingSuspended)
+        b = nil
+        #expect(b == nil)
+        #expect(!guardian.isRecordingSuspended)
+    }
+}
+
+@Suite struct ObservationTokenTests {
+    final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        func increment() { lock.lock(); value += 1; lock.unlock() }
+        var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+    }
+
+    @Test func cancelRunsOnce() {
+        let counter = Counter()
+        let token = ObservationToken { counter.increment() }
+        #expect(!token.isCancelled)
+        token.cancel()
+        token.cancel()
+        #expect(token.isCancelled)
+        #expect(counter.count == 1)
+    }
+
+    @Test func deinitCancels() {
+        let counter = Counter()
+        var token: ObservationToken? = ObservationToken { counter.increment() }
+        #expect(token != nil)
+        token = nil
+        #expect(counter.count == 1)
+    }
+}
+
+@Suite struct FileSearchEscapingTests {
+    @Test func escapesQuotesAndWildcards() {
+        #expect(FileSearch.escape(#"a"b*c\d?"#) == #"a\"b\*c\\d\?"#)
+        #expect(FileSearch.escape("plain") == "plain")
+    }
+}
+
+@MainActor @Suite struct IconCacheTests {
+    @Test func evictsBeyondCapacity() {
+        let cache = IconCache(capacity: 2)
+        let a = cache.icon(forFile: URL(fileURLWithPath: "/System"))
+        _ = cache.icon(forFile: URL(fileURLWithPath: "/Applications"))
+        _ = cache.icon(forFile: URL(fileURLWithPath: "/Users"))
+        let a2 = cache.icon(forFile: URL(fileURLWithPath: "/System"))
+        #expect(a !== a2)   // evicted and reloaded
+    }
+}

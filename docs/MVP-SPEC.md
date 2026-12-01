@@ -741,3 +741,58 @@ Quit and removal:
 2. Confirm `fallbacks: "default"` and the beta header against the live API reference before release; if rejected, drop both and rely on the `refusal` handling.
 3. Decide whether `claude.copyFallback` should default on. It is off because it briefly replaces and restores the pasteboard, which rule C6 is strict about.
 4. Re-verify the app column of the conflict table in the installed versions of Xcode-less tools actually used (VS Code, Terminal, Office).
+
+## 12. Core contract changes
+
+Changes the lead made to section 3 while implementing `MACECore`. Every frozen signature in section 3 exists as written; the items below are additions, decisions on points the spec left open, and one build fix.
+
+### 12.1 Build: running the tests
+
+`swift test` alone cannot run Swift Testing on a Mac with only the Command Line Tools. The tools ship `Testing.framework` in `/Library/Developer/CommandLineTools/Library/Developer/Frameworks`, but SwiftPM adds that folder with `-I` instead of `-F`. As a result, `import Testing` fails, the generated test runner compiles without its Swift Testing entry point (it guards on `canImport(Testing)`), the bundle has no rpath to the framework, and the Foundation cross-import overlay (`_Testing_Foundation`) ships without a module. Flags in `Package.swift` cannot fix this because the generated runner gets none of them, so `Package.swift` stays exactly as in section 2.
+
+**Run tests with `scripts/test.sh`.** It runs `swift test` with `-Xswiftc -F <Frameworks> -Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays -Xlinker -rpath -Xlinker <Frameworks>`, and it is plain `swift test` when Xcode is selected. Extra arguments pass through, for example `scripts/test.sh --filter FuzzyMatcherTests`. The section 8 checklist item "`swift test` passes" means `scripts/test.sh` passes. Because cross-import overlays are off in test builds, test files must not rely on Testing+Foundation overlay APIs such as attachments.
+
+### 12.2 Additions (no frozen signature changed)
+
+- Public memberwise initialisers for `AppContext`, `CommandQuery`, `CommandContext`, `ConfirmationRequest` (`detail` defaults to nil) and `FileHit`. Without them other modules cannot build these types.
+- `AppContext.live(settingsDirectory:)` builds the production context. The shell calls it once.
+- `ObservationToken.init(_ onCancel: @escaping @Sendable () -> Void)` and `isCancelled`. `onCancel` runs once, on whatever thread cancels or releases the token.
+- Setting keys: `SettingKey.featureEnabled(_:)` (`feature.<id>.enabled`, default true), `.hotkeyBindings` (`hotkeys.bindings`) and `.hotkeyExcludedBundleIDs` (`hotkeys.excludedBundleIDs`).
+- Hotkeys:
+  - `KeyCombo(string:)` parses the display form ("⌃⌥⌘Space") or a word form ("ctrl+opt+cmd+space").
+  - `KeyCombo(event:)`, `ModifierSet(carbonFlags:)`, `ModifierSet(_: NSEvent.ModifierFlags)`, `eventFlags` and `displayString`.
+  - The `KeyCode` constants and name table.
+  - `HotkeyConflict.message`, plus `HotkeyState.combo` and `isConflict`.
+- `HotkeyCenter` extras for the shell:
+  - `revalidateAll()`: call it when Settings opens.
+  - `conflicts`, `registeredCount` and `binding(for:)`.
+  - `releaseAll()` and `frontmostApplicationChanged(bundleID:)`.
+  - Testing seams: the injectable `init(settings:systemShortcuts:registrar:log:observeWorkspace:)`, the `SystemShortcutProviding` protocol (live: `LiveSystemShortcuts`), `SystemShortcut` and the `HotkeyRegistrar` protocol (live: `CarbonHotkeyRegistrar`).
+- `SystemShortcutTable` has `reservedName(for:)`, `enabledShortcutMatches(_:in:)` and `systemName(for:)`.
+- `SettingsStore` adds `init(fileURL:log:debounce:)`, `init(directory:log:)`, `defaultDirectory`, `reset(_:)`, `flush()` and `hasPendingWrite`. It also flushes on `NSApplication.willTerminateNotification`.
+- `KeychainStore` adds `init(service:)` and the constant `anthropicAPIKeyAccount`. `KeychainError` carries the `OSStatus`.
+- `KeystrokeError` (`.accessibilityNotGranted`, `.eventCreationFailed`) is what `KeystrokePoster.post` throws.
+- `FileSearch` adds `runningQueryCount` (for Diagnostics) and `FileSearch.escape(_:)`, which escapes text placed inside quoted predicate strings.
+- `Permission.automationTargetBundleID`.
+- `CommandRanking.merge(_:limit:)` is the section 3.5 ordering rule as a pure function, also used by the host.
+- `IconCache.shared` caches file icons, capped at 200 entries (section 7).
+- `FloatingPanel` appears in section 2 but section 3 never defined it. It is now an `open class FloatingPanel: NSPanel` with:
+  - the same window traits as `CommandBarPanel` (non-activating, can become key, `.floating`, all Spaces, full-screen auxiliary);
+  - `init(size:resizable:titled:)` and `setContent(_:)`, which hosts a SwiftUI view on a material background;
+  - `show(_ placement:)` and `position(_:)`, with placements `.centeredOnMouseScreen`, `.nearMouse` and `.current`;
+  - `onClose`, `closesOnResignKey` and `closesOnEscape`.
+  `CommandBarPanel` subclasses it.
+
+### 12.3 Decisions on points the spec left open
+
+- **`rebind` refusal.** When steps 1–4 reject a new combo, `rebind` returns `.conflict(newCombo, reason)` and changes nothing: the old binding stays registered and nothing is persisted. Rebinding a hotkey to its default removes the override. Unbinding stores `null`.
+- **Feature switches.** `HotkeyCenter` observes `feature.<id>.enabled` itself, so turning a feature off unregisters its hotkeys immediately (`.featureDisabled`). The shell still calls `start()` and `stop()`.
+- **Duplicates.** Hotkeys claim combos in declaration order, including hotkeys of disabled features. A later hotkey with the same combo gets `.duplicateInMACE(earlierID)`.
+- **Static reserve list (step 1)** also rejects ⌥ or ⌥⇧ with a character key, because those type special characters (rule C1; section 4.2 already rejects ⌥Space and ⌥Tab).
+- **Step 2 names.** `CopySymbolicHotKeys` carries no names, so `.systemShortcutEnabled(name:)` names only well-known shortcuts and is nil otherwise.
+- **`validate` step 4** registers the combo briefly under a probe ID and unregisters it straight away. It skips the probe when the hotkey already holds the combo.
+- **Permission status.** Accessibility and Screen Recording report only `.granted` or `.denied`, because macOS has no "not asked" state for them. Automation reports `.notDetermined` when the user has not been asked yet or the target app is not running. `request` for Automation asks off the main thread and opens System Settings if access is not granted.
+- **`FuzzyMatcher`** ignores case, diacritics and spaces in the query. Exact match scores 1.0, prefix match 0.9 to 1.0, anything else below 0.9. An empty query scores 0 with no ranges.
+- **Command bar.** A provider's snapshot stays on screen until that provider yields for the new query. A stream that finishes without yielding clears that provider's rows. Actions are not cancelled when the bar hides. ⌃N and ⌃P also move the selection, and ⌘K opens the secondary-action menu.
+- **`PowerState`** also treats system sleep, an inactive session (fast user switching) and the `com.apple.screenIsLocked` / `com.apple.screenIsUnlocked` distributed notifications as "asleep or locked". Those notifications are public notification names, not SPI.
+- **`ConfirmationPresenter`** activates MACE for the alert and reactivates the previously frontmost app afterwards. Cancel answers Return and Esc. The confirm button answers a click or ⌘Return in every style.
