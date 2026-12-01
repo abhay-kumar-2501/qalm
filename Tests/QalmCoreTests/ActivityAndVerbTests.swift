@@ -234,3 +234,20 @@ import Testing
 
 /// Mutable box for counting from a `@Sendable` main-actor closure.
 @MainActor final class Counter { var value = 0 }
+
+@MainActor @Suite struct NavigationTests {
+    @MainActor private final class PanesOnly: AppNavigating {
+        var panes: [SettingsPane] = []
+        func openSettings(_ pane: SettingsPane) { panes.append(pane) }
+        func openOnboarding(at step: OnboardingStep) {}
+    }
+
+    @Test func theDashboardRouteFallsBackToTheTelemetryPane() {
+        let navigator = PanesOnly()
+        navigator.openTelemetryDashboard()
+        #expect(navigator.panes == [.telemetry])
+        let recording = NoAppNavigation()
+        recording.openTelemetryDashboard()
+        #expect(recording.telemetryDashboardRequests == 1 && recording.settingsRequests.isEmpty)
+    }
+}

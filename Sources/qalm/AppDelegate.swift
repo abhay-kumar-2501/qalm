@@ -88,7 +88,8 @@ import UserNotifications
         env.showSettings = { settings.show(tab: $0) }
         env.showOnboarding = { onboarding.show(step: $0) }
         env.showCheatSheet = { [weak cheatSheet] in cheatSheet?.show() }
-        context.navigator = ShellNavigator(settings: settings, onboarding: onboarding)
+        context.navigator = ShellNavigator(settings: settings, onboarding: onboarding,
+                                           telemetry: features.lazy.compactMap { $0 as? TelemetryFeature }.first)
         #if DEBUG
         diagnosticsController = DiagnosticsController(env: env) { [weak self] in self?.runningIDs ?? [] }
         #endif
