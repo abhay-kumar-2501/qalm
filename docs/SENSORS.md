@@ -6,7 +6,7 @@ Measured on 2026-12-01 on the target machine: MacBook Air 13" (2025), Mac16,12, 
 
 **Spec conflict.** `MVP-SPEC.md` rule C4 says "Public APIs only". Everything marked U or X breaks that rule. A `AvionicsSensors` feature must either be a separately switched, clearly labelled opt-in module (rule C8) with C4 amended for read-only sensor access, or ship P-class metrics only. That is a product decision, not something this doc decides.
 
-**Update cost.** *cheap* = one sub-millisecond syscall or registry read, fine to poll at 1 Hz. *poll at N Hz* = the recommended rate. *event-driven* = a notification or listener exists. Rule C7 (no polling except the pasteboard timer) means any sensor polling must run only while a Avionics sensor view is visible.
+**Update cost.** *cheap* = one sub-millisecond syscall or registry read, fine to poll at 1 Hz. *poll at N Hz* = the recommended rate. *event-driven* = a notification or listener exists. Rule C7 (no polling except the pasteboard timer) means any sensor polling must run only while an Avionics sensor view is visible.
 
 Probe files: `power.swift`, `thermal_hid.swift`, `smc.swift`, `ioreport.swift`, `cpu_gpu_mem.swift`, `display.swift`, `notch.swift`, `audio.swift`, `storage.swift`, `network.swift`, `bluetooth.swift`, `trackpad.swift`, `misc.swift`.
 
@@ -152,14 +152,14 @@ All `AppleSmartBattery` values are read with `IOServiceGetMatchingService(…, I
 |---|---|---|---|---|---|---|
 | Controller | On, BCM_4388C2, firmware 23.5.224.1477 | `system_profiler SPBluetoothDataType -json` → `controller_properties` | P (CLI) | none | once | |
 | Connected devices + battery | AirPods (product 0x2024): left 89%, right 93%, case 8% | `system_profiler SPBluetoothDataType -json` → `device_connected[]` keys `device_batteryLevelLeft/Right/Case/Main`, `device_minorType`, `device_productID` | P (CLI) | none | poll ≤ 1/min (process spawn, 50 ms here) | The most reliable no-permission path for AirPods. Values are strings like "89%" |
-| IOBluetooth API | **process killed by TCC** (`__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__`) | `IOBluetoothDevice.pairedDevices()`, `IOBluetoothHostController.default()` | P | **Bluetooth** (TCC) + `NSBluetoothAlwaysUsageDescription` in Info.plist | event-driven | Without the Info.plist key macOS kills the process outright. Avionics's hand-built bundle must add the key before touching IOBluetooth. With permission, the undocumented selectors `batteryPercentLeft/Right/Case/Single` exist on `IOBluetoothDevice` (unverified: not run) |
+| IOBluetooth API | **process killed by TCC** (`__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__`) | `IOBluetoothDevice.pairedDevices()`, `IOBluetoothHostController.default()` | P | **Bluetooth** (TCC) + `NSBluetoothAlwaysUsageDescription` in Info.plist | event-driven | Without the Info.plist key macOS kills the process outright. Avionics' hand-built bundle must add the key before touching IOBluetooth. With permission, the undocumented selectors `batteryPercentLeft/Right/Case/Single` exist on `IOBluetoothDevice` (unverified: not run) |
 | HID accessory battery | Only the internal keyboard/trackpad (`BatteryPercent` nil) | IORegistry `AppleDeviceManagementHIDEventService` → `BatteryPercent` | U | none | poll 1/min | Magic Keyboard/Mouse/Trackpad show up here when connected. None were connected |
 
 ## 10. Trackpad (Force Touch)
 
 | Metric | Observed | API | Class | Permission | Update cost | Notes |
 |---|---|---|---|---|---|---|
-| NSEvent pressure | API present; a window was shown for 3 s with a `pressureChange(with:)` override; no events (nobody pressed) | `NSView.pressureChange(with:)` → `NSEvent.pressure` (0–1), `.stage` (0/1/2), `.stageTransition`; `NSPressureConfiguration` | P | none | event-driven | Only inside Avionics's own window and only while the cursor is over it. Normalized and nonlinear, saturating at the deep-click stage |
+| NSEvent pressure | API present; a window was shown for 3 s with a `pressureChange(with:)` override; no events (nobody pressed) | `NSView.pressureChange(with:)` → `NSEvent.pressure` (0–1), `.stage` (0/1/2), `.stageTransition`; `NSPressureConfiguration` | P | none | event-driven | Only inside Avionics' own window and only while the cursor is over it. Normalized and nonlinear, saturating at the deep-click stage |
 | MultitouchSupport device | 1 device, built-in, surface 121.94 × 74.08 mm, family 110 (0x6e, "26 cols × 18 rows" sensor), `MTDeviceSupportsForce` true; `MTDeviceStart` returned 0; 0 contact frames in 3 s (expected) | `MTDeviceCreateList()`, `MTDeviceIsBuiltIn`, `MTDeviceGetSensorSurfaceDimensions` (1/100 mm), `MTDeviceGetFamilyID`, `MTDeviceSupportsForce`, `MTRegisterContactFrameCallback`, `MTDeviceStart(dev, 0)`, `MTDeviceStop` | X | none observed (worked from Terminal; a hardened, signed app may need Input Monitoring; unverified) | event-driven (~90–125 Hz frames while touched) | Per-finger contact struct has position, velocity, `size`, `zDensity`, `pressure`, ellipse axes and angle. The struct layout is reverse-engineered and changes between OS versions. **This probe couldn't verify per-finger pressure values, since no one touched the trackpad** |
 
 **Weighing-scale verdict.** It works as a novelty, not as an instrument. TrackWeight (open source) uses a fork of the OpenMultitouchSupport wrapper around MultitouchSupport. Its README says the Force Touch pressure arrives already in roughly grams. The trackpad only reports pressure while it senses capacitance, so a finger must stay on the pad: you rest a finger, add the object, and read the lowest pressure that keeps contact. Calibration was done by putting the trackpad on a kitchen scale and adjusting against known weights. It gives no accuracy figure, no maximum load and no linearity data. Metal objects may need paper underneath. My assessment, partly inferred:
@@ -196,7 +196,7 @@ Public `NSEvent.pressure` isn't usable as a scale: it is normalized, tied to cli
 
 ## Recommended Swift implementation notes (`AvionicsSensors`)
 
-**Module shape.** Make `AvionicsSensors` its own target that depends on nothing but `MACECore` (the existing core target; its rename is a separate step), and make it a `FeatureModule` with its own switch (C8). Give it one `SensorHub` actor that owns a single 1 Hz timer that runs only while a sensor view or the notch overlay is visible (C7). Each source is a small `struct` conforming to `protocol SensorSource { func sample() -> [Reading] }` and reporting `availability: .available | .needsPermission(String) | .unavailable(reason)`. A failed source returns `.unavailable` and the UI hides the row (C10: say why in Settings).
+**Module shape.** Make `AvionicsSensors` its own target that depends on nothing but `AvionicsCore` (the existing core target), and make it a `FeatureModule` with its own switch (C8). Give it one `SensorHub` actor that owns a single 1 Hz timer that runs only while a sensor view or the notch overlay is visible (C7). Each source is a small `struct` conforming to `protocol SensorSource { func sample() -> [Reading] }` and reporting `availability: .available | .needsPermission(String) | .unavailable(reason)`. A failed source returns `.unavailable` and the UI hides the row (C10: say why in Settings).
 
 **Loading X frameworks safely.**
 ```swift
@@ -255,7 +255,7 @@ Prefer `dlsym(RTLD_DEFAULT, …)` over `@_silgen_name` in the app so a missing s
 - **IORegistry:** read single keys with `IORegistryEntryCreateCFProperty` rather than whole property dictionaries (`AppleSmartBattery` is large). For battery changes, use `IOPSNotificationCreateRunLoopSource` instead of polling.
 - **Sendability (Swift 6):** wrap IOKit handles and CF objects in `final class … : @unchecked Sendable` boxes owned by the `SensorHub` actor. MultitouchSupport callbacks arrive on a private thread, so hop to the actor.
 - **Privacy:** never read or show `IOPlatformSerialNumber`, the battery `Serial`, adapter `SerialString` or the Wi-Fi MAC unless the user asks, and never send them to Claude. Device names may contain the user's name.
-- **Permissions to declare** in Avionics's Info.plist only if those sources ship: `NSBluetoothAlwaysUsageDescription` (IOBluetooth, required or the process is killed), `NSLocationUsageDescription` (Wi-Fi SSID), `NSAppleEventsUsageDescription` (Music/Spotify fallback).
+- **Permissions to declare** in Avionics' Info.plist only if those sources ship: `NSBluetoothAlwaysUsageDescription` (IOBluetooth, required or the process is killed), `NSLocationUsageDescription` (Wi-Fi SSID), `NSAppleEventsUsageDescription` (Music/Spotify fallback).
 
 ## Not available without root (or not available at all) on this Mac
 

@@ -1,10 +1,10 @@
-# MACE: Product Requirements Document
+# Avionics: Product Requirements Document
 
 Status: draft 1. Scope: product definition. Technical detail lives in `docs/specs/`; sequencing lives in `docs/ROADMAP.md`.
 
 ## 1. Vision
 
-MACE is a from-scratch operating system for one kind of user: a developer and student who lives in a terminal, an editor, a browser and a file manager, and who wants the machine to be fast, inspectable and under their control.
+Avionics is a from-scratch operating system for one kind of user: a developer and student who lives in a terminal, an editor, a browser and a file manager, and who wants the machine to be fast, inspectable and under their control.
 
 Three ideas define it:
 
@@ -22,37 +22,37 @@ Three ideas define it:
 | Skills | Comfortable with a shell, config files, and recovering a broken system |
 | Tolerance | Accepts missing commercial apps. Does not accept data loss, a slow UI, or being locked out of their own system |
 
-MACE is not designed for non-technical users, shared family machines, or managed enterprise fleets.
+Avionics is not designed for non-technical users, shared family machines, or managed enterprise fleets.
 
 ## 3. What "independent" means, and where it stops
 
-The user asked for an OS independent of other operating systems. The definition MACE commits to:
+The user asked for an OS independent of other operating systems. The definition Avionics commits to:
 
 | Commitment | Meaning |
 |---|---|
-| Own kernel and base system | Kernel, drivers, filesystem, compositor, shell and core services are written for MACE. No Linux, BSD or XNU code in the trusted base |
-| Runs without another OS day to day | Boot, work, update and recover MACE without booting macOS |
-| No design-by-imitation | MACE does not present itself as a macOS or Linux clone, and its native APIs are not POSIX |
+| Own kernel and base system | Kernel, drivers, filesystem, compositor, shell and core services are written for Avionics. No Linux, BSD or XNU code in the trusted base |
+| Runs without another OS day to day | Boot, work, update and recover Avionics without booting macOS |
+| No design-by-imitation | Avionics does not present itself as a macOS or Linux clone, and its native APIs are not POSIX |
 
 Hard limits that no design can remove on Apple hardware:
 
-| Limit | Consequence for MACE |
+| Limit | Consequence for Avionics |
 |---|---|
-| Apple publishes no M4 hardware documentation | Every driver depends on reverse engineering. MACE studies Asahi Linux's published findings as documentation. As of this writing that work covers M1 and M2 well, M3 partially, and M4 poorly. This must be re-verified before any hardware work starts |
+| Apple publishes no M4 hardware documentation | Every driver depends on reverse engineering. Avionics studies Asahi Linux's published findings as documentation. As of this writing that work covers M1 and M2 well, M3 partially, and M4 poorly. This must be re-verified before any hardware work starts |
 | Boot chain is Apple's | SecureROM and iBoot always run first. A third-party kernel needs a one-time setup from recoveryOS: set that OS's security policy to Permissive and register a custom boot object (as Asahi does with m1n1) |
 | Firmware updates ship only inside macOS | macOS must stay installed (about 60 to 80 GB realistic minimum) and be booted occasionally to update system firmware |
-| Coprocessor firmware is Apple's | Storage (ANS), display (DCP), input (MTP), SMC, Wi-Fi and SEP run Apple blobs. MACE talks to them; it cannot replace them |
+| Coprocessor firmware is Apple's | Storage (ANS), display (DCP), input (MTP), SMC, Wi-Fi and SEP run Apple blobs. Avionics talks to them; it cannot replace them |
 | Secure Enclave is closed | No Touch ID matching, no hardware-bound disk keys, no Apple Pay. The Touch ID key works as a button only |
 | Bootloader | m1n1 (MIT licensed) is the practical stage-1/stage-2 loader. Writing a replacement is possible later but buys little |
-| Build host | Until MACE is self-hosting (a late milestone), it is built on macOS or Linux |
+| Build host | Until Avionics is self-hosting (a late milestone), it is built on macOS or Linux |
 
-Third-party code policy: commodity algorithms where a rewrite adds risk and no value (TLS and cryptographic primitives, Unicode tables, font shaping, compression, image and media codecs) may come from vetted, permissively licensed libraries. Everything that defines system behaviour is MACE's own. Each import is listed in a registry with its version and audit status.
+Third-party code policy: commodity algorithms where a rewrite adds risk and no value (TLS and cryptographic primitives, Unicode tables, font shaping, compression, image and media codecs) may come from vetted, permissively licensed libraries. Everything that defines system behaviour is Avionics' own. Each import is listed in a registry with its version and audit status.
 
 ## 4. Pain points and fixes
 
 ### 4.1 Windows
 
-| # | Pain point | MACE fix | Spec |
+| # | Pain point | Avionics fix | Spec |
 |---|---|---|---|
 | W1 | Forced updates and surprise reboots | Updates are never applied without consent. A new system generation is written in the background and takes effect at the next boot the user chooses | 10 |
 | W2 | Telemetry, ads, account nagging | No telemetry. No account. The only outbound traffic the base system originates is update checks (can be disabled) and Claude requests the user started | 07, 08 |
@@ -69,7 +69,7 @@ Kept from Windows because it is good: keyboard-driven window snapping, window-ce
 
 ### 4.2 macOS
 
-| # | Pain point | MACE fix | Spec |
+| # | Pain point | Avionics fix | Spec |
 |---|---|---|---|
 | M1 | Weak built-in window management | Tiling and snapping are core compositor features with keyboard bindings and saved layouts | 06 |
 | M2 | App-centric Cmd-Tab hides windows | Cmd-Tab switches windows in most-recently-used order; Cmd-` cycles windows of the current app | 06 |
@@ -141,7 +141,7 @@ Kept from macOS because it is good: Command as the GUI modifier with Control lef
 
 ## 7. App compatibility
 
-A new OS has no apps. MACE addresses this in tiers, in order of delivery:
+A new OS has no apps. Avionics addresses this in tiers, in order of delivery:
 
 | Tier | What | Covers | Cost |
 |---|---|---|---|
@@ -150,7 +150,7 @@ A new OS has no apps. MACE addresses this in tiers, in order of delivery:
 | 3 | Web apps via a ported browser engine | Mail, calendar, docs, chat, course portals, most of a student's SaaS | Porting an engine is years of work; writing one is out of the question |
 | 4 | Optional Linux environment in a VM | Linux GUI and CLI apps that will never be ported | Conflicts with the independence wish; see below |
 
-Trade-off, stated plainly: tier 4 contradicts "no references to other OSes". MACE's position is that the base system contains no foreign OS code and works fully without tier 4; the Linux environment is a removable package, isolated in a VM, with no authority beyond the directories the user shares with it. The user decides whether to install it. Without tiers 3 and 4 the system cannot be a daily driver for this user; with tier 3 alone it can be for most work.
+Trade-off, stated plainly: tier 4 contradicts "no references to other OSes". Avionics' position is that the base system contains no foreign OS code and works fully without tier 4; the Linux environment is a removable package, isolated in a VM, with no authority beyond the directories the user shares with it. The user decides whether to install it. Without tiers 3 and 4 the system cannot be a daily driver for this user; with tier 3 alone it can be for most work.
 
 Not attempted: running macOS or Windows binaries natively.
 
@@ -215,14 +215,14 @@ Engineer-years (EY) for experienced systems engineers to reach daily-driver qual
 | Apple M4 platform, assuming the hardware has been reverse engineered by others: boot/interrupts/SMP/power domains 2 to 3; storage 1 to 2; input 1 to 2; SMC, battery, thermal 1; USB-C 2 to 3; Wi-Fi and Bluetooth 3 to 5; display controller 2 to 4; audio 1 to 2; sleep and idle power 2 to 4; GPU 5 to 10 | 20 to 36 |
 | **Total** | **about 70 to 120** |
 
-If MACE must do the M4 reverse engineering itself, multiply the hardware line by 1.5 to 3 and expect some items to stay blocked.
+If Avionics must do the M4 reverse engineering itself, multiply the hardware line by 1.5 to 3 and expect some items to stay blocked.
 
 ### 10.2 What that means for this project
 
 - A smaller target is reachable: a terminal-centric development system in QEMU with MFS, live queries, a compositor and working Claude integration (roadmap M0 to M5) is roughly 10 to 16 EY of conventional effort.
 - AI-assisted development changes the rate for well-specified software. It changes it far less for hardware bring-up, where progress is limited by physical experiments on one laptop, and for filesystem trustworthiness, which is limited by test time. No multiplier is assumed in these estimates.
 - For comparison: Asahi Linux reuses the entire Linux kernel and userland, has had several skilled contributors for years, and does not yet support M4 well. Redox and SerenityOS have each taken many years with many contributors to reach hobby-usable desktops.
-- Honest conclusion: replacing macOS as the daily OS on the M4 Air is a multi-year, multi-person outcome, and one part of it (M4 hardware knowledge) is outside MACE's control. The roadmap is ordered so that every milestone produces something usable on its own, and so that hardware risk is tested early and cheaply.
+- Honest conclusion: replacing macOS as the daily OS on the M4 Air is a multi-year, multi-person outcome, and one part of it (M4 hardware knowledge) is outside Avionics' control. The roadmap is ordered so that every milestone produces something usable on its own, and so that hardware risk is tested early and cheaply.
 
 ### 10.3 Top risks
 
@@ -239,6 +239,6 @@ If MACE must do the M4 reverse engineering itself, multiply the hardware line by
 ## 11. Decisions needed from the user
 
 1. Accept the Linux environment as an optional package, or forbid it and accept a weaker app story?
-2. Accept m1n1 as the bootloader, or require a MACE-written one (adds roughly 1 to 2 EY)?
+2. Accept m1n1 as the bootloader, or require an Avionics-written one (adds roughly 1 to 2 EY)?
 3. Buy an M1 or M2 Air as the first hardware target to reduce risk, or commit to M4 only?
 4. Accept the third-party library policy in section 3, or require stricter from-scratch rules (adds several EY in crypto, text and codecs, with security risk)?
