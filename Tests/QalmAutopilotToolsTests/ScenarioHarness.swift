@@ -29,9 +29,19 @@ import Synchronization
     var answers: [String] = []
     var approve: (ToolEffect, String) -> Bool = { _, _ in true }
     private(set) var unhandledUndo: [UndoEntry] = []
-    /// Set after a run; the frontmost app must not change while tools run.
+    /// Set after a run. The runner may be a real Mac whose user switches apps while tests run, so
+    /// the system-wide frontmost app can legitimately change; what must not happen is that this
+    /// process (standing in for qalm) comes to the front or activates while tools run.
     private(set) var frontmostBefore: pid_t?
     private(set) var frontmostAfter: pid_t?
+    private(set) var ownActiveBefore = false
+    private(set) var ownActiveAfter = false
+    /// True when the run brought this process to the front or activated it.
+    var stoleFocus: Bool {
+        let own = ProcessInfo.processInfo.processIdentifier
+        let cameToFront = frontmostAfter == own && frontmostBefore != own
+        return cameToFront || (ownActiveAfter && !ownActiveBefore)
+    }
 
     init(_ h: ToolHarness) { self.h = h }
 
@@ -44,6 +54,7 @@ import Synchronization
         var messages: [JSON] = [["role": "user", "content": .string(instruction)]]
         let definitions = h.tools.map(\.definition)
         frontmostBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        ownActiveBefore = NSRunningApplication.current.isActive
         var finalText = ""
         for _ in 0..<40 {
             let request = AutopilotModelRequest(purpose: .act, system: "scripted", messages: messages, tools: definitions)
@@ -60,6 +71,7 @@ import Synchronization
             if turn.toolCalls.contains(where: { $0.name == "finish" }) { break }
         }
         frontmostAfter = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        ownActiveAfter = NSRunningApplication.current.isActive
         return finalText
     }
 
