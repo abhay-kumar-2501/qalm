@@ -27,7 +27,7 @@ enum ReadoutFormatter {
     /// The bolt of the default power field while charging.
     static let bolt = "⚡"
 
-    static func output(fields: [ReadoutField],
+    static func output(fields: [ReadoutPin],
                        descriptors: [MetricID: MetricDescriptor],
                        values: [MetricID: MetricValue],
                        isCharging: Bool,
@@ -109,7 +109,7 @@ enum ReadoutFormatter {
 
     /// The charging substitute replaces the metric while charging (when the hub has it). The
     /// width is the wider of the two so plugging in does not move the digits.
-    static func resolve(_ field: ReadoutField, descriptors: [MetricID: MetricDescriptor], isCharging: Bool) -> Resolved {
+    static func resolve(_ field: ReadoutPin, descriptors: [MetricID: MetricDescriptor], isCharging: Bool) -> Resolved {
         let primary = descriptors[field.metric]
         if let substituteID = field.chargingSubstitute, let substitute = descriptors[substituteID] {
             let width = max(primary.map(width(for:)) ?? 0, width(for: substitute))
@@ -127,7 +127,7 @@ enum ReadoutFormatter {
         }
     }
 
-    private static func fieldText(descriptor: MetricDescriptor, value: Double?, format: ReadoutFormat,
+    private static func fieldText(descriptor: MetricDescriptor, value: Double?, format: ReadoutPin.Format,
                                   compact: Bool, width: Int, boltGlyph: Bool) -> String {
         var body: String
         if let value {

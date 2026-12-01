@@ -8,7 +8,7 @@ import SwiftUI
     private(set) var enabled: Bool
     private(set) var compact: Bool
     private(set) var colorByState: Bool
-    private(set) var stored: [ReadoutField]
+    private(set) var stored: [ReadoutPin]
     private(set) var catalog: [MetricDescriptor] = []
 
     @ObservationIgnored private let context: AppContext
@@ -17,16 +17,16 @@ import SwiftUI
     init(context: AppContext) {
         self.context = context
         let settings = context.settings
-        enabled = settings.get(.readoutEnabled)
+        enabled = settings.get(.islandReadoutEnabled)
         compact = settings.get(.readoutCompact)
         colorByState = settings.get(.readoutColorByState)
-        stored = settings.get(.readoutFields)
+        stored = settings.get(.readoutPinnedFields)
         reloadCatalog()
         tokens = [
-            settings.observe(.readoutEnabled) { [weak self] in self?.enabled = $0 },
+            settings.observe(.islandReadoutEnabled) { [weak self] in self?.enabled = $0 },
             settings.observe(.readoutCompact) { [weak self] in self?.compact = $0 },
             settings.observe(.readoutColorByState) { [weak self] in self?.colorByState = $0 },
-            settings.observe(.readoutFields) { [weak self] in self?.stored = $0 },
+            settings.observe(.readoutPinnedFields) { [weak self] in self?.stored = $0 },
             context.sensors.observeCatalog { [weak self] in self?.reloadCatalog() },
         ]
     }
@@ -39,7 +39,7 @@ import SwiftUI
     var sensorsOff: Bool { catalog.isEmpty }
 
     /// The list shown: the stored fields, or the defaults while none are stored.
-    var fields: [ReadoutField] {
+    var fields: [ReadoutPin] {
         ReadoutDefaults.effectiveFields(stored: stored, available: Set(catalog.map(\.id)))
     }
 
@@ -64,19 +64,19 @@ import SwiftUI
 
     // MARK: Edits
 
-    func setEnabled(_ value: Bool) { context.settings.set(.readoutEnabled, value) }
+    func setEnabled(_ value: Bool) { context.settings.set(.islandReadoutEnabled, value) }
     func setCompact(_ value: Bool) { context.settings.set(.readoutCompact, value) }
     func setColorByState(_ value: Bool) { context.settings.set(.readoutColorByState, value) }
 
     func add(_ metric: MetricID) { commit(ReadoutFieldList.adding(metric, to: fields)) }
     func remove(at index: Int) { if fields.count > 1 { commit(ReadoutFieldList.removing(at: index, from: fields)) } }
     func move(at index: Int, by offset: Int) { commit(ReadoutFieldList.moving(at: index, by: offset, in: fields)) }
-    func setFormat(_ format: ReadoutFormat, at index: Int) { commit(ReadoutFieldList.setting(format, at: index, in: fields)) }
-    func resetToDefaults() { context.settings.set(.readoutFields, []) }
+    func setFormat(_ format: ReadoutPin.Format, at index: Int) { commit(ReadoutFieldList.setting(format, at: index, in: fields)) }
+    func resetToDefaults() { context.settings.set(.readoutPinnedFields, []) }
 
-    private func commit(_ list: [ReadoutField]) {
+    private func commit(_ list: [ReadoutPin]) {
         guard list != fields else { return }
-        context.settings.set(.readoutFields, list)
+        context.settings.set(.readoutPinnedFields, list)
     }
 }
 
@@ -140,7 +140,7 @@ struct ReadoutSettingsSection: View {
                         .lineLimit(1)
                     Spacer(minLength: 8)
                     Picker("Format", selection: Binding(get: { field.format }, set: { model.setFormat($0, at: index) })) {
-                        ForEach(ReadoutFormat.allCases, id: \.self) { Text($0.title).tag($0) }
+                        ForEach(ReadoutPin.Format.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
