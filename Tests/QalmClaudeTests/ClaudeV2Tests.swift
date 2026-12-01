@@ -308,6 +308,25 @@ import Testing
         #expect(json["truncated"] == nil)
     }
 
+    @Test func itIsTheExportEncodingWithTheHostBlock() async throws {
+        let hub = makeHub()
+        hub.catalog.append(FakeSensorHub.descriptor("system.model", title: "Model"))
+        hub.publish("system.model", .text("Mac16,12"))
+        let text = await run(hub).text
+        let readings = await hub.snapshot(Set(MetricCategory.allCases))
+        let json = try JSON.parse(text)
+        #expect(json["host"]?["model"] == "Mac16,12")
+        #expect(json["metrics"]?.arrayValue?.allSatisfy { $0["history"] == nil } == true)
+        // Byte for byte what Core's encoder (the export's) writes, apart from the time stamp.
+        let expected = try SnapshotEncoder.json(SnapshotEncoder.document(
+            readings: readings, descriptor: { hub.descriptor($0) }, includeIdentifiers: false,
+            takenAt: Date(timeIntervalSince1970: 0)))
+        func strip(_ s: String) -> String {
+            s.replacingOccurrences(of: #""takenAt" : "[^"]*""#, with: "", options: .regularExpression)
+        }
+        #expect(strip(text) == strip(expected))
+    }
+
     @Test func valuesCarryUnitQualityAndCategory() async throws {
         let json = try JSON.parse(await run(makeHub()).text)
         let byID = Dictionary(uniqueKeysWithValues: (json["metrics"]?.arrayValue ?? []).map { ($0["id"]!.stringValue!, $0) })

@@ -33,6 +33,20 @@ import Testing
         #expect(!SnapshotRenderer.markdown(r).contains("F2L123456"))
     }
 
+    /// `read_telemetry` encodes with `SnapshotEncoder.document` (no identifiers, no history): the
+    /// export with the default options must produce the very same text.
+    @Test func exportJSONIsWhatCoresEncoderProduces() async throws {
+        let hub = hub()
+        let readings = await hub.snapshot(Set(MetricCategory.allCases))
+        let export = try SnapshotRenderer.json(
+            SnapshotBuilder.build(readings: readings, hub: hub, options: SnapshotOptions(), takenAt: takenAt).document)
+        let core = try SnapshotEncoder.json(
+            SnapshotEncoder.document(readings: readings, descriptor: { hub.descriptor($0) }, includeIdentifiers: false,
+                                     takenAt: takenAt))
+        #expect(export == core)
+        #expect(!export.contains("truncated") && !export.contains("\"note\""))
+    }
+
     @Test func identifiersAreIncludedWhenAsked() async {
         let r = await result(SnapshotOptions(includeIdentifiers: true))
         #expect(r.document.metrics.contains { $0.id == "system.serial" })
