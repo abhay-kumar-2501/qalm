@@ -14,7 +14,7 @@ import Testing
     nonisolated static var onCI: Bool { ProcessInfo.processInfo.environment["CI"] != nil }
 
     func drawn(_ model: TelemetryModel) throws -> NSBitmapImageRep {
-        let view = TelemetryRootView(model: model).frame(width: 960, height: 620).background(HUDColor.panel)
+        let view = TelemetryRootView(model: model).frame(width: 960, height: 620).background(Color(nsColor: .windowBackgroundColor))
         let host = NSHostingView(rootView: view)
         host.frame = NSRect(x: 0, y: 0, width: 960, height: 620)
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)

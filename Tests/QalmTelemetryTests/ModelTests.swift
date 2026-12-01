@@ -157,7 +157,7 @@ import Testing
         rig.model.open()
         rig.model.toggleFreeze()
         #expect(rig.model.isFrozen)
-        #expect(rig.model.statusContext.contains("FROZEN"))
+        #expect(rig.model.statusContext.contains("Frozen"))
         rig.model.toggleFreeze()
         #expect(!rig.model.isFrozen)
     }
