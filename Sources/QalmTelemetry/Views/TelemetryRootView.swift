@@ -24,7 +24,9 @@ struct TelemetryRootView: View {
                         RailView(model: model)
                     }
                     Divider()
-                    PageView(model: model)
+                    Group {
+                        if model.viewMode == .table { MetricTable(model: model) } else { PageView(model: model) }
+                    }
                         .id(model.page)
                         .transition(.opacity)
                     if model.inspectorVisible && !overlayInspector {
@@ -76,8 +78,8 @@ struct TelemetryRootView: View {
         KeyHint(keys: ["⌘", "E"], action: "Export"),
     ]
 
-    /// The 44 pt toolbar row (spec 3.1): title and system badge, then (after a gap kept for the
-    /// view-mode picker) the filter, freeze and export controls.
+    /// The 44 pt toolbar row (spec 3.1): title and system badge, then the view-mode
+    /// picker, the filter, freeze and export controls.
     private var toolbar: some View {
         HStack(spacing: 8) {
             Text("Telemetry").font(.headline).lineLimit(1)
@@ -85,6 +87,14 @@ struct TelemetryRootView: View {
             let badge = PanelBadge.system(model.systemState)
             StatusBadge(badge.text, state: badge.state)
             Spacer(minLength: 8)
+            Picker("View", selection: $model.viewMode) {
+                ForEach(TelemetryViewMode.allCases) { Label($0.title, systemImage: $0.systemImage).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
+            .help("Instruments or table (⌘T)")
             TextField("Filter metrics", text: Binding(get: { model.filter }, set: { model.setFilter($0) }))
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 180)
@@ -142,6 +152,7 @@ struct TelemetryRootView: View {
             Button("Filter") { model.focusFilter() }.keyboardShortcut("f", modifiers: .command)
             Button("Export") { model.exportPresented = true }.keyboardShortcut("e", modifiers: .command)
             Button("Inspector") { model.toggleInspector() }.keyboardShortcut("i", modifiers: .command)
+            Button("Table") { model.toggleViewMode() }.keyboardShortcut("t", modifiers: .command)
         }
         .opacity(0)
         .frame(width: 0, height: 0)
