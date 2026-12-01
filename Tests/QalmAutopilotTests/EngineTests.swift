@@ -65,6 +65,29 @@ import Testing
         #expect(h.log(id).first?["origin_app"]?.stringValue == "com.apple.Preview")
     }
 
+    /// `verb_run` reads the verb registry (main actor) from `effect(for:)`, `describe(input:)` and
+    /// `previewLines(input:)`: the engine must call all three on the main thread.
+    @Test func classificationHooksRunOnTheMainThread() async {
+        final class Probe: AutopilotTool, @unchecked Sendable {
+            let name = "verb_run"
+            let description = "probe"
+            let inputSchema: JSON = ["type": "object", "properties": [:], "required": [], "additionalProperties": false]
+            let tier = AutopilotTier.directAPI
+            let effect = ToolEffect.localReversible
+            var onMain: [Bool] = []
+            func effect(for input: JSON) -> ToolEffect { onMain.append(Thread.isMainThread); return .outward }
+            func describe(input: JSON) -> String { onMain.append(Thread.isMainThread); return "probe" }
+            func previewLines(input: JSON) -> [String] { onMain.append(Thread.isMainThread); return ["probe"] }
+            func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput { AutopilotToolOutput(content: "ok") }
+        }
+        let probe = Probe()
+        let h = Harness(model: TestModel([Turns.plan(effects: [.outward]), Turns.call("verb_run"), Turns.finish()]), tools: [probe])
+        let id = await h.startApproved()
+        await h.until("confirmation") { h.state(id) == .awaitingUser(.confirmation) }
+        #expect(probe.onMain.count >= 3 && probe.onMain.allSatisfy { $0 })
+        h.engine.stop(id)
+    }
+
     @Test func noActingToolBeforeAPlan() async {
         let list = FakeTool("files_list")
         let h = Harness(model: TestModel([Turns.call("files_list"), Turns.plan(), Turns.finish()]), tools: [list])
