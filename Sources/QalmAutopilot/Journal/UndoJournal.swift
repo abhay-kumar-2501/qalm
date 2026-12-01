@@ -120,7 +120,7 @@ public struct FileUndoPerformer: UndoPerforming {
             } catch {
                 return .failed("Could not put back \(to.lastPathComponent): \(error.localizedDescription)")
             }
-        case .created(let url):
+        case .created(let url), .downloaded(let url):
             guard fm.fileExists(atPath: url.path) else { return .undone("\(url.lastPathComponent) is already gone.") }
             do {
                 try trash(url)
@@ -141,6 +141,11 @@ public struct FileUndoPerformer: UndoPerforming {
         case .other(let description, _): "Undo by hand: \(description)."
         case .createdEvent: "Remove the event Autopilot created in Calendar yourself."
         case .createdReminder, .createdReminderList: "Remove what Autopilot created in Reminders yourself."
+        case .createdContact: "Remove the contact Autopilot created in Contacts yourself."
+        case .modifiedFile(let original, let backup): "Put back \(original.lastPathComponent) from its copy at \(backup.path) yourself."
+        case .modifiedEvent, .mailMoved, .mailFlagged: "Change it back yourself; Autopilot recorded what it was."
+        case .wroteMemory(let path, _): "Restore the memory file \(path) yourself."
+        case .createdJob: "Remove the job Autopilot created in Settings > Autopilot yourself."
         default: "This change cannot be undone automatically."
         }
     }

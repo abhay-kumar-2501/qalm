@@ -2248,3 +2248,42 @@ The section 3 contracts are frozen as merged in `feat/v2-core-foundation`. Where
 - **Menu bar readout font (5.3, 8.1).** `HUDTheme.Typography` has `menuBarReadoutSize` (11) and `menuBarReadoutWeight` (`.medium`); `HUDFont.menuBarReadout` is the AppKit `NSFont` (SF Mono) the readout's status button uses, so no font is defined outside the theme.
 
 **Fixed in passing.** `SettingsStore.get` returned nil for any `Optional`-typed setting after a relaunch: casting an absent cache entry to an `Optional` type succeeds. It now unwraps the entry before casting.
+
+## v3 Core contract changes (Autopilot r3)
+
+Contract revision r3, Autopilot v3 PRD section 12.1, landed in phase 1a. `AutopilotTypes.swift` is no longer only "frozen once merged": r3 is its explicit revision. It is additive wherever Swift allows; six enum extensions are breaking, and every `switch` over them in `QalmAutopilot`, `QalmAutopilotUI` and `QalmCore` was updated in the same change (none exist in `QalmIsland`). The new types live in `QalmCore/Autopilot/AutopilotContractR3.swift`.
+
+**Breaking: new enum cases**
+
+| Type | Added | Why |
+|---|---|---|
+| `AutopilotTier` | `web = 4` (chip `WEB`), `isolated = 5` (chip `VM`). `Comparable` still compares raw values; ladder preference is the new `ladderRank` (native 1, accessibility 2, web 3, vision 4, isolated 5); `surface` maps a tier to its `ToolSurface` | The web runtime and isolated mode are surfaces (PRD D1, D2, D4) |
+| `AutopilotWaitReason` | `proposal`, `resume` | Proposals awaiting approval (D5); interrupted tasks offering Resume (4.9) |
+| `AutopilotTaskState` | `waiting(AutopilotHoldReason)`: `courtesy`, `locked`, `thermal`, `battery`, `offline`, `resourceBusy`, `rateLimited` | Holds that are not the user's to answer were folded into `paused`, which the UI could not explain |
+| `UndoEntry` | `modifiedFile(original:backup:)`, `modifiedEvent(identifier:before:)`, `mailMoved(messageID:from:)`, `mailFlagged(messageID:before:)`, `createdContact(identifier:)`, `downloaded(URL)`, `wroteMemory(path:before:)`, `createdJob(identifier:)` | Transactional per-task undo (6.6). `downloaded` undoes to the Trash; the others are manual until their tools land |
+| `AutopilotAnswer` | `grant(AutonomyGrant)`, plus `approves` | Approve and remember the grant the user edited (8.2) |
+| `AutopilotModelRequest.Purpose` | `plan`, `read`, `induce`, `bind` | Planner, quarantined reader, recipe inducer and binder (4.5); `act`, `verify` and `classify` keep their meaning |
+
+**Additive: new types.** `ToolSurface`, `ActionClass`, `ToolIdempotency`, `Postcondition` (the 6.1 vocabulary, with `kind`, `isDeterministic`, `kinds`), `PostconditionResult` (`holds`, `fails`, `unknown`), the `PostconditionEvaluating` protocol, `TaintLabel`, `PlanCommitments`, `AutonomyLevel`, `AutonomyGrant` (with `Target` and `Constraints`), `AutopilotSubmission` (with `Entry`), `AutopilotReceipt`, `AutopilotJobSummary`, `StepStatus`, `AutopilotHoldReason` and `AutopilotRequestKind` (`confirmation`, `widening`, `handoff(kind:)`, `proposal`, `clarification`, `unverified`).
+
+**Additive: new members with defaults** (existing conformers and fakes compile unchanged)
+
+| Type | New members | Default |
+|---|---|---|
+| `AutopilotTool` | `surface`, `actionClass(for:)`, `postcondition(input:output:)`, `idempotency`, `parallelSafe`, `dryRun(input:)`, `supportedPostconditions` | from `tier`; nil; nil; `.nonIdempotent` for outward, else `.checkable`; `effect == .read`; `describe(input:)`; empty |
+| `AutopilotToolRegistering` | `registerEvaluator(_:)`, `evaluators` (an evaluator replaces earlier ones sharing a kind; `AutopilotToolRegistry` keeps them) | no-op; empty |
+| `AutopilotToolOutput` | `evidence: [String: JSON]` (never sent to the model), `taint: Set<TaintLabel>` | empty |
+| `AutopilotToolCallContext` | `blackboard`, `isDryRun`, `grantUsed` | empty, false, nil |
+| `AutopilotScope` | `sites`, `commitments` | empty, nil |
+| `AutopilotPlanStep` | `surface`, `actionClass`, `dependsOn`, `postcondition`, `status`, `site` | from `tier`; nil; `[]`; nil; `.pending`; nil |
+| `AutopilotPlan` | `assumptions`, `commitments`, `budgetProfile`, `revision` | `[]`, nil, `"standard"`, 0 |
+| `AutopilotPendingRequest` | `actionClass`, `suggestedGrant`, `taint`, `requestKind` | nil, nil, empty, from `reason` |
+| `AutopilotTaskSnapshot` | `entry`, `surface`, `receipt`, `canResume`, `jobID`, `cacheHitRate` | `.commandBar`, nil, nil, false, nil, nil |
+| `AutopilotControlling` | `submit(_ submission:)`, `resumeInterrupted(_:)`, `takeOver(_:)`, `handBack(_:)`, `stopAll()`, `jobs`, `receipt(for:)` | forwards to `submit(instruction:originApp:)`; no-ops; `[]`; nil |
+| `AutopilotModelRequest` | `outputSchema: JSON?` (structured outputs), `escalated: Bool` (the purpose's stronger model) | nil, false |
+
+**`QalmCore/Anthropic`** (all optional; at their defaults the body is the v2 body byte for byte). `MessagesRequest` gains `outputFormat` (`output_config.format: {type: "json_schema", schema}`), `contextManagement` (`ContextManagement` with `clear_tool_uses_20250919` and `clear_thinking_20251015` edits, beta `context-management-2025-06-27`), `taskBudget` (`output_config.task_budget: {type: "tokens", total}`, at least 20,000, beta `task-budgets-2026-03-13`), `thinkingDisplay` (`ThinkingDisplay`; `updates` adds beta `thinking-display-updates-2026-08-18`), `eagerInputStreaming` (`eager_input_streaming: true` on every client tool, never on server tools, and never the old fine-grained header) and `effortOverride`. `betas` lists every beta the body needs; `betaHeader` joins them with commas. Builders: `computerToolset(disabled:)` (`computer_toolset_20260801`, no name, no beta), `computerToolResult(…)` (echoes `toolset_name: "computer"`), `computerNotExecuted`, `advisorTool(model:maxUses:)` (`advisor_20260301`, beta `advisor-tool-2026-03-01`) and `systemMessage(_:)` (a `{"role": "system"}` entry inside `messages`). `ClaudeModel` gains `sonnet` (`claude-sonnet-5-5`, with the server-side fallback) for the verifier's escalation; the chat picker shows `ClaudeModel.chatModels` (Opus, Haiku), so chat is unchanged. `Usage.cacheHitRate`. The price table gains a Sonnet 5.5 row ($2 / $10, cache reads $0.10).
+
+**Deferred to their phases.** `RuleProposing` (P5). On-disk formats `qalm.task/3`, `qalm.jobs/1`, `qalm.recipe/1` and `qalm.grants/1` arrive with checkpoints (1d), jobs, recipes and grants.
+
+**Behaviour that changed with r3 (phase 1a).** Verification fails closed: a changing step counts as done only when its deterministic post-condition holds or the independent verifier returns a parsed `pass` (structured output `{verdict, evidence, missing}`, fresh context, never the actor's reasoning). Errors, refusals, timeouts (30 s per call), schema mismatches and `uncertain` get one retry, then one escalation from Haiku 5.5 to Sonnet 5.5; still indefinite, the step is unverified and the user is asked ("It worked", "Try again", "Stop"), and it is never retried blind. A definite `fail` keeps v2's two retries, then asks. The verifier's version is logged with every verdict. The AX-action and injection classifiers use structured outputs; a failed AX classification now counts as outward (asks first), and a failed injection classification still counts as confirmed.

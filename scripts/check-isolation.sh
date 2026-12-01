@@ -10,6 +10,10 @@
 # that names a forbidden API does not trip a rule. A trailing comment after code is NOT
 # ignored. Every violation prints as `file:line: rule`; exit 1 if any, else one OK line.
 #
+# Autopilot v3 rules (PRD 4.2): I2 never raises/activates/focuses/moves/resizes, I3 no forbidden
+# private calls, I6 child processes are enumerated, I7 no new login or launch items. Each is a
+# `check` line below with its own description comment.
+#
 # SMC heuristic (rule "SMC command other than 5, 8, 9"): there is no SMC code to parse, so the
 # check flags (a) an explicit `data8 = <n>` / `data8: <n>` with n not in {5, 8, 9}, and
 # (b) write-style selector names: kSMCWrite*, kSMCSet*, kSMCUpdate*, kSMCReset*, SMCWrite*,
@@ -23,7 +27,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --self-test) SELFTEST=1 ;;
     --root) [ $# -ge 2 ] || { echo "--root needs a directory" >&2; exit 2; }; ROOT="$2"; shift ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -38,23 +42,30 @@ fi
 #   mode anywhere: violation wherever it appears
 #   mode outside:  violation unless the file is at/under one of the prefixes
 #   mode inside:   violation only if the file is at/under one of the prefixes
+# Optional exclusions, assigned on their own line before a check and cleared after it
+# (never as `VAR=x check`: POSIX sh keeps such assignments after a function call):
+#   EXCL  space-separated paths/prefixes whose files never violate (any mode)
+#   EXRE  awk regex; files whose path matches it never violate
 # ---------------------------------------------------------------------------------------------
 run_checks() {
   cd "$ROOT"
   [ -d Sources ] || { echo "No Sources/ directory under $ROOT" >&2; return 2; }
   OUT="$(mktemp)"
+  EXCL=""; EXRE=""
 
   check() {
     desc="$1"; re="$2"; mode="$3"; shift 3
     # One recursive grep per rule; awk applies the path scope and the comment-line filter.
     LC_ALL=C grep -rnE --include='*.swift' --include='*.m' --include='*.h' --include='*.c' -- "$re" Sources 2>/dev/null |
-    awk -v d="$desc" -v mode="$mode" -v prefixes="$*" '
-      BEGIN { np = split(prefixes, P, " ") }
+    awk -v d="$desc" -v mode="$mode" -v prefixes="$*" -v excl="${EXCL:-}" -v exre="${EXRE:-}" '
+      BEGIN { np = split(prefixes, P, " "); nx = split(excl, X, " ") }
       {
         i = index($0, ":"); f = substr($0, 1, i - 1); rest = substr($0, i + 1)
         j = index(rest, ":"); n = substr(rest, 1, j - 1); line = substr(rest, j + 1)
         hit = 0
         for (k = 1; k <= np; k++) if (f == P[k] || index(f, P[k] "/") == 1) hit = 1
+        for (k = 1; k <= nx; k++) if (f == X[k] || index(f, X[k] "/") == 1) next
+        if (exre != "" && f ~ exre) next
         if (mode == "outside" && hit) next
         if (mode == "inside" && !hit) next
         if (line ~ /^[ \t]*(\/\/|\*|\/\*)/) next
@@ -90,6 +101,36 @@ run_checks() {
     inside Sources/QalmAutopilot Sources/QalmAutopilotTools Sources/QalmAutopilotUI
   check "context.force.start outside Sources/QalmScale" \
     'context\.force\.start|\.force\.start\(' outside Sources/QalmScale
+
+  # Autopilot v3 (PRD 4.2). Autopilot targets: Sources/QalmAutopilot, ...Tools, ...UI.
+  # I2: never raise, activate, focus, move or resize. Reads of kAXPositionAttribute/kAXSizeAttribute
+  # (frame computation in AX/LiveAXDriver.swift) are legitimate, so only SET calls on the
+  # focus/position/size attributes are flagged, plus kAXRaiseAction and .activate( anywhere.
+  # LiveLifecycle.swift hands focus back to the user's app once (V2-SPEC 10A.3).
+  EXCL="Sources/QalmAutopilot/Live/LiveLifecycle.swift"; EXRE=""
+  check \
+    "I2 Autopilot never raises, activates, focuses, moves or resizes" \
+    'kAXRaiseAction|AXUIElementSetAttributeValue\([^)]*(kAXPositionAttribute|kAXSizeAttribute|kAXFrontmostAttribute|kAXMainAttribute)|\.activate\(' \
+    inside Sources/QalmAutopilot Sources/QalmAutopilotTools Sources/QalmAutopilotUI
+  # I3: forbidden private calls, everywhere (QalmSensors included).
+  EXCL=""; EXRE=""
+  check "I3 forbidden private call" \
+    '_AXObserverAddNotificationAndCheckRemote|SLEventPostToPid|SLPSPostEventRecordTo|CGVirtualDisplay' anywhere
+  # I6: child processes are enumerated. The PRD names ShortcutsRunner, Zip, ShellRunner,
+  # ChromeLauncher and MCPStdio files (basename contains the word). None exist yet: the only current
+  # user is Sources/QalmAutopilotTools/Services.swift (shortcuts, zip/ditto), allowed explicitly.
+  EXCL="Sources/QalmAutopilotTools/Services.swift"
+  EXRE='/[^/]*(ShortcutsRunner|Zip|ShellRunner|ChromeLauncher|MCPStdio)[^/]*$'
+  check \
+    "I6 Process( in an Autopilot target outside the enumerated runner files" \
+    '(^|[^A-Za-z0-9_])Process\(' \
+    inside Sources/QalmAutopilot Sources/QalmAutopilotTools Sources/QalmAutopilotUI
+  # I7: no new login or launch items. Login item lives in Sources/qalm/Models.swift
+  # (SMAppService.mainApp); Components.swift only opens the Login Items settings pane.
+  EXCL="Sources/qalm/Models.swift Sources/qalm/Components.swift"; EXRE=""
+  check "I7 login or launch item outside the existing login-item code" \
+    'SMAppService|LaunchAgents|LaunchDaemons|launchctl' anywhere
+  EXCL=""; EXRE=""
 
   rc=0
   if [ -s "$OUT" ]; then
@@ -201,6 +242,35 @@ expect_pass "removeItem allowed elsewhere" Sources/QalmCore/Planted.swift 'try f
 expect_fail "force.start" Sources/QalmCore/Planted.swift 'context.force.start(x)'
 expect_fail "force.start 2" Sources/QalmClaude/Planted.swift 'self.force.start(x)'
 expect_pass "force.start allowed" Sources/QalmScale/Planted.swift 'context.force.start(x)'
+# Autopilot v3 rules
+for t in QalmAutopilot QalmAutopilotTools QalmAutopilotUI; do
+  for tok in 'AXUIElementPerformAction(e, kAXRaiseAction as CFString)' 'NSApp.activate(ignoringOtherApps: true)' \
+             'AXUIElementSetAttributeValue(e, kAXPositionAttribute as CFString, v)' 'AXUIElementSetAttributeValue(e, kAXSizeAttribute as CFString, v)' \
+             'AXUIElementSetAttributeValue(e, kAXFrontmostAttribute as CFString, kCFBooleanTrue)' 'AXUIElementSetAttributeValue(e, kAXMainAttribute as CFString, kCFBooleanTrue)'; do
+    expect_fail "I2:$tok in $t" "Sources/$t/Planted.swift" "$tok"
+  done
+done
+expect_pass "I2 read of position allowed" Sources/QalmAutopilot/AX/Planted.swift 'let p = attribute(e, kAXPositionAttribute)'
+expect_pass "I2 activate allowed in LiveLifecycle" Sources/QalmAutopilot/Live/LiveLifecycle.swift 'app.activate()'
+expect_pass "I2 activate allowed outside Autopilot" Sources/QalmCore/Planted.swift 'app.activate()'
+for tok in _AXObserverAddNotificationAndCheckRemote SLEventPostToPid SLPSPostEventRecordTo CGVirtualDisplay; do
+  expect_fail "I3:$tok" Sources/QalmCore/Planted.swift "let x = $tok(1)"
+  expect_fail "I3:$tok in Sensors" Sources/QalmSensors/Planted.swift "let x = $tok(1)"
+done
+expect_fail "I6 Process( in Autopilot" Sources/QalmAutopilot/Planted.swift 'let p = Process()'
+expect_fail "I6 Process( in Autopilot UI" Sources/QalmAutopilotUI/Planted.swift 'let p = Process()'
+expect_fail "I6 MockProcess-like name in unlisted file" Sources/QalmAutopilotTools/Planted.swift 'let p = Process()'
+for n in ShortcutsRunner Zip ShellRunner ChromeLauncher MCPStdio; do
+  expect_pass "I6 $n allowed" "Sources/QalmAutopilotTools/$n.swift" 'let p = Process()'
+  expect_pass "I6 prefixed $n allowed" "Sources/QalmAutopilotTools/Live${n}Impl.swift" 'let p = Process()'
+done
+expect_pass "I6 runProcess( not a Process(" Sources/QalmAutopilot/Planted.swift 'try runProcess(args)'
+expect_pass "I6 Process( allowed outside Autopilot" Sources/QalmCore/Planted.swift 'let p = Process()'
+for tok in 'SMAppService.mainApp.register()' 'let d = "~/Library/LaunchAgents"' 'let d = "/Library/LaunchDaemons"' 'run("launchctl", "load")'; do
+  expect_fail "I7:$tok" Sources/QalmCore/Planted.swift "$tok"
+done
+expect_pass "I7 allowed in Models.swift" Sources/qalm/Models.swift 'SMAppService.mainApp.register()'
+expect_pass "I7 allowed in Components.swift" Sources/qalm/Components.swift 'SMAppService.openSystemSettingsLoginItems()'
 # Comments
 expect_pass "comment //" Sources/QalmCore/Planted.swift '// No CGEventTap and no dlopen here'
 expect_pass "comment ///" Sources/QalmCore/Planted.swift '    /// Never calls CGEventPost'

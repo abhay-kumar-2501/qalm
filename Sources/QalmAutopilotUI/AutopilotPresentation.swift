@@ -56,6 +56,15 @@ public struct PendingPresentation: Equatable, Sendable {
             return PendingPresentation(title: "Budget reached", primaryLabel: "Continue for 10 more steps",
                                        primaryResponse: .answer(.approve), secondaryLabel: "Stop", secondaryResponse: .stopTask,
                                        allowsText: false, choices: [], returnConfirms: true)
+        case .proposal:
+            // A job, rule or skill to approve (r3, PRD D5): never on Return.
+            return PendingPresentation(title: "Proposal", primaryLabel: "Approve", primaryResponse: .answer(.approve),
+                                       secondaryLabel: "Decline", secondaryResponse: .answer(.decline),
+                                       allowsText: false, choices: [], returnConfirms: false)
+        case .resume:
+            return PendingPresentation(title: "Interrupted", primaryLabel: "Resume", primaryResponse: .answer(.approve),
+                                       secondaryLabel: "Stop", secondaryResponse: .stopTask,
+                                       allowsText: false, choices: [], returnConfirms: true)
         }
     }
 }

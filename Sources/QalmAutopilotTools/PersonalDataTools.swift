@@ -89,6 +89,9 @@ public protocol CalendarStoring: Sendable {
     func events(from start: Date, to end: Date, matching query: String?) async throws -> [CalendarEventInfo]
     /// Returns the event as saved; its `identifier` goes into the undo journal.
     func createEvent(_ draft: EventDraft) async throws -> CalendarEventInfo
+    /// The event with this identifier, nil when there is none, for post-conditions (r3).
+    /// Default (Postconditions.swift): unsupported, which reads as "unknown", never "missing".
+    func event(identifier: String) async throws -> CalendarEventInfo?
 }
 
 public protocol RemindersStoring: Sendable {
@@ -96,6 +99,8 @@ public protocol RemindersStoring: Sendable {
     /// Returns (identifier, title) of the new list.
     func createList(title: String) async throws -> (identifier: String, title: String)
     func createReminder(_ draft: ReminderDraft) async throws -> ReminderInfo
+    /// The reminder with this identifier, nil when there is none (r3). Default: unsupported.
+    func reminder(identifier: String) async throws -> ReminderInfo?
 }
 
 public struct ContactInfo: Sendable, Equatable {
@@ -160,6 +165,19 @@ public actor EventKitStore: CalendarStoring, RemindersStoring {
         for minutes in draft.alarmMinutesBefore { event.addAlarm(EKAlarm(relativeOffset: -Double(minutes) * 60)) }
         try store.save(event, span: .thisEvent, commit: true)
         return Self.info(event)
+    }
+
+    public func event(identifier: String) async throws -> CalendarEventInfo? {
+        try await ensureAccess(.event)
+        return store.event(withIdentifier: identifier).map(Self.info)
+    }
+
+    public func reminder(identifier: String) async throws -> ReminderInfo? {
+        try await ensureAccess(.reminder)
+        guard let reminder = store.calendarItem(withIdentifier: identifier) as? EKReminder else { return nil }
+        return ReminderInfo(identifier: reminder.calendarItemIdentifier, title: reminder.title ?? "",
+                            due: reminder.dueDateComponents.flatMap { Calendar.current.date(from: $0) },
+                            isCompleted: reminder.isCompleted, listName: reminder.calendar?.title ?? "")
     }
 
     private static func info(_ event: EKEvent) -> CalendarEventInfo {
@@ -340,9 +358,11 @@ struct CalendarCreateEventTool: AutopilotTool {
             let event = try await store.createEvent(EventDraft(title: title, start: start, end: end,
                                                               alarmMinutesBefore: alarms, notes: args.rawString("notes")))
             scope.journal.record(.createdEvent(identifier: event.identifier))
-            return ToolResult.json(["id": .string(event.identifier), "title": .string(event.title),
+            var output = ToolResult.json(["id": .string(event.identifier), "title": .string(event.title),
                                     "start": .string(DateParsing.iso(event.start)), "end": .string(DateParsing.iso(event.end)),
                                     "alarm_minutes_before": .array(event.alarmMinutesBefore.map { .int(Int64($0)) })])
+            output.evidence = ["id": .string(event.identifier), "title": .string(event.title)]
+            return output
         } catch let error as DataAccessError {
             return ToolResult.fail("NO_ACCESS", error.message)
         } catch {
@@ -443,9 +463,11 @@ struct RemindersCreateTool: AutopilotTool {
             let reminder = try await store.createReminder(ReminderDraft(title: title, due: due, alarmMinutesBeforeDue: due == nil ? nil : alarm,
                                                                         listName: args.string("list")))
             scope.journal.record(.createdReminder(identifier: reminder.identifier))
-            return ToolResult.json(["id": .string(reminder.identifier), "title": .string(reminder.title),
+            var output = ToolResult.json(["id": .string(reminder.identifier), "title": .string(reminder.title),
                                     "list": .string(reminder.listName),
                                     "due": reminder.due.map { .string(DateParsing.iso($0)) } ?? .null])
+            output.evidence = ["id": .string(reminder.identifier), "title": .string(reminder.title)]
+            return output
         } catch let error as DataAccessError {
             return ToolResult.fail("NO_ACCESS", error.message)
         } catch {

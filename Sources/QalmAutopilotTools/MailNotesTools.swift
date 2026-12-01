@@ -161,9 +161,11 @@ struct MailCreateDraftTool: AutopilotTool {
             let id = try await apps.run(Self.script(to: recipients, subject: subject, body: body, attachments: attachments.urls,
                                                     show: options.showDrafts()))
             scope.journal.record(.createdDraft(identifier: id))
-            return ToolResult.json(["draft_id": .string(id), "to": .array(recipients.map { .string($0) }),
+            var output = ToolResult.json(["draft_id": .string(id), "to": .array(recipients.map { .string($0) }),
                                     "attachments": .int(Int64(attachments.urls.count)), "sent": false,
                                     "note": "Saved as a draft in Mail. It has not been sent."])
+            output.evidence = ["draft_id": .string(id), "to": .array(recipients.map { .string($0) }), "subject": .string(subject)]
+            return output
         } catch {
             return appleEventFailure(error, app: "Mail")
         }

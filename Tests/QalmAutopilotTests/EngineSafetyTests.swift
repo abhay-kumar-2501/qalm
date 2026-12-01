@@ -240,7 +240,7 @@ import Testing
         let make = FakeTool("files_make_folder", effect: .localReversible)
         let call = Turns.call("files_make_folder", ["name": "X"])
         let h = Harness(model: TestModel([Turns.plan(), call, call, call, Turns.finish()],
-                                         verify: { _ in #"{"ok": false, "evidence": "no folder X"}"# }), tools: [make])
+                                         verify: { _ in #"{"verdict": "fail", "evidence": "no folder X", "missing": ["the folder X"]}"# }), tools: [make])
         let id = await h.startApproved()
         await h.until("asks") { h.state(id) == .awaitingUser(.question) }
         #expect(make.runs == 3)

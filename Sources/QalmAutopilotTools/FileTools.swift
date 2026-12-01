@@ -482,7 +482,9 @@ struct FilesZipTool: AutopilotTool {
             }
             scope.journal.record(.created(target))
             let bytes = (try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            return ToolResult.json(["zip": .string(target.path), "bytes": .int(Int64(bytes))], links: [target.path])
+            var output = ToolResult.json(["zip": .string(target.path), "bytes": .int(Int64(bytes))], links: [target.path])
+            output.evidence = ["path": .string(target.path), "bytes": .int(Int64(bytes))]
+            return output
         } catch is CancellationError {
             return ToolResult.fail("CANCELLED", "stopped")
         } catch {
@@ -528,6 +530,8 @@ struct FilesTrashTool: AutopilotTool {
                 failed.append(["path": .string(url.path), "error": .string(error.localizedDescription)])
             }
         }
-        return ToolResult.json(["trashed": .array(trashed), "failed": .array(failed)])
+        var output = ToolResult.json(["trashed": .array(trashed), "failed": .array(failed)])
+        output.evidence = ["trashed": .array(trashed.compactMap { $0["path"] })]
+        return output
     }
 }

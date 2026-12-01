@@ -6,12 +6,21 @@ import Synchronization
 /// (10A.4, open point 21); tests use `ScriptedAutopilotModel`.
 public struct AutopilotModelRequest: Sendable, Equatable {
     public enum Purpose: String, Sendable, Equatable, CaseIterable {
-        /// Planning and acting, with tools (the default model).
+        /// Acting, with tools (the default model). In v2 this also plans.
         case act
-        /// Step verification: no tools, strict JSON `{ "ok": bool, "evidence": string }` (Haiku).
+        /// Independent step verification: no tools, structured output
+        /// `{verdict, evidence, missing}` (Haiku, escalating to Sonnet; r3).
         case verify
-        /// The AX-action and injection classifiers: no tools, strict JSON (Haiku).
+        /// The AX-action and injection classifiers: no tools, structured output (Haiku).
         case classify
+        /// The planner: no acting tools, structured output against the plan schema (r3, Opus).
+        case plan
+        /// A quarantined reader over untrusted content: no tools, structured output (r3, Haiku).
+        case read
+        /// Recipe induction after a task (r3, Sonnet).
+        case induce
+        /// Binding a recipe's slots to a new command (r3, Haiku).
+        case bind
     }
 
     public var purpose: Purpose
@@ -20,12 +29,20 @@ public struct AutopilotModelRequest: Sendable, Equatable {
     public var messages: [JSON]
     /// Tool definitions in their fixed order; empty for `verify` and `classify`.
     public var tools: [JSON]
+    /// A JSON schema the reply must match (structured outputs, `output_config.format`); nil for
+    /// free text (r3).
+    public var outputSchema: JSON?
+    /// Ask for the purpose's stronger model (the verifier's Haiku → Sonnet escalation; r3).
+    public var escalated: Bool
 
-    public init(purpose: Purpose, system: String, messages: [JSON], tools: [JSON] = []) {
+    public init(purpose: Purpose, system: String, messages: [JSON], tools: [JSON] = [], outputSchema: JSON? = nil,
+                escalated: Bool = false) {
         self.purpose = purpose
         self.system = system
         self.messages = messages
         self.tools = tools
+        self.outputSchema = outputSchema
+        self.escalated = escalated
     }
 }
 

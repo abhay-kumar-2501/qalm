@@ -110,7 +110,21 @@ public enum AutopilotText {
         case .running: "Running"
         case .paused: "Paused"
         case .awaitingUser(let reason): "Needs you: \(reasonTitle(reason))"
+        case .waiting(let hold): "Waiting: \(holdTitle(hold))"
         case .done(let outcome): outcomeTitle(outcome)
+        }
+    }
+
+    /// Why a task holds on its own (r3).
+    public static func holdTitle(_ hold: AutopilotHoldReason) -> String {
+        switch hold {
+        case .courtesy: "the app is in front"
+        case .locked: "the Mac is locked"
+        case .thermal: "the Mac is hot"
+        case .battery: "low battery"
+        case .offline: "offline"
+        case .resourceBusy: "another task is using the app"
+        case .rateLimited: "rate limited"
         }
     }
 
@@ -121,6 +135,8 @@ public enum AutopilotText {
         case .handover: "hand-over"
         case .outOfScope: "outside the plan"
         case .budget: "budget reached"
+        case .proposal: "proposal"
+        case .resume: "resume"
         }
     }
 

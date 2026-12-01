@@ -88,6 +88,14 @@ enum ToolCatalog {
     }
 }
 
+extension ToolCatalog {
+    /// The post-condition evaluators for EventKit and Mail.
+    static func evaluators(_ deps: ToolDependencies) -> [any PostconditionEvaluating] {
+        [EventKitPostconditions(calendar: deps.calendar, reminders: deps.reminders),
+         MailDraftPostconditions(apps: deps.appleEvents)]
+    }
+}
+
 /// Autopilot tier 1 tools, handed to the engine through `context.autopilotTools` (spec 10A.3).
 ///
 /// Nothing runs until a task calls a tool: `start()` registers the catalogue; there is no timer,
@@ -114,10 +122,13 @@ enum ToolCatalog {
 
     public func start() {
         stop()
-        for tool in ToolCatalog.tools(makeDependencies(context)) {
+        let deps = makeDependencies(context)
+        for tool in ToolCatalog.tools(deps) {
             context.autopilotTools.register(tool)
             registered.append(tool.name)
         }
+        // Post-condition kinds only this target can read (r3, PRD 6.1).
+        for evaluator in ToolCatalog.evaluators(deps) { context.autopilotTools.registerEvaluator(evaluator) }
     }
 
     public func stop() {
