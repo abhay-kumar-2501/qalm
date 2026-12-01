@@ -8,6 +8,9 @@ enum ScaleSettings {
     static let unit = SettingKey<ScaleUnit>("scale.unit", default: .grams)
     /// The over-range limit in raw grams. 300 until the day-1 spike measures saturation.
     static let maxRaw = SettingKey<Double>("scale.maxRaw", default: ScaleConfig().maxRaw)
+    /// Logged readings (D8), newest last, at most `ScaleSession.historyLimit`. Written only on the
+    /// user's Log, Rename, Delete and Clear.
+    static let history = SettingKey<[ScaleText.LogEntry]>("scale.history", default: [])
 }
 
 /// Which engine feeds the panel (9.1).
@@ -27,13 +30,20 @@ public enum ScaleMode: Sendable, Equatable {
 ///   subscription (Diagnostics shows zero force subscribers);
 /// - 3 minutes without contact pauses the stream until `resume()`;
 /// - frames are reduced to one number each, never stored beyond the processor's 0.6 s window and
-///   never leave the process.
+///   never leave the process. The latest frame's contacts are kept only to draw that frame, and
+///   up to 8 s of the filtered net value (`trace`) only for the on-screen trace, in memory.
 @MainActor @Observable public final class ScaleSession {
     public static let idleTimeout: TimeInterval = 180
     /// A frame stream that goes quiet for this long means the finger has left.
     public static let frameLossTimeout: TimeInterval = 0.5
     /// The panel redraws at most this often; the processor still sees every frame.
     static let publishInterval: TimeInterval = 1.0 / 30
+    /// `trace` holds at most this many published values: 8 s at 30 Hz.
+    public static let traceCapacity = 240
+    /// `stable` must hold this long before the reading is locked into `lastStable`.
+    public static let lockHold: TimeInterval = 1.0
+    /// `log` keeps at most this many entries; the oldest are dropped.
+    public static let historyLimit = 200
 
     public enum Trend: Sendable, Equatable { case rising, falling, steady }
 
@@ -49,6 +59,18 @@ public enum ScaleMode: Sendable, Equatable {
     public var held: Double?
     public private(set) var log: [ScaleText.LogEntry] = []
     public private(set) var calibration: ScaleCalibration?
+    /// The latest published frame's touching contacts (D4): only the current frame, cleared on
+    /// lift, pause and close. Never stored beyond that.
+    public private(set) var contacts: [ScaleContact] = []
+    /// Pressure-weighted mean position of `contacts`, normalised; nil without contacts.
+    public private(set) var centerOfPressure: CGPoint?
+    /// The force device's sensing surface, once the force path reports it.
+    public private(set) var surface: TrackpadSurface?
+    /// Locked after `stable` held for `lockHold` (D5); cleared by tare, close and a calibration change.
+    public private(set) var lastStable: ScaleLock?
+    /// The last `traceCapacity` published net values (D6), oldest first; NaN marks a gap (no
+    /// contact, settling, over range). In memory only; cleared on close, pause and tare.
+    public private(set) var trace: [Float] = []
     public var unit: ScaleUnit {
         didSet { if unit != oldValue { settings.set(ScaleSettings.unit, unit) } }
     }
@@ -73,6 +95,11 @@ public enum ScaleMode: Sendable, Equatable {
     @ObservationIgnored private var trendAnchor: (time: TimeInterval, net: Double)?
     @ObservationIgnored private var rateAnchor: (time: TimeInterval, frames: Int)?
     @ObservationIgnored private var wasStable = false
+    @ObservationIgnored private var pendingTouches: [ForceContact] = []
+    @ObservationIgnored private var stableSince: TimeInterval?
+    @ObservationIgnored private var stableSum = 0.0
+    @ObservationIgnored private var stableCount = 0
+    @ObservationIgnored private var lockedThisStable = false
 
     /// How many force subscriptions this session holds (0 or 1); a test and Diagnostics read it.
     public var subscriptionCount: Int { token == nil ? 0 : 1 }
@@ -92,6 +119,7 @@ public enum ScaleMode: Sendable, Equatable {
         self.osBuild = osBuild
         self.unit = settings.get(ScaleSettings.unit)
         self.calibration = settings.get(ScaleSettings.calibration)
+        self.log = Self.capped(settings.get(ScaleSettings.history))
     }
 
     /// The OS build string, for example `25F84`, from `kern.osversion`.
@@ -113,6 +141,8 @@ public enum ScaleMode: Sendable, Equatable {
         isPaused = false
         mode = force.isAvailable ? .contactForce : .pressureEvent
         calibration = settings.get(ScaleSettings.calibration)
+        log = Self.capped(settings.get(ScaleSettings.history))     // Settings may have cleared it
+        surface = force.surface
         configureProcessor()
         resetDisplay()
         sensorCheck = SensorCheck()
@@ -179,6 +209,23 @@ public enum ScaleMode: Sendable, Equatable {
         frameRate = nil
         wasStable = false
         lastPublish = -.infinity
+        clearContacts()
+        trace.removeAll()
+        lastStable = nil
+        resetLock()
+    }
+
+    private func clearContacts() {
+        pendingTouches = []
+        if !contacts.isEmpty { contacts = [] }
+        if centerOfPressure != nil { centerOfPressure = nil }
+    }
+
+    private func resetLock() {
+        stableSince = nil
+        stableSum = 0
+        stableCount = 0
+        lockedThisStable = false
     }
 
     // MARK: Frames
@@ -190,6 +237,8 @@ public enum ScaleMode: Sendable, Equatable {
         // A path that reports only a normalised value is a relative meter; scale it to 0...100.
         let raw = frame.grams ?? frame.normalized * 100
         sensorCheck.record(time: frame.timestamp, raw: raw, contacts: frame.contacts, hasGrams: hasGrams)
+        if surface != force.surface { surface = force.surface }
+        pendingTouches = frame.contacts > 0 ? frame.touches : []
         ingest(ScaleSample(time: frame.timestamp, raw: raw, contacts: frame.contacts))
     }
 
@@ -210,12 +259,55 @@ public enum ScaleMode: Sendable, Equatable {
         let enteredStable = result.isStable && !wasStable
         wasStable = result.isStable
         if enteredStable { haptic() }
+        trackLock(result)
         let phaseChanged = result.phase != reading.phase
         guard phaseChanged || sample.time - lastPublish >= Self.publishInterval else { return }
         lastPublish = sample.time
         updateTrend(result)
         reading = result
+        publishContacts(result)
+        appendTrace(result)
         armWatchdog()
+    }
+
+    /// D5: the mean net over the first second of each stable stretch becomes `lastStable`.
+    private func trackLock(_ result: ScaleReading) {
+        guard result.phase == .stable else {
+            resetLock()
+            return
+        }
+        if stableSince == nil { stableSince = result.time }
+        stableSum += result.net
+        stableCount += 1
+        guard !lockedThisStable, let since = stableSince, result.time - since >= Self.lockHold,
+              !isRelative else { return }
+        lockedThisStable = true
+        let grams = max(0, stableSum / Double(stableCount))
+        lastStable = ScaleLock(grams: grams, plusMinus: ScaleAccuracy.plusMinus(grams: grams, calibration: calibration),
+                               noise: result.noise, date: now())
+    }
+
+    private func publishContacts(_ result: ScaleReading) {
+        guard result.contacts > 0, !pendingTouches.isEmpty else {
+            clearContacts()
+            return
+        }
+        let current = pendingTouches.map(ScaleContact.init)
+        if current != contacts { contacts = current }
+        let center = ScaleContactMath.centerOfPressure(current)
+        if center != centerOfPressure { centerOfPressure = center }
+    }
+
+    private func appendTrace(_ result: ScaleReading) {
+        switch result.phase {
+        case .tared, .weighing, .stable:
+            trace.append(Float(result.net))
+        case .noContact, .settling, .overRange:
+            // A gap: one NaN per stretch, and never a leading one.
+            guard let last = trace.last, !last.isNaN else { return }
+            trace.append(.nan)
+        }
+        if trace.count > Self.traceCapacity { trace.removeFirst(trace.count - Self.traceCapacity) }
     }
 
     private func updateRate(_ time: TimeInterval) {
@@ -277,6 +369,9 @@ public enum ScaleMode: Sendable, Equatable {
             processor.reset()
             reading = .empty
             held = nil
+            clearContacts()
+            trace.removeAll()
+            resetLock()
             return
         }
         if processor.phase != .noContact, current - lastFrameArrival >= Self.frameLossTimeout {
@@ -285,6 +380,9 @@ public enum ScaleMode: Sendable, Equatable {
             wasStable = false
             trend = .steady
             trendAnchor = nil
+            clearContacts()
+            appendTrace(reading)
+            resetLock()
         }
         armWatchdog()
     }
@@ -298,6 +396,9 @@ public enum ScaleMode: Sendable, Equatable {
         held = nil
         reading = processor.last
         wasStable = false
+        trace.removeAll()
+        lastStable = nil
+        resetLock()
     }
 
     /// H: freeze the digits, or release them.
@@ -305,24 +406,57 @@ public enum ScaleMode: Sendable, Equatable {
         if held != nil { held = nil } else if let grams = heroGrams { held = grams }
     }
 
-    /// U: grams or ounces.
+    /// U: grams, ounces, carats.
     public func toggleUnit() { unit = unit.next }
 
     /// L: add the reading to the list.
     @discardableResult
     public func logCurrent(name: String? = nil) -> ScaleText.LogEntry? {
         guard let grams = held ?? heroGrams, reading.phase == .stable || held != nil else { return nil }
-        let entry = ScaleText.LogEntry(name: name ?? "Item \(log.count + 1)", grams: grams, date: now())
+        let entry = ScaleText.LogEntry(name: name ?? "Item \(log.count + 1)", grams: grams, date: now(),
+                                       plusMinus: plusMinus, calibrated: isCalibrated)
         log.append(entry)
+        log = Self.capped(log)
+        saveLog()
+        return entry
+    }
+
+    /// The last-stable chip's Log button: logs the locked reading with its ±.
+    @discardableResult
+    public func logLastStable(name: String? = nil) -> ScaleText.LogEntry? {
+        guard let lock = lastStable else { return nil }
+        let entry = ScaleText.LogEntry(name: name ?? "Item \(log.count + 1)", grams: lock.grams, date: lock.date,
+                                       plusMinus: lock.plusMinus, calibrated: isCalibrated)
+        log.append(entry)
+        log = Self.capped(log)
+        saveLog()
         return entry
     }
 
     public func rename(_ id: UUID, to name: String) {
-        guard let index = log.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = log.firstIndex(where: { $0.id == id }), log[index].name != name else { return }
         log[index].name = name
+        saveLog()
     }
 
-    public func clearLog() { log.removeAll() }
+    /// Removes one logged reading (History, Delete key).
+    public func delete(_ id: UUID) {
+        guard let index = log.firstIndex(where: { $0.id == id }) else { return }
+        log.remove(at: index)
+        saveLog()
+    }
+
+    public func clearLog() {
+        log.removeAll()
+        saveLog()
+    }
+
+    /// D8: the only writes of `scale.history` are the user's Log, Rename, Delete and Clear.
+    private func saveLog() { settings.set(ScaleSettings.history, log) }
+
+    static func capped(_ entries: [ScaleText.LogEntry]) -> [ScaleText.LogEntry] {
+        entries.count > historyLimit ? Array(entries.suffix(historyLimit)) : entries
+    }
 
     public func setPointerOutside(_ outside: Bool) {
         if pointerOutside != outside { pointerOutside = outside }
@@ -340,12 +474,19 @@ public enum ScaleMode: Sendable, Equatable {
         }
         self.calibration = calibration
         settings.set(ScaleSettings.calibration, calibration)
+        lastStable = nil
         let wasRunning = isOpen
         if wasRunning {
             configureProcessor()
             resetDisplay()
         }
     }
+
+    /// The over-range limit in raw grams (`scale.maxRaw`), for the inspector.
+    public var maxRawLimit: Double { settings.get(ScaleSettings.maxRaw) }
+
+    /// A calibration for the active engine is in use.
+    public var isCalibrated: Bool { calibration.map { $0.engine == mode.engine } ?? false }
 
     public var needsRecheck: Bool { calibration?.needsRecheck(currentBuild: osBuild) ?? false }
 

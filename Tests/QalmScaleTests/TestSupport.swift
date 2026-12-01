@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import QalmCore
+import SwiftUI
 @testable import QalmScale
 
 // MARK: Recorded frame files
@@ -120,16 +122,96 @@ struct SplitMix {
     let session: ScaleSession
     let haptics: HapticCounter
 
-    init(available: Bool = true, osBuild: String = "25F84") {
-        force = FakeTrackpadForce(isAvailable: available)
+    init(available: Bool = true, osBuild: String = "25F84", surface: TrackpadSurface? = nil,
+         date: Date = Date(timeIntervalSince1970: 0), prepare: (FakeSettings) -> Void = { _ in }) {
+        force = FakeTrackpadForce(isAvailable: available, surface: surface)
         haptics = HapticCounter()
+        prepare(settings)
         let clock = self.clock
         let counter = haptics
         session = ScaleSession(force: force, settings: settings, scheduler: clock,
-                               uptime: { clock.now }, haptic: { counter.count += 1 }, now: { Date(timeIntervalSince1970: 0) },
+                               uptime: { clock.now }, haptic: { counter.count += 1 }, now: { date },
                                osBuild: osBuild)
     }
 
+    /// Feeds a trace as contact frames with touches: a finger resting near the bottom-left corner
+    /// carries `finger` grams of the raw force and, once the object arrives, a second contact in
+    /// the middle carries the rest.
+    func feedTouches(_ samples: [ScaleSample], finger: Double = 35,
+                     fingerAt: (Double, Double) = (0.12, 0.16), objectAt: (Double, Double) = (0.56, 0.5)) {
+        var last = samples.first?.time ?? 0
+        for sample in samples {
+            clock.advance(by: max(0, sample.time - last))
+            last = sample.time
+            guard sample.contacts > 0 else {
+                force.emit(ForceFrame(grams: 0, normalized: 0, contacts: 0, timestamp: sample.time))
+                continue
+            }
+            let objectForce = max(0, sample.raw - finger)
+            var touches = [ForceContact(id: 2, x: fingerAt.0, y: fingerAt.1, pressure: sample.raw - objectForce,
+                                        majorAxis: 8.3, minorAxis: 7.2, angle: 1.3)]
+            if objectForce > 0.8 {
+                touches.append(ForceContact(id: 5, x: objectAt.0, y: objectAt.1, pressure: objectForce,
+                                            majorAxis: 16, minorAxis: 13, angle: 0.4))
+            }
+            force.emit(touches: touches, timestamp: sample.time)
+        }
+    }
+}
+
+/// The target Mac's built-in trackpad.
+let targetSurface = TrackpadSurface(isBuiltIn: true, widthMillimeters: 121.9, heightMillimeters: 74.1)
+
+/// A calibration with gain 1, as if made with a nickel and two nickels.
+func fixtureCalibration(osBuild: String = "25F84") -> ScaleCalibration {
+    ScaleCalibration(engine: .contactForce, deviceFamilyID: 110, surface: targetSurface.label, gain: 1.0,
+                     points: [CalibrationPoint(known: 5, raw: 5.1), CalibrationPoint(known: 10, raw: 9.9)],
+                     date: Date(timeIntervalSince1970: 1_796_000_000), osBuild: osBuild)
+}
+
+// MARK: Offscreen rendering
+
+/// Draws a SwiftUI view through an `NSHostingView` in a borderless offscreen window (so AppKit
+/// controls render too), on the window background colour the glass would sit over.
+@MainActor enum ScaleRender {
+    static func bitmap<V: View>(_ view: V, size: CGSize, dark: Bool = false, scale: CGFloat = 1) -> NSBitmapImageRep? {
+        let root = view
+            .environment(\.colorScheme, dark ? .dark : .light)
+            .environment(\.scaleInertRendering, true)
+            .frame(width: size.width, height: size.height)
+            .background(dark ? Color(white: 0.16) : Color(white: 0.94))
+        let host = NSHostingView(rootView: root)
+        host.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        host.layoutSubtreeIfNeeded()
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale),
+                                         pixelsHigh: Int(size.height * scale), bitsPerSample: 8, samplesPerPixel: 4,
+                                         hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        rep.size = size
+        host.cacheDisplay(in: host.bounds, to: rep)
+        window.contentView = nil
+        return rep
+    }
+
+    /// Distinct colours on a sparse grid: a blank or failed render has very few.
+    static func distinctColours(_ rep: NSBitmapImageRep) -> Int {
+        var seen = Set<UInt32>()
+        for y in stride(from: 0, to: rep.pixelsHigh, by: 5) {
+            for x in stride(from: 0, to: rep.pixelsWide, by: 5) {
+                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                seen.insert(UInt32(c.redComponent * 255) << 16 | UInt32(c.greenComponent * 255) << 8 | UInt32(c.blueComponent * 255))
+            }
+        }
+        return seen.count
+    }
+}
+
+extension SessionRig {
     /// Feeds a trace at its own timestamps, advancing the virtual clock with it.
     func feed(_ samples: [ScaleSample], grams: Bool = true) {
         var last = samples.first?.time ?? 0

@@ -104,21 +104,24 @@ public enum ScaleFit {
     }
 }
 
-/// Reference masses (official mint weights, 9.5).
+/// Reference masses (official mint weights, 9.5) and their diameters, for the to-scale coin
+/// ghost in the calibration wizard.
 public struct ReferenceMass: Sendable, Equatable, Hashable, Identifiable {
     public var name: String
     public var grams: Double?
+    /// Official diameter in millimetres (the UK £1 across its corners); nil for Custom.
+    public var diameterMillimeters: Double? = nil
     public var id: String { name }
 
     public static let all: [ReferenceMass] = [
-        ReferenceMass(name: "US cent (1982 on)", grams: 2.500),
-        ReferenceMass(name: "US nickel", grams: 5.000),
-        ReferenceMass(name: "US dime", grams: 2.268),
-        ReferenceMass(name: "US quarter", grams: 5.670),
-        ReferenceMass(name: "Euro 50 cent", grams: 7.80),
-        ReferenceMass(name: "Euro 1", grams: 7.50),
-        ReferenceMass(name: "Euro 2", grams: 8.50),
-        ReferenceMass(name: "UK £1 (2017 on)", grams: 8.75),
+        ReferenceMass(name: "US cent (1982 on)", grams: 2.500, diameterMillimeters: 19.05),
+        ReferenceMass(name: "US nickel", grams: 5.000, diameterMillimeters: 21.21),
+        ReferenceMass(name: "US dime", grams: 2.268, diameterMillimeters: 17.91),
+        ReferenceMass(name: "US quarter", grams: 5.670, diameterMillimeters: 24.26),
+        ReferenceMass(name: "Euro 50 cent", grams: 7.80, diameterMillimeters: 24.25),
+        ReferenceMass(name: "Euro 1", grams: 7.50, diameterMillimeters: 23.25),
+        ReferenceMass(name: "Euro 2", grams: 8.50, diameterMillimeters: 25.75),
+        ReferenceMass(name: "UK £1 (2017 on)", grams: 8.75, diameterMillimeters: 23.43),
         ReferenceMass(name: "Custom", grams: nil),
     ]
 
