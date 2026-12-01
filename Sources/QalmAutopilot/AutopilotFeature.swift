@@ -40,9 +40,15 @@ import SwiftUI
         // A task that was running when qalm last quit or crashed is marked interrupted (nothing
         // resumes, 10A.4 Lifecycle); logs past the retention go to the Trash. Off the main actor.
         engine.startHousekeeping()
+        context.verbs.register(RunSavedVerb.make(autopilot: { [weak context] in context?.autopilot }))
     }
 
     public func stop() {
+        if let registry = context.verbs as? VerbRegistry {
+            registry.unregister(RunSavedVerb.id)
+        } else {
+            context.verbs.unregisterAll(for: .autopilot)   // `autopilot.runSaved` is its only verb
+        }
         engine?.interruptAll()
         engine = nil
         if context.autopilot is AutopilotEngine { context.autopilot = NoAutopilot() }
