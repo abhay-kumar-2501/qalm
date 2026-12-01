@@ -233,6 +233,20 @@ import Testing
         #expect(bar.model.query == "dim ")
     }
 
+    @Test func realPanelShowsAndClosesClean() async {
+        _ = NSApplication.shared
+        let bar = makeBar([FixedProvider(id: "launcher.apps", items: [cmd("launcher.apps:a", 0.5)])])
+        bar.show(prefill: "a")
+        await drainMainActor()
+        #expect(bar.isVisible)
+        #expect(bar.field?.stringValue == "a")
+        #expect(bar.model.rows.count == 1)
+        bar.hide()
+        #expect(!bar.isVisible)
+        #expect(bar.model.sections.isEmpty)
+        #expect(bar.model.query == "")
+    }
+
     @Test func clearFieldEmptiesTheQuery() async {
         let bar = makeBar([FixedProvider(id: "launcher.apps", items: [cmd("launcher.apps:a", 0.5)])])
         bar.queryChanged("abc")
