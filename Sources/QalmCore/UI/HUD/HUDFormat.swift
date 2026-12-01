@@ -78,8 +78,10 @@ public enum HUDFormat {
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 
-    /// Label text: uppercase (render with `HUDFont.label` and `HUDFont.labelTracking`).
-    public static func label(_ text: String) -> String { text.uppercased() }
+    /// Label text as drawn: lowercase (render with `HUDFont.label` and `HUDFont.labelTracking`).
+    /// Components that own their `Text` draw the original string with `.textCase(HUDFont.labelCase)`
+    /// instead, so VoiceOver keeps it; this helper serves call sites that pass a transformed string.
+    public static func label(_ text: String) -> String { text.lowercased() }
 
     // MARK: Helpers
 

@@ -40,8 +40,14 @@ public extension SettingKey where Value == AppearanceStyle {
 }
 
 public extension SettingKey where Value == Bool {
-    /// `appearance.glow`, `appearance.grid`, `appearance.scanlines` (Settings > Appearance), default on.
-    /// Increase Contrast and Reduce Transparency switch the layers off whatever these say.
+    /// Retired cockpit switches (V2-SPEC 5.5): still readable so an old `settings.json` loads, and
+    /// ignored. No glow, grid or scanline layer is drawn in the qalm look.
+    /// New: `appearance.ripple`, `appearance.breathing`, `appearance.haptics` (default on) and
+    /// `appearance.sound` (default off).
+    static var appearanceRipple: SettingKey<Bool> { SettingKey<Bool>("appearance.ripple", default: true) }
+    static var appearanceBreathing: SettingKey<Bool> { SettingKey<Bool>("appearance.breathing", default: true) }
+    static var appearanceHaptics: SettingKey<Bool> { SettingKey<Bool>("appearance.haptics", default: true) }
+    static var appearanceSound: SettingKey<Bool> { SettingKey<Bool>("appearance.sound", default: false) }
     static var appearanceGlow: SettingKey<Bool> { SettingKey<Bool>("appearance.glow", default: true) }
     static var appearanceGrid: SettingKey<Bool> { SettingKey<Bool>("appearance.grid", default: true) }
     static var appearanceScanlines: SettingKey<Bool> { SettingKey<Bool>("appearance.scanlines", default: true) }
@@ -55,9 +61,14 @@ public struct HUDRendering: Sendable, Equatable {
     public var glowSetting: Bool
     public var gridSetting: Bool
     public var scanlinesSetting: Bool
+    public var rippleSetting: Bool
+    public var breathingSetting: Bool
 
     public init(style: AppearanceStyle = .hud, accessibility: HUDAccessibility = .standard,
-                glowSetting: Bool = true, gridSetting: Bool = true, scanlinesSetting: Bool = true) {
+                glowSetting: Bool = true, gridSetting: Bool = true, scanlinesSetting: Bool = true,
+                rippleSetting: Bool = true, breathingSetting: Bool = true) {
+        self.rippleSetting = rippleSetting
+        self.breathingSetting = breathingSetting
         self.style = style
         self.accessibility = accessibility
         self.glowSetting = glowSetting
@@ -67,14 +78,14 @@ public struct HUDRendering: Sendable, Equatable {
 
     public static let standard = HUDRendering()
 
-    /// Glow: not under Increase Contrast (5.5). Never on text.
-    public var showsGlow: Bool { glowSetting && !accessibility.increaseContrast }
-    /// Background grid: not under Increase Contrast.
-    public var showsGrid: Bool { gridSetting && !accessibility.increaseContrast }
-    /// Scanlines: not under Increase Contrast or Reduce Transparency. Never animated.
-    public var showsScanlines: Bool {
-        scanlinesSetting && !accessibility.increaseContrast && !accessibility.reduceTransparency
-    }
+    /// Glow, grid and scanlines are not part of the qalm look: always false (the settings are ignored).
+    public var showsGlow: Bool { false }
+    public var showsGrid: Bool { false }
+    public var showsScanlines: Bool { false }
+    /// A ripple travels outward from the point of action; under Reduce Motion it fades in place.
+    public var showsRipple: Bool { rippleSetting && !accessibility.reduceMotion }
+    /// Finite breath groups run; never under Reduce Motion.
+    public var breathes: Bool { breathingSetting && !accessibility.reduceMotion }
     /// Opaque `panel` instead of blur: under Reduce Transparency or Increase Contrast.
     public var opaqueBackground: Bool { accessibility.reduceTransparency || accessibility.increaseContrast }
     /// State glyphs (▲ ✕) are always shown; this adds them in places that would otherwise use
@@ -116,6 +127,8 @@ public struct HUDRendering: Sendable, Equatable {
             tokens.append(settings.observe(.appearanceGlow) { [weak self] _ in self?.refresh() })
             tokens.append(settings.observe(.appearanceGrid) { [weak self] _ in self?.refresh() })
             tokens.append(settings.observe(.appearanceScanlines) { [weak self] _ in self?.refresh() })
+            tokens.append(settings.observe(.appearanceRipple) { [weak self] _ in self?.refresh() })
+            tokens.append(settings.observe(.appearanceBreathing) { [weak self] _ in self?.refresh() })
         }
         if observeSystem {
             workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -144,7 +157,9 @@ public struct HUDRendering: Sendable, Equatable {
                      accessibility: readFlags(),
                      glowSetting: settings?.get(.appearanceGlow) ?? true,
                      gridSetting: settings?.get(.appearanceGrid) ?? true,
-                     scanlinesSetting: settings?.get(.appearanceScanlines) ?? true)
+                     scanlinesSetting: settings?.get(.appearanceScanlines) ?? true,
+                     rippleSetting: settings?.get(.appearanceRipple) ?? true,
+                     breathingSetting: settings?.get(.appearanceBreathing) ?? true)
     }
 }
 

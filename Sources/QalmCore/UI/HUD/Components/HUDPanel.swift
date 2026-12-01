@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// The 24 pt background grid (spec 5.5): `hairline` at the theme grid opacity, a static Canvas.
-/// Draws nothing under Increase Contrast. Hidden from VoiceOver.
+/// The page grid is not part of the qalm look (`rendering.showsGrid` is false): draws nothing.
 public struct HUDGridBackground: View {
     public static var opacity: Double { HUDMetrics.gridOpacity }
     @Environment(\.hudRendering) private var rendering
@@ -10,7 +9,7 @@ public struct HUDGridBackground: View {
 
     /// Grid line positions along one axis of length `length`.
     public static func lines(length: CGFloat) -> [CGFloat] {
-        guard length > 0 else { return [] }
+        guard length > 0, HUDMetrics.backgroundGrid > 0 else { return [] }
         return Array(stride(from: CGFloat(0), through: length, by: HUDMetrics.backgroundGrid))
     }
 
@@ -35,8 +34,8 @@ public struct HUDGridBackground: View {
 }
 
 /// The root of every panel (spec 5.6). The window already draws blur and border (FloatingPanel
-/// with HUD chrome), so this draws the optional grid, the header strip, the content, the footer
-/// status line and the corner brackets on top.
+/// with HUD chrome), so this draws the header strip, the content and the footer
+/// status line. Edges are hairlines; there are no brackets, grid or scanlines.
 ///
 ///     HUDPanel(title: "Telemetry", stateChip: .system(.normal), captions: ["14:02:11"],
 ///              status: HUDStatusLine(context: "SRC IOKit · 1.0 Hz"), showsGrid: true) { ... }
@@ -71,6 +70,5 @@ public struct HUDPanel<Content: View>: View {
             }
         }
         .background { if showsGrid { HUDGridBackground() } }
-        .overlay { HUDCornerBrackets() }
     }
 }

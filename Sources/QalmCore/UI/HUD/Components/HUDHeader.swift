@@ -16,38 +16,12 @@ public struct HUDStateChip: Sendable, Equatable {
     }
 }
 
-/// Static scanlines (spec 5.5): 1 pt lines at the theme spacing and opacity. Only drawn when
-/// the rendering allows it; never animated; hidden from VoiceOver.
-public struct HUDScanlines: View {
-    public static var spacing: CGFloat { HUDMetrics.scanlineSpacing }
-    public static var opacity: Double { HUDMetrics.scanlineOpacity }
-    @Environment(\.hudRendering) private var rendering
-
-    public init() {}
-
-    public var body: some View {
-        if rendering.showsScanlines {
-            Canvas { context, size in
-                var path = Path()
-                var y: CGFloat = 0
-                while y < size.height {
-                    path.addRect(CGRect(x: 0, y: y, width: size.width, height: 1))
-                    y += Self.spacing
-                }
-                context.fill(path, with: .color(.white.opacity(Self.opacity)))
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-    }
-}
-
-/// The header strip (spec 5.6): brand mark, `qalm//TITLE` in label style, an optional state
-/// chip and right-aligned captions (clock, uptime). 32 pt tall, with scanlines when enabled
-/// and a hairline divider under it.
+/// The header strip (spec 5.6): the ripple mark, `qalm · title` in label style (drawn lowercase),
+/// an optional state chip and right-aligned captions (clock, uptime). 32 pt tall, on the panel's
+/// frosted surface with a hairline divider under it.
 public struct HUDHeader: View {
     public static let height: CGFloat = 32
-    public static let prefix = "qalm//"
+    public static let prefix = "qalm · "
 
     public var title: String
     public var stateChip: HUDStateChip?
@@ -60,16 +34,17 @@ public struct HUDHeader: View {
         self.captions = captions
     }
 
-    /// `displayTitle("Telemetry")` is `qalm//TELEMETRY`.
+    /// `displayTitle("Telemetry")` is `qalm · telemetry`.
     public static func displayTitle(_ title: String) -> String { prefix + HUDFormat.label(title) }
 
     public var body: some View {
         let a11y = rendering.accessibility
         HStack(spacing: 8) {
             HUDBrandMark(size: 14)
-            Text(Self.displayTitle(title))
+            Text(Self.prefix + title)
                 .font(HUDFont.label)
                 .tracking(HUDFont.labelTracking)
+                .textCase(HUDFont.labelCase)
                 .foregroundStyle(HUDColor.textPrimary)
                 .lineLimit(1)
             if let stateChip {
@@ -79,6 +54,7 @@ public struct HUDHeader: View {
             ForEach(Array(captions.enumerated()), id: \.offset) { _, caption in
                 Text(caption)
                     .font(HUDFont.micro)
+                    .tracking(HUDFont.microTracking)
                     .foregroundStyle(HUDColor.textTertiary)
                     .monospacedDigit()
                     .lineLimit(1)
@@ -86,8 +62,6 @@ public struct HUDHeader: View {
         }
         .padding(.horizontal, HUDMetrics.cardPadding)
         .frame(height: Self.height)
-        .background(HUDColor.inset.opacity(0.5))
-        .overlay { HUDScanlines() }
         .overlay(alignment: .bottom) {
             Rectangle().fill(HUDColor.divider(a11y)).frame(height: HUDMetrics.hairline)
         }

@@ -124,7 +124,8 @@ public struct HUDReadout: View {
         let stateColor = state.map { HUDColor.state($0) }
         let valueColor = (state != nil && state != .normal) ? (stateColor ?? HUDColor.textPrimary) : HUDColor.textPrimary
         VStack(alignment: .leading, spacing: 4) {
-            Text(HUDFormat.label(label))
+            Text(label)
+                .textCase(HUDFont.labelCase)
                 .font(HUDFont.label)
                 .tracking(HUDFont.labelTracking)
                 .foregroundStyle(HUDColor.secondaryText(a11y))
