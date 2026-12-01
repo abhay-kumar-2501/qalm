@@ -583,6 +583,10 @@ enum ScheduleAccess: Equatable {
         deps.opener.open(event.meetingLink ?? Self.calendarAppURL)
     }
 
+    func openCalendarApp() {
+        deps.opener.open(Self.calendarAppURL)
+    }
+
     static let calendarAppURL = URL(fileURLWithPath: "/System/Applications/Calendar.app")
 
     // MARK: Menu
