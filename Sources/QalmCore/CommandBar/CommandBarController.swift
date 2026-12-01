@@ -67,6 +67,11 @@ import SwiftUI
 
     public var isVisible: Bool { panel?.isVisible ?? false }
 
+    /// The keys after `⌃⌥ +` in the empty query's footer line (spec 2.7). Asked each time the
+    /// query changes, so it follows rebinding; the shell sets it from the hotkey registry. The
+    /// footer is hidden while it returns nothing.
+    public var emptyQueryKeys: @MainActor () -> [String] = { [] }
+
     /// IDs of registered providers in registration order (Diagnostics, tests).
     public var providerIDs: [String] { providers.map(\.id) }
 
@@ -80,6 +85,9 @@ import SwiftUI
         sequence += 1
         currentQuery = CommandQuery(text: text, sequence: sequence)
         model.selection = 0
+        model.queryIsEmpty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        model.footerKeys = model.queryIsEmpty ? emptyQueryKeys() : []
+        resizePanel()
         for provider in providers { start(provider, for: currentQuery) }
     }
 
@@ -263,7 +271,8 @@ import SwiftUI
     private func panelHeight() -> CGFloat {
         let rows = CGFloat(model.rows.count)
         let list = rows == 0 ? 0 : rows * CommandBarLayout.rowHeight + 2 * CommandBarLayout.listPadding
-        return CommandBarLayout.fieldHeight + list
+        let footer = model.showsFooter ? CommandBarLayout.footerHeight : 0
+        return CommandBarLayout.fieldHeight + list + footer
     }
 
     private func positionOnMouseScreen(_ panel: CommandBarPanel) {

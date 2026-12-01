@@ -6,6 +6,11 @@ import SwiftUI
     var rows: [CommandItem] = []
     var selection = 0
     var onRun: ((Int) -> Void)?
+    /// Keys after `⌃⌥ +` in the empty-query footer (spec 2.7); empty hides the footer.
+    var footerKeys: [String] = []
+    var queryIsEmpty = true
+
+    var showsFooter: Bool { queryIsEmpty && !footerKeys.isEmpty }
 }
 
 struct CommandBarResultsView: View {
@@ -22,6 +27,31 @@ struct CommandBarResultsView: View {
         .padding(.vertical, model.rows.isEmpty ? 0 : CommandBarLayout.listPadding)
         .padding(.horizontal, 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .overlay(alignment: .bottom) {
+            if model.showsFooter { CommandBarPrefixStrip(keys: model.footerKeys) }
+        }
+    }
+}
+
+/// The empty query's footer line: `⌃⌥ +  Space  A  V  Tab  D …` in keycaps (spec 2.7, 5.8).
+struct CommandBarPrefixStrip: View {
+    let keys: [String]
+
+    var body: some View {
+        HStack(spacing: 4) {
+            HUDKeycap("⌃", compact: true)
+            HUDKeycap("⌥", compact: true)
+            Text("+")
+                .font(HUDFont.micro)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 2)
+            ForEach(keys, id: \.self) { HUDKeycap($0, compact: true) }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 18)
+        .frame(height: CommandBarLayout.footerHeight)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Hold Control and Option, then press " + keys.map(HUDKeycap.spoken).joined(separator: ", "))
     }
 }
 
