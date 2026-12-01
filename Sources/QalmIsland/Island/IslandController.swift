@@ -545,8 +545,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
         var actions: [IslandQuickAction] = []
         func verbAction(_ id: String, _ title: String, _ symbol: String, _ params: [String: VerbValue]) {
             guard verbs.verb(id) != nil else { return }
-            actions.append(IslandQuickAction(id: id, title: title, symbol: symbol) {
-                Task { @MainActor in _ = await verbs.run(id, params, context: VerbContext(initiator: .user)) }
+            actions.append(IslandQuickAction(id: id, title: title, symbol: symbol) { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    _ = await self.context.verbs.run(id, params, context: VerbContext(initiator: .user))
+                }
             })
         }
         verbAction("time.startTimer", "5 min", "timer", ["duration": .duration(seconds: IslandConstants.quickTimerSeconds)])

@@ -386,9 +386,9 @@ import QalmCore
             var actions: [ActivityAction] = []
             if env.verbs.verb(Self.muteVerb) != nil {
                 actions.append(ActivityAction(id: "privacy.mic.mute", title: "Mute mic", symbol: "mic.slash") { [weak self] in
-                    guard let verbs = self?.env.verbs else { return }
-                    Task { @MainActor in
-                        _ = await verbs.run(Self.muteVerb, ["muted": .flag(true)], context: VerbContext(initiator: .user))
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        _ = await self.env.verbs.run(Self.muteVerb, ["muted": .flag(true)], context: VerbContext(initiator: .user))
                     }
                 })
             }
