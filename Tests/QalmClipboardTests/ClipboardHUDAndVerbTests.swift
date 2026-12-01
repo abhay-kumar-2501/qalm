@@ -60,9 +60,9 @@ private struct StubSecrets: SecretStoring {
     func delete(account: String) throws {}
 }
 
-@MainActor private func makeContext() -> (AppContext, StubCommandBar) {
+@MainActor private func makeContext(hotkeys: StubHotkeys = StubHotkeys()) -> (AppContext, StubCommandBar) {
     let bar = StubCommandBar()
-    let context = AppContext(hotkeys: StubHotkeys(), settings: StubSettings(), secrets: StubSecrets(),
+    let context = AppContext(hotkeys: hotkeys, settings: StubSettings(), secrets: StubSecrets(),
                              permissions: StubPermissions(), commandBar: bar, confirm: StubConfirmer(),
                              keystrokes: StubKeystrokes(), pasteboardGuard: PasteboardGuard(), fileSearch: StubFileSearch(),
                              power: FakePower(), log: Log())
@@ -70,6 +70,16 @@ private struct StubSecrets: SecretStoring {
 }
 
 @MainActor @Suite struct ClipboardVerbTests {
+    @Test func historyHotkeyDefaultsToControlOptionV() {
+        let hotkeys = StubHotkeys()
+        let (context, _) = makeContext(hotkeys: hotkeys)
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        _ = ClipboardFeature(context: context, pasteboard: FakePasteboard(), storeDirectory: directory)
+        let descriptor = hotkeys.declared.first { $0.id == "clipboard.history" }
+        #expect(descriptor?.defaultCombo == KeyCombo(keyCode: KeyCode.v, modifiers: [.control, .option]))
+    }
+
     private func makeFeature() -> (ClipboardFeature, AppContext, URL, FakePasteboard) {
         let (context, _) = makeContext()
         let directory = makeTempDirectory()

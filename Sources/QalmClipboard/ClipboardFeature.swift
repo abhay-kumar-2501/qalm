@@ -3,7 +3,7 @@ import QalmCore
 import SwiftUI
 
 /// Clipboard history: a pasteboard change-count monitor, an on-disk history and a searchable
-/// panel on ⌃⌥⌘V. Reads the pasteboard; writes it only when the user picks an item.
+/// panel on ⌃⌥V (spec 2.1; Excel keeps its own ⌃⌥V through pass-through). Reads the pasteboard; writes it only when the user picks an item.
 @MainActor public final class ClipboardFeature: FeatureModule {
     public static let id: FeatureID = .clipboard
 
@@ -31,7 +31,7 @@ import SwiftUI
         self.storeDirectory = storeDirectory
         context.hotkeys.declare(
             HotkeyDescriptor(id: "clipboard.history", title: "Clipboard history", feature: .clipboard,
-                             defaultCombo: KeyCombo(keyCode: KeyCode.v, modifiers: [.control, .option, .command]))
+                             defaultCombo: KeyCombo(keyCode: KeyCode.v, modifiers: [.control, .option]))
         ) { [weak self] in self?.controller?.toggle() }
     }
 
