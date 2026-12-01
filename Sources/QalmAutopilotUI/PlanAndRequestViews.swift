@@ -2,8 +2,8 @@ import AppKit
 import QalmCore
 import SwiftUI
 
-// The plan card and the confirmation, question and hand-over sheet (10A.2, 10A.5). HUD tokens
-// and components only; every state is spelled in words, so colour is never the only signal.
+// The plan card and the confirmation, question and hand-over sheet (10A.2, 10A.5). System fonts
+// and controls only; every state is spelled in words, so colour is never the only signal.
 
 extension ToolEffect {
     /// Plain words for the plan card and the log.
@@ -44,16 +44,48 @@ extension AutopilotTier {
         case .vision: .caution
         }
     }
+
+    /// The tier as a tag: "API", "AX", "Vision".
+    var tagTitle: String { self == .vision ? "Vision" : chip }
+}
+
+/// A tag with an optional glyph in front, so a warning is never colour alone.
+struct GlyphTag: View {
+    let text: String
+    var tint: HUDTint = .primary
+    var glyph: String?
+
+    init(_ text: String, tint: HUDTint = .primary, glyph: String? = nil) {
+        self.text = text
+        self.tint = tint
+        self.glyph = glyph
+    }
+
+    var body: some View { TagLabel(glyph.map { "\($0) \(text)" } ?? text, tint: tint) }
 }
 
 /// The text of a section caption.
-struct HUDCaption: View {
+struct SectionCaption: View {
     let text: String
     var body: some View {
-        Text(HUDFormat.label(text))
-            .font(HUDFont.label)
-            .tracking(HUDFont.labelTracking)
-            .foregroundStyle(HUDColor.textTertiary)
+        Text(text)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+    }
+}
+
+/// A small label beside a value, as the plan scope and the log rows use.
+struct LabeledLine: View {
+    let label: String
+    let value: String
+    var labelWidth: CGFloat = 56
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label).font(.caption).foregroundStyle(.tertiary).frame(width: labelWidth, alignment: .leading)
+            Text(value).font(.body).foregroundStyle(.secondary).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
@@ -67,7 +99,6 @@ struct PlanCardView: View {
     let onStart: () -> Void
     let onRevise: (String) -> Void
     let onDiscard: () -> Void
-    @Environment(\.hudRendering) private var rendering
     @FocusState private var editing: Bool
 
     private var edited: Bool {
@@ -76,47 +107,45 @@ struct PlanCardView: View {
     }
 
     var body: some View {
-        let a11y = rendering.accessibility
-        VStack(alignment: .leading, spacing: HUDMetrics.grid) {
-            HUDCaption(text: "Instruction (edit to change the plan)")
+        VStack(alignment: .leading, spacing: 8) {
+            SectionCaption(text: "Instruction (edit to change the plan)")
             TextField("Instruction", text: $draft, axis: .vertical)
-                .textFieldStyle(.hud)
+                .textFieldStyle(.roundedBorder)
                 .lineLimit(1...3)
                 .focused($editing)
                 .onSubmit { edited ? onRevise(draft) : onStart() }
                 .accessibilityLabel("Task instruction")
 
             if let plan = task.plan {
-                HUDCaption(text: "Plan, \(plan.steps.count) \(plan.steps.count == 1 ? "step" : "steps")")
+                SectionCaption(text: "Plan, \(plan.steps.count) \(plan.steps.count == 1 ? "step" : "steps")")
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(plan.steps) { step in
                         PlanStepRow(step: step)
-                        if step.id != plan.steps.last?.id {
-                            Rectangle().fill(HUDColor.divider(a11y)).frame(height: HUDMetrics.hairline)
-                        }
+                        if step.id != plan.steps.last?.id { Divider() }
                     }
                 }
-                .background(HUDColor.inset, in: RoundedRectangle(cornerRadius: HUDMetrics.radiusCard, style: .continuous))
+                .background(.quaternary.opacity(0.6),
+                            in: RoundedRectangle(cornerRadius: NativeMetrics.cardCornerRadius, style: .continuous))
                 ScopeSummary(scope: plan.scope)
             } else {
-                Text("Planning…").font(HUDFont.body).foregroundStyle(HUDColor.textSecondary)
+                Text("Planning…").font(.body).foregroundStyle(.secondary)
             }
 
-            HStack(spacing: HUDMetrics.grid) {
+            HStack(spacing: 8) {
                 Button(edited ? "Re-plan" : "Start") { edited ? onRevise(draft) : onStart() }
-                    .buttonStyle(.hudPrimary)
+                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(task.plan == nil)
                 Button("Discard", action: onDiscard)
-                    .buttonStyle(.hudSecondary)
+                    .buttonStyle(.bordered)
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 if task.plan?.steps.contains(where: \.asksConfirmation) == true {
-                    HUDChip("Asks before some steps", tint: .caution, glyph: "▲")
+                    GlyphTag("Asks before some steps", tint: .caution, glyph: "▲")
                 }
             }
         }
-        .padding(HUDMetrics.cardPadding)
+        .padding(NativeMetrics.padding)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Autopilot plan")
     }
@@ -127,20 +156,20 @@ struct PlanStepRow: View {
     @State private var appTitle = ""
 
     var body: some View {
-        HStack(alignment: .top, spacing: HUDMetrics.grid) {
-            Text("\(step.id)").font(HUDFont.value).foregroundStyle(HUDColor.textTertiary).frame(width: 20, alignment: .trailing)
+        HStack(alignment: .top, spacing: 8) {
+            Text("\(step.id)").font(.body.monospacedDigit()).foregroundStyle(.tertiary).frame(width: 20, alignment: .trailing)
             VStack(alignment: .leading, spacing: 4) {
-                Text(step.title).font(HUDFont.prose).foregroundStyle(HUDColor.textPrimary).fixedSize(horizontal: false, vertical: true)
+                Text(step.title).font(.body).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 4) {
-                    HUDChip(step.tier.chip, tint: step.tier.tint)
-                    if let app = step.app { HUDChip(appTitle.isEmpty ? app : appTitle, tint: .primary) }
-                    HUDChip(step.effect.title, tint: step.effect.tint, glyph: step.effect.glyph)
-                    if step.asksConfirmation { HUDChip("Asks", tint: .caution, glyph: "▲") }
+                    TagLabel(step.tier.tagTitle, tint: step.tier.tint)
+                    if let app = step.app { TagLabel(appTitle.isEmpty ? app : appTitle) }
+                    GlyphTag(step.effect.title, tint: step.effect.tint, glyph: step.effect.glyph)
+                    if step.asksConfirmation { GlyphTag("Asks", tint: .caution, glyph: "▲") }
                 }
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, HUDMetrics.cardPadding)
+        .padding(.horizontal, NativeMetrics.padding)
         .padding(.vertical, 6)
         .task { if let app = step.app { appTitle = AutopilotText.appName(app) } }
         .accessibilityElement(children: .combine)
@@ -154,20 +183,13 @@ struct ScopeSummary: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HUDCaption(text: "Scope this approval fixes")
-            line("Apps", appTitles.isEmpty ? "none" : appTitles.joined(separator: ", "))
-            line("Folders", scope.folders.isEmpty ? "none" : scope.folders.map(AutopilotText.shortPath).joined(separator: ", "))
-            line("Up to", scope.maxEffect.title)
+            SectionCaption(text: "Scope this approval fixes")
+            LabeledLine(label: "Apps", value: appTitles.isEmpty ? "none" : appTitles.joined(separator: ", "))
+            LabeledLine(label: "Folders", value: scope.folders.isEmpty ? "none" : scope.folders.map(AutopilotText.shortPath).joined(separator: ", "))
+            LabeledLine(label: "Up to", value: scope.maxEffect.title)
         }
         .task(id: scope.apps) { appTitles = scope.apps.sorted().map { AutopilotText.appName($0) } }
         .accessibilityElement(children: .combine)
-    }
-
-    private func line(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: HUDMetrics.grid) {
-            Text(HUDFormat.label(label)).font(HUDFont.micro).foregroundStyle(HUDColor.textTertiary).frame(width: 56, alignment: .leading)
-            Text(value).font(HUDFont.body).foregroundStyle(HUDColor.textSecondary).fixedSize(horizontal: false, vertical: true)
-        }
     }
 }
 
@@ -181,56 +203,55 @@ struct PendingRequestView: View {
     let onResponse: (PendingPresentation.Response) -> Void
     let onAnswer: (AutopilotAnswer) -> Void
     @State private var typed = ""
-    @Environment(\.hudRendering) private var rendering
 
     private var presentation: PendingPresentation { PendingPresentation.make(for: request) }
 
     var body: some View {
-        let a11y = rendering.accessibility
         let amber = request.reason == .confirmation || request.reason == .outOfScope || request.tainted
-        VStack(alignment: .leading, spacing: HUDMetrics.grid) {
-            HStack(spacing: HUDMetrics.grid) {
-                HUDChip(presentation.title, tint: amber ? .caution : .accent, glyph: amber ? "▲" : nil)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                GlyphTag(presentation.title, tint: amber ? .caution : .accent, glyph: amber ? "▲" : nil)
                 Text(AutopilotIslandContent.shortInstruction(task.instruction, limit: 60))
-                    .font(HUDFont.micro).foregroundStyle(HUDColor.textTertiary).lineLimit(1)
+                    .font(.caption).foregroundStyle(.tertiary).lineLimit(1)
             }
-            Text(request.prompt).font(HUDFont.prose).foregroundStyle(HUDColor.textPrimary).fixedSize(horizontal: false, vertical: true)
+            Text(request.prompt).font(.body).fixedSize(horizontal: false, vertical: true)
 
             if request.tainted {
                 Label("This task has read content from outside (files, mail or web pages). Check where these details came from.",
                       systemImage: "exclamationmark.triangle")
-                    .font(HUDFont.micro).foregroundStyle(HUDColor.caution)
+                    .font(.caption).foregroundStyle(MetricState.caution.color)
                     .accessibilityLabel("Warning. This task has read untrusted content.")
             }
 
             if !request.details.isEmpty {
-                HUDCaption(text: request.reason == .confirmation ? "Exactly what will happen" : "Details")
+                SectionCaption(text: request.reason == .confirmation ? "Exactly what will happen" : "Details")
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(request.details.enumerated()), id: \.offset) { _, line in
                             Text(line)
-                                .font(HUDFont.body)
-                                .foregroundStyle(request.flaggedProvenance.contains { line.contains($0) } ? HUDColor.caution : HUDColor.textPrimary)
+                                .font(.body)
+                                .foregroundStyle(request.flaggedProvenance.contains { line.contains($0) } ? AnyShapeStyle(MetricState.caution.color) : AnyShapeStyle(.primary))
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .padding(HUDMetrics.grid)
+                    .padding(8)
                 }
                 .frame(maxHeight: 180)
-                .background(HUDColor.inset, in: RoundedRectangle(cornerRadius: HUDMetrics.radiusCard, style: .continuous))
+                .background(.quaternary.opacity(0.6),
+                            in: RoundedRectangle(cornerRadius: NativeMetrics.cardCornerRadius, style: .continuous))
                 .accessibilityLabel("Details of the action")
             }
 
             if !request.flaggedProvenance.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
-                    HUDCaption(text: "Came from outside your instruction")
+                    SectionCaption(text: "Came from outside your instruction")
                     ForEach(request.flaggedProvenance, id: \.self) { item in
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             Text("▲").accessibilityHidden(true)
                             Text(item).textSelection(.enabled)
                         }
-                        .font(HUDFont.body).foregroundStyle(HUDColor.caution)
+                        .font(.body).foregroundStyle(MetricState.caution.color)
                     }
                 }
             }
@@ -238,41 +259,41 @@ struct PendingRequestView: View {
             if let data = request.screenshot, let image = Thumbnailer.image(from: data, maxPixel: 720) {
                 Image(decorative: image, scale: 1)
                     .resizable().scaledToFit().frame(maxHeight: 200)
-                    .overlay(RoundedRectangle(cornerRadius: HUDMetrics.radiusCard, style: .continuous).strokeBorder(HUDColor.line(a11y), lineWidth: HUDMetrics.hairline))
+                    .clipShape(RoundedRectangle(cornerRadius: NativeMetrics.cardCornerRadius, style: .continuous))
                     .accessibilityLabel("Window crop with the element outlined")
             }
 
             if !presentation.choices.isEmpty {
-                HUDCaption(text: "Choose one")
+                SectionCaption(text: "Choose one")
                 FlowButtons(titles: presentation.choices) { onAnswer(.choice($0)) }
             }
 
             if presentation.allowsText {
                 TextField("Type an answer", text: $typed)
-                    .textFieldStyle(.hud)
+                    .textFieldStyle(.roundedBorder)
                     .onSubmit { send() }
                     .accessibilityLabel("Your answer")
             }
 
-            HStack(spacing: HUDMetrics.grid) {
+            HStack(spacing: 8) {
                 if presentation.allowsText {
                     Button(presentation.primaryLabel) { send() }
-                        .buttonStyle(.hudPrimary).disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .buttonStyle(.borderedProminent).disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
                 } else {
                     // Return never confirms an outward or irreversible step; ⌘Return does.
                     Button(presentation.primaryLabel) { onResponse(presentation.primaryResponse) }
-                        .buttonStyle(.hudPrimary)
+                        .buttonStyle(.borderedProminent)
                         .keyboardShortcut(presentation.returnConfirms ? .defaultAction : KeyboardShortcut(.return, modifiers: .command))
                 }
                 Button(presentation.secondaryLabel) { onResponse(presentation.secondaryResponse) }
-                    .buttonStyle(.hudSecondary).keyboardShortcut(.cancelAction)
+                    .buttonStyle(.bordered).keyboardShortcut(.cancelAction)
                 if request.reason == .question, !presentation.choices.isEmpty || presentation.allowsText {
                     Spacer()
-                    Button("Stop task") { onResponse(.stopTask) }.buttonStyle(.hudSecondary)
+                    Button("Stop task") { onResponse(.stopTask) }.buttonStyle(.bordered)
                 }
             }
         }
-        .padding(HUDMetrics.cardPadding)
+        .padding(NativeMetrics.padding)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Autopilot needs you: \(request.prompt)")
     }
@@ -294,7 +315,7 @@ struct FlowButtons: View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(titles, id: \.self) { title in
                 Button { action(title) } label: { Text(title).textCase(nil).lineLimit(2).multilineTextAlignment(.leading) }
-                    .buttonStyle(.hudSecondary)
+                    .buttonStyle(.bordered)
             }
         }
     }

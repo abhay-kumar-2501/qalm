@@ -208,23 +208,23 @@ import Testing
     }
 
     @Test func panelTextHelpers() {
-        #expect(ChatPanelText.stateChip(keyState: .present, isBusy: false) == HUDStateChip("READY", state: .normal))
-        #expect(ChatPanelText.stateChip(keyState: .present, isBusy: true) == HUDStateChip("WORKING", state: .caution))
-        #expect(ChatPanelText.stateChip(keyState: .rejected, isBusy: false).state == .warning)
-        #expect(ChatPanelText.context(model: .haiku, keyState: .present) == "MODEL claude-haiku-5-5")
-        #expect(SelectionPanelText.stateChip(phase: .streaming).state == .caution)
-        #expect(SelectionPanelText.context(characters: nil) == "SEL none")
-        #expect(SelectionPanelText.context(characters: 12).hasPrefix("SEL 12 ch"))
+        #expect(ChatPanelText.badge(keyState: .present, isBusy: false) == PanelBadge("Ready", state: .normal))
+        #expect(ChatPanelText.badge(keyState: .present, isBusy: true) == PanelBadge("Working", state: .caution))
+        #expect(ChatPanelText.badge(keyState: .rejected, isBusy: false).state == .warning)
+        #expect(ChatPanelText.context(model: .haiku, keyState: .present) == "Model claude-haiku-5-5")
+        #expect(SelectionPanelText.badge(phase: .streaming).state == .caution)
+        #expect(SelectionPanelText.context(characters: nil) == "No selection")
+        #expect(SelectionPanelText.context(characters: 12).hasPrefix("12 characters selected"))
     }
 
-    @Test func chatAndPopoverLayOutInTheHUDKit() {
+    @Test func chatAndPopoverLayOutNatively() {
         let env = TestEnvironment()
         let (client, _) = makeClient([])
         let chat = ChatModel(engine: ChatEngine(client: client, toolBox: nil), context: env.context, model: .opus,
                              scheduler: ManualScheduler())
         chat.refreshState()
         chat.offerSelectionChip()
-        let host = NSHostingView(rootView: ChatView(model: chat, hud: env.context.hud, close: {}))
+        let host = NSHostingView(rootView: ChatView(model: chat, close: {}))
         host.frame = NSRect(x: 0, y: 0, width: 460, height: 580)
         host.layoutSubtreeIfNeeded()
         #expect(host.fittingSize.width > 0)
@@ -232,7 +232,7 @@ import Testing
         let selection = SelectionModel(client: client, context: env.context, defaultModel: { .opus })
         selection.load(.success(CapturedSelection(text: "Some selected text", source: .accessibility, element: nil,
                                                   targetApp: nil)), hasKey: true)
-        let popover = NSHostingView(rootView: SelectionView(model: selection, hud: env.context.hud))
+        let popover = NSHostingView(rootView: SelectionView(model: selection))
         popover.layoutSubtreeIfNeeded()
         #expect(popover.fittingSize.width >= 420)
     }

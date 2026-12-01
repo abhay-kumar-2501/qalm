@@ -99,7 +99,7 @@ import UniformTypeIdentifiers
         observation?.cancel()
         surfaces?.clear()
         let model = TaskPanelModel(control: control, location: logLocation)
-        let panels = self.panels ?? AutopilotPanels(hud: context.hud)
+        let panels = self.panels ?? AutopilotPanels()
         panels.headless = headlessPanels
         self.model = model
         self.panels = panels

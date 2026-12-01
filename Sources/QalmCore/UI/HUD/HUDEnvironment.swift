@@ -29,34 +29,16 @@ public struct HUDAccessibility: Sendable, Equatable {
     }
 }
 
-/// `appearance.style` (spec 5.8): the HUD look, or the v1 material look as an escape hatch.
-public enum AppearanceStyle: String, Codable, Sendable, CaseIterable {
-    case hud, system
-}
-
-public extension SettingKey where Value == AppearanceStyle {
-    /// `appearance.style`, default `hud`.
-    static var appearanceStyle: SettingKey<AppearanceStyle> { SettingKey<AppearanceStyle>("appearance.style", default: .hud) }
-}
-
 public extension SettingKey where Value == Bool {
-    /// Retired cockpit switches (V2-SPEC 5.5): still readable so an old `settings.json` loads, and
-    /// ignored. No glow, grid or scanline layer is drawn in the qalm look.
-    /// New: `appearance.ripple`, `appearance.breathing`, `appearance.haptics` (default on) and
-    /// `appearance.sound` (default off).
-    static var appearanceRipple: SettingKey<Bool> { SettingKey<Bool>("appearance.ripple", default: true) }
-    static var appearanceBreathing: SettingKey<Bool> { SettingKey<Bool>("appearance.breathing", default: true) }
+    /// `appearance.haptics` (default on). The other `appearance.*` switches (style, ripple,
+    /// breathing, sound, glow, grid, scanlines) are retired; `AppearanceSettingsMigration` drops them.
     static var appearanceHaptics: SettingKey<Bool> { SettingKey<Bool>("appearance.haptics", default: true) }
-    static var appearanceSound: SettingKey<Bool> { SettingKey<Bool>("appearance.sound", default: false) }
-    static var appearanceGlow: SettingKey<Bool> { SettingKey<Bool>("appearance.glow", default: true) }
-    static var appearanceGrid: SettingKey<Bool> { SettingKey<Bool>("appearance.grid", default: true) }
-    static var appearanceScanlines: SettingKey<Bool> { SettingKey<Bool>("appearance.scanlines", default: true) }
 }
 
+/// The HUD look is the Island's alone; every other surface uses the native macOS look.
 /// What the HUD may draw right now: the appearance settings combined with the accessibility flags.
 /// A plain value, so components get it from the SwiftUI environment and never query AppKit.
 public struct HUDRendering: Sendable, Equatable {
-    public var style: AppearanceStyle
     public var accessibility: HUDAccessibility
     public var glowSetting: Bool
     public var gridSetting: Bool
@@ -64,12 +46,11 @@ public struct HUDRendering: Sendable, Equatable {
     public var rippleSetting: Bool
     public var breathingSetting: Bool
 
-    public init(style: AppearanceStyle = .hud, accessibility: HUDAccessibility = .standard,
+    public init(accessibility: HUDAccessibility = .standard,
                 glowSetting: Bool = true, gridSetting: Bool = true, scanlinesSetting: Bool = true,
                 rippleSetting: Bool = true, breathingSetting: Bool = true) {
         self.rippleSetting = rippleSetting
         self.breathingSetting = breathingSetting
-        self.style = style
         self.accessibility = accessibility
         self.glowSetting = glowSetting
         self.gridSetting = gridSetting
@@ -82,6 +63,8 @@ public struct HUDRendering: Sendable, Equatable {
     public var showsGlow: Bool { false }
     public var showsGrid: Bool { false }
     public var showsScanlines: Bool { false }
+    /// Ripple and breathing are no longer user settings: both fields stay true unless a test sets
+    /// them, and Reduce Motion still turns them off.
     /// A ripple travels outward from the point of action; under Reduce Motion it fades in place.
     public var showsRipple: Bool { rippleSetting && !accessibility.reduceMotion }
     /// Finite breath groups run; never under Reduce Motion.
@@ -102,16 +85,15 @@ public struct HUDRendering: Sendable, Equatable {
     public private(set) var rendering: HUDRendering
 
     public var accessibility: HUDAccessibility { rendering.accessibility }
-    public var style: AppearanceStyle { rendering.style }
 
     @ObservationIgnored private let readFlags: @MainActor () -> HUDAccessibility
     @ObservationIgnored private let settings: (any SettingsStoring)?
-    @ObservationIgnored private var tokens: [ObservationToken] = []
     @ObservationIgnored private var workspaceObserver: (any NSObjectProtocol)?
     @ObservationIgnored private let observers = ObserverList<(HUDRendering) -> Void>()
 
     /// - Parameters:
-    ///   - settings: source of `appearance.*`; nil uses the defaults.
+    ///   - settings: kept for API stability; the remaining appearance setting (haptics) does not
+    ///     affect rendering.
     ///   - readFlags: injectable for tests; the default reads `NSWorkspace.shared`.
     ///   - observeSystem: listen for `accessibilityDisplayOptionsDidChangeNotification` (off in tests).
     public init(settings: (any SettingsStoring)? = nil,
@@ -121,15 +103,6 @@ public struct HUDRendering: Sendable, Equatable {
         self.readFlags = readFlags
         rendering = HUDRendering(accessibility: readFlags())
         rendering = compute()
-        if settings != nil { FloatingPanel.defaultChrome = rendering.style == .hud ? .hud : .system }
-        if let settings {
-            tokens.append(settings.observe(.appearanceStyle) { [weak self] _ in self?.refresh() })
-            tokens.append(settings.observe(.appearanceGlow) { [weak self] _ in self?.refresh() })
-            tokens.append(settings.observe(.appearanceGrid) { [weak self] _ in self?.refresh() })
-            tokens.append(settings.observe(.appearanceScanlines) { [weak self] _ in self?.refresh() })
-            tokens.append(settings.observe(.appearanceRipple) { [weak self] _ in self?.refresh() })
-            tokens.append(settings.observe(.appearanceBreathing) { [weak self] _ in self?.refresh() })
-        }
         if observeSystem {
             workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
@@ -144,7 +117,6 @@ public struct HUDRendering: Sendable, Equatable {
         let next = compute()
         guard next != rendering else { return }
         rendering = next
-        if settings != nil { FloatingPanel.defaultChrome = next.style == .hud ? .hud : .system }
         observers.all.forEach { $0(next) }
     }
 
@@ -153,13 +125,7 @@ public struct HUDRendering: Sendable, Equatable {
     }
 
     private func compute() -> HUDRendering {
-        HUDRendering(style: settings?.get(.appearanceStyle) ?? .hud,
-                     accessibility: readFlags(),
-                     glowSetting: settings?.get(.appearanceGlow) ?? true,
-                     gridSetting: settings?.get(.appearanceGrid) ?? true,
-                     scanlinesSetting: settings?.get(.appearanceScanlines) ?? true,
-                     rippleSetting: settings?.get(.appearanceRipple) ?? true,
-                     breathingSetting: settings?.get(.appearanceBreathing) ?? true)
+        HUDRendering(accessibility: readFlags())
     }
 }
 

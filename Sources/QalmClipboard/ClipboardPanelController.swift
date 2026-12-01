@@ -36,7 +36,7 @@ import SwiftUI
         model.onChoose = { [weak self] item, key in self?.choose(item, key: key) }
         let panel = self.panel ?? makePanel()
         panel.onKey = { [weak model] key in model?.handle(key) }
-        panel.setContent(ClipboardPanelView(model: model, hud: context.hud))
+        panel.setContent(ClipboardPanelView(model: model))
         self.model = model
         self.panel = panel
         panel.show(.nearMouse)

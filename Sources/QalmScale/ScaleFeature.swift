@@ -138,7 +138,7 @@ import SwiftUI
             copy: { [weak self] text in self?.copy(text) },
             close: { [weak self] in self?.close() },
             zoneCenter: { [weak self] center in self?.placeUnderPointer(zoneCenter: center) })
-        panel.setContent(ScalePanelView(session: session, actions: actions).hudEnvironment(context.hud))
+        panel.setContent(ScalePanelView(session: session, actions: actions))
         panel.onClose = { [weak self] in self?.panelClosed() }
         self.panel = panel
         // A first guess from the fixed layout; the zone reports its real centre once laid out.

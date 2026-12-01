@@ -227,13 +227,8 @@ import SwiftUI
         panel.closesOnEscape = true
         panel.onClose = { [weak self] in self?.didClose() }
 
-        let effect = NSVisualEffectView()
-        effect.material = .popover
-        effect.blendingMode = .behindWindow
-        effect.state = .active
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = 14
-        effect.layer?.masksToBounds = true
+        // The field and the results sit in one plain view; that view goes inside the glass.
+        let effect = NSView()
 
         let field = NSTextField()
         field.isBordered = false
@@ -262,7 +257,8 @@ import SwiftUI
             host.topAnchor.constraint(equalTo: effect.topAnchor, constant: CommandBarLayout.fieldHeight),
             host.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
         ])
-        panel.contentView = effect
+        panel.contentView = GlassBackground.make(containing: effect)
+        panel.invalidateShadow()
         self.panel = panel
         self.field = field
         return panel

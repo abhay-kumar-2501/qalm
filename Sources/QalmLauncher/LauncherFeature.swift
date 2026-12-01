@@ -100,8 +100,7 @@ import SwiftUI
         AnyView(LauncherSettingsView(store: store, windows: windows, settings: context.settings,
                                      catalog: scripts.catalog,
                                      scriptsFolder: ScriptCatalog.defaultFolder(in: context.settingsDirectory),
-                                     history: calcHistory)
-            .hudEnvironment(context.hud))
+                                     history: calcHistory))
     }
 
     public func menuItems() -> [NSMenuItem] { [] }

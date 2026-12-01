@@ -24,7 +24,6 @@ import SwiftUI
         let root = V2NoticeView(model: CheatSheetModel(hotkeys: env.context.hotkeys, showsChanges: true),
                                 keepV1: { [weak self] in self?.keepV1() },
                                 done: { [weak self] in self?.close() })
-            .hudEnvironment(env.context.hud)
         present(title: "What changed in qalm v2", content: NSHostingView(rootView: root),
                 size: NSSize(width: V2NoticeView.size.width, height: V2NoticeView.size.height))
     }
@@ -45,35 +44,37 @@ struct V2NoticeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: HUDMetrics.cardGap) {
-                    HStack(spacing: HUDMetrics.grid * 2) {
-                        HUDBrandMark(size: 24)
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 16) {
+                        Image(nsImage: NSApp.applicationIconImage)
+                            .resizable()
+                            .frame(width: 48, height: 48)
+                            .accessibilityHidden(true)
                         Text("One rule for every shortcut")
-                            .font(HUDFont.display)
-                            .tracking(HUDFont.displayTracking)
-                            .foregroundStyle(HUDColor.textPrimary)
+                            .font(.largeTitle)
                     }
                     Text("qalm's shortcuts now share one prefix: hold ⌃⌥ and press one key. Keys you set yourself are kept. Where a key moved, its row says what it was; actions that lost their key are listed at the end and are still in the command bar.")
-                        .font(HUDFont.prose)
-                        .foregroundStyle(HUDColor.textSecondary)
+                        .font(.body)
+                        .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     CheatSheetView(model: model, columns: 1)
                 }
-                .padding(HUDMetrics.panelMargin * 1.5)
+                .padding(24)
             }
             Divider()
-            HStack(alignment: .center, spacing: HUDMetrics.cardGap) {
+            HStack(alignment: .center, spacing: 12) {
                 Text("Keep my v1 shortcuts puts every v1 key back. ⌃⌥D then stays First Third, so the telemetry dashboard has no shortcut; open it from the menu bar or the command bar.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                Button("Keep my v1 shortcuts", action: keepV1)
-                Button("Use the new shortcuts", action: done).keyboardShortcut(.defaultAction)
+                Button("Keep my v1 shortcuts", action: keepV1).buttonStyle(.bordered)
+                Button("Use the new shortcuts", action: done)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
             }
             .padding(14)
         }
         .frame(width: Self.size.width, height: Self.size.height)
-        .background(HUDColor.canvas)
     }
 }

@@ -52,7 +52,10 @@ import UserNotifications
             atPath: context.settingsDirectory.appendingPathComponent("settings.json").path)
 
         // Autopilot settings stored under their earlier names or shapes.
-        if let store = context.settings as? SettingsStore { AutopilotSettingsMigration.run(on: store) }
+        if let store = context.settings as? SettingsStore {
+            AutopilotSettingsMigration.run(on: store)
+            AppearanceSettingsMigration.run(on: store)   // the qalm/System style and motion switches are gone
+        }
 
         // v1 -> v2 bindings (spec 2.8), before any feature declares a hotkey.
         let migration = HotkeyMigration.migrateIfNeeded(
@@ -211,13 +214,23 @@ import UserNotifications
 
     private var conflictCount: Int { env?.center?.conflicts.count ?? 0 }
 
-    /// The ripple mark as a template image (BRAND.md 8); a conflict adds the 4 pt `caution` dot
-    /// (spec 5.8), and the description and tooltip say so.
+    /// The status item's glyph: the SF Symbol closest to the ripple mark (a drop inside a ring),
+    /// a template image at the standard menu bar size that macOS tints for every state.
+    static func statusItemImage() -> NSImage {
+        let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+        let image = NSImage(systemSymbolName: "smallcircle.filled.circle", accessibilityDescription: "qalm")?
+            .withSymbolConfiguration(config) ?? NSImage(size: NSSize(width: 18, height: 18))
+        image.isTemplate = true
+        return image
+    }
+
+    /// The template glyph; a conflict adds the 4 pt orange caution dot (spec 5.8), and the
+    /// description and tooltip say so.
     private func updateStatusIcon() {
         guard let button = statusItem?.button else { return }
         let count = conflictCount
         let conflicted = count > 0
-        let image = HUDBrandMark.menuBarTemplateImage()
+        let image = Self.statusItemImage()
         image.accessibilityDescription = conflicted ? "qalm, \(count) shortcut conflict\(count == 1 ? "" : "s")" : "qalm"
         button.image = image
         button.setAccessibilityLabel(image.accessibilityDescription)
@@ -304,7 +317,7 @@ import UserNotifications
     }
 }
 
-/// The status item's conflict badge (spec 5.8): a 4 pt dot in `caution`, beside the template mark,
+/// The status item's conflict badge (spec 5.8): a 4 pt system orange dot, beside the template mark,
 /// so the mark itself stays a template that macOS tints for every menu bar state.
 @MainActor final class StatusBadgeView: NSView {
     static let diameter: CGFloat = 4
@@ -326,7 +339,7 @@ import UserNotifications
 
     override func updateLayer() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = HUDColor.nsColor(\.caution).cgColor
+            layer?.backgroundColor = NSColor.systemOrange.cgColor
         }
     }
 

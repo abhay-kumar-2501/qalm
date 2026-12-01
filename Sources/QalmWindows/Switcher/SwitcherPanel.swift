@@ -6,25 +6,21 @@ import SwiftUI
 /// it installs a *local* event monitor (events for qalm' own windows only) for `keyDown` and
 /// `flagsChanged`; the monitor is removed when the panel hides.
 @MainActor final class SwitcherPanelPresenter: SwitcherPresenting {
-    static var width: CGFloat { HUDMetrics.grid * 70 }
-    static var rowHeight: CGFloat { HUDMetrics.grid * 5 }
-    /// The filter field under the HUD header.
-    static var filterHeight: CGFloat { HUDMetrics.grid * 5 }
-    /// Header strip, filter field, row padding and the footer status line.
-    static var chromeHeight: CGFloat {
-        HUDHeader.height + filterHeight + HUDMetrics.grid + HUDMetrics.statusLineHeight
-    }
+    static var width: CGFloat { 560 }
+    static var rowHeight: CGFloat { 36 }
+    /// The filter field under the panel header.
+    static var filterHeight: CGFloat { 36 }
+    /// Header strip, filter field, row padding and the footer.
+    static var chromeHeight: CGFloat { 44 + filterHeight + 8 + 28 }
     static let maxVisibleRows = 10
 
     private var panel: FloatingPanel?
     private var monitor: Any?
     private var callbacks: SwitcherCallbacks?
     private var icons: [pid_t: NSImage] = [:]
-    private let hud: HUDEnvironment?
 
-    init(hud: HUDEnvironment? = nil) {
-        self.hud = hud
-    }
+    /// The environment parameter is kept for the feature's call site; native views need none.
+    init(hud: HUDEnvironment? = nil) {}
 
     func show(_ model: SwitcherViewModel, callbacks: SwitcherCallbacks) {
         self.callbacks = callbacks
@@ -38,11 +34,7 @@ import SwiftUI
         panel.onClose = { [weak self] in self?.panelDidClose() }
         let view = SwitcherView(model: model, icon: { [weak self] pid in self?.icon(for: pid) },
                                 onClick: { id in callbacks.clicked(id) })
-        if let hud {
-            panel.setContent(view.hudEnvironment(hud))
-        } else {
-            panel.setContent(view)
-        }
+        panel.setContent(view)
         panel.setContentSize(size)
         installMonitor()
         panel.show(.centeredOnMouseScreen)
@@ -122,26 +114,25 @@ import SwiftUI
     }
 }
 
-/// The switcher in the HUD kit: a `HUDPanel` with a filter field, one row per window (app icon,
-/// window title, app name) and key hints in the footer. The selected row sits on `raised` with an
-/// accent edge. No thumbnails in the MVP.
+/// The switcher: a `NativePanel` with a filter field, one row per window (app icon, window
+/// title, app name) and key hints in the footer. The selected row uses the accent selection
+/// background. No thumbnails in the MVP.
 struct SwitcherView: View {
     let model: SwitcherViewModel
     let icon: @MainActor (pid_t) -> NSImage?
     let onClick: @MainActor (SwitcherRow.ID) -> Void
-    @Environment(\.hudRendering) private var rendering
 
     var body: some View {
-        HUDPanel(title: "Windows", captions: [countCaption],
-                 status: HUDStatusLine(context: "TYPE TO FILTER", keyHints: Self.keyHints)) {
+        NativePanel(title: "Windows", captions: [countCaption],
+                    footer: PanelFooter(context: "Type to filter", keyHints: Self.keyHints)) {
             VStack(alignment: .leading, spacing: 0) {
                 filterField
                 if let session = model.session {
                     if session.visible.isEmpty {
                         Text("No matching windows")
-                            .font(HUDFont.body)
-                            .foregroundStyle(HUDColor.secondaryText(rendering.accessibility))
-                            .padding(HUDMetrics.cardPadding)
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                            .padding(NativeMetrics.padding)
                     } else {
                         rows(session)
                     }
@@ -151,14 +142,14 @@ struct SwitcherView: View {
     }
 
     static let keyHints = [
-        HUDKeyHint(keys: ["⇥"], action: "next"),
-        HUDKeyHint(keys: ["↩"], action: "switch"),
-        HUDKeyHint(keys: ["⎋"], action: "cancel"),
+        KeyHint(keys: ["⇥"], action: "Next"),
+        KeyHint(keys: ["↩"], action: "Switch"),
+        KeyHint(keys: ["⎋"], action: "Cancel"),
     ]
 
     private var countCaption: String {
         let count = model.session?.rows.count ?? 0
-        return "\(count) \(count == 1 ? "WINDOW" : "WINDOWS")"
+        return "\(count) \(count == 1 ? "window" : "windows")"
     }
 
     private func rows(_ session: SwitcherSession) -> some View {
@@ -171,7 +162,8 @@ struct SwitcherView: View {
                             .onTapGesture { onClick(row.id) }
                     }
                 }
-                .padding(.vertical, HUDMetrics.grid / 2)
+                .padding(.vertical, 4)
+                .padding(.horizontal, 6)
             }
             .onChange(of: session.selected?.id) { _, id in
                 if let id { proxy.scrollTo(id) }
@@ -180,58 +172,47 @@ struct SwitcherView: View {
     }
 
     private var filterField: some View {
-        let a11y = rendering.accessibility
         let filter = model.session?.filter ?? ""
-        return HStack(spacing: HUDMetrics.grid) {
-            Image(systemName: "macwindow.on.rectangle").foregroundStyle(HUDColor.secondaryText(a11y))
+        return HStack(spacing: 8) {
+            Image(systemName: "macwindow.on.rectangle").foregroundStyle(.secondary)
             Text(filter.isEmpty ? "Type to filter windows" : filter)
-                .font(HUDFont.body)
-                .foregroundStyle(filter.isEmpty ? HUDColor.textTertiary : HUDColor.textPrimary)
+                .font(.body)
+                .foregroundStyle(filter.isEmpty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
                 .lineLimit(1)
             Spacer()
         }
-        .padding(.horizontal, HUDMetrics.cardPadding)
+        .padding(.horizontal, NativeMetrics.padding + 4)
         .frame(height: SwitcherPanelPresenter.filterHeight)
-        .background(HUDColor.inset)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(HUDColor.divider(a11y)).frame(height: HUDMetrics.hairline)
-        }
+        .overlay(alignment: .bottom) { Divider() }
     }
 
     private func rowView(_ row: SwitcherRow, selected: Bool) -> some View {
-        let a11y = rendering.accessibility
-        let shape = RoundedRectangle(cornerRadius: HUDMetrics.radiusCard, style: .continuous)
-        return HStack(spacing: HUDMetrics.grid + 2) {
+        HStack(spacing: 10) {
             if let image = icon(row.pid) {
                 Image(nsImage: image).resizable()
-                    .frame(width: HUDMetrics.grid * 3, height: HUDMetrics.grid * 3)
+                    .frame(width: 24, height: 24)
             } else {
                 Image(systemName: "macwindow")
-                    .foregroundStyle(HUDColor.secondaryText(a11y))
-                    .frame(width: HUDMetrics.grid * 3, height: HUDMetrics.grid * 3)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
             }
             Text(row.title)
-                .font(HUDFont.body)
-                .foregroundStyle(HUDColor.textPrimary)
+                .font(.body)
+                .foregroundStyle(.primary)
                 .lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: HUDMetrics.grid)
+            Spacer(minLength: 8)
             if row.isMinimized {
                 Image(systemName: "arrow.down.right.and.arrow.up.left")
-                    .foregroundStyle(HUDColor.secondaryText(a11y))
+                    .foregroundStyle(.secondary)
                     .accessibilityLabel("Minimized")
             }
             Text(row.appName)
-                .font(HUDFont.micro)
-                .foregroundStyle(HUDColor.secondaryText(a11y))
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-        .padding(.horizontal, HUDMetrics.cardPadding)
+        .nativeRow(selected: selected)
         .frame(height: SwitcherPanelPresenter.rowHeight)
-        .background { if selected { shape.fill(HUDColor.raised) } }
-        .overlay {
-            if selected { shape.strokeBorder(HUDColor.accent, lineWidth: HUDMetrics.hairline) }
-        }
-        .padding(.horizontal, HUDMetrics.grid - 2)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? .isSelected : [])

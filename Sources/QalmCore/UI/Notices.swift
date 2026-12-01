@@ -114,9 +114,9 @@ public struct Notice: Sendable, Identifiable {
         panel.closesOnResignKey = false
         panel.becomesKeyOnlyIfNeeded = true
         let id = notice.id
-        panel.setContent(NoticeView(notice: notice) { [weak self] in self?.dismiss(id: id) }, chrome: .hud)
+        panel.setContent(NoticeView(notice: notice) { [weak self] in self?.dismiss(id: id) })
         panel.onClose = { [weak self] in self?.panels.removeValue(forKey: id) }
-        if let host = panel.contentView?.subviews.last {
+        if let host = panel.hostingView {
             let fitting = host.fittingSize
             if fitting.height > 0 { panel.setContentSize(NSSize(width: 360, height: fitting.height)) }
         }
@@ -130,26 +130,23 @@ public struct Notice: Sendable, Identifiable {
     }
 }
 
-/// The notice panel's content: title, message, buttons. Kept simple here; the lead's HUD pass
-/// restyles it with the shared components.
+/// The notice panel's content: title, message, buttons, in the system font and colours.
 struct NoticeView: View {
     let notice: Notice
     let dismiss: @MainActor () -> Void
-    @Environment(\.hudRendering) private var rendering
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: notice.symbol).foregroundStyle(HUDColor.caution)
-                Text(HUDFormat.label(notice.title))
-                    .font(HUDFont.label).tracking(HUDFont.labelTracking)
-                    .foregroundStyle(HUDColor.textPrimary)
+                Image(systemName: notice.symbol).foregroundStyle(.orange)
+                Text(notice.title)
+                    .font(.headline)
                 Spacer()
                 Button { dismiss() } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain).foregroundStyle(HUDColor.textTertiary)
+                    .buttonStyle(.borderless).foregroundStyle(.secondary)
                     .accessibilityLabel("Close")
             }
-            Text(notice.message).font(HUDFont.prose).foregroundStyle(HUDColor.secondaryText(rendering.accessibility))
+            Text(notice.message).font(.body).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !notice.actions.isEmpty {
                 HStack {
@@ -164,7 +161,7 @@ struct NoticeView: View {
                 }
             }
         }
-        .padding(HUDMetrics.cardPadding + 4)
+        .padding(16)
         .frame(width: 360)
     }
 }

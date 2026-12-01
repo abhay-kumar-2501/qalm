@@ -12,7 +12,7 @@ struct SettingsRoot: View {
 
     static let size = CGSize(width: 820, height: 580)
 
-    /// Features in sidebar order after General, Appearance, Shortcuts and Claude.
+    /// Features in sidebar order after General, Shortcuts and Claude.
     private static let featureOrder: [FeatureID] = [
         .launcher, .windows, .clipboard, .island, .telemetry, .sensors, .scale, .capture, .control, .time,
         .autopilot, .automations,
@@ -25,7 +25,7 @@ struct SettingsRoot: View {
     /// (Telemetry always, for the shell's history switch). A feature whose pane arrives later
     /// (for example Island & Menu Bar, Time) appears as soon as its module returns a view.
     private var panes: [SettingsTab] {
-        var list: [SettingsTab] = [.general, .appearance, .shortcuts, .claude]
+        var list: [SettingsTab] = [.general, .shortcuts, .claude]
         for id in Self.featureOrder where featureViews[id] != nil || id == .telemetry {
             list.append(.feature(id))
         }
@@ -34,26 +34,28 @@ struct SettingsRoot: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        NavigationSplitView {
             List(selection: Binding<SettingsTab?>(get: { nav.tab }, set: { if let tab = $0 { nav.tab = tab } })) {
                 ForEach(panes, id: \.self) { pane in
                     Label(pane.title, systemImage: pane.symbolName).tag(pane)
                 }
             }
             .listStyle(.sidebar)
-            .frame(width: 200)
-            Divider()
+            .navigationSplitViewColumnWidth(200)
+            .toolbar(removing: .sidebarToggle)
+        } detail: {
             detail(nav.tab)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .id(nav.tab)
+                .navigationTitle(nav.tab.title)
         }
+        .navigationSplitViewStyle(.balanced)
         .frame(width: Self.size.width, height: Self.size.height)
     }
 
     @ViewBuilder private func detail(_ pane: SettingsTab) -> some View {
         switch pane {
         case .general: GeneralPane(env: env, permissions: permissions, loginItem: loginItem)
-        case .appearance: AppearancePane(env: env)
         case .shortcuts: ShortcutsPane(env: env, model: shortcuts)
         case .claude: ClaudePane(env: env, permissions: permissions, featureView: featureViews[.claude])
         case .about: AboutPane(dataDirectory: env.context.settingsDirectory)
@@ -78,7 +80,6 @@ extension SettingsPane {
     var title: String {
         switch self {
         case .general: "General"
-        case .appearance: "Appearance"
         case .shortcuts: "Shortcuts"
         case .about: "About"
         default: feature?.displayName ?? rawValue.capitalized
@@ -88,7 +89,6 @@ extension SettingsPane {
     var symbolName: String {
         switch self {
         case .general: "gearshape"
-        case .appearance: "paintpalette"
         case .shortcuts: "keyboard"
         case .about: "info.circle"
         default: feature?.symbolName ?? "square"
@@ -123,6 +123,10 @@ struct GeneralPane: View {
         Form {
             Section("Startup") {
                 LoginItemToggle(model: loginItem)
+            }
+            Section("Feedback") {
+                SettingToggle(title: "Trackpad haptics", detail: "Only for your own actions, such as a snap or a tare.",
+                              key: .appearanceHaptics, settings: env.context.settings)
             }
             Section("Features") {
                 ForEach(FeatureID.allCases, id: \.self) { id in
@@ -253,95 +257,6 @@ struct ClaudePane: View {
             }
         }
         .formStyle(.grouped)
-    }
-}
-
-/// Settings > Appearance (spec 5.5, 5.8, 11.1): the style, the motion and feedback switches, and
-/// a live preview card in light and dark.
-struct AppearancePane: View {
-    let env: ShellEnvironment
-    @State private var style: AppearanceStyle
-
-    init(env: ShellEnvironment) {
-        self.env = env
-        _style = State(initialValue: env.context.settings.get(.appearanceStyle))
-    }
-
-    var body: some View {
-        Form {
-            Section("Style") {
-                Picker("Panels", selection: Binding(get: { style }, set: { style = $0; env.context.settings.set(.appearanceStyle, $0) })) {
-                    Text("qalm: calm and frosted, follows light and dark").tag(AppearanceStyle.hud)
-                    Text("System: the plain macOS material of qalm v1").tag(AppearanceStyle.system)
-                }
-                .pickerStyle(.radioGroup)
-                Text("Panels opened from now on use the new style; open ones change the next time they open.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section("Motion and feedback") {
-                SettingToggle(title: "Ripples", detail: "A ring leaves the point of an action or a new event, once. Never shown with Reduce Motion.",
-                              key: .appearanceRipple, settings: env.context.settings)
-                SettingToggle(title: "Breathing", detail: "Something running or waiting for you breathes a few times, then rests. Never shown with Reduce Motion.",
-                              key: .appearanceBreathing, settings: env.context.settings)
-                SettingToggle(title: "Trackpad haptics", detail: "Only for your own actions, such as a snap or a tare.",
-                              key: .appearanceHaptics, settings: env.context.settings)
-                SettingToggle(title: "Sounds", detail: "Three soft synthesised sounds. Off by default.",
-                              key: .appearanceSound, settings: env.context.settings)
-            }
-            Section("Preview") {
-                HStack(spacing: HUDMetrics.cardGap) {
-                    AppearancePreviewCard(style: style).environment(\.colorScheme, .light)
-                    AppearancePreviewCard(style: style).environment(\.colorScheme, .dark)
-                }
-                .hudEnvironment(env.context.hud)
-                Text("Light and dark: qalm follows the system appearance. Reduce Motion, Increase Contrast and Reduce Transparency in System Settings › Accessibility › Display apply as well.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .formStyle(.grouped)
-    }
-}
-
-/// A small panel drawn with the live tokens, so the preview is the real thing.
-struct AppearancePreviewCard: View {
-    let style: AppearanceStyle
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.hudRendering) private var rendering
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: HUDMetrics.radiusPanel, style: .continuous)
-        VStack(alignment: .leading, spacing: HUDMetrics.grid * 2) {
-            HUDHeader(title: scheme == .dark ? "Dark" : "Light", stateChip: .system(.normal))
-            HStack(spacing: HUDMetrics.cardGap) {
-                HUDReadout(label: "CPU", value: "12", unit: "%", spokenUnit: "percent")
-                HUDReadout(label: "Power", value: "8.4", unit: "W", spokenUnit: "watts")
-                HUDReadout(label: "SoC", value: "61", unit: "°C", spokenUnit: "degrees Celsius", state: .caution)
-            }
-            .padding(.horizontal, HUDMetrics.cardPadding)
-            HUDBarGauge(level: 0.62, label: "Memory")
-                .padding(.horizontal, HUDMetrics.cardPadding)
-            HStack(spacing: 4) {
-                HUDKeycap("⌃", compact: true)
-                HUDKeycap("⌥", compact: true)
-                HUDKeycap("D", compact: true)
-                Text("dashboard").font(HUDFont.micro).foregroundStyle(HUDColor.textTertiary)
-            }
-            .padding(.horizontal, HUDMetrics.cardPadding)
-            .padding(.bottom, HUDMetrics.cardPadding)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            if style == .system || rendering.opaqueBackground {
-                shape.fill(style == .system ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(HUDColor.panel))
-            } else {
-                shape.fill(HUDColor.canvas)
-                shape.fill(HUDColor.panel.opacity(scheme == .dark ? HUDMetrics.panelBackgroundOpacityDark : HUDMetrics.panelBackgroundOpacity))
-            }
-        }
-        .overlay(shape.strokeBorder(rendering.accessibility.increaseContrast ? HUDColor.hcLine : HUDColor.hairline,
-                                    lineWidth: HUDMetrics.hairline))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Preview, \(scheme == .dark ? "dark" : "light") appearance")
     }
 }
 

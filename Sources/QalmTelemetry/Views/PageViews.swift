@@ -7,12 +7,11 @@ private let minimumCardWidth: CGFloat = 188
 /// metrics present in the catalogue; with none it says why (spec 7.2).
 struct PageView: View {
     @Bindable var model: TelemetryModel
-    @Environment(\.hudRendering) private var rendering
 
     var body: some View {
         let sections = model.sections
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 12) {
                 if model.page == .overview && !model.isFiltering {
                     OverviewView(model: model)
                 } else {
@@ -26,10 +25,10 @@ struct PageView: View {
                     }
                 }
             }
-            .padding(HUDMetrics.cardPadding)
+            .padding(NativeMetrics.padding)
         }
         .onGeometryChange(for: Int.self) { proxy in
-            max(1, Int((proxy.size.width - 2 * HUDMetrics.cardPadding + 8) / (minimumCardWidth + 8)))
+            max(1, Int((proxy.size.width - 2 * NativeMetrics.padding + 8) / (minimumCardWidth + 8)))
         } action: { model.columns = $0 }
     }
 
@@ -53,14 +52,14 @@ struct EmptyPageNote: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if model.isFiltering {
-                Text("No metric matches \"\(model.filter)\".").font(HUDFont.prose).foregroundStyle(HUDColor.textSecondary)
+                Text("No metric matches \"\(model.filter)\".").font(.body).foregroundStyle(.secondary)
             } else if model.catalog.isEmpty {
-                Text("Sensors are off, so there is nothing to show.").font(HUDFont.prose).foregroundStyle(HUDColor.textSecondary)
-                Button("Open Sensor settings") { model.openSensorSettings() }.buttonStyle(.hudSecondary)
+                Text("Sensors are off, so there is nothing to show.").font(.body).foregroundStyle(.secondary)
+                Button("Open Sensor settings") { model.openSensorSettings() }.buttonStyle(.bordered)
             } else {
                 Text("Undocumented sensors are off, or this Mac has none for this page.")
-                    .font(HUDFont.prose).foregroundStyle(HUDColor.textSecondary)
-                Button("Open Sensor settings") { model.openSensorSettings() }.buttonStyle(.hudSecondary)
+                    .font(.body).foregroundStyle(.secondary)
+                Button("Open Sensor settings") { model.openSensorSettings() }.buttonStyle(.bordered)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -148,13 +147,13 @@ struct OverviewTrendCard: View {
             label: label, value: model.text, unit: "", state: model.state), onSelect: onSelect) {
             VStack(alignment: .leading, spacing: 8) {
                 if case .number(let v)? = model.reading?.value {
-                    HUDReadout(v, descriptor: d, label: label, signed: MetricPresentation.isSigned(d), state: model.state)
+                    ValueReadout(v, descriptor: d, label: label, signed: MetricPresentation.isSigned(d), state: model.state)
                 } else {
-                    HUDReadout(label: label, value: model.text, unit: "")
+                    ValueReadout(label: label, value: model.text)
                 }
                 if model.hasTrend {
-                    HUDSparkline(samples: model.samples, secondary: secondary?.samples ?? [], unit: d.unit,
-                                 fractionDigits: d.fractionDigits, label: "\(label) trend")
+                    TrendChart(samples: model.samples, secondary: secondary?.samples ?? [], unit: d.unit,
+                               fractionDigits: d.fractionDigits, label: "\(label) trend")
                         .frame(height: 64)
                 }
             }
@@ -176,10 +175,10 @@ struct BalanceCard: View {
             unit: HUDAccessibilityText.spokenUnit(d.unit), state: nil) + (value >= 0 ? ", charging" : ", discharging"),
                    onSelect: onSelect) {
             VStack(alignment: .leading, spacing: 10) {
-                HUDReadout(label: "Battery power", value: model.reading?.value.number == nil ? "--" : HUDReadout.split(model.text).value,
+                ValueReadout(label: "Battery power", value: model.reading?.value.number == nil ? "--" : ValueReadout.split(model.text).value,
                            unit: d.unit.symbol, spokenUnit: HUDAccessibilityText.spokenUnit(d.unit))
                 BalanceGauge(value: value, halfRange: BalanceGeometry.halfRange(value: value, range: d.range), unit: d.unit,
-                             positiveWord: "CHARGING", negativeWord: "DISCHARGING", fractionDigits: d.fractionDigits)
+                             positiveWord: "Charging", negativeWord: "Discharging", fractionDigits: d.fractionDigits)
             }
         }
     }
@@ -215,9 +214,9 @@ struct PowerFlowCard: View {
                 ForEach(rows, id: \.1) { label, id in
                     if let metric = model.sampler.model(for: id) {
                         HStack {
-                            Text(label).font(HUDFont.body).foregroundStyle(HUDColor.textSecondary)
+                            Text(label).font(.body).foregroundStyle(.secondary)
                             Spacer()
-                            Text(metric.text).font(HUDFont.value).monospacedDigit().foregroundStyle(HUDColor.textPrimary)
+                            Text(metric.text).font(.body).monospacedDigit().foregroundStyle(.primary)
                         }
                         .accessibilityElement(children: .combine)
                     }
@@ -238,11 +237,11 @@ struct ThermalHero: View {
             }
             PanelCard(title: "Cooling") {
                 HStack(spacing: 8) {
-                    HUDChip("Passive", tint: .accent)
-                    HUDChip("No fan", tint: .primary)
+                    TagLabel("Passive", tint: .accent)
+                    TagLabel("No fan")
                 }
                 Text("This Mac cools itself without a fan, so heat shows up first as slower clocks under sustained load.")
-                    .font(HUDFont.prose).foregroundStyle(HUDColor.textSecondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -257,7 +256,7 @@ struct ComputeHero: View {
                 VectorBars(values: values, range: 0...100)
                     .frame(height: 72)
                 Text("\(values.count) cores, \(Int((values.reduce(0, +) / Double(max(values.count, 1))).rounded()))% on average")
-                    .font(HUDFont.micro).foregroundStyle(HUDColor.textTertiary)
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -267,10 +266,10 @@ struct MemoryHero: View {
     var model: TelemetryModel
 
     var body: some View {
-        // Series colours in their fixed order (BRAND.md 10.8); state colours stay for states.
+        // Series colours in their fixed order: accent, indigo, teal, gray; state colours stay for states.
         let parts: [(String, MetricID, Color?)] = [
-            ("App", "memory.app", HUDColor.accent), ("Wired", "memory.wired", HUDColor.dusk),
-            ("Compressed", "memory.compressed", HUDColor.muted), ("Cached", "memory.cached", HUDColor.muted.opacity(0.45)),
+            ("App", "memory.app", Color.accentColor), ("Wired", "memory.wired", Color.indigo),
+            ("Compressed", "memory.compressed", Color.teal), ("Cached", "memory.cached", Color.gray),
             ("Free", "memory.free", nil),
         ]
         let present = parts.compactMap { label, id, color -> SegmentedBar.Part? in
@@ -292,9 +291,9 @@ struct StorageHero: View {
         if let total, let free, total > 0 {
             let used = min(max(1 - free / total, 0), 1)
             PanelCard(title: "Capacity") {
-                HUDBarGauge(level: used, tint: used > 0.9 ? .caution : .accent, label: "Storage used")
+                LevelGauge(level: used, color: used > 0.9 ? .orange : .accentColor, label: "Storage used")
                 Text("\(Int((used * 100).rounded()))% used, \(HUDFormat.value(free, unit: .bytes)) free of \(HUDFormat.value(total, unit: .bytes))")
-                    .font(HUDFont.body).foregroundStyle(HUDColor.textSecondary)
+                    .font(.body).foregroundStyle(.secondary)
             }
         }
     }

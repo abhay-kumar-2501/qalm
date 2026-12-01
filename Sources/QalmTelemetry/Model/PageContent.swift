@@ -101,25 +101,25 @@ public struct AnnunciatorLamp: Sendable, Identifiable, Equatable {
         func truthy(_ id: MetricID) -> Bool { reading(id).map { MetricPresentation.isTruthy($0.value) } ?? false }
 
         return [
-            lamp("lowBatt", "LOW BATT", ["battery.percent", "battery.isCharging"]) {
+            lamp("lowBatt", "Low battery", ["battery.percent", "battery.isCharging"]) {
                 guard let percent = reading("battery.percent")?.value.number, !truthy("battery.isCharging") else { return nil }
                 return percent <= 10 ? .warning : percent <= 20 ? .caution : nil
             },
-            lamp("thermal", "THERMAL", ["thermal.state"]) {
+            lamp("thermal", "Thermal", ["thermal.state"]) {
                 guard let value = reading("thermal.state")?.value else { return nil }
                 return level(of: value, words: [("critical", .warning), ("serious", .warning), ("fair", .caution)],
                              numbers: [(2, .warning), (1, .caution)])
             },
-            lamp("memPress", "MEM PRESS", ["memory.pressureLevel"]) {
+            lamp("memPress", "Memory pressure", ["memory.pressureLevel"]) {
                 guard let value = reading("memory.pressureLevel")?.value else { return nil }
                 return level(of: value, words: [("critical", .warning), ("urgent", .warning), ("warn", .caution)],
                              numbers: [(4, .warning), (2, .caution)])
             },
             lamp("vpn", "VPN", ["network.vpn"]) { truthy("network.vpn") ? .normal : nil },
-            lamp("micLive", "MIC LIVE", ["audio.input.inUse"]) { truthy("audio.input.inUse") ? .caution : nil },
-            lamp("camLive", "CAM LIVE", ["camera.inUse"]) { truthy("camera.inUse") ? .caution : nil },
-            lamp("lowPwr", "LOW PWR", ["power.lowPowerMode"]) { truthy("power.lowPowerMode") ? .caution : nil },
-            lamp("awake", "AWAKE", ["power.assertions"]) { truthy("power.assertions") ? .normal : nil },
+            lamp("micLive", "Microphone in use", ["audio.input.inUse"]) { truthy("audio.input.inUse") ? .caution : nil },
+            lamp("camLive", "Camera in use", ["camera.inUse"]) { truthy("camera.inUse") ? .caution : nil },
+            lamp("lowPwr", "Low Power Mode", ["power.lowPowerMode"]) { truthy("power.lowPowerMode") ? .caution : nil },
+            lamp("awake", "Kept awake", ["power.assertions"]) { truthy("power.assertions") ? .normal : nil },
         ].compactMap { $0 }
     }
 

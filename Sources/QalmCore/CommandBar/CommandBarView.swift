@@ -33,25 +33,22 @@ struct CommandBarResultsView: View {
     }
 }
 
-/// The empty query's footer line: `⌃⌥ +  Space  A  V  Tab  D …` in keycaps (spec 2.7, 5.8).
+/// The empty query's footer line: `⌃⌥ +  Space  A  V  Tab  D …` as shortcut text (spec 2.7).
 struct CommandBarPrefixStrip: View {
     let keys: [String]
 
     var body: some View {
-        HStack(spacing: 4) {
-            HUDKeycap("⌃", compact: true)
-            HUDKeycap("⌥", compact: true)
-            Text("+")
-                .font(HUDFont.micro)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 2)
-            ForEach(keys, id: \.self) { HUDKeycap($0, compact: true) }
+        HStack(spacing: 10) {
+            Text("⌃⌥ +")
+            ForEach(keys, id: \.self) { Text($0) }
             Spacer(minLength: 0)
         }
+        .font(.callout)
+        .foregroundStyle(.secondary)
         .padding(.horizontal, 18)
         .frame(height: CommandBarLayout.footerHeight)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Hold Control and Option, then press " + keys.map(HUDKeycap.spoken).joined(separator: ", "))
+        .accessibilityLabel("Hold Control and Option, then press " + keys.map(ShortcutText.spoken).joined(separator: ", "))
     }
 }
 
@@ -66,12 +63,12 @@ struct CommandBarRow: View {
                 .frame(width: 26, height: 26)
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.title)
-                    .font(.system(size: 14))
+                    .font(.body)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if let subtitle = item.subtitle {
                     Text(subtitle)
-                        .font(.system(size: 11))
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -80,14 +77,14 @@ struct CommandBarRow: View {
             Spacer(minLength: 8)
             if index < 9 {
                 Text("⌘\(index + 1)")
-                    .font(.system(size: 11, design: .rounded))
+                    .font(.callout)
                     .foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 10)
         .frame(height: CommandBarLayout.rowHeight)
         .background(
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(selected ? Color.accentColor.opacity(0.25) : Color.clear))
     }
 }
@@ -99,7 +96,7 @@ struct CommandIconView: View {
         switch icon {
         case .symbol(let name):
             Image(systemName: name)
-                .font(.system(size: 16))
+                .font(.title3)
                 .foregroundStyle(.secondary)
         case .fileIcon(let url):
             Image(nsImage: IconCache.shared.icon(forFile: url))

@@ -43,7 +43,7 @@ import SwiftUI
         isRunning = false
     }
 
-    /// "EXIT 0 · 1.24 S", with "· TRUNCATED AT 1 MB" when output was dropped.
+    /// "Exit 0 · 1.24 s", with "· output truncated at 1 MB" when output was dropped.
     var statusCaption: String {
         guard let result else { return isRunning ? "Running" : (message ?? "") }
         var parts = [result.statusText, String(format: "%.2f s", result.duration)]
@@ -52,12 +52,12 @@ import SwiftUI
     }
 }
 
-/// One floating HUD panel per run, reused for re-runs.
+/// One floating panel per run, reused for re-runs.
 @MainActor final class ScriptOutputPanels: ScriptOutputPresenting {
     private var panels: [ObjectIdentifier: FloatingPanel] = [:]
-    private let hud: HUDEnvironment
 
-    init(hud: HUDEnvironment) { self.hud = hud }
+    /// The environment parameter is kept for the feature's call site; native views need none.
+    init(hud: HUDEnvironment) {}
 
     func show(_ model: ScriptRunModel) {
         let panel = FloatingPanel(size: NSSize(width: 560, height: 380), resizable: true)
@@ -68,8 +68,7 @@ import SwiftUI
             panel?.setContent(Optional<EmptyView>.none)
             self?.panels[key] = nil
         }
-        panel.setContent(ScriptOutputView(model: model, close: { [weak panel] in panel?.close() })
-            .hudEnvironment(hud))
+        panel.setContent(ScriptOutputView(model: model, close: { [weak panel] in panel?.close() }))
         panels[key] = panel
         panel.show(.centeredOnMouseScreen)
     }
@@ -84,46 +83,43 @@ import SwiftUI
 struct ScriptOutputView: View {
     let model: ScriptRunModel
     let close: () -> Void
-    @Environment(\.hudRendering) private var rendering
 
     var body: some View {
-        HUDPanel(title: "Script", stateChip: stateChip, captions: [model.entry.title],
-                 status: HUDStatusLine(context: model.statusCaption,
-                                       keyHints: [HUDKeyHint(keys: ["esc"], action: "Close")]),
-                 showsGrid: false) {
-            VStack(alignment: .leading, spacing: HUDMetrics.grid) {
+        NativePanel(title: "Script", badge: badge, captions: [model.entry.title],
+                    footer: PanelFooter(context: model.statusCaption,
+                                        keyHints: [KeyHint(keys: ["⎋"], action: "Close")])) {
+            VStack(alignment: .leading, spacing: 8) {
                 Text((model.entry.url.path as NSString).abbreviatingWithTildeInPath)
-                    .font(HUDFont.micro)
-                    .foregroundStyle(HUDColor.secondaryText(rendering.accessibility))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 ScrollView {
                     Text(outputText)
-                        .font(HUDFont.prose.monospaced())
-                        .foregroundStyle(model.output.isEmpty ? HUDColor.textTertiary : HUDColor.textPrimary)
+                        .font(.body.monospaced())
+                        .foregroundStyle(model.output.isEmpty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
-                        .padding(HUDMetrics.grid)
+                        .padding(8)
                 }
-                .background(HUDColor.inset, in: RoundedRectangle(cornerRadius: HUDMetrics.radiusCard, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: HUDMetrics.radiusCard, style: .continuous)
-                    .strokeBorder(HUDColor.divider(rendering.accessibility), lineWidth: HUDMetrics.hairline))
-                HStack(spacing: HUDMetrics.grid) {
+                .background(.quaternary.opacity(0.6),
+                            in: RoundedRectangle(cornerRadius: NativeMetrics.cardCornerRadius, style: .continuous))
+                HStack(spacing: 8) {
                     Button("Copy") { model.onCopy() }
-                        .buttonStyle(.hudSecondary)
+                        .buttonStyle(.bordered)
                         .disabled(model.output.isEmpty)
                     Button("Re-run") { model.onRerun() }
-                        .buttonStyle(.hudSecondary)
+                        .buttonStyle(.bordered)
                         .disabled(model.isRunning)
                     Button("Stop") { model.onStop() }
-                        .buttonStyle(.hudPrimary)
+                        .buttonStyle(.borderedProminent)
                         .disabled(!model.isRunning)
                     Spacer()
                     Button("Close") { close() }
-                        .buttonStyle(.hudSecondary)
+                        .buttonStyle(.bordered)
                 }
             }
-            .padding(HUDMetrics.cardPadding)
+            .padding(NativeMetrics.padding)
         }
     }
 
@@ -133,9 +129,9 @@ struct ScriptOutputView: View {
         return model.output
     }
 
-    private var stateChip: HUDStateChip? {
-        if model.isRunning { return HUDStateChip("RUN") }
+    private var badge: PanelBadge? {
+        if model.isRunning { return PanelBadge("Running") }
         guard let result = model.result else { return nil }
-        return result.succeeded ? HUDStateChip("OK") : HUDStateChip("FAIL", state: .warning)
+        return result.succeeded ? PanelBadge("OK") : PanelBadge("Failed", state: .warning)
     }
 }

@@ -38,15 +38,15 @@ struct CheatSheetView: View {
     private var sheet: CheatSheet { model.sheet }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: HUDMetrics.cardGap) {
-            HStack(alignment: .center, spacing: HUDMetrics.cardGap) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
                 CheatSheetPrefix()
-                Spacer(minLength: HUDMetrics.grid)
+                Spacer(minLength: 8)
                 CheatSheetArrowCluster(sheet: sheet)
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: HUDMetrics.cardGap, alignment: .top),
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top),
                                      count: max(columns, 1)),
-                      alignment: .leading, spacing: HUDMetrics.grid * 1.5) {
+                      alignment: .leading, spacing: 12) {
                 ForEach(sheet.bound) { row in
                     CheatSheetRowView(row: row, showsPrevious: model.showsChanges)
                 }
@@ -59,25 +59,22 @@ struct CheatSheetView: View {
     }
 }
 
-/// `⌃ ⌥ +` in large keycaps: the one rule to learn.
+/// `⌃⌥ +` in large glyph text: the one rule to learn.
 private struct CheatSheetPrefix: View {
     var body: some View {
-        HStack(spacing: HUDMetrics.grid * 1.5) {
-            HUDKeycap("⌃").scaleEffect(1.5).padding(.horizontal, HUDMetrics.grid)
-            HUDKeycap("⌥").scaleEffect(1.5).padding(.horizontal, HUDMetrics.grid)
-            Text("+")
-                .font(HUDFont.hero)
-                .foregroundStyle(HUDColor.textSecondary)
+        HStack(spacing: 12) {
+            Text("⌃⌥ +")
+                .font(.largeTitle)
+                .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Hold ⌃⌥, press one key.")
-                    .font(HUDFont.title)
-                    .foregroundStyle(HUDColor.textPrimary)
+                    .font(.headline)
                 Text("Every shortcut can be changed in Settings › Shortcuts.")
-                    .font(HUDFont.micro)
-                    .foregroundStyle(HUDColor.textTertiary)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
             }
         }
-        .padding(.vertical, HUDMetrics.grid)
+        .padding(.vertical, 8)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Hold Control and Option, then press one key.")
     }
@@ -90,9 +87,9 @@ private struct CheatSheetArrowCluster: View {
 
     var body: some View {
         let ids = CheatSheet.snapTargets
-        VStack(spacing: HUDMetrics.grid) {
+        VStack(spacing: 8) {
             cell(ids[1], edge: .top)
-            HStack(spacing: HUDMetrics.grid) {
+            HStack(spacing: 8) {
                 cell(ids[0], edge: .leading)
                 cell(ids[3], edge: .bottom)
                 cell(ids[2], edge: .trailing)
@@ -106,19 +103,17 @@ private struct CheatSheetArrowCluster: View {
         let key = row?.keycaps.last
         return VStack(spacing: 2) {
             CheatSheetMiniScreen(edge: edge)
-            HUDKeycap(key ?? "–", compact: true)
+            ShortcutText(key ?? "–").font(.caption)
         }
         .opacity(key == nil ? 0.4 : 1)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel((row?.title ?? id.rawValue) + ": " + (row?.keycaps.map(HUDKeycap.spoken).joined(separator: " ") ?? "no shortcut"))
+        .accessibilityLabel((row?.title ?? id.rawValue) + ": " + (row?.keycaps.map(ShortcutText.spoken).joined(separator: " ") ?? "no shortcut"))
     }
 }
 
 /// A 28 × 18 pt screen with the half a snap fills.
 private struct CheatSheetMiniScreen: View {
     let edge: Edge
-    @Environment(\.hudRendering) private var rendering
-
     var body: some View {
         let width: CGFloat = 28, height: CGFloat = 18
         let horizontal = edge == .leading || edge == .trailing
@@ -128,16 +123,16 @@ private struct CheatSheetMiniScreen: View {
         case .top: .top
         case .bottom: .bottom
         }
-        let shape = RoundedRectangle(cornerRadius: HUDMetrics.grid * 0.75, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         ZStack(alignment: alignment) {
-            shape.fill(HUDColor.inset)
+            shape.fill(.quaternary)
             Rectangle()
-                .fill(HUDColor.accent.opacity(0.55))
+                .fill(Color.accentColor.opacity(0.55))
                 .frame(width: horizontal ? width / 2 : width, height: horizontal ? height : height / 2)
         }
         .frame(width: width, height: height)
         .clipShape(shape)
-        .overlay(shape.strokeBorder(HUDColor.line(rendering.accessibility), lineWidth: HUDMetrics.hairline))
+        .overlay(shape.strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
         .accessibilityHidden(true)
     }
 }
@@ -148,29 +143,27 @@ struct CheatSheetRowView: View {
     var showsPrevious = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: HUDMetrics.grid * 2) {
-            HStack(spacing: 2) {
-                ForEach(Array(row.keycaps.enumerated()), id: \.offset) { _, cap in HUDKeycap(cap, compact: true) }
-            }
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            ShortcutText(row.keycaps)
             .frame(minWidth: 76, alignment: .leading)
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.title)
-                    .font(HUDFont.prose)
-                    .foregroundStyle(row.status == .featureOff ? HUDColor.textTertiary : HUDColor.textPrimary)
+                    .font(.body)
+                    .foregroundStyle(row.status == .featureOff ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .help(row.title)
                 if let note = Self.note(for: row.status) {
                     Text(note.text)
-                        .font(HUDFont.micro)
-                        .foregroundStyle(note.caution ? HUDColor.caution : HUDColor.textTertiary)
+                        .font(.caption)
+                        .foregroundStyle(note.caution ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.tertiary))
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if showsPrevious, let previous = row.previous {
                     Text("was " + CheatSheet.keycaps(for: previous).joined())
-                        .font(HUDFont.micro)
-                        .foregroundStyle(HUDColor.textSecondary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 0)
@@ -193,50 +186,46 @@ struct CheatSheetRowView: View {
 private struct CheatSheetUnboundList: View {
     let rows: [CheatSheet.Row]
     let showsPrevious: Bool
-    @Environment(\.hudRendering) private var rendering
-
     var body: some View {
-        VStack(alignment: .leading, spacing: HUDMetrics.grid) {
-            Rectangle().fill(HUDColor.divider(rendering.accessibility)).frame(height: HUDMetrics.hairline)
-            Text(HUDFormat.label("No shortcut · find in the command bar"))
-                .font(HUDFont.label)
-                .tracking(HUDFont.labelTracking)
-                .foregroundStyle(HUDColor.secondaryText(rendering.accessibility))
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            Text("No shortcut · find in the command bar")
+                .font(.headline)
             if showsPrevious {
                 ForEach(rows) { row in
-                    HStack(spacing: HUDMetrics.grid * 2) {
-                        Text(row.title).font(HUDFont.prose).foregroundStyle(HUDColor.textPrimary)
+                    HStack(spacing: 16) {
+                        Text(row.title).font(.body)
                         if let previous = row.previous {
                             Text("was " + CheatSheet.keycaps(for: previous).joined() + ", now no shortcut")
-                                .font(HUDFont.micro)
-                                .foregroundStyle(HUDColor.textSecondary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
             } else {
                 Text(rows.map(\.title).joined(separator: " · "))
-                    .font(HUDFont.prose)
-                    .foregroundStyle(HUDColor.textSecondary)
+                    .font(.body)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 }
 
-/// The cheat sheet panel's content: `qalm · shortcuts`, the sheet, and a status line.
+/// The cheat sheet panel's content: the sheet, and a status line.
 struct CheatSheetPanelView: View {
     let model: CheatSheetModel
     let close: () -> Void
 
     var body: some View {
         let sheet = model.sheet
-        HUDPanel(title: "Shortcuts",
-                 status: HUDStatusLine(context: "\(sheet.bound.count) keys · \(sheet.unbound.count) in the command bar"
-                                           + (sheet.conflictCount > 0 ? " · \(sheet.conflictCount) in conflict" : ""),
-                                       keyHints: [HUDKeyHint(keys: ["esc"], action: "close")])) {
+        NativePanel(title: "Shortcuts",
+                    footer: PanelFooter(context: "\(sheet.bound.count) keys · \(sheet.unbound.count) in the command bar"
+                                            + (sheet.conflictCount > 0 ? " · \(sheet.conflictCount) in conflict" : ""),
+                                        keyHints: [KeyHint(keys: ["⎋"], action: "Close")])) {
             ScrollView {
                 CheatSheetView(model: model)
-                    .padding(HUDMetrics.panelMargin)
+                    .padding(16)
             }
         }
         .background {
@@ -275,8 +264,7 @@ struct CheatSheetPanelView: View {
         let panel = self.panel ?? FloatingPanel(size: Self.size)
         panel.onClose = { [weak panel] in panel?.setContent(nil as EmptyView?) }
         let model = CheatSheetModel(hotkeys: context.hotkeys)
-        panel.setContent(CheatSheetPanelView(model: model, close: { [weak panel] in panel?.close() })
-            .hudEnvironment(context.hud))
+        panel.setContent(CheatSheetPanelView(model: model, close: { [weak panel] in panel?.close() }))
         self.panel = panel
         panel.show(.centeredOnMouseScreen)
     }
