@@ -12,6 +12,8 @@ import Testing
     let switchable = [FakeSwitchable("a"), FakeSwitchable("b")]
     let layoutWindows = FakeLayoutEnumerator()
     let prompter = FakeNamePrompter()
+    let ghost = FakeGhost()
+    let picker = FakePickerPresenter()
     let directory = temporaryDirectory()
     var beeps = BeepCounter()
 
@@ -31,13 +33,14 @@ import Testing
             enumerator: FakeEnumerator([(all[0], switchable[0]), (all[1], switchable[1])]),
             layoutEnumerator: layoutWindows, presenter: presenter, modifiers: FakeModifiers(held: true),
             layoutStore: WindowLayoutStore(directory: directory), namePrompter: prompter,
+            ghost: ghost, pickerPresenter: picker,
             beep: { beeps.count += 1 })
     }
 
     @Test func declaresEveryHotkeyWithV2Defaults() {
         _ = makeFeature()
         let byID = Dictionary(uniqueKeysWithValues: harness.hotkeys.descriptors.map { ($0.id.rawValue, $0) })
-        #expect(byID.count == 18)           // 15 placements, restore, switcher, switcher back
+        #expect(byID.count == 19)           // 15 placements, restore, switcher, switcher back, picker
         #expect(harness.hotkeys.descriptors.allSatisfy { $0.feature == .windows })
         let expected: [String: String] = [
             "windows.switcher": "⌃⌥Tab", "windows.switcherBack": "⌃⌥⇧Tab",
@@ -56,7 +59,7 @@ import Testing
         #expect(byID["windows.center"]?.defaultCombo?.keyCode == 8)
         // Declared, command-bar only: no default.
         let unbound = ["topLeft", "topRight", "bottomLeft", "bottomRight", "firstThird", "centerThird",
-                       "lastThird", "nextDisplay", "previousDisplay", "restore"]
+                       "lastThird", "nextDisplay", "previousDisplay", "restore", "picker"]
         for name in unbound {
             let descriptor = byID["windows.\(name)"]
             #expect(descriptor != nil, "windows.\(name) is not declared")
@@ -328,27 +331,44 @@ import Testing
         #expect(harness.navigator.onboardingRequests == [.accessibility])
     }
 
-    @Test func saveLayoutCommandRecordsThenAsksForNameAndSaves() async throws {
+    func bar(_ text: String = "", _ sequence: UInt64 = 1) -> CommandContext {
+        CommandContext(query: CommandQuery(text: text, sequence: sequence), host: FakeCommandBar(), targetApp: nil)
+    }
+
+    func results(_ provider: WindowCommandsProvider, _ text: String) async -> [CommandItem] {
+        var last: [CommandItem] = []
+        for await snapshot in provider.results(for: CommandQuery(text: text, sequence: 1)) { last = snapshot }
+        return last
+    }
+
+    @Test func saveLayoutCommandRecordsThenNamesInTheBarAndSaves() async throws {
         let feature = makeFeature()
         feature.start()
         layoutWindows.add("com.example.editor", rect(0, 37, 735, 849))
         layoutWindows.add("com.example.mail", rect(735, 37, 735, 849))
-        prompter.answer = "Desk"
         let provider = try #require(feature.commandProviders.first as? WindowCommandsProvider)
         let item = try #require(provider.items(matching: "save window layout").first { $0.id.hasSuffix(":saveLayout") })
-        _ = await item.action(CommandContext(query: CommandQuery(text: "save", sequence: 1), host: FakeCommandBar(),
-                                             targetApp: nil))
-        #expect(prompter.suggestions == ["Layout 1"])
+        guard case .replaceQuery(let query) = await item.action(bar("save")) else {
+            Issue.record("expected replaceQuery")
+            return
+        }
+        #expect(query == "save layout ")
+        #expect(prompter.suggestions.isEmpty)                    // no alert from the bar
+        #expect(feature.pendingLayout?.windows.count == 2)
+        // Windows moved after the capture do not change what is saved.
+        layoutWindows.entries[0].window.current = rect(5, 5, 100, 100)
+        let row = try #require(await results(provider, "save layout Desk").first)
+        #expect(row.title == "Save layout as ‘Desk’")
+        guard case .dismiss = await row.action(bar("save layout Desk", 2)) else {
+            Issue.record("expected dismiss")
+            return
+        }
         let saved = try #require(feature.layoutStore.layout(named: "Desk"))
         #expect(saved.windows.count == 2)
         #expect(saved.windows[0].frame == LayoutFrame(x: 0, y: 0, width: 0.5, height: 1))
+        #expect(feature.pendingLayout == nil)
         // The new layout is offered as a command right away.
         #expect(provider.items(matching: "Layout: Desk").contains { $0.title == "Layout: Desk" })
-        // Cancelling saves nothing.
-        prompter.answer = nil
-        _ = await item.action(CommandContext(query: CommandQuery(text: "save", sequence: 2), host: FakeCommandBar(),
-                                             targetApp: nil))
-        #expect(feature.layoutStore.layouts.count == 1)
     }
 
     @Test func saveLayoutWithNoWindowsBeepsAndDoesNotAsk() async throws {
@@ -356,9 +376,167 @@ import Testing
         feature.start()
         let provider = try #require(feature.commandProviders.first as? WindowCommandsProvider)
         let item = try #require(provider.items(matching: "save window layout").first { $0.id.hasSuffix(":saveLayout") })
-        _ = await item.action(CommandContext(query: CommandQuery(text: "save", sequence: 1), host: FakeCommandBar(),
-                                             targetApp: nil))
+        guard case .keepOpen = await item.action(bar("save")) else {
+            Issue.record("expected keepOpen")
+            return
+        }
         #expect(beeps.count == 1)
         #expect(prompter.suggestions.isEmpty)
+        #expect(feature.pendingLayout == nil)
     }
+
+    @Test func menuPathStillUsesThePrompter() async throws {
+        let feature = makeFeature()
+        feature.start()
+        layoutWindows.add("com.example.editor", rect(0, 37, 735, 849))
+        prompter.answer = "Menu"
+        await feature.saveLayoutInteractively()
+        #expect(prompter.suggestions == ["Layout 1"])
+        #expect(feature.layoutStore.layout(named: "Menu") != nil)
+        prompter.answer = nil
+        await feature.saveLayoutInteractively()
+        #expect(feature.layoutStore.layouts.count == 1)
+    }
+
+    // MARK: - Snap ghost
+
+    @Test func placedSnapShowsTheGhostFromThePreSnapFrame() {
+        let feature = makeFeature()
+        feature.start()
+        harness.hotkeys.fire("windows.leftHalf")
+        #expect(ghost.shown == [FakeGhost.Shown(from: rect(100, 100, 800, 600), to: rect(0, 37, 735, 849), delay: 0)])
+        // Cycling retargets: each press is one show call, never a queue.
+        harness.hotkeys.fire("windows.leftHalf")
+        #expect(ghost.shown.count == 2)
+        #expect(ghost.shown[1].from == rect(0, 37, 735, 849))
+        #expect(ghost.shown[1].to == rect(0, 37, 980, 849))
+    }
+
+    @Test func refusalBeepsWithoutAGhost() {
+        window.isFullScreen = true
+        let feature = makeFeature()
+        feature.start()
+        harness.hotkeys.fire("windows.leftHalf")
+        #expect(beeps.count == 1)
+        #expect(ghost.shown.isEmpty)
+    }
+
+    @Test func ghostSettingOffShowsNothing() {
+        harness.settings.set(.windowsSnapGhost, false)
+        let feature = makeFeature()
+        feature.start()
+        harness.hotkeys.fire("windows.maximize")
+        #expect(window.current == rect(0, 37, 1470, 849))
+        #expect(ghost.shown.isEmpty)
+    }
+
+    @Test func layoutApplyShowsOneGhostPerMovedWindowStaggered() async throws {
+        let feature = makeFeature()
+        feature.start()
+        var windows: [FakeWindow] = []
+        for i in 0..<14 { windows.append(layoutWindows.add("com.example.app\(i)", rect(CGFloat(i * 10), 100, 400, 300))) }
+        let layout = WindowLayout(name: "Grid", signature: "s", windows: (0..<14).map {
+            LayoutWindow(bundleID: "com.example.app\($0)", order: 0, display: .builtIn,
+                         frame: LayoutFrame(x: 0, y: 0, width: 0.5, height: 1))
+        }, savedAt: nil)
+        feature.layoutStore.save(layout)
+        feature.applyLayout(named: "Grid")
+        #expect(ghost.shown.count == 12)                          // at most 12
+        #expect(ghost.shown.map(\.delay) == (0..<12).map { Double($0) * 0.02 })
+        #expect(ghost.shown[0].from == rect(0, 100, 400, 300))
+        #expect(ghost.shown[0].to == rect(0, 37, 735, 849))
+    }
+
+    @Test func stopHidesTheGhostAndThePicker() {
+        let feature = makeFeature()
+        feature.start()
+        harness.hotkeys.fire("windows.picker")
+        #expect(picker.isVisible)
+        feature.stop()
+        #expect(ghost.hideCount == 1)
+        #expect(!picker.isVisible)
+        #expect(feature.picker == nil)
+    }
+
+    // MARK: - Snap picker
+
+    @Test func pickerHotkeyOpensOnTheFocusedWindowAndKeysUseTheCommandPath() throws {
+        let feature = makeFeature()
+        feature.start()
+        harness.hotkeys.fire("windows.picker")
+        let controller = try #require(picker.shown.first)
+        #expect(controller.pid == nil)
+        controller.handle(.left)
+        controller.handle(.left)
+        #expect(window.current == rect(0, 37, 980, 849))
+        #expect(ghost.shown.count == 2)                          // the same path as the hotkeys
+        #expect(harness.activities.current.contains { $0.id == "windows.snapped" })
+        controller.handle(.escape)
+        #expect(SnapGeometry.matches(window.current, rect(100, 100, 800, 600), tolerance: 1))
+        #expect(!picker.isVisible)
+        // A second press while open closes it.
+        harness.hotkeys.fire("windows.picker")
+        #expect(picker.isVisible)
+        harness.hotkeys.fire("windows.picker")
+        #expect(!picker.isVisible)
+    }
+
+    @Test func pickerFromTheBarTargetsTheAppThatWasFrontmost() throws {
+        let other = FakeWindow(rect(300, 300, 400, 300))
+        windowProvider.windowsByPID[42] = other
+        let feature = makeFeature()
+        feature.start()
+        feature.openPicker(targetPID: 42)
+        let controller = try #require(picker.shown.first)
+        controller.handle(.character("m"))
+        #expect(other.current == rect(0, 37, 1470, 849))
+        #expect(window.current == rect(100, 100, 800, 600))
+    }
+
+    @Test func pickerWithoutAccessibilityOnlyPrompts() {
+        harness.permissions.accessibility = .denied
+        let feature = makeFeature()
+        feature.start()
+        harness.hotkeys.fire("windows.picker")
+        #expect(picker.shown.isEmpty)
+        #expect(harness.navigator.onboardingRequests == [.accessibility])
+        harness.hotkeys.fire("windows.picker")
+        #expect(beeps.count == 1)
+        #expect(picker.shown.isEmpty)
+    }
+
+    @Test func pickerWithNoWindowBeeps() {
+        windowProvider.window = nil
+        let feature = makeFeature()
+        feature.start()
+        harness.hotkeys.fire("windows.picker")
+        #expect(picker.shown.isEmpty)
+        #expect(beeps.count == 1)
+    }
+
+    // MARK: - Switcher grid gate
+
+    @Test func gridIsOfferedOnlyWithScreenRecordingAndTheOptIn() {
+        let feature = makeFeature()
+        feature.start()
+        harness.settings.set(.windowsSwitcherStyle, .grid)
+        harness.hotkeys.fire("windows.switcher")
+        guard let model = presenterModel() else { return }
+        #expect(!model.gridAvailable && model.style == .list)
+        _ = presenter.callbacks?.key(.cancel)
+
+        harness.settings.set(.windowsThumbnails, true)
+        harness.hotkeys.fire("windows.switcher")
+        #expect(presenterModel()?.gridAvailable == false)        // permission still missing
+        _ = presenter.callbacks?.key(.cancel)
+
+        harness.permissions.screenRecording = .granted
+        harness.hotkeys.fire("windows.switcher")
+        #expect(presenterModel()?.gridAvailable == true)
+        #expect(presenterModel()?.style == .grid)
+        _ = presenter.callbacks?.key(.toggleStyle)
+        #expect(harness.settings.get(.windowsSwitcherStyle) == .list)
+    }
+
+    func presenterModel() -> SwitcherViewModel? { presenter.lastModel }
 }
