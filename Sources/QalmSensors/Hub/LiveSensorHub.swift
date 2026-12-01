@@ -1,19 +1,6 @@
 import Foundation
 import QalmCore
 
-/// Settings owned by the sensors feature (Settings > Sensors, spec 11.1).
-enum SensorSettings {
-    /// "Undocumented sensors" (default on). Off: probes with `isUndocumented` are never constructed.
-    static let undocumented = SettingKey<Bool>("sensors.undocumented", default: true)
-    /// "Show Wi-Fi network name" (opt-in, needs Location).
-    static let showWiFiName = SettingKey<Bool>("sensors.showWiFiName", default: false)
-    /// "All Bluetooth devices" (opt-in, needs the Bluetooth permission and the plist key).
-    static let allBluetoothDevices = SettingKey<Bool>("sensors.allBluetoothDevices", default: false)
-    /// Telemetry's "Keep history in the background" (default on, spec 4.2 and 4.3). The key is the
-    /// one Telemetry's pane writes; see the Core change requests in the PR.
-    static let backgroundHistory = SettingKey<Bool>("telemetry.keepHistory", default: true)
-}
-
 /// The live sensor hub (spec 4.1). One of the two public things in this target.
 ///
 /// ```
@@ -127,10 +114,10 @@ enum SensorSettings {
         self.force = force ?? LiveTrackpadForce(enabled: Self.readOptions(settings).undocumented, quarantine: { shared.get() })
 
         tokens.append(power.observe { [weak self] in self?.recompute() })
-        for key in [SensorSettings.undocumented, SensorSettings.showWiFiName, SensorSettings.allBluetoothDevices] {
+        for key: SettingKey<Bool> in [.sensorsUndocumented, .sensorsShowWiFiName, .sensorsAllBluetoothDevices] {
             tokens.append(settings.observe(key) { [weak self] _ in self?.optionsChanged() })
         }
-        tokens.append(settings.observe(SensorSettings.backgroundHistory) { [weak self] _ in
+        tokens.append(settings.observe(.telemetryKeepHistory) { [weak self] _ in
             self?.updateBackgroundHistory()
         })
         rebuild()
@@ -138,9 +125,9 @@ enum SensorSettings {
     }
 
     private static func readOptions(_ settings: any SettingsStoring) -> SensorOptions {
-        SensorOptions(undocumented: settings.get(SensorSettings.undocumented),
-                      showWiFiName: settings.get(SensorSettings.showWiFiName),
-                      allBluetoothDevices: settings.get(SensorSettings.allBluetoothDevices))
+        SensorOptions(undocumented: settings.get(.sensorsUndocumented),
+                      showWiFiName: settings.get(.sensorsShowWiFiName),
+                      allBluetoothDevices: settings.get(.sensorsAllBluetoothDevices))
     }
 
     // MARK: SensorHubProviding
@@ -317,7 +304,7 @@ enum SensorSettings {
     }
 
     private func updateBackgroundHistory() {
-        let on = settings.get(SensorSettings.backgroundHistory)
+        let on = settings.get(.telemetryKeepHistory)
         if on, backgroundHistoryToken == nil, !isShutDown {
             backgroundHistoryToken = subscribe(Self.backgroundHistoryMetrics, demand: .ambient) { _ in }
         } else if !on, let token = backgroundHistoryToken {

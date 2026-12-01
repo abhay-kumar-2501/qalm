@@ -164,8 +164,8 @@ func temporaryDirectory() -> URL {
     let directory = temporaryDirectory()
 
     init(backgroundHistory: Bool = false, undocumented: Bool = true) {
-        settings.set(SensorSettings.backgroundHistory, backgroundHistory)
-        settings.set(SensorSettings.undocumented, undocumented)
+        settings.set(SettingKey<Bool>.telemetryKeepHistory, backgroundHistory)
+        settings.set(SettingKey<Bool>.sensorsUndocumented, undocumented)
     }
 
     func hub(_ factories: [ProbeFactory], build: String = "25F84", osMajor: Int = 26) -> LiveSensorHub {

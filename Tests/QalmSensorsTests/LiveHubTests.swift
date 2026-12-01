@@ -37,7 +37,7 @@ struct LiveHubTests {
 
     @Test func discoversSubscribesAndStops() async throws {
         let settings = MemorySettings()
-        settings.set(SensorSettings.backgroundHistory, false)
+        settings.set(SettingKey<Bool>.telemetryKeepHistory, false)
         let directory = temporaryDirectory()
         let hub = makeHub(settings, directory)
         let (stream, poke) = AsyncStream<Void>.makeStream()
@@ -60,7 +60,7 @@ struct LiveHubTests {
         let text = try String(contentsOf: directory.appendingPathComponent(Quarantine.fileName), encoding: .utf8)
         #expect(!text.contains("inflight"))
 
-        settings.set(SensorSettings.undocumented, false)
+        settings.set(SettingKey<Bool>.sensorsUndocumented, false)
         await wait("rediscovery", &changes, poke) { hub.isDiscovered }
         #expect(!hub.catalog.contains { $0.source.isUndocumented })
         catalogToken.cancel()
