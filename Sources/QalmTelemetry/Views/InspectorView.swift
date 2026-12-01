@@ -68,12 +68,17 @@ struct InspectorView: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         fact("RATE", "\(model.rateLabel(for: metric)) · AGE \(model.age(of: metric).map(MetricPresentation.ageLabel) ?? "--")")
-        fact("BUF", "\(model.hub.history(d.id).count)/\(MetricModel.bufferCapacity)")
+        if d.keepsHistory { fact("BUF", "\(model.hub.history(d.id).count)/\(model.hub.historyCapacity(d.id))") }
         if let thresholds = thresholdText(d) { fact("LIMITS", thresholds) }
         if let note = d.note { fact("NOTE", note) }
         HStack(spacing: 8) {
             Button("Copy value") { model.copyFocusedValue() }.buttonStyle(.hudPrimary)
             Button("Copy JSON") { model.copyFocusedJSON() }.buttonStyle(.hudSecondary)
+        }
+        if let title = model.onDemandTitle {
+            Button(title) { Task { await model.runOnDemand() } }
+                .buttonStyle(.hudSecondary)
+                .disabled(model.onDemandBusy || model.network.isRunning)
         }
     }
 
@@ -87,6 +92,7 @@ struct InspectorView: View {
     }
 
     private func preciseValue(_ metric: MetricModel) -> String {
+        if let revealed = model.revealedText, model.selection == metric.id { return revealed }
         guard let reading = metric.reading else { return "--" }
         return MetricPresentation.preciseText(reading, descriptor: metric.descriptor)
     }

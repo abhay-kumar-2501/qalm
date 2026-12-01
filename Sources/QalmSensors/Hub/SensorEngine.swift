@@ -12,6 +12,7 @@ final class SensorEngine: @unchecked Sendable {
         var failedSelfTest: [String] = []
         var hidden: [String] = []                               // discover() returned []
         var initial: [MetricReading] = []                       // first samples taken by the inflight check
+        var onDemand: [MetricID: OnDemandRead] = [:]            // metrics read only on request
     }
 
     struct Tick: Sendable {
@@ -105,19 +106,21 @@ final class SensorEngine: @unchecked Sendable {
             result.order.append(factory.id)
             result.descriptors[factory.id] = descriptors
             if probe.hasEvents { result.eventProbes.insert(factory.id) }
+            for d in descriptors { if let mode = probe.onDemand[d.id] { result.onDemand[d.id] = mode } }
         }
         return result
     }
 
     // MARK: Sampling
 
-    /// One read of each probe. `force` ignores `minimumInterval` only when the probe never ran.
-    func sample(_ probeIDs: [String]) -> Tick {
+    /// One read of each probe. Probes read only on request are skipped. `fresh` (an explicit
+    /// `refresh`) ignores `minimumInterval`.
+    func sample(_ probeIDs: [String], fresh: Bool = false) -> Tick {
         var tick = Tick()
         for id in probeIDs {
-            guard let runner = runners[id] else { continue }
+            guard let runner = runners[id], !runner.probe.isOnDemandOnly else { continue }
             let now = clock()
-            if let last = runner.lastSample, runner.probe.minimumInterval > 0,
+            if !fresh, let last = runner.lastSample, runner.probe.minimumInterval > 0,
                now - last < runner.probe.minimumInterval {
                 continue   // fresh enough: the hub already holds these values
             }
@@ -160,6 +163,16 @@ final class SensorEngine: @unchecked Sendable {
             guard d.source.isUndocumented || runner.isUndocumented else { return true }
             return RangeCheck.accepts(reading.value, unit: d.unit)
         }
+    }
+
+    /// The probe instance, for an on-demand read the hub runs off this queue.
+    func probeForRequest(_ probeID: String) -> (any SensorProbe)? { runners[probeID]?.probe }
+
+    /// Filters on-demand readings like samples (declared IDs, range checks) without touching
+    /// the probe's scheduled state.
+    func acceptOnDemand(_ probeID: String, _ readings: [MetricReading]) -> [MetricReading] {
+        guard let runner = runners[probeID] else { return [] }
+        return filter(readings, runner)
     }
 
     /// Filters event readings the same way and remembers them as the probe's latest.

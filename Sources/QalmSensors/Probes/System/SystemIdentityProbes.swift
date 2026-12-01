@@ -1,4 +1,5 @@
 import Foundation
+import IOKit
 import QalmCore
 
 /// Model, chip, macOS version and build (spec 4.5 "System" identity, class P). Read once.
@@ -51,9 +52,9 @@ final class SystemIdentityProbe: SensorProbe, @unchecked Sendable {
     }
 }
 
-/// The serial number, masked. The value is NEVER read here (privacy rule 6): the shell reveals it
-/// from `IOPlatformExpertDevice` only when the user clicks "Reveal" in the drill-down. This probe
-/// does not touch the registry at all; the source says where the value would come from.
+/// The serial number, masked. `sample()` NEVER reads it (privacy rule 6): the value comes from
+/// `IOPlatformExpertDevice` only in `reveal(_:)`, when the user clicks "Reveal" in the drill-down
+/// (`OnDemandRead.reveal`); the hub hands it to that caller and keeps nothing.
 final class SystemSerialProbe: SensorProbe, @unchecked Sendable {
     static let id = "system.serialMask"
     static let isUndocumented = true
@@ -68,5 +69,18 @@ final class SystemSerialProbe: SensorProbe, @unchecked Sendable {
                identifying: true, note: "Reveal in the drill-down")]
     }
 
+    var onDemand: [MetricID: OnDemandRead] { ["system.serial": .reveal] }
+
     func sample() -> [MetricReading] { [.text("system.serial", Self.mask)] }
+
+    /// One registry read (public IOKit calls; the key itself is undocumented). Stateless.
+    func reveal(_ id: MetricID) -> MetricReading? {
+        guard id == "system.serial" else { return nil }
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        guard let value = IORegistryEntryCreateCFProperty(service, "IOPlatformSerialNumber" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? String, !value.isEmpty else { return nil }
+        return .text("system.serial", value)
+    }
 }

@@ -84,6 +84,37 @@ import Testing
         #expect(rig.pasteboard.texts.isEmpty)
     }
 
+    @Test func loadRunsAnExplicitRefreshOfTheSelection() async {
+        let rig = Rig(catalog: Catalog.small + [Catalog.descriptor("system.powerLog", history: false)])
+        rig.hub.onDemand["system.powerLog"] = .load
+        rig.hub.refreshValues["system.powerLog"] = MetricReading(id: "system.powerLog", value: .text("Sleep 10:00"))
+        rig.model.open()
+        rig.model.select(page: .category(.system))
+        rig.model.select("system.powerLog")
+        #expect(rig.model.onDemandTitle == "Load system.powerlog")
+        await rig.model.runOnDemand()
+        #expect(rig.hub.refreshRequests == [["system.powerLog"]])
+        #expect(rig.hub.latest("system.powerLog")?.value.text == "Sleep 10:00")
+    }
+
+    @Test func revealShowsTheValueUntilTheSelectionMoves() async {
+        let rig = Rig(catalog: Catalog.small + [Catalog.descriptor("system.serial", identifying: true, history: false)])
+        rig.hub.onDemand["system.serial"] = .reveal
+        rig.hub.publish("system.serial", .text("•••"))
+        rig.hub.revealValues["system.serial"] = MetricReading(id: "system.serial", value: .text("C02XYZ"))
+        rig.model.open()
+        rig.model.select("system.serial")
+        #expect(rig.model.onDemandTitle == "Reveal")
+        await rig.model.runOnDemand()
+        #expect(rig.model.revealedText == "C02XYZ")
+        #expect(rig.model.onDemandTitle == "Hide")
+        #expect(rig.hub.latest("system.serial")?.value.text == "•••")
+        #expect(rig.pasteboard.texts.isEmpty)
+        rig.model.select("battery.power")
+        #expect(rig.model.revealedText == nil)
+        #expect(rig.model.onDemandTitle == nil)
+    }
+
     @Test func copyJSONWritesOneReadingObject() throws {
         let rig = Rig()
         rig.hub.publish("battery.power", .number(21.56))

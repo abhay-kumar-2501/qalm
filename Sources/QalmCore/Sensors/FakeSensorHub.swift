@@ -54,15 +54,25 @@ import Foundation
 
     // MARK: Scripting
 
-    /// Stores the readings as latest (numeric ones are appended to history when the descriptor
-    /// keeps history, or when there is no descriptor) and delivers them to matching subscribers.
+    /// Stores the readings as latest (numbers, and each element of a vector, are appended to
+    /// history when the descriptor keeps history, or when there is no descriptor) and delivers
+    /// them to matching subscribers.
     public func publish(_ readings: [MetricReading]) {
         guard !readings.isEmpty else { return }
         for reading in readings {
             latestByID[reading.id] = reading
             let keeps = descriptor(reading.id)?.keepsHistory ?? true
-            if keeps, case .number(let value) = reading.value {
+            guard keeps else { continue }
+            switch reading.value {
+            case .number(let value):
                 historyByID[reading.id, default: []].append(MetricSample(date: reading.date, value: value))
+            case .vector(let values):
+                for (index, value) in values.enumerated() {
+                    historyByID[MetricHistory.elementID(reading.id, index), default: []]
+                        .append(MetricSample(date: reading.date, value: value))
+                }
+            case .text, .flag:
+                break
             }
         }
         publishedBatches.append(readings)
@@ -119,6 +129,42 @@ import Foundation
 
     public func observeCatalog(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken {
         catalogObservers.add(onChange)
+    }
+
+    // MARK: On-demand reads
+
+    /// How each scripted metric is read on request (`onDemandRead`).
+    public var onDemand: [MetricID: OnDemandRead] = [:]
+    /// What `refresh` reads for a metric; metrics without an entry return their latest value.
+    public var refreshValues: [MetricID: MetricReading] = [:]
+    /// What `reveal` returns; nil for metrics not listed or not `.reveal`.
+    public var revealValues: [MetricID: MetricReading] = [:]
+    /// Every `refresh` request, oldest first.
+    public private(set) var refreshRequests: [Set<MetricID>] = []
+    /// Every `reveal` request, oldest first.
+    public private(set) var revealRequests: [MetricID] = []
+    /// Readings `record` accepted, oldest first.
+    public private(set) var recorded: [MetricReading] = []
+
+    public func onDemandRead(_ id: MetricID) -> OnDemandRead? { onDemand[id] }
+
+    public func refresh(_ ids: Set<MetricID>) async -> [MetricReading] {
+        refreshRequests.append(ids)
+        let readings = catalog.filter { ids.contains($0.id) }.compactMap { refreshValues[$0.id] ?? latestByID[$0.id] }
+        publish(readings)
+        return readings
+    }
+
+    public func reveal(_ id: MetricID) async -> MetricReading? {
+        revealRequests.append(id)
+        guard onDemand[id] == .reveal else { return nil }
+        return revealValues[id]
+    }
+
+    public func record(_ readings: [MetricReading]) {
+        let accepted = readings.filter { onDemand[$0.id] == .recorded && descriptor($0.id) != nil }
+        recorded += accepted
+        publish(accepted)
     }
 
     /// Timed tiers a real hub would run for the live subscriptions (passive and event start none).
