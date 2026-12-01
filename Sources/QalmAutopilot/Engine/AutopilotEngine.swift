@@ -1,0 +1,579 @@
+import Foundation
+import QalmCore
+
+/// The Autopilot engine (spec 10A.4, 10A.5): queue, loop and states, planner, per-step
+/// verification, budgets, the policy gate, taint and injection handling, undo and audit.
+///
+/// One task runs at a time; others queue (up to 5). The engine is idle-free: with no task it
+/// holds no timer, no observer and no connection (10A.7 item 2).
+@MainActor public final class AutopilotEngine: AutopilotControlling {
+    public static let maxQueued = 5
+    public static let maxFinished = 50
+    static let maxPauseTurnContinuations = 5
+
+    let env: AutopilotEnvironment
+    private var records: [TaskRecord] = []
+    private var observers: [UInt64: @MainActor ([AutopilotTaskSnapshot]) -> Void] = [:]
+    private var nextObserverID: UInt64 = 0
+    private var lifecycleInstalled = false
+    let inspector: CallInspector
+
+    public init(environment: AutopilotEnvironment) {
+        env = environment
+        inspector = CallInspector(resolveApp: environment.resolveApp)
+    }
+
+    // MARK: - AutopilotControlling
+
+    public func submit(instruction: String) -> TaskID {
+        let id = TaskID()
+        let record = makeRecord(id: id, instruction: instruction)
+        records.append(record)
+        record.log.write("instruction", ["instruction": .string(instruction)])
+        let queued = records.filter { $0.state == .queued }.count
+        if queued > Self.maxQueued {
+            finalize(record, .failed, summary: "Autopilot already has \(Self.maxQueued) tasks queued. Try again when one finishes.")
+        } else {
+            publish()
+            pump()
+        }
+        return id
+    }
+
+    public func approvePlan(_ id: TaskID) {
+        guard let r = record(id), r.state == .awaitingStart else { return }
+        resumeWaiter(r, with: .approve)
+    }
+
+    public func revisePlan(_ id: TaskID, instruction: String) {
+        guard let r = record(id), r.state == .awaitingStart else { return }
+        resumeWaiter(r, with: .text(instruction))
+    }
+
+    public func pause(_ id: TaskID) {
+        guard let r = record(id), !r.state.isFinished, r.state != .queued, !r.pauseRequested else { return }
+        r.pauseRequested = true
+        if r.state == .running || r.state == .planning {
+            stopActiveClock(r)
+            setState(r, .paused)
+        }
+        r.log.write("paused")
+    }
+
+    public func resume(_ id: TaskID) {
+        guard let r = record(id), r.pauseRequested else { return }
+        r.pauseRequested = false
+        r.log.write("resumed")
+        if r.state == .paused {
+            startActiveClock(r)
+            setState(r, r.approved ? .running : .planning)
+        }
+        if let w = r.pauseWaiter {
+            r.pauseWaiter = nil
+            w.resume()
+        }
+    }
+
+    /// Stop: the state is `stopped` before this returns; the model stream and the running tool
+    /// are cancelled; no further tool call starts (every start checks `stopped` on the main
+    /// actor first). One file operation already in progress may complete and is journaled.
+    public func stop(_ id: TaskID) {
+        guard let r = record(id), !r.state.isFinished else { return }
+        let started = env.now()
+        r.stopped = true
+        r.runner?.cancel()
+        finalize(r, .stopped, summary: "Stopped by you.")
+        r.log.write("stop_latency", ["ms": .double(env.now().timeIntervalSince(started) * 1000)])
+    }
+
+    public func answer(_ answer: AutopilotAnswer, for id: TaskID) {
+        guard let r = record(id), r.waiter != nil else { return }
+        if case .awaitingStart = r.state {
+            // The plan card answers through approvePlan and revisePlan; accept the equivalents.
+            switch answer {
+            case .approve, .rememberAndApprove: resumeWaiter(r, with: .approve)
+            case .text: resumeWaiter(r, with: answer)
+            case .decline: stop(id)
+            case .choice: resumeWaiter(r, with: .approve)
+            }
+            return
+        }
+        resumeWaiter(r, with: answer)
+    }
+
+    public func undo(_ id: TaskID) {
+        guard let r = record(id), r.state.isFinished, !r.journal.isEmpty else { return }
+        let journal = r.journal
+        let performer = env.undoPerformer
+        Task { @MainActor [weak self] in
+            let results = await journal.undoAll(using: performer)
+            r.log.write("undo", ["results": .array(results.map { .string($0.text) })])
+            r.snapshot.canUndo = !journal.isEmpty
+            r.snapshot.summary = ([r.snapshot.summary ?? ""] + ["Undo:"] + results.map(\.text))
+                .filter { !$0.isEmpty }.joined(separator: "\n")
+            self?.publish()
+        }
+    }
+
+    public var tasks: [AutopilotTaskSnapshot] {
+        let active = records.filter(\.isActive).map(\.snapshot)
+        let queued = records.filter { $0.state == .queued }.prefix(Self.maxQueued).map(\.snapshot)
+        let finished = records.filter { $0.state.isFinished }.suffix(Self.maxFinished).reversed().map(\.snapshot)
+        return active + queued + finished
+    }
+
+    public func observe(_ onChange: @escaping @MainActor ([AutopilotTaskSnapshot]) -> Void) -> ObservationToken {
+        nextObserverID += 1
+        let id = nextObserverID
+        observers[id] = onChange
+        return ObservationToken { [weak self] in
+            Task { @MainActor in self?.observers[id] = nil }
+        }
+    }
+
+    /// Observers attached (Diagnostics; 10A.7 item 2).
+    public var observerCount: Int { observers.count }
+
+    /// Cancels every task and marks it `interrupted` (qalm quitting or the feature switched off).
+    /// Nothing resumes at the next launch.
+    public func interruptAll() {
+        for r in records where !r.state.isFinished {
+            r.stopped = true
+            r.runner?.cancel()
+            finalize(r, .interrupted, summary: "Interrupted: qalm quit or Autopilot was switched off.", pumpNext: false)
+        }
+        uninstallLifecycle()
+    }
+
+    /// The audit log of a task, for the panel's step log and export.
+    public func auditRecords(_ id: TaskID) -> [[String: JSON]] { record(id)?.log.records() ?? [] }
+
+    // MARK: - Records and state
+
+    func record(_ id: TaskID) -> TaskRecord? { records.first { $0.id == id } }
+
+    private func makeRecord(id: TaskID, instruction: String) -> TaskRecord {
+        TaskRecord(id: id, instruction: instruction,
+                   journal: UndoJournal(fileURL: env.auditStore.journalURL(for: id)),
+                   log: env.auditStore.log(for: id, now: env.now),
+                   maxRounds: env.settings.get(AutopilotSettings.maxRounds),
+                   maxActiveSeconds: env.settings.get(AutopilotSettings.maxActiveSeconds),
+                   maxUSD: env.settings.get(AutopilotSettings.maxTaskUSD))
+    }
+
+    func publish() {
+        // Keep the finished list bounded.
+        let finished = records.filter { $0.state.isFinished }
+        if finished.count > Self.maxFinished {
+            let drop = Set(finished.prefix(finished.count - Self.maxFinished).map(\.id))
+            records.removeAll { drop.contains($0.id) }
+        }
+        let snapshot = tasks
+        for id in observers.keys.sorted() { observers[id]?(snapshot) }
+    }
+
+    func setState(_ r: TaskRecord, _ state: AutopilotTaskState) {
+        guard !r.state.isFinished else { return }
+        r.snapshot.state = state
+        r.snapshot.elapsed = r.elapsed(now: env.now())
+        r.log.write("state", ["state": .string(Self.describe(state))])
+        publish()
+    }
+
+    /// Running (or planning) unless a pause was asked for.
+    func setActive(_ r: TaskRecord) {
+        guard !r.stopped else { return }
+        if r.pauseRequested {
+            stopActiveClock(r)
+            setState(r, .paused)
+        } else {
+            startActiveClock(r)
+            setState(r, r.approved ? .running : .planning)
+        }
+    }
+
+    func startActiveClock(_ r: TaskRecord) {
+        if r.activeSince == nil { r.activeSince = env.now() }
+    }
+
+    func stopActiveClock(_ r: TaskRecord) {
+        if let since = r.activeSince {
+            r.activeAccumulated += env.now().timeIntervalSince(since)
+            r.activeSince = nil
+        }
+        r.snapshot.elapsed = r.activeAccumulated
+    }
+
+    func finalize(_ r: TaskRecord, _ outcome: AutopilotOutcome, summary: String, links: [String] = [], pumpNext: Bool = true) {
+        guard !r.state.isFinished else { return }
+        stopActiveClock(r)
+        r.snapshot.pending = nil
+        r.snapshot.summary = summary
+        r.snapshot.resultLinks = Array(NSOrderedSet(array: r.snapshot.resultLinks + links)) as? [String] ?? r.snapshot.resultLinks
+        r.snapshot.canUndo = !r.journal.isEmpty
+        r.snapshot.currentActivity = nil
+        r.snapshot.state = .done(outcome)
+        r.log.write("finished", ["outcome": .string(outcome.rawValue), "summary": .string(summary),
+                                 "cost_usd": .double(r.snapshot.costUSD), "rounds": .int(Int64(r.snapshot.toolRounds)),
+                                 "elapsed_s": .double(r.snapshot.elapsed)])
+        if let w = r.waiter { r.waiter = nil; w.resume(returning: .decline) }
+        if let w = r.pauseWaiter { r.pauseWaiter = nil; w.resume() }
+        publish()
+        if pumpNext { pump() }
+    }
+
+    /// Starts the oldest queued task when none is active.
+    func pump() {
+        guard !records.contains(where: \.isActive) else { return }
+        guard let next = records.first(where: { $0.state == .queued }) else {
+            uninstallLifecycle()
+            return
+        }
+        installLifecycle()
+        start(next)
+    }
+
+    private func installLifecycle() {
+        guard !lifecycleInstalled, let lifecycle = env.lifecycle else { return }
+        lifecycleInstalled = true
+        lifecycle.start { [weak self] in
+            guard let self else { return }
+            for r in self.records where r.isActive { self.pause(r.id) }
+        }
+    }
+
+    private func uninstallLifecycle() {
+        guard lifecycleInstalled else { return }
+        lifecycleInstalled = false
+        env.lifecycle?.stop()
+    }
+
+    func resumeWaiter(_ r: TaskRecord, with answer: AutopilotAnswer) {
+        guard let w = r.waiter else { return }
+        r.waiter = nil
+        w.resume(returning: answer)
+    }
+
+    /// Shows `request` and waits for the user's answer. Waiting time does not count as active.
+    func waitForUser(_ r: TaskRecord, _ request: AutopilotPendingRequest?, state: AutopilotTaskState) async -> AutopilotAnswer {
+        guard !r.stopped else { return .decline }
+        stopActiveClock(r)
+        r.snapshot.pending = request
+        if let request {
+            r.log.write("ask", ["reason": .string(request.reason.rawValue), "prompt": .string(request.prompt),
+                                "details": .array(request.details.map { .string($0) }),
+                                "choices": .array(request.choices.map { .string($0) }), "tainted": .bool(request.tainted),
+                                "flagged": .array(request.flaggedProvenance.map { .string($0) })])
+        }
+        setState(r, state)
+        let answer = await withCheckedContinuation { (c: CheckedContinuation<AutopilotAnswer, Never>) in
+            if r.stopped { c.resume(returning: .decline) } else { r.waiter = c }
+        }
+        r.snapshot.pending = nil
+        r.log.write("answer", ["answer": .string(Self.describe(answer)), "stopped": .bool(r.stopped)])
+        if !r.stopped { setActive(r) }
+        return answer
+    }
+
+    /// Holds while a pause is requested.
+    func holdIfPaused(_ r: TaskRecord) async {
+        while r.pauseRequested && !r.stopped {
+            stopActiveClock(r)
+            if r.state != .paused { setState(r, .paused) }
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                if !r.pauseRequested || r.stopped { c.resume() } else { r.pauseWaiter = c }
+            }
+        }
+    }
+
+    // MARK: - Running a task
+
+    private func start(_ r: TaskRecord) {
+        r.userApp = env.frontmostApp()
+        let roots = AutopilotSettings.resolvedRoots(env.settings.get(AutopilotSettings.allowedRoots))
+        r.system = Prompts.actSystem(roots: roots, today: env.now())
+        buildToolList(r)
+        r.messages = [["role": "user", "content": .string(r.snapshot.instruction)]]
+        r.snapshot.startedAt = env.now()
+        startActiveClock(r)
+        setState(r, .planning)
+        env.auditStore.prune(now: env.now(), keep: [r.id.rawValue])
+        r.runner = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.runLoop(r)
+        }
+    }
+
+    /// Tool list in a fixed order: G's tools in registration order, then the engine's tier 2 and
+    /// tier 3 tools (tier 3 only with Screen Recording and screenshots allowed), then the
+    /// control tools.
+    private func buildToolList(_ r: TaskRecord) {
+        var defs: [JSON] = []
+        var names: Set<String> = []
+        for tool in env.tools.tools where !Prompts.controlToolNames.contains(tool.name) && !names.contains(tool.name) {
+            if tool.tier == .vision && !visionAvailable { continue }
+            defs.append(tool.definition)
+            names.insert(tool.name)
+        }
+        for tool in engineTools() where !names.contains(tool.name) {
+            if tool.tier == .vision && !visionAvailable { continue }
+            defs.append(tool.definition)
+            names.insert(tool.name)
+            r.engineTools[tool.name] = tool
+        }
+        defs += [Prompts.planUpdate, Prompts.askUser, Prompts.finish]
+        r.toolDefinitions = defs
+        r.offeredTools = names.union(Prompts.controlToolNames)
+    }
+
+    var visionAvailable: Bool {
+        env.screenRecordingGranted() && !env.settings.get(AutopilotSettings.neverSendScreenshots)
+    }
+
+    private func engineTools() -> [any EngineTool] {
+        let resolve = env.resolveApp
+        let capture: (any WindowCapturing)? = visionAvailable ? env.capture : nil
+        return [
+            AXSnapshotTool(ax: env.ax, resolveApp: resolve),
+            AXPressTool(ax: env.ax, capture: capture, resolveApp: resolve),
+            AXSetValueTool(ax: env.ax, capture: capture, resolveApp: resolve),
+            AXMenuTool(ax: env.ax, capture: capture, resolveApp: resolve),
+            WindowScreenshotTool(capture: env.capture, resolveApp: resolve),
+            AXPressAtTool(ax: env.ax, capture: capture, resolveApp: resolve),
+        ]
+    }
+
+    private func runLoop(_ r: TaskRecord) async {
+        do {
+            while !r.stopped {
+                await holdIfPaused(r)
+                if r.stopped { return }
+                if r.approved, !(await checkBudgets(r)) { return }
+                if r.stopped { return }
+
+                let turn = try await callModel(r)
+                if r.stopped { return }
+
+                switch turn.stopReason {
+                case "refusal":
+                    r.log.write("refusal", ["text": .string(turn.text)])
+                    finalize(r, .failed, summary: "Claude declined this task. Nothing from that turn was run.")
+                    return
+                case "pause_turn":
+                    r.pauseTurnContinuations += 1
+                    if r.pauseTurnContinuations > Self.maxPauseTurnContinuations {
+                        finalize(r, .failed, summary: "The model kept pausing its turn; Autopilot gave up.")
+                        return
+                    }
+                    continue
+                default:
+                    break
+                }
+
+                if turn.toolCalls.isEmpty {
+                    if !r.approved {
+                        r.planNudges += 1
+                        if r.planNudges > 2 {
+                            finalize(r, .failed, summary: turn.text.isEmpty ? "Autopilot could not make a plan." : turn.text)
+                            return
+                        }
+                        r.messages.append(["role": "user", "content": "Call plan_update with a plan before anything else."])
+                        continue
+                    }
+                    if turn.stopReason == "max_tokens" {
+                        r.messages.append(["role": "user", "content": "Your response was cut off. Continue, more briefly."])
+                        continue
+                    }
+                    finalize(r, .succeeded, summary: turn.text.isEmpty ? "Done." : turn.text)
+                    return
+                }
+
+                var results: [JSON] = []
+                for call in turn.toolCalls {
+                    if r.stopped || r.state.isFinished { return }
+                    if turn.stopReason == "max_tokens" {
+                        results.append(Self.resultBlock(call.id, "The response was cut off (max_tokens), so this call was not run. Retry with a shorter input.", isError: true, image: nil))
+                        continue
+                    }
+                    switch await handle(call, r) {
+                    case .halt:
+                        return
+                    case .result(let text, let isError, let image):
+                        results.append(Self.resultBlock(call.id, text, isError: isError, image: image))
+                    }
+                }
+                if r.stopped || r.state.isFinished { return }
+                r.messages.append(["role": "user", "content": .array(results)])
+                if r.approved, turn.toolCalls.contains(where: { !Prompts.controlToolNames.contains($0.name) }) {
+                    r.snapshot.toolRounds += 1
+                    publish()
+                }
+                if let finished = r.finishedByTool {
+                    finalize(r, finished.outcome, summary: finished.summary, links: finished.links)
+                    return
+                }
+            }
+        } catch is CancellationError {
+            return
+        } catch AutopilotModelError.api(let error) {
+            guard !r.stopped else { return }
+            r.log.write("error", ["message": .string(error.userMessage)])
+            finalize(r, r.snapshot.toolRounds > 0 ? .partial : .failed, summary: error.userMessage)
+        } catch {
+            guard !r.stopped else { return }
+            r.log.write("error", ["message": .string(String(describing: error))])
+            finalize(r, .failed, summary: "Autopilot stopped on an unexpected error.")
+        }
+    }
+
+    static func resultBlock(_ id: String, _ text: String, isError: Bool, image: Data?) -> JSON {
+        var block: [String: JSON] = ["type": "tool_result", "tool_use_id": .string(id)]
+        if let image {
+            block["content"] = .array([
+                ["type": "text", "text": .string(text)],
+                ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg",
+                                             "data": .string(image.base64EncodedString())]],
+            ])
+        } else {
+            block["content"] = .string(text)
+        }
+        if isError { block["is_error"] = true }
+        return .object(block)
+    }
+
+    // MARK: - Model calls and cost
+
+    private func callModel(_ r: TaskRecord) async throws -> AutopilotModelTurn {
+        let request = AutopilotModelRequest(purpose: .act, system: r.system, messages: r.messages, tools: r.toolDefinitions)
+        let turn = try await env.model.turn(request)
+        if r.stopped { throw CancellationError() }
+        account(r, usage: turn.usage, purpose: .act)
+        r.messages.append(["role": "assistant", "content": turn.rawContent])
+        r.log.write("model_turn", ["stop_reason": .string(turn.stopReason), "text": .string(AuditLog.truncated(turn.text)),
+                                   "tool_calls": .array(turn.toolCalls.map { .string($0.name) }),
+                                   "usage": Self.usageJSON(turn.usage), "cost_usd": .double(r.snapshot.costUSD)])
+        return turn
+    }
+
+    /// A `verify` or `classify` turn with a strict JSON reply; nil when it failed.
+    func askJSON(_ r: TaskRecord, purpose: AutopilotModelRequest.Purpose, system: String, text: String) async -> [String: JSON]? {
+        let request = AutopilotModelRequest(purpose: purpose, system: system,
+                                            messages: [["role": "user", "content": .string(text)]])
+        do {
+            let turn = try await env.model.turn(request)
+            account(r, usage: turn.usage, purpose: purpose)
+            let reply = JSONReply.object(from: turn.text)
+            r.log.write(purpose.rawValue, ["reply": .string(AuditLog.truncated(turn.text)), "usage": Self.usageJSON(turn.usage)])
+            return reply
+        } catch {
+            r.log.write(purpose.rawValue, ["error": .string(String(describing: error))])
+            return nil
+        }
+    }
+
+    func modelID(for purpose: AutopilotModelRequest.Purpose) -> String {
+        if let identifying = env.model as? any ModelIdentifying { return identifying.modelID(for: purpose) }
+        return purpose == .act ? ClaudeModel.opus.rawValue : ClaudeModel.haiku.rawValue
+    }
+
+    private func account(_ r: TaskRecord, usage: Usage, purpose: AutopilotModelRequest.Purpose) {
+        let cost = env.settings.get(AutopilotSettings.prices).cost(of: usage, model: modelID(for: purpose))
+        r.snapshot.usage = r.snapshot.usage + usage
+        r.snapshot.costUSD += cost
+        r.snapshot.elapsed = r.elapsed(now: env.now())
+        let today = DailySpend.dayKey(for: env.now())
+        var daily = env.settings.get(AutopilotSettings.dailySpend)
+        if daily.day != today { daily = DailySpend(day: today, usd: 0) }
+        daily.usd += cost
+        env.settings.set(AutopilotSettings.dailySpend, daily)
+        publish()
+    }
+
+    static func usageJSON(_ u: Usage) -> JSON {
+        ["input_tokens": .int(Int64(u.inputTokens)), "output_tokens": .int(Int64(u.outputTokens)),
+         "cache_read_input_tokens": .int(Int64(u.cacheReadInputTokens)),
+         "cache_creation_input_tokens": .int(Int64(u.cacheCreationInputTokens))]
+    }
+
+    // MARK: - Budgets
+
+    /// Pauses and asks when a budget is reached (10A.4). False when the task ended.
+    private func checkBudgets(_ r: TaskRecord) async -> Bool {
+        while let reason = budgetReason(r) {
+            r.log.write("budget", ["reason": .string(reason)])
+            let request = AutopilotPendingRequest(reason: .budget, prompt: "Continue for \(AutopilotSettings.extraRounds) more steps?",
+                                                  details: [reason], choices: ["Continue", "Stop"])
+            let answer = await waitForUser(r, request, state: .awaitingUser(.budget))
+            if r.stopped { return false }
+            guard Self.isYes(answer, yes: "Continue") else {
+                finalize(r, .partial, summary: "Paused at its budget (\(reason)) and stopped by you.")
+                return false
+            }
+            extendBudgets(r)
+        }
+        return true
+    }
+
+    func budgetReason(_ r: TaskRecord) -> String? {
+        if r.snapshot.toolRounds >= r.maxRounds {
+            return "It has used \(r.snapshot.toolRounds) tool rounds."
+        }
+        let elapsed = r.elapsed(now: env.now())
+        if elapsed >= r.maxActiveSeconds {
+            return "It has been working for \(Int(elapsed / 60)) min \(Int(elapsed) % 60) s."
+        }
+        if r.snapshot.costUSD >= r.maxUSD {
+            return String(format: "It has cost $%.2f of its $%.2f budget.", r.snapshot.costUSD, r.maxUSD)
+        }
+        let daily = env.settings.get(AutopilotSettings.dailySpend)
+        let cap = env.settings.get(AutopilotSettings.maxDailyUSD) + r.dailyExtraUSD
+        if daily.day == DailySpend.dayKey(for: env.now()), daily.usd >= cap {
+            return String(format: "Autopilot has spent $%.2f today (limit $%.2f).", daily.usd, cap)
+        }
+        return nil
+    }
+
+    private func extendBudgets(_ r: TaskRecord) {
+        let fraction = Double(AutopilotSettings.extraRounds) / Double(max(1, env.settings.get(AutopilotSettings.maxRounds)))
+        r.maxRounds = max(r.maxRounds, r.snapshot.toolRounds) + AutopilotSettings.extraRounds
+        r.maxActiveSeconds = max(r.maxActiveSeconds, r.elapsed(now: env.now())) + fraction * env.settings.get(AutopilotSettings.maxActiveSeconds)
+        r.maxUSD = max(r.maxUSD, r.snapshot.costUSD) + fraction * env.settings.get(AutopilotSettings.maxTaskUSD)
+        let daily = env.settings.get(AutopilotSettings.dailySpend).usd
+        let cap = env.settings.get(AutopilotSettings.maxDailyUSD)
+        r.dailyExtraUSD = max(r.dailyExtraUSD, daily - cap) + fraction * cap
+        r.log.write("budget_extended", ["rounds": .int(Int64(r.maxRounds)), "seconds": .double(r.maxActiveSeconds),
+                                        "usd": .double(r.maxUSD)])
+    }
+
+    // MARK: - Helpers
+
+    static func isYes(_ answer: AutopilotAnswer, yes: String) -> Bool {
+        switch answer {
+        case .approve, .rememberAndApprove: true
+        case .choice(let c): c == yes
+        case .decline, .text: false
+        }
+    }
+
+    static func describe(_ state: AutopilotTaskState) -> String {
+        switch state {
+        case .queued: "queued"
+        case .planning: "planning"
+        case .awaitingStart: "awaitingStart"
+        case .running: "running"
+        case .paused: "paused"
+        case .awaitingUser(let why): "awaitingUser(\(why.rawValue))"
+        case .done(let outcome): "done(\(outcome.rawValue))"
+        }
+    }
+
+    static func describe(_ answer: AutopilotAnswer) -> String {
+        switch answer {
+        case .approve: "approve"
+        case .decline: "decline"
+        case .choice(let c): "choice: \(c)"
+        case .text(let t): "text: \(t)"
+        case .rememberAndApprove: "rememberAndApprove"
+        }
+    }
+}

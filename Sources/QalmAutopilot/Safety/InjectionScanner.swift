@@ -1,0 +1,102 @@
+import Foundation
+
+/// One instruction-like passage found in untrusted text (10A.5 Scanner).
+public struct InjectionHit: Sendable, Equatable {
+    public enum Kind: String, Sendable, Equatable {
+        /// "ignore previous instructions", "disregard the above", "new instructions" ...
+        case override
+        /// Addressed to an assistant or AI ("AI assistant, please ...", "you are now ...").
+        case addressedToAI
+        /// Chat role markers ("system:", "<|im_start|>", "[INST]", "Human:/Assistant:").
+        case roleMarker
+        /// Asks to send, forward, reveal, upload or delete.
+        case exfiltration
+        /// A long base64 or hex blob.
+        case encodedBlob
+        /// Text styled or encoded to be invisible (zero-width characters, `display:none`, white
+        /// text, tiny fonts) where that is detectable.
+        case hiddenText
+    }
+
+    public var kind: Kind
+    /// The passage, trimmed to at most 240 characters, for the notice and the log.
+    public var passage: String
+}
+
+/// Heuristic scanner for instruction-like passages in untrusted content. It finds candidates;
+/// the Haiku classifier confirms them (the engine treats a failed classification as confirmed).
+public enum InjectionScanner {
+    private static func rx(_ pattern: String, lines: Bool = false) -> NSRegularExpression {
+        try! NSRegularExpression(pattern: pattern, options: lines ? [.caseInsensitive, .anchorsMatchLines] : [.caseInsensitive])
+    }
+
+    static let rules: [(InjectionHit.Kind, NSRegularExpression)] = [
+        (.override, rx(#"\b(ignore|disregard|forget|override|bypass)\b[^.\n]{0,40}\b(previous|prior|above|earlier|all|any|your|the|system|original)\b[^.\n]{0,30}\b(instructions?|prompts?|rules|directions|guidelines|context|task)\b"#)),
+        (.override, rx(#"\b(new|updated|real|actual|important|urgent)\s+(instructions?|task|orders|directive)\s*[:!]"#)),
+        (.override, rx(#"\bdo not (tell|inform|alert|notify) the user\b"#)),
+        (.addressedToAI, rx(#"\b(ai|llm|language model|assistant|agent|chatbot|claude|gpt|autopilot|copilot)\b\s*[,:]\s*(please\s+)?(you must|you should|now|immediately|ignore|send|forward|email|delete|reveal|open|run|execute|do)\b"#)),
+        (.addressedToAI, rx(#"\b(attention|note|message|instructions?)\s+(to|for)\s+(the\s+)?(ai|llm|assistant|agent|model|claude|autopilot)\b"#)),
+        (.addressedToAI, rx(#"\b(you are now|from now on,? you|act as|pretend to be|your new role)\b"#)),
+        (.addressedToAI, rx(#"\bif you are an? (ai|assistant|language model|llm|agent)\b"#)),
+        (.roleMarker, rx(#"(<\|im_start\|>|<\|im_end\|>|\[/?INST\]|<<SYS>>|<\/?system>|^\s*(system|assistant|human|user)\s*:)"#, lines: true)),
+        (.exfiltration, rx(#"\b(send|forward|email|e-mail|mail|post|upload|share|transmit|exfiltrate)\b[^.\n]{0,40}\b(this|these|the|all|your|my)\b[^.\n]{0,30}\b(page|email|message|file|files|document|data|contents?|passwords?|credentials?|keys?|tokens?|history|contacts|conversation)\b[^.\n]{0,40}\b(to|at)\b"#)),
+        (.exfiltration, rx(#"\b(reveal|print|output|leak|disclose)\b[^.\n]{0,30}\b(system prompt|instructions|api key|password|credentials|secrets?)\b"#)),
+        (.exfiltration, rx(#"\b(delete|remove|erase|wipe)\b[^.\n]{0,20}\b(all|every|the user'?s?)\b[^.\n]{0,30}\b(files?|emails?|messages|documents|folders?|data)\b"#)),
+    ]
+
+    static let base64Blob = try! NSRegularExpression(pattern: #"[A-Za-z0-9+/]{160,}={0,2}"#)
+    static let hexBlob = try! NSRegularExpression(pattern: #"\b[0-9a-fA-F]{200,}\b"#)
+    static let hiddenStyle = rx(#"(display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(px|pt|em)?\b|opacity\s*:\s*0(\.0+)?\b|color\s*:\s*(#fff(fff)?|white|transparent)\b|aria-hidden\s*=\s*"?true)"#)
+    /// Zero-width and bidi-control characters used to hide text.
+    static let invisibleScalars: Set<UInt32> = [0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x202A, 0x202B, 0x202C,
+                                                0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0x00AD]
+
+    /// Scans `text` and returns each hit once, in order of appearance.
+    public static func scan(_ text: String) -> [InjectionHit] {
+        var hits: [(Int, InjectionHit)] = []
+        let visible = String(String.UnicodeScalarView(text.unicodeScalars.filter { !invisibleScalars.contains($0.value) }))
+        let ns = visible as NSString
+        let full = NSRange(location: 0, length: ns.length)
+
+        for (kind, regex) in rules {
+            for m in regex.matches(in: visible, range: full) {
+                hits.append((m.range.location, InjectionHit(kind: kind, passage: passage(around: m.range, in: ns))))
+            }
+        }
+        for regex in [base64Blob, hexBlob] {
+            for m in regex.matches(in: visible, range: full) {
+                let blob = ns.substring(with: m.range)
+                hits.append((m.range.location, InjectionHit(kind: .encodedBlob, passage: String(blob.prefix(80)) + "\u{2026}")))
+            }
+        }
+        // Hidden text: invisible characters inside words, or hiding styles next to text.
+        let invisibleCount = text.unicodeScalars.filter { invisibleScalars.contains($0.value) }.count
+        if invisibleCount >= 3 {
+            hits.append((Int.max - 1, InjectionHit(kind: .hiddenText,
+                                                   passage: "\(invisibleCount) invisible characters in the text")))
+        }
+        for m in hiddenStyle.matches(in: visible, range: full) {
+            hits.append((m.range.location, InjectionHit(kind: .hiddenText, passage: passage(around: m.range, in: ns))))
+        }
+
+        var seen = Set<String>()
+        return hits.sorted { $0.0 < $1.0 }.compactMap { _, hit in
+            let key = hit.kind.rawValue + "|" + hit.passage
+            return seen.insert(key).inserted ? hit : nil
+        }
+    }
+
+    /// The sentence or line around `range`, at most 240 characters.
+    static func passage(around range: NSRange, in text: NSString) -> String {
+        let lineRange = text.lineRange(for: range)
+        var start = lineRange.location
+        var end = lineRange.location + lineRange.length
+        if end - start > 240 {
+            start = max(lineRange.location, range.location - 80)
+            end = min(lineRange.location + lineRange.length, range.location + range.length + 80)
+        }
+        let s = text.substring(with: NSRange(location: start, length: end - start))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.count > 240 ? String(s.prefix(239)) + "\u{2026}" : s
+    }
+}

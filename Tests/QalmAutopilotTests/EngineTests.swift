@@ -1,0 +1,341 @@
+import Foundation
+import QalmCore
+import Testing
+@testable import QalmAutopilot
+
+/// The loop and states (10A.4) against the scripted model.
+@MainActor @Suite struct EngineLoopTests {
+    @Test func planApproveActFinish() async throws {
+        let list = FakeTool("files_list", output: { _ in AutopilotToolOutput(content: "a.png, b.png", untrusted: true, source: "folder: Desktop") })
+        let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_list"), Turns.finish("Listed 2 files.")]), tools: [list])
+        let id = h.engine.submit(instruction: "list my desktop")
+        await h.until("plan card") { h.state(id) == .awaitingStart }
+        #expect(h.snapshot(id)?.plan?.steps.count == 1)
+        #expect(list.runs == 0)
+        h.engine.approvePlan(id)
+        await h.until("done") { h.state(id) == .done(.succeeded) }
+        #expect(list.runs == 1)
+        #expect(h.snapshot(id)?.summary == "Listed 2 files.")
+        #expect(h.snapshot(id)?.toolRounds == 1)
+
+        // The tool list is fixed and ordered: G's tools, the engine's tier 2/3 tools, control tools.
+        let names = h.model.actRequests[0].tools.compactMap { $0["name"]?.stringValue }
+        #expect(names == ["files_list", "ax_snapshot", "ax_press", "ax_set_value", "ax_menu", "window_screenshot",
+                          "ax_press_at", "plan_update", "ask_user", "finish"])
+        #expect(Set(h.model.actRequests.map(\.tools)).count == 1)
+
+        // Untrusted output reaches the model wrapped and marked.
+        let result = try #require(toolResults(h.model.actRequests[2]).first)
+        let wrapped = try JSON.parse(resultText(result))
+        #expect(wrapped["untrusted"] == true)
+        #expect(wrapped["source"]?.stringValue == "folder: Desktop")
+
+        // History is append-only and assistant content is resent exactly as received.
+        let second = h.model.actRequests[1].messages
+        #expect(h.model.actRequests[2].messages.prefix(second.count) == second[...])
+
+        let types = h.logTypes(id)
+        for t in ["instruction", "plan", "plan_approved", "model_turn", "tool_call", "tool_result", "finished"] {
+            #expect(types.contains(t), "log lacks \(t)")
+        }
+    }
+
+    @Test func noActingToolBeforeAPlan() async {
+        let list = FakeTool("files_list")
+        let h = Harness(model: TestModel([Turns.call("files_list"), Turns.plan(), Turns.finish()]), tools: [list])
+        let id = h.engine.submit(instruction: "x")
+        await h.until("plan card") { h.state(id) == .awaitingStart }
+        #expect(list.runs == 0)
+        let reply = toolResults(h.model.actRequests[1]).first
+        #expect(reply?["is_error"] == true)
+        #expect(resultText(reply ?? [:]).contains("plan_update"))
+        h.engine.stop(id)
+    }
+
+    @Test func revisingThePlanReplans() async {
+        let h = Harness(model: TestModel([Turns.plan(), Turns.plan(apps: [nil, nil]), Turns.finish()]))
+        let id = h.engine.submit(instruction: "move screenshots")
+        await h.until("plan card") { h.state(id) == .awaitingStart }
+        h.engine.revisePlan(id, instruction: "move screenshots, but only PNGs")
+        await h.until("second plan card") { h.state(id) == .awaitingStart && h.snapshot(id)?.plan?.steps.count == 2 }
+        #expect(h.snapshot(id)?.instruction == "move screenshots, but only PNGs")
+        #expect(resultText(toolResults(h.model.actRequests[1])[0]).contains("only PNGs"))
+        h.engine.approvePlan(id)
+        await h.until("done") { h.state(id) == .done(.succeeded) }
+    }
+
+    @Test func tierTwoForAnAppWithDirectToolsIsSentBackOnce() async {
+        let notes = FakeTool("notes_create", effect: .localReversible)
+        let h = Harness(model: TestModel([Turns.plan(apps: ["com.apple.Notes"], tiers: [2]),
+                                          Turns.plan(apps: ["com.apple.Notes"], tiers: [1])]), tools: [notes])
+        let id = h.engine.submit(instruction: "make a note")
+        await h.until("plan card") { h.state(id) == .awaitingStart }
+        #expect(resultText(toolResults(h.model.actRequests[1])[0]).contains("Re-plan it at tier 1"))
+        #expect(h.snapshot(id)?.plan?.steps.first?.tier == .directAPI)
+        h.engine.stop(id)
+    }
+
+    @Test func tooManyStepsAreRejected() async {
+        let h = Harness(model: TestModel([Turns.plan(apps: Array(repeating: nil, count: 13)), Turns.plan()]))
+        let id = h.engine.submit(instruction: "x")
+        await h.until("plan card") { h.state(id) == .awaitingStart }
+        #expect(resultText(toolResults(h.model.actRequests[1])[0]).contains("at most 12"))
+        h.engine.stop(id)
+    }
+
+    @Test func refusalRunsNothingFromThatTurn() async {
+        let list = FakeTool("files_list")
+        var refusal = ScriptedAutopilotModel.toolTurn("files_list", [:])
+        refusal.stopReason = "refusal"
+        let h = Harness(model: TestModel([Turns.plan(), .turn(refusal)]), tools: [list])
+        let id = await h.startApproved()
+        await h.until("failed") { h.state(id) == .done(.failed) }
+        #expect(list.runs == 0)
+    }
+
+    @Test func apiFailureEndsTheTaskVisibly() async {
+        let h = Harness(model: TestModel([.fail(.api(.missingKey))]))
+        let id = h.engine.submit(instruction: "x")
+        await h.until("failed") { h.state(id) == .done(.failed) }
+        #expect(h.snapshot(id)?.summary == ClaudeError.missingKey.userMessage)
+    }
+
+    @Test func askUserWaitsAndPassesTheAnswerOn() async {
+        let ask = Turns.call("ask_user", ["question": "Which Friday?", "choices": ["Dec 4", "Dec 11"]])
+        let h = Harness(model: TestModel([Turns.plan(), ask, Turns.finish()]))
+        let id = await h.startApproved()
+        await h.until("question") { h.state(id) == .awaitingUser(.question) }
+        #expect(h.snapshot(id)?.pending?.choices == ["Dec 4", "Dec 11"])
+        h.engine.answer(.choice("Dec 11"), for: id)
+        await h.until("done") { h.state(id) == .done(.succeeded) }
+        #expect(resultText(toolResults(h.model.actRequests[2])[0]) == "The user answered: Dec 11")
+    }
+
+    @Test func oneTaskAtATimeOthersQueue() async {
+        let h = Harness(model: TestModel([Turns.plan(), Turns.finish("first"), Turns.plan(), Turns.finish("second")]))
+        let first = h.engine.submit(instruction: "first")
+        let second = h.engine.submit(instruction: "second")
+        await h.until("first plan") { h.state(first) == .awaitingStart }
+        #expect(h.state(second) == .queued)
+        h.engine.approvePlan(first)
+        await h.until("second plan") { h.state(second) == .awaitingStart }
+        #expect(h.state(first) == .done(.succeeded))
+        h.engine.approvePlan(second)
+        await h.until("second done") { h.state(second) == .done(.succeeded) }
+        #expect(h.engine.tasks.map(\.id) == [second, first])
+    }
+
+    @Test func idleEngineHoldsNoObserver() async {
+        let h = Harness(model: TestModel([Turns.plan(), Turns.finish()]))
+        #expect(!h.lifecycle.isInstalled)
+        let id = h.engine.submit(instruction: "x")
+        await h.until("plan") { h.state(id) == .awaitingStart }
+        #expect(h.lifecycle.isInstalled)
+        h.engine.approvePlan(id)
+        await h.until("done") { h.state(id)?.isFinished == true }
+        #expect(!h.lifecycle.isInstalled)
+    }
+
+    @Test func screenLockPauses() async {
+        let gate = FakeTool("files_list")
+        let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_list"), Turns.finish()]), tools: [gate])
+        let id = h.engine.submit(instruction: "x")
+        await h.until("plan") { h.state(id) == .awaitingStart }
+        h.lifecycle.fire?()
+        h.engine.approvePlan(id)
+        await h.until("paused") { h.state(id) == .paused }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(gate.runs == 0)
+        h.engine.resume(id)
+        await h.until("done") { h.state(id) == .done(.succeeded) }
+        #expect(gate.runs == 1)
+    }
+
+    @Test func withoutScreenRecordingTierThreeIsAbsent() async {
+        let h = Harness(model: TestModel([Turns.plan(), Turns.finish()]), screenRecording: false)
+        let id = await h.startApproved()
+        await h.until("done") { h.state(id)?.isFinished == true }
+        let names = h.model.actRequests[0].tools.compactMap { $0["name"]?.stringValue }
+        #expect(!names.contains("window_screenshot"))
+        #expect(!names.contains("ax_press_at"))
+        #expect(names.contains("ax_snapshot"))
+    }
+}
+
+/// Stop (10A.4, 10A.7 item 3): `stopped` within 500 ms, no tool call afterwards.
+@MainActor @Suite struct StopTests {
+    func measureStop(_ h: Harness, _ id: TaskID) -> Duration {
+        let clock = ContinuousClock()
+        let start = clock.now
+        h.engine.stop(id)
+        #expect(h.state(id) == .done(.stopped))
+        return clock.now - start
+    }
+
+    @Test func stopDuringANetworkStream() async {
+        for _ in 0..<20 {
+            let list = FakeTool("files_list")
+            let h = Harness(model: TestModel([Turns.plan(), .hang, Turns.call("files_list")]), tools: [list])
+            let id = await h.startApproved()
+            await h.until("streaming") { h.model.script.remainingSteps == 1 }
+            #expect(measureStop(h, id) < .milliseconds(500))
+            try? await Task.sleep(for: .milliseconds(20))
+            #expect(list.runs == 0)
+            #expect(h.model.actRequests.count == 2)
+        }
+    }
+
+    @Test func stopDuringPlanning() async {
+        let h = Harness(model: TestModel([.hang]))
+        let id = h.engine.submit(instruction: "x")
+        await h.until("planning") { h.model.actRequests.count == 1 }
+        #expect(measureStop(h, id) < .milliseconds(500))
+    }
+
+    @Test func stopDuringARunningToolCancelsItAndNothingRunsAfter() async {
+        for _ in 0..<20 {
+            let slow = FakeTool("files_zip", hangs: true)
+            let after = FakeTool("files_list")
+            let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_zip"), Turns.call("files_list")]),
+                            tools: [slow, after])
+            let id = await h.startApproved()
+            await h.until("tool running") { slow.runs == 1 }
+            #expect(measureStop(h, id) < .milliseconds(500))
+            await h.until("tool saw the cancel") { slow.sawCancellation }
+            try? await Task.sleep(for: .milliseconds(20))
+            #expect(after.runs == 0)
+            #expect(h.logTypes(id).last(where: { $0 == "tool_call" }) != nil)
+            #expect(!h.log(id).contains { $0["type"]?.stringValue == "tool_call" && $0["name"]?.stringValue == "files_list" })
+        }
+    }
+
+    @Test func stopDuringAConfirmation() async {
+        let trash = FakeTool("files_trash", effect: .destructive)
+        let h = Harness(model: TestModel([Turns.plan(effects: [.destructive]), Turns.call("files_trash")]), tools: [trash])
+        let id = await h.startApproved()
+        await h.until("confirmation") { h.state(id) == .awaitingUser(.confirmation) }
+        #expect(measureStop(h, id) < .milliseconds(500))
+        h.engine.answer(.approve, for: id)
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(trash.runs == 0)
+    }
+
+    @Test func stopDuringAFileBatchLetsTheOperationInProgressFinishJournaled() async {
+        // A tool that ignores cancellation for its current item, as one file move would.
+        let dir = TempDir()
+        let src = dir.file("a.txt")
+        let dst = dir.url.appendingPathComponent("b.txt")
+        let move = FakeTool("files_move", effect: .localReversible) { _ in
+            Thread.sleep(forTimeInterval: 0.05)
+            try? FileManager.default.moveItem(at: src, to: dst)
+            return AutopilotToolOutput(content: "moved")
+        }
+        let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_move"), Turns.call("files_move")]), tools: [move])
+        let id = await h.startApproved()
+        await h.until("moving") { move.runs == 1 }
+        #expect(measureStop(h, id) < .milliseconds(500))
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(move.runs == 1)
+        #expect(FileManager.default.fileExists(atPath: dst.path) != FileManager.default.fileExists(atPath: src.path))
+    }
+
+    @Test func stopDiscardsAPlanAwaitingStartAndStartsTheNextTask() async {
+        let h = Harness(model: TestModel([Turns.plan(), Turns.plan(), Turns.finish()]))
+        let first = h.engine.submit(instruction: "a")
+        let second = h.engine.submit(instruction: "b")
+        await h.until("plan") { h.state(first) == .awaitingStart }
+        h.engine.stop(first)
+        await h.until("next") { h.state(second) == .awaitingStart }
+    }
+
+    @Test func interruptOnQuit() async {
+        let list = FakeTool("files_list")
+        let h = Harness(model: TestModel([Turns.plan(), .hang, Turns.call("files_list")]), tools: [list])
+        let id = await h.startApproved()
+        let queued = h.engine.submit(instruction: "later")
+        await h.until("streaming") { h.model.script.remainingSteps == 1 }
+        h.engine.interruptAll()
+        #expect(h.state(id) == .done(.interrupted))
+        #expect(h.state(queued) == .done(.interrupted))
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(list.runs == 0)
+        #expect(h.log(id).last?["outcome"]?.stringValue == "interrupted")
+    }
+
+    @Test func pauseFinishesTheCallInFlightThenHolds() async {
+        let first = FakeTool("files_stat") { _ in
+            Thread.sleep(forTimeInterval: 0.05)
+            return AutopilotToolOutput(content: "ok")
+        }
+        let second = FakeTool("files_list")
+        let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_stat"), Turns.call("files_list"), Turns.finish()]),
+                        tools: [first, second])
+        let id = await h.startApproved()
+        await h.until("first running") { first.runs == 1 }
+        h.engine.pause(id)
+        #expect(h.state(id) == .paused)
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(second.runs == 0)
+        #expect(h.state(id) == .paused)
+        h.engine.resume(id)
+        await h.until("done") { h.state(id) == .done(.succeeded) }
+        #expect(second.runs == 1)
+    }
+}
+
+/// Budgets (10A.4, 10A.7 item 9).
+@MainActor @Suite struct BudgetTests {
+    @Test func aLoopingModelPausesAtTwentyFiveRoundsAndCostMatchesUsage() async {
+        let list = FakeTool("files_list")
+        let model = TestModel([Turns.plan()], whenExhausted: { _ in
+            ScriptedAutopilotModel.toolTurn("files_list", [:], usage: Usage(inputTokens: 1000, outputTokens: 200,
+                                                                           cacheReadInputTokens: 5000, cacheCreationInputTokens: 300))
+        })
+        let h = Harness(model: model, tools: [list])
+        let id = await h.startApproved()
+        await h.until("budget pause") { h.state(id) == .awaitingUser(.budget) }
+        let snap = h.snapshot(id)!
+        #expect(snap.toolRounds == 25)
+        #expect(list.runs == 25)
+        #expect(snap.pending?.prompt == "Continue for 10 more steps?")
+
+        // Cost = sum of usage x the price table, per model.
+        let prices = PriceTable.defaults
+        let act = h.model.actRequests.count
+        let plan = prices.cost(of: Usage(inputTokens: 100, outputTokens: 20), model: "claude-opus-5-5")
+        let loop = prices.cost(of: Usage(inputTokens: 1000, outputTokens: 200, cacheReadInputTokens: 5000, cacheCreationInputTokens: 300),
+                               model: "claude-opus-5-5")
+        #expect(act == 26)
+        #expect(abs(snap.costUSD - (plan + 25 * loop)) < 1e-9)
+        #expect(snap.usage.inputTokens == 100 + 25 * 1000)
+
+        h.engine.answer(.choice("Continue"), for: id)
+        await h.until("second pause") { h.state(id) == .awaitingUser(.budget) && h.snapshot(id)?.toolRounds == 35 }
+        h.engine.answer(.decline, for: id)
+        await h.until("partial") { h.state(id) == .done(.partial) }
+        #expect(list.runs == 35)
+    }
+
+    @Test func costCeilingPauses() async {
+        let list = FakeTool("files_list")
+        let h = Harness(model: TestModel([Turns.plan()], whenExhausted: { _ in
+            ScriptedAutopilotModel.toolTurn("files_list", [:], usage: Usage(inputTokens: 50_000, outputTokens: 2_000))
+        }), tools: [list])
+        let id = await h.startApproved()
+        await h.until("budget") { h.state(id) == .awaitingUser(.budget) }
+        // Each round costs $0.24; the $0.50 ceiling is crossed after the third model turn.
+        #expect(h.snapshot(id)!.costUSD >= 0.5)
+        #expect(h.snapshot(id)!.toolRounds < 25)
+        #expect(h.snapshot(id)!.pending?.details.first?.contains("$0.50") == true)
+        h.engine.stop(id)
+    }
+
+    @Test func dailyCeilingPauses() async {
+        let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_list")]), tools: [FakeTool("files_list")])
+        h.settings.set(AutopilotSettings.dailySpend, DailySpend(day: DailySpend.dayKey(for: Date()), usd: 5.0))
+        let id = await h.startApproved()
+        await h.until("budget") { h.state(id) == .awaitingUser(.budget) }
+        #expect(h.snapshot(id)!.pending?.details.first?.contains("today") == true)
+        h.engine.stop(id)
+    }
+}
