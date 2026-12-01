@@ -11,14 +11,17 @@ import QalmCore
     let navigator = NoAppNavigation()
     let context: AppContext
 
-    init(catalog: [MetricDescriptor] = Array(defaultDescriptors().values)) {
+    /// `power`, `activities` and `verbs` default to a never-locked power fake, Core's bus and Core's
+    /// registry; the Island's tests pass their own.
+    init(catalog: [MetricDescriptor] = Array(defaultDescriptors().values), power: (any PowerStateProviding)? = nil,
+         activities: (any ActivityPosting)? = nil, verbs: (any VerbRegistering)? = nil) {
         hub = FakeSensorHub(catalog: catalog)
         context = AppContext(hotkeys: HarnessHotkeys(), settings: settings, secrets: HarnessSecrets(),
                              permissions: HarnessPermissions(), commandBar: HarnessCommandBar(),
                              confirm: HarnessConfirm(), keystrokes: HarnessKeystrokes(),
                              pasteboardGuard: PasteboardGuard(), fileSearch: HarnessFileSearch(),
-                             power: HarnessPower(), log: Log(), navigator: navigator, sensors: hub,
-                             notices: notices)
+                             power: power ?? HarnessPower(), log: Log(), navigator: navigator, sensors: hub,
+                             activities: activities, verbs: verbs, notices: notices)
     }
 }
 

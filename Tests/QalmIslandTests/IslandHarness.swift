@@ -1,0 +1,145 @@
+import CoreGraphics
+import Foundation
+import QalmCore
+@testable import QalmIsland
+
+/// Power state the test can lock and unlock.
+@MainActor final class FakePower: PowerStateProviding {
+    var source: PowerSource { .ac }
+    var isLowPowerMode: Bool { false }
+    var isScreenAsleepOrLocked = false {
+        didSet { observers.values.forEach { $0() } }
+    }
+    private var observers: [Int: @MainActor () -> Void] = [:]
+    private var next = 0
+    var observerCount: Int { observers.count }
+
+    func observe(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken {
+        next += 1
+        let id = next
+        observers[id] = onChange
+        return ObservationToken { [weak self] in
+            islandOnMain { self?.observers.removeValue(forKey: id) }
+        }
+    }
+}
+
+/// The system seam: screens, windows, frontmost app, the menu bar read and the notifications.
+@MainActor final class FakeIslandSystem: IslandSystemProviding {
+    var screens: [IslandScreen] = [defaultBuiltIn]
+    var primaryScreenHeight: CGFloat = 956
+    var windows: [IslandWindowInfo] = []
+    var frontmostPID: Int32? = 77
+    var menuEdge: IslandMenuEdge?
+    private(set) var menuReads = 0
+    private var handlers: [Int: @MainActor (IslandSystemEvent) -> Void] = [:]
+    private var next = 0
+
+    var observerCount: Int { handlers.count }
+
+    func windowList() -> [IslandWindowInfo] { windows }
+
+    func readMenuEdge(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuEdge?) -> Void) {
+        menuReads += 1
+        completion(menuEdge)
+    }
+
+    func observe(_ handler: @escaping @MainActor (IslandSystemEvent) -> Void) -> ObservationToken {
+        next += 1
+        let id = next
+        handlers[id] = handler
+        return ObservationToken { [weak self] in
+            islandOnMain { self?.handlers.removeValue(forKey: id) }
+        }
+    }
+
+    func send(_ event: IslandSystemEvent) { handlers.values.forEach { $0(event) } }
+
+    func appName(bundleID: String) -> String { bundleID }
+
+    /// A status item window (CG coordinates) at `x` in the primary display's menu bar.
+    func addStatusItem(x: CGFloat, width: CGFloat = 30) {
+        windows.append(IslandWindowInfo(number: windows.count + 100, layer: 25,
+                                        bounds: CGRect(x: x, y: 0, width: width, height: 33),
+                                        ownerPID: 400, ownerName: "Control Center"))
+    }
+}
+
+/// Records what the controller asks one display's windows to do.
+@MainActor final class FakeSurface: IslandSurface {
+    let display: IslandDisplayModel
+    let events: IslandSurfaceEvents
+    private(set) var states: [IslandSurfaceState] = []
+    private(set) var tornDown = false
+
+    init(display: IslandDisplayModel, events: IslandSurfaceEvents) {
+        self.display = display
+        self.events = events
+    }
+
+    var last: IslandSurfaceState? { states.last }
+
+    func apply(_ state: IslandSurfaceState) { states.append(state) }
+    func tearDown() { tornDown = true }
+
+    var windowsOnScreen: Int {
+        guard !tornDown, let state = last, state.visible else { return 0 }
+        let tray = state.trayFrame == nil ? 0 : 1
+        if display.geometry.usesPill { return (state.pillVisible ? 1 : 0) + tray }
+        return 2 + tray
+    }
+}
+
+@MainActor final class FakeSurfaceFactory: IslandSurfaceMaking {
+    private(set) var made: [FakeSurface] = []
+
+    func makeSurface(for display: IslandDisplayModel, rendering: HUDEnvironment, events: IslandSurfaceEvents) -> any IslandSurface {
+        let surface = FakeSurface(display: display, events: events)
+        made.append(surface)
+        return surface
+    }
+
+    /// Surfaces not torn down.
+    var live: [FakeSurface] { made.filter { !$0.tornDown } }
+}
+
+@MainActor final class RecordingNotifier: IslandNotifying {
+    private(set) var sent: [(title: String, body: String)] = []
+    func notify(title: String, body: String) { sent.append((title, body)) }
+}
+
+/// Everything an Island test needs: a fake context, clock, scheduler, system, windows and notifier.
+@MainActor struct IslandHarness {
+    let scheduler = ManualScheduler()
+    let power = FakePower()
+    let system = FakeIslandSystem()
+    let surfaces = FakeSurfaceFactory()
+    let notifier = RecordingNotifier()
+    let activities: ActivityCenter
+    let verbs = VerbRegistry()
+    let base: ReadoutContextHarness
+
+    init(catalog: [MetricDescriptor] = islandDescriptors()) {
+        activities = ActivityCenter(scheduler: scheduler)
+        base = ReadoutContextHarness(catalog: catalog, power: power, activities: activities, verbs: verbs)
+        base.settings.set(.readoutEnabled, false)
+    }
+
+    var context: AppContext { base.context }
+    var settings: InMemorySettings { base.settings }
+    var hub: FakeSensorHub { base.hub }
+
+    var islandDependencies: IslandController.Dependencies {
+        let scheduler = self.scheduler
+        return IslandController.Dependencies(scheduler: scheduler, clock: { t0.addingTimeInterval(scheduler.now) },
+                                             notifier: notifier, system: system, surfaces: surfaces)
+    }
+
+    func makeController() -> IslandController {
+        IslandController(context: context, dependencies: islandDependencies)
+    }
+
+    func makeFeature() -> IslandFeature {
+        IslandFeature(context: context, dependencies: .init(island: islandDependencies, makeReadout: { _ in nil }))
+    }
+}
