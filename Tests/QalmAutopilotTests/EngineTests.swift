@@ -285,6 +285,25 @@ import Testing
 
 /// Budgets (10A.4, 10A.7 item 9).
 @MainActor @Suite struct BudgetTests {
+    /// The Settings pane writes the budgets under these exact names (QalmAutopilotUITests
+    /// `theBudgetControlsWriteTheNamesTheEngineReads`); the engine must read the same ones.
+    @Test func budgetsComeFromTheSharedSettingNames() async {
+        let list = FakeTool("files_list")
+        let h = Harness(model: TestModel([Turns.plan()], whenExhausted: { _ in
+            ScriptedAutopilotModel.toolTurn("files_list", [:])
+        }), tools: [list])
+        h.settings.set(SettingKey<Int>("autopilot.budget.toolRounds", default: 0), 6)
+        h.settings.set(SettingKey<Double>("autopilot.budget.activeSeconds", default: 0), 600)
+        h.settings.set(SettingKey<Double>("autopilot.budget.taskUSD", default: 0), 2)
+        h.settings.set(SettingKey<Double>("autopilot.budget.dailyUSD", default: 0), 20)
+        #expect(h.engine.budgetRounds == 6 && h.engine.budgetSeconds == 600)
+        #expect(h.engine.budgetTaskUSD == 2 && h.engine.budgetDailyUSD == 20)
+        let id = await h.startApproved()
+        await h.until("budget pause") { h.state(id) == .awaitingUser(.budget) }
+        #expect(h.snapshot(id)?.toolRounds == 6)
+        h.engine.stop(id)
+    }
+
     @Test func aLoopingModelPausesAtTwentyFiveRoundsAndCostMatchesUsage() async {
         let list = FakeTool("files_list")
         let model = TestModel([Turns.plan()], whenExhausted: { _ in
@@ -300,7 +319,7 @@ import Testing
         #expect(snap.pending?.prompt == "Continue for 10 more steps?")
 
         // Cost = sum of usage x the price table, per model.
-        let prices = PriceTable.defaults
+        let prices = AutopilotPriceTable.defaults
         let act = h.model.actRequests.count
         let plan = prices.cost(of: Usage(inputTokens: 100, outputTokens: 20), model: "claude-opus-5-5")
         let loop = prices.cost(of: Usage(inputTokens: 1000, outputTokens: 200, cacheReadInputTokens: 5000, cacheCreationInputTokens: 300),
