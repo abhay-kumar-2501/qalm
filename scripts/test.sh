@@ -11,6 +11,7 @@ set -eu
 DEV_DIR="$(xcode-select -p 2>/dev/null || echo /Library/Developer/CommandLineTools)"
 FRAMEWORKS="$DEV_DIR/Library/Developer/Frameworks"
 case "$DEV_DIR" in
+  *.app/Contents/Developer*) ;; # full Xcode (e.g. CI): plain swift test, no workaround
   *CommandLineTools*)
     if [ -d "$FRAMEWORKS/Testing.framework" ]; then
       exec swift test \
