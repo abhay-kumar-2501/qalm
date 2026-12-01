@@ -11,7 +11,19 @@ import Observation
         var text: String
         var hasImage = false
         var isError = false
+        /// The tool call of a `.tool` entry.
+        var tool: ToolCall?
+        /// Markdown blocks of an assistant entry, kept in step with `text`.
+        var blocks: [MarkdownBlock] = []
     }
+
+    /// How a run ended, for the Island's background-reply activity.
+    enum RunEnd: Equatable { case replied, stopped, failed }
+
+    /// Title length cap (first user message, first line).
+    static let titleLength = 48
+    /// Delta coalescing window: at most 20 transcript updates per second while streaming.
+    static let flushInterval: Double = 0.05
 
     enum KeyState: Equatable { case unknown, present, missing, rejected }
     enum PendingAction: Equatable { case none, continueCutOff, retry }
@@ -29,6 +41,26 @@ import Observation
     /// "Use selected text" (spec 2.5): shown for 5 s after `claude.invoke` opened chat because it
     /// could not read a selection through Accessibility.
     private(set) var showsSelectionChip = false
+    /// Token sums for this conversation, over every request (tool rounds included).
+    private(set) var usage = Usage()
+    /// Estimated cost of this conversation in US dollars (sum of per-request costs).
+    private(set) var cost: Double = 0
+    /// Cost of the latest reply (all requests since the last message was sent).
+    private(set) var lastReplyCost: Double = 0
+    /// The most recent request's usage and model.
+    private(set) var lastRequest: (usage: Usage, model: ClaudeModel)?
+    /// Whether any usage arrived yet (the cost pill stays hidden until then).
+    var hasUsage: Bool { lastRequest != nil }
+
+    /// First user message, first line (quoted lines skipped), at most 48 characters; empty before
+    /// the first message.
+    var title: String {
+        guard let first = entries.first(where: { $0.role == .user }) else { return "" }
+        let line = first.text.split(separator: "\n", omittingEmptySubsequences: true)
+            .first { !$0.hasPrefix(">") }.map(String.init) ?? first.text
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        return trimmed.count > Self.titleLength ? String(trimmed.prefix(Self.titleLength - 1)) + "…" : trimmed
+    }
 
     @ObservationIgnored private let engine: ChatEngine
     @ObservationIgnored private let context: AppContext
@@ -41,15 +73,28 @@ import Observation
     @ObservationIgnored var onUseSelection: () -> Void = {}
     /// Called after the key is saved here so the feature can refresh its cached state.
     @ObservationIgnored var onKeyChanged: () -> Void = {}
+    /// Called when a run ends (reply finished, stopped, or failed).
+    @ObservationIgnored var onRunEnded: (RunEnd) -> Void = { _ in }
+    /// Text deltas not yet in the transcript (E5).
+    @ObservationIgnored private var deltaBuffer = ""
+    @ObservationIgnored private var flushToken: ObservationToken?
+    @ObservationIgnored private var stream = MarkdownStream()
+    @ObservationIgnored private let now: () -> Date
+    /// The one live sensor subscription telemetry cards may hold.
+    @ObservationIgnored let telemetryLive: TelemetryLiveLink
+    /// Number of transcript flushes so far (diagnostics and tests).
+    @ObservationIgnored private(set) var flushCount = 0
 
     static let selectionChipDuration: Double = 5
 
     init(engine: ChatEngine, context: AppContext, model: ClaudeModel,
-         scheduler: any OneShotScheduling = RunLoopScheduler()) {
+         scheduler: any OneShotScheduling = RunLoopScheduler(), now: @escaping () -> Date = Date.init) {
         self.engine = engine
         self.context = context
         self.model = model
         self.scheduler = scheduler
+        self.now = now
+        telemetryLive = TelemetryLiveLink(sensors: context.sensors, power: context.power)
         engine.onEvent = { [weak self] event in self?.handle(event) }
     }
 
@@ -75,6 +120,7 @@ import Observation
         isBusy = true
         entries.append(Entry(role: .user, text: text, hasImage: withScreenshot))
         replyStartIndex = entries.count
+        lastReplyCost = 0
         let model = self.model
         runID += 1
         let id = runID
@@ -88,7 +134,10 @@ import Observation
                     self.entries.removeLast()
                     self.input = text
                     self.addNotice(failure.message + " The message was not sent.", isError: true)
-                    if id == self.runID { self.isBusy = false }
+                    if id == self.runID {
+                        self.isBusy = false
+                        self.onRunEnded(.failed)
+                    }
                     return
                 }
             }
@@ -108,10 +157,13 @@ import Observation
         task?.cancel()
         task = nil
         runID += 1
+        flushDeltas()
         if isBusy {
             isBusy = false
+            finishRunningTools()
             dropEmptyAssistant()
             addNotice("Stopped.")
+            onRunEnded(.stopped)
         }
     }
 
@@ -146,10 +198,20 @@ import Observation
         task?.cancel()
         task = nil
         runID += 1
+        let wasBusy = isBusy
         isBusy = false
         pending = .none
         engine.reset()
+        cancelFlush()
+        deltaBuffer = ""
+        stream = MarkdownStream()
         entries = []
+        usage = Usage()
+        cost = 0
+        lastReplyCost = 0
+        lastRequest = nil
+        telemetryLive.setNewest(nil)
+        if wasBusy { onRunEnded(.stopped) }
     }
 
     func continueResponse() {
@@ -157,6 +219,7 @@ import Observation
         pending = .none
         isBusy = true
         replyStartIndex = entries.count
+        lastReplyCost = 0
         let model = self.model
         runID += 1
         let id = runID
@@ -171,6 +234,7 @@ import Observation
         pending = .none
         isBusy = true
         replyStartIndex = entries.count
+        lastReplyCost = 0
         let model = self.model
         runID += 1
         let id = runID
@@ -198,34 +262,113 @@ import Observation
         context.navigator.openSettings(.claude)
     }
 
+    /// Settings › Autopilot, where the price table behind the cost estimate is edited.
+    func openPriceTable() {
+        context.navigator.openSettings(.autopilot)
+    }
+
+    func openTelemetry() {
+        context.navigator.openTelemetryDashboard()
+    }
+
+    /// The price table the cost estimate uses (Settings › Autopilot).
+    var priceTable: AutopilotPriceTable { context.settings.get(.autopilotPriceTable) }
+
+    /// Writes text to the clipboard, marked as qalm's own write.
+    func copy(_ text: String) {
+        PasteboardWriter.write(text, guard: context.pasteboardGuard)
+    }
+
     // MARK: Private
 
-    private func handle(_ event: EngineEvent) {
+    /// Feeds the transcript from engine events. Deltas are coalesced (one flush per 50 ms through
+    /// the injected scheduler); every other event flushes the buffered text first, so text and
+    /// tool cards keep their order.
+    func handle(_ event: EngineEvent) {
+        if case .textDelta(let text) = event {
+            deltaBuffer += text
+            if flushToken == nil {
+                flushToken = scheduler.schedule(after: Self.flushInterval) { [weak self] in
+                    self?.flushToken = nil
+                    self?.flushDeltas()
+                }
+            }
+            return
+        }
+        flushDeltas()
         switch event {
+        case .textDelta:
+            break
         case .requestStarted:
-            if entries.last?.role != .assistant { entries.append(Entry(role: .assistant, text: "")) }
-        case .textDelta(let text):
-            if entries.last?.role == .assistant {
-                entries[entries.count - 1].text += text
-            } else {
-                entries.append(Entry(role: .assistant, text: text))
-            }
-        case .toolStarted(let name):
+            if entries.last?.role != .assistant { startAssistant(text: "") }
+        case .toolStarted(let id, let name, let inputJSON):
             dropEmptyAssistant()
-            entries.append(Entry(role: .tool, text: "Using \(name)…"))
-        case .toolFinished(let name, let isError):
-            if let index = entries.lastIndex(where: { $0.role == .tool }) {
-                entries[index].text = isError ? "\(name): not completed" : "Used \(name)"
-                entries[index].isError = isError
+            let input = (try? JSON.parse(inputJSON))?.objectValue ?? [:]
+            let call = ToolCall(id: id, name: name, input: input, state: .running, output: nil, startedAt: now())
+            entries.append(Entry(role: .tool, text: name, tool: call))
+        case .toolFinished(let id, _, let isError, let output):
+            if let index = entries.lastIndex(where: { $0.tool?.id == id }), var call = entries[index].tool {
+                call.state = ToolCall.finishedState(isError: isError, output: output)
+                call.output = output
+                call.duration = max(0, now().timeIntervalSince(call.startedAt))
+                entries[index].tool = call
+                entries[index].isError = call.state != .succeeded
+                if call.name == ReadTelemetryTool.name, call.state == .succeeded { telemetryLive.setNewest(call.id) }
             }
+        case .usage(let requestUsage, let requestModel):
+            let price = context.settings.get(.autopilotPriceTable).cost(of: requestUsage, model: requestModel.rawValue)
+            usage = usage.adding(requestUsage)
+            cost += price
+            lastReplyCost += price
+            lastRequest = (requestUsage, requestModel)
+        }
+    }
+
+    /// Moves buffered deltas into the transcript and re-parses only the reply's unsettled tail.
+    func flushDeltas() {
+        cancelFlush()
+        guard !deltaBuffer.isEmpty else { return }
+        let text = deltaBuffer
+        deltaBuffer = ""
+        flushCount += 1
+        if entries.last?.role == .assistant {
+            let index = entries.count - 1
+            let full = entries[index].text + text
+            stream.update(full)
+            entries[index].text = full
+            entries[index].blocks = stream.blocks
+        } else {
+            startAssistant(text: text)
+        }
+    }
+
+    private func startAssistant(text: String) {
+        stream = MarkdownStream()
+        stream.update(text)
+        entries.append(Entry(role: .assistant, text: text, blocks: stream.blocks))
+    }
+
+    private func cancelFlush() {
+        flushToken?.cancel()
+        flushToken = nil
+    }
+
+    /// Tool cards still running when a run ends become "not completed".
+    private func finishRunningTools() {
+        for index in entries.indices where entries[index].tool?.state == .running {
+            entries[index].tool?.state = .failed
+            entries[index].isError = true
         }
     }
 
     private func finish(_ outcome: EngineOutcome, runID id: Int) {
         guard id == runID else { return }   // stopped or superseded
+        flushDeltas()
         isBusy = false
         task = nil
+        finishRunningTools()
         dropEmptyAssistant()
+        defer { onRunEnded(Self.runEnd(for: outcome)) }
         switch outcome {
         case .completed:
             break
@@ -251,6 +394,40 @@ import Observation
                 addNotice(error.userMessage, isError: true)
             }
         }
+    }
+
+    static func runEnd(for outcome: EngineOutcome) -> RunEnd {
+        switch outcome {
+        case .completed, .cutOff, .roundLimit: return .replied
+        case .cancelled: return .stopped
+        case .refused, .failed: return .failed
+        }
+    }
+
+    /// The whole conversation as Markdown ("Copy conversation as Markdown").
+    var markdownTranscript: String {
+        var parts: [String] = []
+        if !title.isEmpty { parts.append("# \(title)") }
+        for entry in entries {
+            switch entry.role {
+            case .user:
+                parts.append("**You**\n\n" + entry.text)
+            case .assistant:
+                guard !entry.text.isEmpty else { continue }
+                parts.append("**Claude**\n\n" + entry.text)
+            case .tool:
+                guard let call = entry.tool else { continue }
+                let shown = ToolPresentation(call)
+                parts.append("> \(shown.title)\(shown.summary.map { " · \($0)" } ?? "") · \(shown.stateWord)")
+            case .notice:
+                parts.append("_\(entry.text)_")
+            }
+        }
+        return parts.joined(separator: "\n\n") + "\n"
+    }
+
+    func copyTranscript() {
+        PasteboardWriter.write(markdownTranscript, guard: context.pasteboardGuard)
     }
 
     private func dropEmptyAssistant() {

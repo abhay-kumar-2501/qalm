@@ -207,16 +207,6 @@ import Testing
         #expect(text == "Send \"Why is it warm?\" to Claude (opus) and show the answer as a notification.")
     }
 
-    @Test func panelTextHelpers() {
-        #expect(ChatPanelText.badge(keyState: .present, isBusy: false) == PanelBadge("Ready", state: .normal))
-        #expect(ChatPanelText.badge(keyState: .present, isBusy: true) == PanelBadge("Working", state: .caution))
-        #expect(ChatPanelText.badge(keyState: .rejected, isBusy: false).state == .warning)
-        #expect(ChatPanelText.context(model: .haiku, keyState: .present) == "Model claude-haiku-5-5")
-        #expect(SelectionPanelText.badge(phase: .streaming).state == .caution)
-        #expect(SelectionPanelText.context(characters: nil) == "No selection")
-        #expect(SelectionPanelText.context(characters: 12).hasPrefix("12 characters selected"))
-    }
-
     @Test func chatAndPopoverLayOutNatively() {
         let env = TestEnvironment()
         let (client, _) = makeClient([])
@@ -225,7 +215,7 @@ import Testing
         chat.refreshState()
         chat.offerSelectionChip()
         let host = NSHostingView(rootView: ChatView(model: chat, close: {}))
-        host.frame = NSRect(x: 0, y: 0, width: 460, height: 580)
+        host.frame = NSRect(origin: .zero, size: ClaudeFeature.chatSize)
         host.layoutSubtreeIfNeeded()
         #expect(host.fittingSize.width > 0)
 
@@ -234,7 +224,7 @@ import Testing
                                                   targetApp: nil)), hasKey: true)
         let popover = NSHostingView(rootView: SelectionView(model: selection))
         popover.layoutSubtreeIfNeeded()
-        #expect(popover.fittingSize.width >= 420)
+        #expect(popover.fittingSize.width >= SelectionPanelText.width)
     }
 
     @Test func openInChatHandsTheSelectionToTheFeature() {

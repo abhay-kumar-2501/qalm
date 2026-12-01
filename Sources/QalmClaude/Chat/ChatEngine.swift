@@ -34,8 +34,12 @@ enum EngineOutcome: Equatable, Sendable {
 /// Progress reported to the UI while a send runs.
 enum EngineEvent: Equatable, Sendable {
     case textDelta(String)
-    case toolStarted(name: String)
-    case toolFinished(name: String, isError: Bool)
+    /// A tool call is about to run. `inputJSON` is the input as Claude sent it (may be invalid JSON).
+    case toolStarted(id: String, name: String, inputJSON: Data)
+    /// A tool call ended. `output` is the `content` string of the `tool_result` block sent back.
+    case toolFinished(id: String, name: String, isError: Bool, output: String)
+    /// One request ended with this usage (every `turnEnded`, tool rounds included).
+    case usage(Usage, model: ClaudeModel)
     /// A new assistant request started (after a tool round or pause).
     case requestStarted
 }
@@ -112,8 +116,9 @@ enum EngineEvent: Equatable, Sendable {
                         // Kept raw so invalid JSON is answered with INVALID_JSON. Tools run only
                         // after the turn ends with stop_reason tool_use.
                         streamedInputs[id] = input
-                    case .turnEnded(let stop, let raw, _):
+                    case .turnEnded(let stop, let raw, let usage):
                         ended = (stop, (try? JSON.parse(raw))?.arrayValue ?? [])
+                        onEvent(.usage(usage, model: model))
                     case .failed(let error):
                         return Task.isCancelled ? .cancelled : .failed(error)
                     }
@@ -147,11 +152,12 @@ enum EngineEvent: Equatable, Sendable {
                         results.append(ToolBox.resultBlock(id: use.id, output: .error("Cancelled by the user.")))
                         continue
                     }
-                    onEvent(.toolStarted(name: use.name))
                     let input = streamedInputs[use.id] ?? use.input
+                    onEvent(.toolStarted(id: use.id, name: use.name, inputJSON: input))
                     let result = await toolBox?.execute(id: use.id, name: use.name, inputJSON: input)
                         ?? ToolBox.resultBlock(id: use.id, output: .error("Tools are not available here."))
-                    onEvent(.toolFinished(name: use.name, isError: result["is_error"]?.boolValue ?? false))
+                    onEvent(.toolFinished(id: use.id, name: use.name, isError: result["is_error"]?.boolValue ?? false,
+                                          output: result["content"]?.stringValue ?? ""))
                     results.append(result)
                 }
                 appendAssistant(ended.content)
