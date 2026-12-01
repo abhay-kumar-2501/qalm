@@ -66,4 +66,7 @@ public struct AutopilotStepLogEntry: Identifiable, Equatable, Sendable {
 public extension AutopilotControlling {
     /// Default for controllers without a log (`NoAutopilot`, test fakes): empty.
     func stepLog(for id: TaskID) async -> [AutopilotStepLogEntry] { [] }
+
+    /// Default for controllers that ignore the origin: forwards to `submit(instruction:)`.
+    func submit(instruction: String, originApp: AutopilotTaskOrigin?) -> TaskID { submit(instruction: instruction) }
 }

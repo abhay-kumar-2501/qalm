@@ -2,7 +2,6 @@ import AppKit
 import ApplicationServices
 import Foundation
 import QalmCore
-import Synchronization
 
 // Safari (read), Music and Spotify, Finder and "this document" (10A.3).
 
@@ -277,44 +276,6 @@ struct FinderSelectionTool: AutopilotTool {
 
 // MARK: This document
 
-/// The app that was frontmost when the task was typed (10A.3 `frontmost_document`). The UI
-/// target posts it just before it submits a task; the tools target keeps the latest. It lives in
-/// a notification because the two targets share only Core.
-public final class TaskOriginTracker: Sendable {
-    public struct Origin: Sendable, Equatable {
-        public var pid: Int32
-        public var bundleID: String?
-        public var date: Date
-    }
-
-    /// Posted by `QalmAutopilotUI` with `userInfo` `pid` (Int) and `bundleID` (String).
-    public static let notificationName = Notification.Name("dev.qalm.autopilot.taskOrigin")
-    private let latest = Mutex<Origin?>(nil)
-    private struct Holder: @unchecked Sendable { let observer: any NSObjectProtocol }
-    private let token = Mutex<Holder?>(nil)
-
-    public init() {}
-
-    public var origin: Origin? { latest.withLock { $0 } }
-
-    public func record(_ origin: Origin?) { latest.withLock { $0 = origin } }
-
-    public func start(center: NotificationCenter = .default) {
-        guard token.withLock({ $0 }) == nil else { return }
-        let observer = center.addObserver(forName: Self.notificationName, object: nil, queue: nil) { [weak self] note in
-            guard let pid = note.userInfo?["pid"] as? Int else { return }
-            self?.record(Origin(pid: Int32(pid), bundleID: note.userInfo?["bundleID"] as? String, date: Date()))
-        }
-        let holder = Holder(observer: observer)
-        token.withLock { $0 = holder }
-    }
-
-    public func stop(center: NotificationCenter = .default) {
-        if let holder = token.withLock({ slot -> Holder? in let o = slot; slot = nil; return o }) { center.removeObserver(holder.observer) }
-        record(nil)
-    }
-}
-
 public enum FrontmostDocument: Sendable, Equatable {
     case found(URL, appName: String?)
     case none(reason: String)
@@ -372,13 +333,12 @@ struct FrontmostDocumentTool: AutopilotTool {
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.read
     let locator: any FrontmostDocumentLocating
-    let origin: TaskOriginTracker
     var inputSchema: JSON { Schema.object([]) }
 
     func describe(input: JSON) -> String { "Find the document that was in front when the task was typed" }
 
     func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput {
-        switch await locator.document(forPID: origin.origin?.pid) {
+        switch await locator.document(forPID: scope.originApp?.pid) {
         case .none(let reason):
             return ToolResult.fail("NO_DOCUMENT", reason)
         case .found(let url, let appName):

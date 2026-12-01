@@ -25,11 +25,17 @@ import QalmCore
 
     // MARK: - AutopilotControlling
 
-    public func submit(instruction: String) -> TaskID {
+    public func submit(instruction: String) -> TaskID { submit(instruction: instruction, originApp: nil) }
+
+    /// Queues a task and records the app it was typed in front of; every tool call of the task
+    /// gets it (`frontmost_document`).
+    public func submit(instruction: String, originApp: AutopilotTaskOrigin?) -> TaskID {
         let id = TaskID()
         let record = makeRecord(id: id, instruction: instruction)
+        record.originApp = originApp
         records.append(record)
-        record.log.write("instruction", ["instruction": .string(instruction)])
+        record.log.write("instruction", ["instruction": .string(instruction),
+                                         "origin_app": originApp.map { .string($0.bundleID ?? "pid \($0.pid)") } ?? .null])
         let queued = records.filter { $0.state == .queued }.count
         if queued > Self.maxQueued {
             finalize(record, .failed, summary: "Autopilot already has \(Self.maxQueued) tasks queued. Try again when one finishes.")

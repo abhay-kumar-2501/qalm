@@ -40,6 +40,31 @@ import Testing
         }
     }
 
+    /// The app the task was typed in front of reaches every tool call (`frontmost_document`).
+    @Test func theOriginAppReachesTheTools() async {
+        final class Probe: AutopilotTool, @unchecked Sendable {
+            let name = "frontmost_document"
+            let description = "probe"
+            let inputSchema: JSON = ["type": "object", "properties": [:], "required": [], "additionalProperties": false]
+            let tier = AutopilotTier.directAPI
+            let effect = ToolEffect.read
+            var seen: [AutopilotTaskOrigin?] = []
+            func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput {
+                seen.append(scope.originApp)
+                return AutopilotToolOutput(content: "ok")
+            }
+        }
+        let probe = Probe()
+        let h = Harness(model: TestModel([Turns.plan(), Turns.call("frontmost_document"), Turns.finish()]), tools: [probe])
+        let origin = AutopilotTaskOrigin(pid: 77, bundleID: "com.apple.Preview")
+        let id = h.engine.submit(instruction: "summarise this document", originApp: origin)
+        await h.until("plan card") { h.state(id) == .awaitingStart }
+        h.engine.approvePlan(id)
+        await h.until("done") { h.state(id) == .done(.succeeded) }
+        #expect(probe.seen == [origin])
+        #expect(h.log(id).first?["origin_app"]?.stringValue == "com.apple.Preview")
+    }
+
     @Test func noActingToolBeforeAPlan() async {
         let list = FakeTool("files_list")
         let h = Harness(model: TestModel([Turns.call("files_list"), Turns.plan(), Turns.finish()]), tools: [list])
