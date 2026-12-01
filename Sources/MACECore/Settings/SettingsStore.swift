@@ -88,9 +88,11 @@ import Foundation
         observers[key.name]?.all.forEach { $0() }
     }
 
-    /// Writes pending changes now.
+    /// Writes pending changes now. Does nothing when nothing changed, so quitting MACE without
+    /// touching a setting creates no file.
     public func flush() {
-        saveTask?.cancel()
+        guard let task = saveTask else { return }
+        task.cancel()
         saveTask = nil
         save()
     }

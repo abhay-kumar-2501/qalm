@@ -76,6 +76,15 @@ import Testing
         #expect(SettingsStore(fileURL: fileURL).get(SettingKey("a.b", default: 0)) == 1)
     }
 
+    @Test func flushWithoutChangesWritesNothing() {
+        let store = SettingsStore(fileURL: fileURL)
+        store.flush()
+        #expect(!FileManager.default.fileExists(atPath: fileURL.path))
+        store.set(SettingKey("a.b", default: 0), 0)   // equal to the default: no change
+        store.flush()
+        #expect(!FileManager.default.fileExists(atPath: fileURL.path))
+    }
+
     @Test func observersFireOnlyOnChange() {
         let store = SettingsStore(fileURL: fileURL)
         let key = SettingKey("clipboard.maxItems", default: 500)
