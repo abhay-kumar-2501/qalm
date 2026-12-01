@@ -330,7 +330,14 @@ public enum ScaleMode: Sendable, Equatable {
 
     // MARK: Calibration
 
+    /// Saves a calibration (nil deletes it). A new one is stamped with the force device's family
+    /// ID and surface (spec 9.5) when the force path reports them.
     public func applyCalibration(_ calibration: ScaleCalibration?) {
+        var calibration = calibration
+        if calibration != nil {
+            if calibration?.deviceFamilyID == nil { calibration?.deviceFamilyID = force.deviceFamilyID }
+            if let surface = force.surface { calibration?.surface = surface.label }
+        }
         self.calibration = calibration
         settings.set(ScaleSettings.calibration, calibration)
         let wasRunning = isOpen

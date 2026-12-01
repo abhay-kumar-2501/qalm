@@ -180,10 +180,14 @@ import Foundation
 /// A scriptable force stream: `emit` delivers a frame to every live `start` token.
 @MainActor public final class FakeTrackpadForce: TrackpadForceProviding {
     public var isAvailable: Bool
+    public var deviceFamilyID: Int?
+    public var surface: TrackpadSurface?
     private let observers = ObserverList<(ForceFrame) -> Void>()
 
-    public init(isAvailable: Bool = true) {
+    public init(isAvailable: Bool = true, deviceFamilyID: Int? = nil, surface: TrackpadSurface? = nil) {
         self.isAvailable = isAvailable
+        self.deviceFamilyID = deviceFamilyID
+        self.surface = surface
     }
 
     /// Number of live `start` tokens (the scale must hold one only while its panel is open).
