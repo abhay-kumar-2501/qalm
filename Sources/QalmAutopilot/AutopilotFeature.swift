@@ -37,12 +37,9 @@ import SwiftUI
             log: context.log))
         self.engine = engine
         context.autopilot = engine
-        // A task that was running when qalm last quit or crashed is marked interrupted; nothing
-        // resumes (10A.4 Lifecycle).
-        Task.detached(priority: .utility) {
-            let marked = auditStore.markUnfinishedAsInterrupted()
-            if !marked.isEmpty { Log().info("Marked \(marked.count) unfinished task(s) interrupted", category: "autopilot") }
-        }
+        // A task that was running when qalm last quit or crashed is marked interrupted (nothing
+        // resumes, 10A.4 Lifecycle); logs past the retention go to the Trash. Off the main actor.
+        engine.startHousekeeping()
     }
 
     public func stop() {

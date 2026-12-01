@@ -90,10 +90,7 @@ import Testing
         let old = TaskID(), fresh = TaskID(), running = TaskID()
         for id in [old, fresh, running] { store.log(for: id).write("instruction") }
         let longAgo = Date().addingTimeInterval(-40 * 24 * 3600)
-        for id in [old, running] {
-            try FileManager.default.setAttributes([.modificationDate: longAgo],
-                                                  ofItemAtPath: root.appendingPathComponent(id.rawValue).path)
-        }
+        for id in [old, running] { try age(root.appendingPathComponent(id.rawValue), to: longAgo) }
         store.prune(keep: [running.rawValue])
         let left = Set(store.taskDirectories().map(\.lastPathComponent))
         #expect(left == [fresh.rawValue, running.rawValue])
