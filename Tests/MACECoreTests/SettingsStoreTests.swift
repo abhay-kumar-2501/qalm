@@ -71,7 +71,7 @@ import Testing
         store.set(SettingKey("a.b", default: 0), 1)
         #expect(store.hasPendingWrite)
         #expect(!FileManager.default.fileExists(atPath: fileURL.path))
-        try await Task.sleep(for: .milliseconds(300))
+        await store.waitForPendingWrite()
         #expect(!store.hasPendingWrite)
         #expect(SettingsStore(fileURL: fileURL).get(SettingKey("a.b", default: 0)) == 1)
     }

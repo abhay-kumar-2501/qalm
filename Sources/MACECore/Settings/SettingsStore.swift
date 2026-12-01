@@ -97,6 +97,15 @@ import Foundation
 
     public var hasPendingWrite: Bool { saveTask != nil }
 
+    /// Waits until the pending debounced write (if any) has run. For tests: deterministic
+    /// regardless of scheduler load, unlike sleeping for longer than the debounce.
+    func waitForPendingWrite() async {
+        while let task = saveTask {
+            await task.value
+            if saveTask == task { return }   // cancelled task left behind; a later set replaced it
+        }
+    }
+
     // MARK: Persistence
 
     private func load() {
