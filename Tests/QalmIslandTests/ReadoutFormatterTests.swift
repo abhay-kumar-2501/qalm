@@ -136,17 +136,79 @@ import Testing
         #expect(off.runs.allSatisfy { $0.state == .normal })
     }
 
-    @Test func onlyCautionAndWarningGetAColour() {
+    @Test func onlyCautionAndWarningGetASystemColour() {
         #expect(ReadoutStyle.color(for: .normal) == nil)
-        #expect(ReadoutStyle.color(for: .caution) == ReadoutStyle.nsColor(HUDTint.caution.hex))
-        #expect(ReadoutStyle.color(for: .warning) == ReadoutStyle.nsColor(HUDTint.warning.hex))
-        let runs = [ReadoutRun(text: "a", state: .normal), ReadoutRun(text: "b", state: .caution)]
-        let attributed = ReadoutStyle.attributedTitle(runs, colorByState: true)
-        #expect(attributed.string == "ab")
-        #expect(attributed.attribute(.foregroundColor, at: 0, effectiveRange: nil) == nil)
-        #expect(attributed.attribute(.foregroundColor, at: 1, effectiveRange: nil) != nil)
-        let plain = ReadoutStyle.attributedTitle(runs, colorByState: false)
-        #expect(plain.attribute(.foregroundColor, at: 1, effectiveRange: nil) == nil)
+        #expect(ReadoutStyle.color(for: .caution) == .systemOrange)
+        #expect(ReadoutStyle.color(for: .warning) == .systemRed)
+        #expect(ReadoutStyle.font == NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium))
+    }
+
+    // MARK: Marks split from text
+
+    private func pieces(_ values: [String: Double], fields: [ReadoutPin], charging: Bool = false,
+                        level: ReadoutLadder.Level = .full) -> [ReadoutPiece] {
+        ReadoutFormatter.pieces(fields: fields, descriptors: descriptors,
+                                values: Dictionary(uniqueKeysWithValues: values.map { (MetricID($0.key), MetricValue.number($0.value)) }),
+                                isCharging: charging, compact: true, colorByState: true, level: level)
+    }
+
+    @Test func piecesSplitTheMarkFromTheText() {
+        let fields = [ReadoutPin(metric: "thermal.soc.max", format: .glyph),
+                      ReadoutPin(metric: "battery.percent", format: .shortLabel),
+                      ReadoutPin(metric: "cpu.load.total", format: .bare)]
+        let values: [String: Double] = ["thermal.soc.max": 41, "battery.percent": 82, "cpu.load.total": 7]
+        let split = pieces(values, fields: fields)
+        #expect(split.map(\.mark) == [.symbol("thermometer.medium"), .label("BAT"), .none])
+        let pad = HUDFormat.figureSpace
+        #expect(split.map(\.body) == ["\(pad)41°C", "\(pad)82%", "\(pad)\(pad)7%"])
+        // The plain text (tooltip, Island fallback) is unchanged: character mark + body.
+        #expect(output(values, fields: fields).text == split.map(\.text).joined(separator: ReadoutFormatter.separator))
+    }
+
+    @Test func theChargingSubstituteShowsTheBoltSymbol() {
+        let charging = pieces(sample, fields: defaults, charging: true)
+        #expect(charging[0].mark == .symbol("bolt.fill"))
+        #expect(charging[0].textMark == "⚡")
+        #expect(pieces(sample, fields: defaults)[0].mark == .none)
+        // Below full there are no marks.
+        let glyphs = [ReadoutPin(metric: "thermal.soc.max", format: .glyph)]
+        #expect(pieces(sample, fields: glyphs, level: .compact)[0].mark == .none)
+    }
+
+    @Test func symbolTableFollowsTheSpec() {
+        func symbol(_ id: String, _ unit: MetricUnit, _ value: Double? = nil) -> String? {
+            ReadoutSymbols.symbol(for: readoutDescriptor(id, unit: unit), value: value)
+        }
+        #expect(symbol("power.systemLoad", .watts) == "bolt.fill")
+        #expect(symbol("thermal.soc.max", .celsius) == "thermometer.medium")
+        #expect(symbol("cpu.load.total", .percent) == "cpu")
+        #expect(symbol("memory.pressure", .percent) == "memorychip")
+        #expect(symbol("battery.percent", .percent, 82) == "battery.75percent")
+        #expect(symbol("battery.percent", .percent, 9) == "battery.0percent")
+        #expect(symbol("battery.percent", .percent, 96) == "battery.100percent")
+        #expect(symbol("display.brightness", .percent) == "sun.max")
+        #expect(symbol("display.nits", .nits) == "sun.max")
+        #expect(symbol("network.down", .bytesPerSecond) == "arrow.down")
+        #expect(symbol("network.up", .bytesPerSecond) == "arrow.up")
+        #expect(symbol("storage.write", .bytesPerSecond) == "arrow.up")
+        #expect(symbol("wifi.rssi", .dBm) == "wifi")
+        #expect(symbol("storage.available", .bytes) == "internaldrive")
+        #expect(symbol("a.lux", .lux) == nil)
+        // Without a symbol the glyph format falls back to the short label.
+        #expect(ReadoutSymbols.mark(for: readoutDescriptor("a.lux", unit: .lux, short: "LUX"), format: .glyph, value: nil,
+                                    chargingBolt: false) == .label("LUX"))
+        for name in ["bolt.fill", "thermometer.medium", "cpu", "memorychip", "battery.75percent", "sun.max", "arrow.down",
+                     "arrow.up", "wifi", "internaldrive", ReadoutSymbols.alert] {
+            #expect(ReadoutSymbols.image(name) != nil, "\(name) is not an SF Symbol")
+        }
+    }
+
+    @Test func spokenReadoutUsesWordsForUnits() {
+        let fields = [ReadoutPin(metric: "power.systemLoad"), ReadoutPin(metric: "thermal.soc.max"),
+                      ReadoutPin(metric: "battery.percent")]
+        let values: [String: Double] = ["power.systemLoad": 7.1, "thermal.soc.max": 41, "battery.percent": 5]
+        #expect(ReadoutFormatter.spoken(pieces(values, fields: fields))
+                == "System load 7.1 watts, SoC temperature 41 degrees Celsius, Battery 5 percent, warning")
     }
 
     // MARK: Ladder levels

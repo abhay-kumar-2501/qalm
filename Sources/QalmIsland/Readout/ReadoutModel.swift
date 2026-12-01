@@ -7,11 +7,12 @@ import QalmCore
 // which the Telemetry inspector's "Pin to menu bar" writes too.
 
 extension ReadoutPin.Format {
+    /// The mark picker's titles (telemetry spec 8.5): the format is the cell's leading mark.
     var title: String {
         switch self {
-        case .glyph: "Glyph"
+        case .glyph: "Symbol"
         case .shortLabel: "Short label"
-        case .bare: "Value only"
+        case .bare: "None"
         }
     }
 }
@@ -90,6 +91,23 @@ enum ReadoutFieldList {
         var copy = fields
         copy.insert(copy.remove(at: index), at: target)
         return copy
+    }
+
+    /// Drag-to-reorder: the fields at `source` moved before `destination` (an index in the
+    /// original list), like `MutableCollection.move(fromOffsets:toOffset:)`.
+    static func moving(fromOffsets source: IndexSet, toOffset destination: Int, in fields: [ReadoutPin]) -> [ReadoutPin] {
+        let valid = source.filter { fields.indices.contains($0) }
+        guard !valid.isEmpty else { return fields }
+        let moved = valid.map { fields[$0] }
+        var rest: [ReadoutPin] = []
+        var insertAt = 0
+        for (index, field) in fields.enumerated() {
+            if index == destination { insertAt = rest.count }
+            if !valid.contains(index) { rest.append(field) }
+        }
+        if destination >= fields.count { insertAt = rest.count }
+        rest.insert(contentsOf: moved, at: min(insertAt, rest.count))
+        return rest
     }
 
     static func setting(_ format: ReadoutPin.Format, at index: Int, in fields: [ReadoutPin]) -> [ReadoutPin] {

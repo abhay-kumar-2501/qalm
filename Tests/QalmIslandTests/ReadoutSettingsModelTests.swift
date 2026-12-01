@@ -97,6 +97,64 @@ import Testing
         #expect(ids.contains("cpu.load.total"))
         #expect(ids.contains("memory.pressure"))
     }
+
+    // MARK: Cell styles and preview (telemetry spec 8.5)
+
+    @Test func stylePickerOffersOnlyValidStylesAndStoresTheChoice() {
+        let harness = ReadoutContextHarness(catalog: cellCatalog())
+        let model = ReadoutSettingsModel(context: harness.context)
+        #expect(model.validStyles(for: "battery.percent") == [.value, .ring, .bar, .trend])
+        #expect(model.validStyles(for: "network.down") == [.value, .trend, .pair])
+        #expect(model.validStyles(for: "no.such") == [.value])
+        model.setStyle(.ring, for: "battery.percent")
+        #expect(harness.settings.get(.readoutCellStyles) == ["battery.percent": "ring"])
+        #expect(model.style(of: "battery.percent") == .ring)
+        model.setStyle(.value, for: "battery.percent")
+        #expect(harness.settings.get(.readoutCellStyles).isEmpty)
+        // A stored style that is no longer valid is still listed, so the picker has a selection.
+        harness.settings.set(.readoutCellStyles, ["network.down": "ring"])
+        #expect(model.validStyles(for: "network.down").last == .ring)
+    }
+
+    @Test func resetClearsStylesToo() {
+        let harness = ReadoutContextHarness(catalog: cellCatalog())
+        let model = ReadoutSettingsModel(context: harness.context)
+        model.setStyle(.ring, for: "battery.percent")
+        model.add("cpu.load.total")
+        model.resetToDefaults()
+        #expect(harness.settings.get(.readoutCellStyles).isEmpty)
+        #expect(model.usesDefaults)
+    }
+
+    @Test func previewIsLiveAndAddsNoDemand() {
+        let harness = ReadoutContextHarness(catalog: cellCatalog())
+        let model = ReadoutSettingsModel(context: harness.context)
+        #expect(model.previewCells.count == 3)
+        let before = model.previewCells
+        harness.hub.publish("battery.percent", .number(64))
+        #expect(model.previewCells != before)
+        model.setStyle(.ring, for: "battery.percent")
+        guard case .ring = model.previewCells[2].kind else { Issue.record("preview did not follow the style"); return }
+        // The preview follows values passively: no timed tier.
+        #expect(harness.hub.activeSubscriptions.allSatisfy { $0.demand == .passive })
+        #expect(harness.hub.load.timedTiers.isEmpty)
+    }
+
+    @Test func dragReorderMovesFields() {
+        let list = ["a", "b", "c", "d"].map { ReadoutPin(metric: MetricID($0)) }
+        #expect(ReadoutFieldList.moving(fromOffsets: [3], toOffset: 0, in: list).map(\.metric.rawValue) == ["d", "a", "b", "c"])
+        #expect(ReadoutFieldList.moving(fromOffsets: [0], toOffset: 4, in: list).map(\.metric.rawValue) == ["b", "c", "d", "a"])
+        #expect(ReadoutFieldList.moving(fromOffsets: [1], toOffset: 3, in: list).map(\.metric.rawValue) == ["a", "c", "b", "d"])
+        #expect(ReadoutFieldList.moving(fromOffsets: [9], toOffset: 0, in: list) == list)
+        #expect(ReadoutPin.Format.allCases.map(\.title) == ["Symbol", "Short label", "None"])
+    }
+
+    @Test func sensorsOffOffersTheSensorsPane() {
+        let harness = ReadoutContextHarness(catalog: [])
+        let model = ReadoutSettingsModel(context: harness.context)
+        model.openSensorsSettings()
+        #expect(harness.navigator.settingsRequests == [.sensors])
+    }
 }
 
 /// The readout's menu (spec 8.1): "Open Telemetry" goes through Core's dashboard route, not the

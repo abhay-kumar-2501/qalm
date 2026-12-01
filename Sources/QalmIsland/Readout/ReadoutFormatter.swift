@@ -34,6 +34,24 @@ enum ReadoutFormatter {
                        compact: Bool,
                        colorByState: Bool,
                        level: ReadoutLadder.Level) -> ReadoutOutput {
+        var runs: [ReadoutRun] = []
+        for piece in pieces(fields: fields, descriptors: descriptors, values: values, isCharging: isCharging,
+                            compact: compact, colorByState: colorByState, level: level) {
+            if !runs.isEmpty { runs.append(ReadoutRun(text: separator, state: .normal)) }
+            runs.append(ReadoutRun(text: piece.text, state: piece.state))
+        }
+        return ReadoutOutput(runs: runs)
+    }
+
+    /// The fields as pieces: the mark split from the text (telemetry spec 8.2). The joined
+    /// `output` text is built from these, so the tooltip and the Island text are unchanged.
+    static func pieces(fields: [ReadoutPin],
+                       descriptors: [MetricID: MetricDescriptor],
+                       values: [MetricID: MetricValue],
+                       isCharging: Bool,
+                       compact: Bool,
+                       colorByState: Bool,
+                       level: ReadoutLadder.Level) -> [ReadoutPiece] {
         // Levels below `full` use the compact form without glyphs; `glyph` and `island` show
         // the full readout (tooltip, Island text, menu row).
         var useCompact = compact
@@ -51,21 +69,23 @@ enum ReadoutFormatter {
             shown = Array(shown.prefix(max(1, shown.count - n)))
         }
 
-        var runs: [ReadoutRun] = []
+        var result: [ReadoutPiece] = []
         for field in shown {
             let resolved = resolve(field, descriptors: descriptors, isCharging: isCharging)
             guard let descriptor = resolved.descriptor else { continue }
-            if !runs.isEmpty { runs.append(ReadoutRun(text: separator, state: .normal)) }
             let number = number(values[descriptor.id])
             var format = field.format
             if resolved.substituted, format == .bare { format = .glyph }
             if !allowGlyphs { format = .bare }
-            let text = fieldText(descriptor: descriptor, value: number, format: format, compact: useCompact,
-                                 width: resolved.width, boltGlyph: resolved.substituted)
+            let body = bodyText(descriptor: descriptor, value: number, compact: useCompact, width: resolved.width)
             let state: MetricState = (colorByState ? number.map { descriptor.state(for: $0) } : nil) ?? .normal
-            runs.append(ReadoutRun(text: text, state: state))
+            result.append(ReadoutPiece(
+                field: field, descriptor: descriptor, format: format,
+                textMark: textMark(descriptor: descriptor, format: format, boltGlyph: resolved.substituted),
+                mark: ReadoutSymbols.mark(for: descriptor, format: format, value: number, chargingBolt: resolved.substituted),
+                body: body, value: number, state: state, width: resolved.width, compact: useCompact))
         }
-        return ReadoutOutput(runs: runs)
+        return result
     }
 
     /// Padded width, in characters, of a descriptor's number part.
@@ -127,8 +147,8 @@ enum ReadoutFormatter {
         }
     }
 
-    private static func fieldText(descriptor: MetricDescriptor, value: Double?, format: ReadoutPin.Format,
-                                  compact: Bool, width: Int, boltGlyph: Bool) -> String {
+    /// The number (padded to `width`) and unit; the placeholder when there is no value.
+    static func bodyText(descriptor: MetricDescriptor, value: Double?, compact: Bool, width: Int) -> String {
         var body: String
         if let value {
             body = HUDFormat.value(value, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits, width: width)
@@ -138,10 +158,63 @@ enum ReadoutFormatter {
             if !descriptor.unit.symbol.isEmpty { body += HUDFormat.thinSpace + descriptor.unit.symbol }
         }
         if compact { body = body.replacingOccurrences(of: HUDFormat.thinSpace, with: "") }
+        return body
+    }
+
+    /// The readout in words for VoiceOver (telemetry spec 8.2): "System load 7.5 watts, SoC
+    /// temperature 41 degrees Celsius, Battery 82 percent". States other than normal are named.
+    static func spoken(_ pieces: [ReadoutPiece]) -> String {
+        pieces.map { piece in
+            let descriptor = piece.descriptor
+            var words = descriptor.title
+            if let value = piece.value {
+                switch descriptor.unit {
+                case .bytes, .bytesPerSecond, .bitsPerSecond, .hertz:
+                    // SI-scaled: keep the prefixed symbol ("1.21 MB/s").
+                    words += " " + HUDFormat.value(value, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits)
+                        .replacingOccurrences(of: HUDFormat.thinSpace, with: " ")
+                default:
+                    words += " " + HUDFormat.value(value, unit: .none, fractionDigits: descriptor.fractionDigits)
+                    let unit = HUDAccessibilityText.spokenUnit(descriptor.unit)
+                    if !unit.isEmpty { words += " " + unit }
+                }
+            } else {
+                words += " no reading"
+            }
+            if piece.state != .normal { words += ", " + piece.state.rawValue }
+            return words
+        }.joined(separator: ", ")
+    }
+
+    /// The character mark of the plain text (tooltip, Island text): unchanged from before cells.
+    private static func textMark(descriptor: MetricDescriptor, format: ReadoutPin.Format, boltGlyph: Bool) -> String {
         switch format {
-        case .bare: return body
-        case .glyph: return (boltGlyph ? bolt : glyph(for: descriptor)) + body
-        case .shortLabel: return descriptor.shortLabel + " " + body
+        case .bare: ""
+        case .glyph: boltGlyph ? bolt : glyph(for: descriptor)
+        case .shortLabel: descriptor.shortLabel + " "
         }
     }
+}
+
+/// One field of the readout with its mark split from its text.
+struct ReadoutPiece: Sendable {
+    var field: ReadoutPin
+    /// The descriptor shown (the charging substitute's while charging).
+    var descriptor: MetricDescriptor
+    /// The effective format (bare below `full`; glyph for the charging substitute).
+    var format: ReadoutPin.Format
+    /// The character mark of the plain text ("⚡", "T", "BAT ").
+    var textMark: String
+    /// The mark drawn in the menu bar.
+    var mark: ReadoutMark
+    /// Number (padded) and unit.
+    var body: String
+    var value: Double?
+    var state: MetricState
+    /// Padded width of the number, in characters.
+    var width: Int
+    var compact: Bool
+
+    /// The plain text of this field: character mark + body.
+    var text: String { textMark + body }
 }

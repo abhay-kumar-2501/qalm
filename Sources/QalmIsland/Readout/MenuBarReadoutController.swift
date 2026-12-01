@@ -2,12 +2,13 @@ import AppKit
 import QalmCore
 import SwiftUI
 
-/// The menu bar readout (spec section 8): a second variable-length `NSStatusItem` showing up to
-/// four fields as one monospaced string.
+/// The menu bar readout (spec section 8; telemetry spec 8): a second variable-length
+/// `NSStatusItem` showing up to four fields as a row of cells drawn into one image
+/// (`ReadoutCellLayout`, `ReadoutImage`), and a menu whose panel shows each field's trend.
 ///
 /// Cost rules: no repeating timer and no event tap. Values arrive from the sensor hub at
 /// `.ambient` demand (plus `battery.isCharging` at `.passive`); visibility is re-checked only on
-/// screen-parameter changes, app activation and after the string's width changes, at most once a
+/// screen-parameter changes, app activation and after the image's width changes, at most once a
 /// second, through a one-shot. The 10 s hold before stepping up is one more one-shot.
 ///
 /// Open point 2 (day-1 result): both the button window's `occlusionState` and its frame against
@@ -37,6 +38,11 @@ import SwiftUI
     private var settingTokens: [ObservationToken] = []
     private var readingsToken: ObservationToken?
     private var chargingToken: ObservationToken?
+    private var coreMapToken: ObservationToken?
+    private var appearanceObservation: NSKeyValueObservation?
+    /// The menu's panel and its model exist only while the menu is open.
+    private var panelItem: NSMenuItem?
+    private var panelModel: ReadoutPanelModel?
     private var notificationObservers: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
     private var checkToken: ObservationToken?
     private var holdToken: ObservationToken?
@@ -47,10 +53,11 @@ import SwiftUI
     private var lastEvaluation: Date?
     private var islandText: String?
 
-    /// What is on the button; the string is rebuilt only when this changes.
-    private struct Display: Equatable {
+    /// What is on the button; the image is rebuilt only when this changes. Cells carry their
+    /// quantised pictures (trend points, core bars), so an unchanged picture is not redrawn.
+    struct Display: Equatable {
         var level: ReadoutLadder.Level
-        var runs: [ReadoutRun]
+        var cells: [ReadoutCellSpec]
         var colorByState: Bool
         /// Tooltip text and ring step, only at the glyph and island levels.
         var tooltip: String?
@@ -95,6 +102,11 @@ import SwiftUI
         guard statusItem == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.setAccessibilityLabel("Menu bar readout")
+        item.button?.imagePosition = .imageOnly
+        // A non-template image has its colours resolved for one appearance: redraw on a change.
+        appearanceObservation = item.button?.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in self?.appearanceChanged() }
+        }
         let menu = NSMenu()
         menu.delegate = self
         menu.autoenablesItems = false
@@ -116,6 +128,12 @@ import SwiftUI
         settingTokens.removeAll()
         readingsToken = nil
         chargingToken = nil
+        coreMapToken = nil
+        appearanceObservation?.invalidate()
+        appearanceObservation = nil
+        panelModel?.stop()
+        panelModel = nil
+        panelItem = nil
         checkToken = nil
         holdToken = nil
         for entry in notificationObservers { entry.center.removeObserver(entry.token) }
@@ -139,7 +157,8 @@ import SwiftUI
         settingTokens = [
             settings.observe(.readoutPinnedFields) { [weak self] _ in self?.fieldsMayHaveChanged() },
             settings.observe(.readoutCompact) { [weak self] _ in self?.apply(widthMayChange: true) },
-            settings.observe(.readoutColorByState) { [weak self] _ in self?.apply() },
+            settings.observe(.readoutColorByState) { [weak self] _ in self?.apply(widthMayChange: true) },
+            settings.observe(.readoutCellStyles) { [weak self] _ in self?.stylesChanged() },
             context.sensors.observeCatalog { [weak self] in self?.fieldsMayHaveChanged() },
         ]
     }
@@ -159,7 +178,7 @@ import SwiftUI
     }
 
     /// The fields to show: the stored list (or the defaults) restricted to metrics the hub has.
-    private func reloadFields() {
+    func reloadFields() {
         let hub = context.sensors
         let available = Set(hub.catalog.map(\.id))
         fields = ReadoutDefaults.effectiveFields(stored: context.settings.get(.readoutPinnedFields), available: available)
@@ -177,20 +196,31 @@ import SwiftUI
         apply(widthMayChange: true)
     }
 
-    /// One subscription for the fields at `.ambient` (never faster) and `battery.isCharging` at `.passive`.
+    private func stylesChanged() {
+        guard statusItem != nil else { return }
+        resubscribe()
+        apply(widthMayChange: true)
+    }
+
+    private var styles: [String: String] { context.settings.get(.readoutCellStyles) }
+
+    /// One subscription for the fields (with charging substitutes and pair partners) at
+    /// `.ambient` (never faster), `battery.isCharging` at `.passive`, and the core map at
+    /// `.event` only while a `cores` cell needs it. Trends read the hub's history: no demand.
     private func resubscribe() {
         readingsToken = nil
         chargingToken = nil
-        var ids = Set<MetricID>()
-        for field in fields {
-            ids.insert(field.metric)
-            if let substitute = field.chargingSubstitute { ids.insert(substitute) }
-        }
+        coreMapToken = nil
+        let styles = styles
+        let ids = ReadoutCellSource.ids(for: fields, styles: styles)
         let hub = context.sensors
         if !ids.isEmpty {
             readingsToken = hub.subscribe(ids, demand: .ambient) { [weak self] _ in self?.apply() }
         }
         chargingToken = hub.subscribe([ReadoutDefaults.isCharging], demand: .passive) { [weak self] _ in self?.apply() }
+        if ReadoutCellSource.needsCoreMap(fields, styles: styles) {
+            coreMapToken = hub.subscribe([ReadoutCellSource.coreMap], demand: .event) { [weak self] _ in self?.apply() }
+        }
     }
 
     // MARK: Rendering
@@ -227,35 +257,59 @@ import SwiftUI
         return ReadoutRing.fraction(value: value, range: descriptor.range).map { Int(($0 * 32).rounded()) }
     }
 
-    /// Rebuilds the button when a formatted field changed.
-    private func apply(widthMayChange: Bool = false) {
-        guard let button = statusItem?.button else { return }
+    /// What the button shows for the current hub state and settings.
+    func currentDisplay() -> Display {
         let level = ladder.level
         let colorByState = context.settings.get(.readoutColorByState)
-        let shown = output(level: level)
         let showsRing = level == .glyph || level == .island
         let full = showsRing ? output(level: .full).text : nil
-        let display = Display(level: level, runs: shown.runs, colorByState: colorByState,
-                              tooltip: full, ringStep: showsRing ? ringStep() : nil)
+        let cells = showsRing ? [] : ReadoutCellSource.cells(
+            hub: context.sensors, fields: fields, styles: styles, compact: context.settings.get(.readoutCompact),
+            colorByState: colorByState, level: level, now: now())
+        return Display(level: level, cells: cells, colorByState: colorByState,
+                       tooltip: full, ringStep: showsRing ? ringStep() : nil)
+    }
+
+    /// Rebuilds the button image when the display changed.
+    private func apply(widthMayChange: Bool = false) {
+        guard let button = statusItem?.button else { return }
+        let display = currentDisplay()
+        let level = display.level
 
         if display != lastDisplay {
             let previous = lastDisplay
             lastDisplay = display
-            if showsRing {
-                button.attributedTitle = NSAttributedString()
+            button.title = ""
+            button.imagePosition = .imageOnly
+            if level == .glyph || level == .island {
                 button.image = ReadoutRing.image(fraction: display.ringStep.map { Double($0) / 32 })
-                button.imagePosition = .imageOnly
-                button.toolTip = full
+                button.toolTip = display.tooltip
             } else {
-                button.image = nil
-                button.imagePosition = .noImage
+                button.image = ReadoutImage.image(display.cells, appearance: button.effectiveAppearance)
                 button.toolTip = nil
-                button.attributedTitle = ReadoutStyle.attributedTitle(shown.runs, colorByState: colorByState)
             }
-            let widthChanged = previous.map { $0.level != level || $0.runs.map(\.text).joined().count != shown.text.count } ?? true
+            button.setAccessibilityValue(spokenReadout())
+            let widthChanged = previous.map {
+                $0.level != level || ReadoutCellLayout.width(of: $0.cells) != ReadoutCellLayout.width(of: display.cells)
+            } ?? true
             if widthChanged || widthMayChange { scheduleCheck(settle: 0.3) }
         }
-        updateIslandState(level: level, fullText: full)
+        updateIslandState(level: level, fullText: display.tooltip)
+    }
+
+    /// The full readout in words, for the button's accessibility value.
+    func spokenReadout() -> String {
+        ReadoutFormatter.spoken(ReadoutCellSource.pieces(
+            hub: context.sensors, fields: fields, compact: context.settings.get(.readoutCompact),
+            colorByState: context.settings.get(.readoutColorByState), level: .full))
+    }
+
+    /// A non-template image carries colours resolved for the old appearance; a template image
+    /// is tinted by the menu bar and needs nothing.
+    private func appearanceChanged() {
+        guard let button = statusItem?.button, let display = lastDisplay, !display.cells.isEmpty,
+              !ReadoutImage.isTemplate(display.cells) else { return }
+        button.image = ReadoutImage.image(display.cells, appearance: button.effectiveAppearance)
     }
 
     private func updateIslandState(level: ReadoutLadder.Level, fullText: String?) {
@@ -319,26 +373,58 @@ import SwiftUI
 
     // MARK: Menu
 
+    /// Panel (its view is made when the menu opens), separator, "Open Telemetry", "Choose fields…".
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let hub = context.sensors
-        let charging = hub.latest(ReadoutDefaults.isCharging)?.value.flag ?? false
-        for field in fields {
-            let metric = (charging ? field.chargingSubstitute : nil) ?? field.metric
-            guard let descriptor = hub.descriptor(metric) ?? hub.descriptor(field.metric) else { continue }
-            let value = hub.latest(descriptor.id).map { HUDFormat.reading($0.value, descriptor: descriptor) } ?? "--"
-            let row = NSMenuItem(title: "\(descriptor.title) \(value)", action: nil, keyEquivalent: "")
-            row.isEnabled = true   // plain text, not greyed
-            menu.addItem(row)
+        panelItem = nil
+        if !fields.isEmpty {
+            let panel = NSMenuItem(title: "Readout", action: nil, keyEquivalent: "")
+            menu.addItem(panel)
+            panelItem = panel
+            menu.addItem(.separator())
         }
-        if !fields.isEmpty { menu.addItem(.separator()) }
-        let telemetry = NSMenuItem(title: "Open Telemetry (⌃⌥D)", action: #selector(openTelemetry), keyEquivalent: "")
+        let telemetry = NSMenuItem(title: "Open Telemetry", action: #selector(openTelemetry), keyEquivalent: "")
         telemetry.target = self
+        if let combo = context.hotkeys.state(of: "telemetry.dashboard").combo,
+           let key = KeyCode.name(for: combo.keyCode), key.count == 1 {
+            // Shown from the hotkey registry (the shortcut itself is global; nothing is hard-coded).
+            telemetry.keyEquivalent = key.lowercased()
+            var mask: NSEvent.ModifierFlags = []
+            if combo.modifiers.contains(.command) { mask.insert(.command) }
+            if combo.modifiers.contains(.option) { mask.insert(.option) }
+            if combo.modifiers.contains(.control) { mask.insert(.control) }
+            if combo.modifiers.contains(.shift) { mask.insert(.shift) }
+            telemetry.keyEquivalentModifierMask = mask
+        }
         menu.addItem(telemetry)
         let choose = NSMenuItem(title: "Choose fields…", action: #selector(chooseFields), keyEquivalent: "")
         choose.target = self
         menu.addItem(choose)
     }
+
+    /// Makes the panel and its one `.live` subscription.
+    func menuWillOpen(_ menu: NSMenu) {
+        guard let panelItem, panelModel == nil else { return }
+        let model = ReadoutPanelModel(hub: context.sensors, fields: fields, clock: now)
+        model.start()
+        panelModel = model
+        let view = NSHostingView(rootView: ReadoutPanelView(model: model) { [weak self, weak menu] _ in
+            menu?.cancelTracking()
+            self?.context.navigator.openTelemetryDashboard()   // no selection argument exists (open point 14.1)
+        })
+        view.frame = NSRect(origin: .zero, size: view.fittingSize)
+        panelItem.view = view
+    }
+
+    /// Cancels the subscription and releases the panel.
+    func menuDidClose(_ menu: NSMenu) {
+        panelModel?.stop()
+        panelModel = nil
+        panelItem?.view = nil
+    }
+
+    /// The open panel's model (tests).
+    var openPanel: ReadoutPanelModel? { panelModel }
 
     @objc private func openTelemetry() { context.navigator.openTelemetryDashboard() }
     @objc private func chooseFields() { context.navigator.openSettings(.island) }
