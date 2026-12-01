@@ -225,18 +225,18 @@ struct RankingTests {
         #expect(await collect(provider, "2+2").isEmpty)
     }
 
+    /// Uses a private pasteboard: the test suite must never touch the user's clipboard.
     @Test func copyingMarksTheWriteAsOurOwn() async throws {
-        let saved = NSPasteboard.general.string(forType: .string)
-        defer {
-            NSPasteboard.general.clearContents()
-            if let saved { NSPasteboard.general.setString(saved, forType: .string) }
-        }
+        let name = NSPasteboard.Name("dev.mace.tests.\(UUID().uuidString)")
+        let pasteboard = NSPasteboard(name: name)
+        defer { pasteboard.releaseGlobally() }
         let pasteboardGuard = PasteboardGuard()
-        let item = try #require(await collect(CalculatorProvider(pasteboardGuard: pasteboardGuard), "6*7").first?.first)
+        let provider = CalculatorProvider(pasteboardGuard: pasteboardGuard, pasteboardName: name)
+        let item = try #require(await collect(provider, "6*7").first?.first)
         let outcome = await item.action(CommandContext(query: CommandQuery(text: "6*7", sequence: 1), host: MockHost(), targetApp: nil))
         #expect(isDismiss(outcome))
-        #expect(NSPasteboard.general.string(forType: .string) == "42")
-        #expect(pasteboardGuard.isOwnWrite(changeCount: NSPasteboard.general.changeCount))
+        #expect(pasteboard.string(forType: .string) == "42")
+        #expect(pasteboardGuard.isOwnWrite(changeCount: pasteboard.changeCount))
     }
 }
 

@@ -25,9 +25,10 @@ import MACECore
 }
 
 @MainActor enum Actions {
-    /// Writes text to the general pasteboard and tells the clipboard monitor it was MACE's own write (C6).
-    static func copy(_ text: String, guard pasteboardGuard: PasteboardGuard) {
-        let pasteboard = NSPasteboard.general
+    /// Writes text to the general pasteboard (tests pass a private one) and tells the clipboard
+    /// monitor it was MACE's own write (C6).
+    static func copy(_ text: String, guard pasteboardGuard: PasteboardGuard, to name: NSPasteboard.Name = .general) {
+        let pasteboard = NSPasteboard(name: name)
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
         pasteboardGuard.markOwnWrite(changeCount: pasteboard.changeCount)
@@ -140,20 +141,25 @@ func isLiveQueryRequest(_ text: String) -> Bool {
     let id = "launcher.calculator"
     let feature = FeatureID.launcher
     private let pasteboardGuard: PasteboardGuard
+    private let pasteboardName: NSPasteboard.Name
 
-    init(pasteboardGuard: PasteboardGuard) { self.pasteboardGuard = pasteboardGuard }
+    init(pasteboardGuard: PasteboardGuard, pasteboardName: NSPasteboard.Name = .general) {
+        self.pasteboardGuard = pasteboardGuard
+        self.pasteboardName = pasteboardName
+    }
 
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
         let text = query.text.trimmingCharacters(in: .whitespaces)
         guard let result = Calculator.formatted(text) else { return singleSnapshot([]) }
         let pasteboardGuard = pasteboardGuard
+        let pasteboardName = pasteboardName
         return singleSnapshot([CommandItem(
             id: "\(id):result",
             title: result,
             subtitle: "\(text) =",
             icon: .symbol("equal.square"),
             score: Ranking.exactScore,
-            action: { _ in Actions.copy(result, guard: pasteboardGuard); return .dismiss })])
+            action: { _ in Actions.copy(result, guard: pasteboardGuard, to: pasteboardName); return .dismiss })])
     }
 }
 
