@@ -17,6 +17,10 @@ import QalmCore
     private var observers: [@MainActor ([AutopilotTaskSnapshot]) -> Void] = []
     private(set) var observerCount = 0
     var nextID = TaskID()
+    /// What `stepLog(for:)` answers, per task.
+    var stepLogs: [TaskID: [AutopilotStepLogEntry]] = [:]
+
+    func stepLog(for id: TaskID) async -> [AutopilotStepLogEntry] { stepLogs[id] ?? [] }
 
     func submit(instruction: String) -> TaskID {
         calls.append(.submit(instruction))

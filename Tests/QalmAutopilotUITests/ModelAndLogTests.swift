@@ -5,32 +5,20 @@ import Testing
 @testable import QalmAutopilotUI
 
 @Suite struct TaskLogTests {
-    static let sample = """
-    {"type":"instruction","ts":"2026-12-01T10:00:00Z","text":"Move the screenshots"}
-    {"type":"plan","text":"3 steps"}
-    {"type":"tool_call","ts":"2026-12-01T10:00:02Z","step":1,"intent":"Finding screenshots","tool":"files_search","tier":1,"args":{"kind":"screenshot","folder":"~/Desktop"},"result":"5 hits","is_error":false,"duration_ms":182,"input_tokens":1200,"output_tokens":80,"cost_usd":0.0042,"screenshot":"shots/0001.jpg"}
-    {"type":"tool_call","step":2,"intent":"Moving","tool":"files_move","tier":"AX","args":"Move 5 items","result":"NOT_ALLOWED","is_error":true,"screenshots":["shots/0002.jpg","shots/0003.jpg"]}
-    {"type":"confirmation","prompt":"Trash 2 files?","details":["a.txt","b.txt"],"answer":"decline","tainted":true}
-    not json at all
-    {"type":"classification","text":"press Send: outward"}
-    {"type":"mystery","message":"something new"}
-    {"type":"error","message":"rate limited"}
-    """
-
-    @Test func parsesEveryKindAndSkipsGarbage() {
-        let entries = TaskLogParser.parse(Data(Self.sample.utf8))
-        #expect(entries.map(\.kind) == [.instruction, .plan, .step, .step, .confirmation, .classification, .note, .error])
-        let first = entries[2]
-        #expect(first.step == 1 && first.tool == "files_search" && first.tier == .directAPI && first.durationMS == 182)
-        #expect(first.arguments == "folder: ~/Desktop, kind: screenshot" && first.result == "5 hits")
-        #expect(first.inputTokens == 1200 && first.outputTokens == 80 && first.costUSD == 0.0042 && first.screenshots == ["shots/0001.jpg"])
-        #expect(first.date != nil && !first.isError)
-        let second = entries[3]
-        #expect(second.tier == .accessibility && second.isError && second.screenshots == ["shots/0002.jpg", "shots/0003.jpg"])
-        let confirmation = entries[4]
-        #expect(confirmation.prompt == "Trash 2 files?" && confirmation.details == ["a.txt", "b.txt"] && confirmation.answer == "decline" && confirmation.tainted)
-        #expect(entries[6].result == "something new" && entries[7].isError && entries[7].result == "rate limited")
-    }
+    /// Typed rows as the engine hands them over through `stepLog(for:)`.
+    static let sample: [AutopilotStepLogEntry] = [
+        AutopilotStepLogEntry(id: 0, kind: .instruction, result: "Move the screenshots"),
+        AutopilotStepLogEntry(id: 1, kind: .plan, result: "A plan of 3 steps", details: ["1. Find", "2. Make folders", "3. Move"]),
+        AutopilotStepLogEntry(id: 2, kind: .step, date: Date(), step: 1, intent: "Finding screenshots", tool: "files_search", tier: .directAPI,
+                              arguments: "folder: ~/Desktop, kind: screenshot", result: "5 hits", durationMS: 182,
+                              inputTokens: 1200, outputTokens: 80, costUSD: 0.0042, screenshots: ["screenshot-01.jpg"]),
+        AutopilotStepLogEntry(id: 3, kind: .step, step: 2, intent: "Moving", tool: "files_move", tier: .accessibility,
+                              arguments: "Move 5 items", result: "NOT_ALLOWED", isError: true,
+                              screenshots: ["screenshot-02.jpg", "screenshot-03.jpg"]),
+        AutopilotStepLogEntry(id: 4, kind: .confirmation, prompt: "Trash 2 files?", details: ["a.txt", "b.txt"], answer: "decline", tainted: true),
+        AutopilotStepLogEntry(id: 5, kind: .classification, result: "press Send: outward"),
+        AutopilotStepLogEntry(id: 6, kind: .error, result: "rate limited", isError: true),
+    ]
 
     @Test func screenshotPathsCannotEscapeTheTaskFolder() {
         let location = TaskLogLocation(baseDirectory: URL(fileURLWithPath: "/tmp/qalm-test-base"))
@@ -40,21 +28,6 @@ import Testing
         #expect(location.screenshotURL("/etc/passwd", for: id) == nil)
         #expect(location.screenshotURL("a/../../b", for: id) == nil)
         #expect(location.tasksDirectory.path == "/tmp/qalm-test-base/Autopilot/tasks")
-    }
-
-    @Test func loadsALogFromDiskAndOnlyItsTailWhenHuge() throws {
-        let base = makeTempDirectory()
-        let location = TaskLogLocation(baseDirectory: base)
-        let id = TaskID(rawValue: "t1")
-        try FileManager.default.createDirectory(at: location.directory(for: id), withIntermediateDirectories: true)
-        try Data(Self.sample.utf8).write(to: location.logURL(for: id))
-        #expect(location.load(id).count == 8)
-        #expect(location.load(TaskID(rawValue: "missing")).isEmpty)
-        // A log over 4 MB reads its tail, from a whole line.
-        let line = #"{"type":"note","text":"\#(String(repeating: "x", count: 1000))"}"# + "\n"
-        try Data(String(repeating: line, count: 6000).utf8).write(to: location.logURL(for: id))
-        let tail = location.load(id)
-        #expect(tail.count < 6000 && tail.count > 3000 && tail.allSatisfy { $0.kind == .note })
     }
 
     @Test func thumbnailsAreSmallAndTheScreenshotDataDecodes() throws {
@@ -73,8 +46,8 @@ import Testing
 
     @Test func theExportHasEveryCallConfirmationAndScreenshot() {
         let task = Snap.task(.done(.partial), instruction: "Move the screenshots", summary: "Moved 4 of 5", cost: 0.0421)
-        let text = TaskLogExporter.markdown(snapshot: task, entries: TaskLogParser.parse(Data(Self.sample.utf8)))
-        for needle in ["Move the screenshots", "Partly done", "$0.042", "Moved 4 of 5", "files_search", "(API)", "(AX)", "shots/0001.jpg", "shots/0003.jpg",
+        let text = TaskLogExporter.markdown(snapshot: task, entries: Self.sample)
+        for needle in ["Move the screenshots", "Partly done", "$0.042", "Moved 4 of 5", "files_search", "(API)", "(AX)", "screenshot-01.jpg", "screenshot-03.jpg",
                        "Trash 2 files?", "a.txt", "The task had read untrusted content.", "Answer: decline", "ERROR: NOT_ALLOWED", "rate limited"] {
             #expect(text.contains(needle), "\(needle)")
         }
@@ -153,17 +126,14 @@ import Testing
         #expect(engine.calls == [.answer(.approve, task.id), .stop(task.id), .answer(.choice("Friday 4 Dec"), task.id), .undo(task.id)])
     }
 
-    @Test func theLogOfTheSelectedTaskLoadsAndFollowsNewRounds() async throws {
+    @Test func theLogOfTheSelectedTaskComesFromTheEngineAndFollowsNewRounds() async throws {
         let task = Snap.task(.running, plan: Snap.simplePlan, step: 1)
-        let (model, _, base) = make([task])
-        let location = TaskLogLocation(baseDirectory: base)
-        try FileManager.default.createDirectory(at: location.directory(for: task.id), withIntermediateDirectories: true)
-        try Data(#"{"type":"tool_call","step":1,"tool":"files_list","result":"ok"}"#.utf8).write(to: location.logURL(for: task.id))
+        let (model, engine, _) = make([task])
+        engine.stepLogs[task.id] = [AutopilotStepLogEntry(id: 0, kind: .step, step: 1, tool: "files_list", result: "ok")]
         model.select(task.id)
         await settle(model) { model.entries.count == 1 }
         #expect(model.entries.first?.tool == "files_list")
-        let more = #"{"type":"tool_call","step":1,"tool":"files_list","result":"ok"}"# + "\n" + #"{"type":"tool_call","step":2,"tool":"files_move","result":"ok"}"#
-        try Data(more.utf8).write(to: location.logURL(for: task.id))
+        engine.stepLogs[task.id]?.append(AutopilotStepLogEntry(id: 1, kind: .step, step: 2, tool: "files_move", result: "ok"))
         var next = task
         next.toolRounds = 2
         model.apply([next])
@@ -171,15 +141,13 @@ import Testing
         #expect(model.entries.map(\.tool) == ["files_list", "files_move"])
     }
 
-    @Test func exportBuildsMarkdownForAnyTaskInTheList() throws {
+    @Test func exportBuildsMarkdownForAnyTaskInTheList() async throws {
         let task = Snap.task(.done(.succeeded), summary: "All moved")
-        let (model, _, base) = make([task])
-        let location = TaskLogLocation(baseDirectory: base)
-        try FileManager.default.createDirectory(at: location.directory(for: task.id), withIntermediateDirectories: true)
-        try Data(#"{"type":"tool_call","step":1,"tool":"files_move","result":"moved 5"}"#.utf8).write(to: location.logURL(for: task.id))
-        let text = try #require(model.exportText(for: task.id))
+        let (model, engine, _) = make([task])
+        engine.stepLogs[task.id] = [AutopilotStepLogEntry(id: 0, kind: .step, step: 1, tool: "files_move", result: "moved 5")]
+        let text = try #require(await model.exportText(for: task.id))
         #expect(text.contains("All moved") && text.contains("files_move"))
-        #expect(model.exportText(for: TaskID()) == nil)
+        #expect(await model.exportText(for: TaskID()) == nil)
     }
 }
 

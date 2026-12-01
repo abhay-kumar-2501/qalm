@@ -190,7 +190,14 @@ import UniformTypeIdentifiers
 
     /// `⌘E`: the step log as Markdown, saved where the user chooses.
     private func export(_ id: TaskID) {
-        guard let text = model?.exportText(for: id) else { return }
+        guard let model else { return }
+        Task { [weak self] in
+            guard let text = await model.exportText(for: id) else { return }
+            self?.save(export: text, id: id)
+        }
+    }
+
+    private func save(export text: String, id: TaskID) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
         panel.nameFieldStringValue = "autopilot-\(id.rawValue.prefix(8)).md"

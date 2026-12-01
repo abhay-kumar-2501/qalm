@@ -9,7 +9,7 @@ import QalmCore
 @MainActor @Observable public final class TaskPanelModel {
     public private(set) var tasks: [AutopilotTaskSnapshot] = []
     public var selectedID: TaskID?
-    public private(set) var entries: [TaskLogEntry] = []
+    public private(set) var entries: [AutopilotStepLogEntry] = []
     /// Edits to the instruction on a plan card, kept per task until it starts or is discarded.
     public var drafts: [TaskID: String] = [:]
     /// When the snapshots arrived: the panel adds the time since then to a running task's elapsed time.
@@ -62,14 +62,12 @@ import QalmCore
         loggedKey = key
         logGeneration += 1
         let generation = logGeneration
-        let location = self.location
         let id = task.id
+        let control = self.control
         Task {
-            let loaded = await Task.detached(priority: .utility) { location.load(id) }.value
-            await MainActor.run {
-                guard generation == self.logGeneration else { return }
-                self.entries = loaded
-            }
+            let loaded = await control.stepLog(for: id)
+            guard generation == self.logGeneration else { return }
+            self.entries = loaded
         }
     }
 
@@ -116,9 +114,9 @@ import QalmCore
 
     // MARK: Export
 
-    public func exportText(for id: TaskID) -> String? {
+    public func exportText(for id: TaskID) async -> String? {
         guard let task = tasks.first(where: { $0.id == id }) else { return nil }
-        let log = location.load(id)
+        let log = await control.stepLog(for: id)
         return TaskLogExporter.markdown(snapshot: task, entries: log)
     }
 }
