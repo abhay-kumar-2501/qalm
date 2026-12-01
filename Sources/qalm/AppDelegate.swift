@@ -30,6 +30,7 @@ import UserNotifications
     private var sensorsToken: ObservationToken?
     private var inputSourceWatcher: InputSourceWatcher?
     private var statusItem: NSStatusItem?
+    private var statusBadge: StatusBadgeView?
     private var enablementTokens: [ObservationToken] = []
     private var hotkeyToken: ObservationToken?
     private var settingsController: SettingsController?
@@ -94,6 +95,17 @@ import UserNotifications
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.setAccessibilityLabel("qalm")
+        if let button = item.button {
+            let badge = StatusBadgeView()
+            button.addSubview(badge)
+            NSLayoutConstraint.activate([
+                badge.widthAnchor.constraint(equalToConstant: StatusBadgeView.diameter),
+                badge.heightAnchor.constraint(equalToConstant: StatusBadgeView.diameter),
+                badge.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -StatusBadgeView.inset),
+                badge.topAnchor.constraint(equalTo: button.topAnchor, constant: StatusBadgeView.inset),
+            ])
+            statusBadge = badge
+        }
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
@@ -178,12 +190,18 @@ import UserNotifications
 
     private var conflictCount: Int { env?.center?.conflicts.count ?? 0 }
 
+    /// The ripple mark as a template image (BRAND.md 8); a conflict adds the 4 pt `caution` dot
+    /// (spec 5.8), and the description and tooltip say so.
     private func updateStatusIcon() {
         guard let button = statusItem?.button else { return }
-        let conflicted = conflictCount > 0
-        let name = conflicted ? "exclamationmark.triangle.fill" : "command.square"
-        button.image = NSImage(systemSymbolName: name, accessibilityDescription: conflicted ? "qalm, shortcut conflicts" : "qalm")
-        button.toolTip = conflicted ? "qalm: \(conflictCount) shortcut conflict\(conflictCount == 1 ? "" : "s")" : "qalm"
+        let count = conflictCount
+        let conflicted = count > 0
+        let image = HUDBrandMark.menuBarTemplateImage()
+        image.accessibilityDescription = conflicted ? "qalm, \(count) shortcut conflict\(count == 1 ? "" : "s")" : "qalm"
+        button.image = image
+        button.setAccessibilityLabel(image.accessibilityDescription)
+        statusBadge?.isHidden = !conflicted
+        button.toolTip = conflicted ? "qalm: \(count) shortcut conflict\(count == 1 ? "" : "s")" : "qalm"
     }
 
     /// Rebuilt every time it opens, so feature items and warnings are always current.
@@ -256,4 +274,38 @@ import UserNotifications
             try? await center.add(UNNotificationRequest(identifier: "qalm.conflicts", content: content, trigger: nil))
         }
     }
+}
+
+/// The status item's conflict badge (spec 5.8): a 4 pt dot in `caution`, beside the template mark,
+/// so the mark itself stays a template that macOS tints for every menu bar state.
+@MainActor final class StatusBadgeView: NSView {
+    static let diameter: CGFloat = 4
+    static let inset: CGFloat = 2
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: Self.diameter, height: Self.diameter))
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = Self.diameter / 2
+        isHidden = true
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = HUDColor.nsColor(\.caution).cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
