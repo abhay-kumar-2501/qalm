@@ -133,3 +133,7 @@ enum ScriptInspector {
         return result
     }
 }
+
+extension ScriptCatalog: ScriptResolving {
+    func scriptFileURL(named name: String) -> URL? { find(name)?.url }
+}

@@ -81,10 +81,12 @@ import SwiftUI
         for verb in LauncherVerbs.all(scripts: scripts, quicklinks: quicklinks, apps: appIndex, workspace: workspace) {
             context.verbs.register(verb)
         }
+        context.scriptResolver = scripts.catalog
     }
 
     public func stop() {
         context.verbs.unregisterAll(for: Self.id)
+        if context.scriptResolver === scripts.catalog { context.scriptResolver = nil }
         appIndex.stop()
         windows.closeAll()
         scripts.stopAll()

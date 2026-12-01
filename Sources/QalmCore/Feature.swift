@@ -59,6 +59,8 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
     /// (`~/Library/Application Support/qalm` in the app, a temporary folder in tests). Features
     /// put their files here instead of a hard-coded path; `ensureDirectory(_:)` creates it.
     public let settingsDirectory: URL
+    /// Default nil; the Launcher installs itself while it runs. Addition to 3.2.
+    public var scriptResolver: (any ScriptResolving)?
 
     public init(hotkeys: any HotkeyRegistering,
                 settings: any SettingsStoring,

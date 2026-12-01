@@ -45,8 +45,8 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
         let h = Harness()
         registerScriptVerb(h)
         h.engine.start()
-        let safe = rule(h, verb: "launcher.runScript", params: ["danger": .flag(false), "script": .file(URL(fileURLWithPath: "/tmp/s.sh"))])
-        let risky = rule(h, verb: "launcher.runScript", params: ["danger": .flag(true), "script": .file(URL(fileURLWithPath: "/tmp/s.sh"))])
+        let safe = rule(h, verb: "launcher.runScript", params: ["danger": .flag(false), "script": .text("s")])
+        let risky = rule(h, verb: "launcher.runScript", params: ["danger": .flag(true), "script": .text("s")])
         #expect(h.engine.setEnabled(safe.id, true) == .enabled)
         #expect(h.engine.setEnabled(risky.id, true) == .needsTrust)
     }
@@ -79,7 +79,7 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
         registerScriptVerb(h)
         h.publish("lid.closed", .flag(false))
         h.engine.start()
-        let r = rule(h, verb: "launcher.runScript", params: ["danger": .flag(true), "script": .file(URL(fileURLWithPath: "/tmp/s.sh"))])
+        let r = rule(h, verb: "launcher.runScript", params: ["danger": .flag(true), "script": .text("s")])
         #expect(h.engine.trust(r.id) == .enabled)
         h.script.digest = "v2"                               // the file changed on disk
         h.publish("lid.closed", .flag(true))
@@ -248,7 +248,7 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
         let r = h.engine.add(Rule(name: "Script", trigger: Trigger(type: "battery.below", params: ["percent": .number(20)]),
                                   conditions: [.leaf("power.source", .equal, .string("battery"))],
                                   actions: [ActionSpec(verb: "launcher.runScript",
-                                                       params: ["danger": .flag(true), "script": .file(URL(fileURLWithPath: "/tmp/s.sh")),
+                                                       params: ["danger": .flag(true), "script": .text("s"),
                                                                 "note": .text("level {battery.percent}")])]))
         let sheet = await h.engine.trustSheet(for: r)
         #expect(sheet.trigger == "Battery below 20%")
@@ -415,14 +415,49 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
         #expect(h.recorder.calls.count == 2)
     }
 
+    @Test func aRuleIsTrustedAgainstTheFileItsScriptNameResolvesTo() async throws {
+        let h = Harness()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("qalm-scripts-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let script = folder.appendingPathComponent("cleanup.sh")
+        try "#!/bin/sh\necho one\n".write(to: script, atomically: true, encoding: .utf8)
+        registerScriptVerb(h, files: ["Cleanup": script])
+        h.useLiveScriptInspector()
+        h.publish("lid.closed", .flag(false))
+        h.engine.start()
+        let r = rule(h, verb: "launcher.runScript", params: ["script": .text("Cleanup"), "danger": .flag(true)])
+        let first = h.engine.scriptDigests(of: r)
+        #expect(first.count == 1 && first[0] != "unresolved" && first[0] != "missing")
+        #expect(h.engine.trust(r.id) == .enabled)
+        #expect(h.engine.isTrusted(h.engine.rule(r.id)!))
+
+        try "#!/bin/sh\nrm -rf ~\n".write(to: script, atomically: true, encoding: .utf8)
+        #expect(h.engine.scriptDigests(of: r) != first)
+        #expect(!h.engine.isTrusted(h.engine.rule(r.id)!))
+        h.publish("lid.closed", .flag(true))
+        await h.settle()
+        #expect(h.recorder.runs.isEmpty)
+        #expect(h.engine.rule(r.id)?.enabled == false)
+    }
+
+    @Test func aScriptNameThatResolvesToNothingDigestsAsUnresolved() {
+        let h = Harness()
+        registerScriptVerb(h, files: [:])
+        h.engine.start()
+        let r = rule(h, verb: "launcher.runScript", params: ["script": .text("nope")])
+        #expect(h.engine.scriptDigests(of: r) == ["unresolved"])
+    }
+
     // MARK: Helpers
 
-    private func registerScriptVerb(_ h: Harness) {
+    private func registerScriptVerb(_ h: Harness, files: [String: URL] = ["s": URL(fileURLWithPath: "/tmp/s.sh")]) {
         let recorder = h.recorder
+        h.context.scriptResolver = FakeScriptResolver(files: files)
         h.registry.register(Verb(
             id: "launcher.runScript", title: "Run script", feature: .launcher,
             parameters: [VerbParameter(name: "danger", title: "Dangerous", kind: .flag, isRequired: false),
-                         VerbParameter(name: "script", title: "Script", kind: .file),
+                         VerbParameter(name: "script", title: "Script", kind: .text),
                          VerbParameter(name: "note", title: "Note", kind: .text, isRequired: false)],
             effect: { params in params["danger"]?.flag == true ? .destructive : .benign },
             describe: { _ in "Would run the script" },
@@ -431,4 +466,10 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
                 return .done(nil)
             }))
     }
+}
+
+@MainActor private final class FakeScriptResolver: ScriptResolving {
+    let files: [String: URL]
+    init(files: [String: URL]) { self.files = files }
+    func scriptFileURL(named name: String) -> URL? { files[name] }
 }

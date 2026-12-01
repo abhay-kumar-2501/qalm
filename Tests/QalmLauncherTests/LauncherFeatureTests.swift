@@ -42,6 +42,16 @@ import Testing
         #expect(rig.feature.commandProviders.allSatisfy { $0.feature == .launcher })
     }
 
+    @Test func scriptNamesResolveThroughTheContextWhileTheFeatureRuns() {
+        let rig = Rig()
+        #expect(rig.context.scriptResolver == nil)
+        rig.feature.start()
+        #expect(rig.context.scriptResolver != nil)
+        #expect(rig.context.scriptResolver?.scriptFileURL(named: "nothing-here") == nil)
+        rig.feature.stop()
+        #expect(rig.context.scriptResolver == nil)
+    }
+
     @Test func verbsComeAndGoWithTheFeature() throws {
         let rig = Rig()
         #expect(rig.verbs.verbs(of: .launcher).isEmpty)

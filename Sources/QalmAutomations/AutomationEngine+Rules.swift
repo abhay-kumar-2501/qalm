@@ -172,15 +172,19 @@ extension AutomationEngine {
         return trust.hash == rule.trustHash(scriptDigests: scriptDigests(of: rule))
     }
 
-    /// SHA-256 of every script file the rule runs. Script verbs are those that take a file.
+    /// The file `launcher.runScript` runs for an action: its `script` parameter is a script's name,
+    /// resolved by the Launcher through `AppContext.scriptResolver`. Nil when it names nothing.
+    func scriptFile(of action: ActionSpec) -> URL? {
+        guard action.verb == "launcher.runScript", case .text(let name)? = action.params["script"] else { return nil }
+        return context.scriptResolver?.scriptFileURL(named: name)
+    }
+
+    /// SHA-256 of the script file behind every `launcher.runScript` action, in action order. A name
+    /// that resolves to no file digests as unresolved, so trust ends when a file appears or goes.
     func scriptDigests(of rule: Rule) -> [String] {
-        var digests: [String] = []
-        for action in rule.actions where action.verb == "launcher.runScript" {
-            for key in action.params.keys.sorted() {
-                if case .file(let url) = action.params[key] { digests.append(scripts.digest(url)) }
-            }
+        rule.actions.filter { $0.verb == "launcher.runScript" }.map { action in
+            scriptFile(of: action).map(scripts.digest) ?? "unresolved"
         }
-        return digests
     }
 
     func withdrawInvalidTrust() {
