@@ -69,3 +69,12 @@ import Testing
         #expect(SettingKey<Bool>.timeCalendarActivity.defaultValue == false)
     }
 }
+
+@MainActor @Suite struct TimeVerbSignatureTests {
+    @Test func registeredVerbsMatchTheSharedSignatureTable() throws {
+        let h = TimeHarness()
+        let verbs = h.context.verbs.verbs(of: .time)
+        #expect(verbs.count == 5)
+        try VerbSignatureSync.check(verbs, prefix: "time.")
+    }
+}
