@@ -2,34 +2,64 @@ import AppKit
 import QalmCore
 import SwiftUI
 
-/// The command bar feature: apps, files, calculator, units, system actions and live queries.
-/// `commandProviders` are registered by the shell; "Ask Claude" comes from `QalmClaude`.
+/// The command bar feature: calculator (with history), units, quicklinks, script commands, emoji
+/// and symbols, apps, live queries and files. `commandProviders` are registered by the shell;
+/// "Ask Claude" comes from `QalmClaude`. System commands live in `QalmControl`.
 @MainActor public final class LauncherFeature: FeatureModule {
     public static let id: FeatureID = .launcher
     static let toggleHotkey: HotkeyID = "launcher.toggle"
+    /// ⌃⌥Space (v2 2.1).
+    static let toggleDefault = KeyCombo(keyCode: KeyCode.space, modifiers: [.control, .option])
 
     private let context: AppContext
     private let appIndex: AppIndex
     private let store: LiveQueryStore
     private let windows: LiveQueryWindows
+    private let workspace: any WorkspaceOpening
+    let scripts: ScriptsController
+    let quicklinks: QuicklinksProvider
+    let emoji: EmojiProvider
+    let calcHistory: CalcHistoryStore
     private let providers: [any CommandProvider]
 
-    public init(context: AppContext) {
+    public convenience init(context: AppContext) {
+        self.init(context: context, workspace: SystemWorkspace(), scriptRunner: ProcessScriptRunner(),
+                  outputPresenter: ScriptOutputPanels(hud: context.hud), appScopes: AppIndex.scopes())
+    }
+
+    init(context: AppContext, workspace: any WorkspaceOpening, scriptRunner: any ScriptProcessRunning,
+         outputPresenter: any ScriptOutputPresenting, appScopes: [URL],
+         emojiStore: EmojiIndexStore = EmojiIndexStore(),
+         scriptFolders: (@MainActor () -> [URL])? = nil) {
         self.context = context
-        let appIndex = AppIndex(fileSearch: context.fileSearch)
+        self.workspace = workspace
+        let appIndex = AppIndex(fileSearch: context.fileSearch, scopes: appScopes)
         let store = LiveQueryStore(log: context.log)
         let windows = LiveQueryWindows(fileSearch: context.fileSearch)
-        let systemActions = SystemActions(permissions: context.permissions, confirm: context.confirm,
-                                          keystrokes: context.keystrokes)
+        let settings = context.settings
+        let history = CalcHistoryStore(settings: settings)
+        let catalog = ScriptCatalog(folders: scriptFolders ?? { ScriptCatalog.folders(settings: settings) })
+        let scripts = ScriptsController(catalog: catalog, runner: scriptRunner, settings: settings,
+                                        confirm: context.confirm, activities: context.activities,
+                                        presenter: outputPresenter, pasteboardGuard: context.pasteboardGuard)
+        let quicklinks = QuicklinksProvider(settings: settings, workspace: workspace)
+        let emoji = EmojiProvider(store: emojiStore, settings: settings, keystrokes: context.keystrokes,
+                                  pasteboardGuard: context.pasteboardGuard, log: context.log)
         self.appIndex = appIndex
         self.store = store
         self.windows = windows
-        // Registration order breaks score ties: calculator and units first, then apps, and so on.
+        self.scripts = scripts
+        self.quicklinks = quicklinks
+        self.emoji = emoji
+        self.calcHistory = history
+        // Registration order breaks score ties.
         self.providers = [
-            CalculatorProvider(pasteboardGuard: context.pasteboardGuard),
-            UnitsProvider(pasteboardGuard: context.pasteboardGuard),
+            CalculatorProvider(pasteboardGuard: context.pasteboardGuard, history: history),
+            UnitsProvider(pasteboardGuard: context.pasteboardGuard, history: history),
+            quicklinks,
+            ScriptsProvider(controller: scripts),
+            emoji,
             AppsProvider(index: appIndex),
-            SystemProvider(actions: systemActions),
             LiveQueryProvider(store: store, fileSearch: context.fileSearch, windows: windows,
                               prompter: AlertNamePrompter(), pasteboardGuard: context.pasteboardGuard),
             FilesProvider(fileSearch: context.fileSearch, pasteboardGuard: context.pasteboardGuard),
@@ -38,8 +68,7 @@ import SwiftUI
         let commandBar = context.commandBar
         context.hotkeys.declare(
             HotkeyDescriptor(id: Self.toggleHotkey, title: "Show command bar", feature: .launcher,
-                             defaultCombo: KeyCombo(keyCode: KeyCode.space,
-                                                    modifiers: [.control, .option, .command])),
+                             defaultCombo: Self.toggleDefault),
             handler: {
                 if commandBar.isVisible { commandBar.hide() } else { commandBar.show(prefill: nil) }
             })
@@ -48,18 +77,26 @@ import SwiftUI
     public func start() {
         store.load()
         appIndex.start()
+        for verb in LauncherVerbs.all(scripts: scripts, quicklinks: quicklinks, apps: appIndex, workspace: workspace) {
+            context.verbs.register(verb)
+        }
     }
 
     public func stop() {
+        context.verbs.unregisterAll(for: Self.id)
         appIndex.stop()
         windows.closeAll()
+        scripts.stopAll()
+        emoji.stop()
         if context.commandBar.isVisible { context.commandBar.hide() }
     }
 
     public var commandProviders: [any CommandProvider] { providers }
 
     public func makeSettingsView() -> AnyView? {
-        AnyView(LauncherSettingsView(store: store, windows: windows))
+        AnyView(LauncherSettingsView(store: store, windows: windows, settings: context.settings,
+                                     catalog: scripts.catalog, history: calcHistory)
+            .hudEnvironment(context.hud))
     }
 
     public func menuItems() -> [NSMenuItem] { [] }

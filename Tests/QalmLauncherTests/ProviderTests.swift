@@ -76,14 +76,6 @@ struct RankingTests {
         #expect(Ranking.rankFiles(query: "report", hits: [a, b], home: home, limit: 5).map(\.hit.url.path)
                 == ["/Users/tester/b/report.txt", "/Users/tester/a/report.txt"])
     }
-
-    @Test func systemActionsMatchOnKeywords() {
-        #expect(SystemAction.emptyTrash.score(for: "trash") != nil)
-        #expect(SystemAction.toggleDarkMode.score(for: "dark") != nil)
-        #expect(SystemAction.lock.score(for: "lock") != nil)
-        #expect(SystemAction.sleep.score(for: "sle") != nil)
-        #expect(SystemAction.sleep.score(for: "trash") == nil)
-    }
 }
 
 @MainActor struct AppIndexTests {
@@ -139,6 +131,8 @@ struct RankingTests {
         #expect(items[0].subtitle == "/Applications/Safari.app")
         #expect(await collect(provider, "").isEmpty)
         #expect(await collect(provider, "? saf").isEmpty)
+        #expect(await collect(provider, ":saf").isEmpty)
+        #expect(await collect(provider, "=saf").isEmpty)
     }
 }
 
@@ -196,27 +190,29 @@ struct RankingTests {
     @Test func liveQueryRequestsAreLeftToTheLiveProvider() async {
         let search = MockFileSearch()
         #expect(await collect(provider(search), "? kind:pdf").isEmpty)
+        #expect(await collect(provider(search), ":fire").isEmpty)
+        #expect(await collect(provider(search), "= 2+2").isEmpty)
         #expect(search.searches.isEmpty)
     }
 }
 
 @MainActor struct CalculatorAndUnitsProviderTests {
     @Test func calculatorRow() async throws {
-        let item = try #require(await collect(CalculatorProvider(pasteboardGuard: PasteboardGuard()), "2^10 + sqrt(16)").first?.first)
+        let item = try #require(await collect(CalculatorProvider(pasteboardGuard: PasteboardGuard(), history: CalcHistoryStore(settings: FakeSettings())), "2^10 + sqrt(16)").first?.first)
         #expect(item.title == "1028")
         #expect(item.score == 1.0)
         #expect(item.isFallback == false)
     }
 
     @Test func calculatorStaysQuietOtherwise() async {
-        let provider = CalculatorProvider(pasteboardGuard: PasteboardGuard())
+        let provider = CalculatorProvider(pasteboardGuard: PasteboardGuard(), history: CalcHistoryStore(settings: FakeSettings()))
         for text in ["", "safari", "42", "1 +", "12 km in mi", "(((", "pi"] {
             #expect(await collect(provider, text).isEmpty, "\(text)")
         }
     }
 
     @Test func unitsRow() async throws {
-        let provider = UnitsProvider(pasteboardGuard: PasteboardGuard())
+        let provider = UnitsProvider(pasteboardGuard: PasteboardGuard(), history: CalcHistoryStore(settings: FakeSettings()))
         let km = try #require(await collect(provider, "12 km in mi").first?.first)
         #expect(km.title == "7.456 mi")
         #expect(km.score == 1.0)
@@ -231,7 +227,8 @@ struct RankingTests {
         let pasteboard = NSPasteboard(name: name)
         defer { pasteboard.releaseGlobally() }
         let pasteboardGuard = PasteboardGuard()
-        let provider = CalculatorProvider(pasteboardGuard: pasteboardGuard, pasteboardName: name)
+        let provider = CalculatorProvider(pasteboardGuard: pasteboardGuard, history: CalcHistoryStore(settings: FakeSettings()),
+                                          pasteboardName: name)
         let item = try #require(await collect(provider, "6*7").first?.first)
         let outcome = await item.action(CommandContext(query: CommandQuery(text: "6*7", sequence: 1), host: MockHost(), targetApp: nil))
         #expect(isDismiss(outcome))
@@ -266,145 +263,5 @@ struct RankingTests {
         #expect(search.liveRunning == 2)
         windows.closeAll()
         try await waitUntil { search.liveRunning == 0 }
-    }
-}
-
-@MainActor struct SystemActionsTests {
-    @MainActor struct Rig {
-        let actions: SystemActions
-        let permissions = MockPermissions()
-        let confirm = MockConfirm()
-        let keys = MockKeystrokes()
-        let scripts = MockScripts()
-        let processes = MockProcesses()
-        let notifier = MockNotifier()
-        let host = MockHost()
-        init() {
-            actions = SystemActions(permissions: permissions, confirm: confirm, keystrokes: keys,
-                                    scripts: scripts, processes: processes, notifier: notifier,
-                                    settleDelay: .milliseconds(1))
-            let host = host
-            keys.hostVisibleAtPost = { host.isVisible }
-        }
-    }
-
-    @Test func emptyTrashDoesNothingUnlessConfirmed() async {
-        let rig = Rig()
-        rig.scripts.outcomes[SystemActions.trashCountScript] = .ok("12\n")
-        rig.confirm.answer = false
-        await rig.actions.run(.emptyTrash, host: rig.host)
-        #expect(rig.confirm.requests.count == 1)
-        #expect(rig.scripts.ran == [SystemActions.trashCountScript])   // never the delete script
-        #expect(rig.host.hideCount == 1)
-    }
-
-    @Test func confirmedEmptyTrashRunsAndShowsTheCount() async throws {
-        let rig = Rig()
-        rig.scripts.outcomes[SystemActions.trashCountScript] = .ok("12")
-        rig.confirm.answer = true
-        await rig.actions.run(.emptyTrash, host: rig.host)
-        let request = try #require(rig.confirm.requests.first)
-        #expect(request.style == .destructive)
-        #expect(request.message.contains("12 items"))
-        #expect(rig.scripts.ran == [SystemActions.trashCountScript, SystemActions.emptyTrashScript])
-    }
-
-    @Test func singularItem() async throws {
-        let rig = Rig()
-        rig.scripts.outcomes[SystemActions.trashCountScript] = .ok("1")
-        await rig.actions.run(.emptyTrash, host: rig.host)
-        #expect(try #require(rig.confirm.requests.first).message.contains("1 item "))
-    }
-
-    @Test func emptyTrashWithNothingInIt() async {
-        let rig = Rig()
-        rig.scripts.outcomes[SystemActions.trashCountScript] = .ok("0")
-        rig.confirm.answer = true
-        await rig.actions.run(.emptyTrash, host: rig.host)
-        #expect(rig.confirm.requests.isEmpty)
-        #expect(rig.scripts.ran.count == 1)
-        #expect(rig.notifier.reports.first?.title == "The Trash is empty")
-    }
-
-    @Test func deniedAutomationIsReportedBeforeAnyEvent() async {
-        let rig = Rig()
-        rig.permissions.statuses[.automationFinder] = .denied
-        rig.confirm.answer = true
-        await rig.actions.run(.emptyTrash, host: rig.host)
-        #expect(rig.scripts.ran.isEmpty)
-        #expect(rig.confirm.requests.isEmpty)
-        #expect(rig.notifier.reports.first?.permission == .automationFinder)
-    }
-
-    @Test func automationRefusedAtRunTimeIsReported() async {
-        let rig = Rig()
-        rig.scripts.outcomes[SystemActions.trashCountScript] = .notPermitted
-        await rig.actions.run(.emptyTrash, host: rig.host)
-        #expect(rig.notifier.reports.first?.permission == .automationFinder)
-        #expect(rig.confirm.requests.isEmpty)
-    }
-
-    @Test func scriptFailureIsReportedAndNothingIsDeleted() async {
-        let rig = Rig()
-        rig.scripts.outcomes[SystemActions.trashCountScript] = .ok("3")
-        rig.scripts.outcomes[SystemActions.emptyTrashScript] = .failed("boom")
-        rig.confirm.answer = true
-        await rig.actions.run(.emptyTrash, host: rig.host)
-        #expect(rig.notifier.reports.last?.message == "boom")
-    }
-
-    @Test func darkModeUsesSystemEvents() async {
-        let rig = Rig()
-        await rig.actions.run(.toggleDarkMode, host: rig.host)
-        #expect(rig.scripts.ran == [SystemActions.darkModeScript])
-        #expect(SystemActions.darkModeScript.contains("appearance preferences"))
-        #expect(rig.notifier.reports.isEmpty)
-
-        let denied = Rig()
-        denied.permissions.statuses[.automationSystemEvents] = .denied
-        await denied.actions.run(.toggleDarkMode, host: denied.host)
-        #expect(denied.scripts.ran.isEmpty)
-        #expect(denied.notifier.reports.first?.permission == .automationSystemEvents)
-
-        let refused = Rig()
-        refused.scripts.outcomes[SystemActions.darkModeScript] = .notPermitted
-        await refused.actions.run(.toggleDarkMode, host: refused.host)
-        #expect(refused.notifier.reports.first?.permission == .automationSystemEvents)
-    }
-
-    @Test func sleepLaunchesPmset() async {
-        let rig = Rig()
-        await rig.actions.run(.sleep, host: rig.host)
-        #expect(rig.processes.launched.first?.0 == "/usr/bin/pmset")
-        #expect(rig.processes.launched.first?.1 == ["sleepnow"])
-    }
-
-    @Test func lockHidesTheBarThenPostsTheKeystroke() async {
-        let rig = Rig()
-        await rig.actions.run(.lock, host: rig.host)
-        #expect(rig.keys.posted == [.lockScreen])
-        #expect(rig.keys.visibleWhenPosted == [false])
-    }
-
-    @Test func lockWithoutAccessibilityPointsToSettings() async {
-        let rig = Rig()
-        rig.keys.error = KeystrokeError.accessibilityNotGranted
-        await rig.actions.run(.lock, host: rig.host)
-        #expect(rig.notifier.reports.first?.permission == .accessibility)
-    }
-
-    @Test func providerListsActionsAndRunsThem() async throws {
-        let rig = Rig()
-        let provider = SystemProvider(actions: rig.actions)
-        let items = try #require(await collect(provider, "trash").first)
-        #expect(items.first?.title == "Empty Trash")
-        #expect((items.first?.score ?? 0) > 0.5)
-        let dark = try #require(await collect(provider, "dark").first?.first)
-        #expect(dark.title == "Toggle Dark Mode")
-        _ = await dark.action(CommandContext(query: CommandQuery(text: "dark", sequence: 1), host: rig.host, targetApp: nil))
-        #expect(rig.scripts.ran == [SystemActions.darkModeScript])
-        #expect(await collect(provider, "").isEmpty)
-        #expect(await collect(provider, "? lock").isEmpty)
-        #expect(await collect(provider, "xqzv").isEmpty)
     }
 }

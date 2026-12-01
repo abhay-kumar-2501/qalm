@@ -12,7 +12,8 @@ import Foundation
 /// postfix = primary "%"*
 /// primary = number | constant | function "(" expr ")" | "(" expr ")"
 /// ```
-/// Functions: sqrt sin cos tan ln log abs round. Constants: pi, e. Trigonometry uses radians;
+/// Functions: sqrt sin cos tan ln log abs round. Constants: pi, e, and `ans` (the last result,
+/// supplied by the caller; without one, `ans` does not parse). Trigonometry uses radians;
 /// `log` is base 10. Plain numbers like "42" parse but are not computations.
 enum Calculator {
     struct Result: Equatable {
@@ -26,19 +27,19 @@ enum Calculator {
 
     /// The value when the whole input parses, is finite and is a real computation.
     /// Anything else, including malformed text, returns nil.
-    static func evaluate(_ text: String) -> Double? {
-        guard let result = parse(text), result.isComputation else { return nil }
+    static func evaluate(_ text: String, ans: Double? = nil) -> Double? {
+        guard let result = parse(text, ans: ans), result.isComputation else { return nil }
         return result.value
     }
 
     /// Display text for a result, or nil when the input is not a computation.
-    static func formatted(_ text: String) -> String? {
-        evaluate(text).map(format)
+    static func formatted(_ text: String, ans: Double? = nil) -> String? {
+        evaluate(text, ans: ans).map(format)
     }
 
-    static func parse(_ text: String) -> Result? {
+    static func parse(_ text: String, ans: Double? = nil) -> Result? {
         guard text.utf8.count <= maxInputLength, let tokens = tokenize(text), !tokens.isEmpty else { return nil }
-        var parser = Parser(tokens: tokens)
+        var parser = Parser(tokens: tokens, ans: ans.flatMap { $0.isFinite ? $0 : nil })
         guard let value = parser.parseExpression(depth: 0), parser.atEnd, value.isFinite else { return nil }
         return Result(value: value, isComputation: parser.sawComputation)
     }
@@ -121,10 +122,14 @@ enum Calculator {
 
     private struct Parser {
         let tokens: [Token]
+        let ans: Double?
         var position = 0
         var sawComputation = false
 
-        init(tokens: [Token]) { self.tokens = tokens }
+        init(tokens: [Token], ans: Double?) {
+            self.tokens = tokens
+            self.ans = ans
+        }
 
         var atEnd: Bool { position >= tokens.count }
         private var current: Token? { position < tokens.count ? tokens[position] : nil }
@@ -211,6 +216,7 @@ enum Calculator {
                 switch name {
                 case "pi", "π": return Double.pi
                 case "e": return M_E
+                case "ans": return ans
                 default:
                     guard let function = Calculator.functions[name], case .open? = current else { return nil }
                     position += 1
