@@ -1,0 +1,79 @@
+import AppKit
+import QalmCore
+import SwiftUI
+
+/// The one-time "what changed" notice for users coming from v1 (spec 2.8 step 5): the cheat sheet
+/// with a "was" column, the actions that lost their key, and **Keep my v1 shortcuts**.
+@MainActor final class V2NoticeController: HostedWindowController {
+    private let env: ShellEnvironment
+
+    init(env: ShellEnvironment) {
+        self.env = env
+    }
+
+    /// True for a v1 install that has not seen the notice: the migration ran on this launch, or
+    /// on an earlier one (its `hotkeys.bindings.v1` backup is written only for v1 installs).
+    static func isDue(settings: any SettingsStoring, migratedNow: Bool) -> Bool {
+        guard !settings.get(.v2NoticeShown) else { return false }
+        return migratedNow || settings.get(.hotkeyBindingsV1Backup) != nil
+    }
+
+    func show() {
+        guard !isOpen else { return }
+        env.context.settings.set(.v2NoticeShown, true)
+        let root = V2NoticeView(model: CheatSheetModel(hotkeys: env.context.hotkeys, showsChanges: true),
+                                keepV1: { [weak self] in self?.keepV1() },
+                                done: { [weak self] in self?.close() })
+            .hudEnvironment(env.context.hud)
+        present(title: "What changed in qalm v2", content: NSHostingView(rootView: root),
+                size: NSSize(width: V2NoticeView.size.width, height: V2NoticeView.size.height))
+    }
+
+    private func keepV1() {
+        env.center?.applyPreset(.v1Legacy)
+        close()
+    }
+}
+
+struct V2NoticeView: View {
+    static let size = CGSize(width: 640, height: 600)
+
+    let model: CheatSheetModel
+    let keepV1: () -> Void
+    let done: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: HUDMetrics.cardGap) {
+                    HStack(spacing: HUDMetrics.grid * 2) {
+                        HUDBrandMark(size: 24)
+                        Text("One rule for every shortcut")
+                            .font(HUDFont.display)
+                            .tracking(HUDFont.displayTracking)
+                            .foregroundStyle(HUDColor.textPrimary)
+                    }
+                    Text("qalm's shortcuts now share one prefix: hold ⌃⌥ and press one key. Keys you set yourself are kept. Where a key moved, its row says what it was; actions that lost their key are listed at the end and are still in the command bar.")
+                        .font(HUDFont.prose)
+                        .foregroundStyle(HUDColor.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    CheatSheetView(model: model, columns: 1)
+                }
+                .padding(HUDMetrics.panelMargin * 1.5)
+            }
+            Divider()
+            HStack(alignment: .center, spacing: HUDMetrics.cardGap) {
+                Text("Keep my v1 shortcuts puts every v1 key back. ⌃⌥D then stays First Third, so the telemetry dashboard has no shortcut; open it from the menu bar or the command bar.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button("Keep my v1 shortcuts", action: keepV1)
+                Button("Use the new shortcuts", action: done).keyboardShortcut(.defaultAction)
+            }
+            .padding(14)
+        }
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(HUDColor.canvas)
+    }
+}
