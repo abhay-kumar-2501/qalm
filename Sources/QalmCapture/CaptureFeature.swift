@@ -11,6 +11,7 @@ import SwiftUI
     private let snippetStore: SnippetStore
     private var ocr: OCRService?
     private var colors: ColorPickerService?
+    private var colorCard: ColorCardPresenter?
     private var inserter: SnippetInserter?
     private var provider: CaptureCommandProvider?
     private var menuTargets: [CaptureMenuAction] = []
@@ -34,19 +35,35 @@ import SwiftUI
     public func start() {
         guard ocr == nil else { return }
         snippetStore.load()
-        let ocr = OCRService(context: context, grabber: ScreenCaptureKitGrabber(), selector: OCROverlay())
+        let recognizer = VisionTextRecognizer()
+        let commandBar = context.commandBar
+        let store = snippetStore
+        let extras = OCRCardExtras(
+            // The Ask Claude row of the command bar takes the text from the field.
+            askClaude: { text in commandBar.show(prefill: OCRText.oneLine(text)) },
+            saveSnippet: { text in Self.saveOCRSnippet(text, in: store) })
+        let overlay = OCROverlay(settings: context.settings, recognizer: recognizer, extras: extras)
+        let ocr = OCRService(context: context, grabber: ScreenCaptureKitGrabber(), selector: overlay, recognizer: recognizer)
         let colors = ColorPickerService(context: context)
+        let colorCard = ColorCardPresenter(copy: { [weak colors] hex, format in colors?.copy(hex: hex, format: format) })
+        colors.onPicked = { [weak colors, weak colorCard] hex, format in
+            colorCard?.show(recent: colors?.recent ?? [hex], hex: hex, copied: format, makeKey: false)
+        }
         let inserter = SnippetInserter(context: context)
         self.ocr = ocr
         self.colors = colors
+        self.colorCard = colorCard
         self.inserter = inserter
+        let hotkeys = context.hotkeys
         let provider = CaptureCommandProvider(
             store: snippetStore,
             recentColors: { [weak colors] in colors?.recent ?? [] },
             runOCR: { [weak self] in self?.runOCR() },
             pickColor: { [weak self] format in self?.pickColor(format: format) },
             copyColor: { [weak colors] hex, format in colors?.copy(hex: hex, format: format) },
-            insert: { [weak inserter] snippet, target, paste in await inserter?.insert(snippet, target: target, paste: paste) })
+            insert: { [weak inserter] snippet, target, paste in await inserter?.insert(snippet, target: target, paste: paste) },
+            showColorCard: { [weak self] hex in self?.showColorCard(hex: hex) },
+            shortcut: { id in hotkeys.state(of: HotkeyID(rawValue: id)).combo.map { [$0.displayString] } })
         self.provider = provider
         registerVerbs()
     }
@@ -54,6 +71,8 @@ import SwiftUI
     public func stop() {
         ocr?.cancel()
         ocr = nil
+        colorCard?.close()
+        colorCard = nil
         colors = nil
         inserter = nil
         provider = nil
@@ -95,6 +114,44 @@ import SwiftUI
 
     func showSnippets() { context.commandBar.show(prefill: ";") }
 
+    /// "Recent colours" from the command bar: the card, key (the user asked for it).
+    func showColorCard(hex: String? = nil) {
+        guard let colors, let colorCard else { return }
+        let recent = colors.recent
+        guard let first = hex ?? recent.first else { return }
+        if context.commandBar.isVisible { context.commandBar.hide() }
+        colorCard.show(recent: recent, hex: first, copied: nil, makeKey: true)
+    }
+
+    /// Saves recognised text as a snippet named after its first words, keyword `ocr`, `ocr2`, …
+    /// Returns the status line for the card.
+    static func saveOCRSnippet(_ text: String, in store: SnippetStore) -> String {
+        let snippet = Snippet(name: snippetName(for: text), keyword: freeKeyword(among: store.snippets),
+                              text: String(text.prefix(SnippetLimits.maxTextLength)))
+        do {
+            try store.save(snippet)
+            return "Saved as snippet ;\(snippet.keyword)"
+        } catch let problem as SnippetValidationError {
+            return problem.message
+        } catch {
+            return "The snippet could not be saved."
+        }
+    }
+
+    static func snippetName(for text: String) -> String {
+        let words = OCRText.oneLine(text).split(separator: " ").prefix(6).joined(separator: " ")
+        let name = words.isEmpty ? "Text from screen" : words
+        return String(name.prefix(SnippetLimits.maxNameLength))
+    }
+
+    static func freeKeyword(among snippets: [Snippet]) -> String {
+        let used = Set(snippets.map(\.keyword))
+        if !used.contains("ocr") { return "ocr" }
+        var n = 2
+        while used.contains("ocr\(n)") { n += 1 }
+        return "ocr\(n)"
+    }
+
     // MARK: Verbs (3.7)
 
     private func registerVerbs() {
@@ -108,6 +165,7 @@ import SwiftUI
                 guard let ocr = self?.ocr else { return .failed("feature is off") }
                 switch await ocr.run() {
                 case .copied(let count): return .done("Copied \(count) characters.")
+                case .copiedImage: return .done("Copied the image.")
                 case .noText: return .done("No text found.")
                 case .cancelled: return .declined
                 case .notPermitted: return .failed("Screen Recording is not allowed.")
@@ -210,18 +268,27 @@ import SwiftUI
     private let pickColor: @MainActor @Sendable (ColorFormat) -> Void
     private let copyColor: @MainActor @Sendable (String, ColorFormat) -> Void
     private let insert: @MainActor @Sendable (Snippet, NSRunningApplication?, Bool) async -> Void
+    private let showColorCard: @MainActor @Sendable (String?) -> Void
+    private let shortcut: @MainActor @Sendable (String) -> [String]?
+    private let now: @Sendable () -> Date
 
     init(store: SnippetStore, recentColors: @escaping @MainActor @Sendable () -> [String],
          runOCR: @escaping @MainActor @Sendable () -> Void,
          pickColor: @escaping @MainActor @Sendable (ColorFormat) -> Void,
          copyColor: @escaping @MainActor @Sendable (String, ColorFormat) -> Void,
-         insert: @escaping @MainActor @Sendable (Snippet, NSRunningApplication?, Bool) async -> Void) {
+         insert: @escaping @MainActor @Sendable (Snippet, NSRunningApplication?, Bool) async -> Void,
+         showColorCard: @escaping @MainActor @Sendable (String?) -> Void = { _ in },
+         shortcut: @escaping @MainActor @Sendable (String) -> [String]? = { _ in nil },
+         now: @escaping @Sendable () -> Date = { Date() }) {
         self.store = store
         self.recentColors = recentColors
         self.runOCR = runOCR
         self.pickColor = pickColor
         self.copyColor = copyColor
         self.insert = insert
+        self.showColorCard = showColorCard
+        self.shortcut = shortcut
+        self.now = now
     }
 
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
@@ -237,77 +304,141 @@ import SwiftUI
         let query = text.trimmingCharacters(in: .whitespaces)
         guard query.count >= 2 else { return [] }
         var items: [CommandItem] = []
-        let ocrTitles = ["Text from Screen", "ocr", "read text from screen", "screen text"]
+        let ocrTitles = ["Text from screen", "ocr", "read text from screen", "screen text"]
         if let best = ocrTitles.compactMap({ FuzzyMatcher.score(query: query, candidate: $0)?.score }).max() {
-            let runOCR = self.runOCR
-            items.append(CommandItem(
-                id: "capture:ocr", title: "Text from Screen", subtitle: "Drag over text on screen and copy it",
-                icon: .symbol("text.viewfinder"), score: min(0.9, best),
-                action: { context in
-                    context.host.hide()
-                    runOCR()
-                    return .dismiss
-                }))
+            items.append(ocrItem(score: min(0.9, best)))
         }
-        let colorTitles = ["Pick Color", "colour picker", "color", "eyedropper"]
+        let colorTitles = ["Pick colour", "colour picker", "color", "eyedropper", "recent colours"]
         if let best = colorTitles.compactMap({ FuzzyMatcher.score(query: query, candidate: $0)?.score }).max() {
-            let pick = pickColor
-            let secondary = ColorFormat.allCases.filter { $0 != .hex }.map { format -> (title: String, action: CommandAction) in
-                let action: CommandAction = { context in
-                    context.host.hide()
-                    pick(format)
-                    return .dismiss
-                }
-                return (title: "Pick as \(format.title)", action: action)
-            }
-            items.append(CommandItem(
-                id: "capture:color", title: "Pick Color", subtitle: "Copies #RRGGBB; ⌘K for other formats",
-                icon: .symbol("eyedropper"), score: min(0.9, best),
-                action: { context in
-                    context.host.hide()
-                    pick(.hex)
-                    return .dismiss
-                }, secondary: secondary))
-            let copy = copyColor
-            for (index, hex) in recentColors().enumerated() {
-                let others = ColorFormat.allCases.filter { $0 != .hex }.map { format -> (title: String, action: CommandAction) in
-                    let action: CommandAction = { _ in
-                        copy(hex, format)
-                        return .dismiss
-                    }
-                    return (title: "Copy as \(format.title)", action: action)
-                }
+            items.append(pickItem(score: min(0.9, best)))
+            let recent = recentColors()
+            if let first = recent.first {
+                let show = showColorCard
                 items.append(CommandItem(
-                    id: "capture:color:\(hex)", title: hex, subtitle: "Recent colour",
-                    icon: .symbol("swatchpalette"), score: min(0.85, best) - 0.01 * Double(index + 1),
-                    action: { _ in
-                        copy(hex, .hex)
+                    id: "capture:colors", title: "Recent colours",
+                    subtitle: "\(recent.count) \(recent.count == 1 ? "colour" : "colours"); ← → in the card",
+                    icon: .symbol("swatchpalette"), score: min(0.86, best),
+                    action: { context in
+                        context.host.hide()
+                        show(nil)
                         return .dismiss
-                    }, secondary: others))
+                    },
+                    accessory: .swatch(first), preview: .color(hex: first)))
+            }
+            for (index, hex) in recent.enumerated() {
+                items.append(recentItem(hex, score: min(0.85, best) - 0.01 * Double(index + 1)))
             }
         }
         return items
     }
 
+    private func ocrItem(score: Double) -> CommandItem {
+        let runOCR = self.runOCR
+        let keys = shortcut("capture.ocr")
+        return CommandItem(
+            id: "capture:ocr", title: "Text from screen", subtitle: "Freeze the screen, click a line or drag over text",
+            icon: .symbol("text.viewfinder"), score: score,
+            action: { context in
+                context.host.hide()
+                runOCR()
+                return .dismiss
+            },
+            accessory: keys.map { .shortcut($0) },
+            preview: .facts(title: "Text from screen", symbol: "text.viewfinder", rows: [
+                CommandFact("Shortcut", keys?.joined() ?? "None (Settings › Shortcuts)"),
+                CommandFact("Select", "Click a line, drag, or press A for all"),
+                CommandFact("Needs", "Screen Recording"),
+                CommandFact("Privacy", "The frozen frame is never saved or sent"),
+            ]),
+            status: "Detected text lights up; the card shows what was read")
+    }
+
+    private func pickItem(score: Double) -> CommandItem {
+        let pick = pickColor
+        let others = ColorFormat.allCases.filter { $0 != .hex }
+        let secondary = others.map { format -> (title: String, action: CommandAction) in
+            let action: CommandAction = { context in
+                context.host.hide()
+                pick(format)
+                return .dismiss
+            }
+            return (title: "Pick as \(format.title)", action: action)
+        }
+        let keys = shortcut("capture.colorPicker")
+        return CommandItem(
+            id: "capture:color", title: "Pick colour", subtitle: "Copies #RRGGBB; ⌘K for other formats",
+            icon: .symbol("eyedropper"), score: score,
+            action: { context in
+                context.host.hide()
+                pick(.hex)
+                return .dismiss
+            }, secondary: secondary,
+            accessory: keys.map { .shortcut($0) },
+            preview: .facts(title: "Pick colour", symbol: "eyedropper", rows: [
+                CommandFact("Copies", "#RRGGBB, or a format from ⌘K"),
+                CommandFact("Then", "A colour card with formats and contrast"),
+                CommandFact("Permission", "None: the system loupe"),
+            ]),
+            secondaryInfo: others.map { _ in CommandActionInfo(symbol: "eyedropper") })
+    }
+
+    private func recentItem(_ hex: String, score: Double) -> CommandItem {
+        let copy = copyColor
+        let show = showColorCard
+        let others = ColorFormat.allCases.filter { $0 != .hex }
+        var secondary = others.map { format -> (title: String, action: CommandAction) in
+            let action: CommandAction = { _ in
+                copy(hex, format)
+                return .dismiss
+            }
+            return (title: "Copy as \(format.title)", action: action)
+        }
+        secondary.append((title: "Show in the colour card", action: { context in
+            context.host.hide()
+            show(hex)
+            return .dismiss
+        }))
+        var info = others.map { _ in CommandActionInfo(symbol: "doc.on.doc") }
+        info.append(CommandActionInfo(symbol: "swatchpalette"))
+        let color = RGBColor(hex: hex)
+        return CommandItem(
+            id: "capture:color:\(hex)", title: hex,
+            subtitle: color.map { "Recent colour · \(ColorFormat.rgb.string(for: $0))" } ?? "Recent colour",
+            icon: .symbol("swatchpalette"), score: score,
+            action: { _ in
+                copy(hex, .hex)
+                return .dismiss
+            }, secondary: secondary,
+            accessory: .swatch(hex), preview: .color(hex: hex), secondaryInfo: info)
+    }
+
     private func snippetItems(filter: String) -> [CommandItem] {
         let insert = self.insert
+        let date = now()
         return SnippetSearch.matches(store.snippets, query: filter).map { match in
             let snippet = match.snippet
+            let paste: CommandAction = { context in
+                let target = context.targetApp
+                context.host.hide()
+                await insert(snippet, target, true)
+                return .dismiss
+            }
             return CommandItem(
                 id: "capture:snippet:\(snippet.id.uuidString)", title: snippet.name,
-                subtitle: ";\(snippet.keyword)  \(Self.preview(snippet.text))", icon: .symbol("text.append"),
+                subtitle: Self.preview(snippet.text), icon: .symbol("text.append"),
                 score: match.score,
-                action: { context in
-                    let target = context.targetApp
-                    context.host.hide()
-                    await insert(snippet, target, true)
-                    return .dismiss
-                },
+                action: paste,
+                // ⌘↩ copies (as before); ⇧↩ is the bar's paste key, which is what Return does here.
                 secondary: [(title: "Copy without pasting", action: { context in
                     context.host.hide()
                     await insert(snippet, nil, false)
                     return .dismiss
-                })])
+                }), (title: "Paste into the app", action: paste)],
+                group: .snippets,
+                accessory: .shortcut([";\(snippet.keyword)"]),
+                preview: .text(SnippetExpander.previewText(snippet.text, now: date), language: ""),
+                secondaryInfo: [CommandActionInfo(symbol: "doc.on.doc", shortcut: ["⌘", "↩"]),
+                                CommandActionInfo(symbol: "doc.on.clipboard", shortcut: ["⇧", "↩"])])
         }
     }
 

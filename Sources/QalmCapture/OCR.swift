@@ -64,6 +64,57 @@ public enum OCRText {
 
     /// `OCR 214 ch`, the title of the result activity.
     public static func activityTitle(characters: Int) -> String { "OCR \(characters) ch" }
+
+    /// Line breaks (and the spaces around them) joined into single spaces.
+    public static func oneLine(_ text: String) -> String {
+        text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    /// `addition` after `existing` (the current clipboard text), on a new line when both have text.
+    public static func appending(_ addition: String, to existing: String?) -> String {
+        guard let existing, !existing.isEmpty else { return addition }
+        return existing.hasSuffix("\n") ? existing + addition : existing + "\n" + addition
+    }
+}
+
+/// Settings of text from screen (spec 10).
+public enum OCRSettings {
+    /// Release the mouse, copy, close: no card (the behaviour before the card).
+    public static let instant = SettingKey<Bool>("capture.ocr.instant", default: false)
+    /// The card copies with line breaks; L toggles it.
+    public static let keepLineBreaks = SettingKey<Bool>("capture.ocr.keepLineBreaks", default: true)
+}
+
+/// What the user chose in the overlay (spec 7.2).
+struct OCRSelection: Equatable {
+    enum Output: Equatable {
+        /// Replace the clipboard with the text.
+        case text
+        /// Copy the cropped region as a PNG.
+        case image
+        /// Append the text to the current clipboard text.
+        case append
+    }
+
+    /// In view points, origin top-left.
+    var region: CGRect
+    var viewSize: CGSize
+    /// False joins the lines with spaces.
+    var lineBreaks: Bool
+    var output: Output
+    /// The text the card already read (pass 2, or a barcode payload); nil to read it now.
+    var text: String?
+
+    init(region: CGRect, viewSize: CGSize, lineBreaks: Bool = true, output: Output = .text, text: String? = nil) {
+        self.region = region
+        self.viewSize = viewSize
+        self.lineBreaks = lineBreaks
+        self.output = output
+        self.text = text
+    }
 }
 
 // MARK: Seams
@@ -126,19 +177,21 @@ struct CapturedScreen {
     }
 }
 
-/// Lets the user drag a rectangle over the frozen frame. Returns the selection in view points
-/// (top-left origin) with the view's size, or nil when cancelled.
+/// Lets the user pick text over the frozen frame. `analysis` delivers pass 1 so detected lines
+/// can be lit as they arrive; the selector stops consuming it (which cancels pass 1) when it
+/// returns. Nil when cancelled: the pasteboard is then left alone.
 @MainActor protocol RegionSelecting: AnyObject {
-    func select(in captured: CapturedScreen) async -> (selection: CGRect, viewSize: CGSize)?
+    func select(in captured: CapturedScreen, analysis: AsyncStream<OCRAnalysis>) async -> OCRSelection?
     func cancel()
 }
 
 // MARK: The flow
 
-/// Capture, select, recognise, copy. One run at a time.
+/// Capture, analyse, select, recognise, copy. One run at a time.
 @MainActor final class OCRService {
     enum Result: Equatable {
         case copied(characters: Int)
+        case copiedImage
         case noText
         case cancelled
         case notPermitted
@@ -149,15 +202,18 @@ struct CapturedScreen {
     private let grabber: any ScreenGrabbing
     private let selector: any RegionSelecting
     private let recognizer: any TextRecognizing
+    private let analyzer: any OCRAnalyzing
     private let pasteboard: NSPasteboard
     private(set) var isRunning = false
 
     init(context: AppContext, grabber: any ScreenGrabbing, selector: any RegionSelecting,
-         recognizer: any TextRecognizing = VisionTextRecognizer(), pasteboard: NSPasteboard = .general) {
+         recognizer: any TextRecognizing = VisionTextRecognizer(), analyzer: any OCRAnalyzing = VisionOCRAnalyzer(),
+         pasteboard: NSPasteboard = .general) {
         self.context = context
         self.grabber = grabber
         self.selector = selector
         self.recognizer = recognizer
+        self.analyzer = analyzer
         self.pasteboard = pasteboard
     }
 
@@ -176,32 +232,56 @@ struct CapturedScreen {
             context.notices.show(Notice(id: "capture.ocr.failed", title: "Text from screen", message: message))
             return .failed(message)
         }
-        guard let chosen = await selector.select(in: captured) else { return .cancelled }
+        // Pass 1 starts at once; the selector cancels it by dropping the stream when it returns.
+        let analysis = analyzer.analyze(captured.image)
+        guard let chosen = await selector.select(in: captured, analysis: analysis) else { return .cancelled }
         let imageSize = CGSize(width: captured.image.width, height: captured.image.height)
-        guard let crop = OCRGeometry.cropRect(selection: chosen.selection, viewSize: chosen.viewSize, imageSize: imageSize),
+        guard let crop = OCRGeometry.cropRect(selection: chosen.region, viewSize: chosen.viewSize, imageSize: imageSize),
               let cropped = captured.image.cropping(to: crop) else { return .cancelled }
 
-        let lines = await recognizer.recognize(cropped)
-        let text = OCRText.join(lines)
+        if chosen.output == .image { return copyImage(cropped) }
+
+        var text: String
+        if let read = chosen.text {
+            text = read
+        } else {
+            text = OCRText.join(await recognizer.recognize(cropped))
+        }
+        if !chosen.lineBreaks { text = OCRText.oneLine(text) }
         guard !text.isEmpty else {
-            post(title: "No text found", symbol: "text.viewfinder", readout: "none")
+            post(title: "No text found", symbol: "text.viewfinder", readout: "none", subtitle: "The clipboard is unchanged")
             return .noText
         }
+        let written = chosen.output == .append ? OCRText.appending(text, to: pasteboard.string(forType: .string)) : text
         pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
+        pasteboard.setString(written, forType: .string)
         context.pasteboardGuard.markOwnWrite(changeCount: pasteboard.changeCount)
         let count = text.count
-        post(title: OCRText.activityTitle(characters: count), symbol: "text.viewfinder", readout: "\(count) ch")
+        post(title: OCRText.activityTitle(characters: count), symbol: "text.viewfinder", readout: "\(count) ch",
+             subtitle: chosen.output == .append ? "Added to the clipboard" : "Copied to the clipboard")
         return .copied(characters: count)
     }
 
     func cancel() { selector.cancel() }
 
-    private func post(title: String, symbol: String, readout: String) {
+    /// The crop as a PNG (it is in memory anyway); marked as qalm's own write.
+    private func copyImage(_ image: CGImage) -> Result {
+        guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            return .failed("The image could not be copied.")
+        }
+        pasteboard.clearContents()
+        pasteboard.setData(png, forType: .png)
+        context.pasteboardGuard.markOwnWrite(changeCount: pasteboard.changeCount)
+        post(title: "OCR image \(image.width) × \(image.height)", symbol: "photo", readout: "PNG",
+             subtitle: "Copied to the clipboard")
+        return .copiedImage
+    }
+
+    private func post(title: String, symbol: String, readout: String, subtitle: String) {
         context.activities.post(Activity(
             id: "capture.ocr", kind: .capture, lifetime: .transient(seconds: 3),
             glyph: ActivityGlyph(symbol: symbol, tint: .accent), readout: .text(readout),
-            title: title, subtitle: "Copied to the clipboard"))
+            title: title, subtitle: subtitle))
     }
 
     private func notifyNotPermitted() {

@@ -63,10 +63,58 @@ public struct RGBColor: Sendable, Equatable, Codable {
               let c = converted.components, c.count >= 3 else { return (red, green, blue) }
         return (min(1, max(0, Double(c[0]))), min(1, max(0, Double(c[1]))), min(1, max(0, Double(c[2]))))
     }
+
+    /// WCAG 2 relative luminance, 0 (black) ... 1 (white).
+    public var relativeLuminance: Double {
+        func linear(_ c: Double) -> Double { c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+    }
+
+    public static let white = RGBColor(red: 1, green: 1, blue: 1)
+    public static let black = RGBColor(red: 0, green: 0, blue: 0)
+}
+
+/// WCAG 2 contrast between two colours (design spec 7.3: "4.6 : 1 AA").
+public enum ColorContrast {
+    public enum Grade: String, Sendable, Equatable {
+        case aaa = "AAA", aa = "AA", aaLarge = "AA Large", fail = "Fail"
+    }
+
+    /// (L1 + 0.05) / (L2 + 0.05) with L1 the lighter: 1 ... 21.
+    public static func ratio(_ a: RGBColor, _ b: RGBColor) -> Double {
+        let la = a.relativeLuminance, lb = b.relativeLuminance
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
+
+    /// For normal text: AAA from 7, AA from 4.5, AA Large from 3.
+    public static func grade(_ ratio: Double) -> Grade {
+        // Judge the ratio as shown (one decimal) so the label never contradicts the number.
+        let shown = (ratio * 10).rounded() / 10
+        if shown >= 7 { return .aaa }
+        if shown >= 4.5 { return .aa }
+        if shown >= 3 { return .aaLarge }
+        return .fail
+    }
+
+    /// `4.6 : 1 AA`.
+    public static func label(_ ratio: Double) -> String {
+        String(format: "%.1f : 1 ", ratio) + grade(ratio).rawValue
+    }
 }
 
 public enum ColorFormat: String, Sendable, CaseIterable, Codable {
     case hex, rgb, hsl, swiftUI, displayP3
+
+    /// Short name for the colour card rows.
+    public var shortTitle: String {
+        switch self {
+        case .hex: return "Hex"
+        case .rgb: return "RGB"
+        case .hsl: return "HSL"
+        case .swiftUI: return "SwiftUI"
+        case .displayP3: return "Display P3"
+        }
+    }
 
     public var title: String {
         switch self {
@@ -146,11 +194,18 @@ public enum RecentColors {
 
     var recent: [String] { context.settings.get(RecentColors.key) }
 
-    /// Shows the loupe; on a click, copies the colour and reports `(hex, copiedText)`.
+    /// Called after a pick was copied, with the hex and the format copied: the colour card
+    /// trigger (design spec 7.3). Not called for cancelled picks or `copy(hex:format:)`.
+    var onPicked: (@MainActor (String, ColorFormat) -> Void)?
+
+    /// Shows the loupe; on a click, copies the colour and reports the copied text.
     func pick(format: ColorFormat = .hex, completion: @escaping @MainActor (String?) -> Void = { _ in }) {
         sampler.pick { [weak self] color in
             guard let self, let color else { completion(nil); return }
-            completion(self.accept(RGBColor(color), format: format))
+            let rgb = RGBColor(color)
+            let text = self.accept(rgb, format: format)
+            completion(text)
+            self.onPicked?(ColorFormat.hex.string(for: rgb), format)
         }
     }
 
