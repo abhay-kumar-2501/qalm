@@ -166,18 +166,30 @@ import UserNotifications
 
     // MARK: Features
 
+    /// Installs the live hub or `NoSensors`. A swap after launch restarts the running features
+    /// that captured the old hub when they started (`FeatureRunner.sensorConsumers`): `stop()`
+    /// closes their dashboards and panels and drops their subscriptions, and `start()` picks up
+    /// the new hub, so nothing keeps showing or reading a hub that was shut down.
     private func installSensors(enabled: Bool) {
-        guard let context else { return }
-        if enabled, sensorHub == nil {
-            let hub = LiveSensorHub(power: context.power, settings: context.settings, log: context.log)
-            sensorHub = hub
-            context.sensors = hub
-            context.force = hub.force
-        } else if !enabled, let hub = sensorHub {
-            hub.shutDown()
-            sensorHub = nil
-            context.sensors = NoSensors()
-            context.force = NoTrackpadForce()
+        guard let context, enabled != (sensorHub != nil) else { return }
+        let swap = { [self] in
+            if enabled {
+                let hub = LiveSensorHub(power: context.power, settings: context.settings, log: context.log)
+                sensorHub = hub
+                context.sensors = hub
+                context.force = hub.force
+            } else {
+                sensorHub?.shutDown()
+                sensorHub = nil
+                context.sensors = NoSensors()
+                context.force = NoTrackpadForce()
+            }
+        }
+        if let runner {
+            runner.restart(FeatureRunner.sensorConsumers, around: swap)
+            updateStatusIcon()
+        } else {
+            swap()   // at launch, before any feature exists
         }
     }
 
