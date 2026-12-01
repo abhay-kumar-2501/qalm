@@ -149,7 +149,7 @@ import SwiftUI
     public var commandProviders: [any CommandProvider] { provider.map { [$0] } ?? [] }
 
     public func makeSettingsView() -> AnyView? {
-        AnyView(WindowsSettingsView(store: layoutStore, settings: context.settings,
+        AnyView(WindowsSettingsView(store: layoutStore, settings: context.settings, permissions: context.permissions,
                                     preview: { [weak self] layout in self?.layoutPreview(layout).first }))
     }
 

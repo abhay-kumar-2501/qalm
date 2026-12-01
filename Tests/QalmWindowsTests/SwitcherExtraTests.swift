@@ -57,6 +57,17 @@ import Testing
         #expect(SwitcherGrid.tileSize == CGSize(width: 216, height: 150))
     }
 
+    @MainActor @Test func thumbnailLoadSkipsCaptureWithoutScreenRecording() {
+        var checks = 0
+        let thumbnails = WindowThumbnails(preflight: { checks += 1; return false })
+        thumbnails.load([1, 2, 3])
+        #expect(checks == 1)
+        #expect(!thumbnails.isCapturing)
+        #expect(thumbnails.store.images.isEmpty)
+        thumbnails.load([1, 2, 3])          // not remembered as requested: asks again
+        #expect(checks == 2 && !thumbnails.isCapturing)
+    }
+
     @Test func thumbnailQueueAndSize() {
         #expect(WindowThumbnails.queue([3, 1, 3, 2, 1], skipping: [2]) == [3, 1])
         #expect(WindowThumbnails.height(for: rect(0, 0, 1600, 1000)) == 270)

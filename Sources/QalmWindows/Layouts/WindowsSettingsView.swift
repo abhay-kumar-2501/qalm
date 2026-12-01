@@ -9,6 +9,8 @@ struct WindowsSettingsView: View {
 
     let store: WindowLayoutStore
     let settings: any SettingsStoring
+    /// Screen Recording status and the explicit request (only ever called from the button below).
+    var permissions: (any PermissionChecking)?
     /// The first display of a layout as a mini screen.
     var preview: @MainActor (WindowLayout) -> MiniScreenSpec? = { _ in nil }
 
@@ -17,6 +19,7 @@ struct WindowsSettingsView: View {
     @State private var renameFailed = false
     @State private var snapGhost = SettingKey<Bool>.windowsSnapGhost.defaultValue
     @State private var thumbnails = SettingKey<Bool>.windowsThumbnails.defaultValue
+    @State private var screenRecordingGranted = true
     @State private var style = SettingKey<SwitcherStyle>.windowsSwitcherStyle.defaultValue
 
     var body: some View {
@@ -37,6 +40,18 @@ struct WindowsSettingsView: View {
                     }
                 }
                 .onChange(of: thumbnails) { _, value in settings.set(.windowsThumbnails, value) }
+                if thumbnails, !screenRecordingGranted {
+                    LabeledContent {
+                        Button("Grant Screen Recording") {
+                            permissions?.request(.screenRecording)
+                            refreshPermission()
+                        }
+                    } label: {
+                        Text("Needs Screen Recording")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Picker("Switcher", selection: $style) {
                     Text("List").tag(SwitcherStyle.list)
                     Text("Grid").tag(SwitcherStyle.grid)
@@ -77,7 +92,12 @@ struct WindowsSettingsView: View {
             snapGhost = settings.get(.windowsSnapGhost)
             thumbnails = settings.get(.windowsThumbnails)
             style = settings.get(.windowsSwitcherStyle)
+            refreshPermission()
         }
+    }
+
+    private func refreshPermission() {
+        screenRecordingGranted = permissions.map { $0.status(.screenRecording) == .granted } ?? true
     }
 
     private func keyNote(_ keys: [String], _ text: String) -> some View {

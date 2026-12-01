@@ -22,10 +22,21 @@ import ScreenCaptureKit
     private var task: Task<Void, Never>?
     private var requested: Set<UInt32> = []
 
-    init() {}
+    /// Whether Screen Recording is granted. Checked before any capture so ScreenCaptureKit never
+    /// raises the system permission prompt mid-switch; injectable for tests.
+    private let preflight: @MainActor () -> Bool
 
-    /// Captures the windows not captured yet, in the order given (visible tiles first).
+    init(preflight: @escaping @MainActor () -> Bool = { CGPreflightScreenCaptureAccess() }) {
+        self.preflight = preflight
+    }
+
+    /// True while a capture pass is queued or running.
+    var isCapturing: Bool { task != nil }
+
+    /// Captures the windows not captured yet, in the order given (visible tiles first). Does
+    /// nothing without Screen Recording; the tiles keep their app-icon fallback.
     func load(_ windowNumbers: [UInt32]) {
+        guard preflight() else { return }
         let wanted = Self.queue(windowNumbers, skipping: requested)
         guard !wanted.isEmpty else { return }
         requested.formUnion(wanted)
