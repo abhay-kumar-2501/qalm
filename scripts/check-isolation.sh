@@ -62,9 +62,9 @@ run_checks() {
       }' >> "$OUT" || true
   }
 
-  check "private API / dynamic loading outside Sources/AvionicsSensors (C4)" \
+  check "private API / dynamic loading outside Sources/QalmSensors (C4)" \
     'dlopen|dlsym|PrivateFrameworks|@_silgen_name|IOConnectCallStructMethod|IOHIDEventSystemClient|MTDevice|IOReport' \
-    outside Sources/AvionicsSensors
+    outside Sources/QalmSensors
   check "global event monitoring is forbidden (C5)" \
     'CGEventTap|addGlobalMonitorForEvents' anywhere
   check "sensor/preference write call is forbidden (C11)" \
@@ -72,24 +72,24 @@ run_checks() {
   check "SMC command other than 5, 8, 9 (C11)" \
     'data8[[:space:]]*[=:][[:space:]]*([0-46-7]|[0-9][0-9]+)([^0-9]|$)|kSMC(Write|Set|Update|Reset)|SMC(Write|Set)[A-Za-z]|SMC_CMD_[A-Z_]*(WRITE|SET|UPDATE|RESET)' \
     anywhere
-  check "AudioObjectSetPropertyData outside Sources/AvionicsControl/Audio" \
-    'AudioObjectSetPropertyData' outside Sources/AvionicsControl/Audio
-  check "CGSetDisplayTransfer outside Sources/AvionicsControl/Dimming" \
-    'CGSetDisplayTransfer' outside Sources/AvionicsControl/Dimming
+  check "AudioObjectSetPropertyData outside Sources/QalmControl/Audio" \
+    'AudioObjectSetPropertyData' outside Sources/QalmControl/Audio
+  check "CGSetDisplayTransfer outside Sources/QalmControl/Dimming" \
+    'CGSetDisplayTransfer' outside Sources/QalmControl/Dimming
   check "Automations may only invoke verbs: no AudioObject, AXUIElement, NSAppleScript, Process( or mutating FileManager call" \
     'AudioObject|AXUIElement|NSAppleScript|Process\(|\.(moveItem|copyItem|removeItem|trashItem|createDirectory|createFile|linkItem|replaceItem|setAttributes)\(' \
-    inside Sources/AvionicsAutomations
-  check "AX action/set-value outside AvionicsWindows, AvionicsClaude/Selection, AvionicsAutopilot/AX" \
+    inside Sources/QalmAutomations
+  check "AX action/set-value outside QalmWindows, QalmClaude/Selection, QalmAutopilot/AX" \
     'AXUIElementPerformAction|AXUIElementSetAttributeValue' \
-    outside Sources/AvionicsWindows Sources/AvionicsClaude/Selection Sources/AvionicsAutopilot/AX
-  check "CGEvent posting outside AvionicsCore/System/KeystrokePoster.swift" \
+    outside Sources/QalmWindows Sources/QalmClaude/Selection Sources/QalmAutopilot/AX
+  check "CGEvent posting outside QalmCore/System/KeystrokePoster.swift" \
     '\.post\(tap:|CGEventPost|\.postToPid|CGEventPostToPid' \
-    outside Sources/AvionicsCore/System/KeystrokePoster.swift
+    outside Sources/QalmCore/System/KeystrokePoster.swift
   check "removeItem( in an Autopilot target (Trash only)" \
     'removeItem\(' \
-    inside Sources/AvionicsAutopilot Sources/AvionicsAutopilotTools Sources/AvionicsAutopilotUI
-  check "context.force.start outside Sources/AvionicsScale" \
-    'context\.force\.start|\.force\.start\(' outside Sources/AvionicsScale
+    inside Sources/QalmAutopilot Sources/QalmAutopilotTools Sources/QalmAutopilotUI
+  check "context.force.start outside Sources/QalmScale" \
+    'context\.force\.start|\.force\.start\(' outside Sources/QalmScale
 
   rc=0
   if [ -s "$OUT" ]; then
@@ -149,66 +149,66 @@ if scan; then ok; else bad "clean copy of Sources/ should pass"; fi
 
 # Rule 1: private API outside Sensors
 for tok in dlopen dlsym PrivateFrameworks @_silgen_name IOConnectCallStructMethod IOHIDEventSystemClient MTDevice IOReport; do
-  expect_fail "private:$tok" Sources/AvionicsCore/Planted.swift "let x = $tok(1)"
-  expect_pass "private:$tok allowed in Sensors" Sources/AvionicsSensors/Planted.swift "let x = $tok(1)"
+  expect_fail "private:$tok" Sources/QalmCore/Planted.swift "let x = $tok(1)"
+  expect_pass "private:$tok allowed in Sensors" Sources/QalmSensors/Planted.swift "let x = $tok(1)"
 done
 # Rule 2
-expect_fail "CGEventTap" Sources/AvionicsCore/Planted.swift 'let t = CGEventTapCreate(a)'
-expect_fail "CGEventTap in Sensors" Sources/AvionicsSensors/Planted.swift 'let t = CGEventTapCreate(a)'
-expect_fail "addGlobalMonitor" Sources/AvionicsIsland/Planted.swift 'NSEvent.addGlobalMonitorForEvents(matching: .any) { _ in }'
+expect_fail "CGEventTap" Sources/QalmCore/Planted.swift 'let t = CGEventTapCreate(a)'
+expect_fail "CGEventTap in Sensors" Sources/QalmSensors/Planted.swift 'let t = CGEventTapCreate(a)'
+expect_fail "addGlobalMonitor" Sources/QalmIsland/Planted.swift 'NSEvent.addGlobalMonitorForEvents(matching: .any) { _ in }'
 # Rule 3
-expect_fail "IORegistrySet" Sources/AvionicsSensors/Planted.swift 'IORegistryEntrySetCFProperty(e, k, v)'
-expect_fail "CFPreferencesSet" Sources/AvionicsCore/Planted.swift 'CFPreferencesSetValue(k, v, a, b, c)'
-expect_fail "SMC data8=6" Sources/AvionicsSensors/Planted.swift 'input.data8 = 6'
-expect_fail "SMC data8=10" Sources/AvionicsSensors/Planted.swift 'input.data8 = 10'
-expect_fail "SMC kSMCWriteKey" Sources/AvionicsSensors/Planted.swift 'let c = kSMCWriteKey'
-expect_fail "SMC SMC_CMD_WRITE" Sources/AvionicsSensors/Planted.h '#define SMC_CMD_WRITE_BYTES 6'
+expect_fail "IORegistrySet" Sources/QalmSensors/Planted.swift 'IORegistryEntrySetCFProperty(e, k, v)'
+expect_fail "CFPreferencesSet" Sources/QalmCore/Planted.swift 'CFPreferencesSetValue(k, v, a, b, c)'
+expect_fail "SMC data8=6" Sources/QalmSensors/Planted.swift 'input.data8 = 6'
+expect_fail "SMC data8=10" Sources/QalmSensors/Planted.swift 'input.data8 = 10'
+expect_fail "SMC kSMCWriteKey" Sources/QalmSensors/Planted.swift 'let c = kSMCWriteKey'
+expect_fail "SMC SMC_CMD_WRITE" Sources/QalmSensors/Planted.h '#define SMC_CMD_WRITE_BYTES 6'
 for n in 5 8 9; do
-  expect_pass "SMC data8=$n allowed" Sources/AvionicsSensors/Planted.swift "input.data8 = $n"
+  expect_pass "SMC data8=$n allowed" Sources/QalmSensors/Planted.swift "input.data8 = $n"
 done
 # Rule 4
-expect_fail "AudioObjectSetPropertyData" Sources/AvionicsCore/Planted.swift 'AudioObjectSetPropertyData(a, b, 0, nil, 4, c)'
-expect_pass "AudioObjectSetPropertyData allowed" Sources/AvionicsControl/Audio/Planted.swift 'AudioObjectSetPropertyData(a, b, 0, nil, 4, c)'
+expect_fail "AudioObjectSetPropertyData" Sources/QalmCore/Planted.swift 'AudioObjectSetPropertyData(a, b, 0, nil, 4, c)'
+expect_pass "AudioObjectSetPropertyData allowed" Sources/QalmControl/Audio/Planted.swift 'AudioObjectSetPropertyData(a, b, 0, nil, 4, c)'
 # Rule 5
-expect_fail "CGSetDisplayTransfer" Sources/AvionicsControl/Planted.swift 'CGSetDisplayTransferByTable(d, 1, r, g, b)'
-expect_pass "CGSetDisplayTransfer allowed" Sources/AvionicsControl/Dimming/Planted.swift 'CGSetDisplayTransferByTable(d, 1, r, g, b)'
+expect_fail "CGSetDisplayTransfer" Sources/QalmControl/Planted.swift 'CGSetDisplayTransferByTable(d, 1, r, g, b)'
+expect_pass "CGSetDisplayTransfer allowed" Sources/QalmControl/Dimming/Planted.swift 'CGSetDisplayTransferByTable(d, 1, r, g, b)'
 # Rule 6
 for tok in 'AudioObjectGetPropertyData(a)' 'AXUIElementCreateSystemWide()' 'NSAppleScript(source: s)' 'let p = Process()' \
            'try fm.moveItem(at: a, to: b)' 'try fm.copyItem(at: a, to: b)' 'try fm.removeItem(at: a)' 'try fm.trashItem(at: a, resultingItemURL: nil)' \
            'try fm.createDirectory(at: a, withIntermediateDirectories: true)' 'fm.createFile(atPath: a, contents: nil)' \
            'try fm.linkItem(at: a, to: b)' 'try fm.replaceItem(at: a, withItemAt: b)' 'try fm.setAttributes([:], ofItemAtPath: a)'; do
-  expect_fail "automations:$tok" Sources/AvionicsAutomations/Planted.swift "$tok"
+  expect_fail "automations:$tok" Sources/QalmAutomations/Planted.swift "$tok"
 done
-expect_pass "Process( allowed outside Automations" Sources/AvionicsCore/Planted.swift 'let p = Process()'
-expect_pass "read-only FileManager allowed in Automations" Sources/AvionicsAutomations/Planted.swift 'let e = fm.fileExists(atPath: a)'
+expect_pass "Process( allowed outside Automations" Sources/QalmCore/Planted.swift 'let p = Process()'
+expect_pass "read-only FileManager allowed in Automations" Sources/QalmAutomations/Planted.swift 'let e = fm.fileExists(atPath: a)'
 # Rule 7
-expect_fail "AX perform" Sources/AvionicsCore/Planted.swift 'AXUIElementPerformAction(e, a)'
-expect_fail "AX set" Sources/AvionicsAutopilot/Planted.swift 'AXUIElementSetAttributeValue(e, a, v)'
-expect_pass "AX allowed Windows" Sources/AvionicsWindows/Planted.swift 'AXUIElementPerformAction(e, a)'
-expect_pass "AX allowed Claude/Selection" Sources/AvionicsClaude/Selection/Planted.swift 'AXUIElementSetAttributeValue(e, a, v)'
-expect_pass "AX allowed Autopilot/AX" Sources/AvionicsAutopilot/AX/Planted.swift 'AXUIElementPerformAction(e, a)'
+expect_fail "AX perform" Sources/QalmCore/Planted.swift 'AXUIElementPerformAction(e, a)'
+expect_fail "AX set" Sources/QalmAutopilot/Planted.swift 'AXUIElementSetAttributeValue(e, a, v)'
+expect_pass "AX allowed Windows" Sources/QalmWindows/Planted.swift 'AXUIElementPerformAction(e, a)'
+expect_pass "AX allowed Claude/Selection" Sources/QalmClaude/Selection/Planted.swift 'AXUIElementSetAttributeValue(e, a, v)'
+expect_pass "AX allowed Autopilot/AX" Sources/QalmAutopilot/AX/Planted.swift 'AXUIElementPerformAction(e, a)'
 # Rule 8
 for tok in 'ev.post(tap: .cghidEventTap)' 'CGEventPost(t, e)' 'ev.postToPid(p)' 'CGEventPostToPid(p, e)'; do
-  expect_fail "post:$tok" Sources/AvionicsCore/Planted.swift "$tok"
-  expect_pass "post:$tok allowed" Sources/AvionicsCore/System/KeystrokePoster.swift "$tok"
+  expect_fail "post:$tok" Sources/QalmCore/Planted.swift "$tok"
+  expect_pass "post:$tok allowed" Sources/QalmCore/System/KeystrokePoster.swift "$tok"
 done
 # Rule 9
-for t in AvionicsAutopilot AvionicsAutopilotTools AvionicsAutopilotUI; do
+for t in QalmAutopilot QalmAutopilotTools QalmAutopilotUI; do
   expect_fail "removeItem in $t" "Sources/$t/Planted.swift" 'try fm.removeItem(at: u)'
 done
-expect_pass "removeItem allowed elsewhere" Sources/AvionicsCore/Planted.swift 'try fm.removeItem(at: u)'
+expect_pass "removeItem allowed elsewhere" Sources/QalmCore/Planted.swift 'try fm.removeItem(at: u)'
 # Rule 10
-expect_fail "force.start" Sources/AvionicsCore/Planted.swift 'context.force.start(x)'
-expect_fail "force.start 2" Sources/AvionicsClaude/Planted.swift 'self.force.start(x)'
-expect_pass "force.start allowed" Sources/AvionicsScale/Planted.swift 'context.force.start(x)'
+expect_fail "force.start" Sources/QalmCore/Planted.swift 'context.force.start(x)'
+expect_fail "force.start 2" Sources/QalmClaude/Planted.swift 'self.force.start(x)'
+expect_pass "force.start allowed" Sources/QalmScale/Planted.swift 'context.force.start(x)'
 # Comments
-expect_pass "comment //" Sources/AvionicsCore/Planted.swift '// No CGEventTap and no dlopen here'
-expect_pass "comment ///" Sources/AvionicsCore/Planted.swift '    /// Never calls CGEventPost'
-expect_pass "comment *" Sources/AvionicsCore/Planted.swift ' * addGlobalMonitorForEvents is forbidden'
-expect_pass "comment /*" Sources/AvionicsCore/Planted.swift '/* IORegistryEntrySetCFProperty */'
-expect_fail "trailing comment does not hide code" Sources/AvionicsCore/Planted.swift 'let t = CGEventTapCreate(a) // sneaky'
+expect_pass "comment //" Sources/QalmCore/Planted.swift '// No CGEventTap and no dlopen here'
+expect_pass "comment ///" Sources/QalmCore/Planted.swift '    /// Never calls CGEventPost'
+expect_pass "comment *" Sources/QalmCore/Planted.swift ' * addGlobalMonitorForEvents is forbidden'
+expect_pass "comment /*" Sources/QalmCore/Planted.swift '/* IORegistryEntrySetCFProperty */'
+expect_fail "trailing comment does not hide code" Sources/QalmCore/Planted.swift 'let t = CGEventTapCreate(a) // sneaky'
 # Out-of-scope file types
-expect_pass "non-source extension ignored" Sources/AvionicsCore/Planted.md 'CGEventTap dlopen'
+expect_pass "non-source extension ignored" Sources/QalmCore/Planted.md 'CGEventTap dlopen'
 
 echo "check-isolation self-test: $PASS passed, $FAILN failed"
 [ "$FAILN" -eq 0 ]
