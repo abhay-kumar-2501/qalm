@@ -220,6 +220,19 @@ import Testing
         #expect(trash.runs == 0)
     }
 
+    /// C17: a confirmation shows the exact content of the call, from the tool's previewLines.
+    @Test func confirmationsShowTheToolsPreviewLines() async {
+        let draft = FakeTool("shortcuts_run", effect: .outward, preview: { input in
+            ["Run the Shortcut: \(input["name"]?.stringValue ?? "")", "Input: \(input["input"]?.stringValue ?? "")"]
+        })
+        let h = Harness(model: TestModel([Turns.plan(effects: [.outward]), Turns.call("shortcuts_run", ["name": "Post", "input": "Hello\nworld"])]),
+                        tools: [draft])
+        let id = await h.startApproved()
+        await h.until("confirmation") { h.state(id) == .awaitingUser(.confirmation) }
+        #expect(h.snapshot(id)?.pending?.details == ["Run the Shortcut: Post", "Input: Hello\nworld"])
+        h.engine.stop(id)
+    }
+
     @Test func stopDuringAFileBatchLetsTheOperationInProgressFinishJournaled() async {
         // A tool that ignores cancellation for its current item, as one file move would.
         let dir = TempDir()
