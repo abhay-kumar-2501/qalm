@@ -152,10 +152,10 @@ extension AutomationEngine {
                 actions.append(.init(title: action.verb, effect: nil, description: "Not available: its feature is off", parameters: parameters))
             }
             if action.verb == "launcher.runScript" {
-                for key in action.params.keys.sorted() {
-                    if case .file(let url) = action.params[key] {
-                        previews.append(.init(path: url.path, firstLines: scripts.firstLines(url) ?? "(cannot read the file)"))
-                    }
+                if let url = scriptFile(of: action) {
+                    previews.append(.init(path: url.path, firstLines: scripts.firstLines(url) ?? "(cannot read the file)"))
+                } else if case .text(let name)? = action.params["script"] {
+                    previews.append(.init(path: name, firstLines: "(no script command with this name)"))
                 }
             }
         }

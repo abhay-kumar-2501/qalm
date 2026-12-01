@@ -193,6 +193,13 @@ struct RecordedCall: Equatable {
                                                            firstLines: { _ in "echo hi" }))
     }
 
+    /// Replaces the engine with one that reads real script files (`ScriptInspector.live`).
+    func useLiveScriptInspector() {
+        engine = AutomationEngine(context: context, store: store, scheduler: scheduler,
+                                  now: { [unowned self] in self.clock }, idleSeconds: { [unowned self] in self.idle },
+                                  scripts: .live)
+    }
+
     /// Registers a recording verb.
     func addVerb(_ id: String, feature: FeatureID = .control, effect: VerbEffect = .benign,
                  parameters: [VerbParameter] = [], affects: [MetricID] = [],
