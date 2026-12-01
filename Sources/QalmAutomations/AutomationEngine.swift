@@ -499,11 +499,8 @@ import QalmCore
         }
     }
 
-    /// The registry's verb, or the built-in "Run Autopilot task" action.
-    func verb(for id: String) -> Verb? {
-        if let verb = context.verbs.verb(id) { return verb }
-        return id == AutopilotAction.id ? AutopilotAction.verb(context: context) : nil
-    }
+    /// The registry's verb. An action whose feature is off has none and fails visibly.
+    func verb(for id: String) -> Verb? { context.verbs.verb(id) }
 
     func templateResolver(trigger: String) -> TemplateResolver {
         TemplateResolver(triggerValue: trigger, leafText: { [weak self] leaf in self?.leafText(leaf) }, now: now())

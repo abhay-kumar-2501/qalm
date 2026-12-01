@@ -261,8 +261,14 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
 
     // MARK: Autopilot
 
-    @Test func runAutopilotTaskGoesThroughCoreAutopilotAndNeedsTrust() async {
+    private func addAutopilotVerb(_ h: Harness) {
+        h.addVerb("autopilot.runSaved", feature: .autopilot, effect: .outward,
+                  parameters: [VerbParameter(name: "task", title: "Task", kind: .text)])
+    }
+
+    @Test func runAutopilotTaskGoesThroughTheVerbAndNeedsTrust() async {
         let h = Harness()
+        addAutopilotVerb(h)
         h.publish("lid.closed", .flag(false))
         h.engine.start()
         let r = rule(h, verb: "autopilot.runSaved", params: ["task": .text("Tidy the Downloads folder")])
@@ -271,12 +277,29 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
         #expect(h.engine.trust(r.id) == .enabled)
         h.publish("lid.closed", .flag(true))
         await h.settle()
-        #expect(h.autopilot.submitted == ["Tidy the Downloads folder"])
-        #expect(h.autopilot.approved.count == 1)
+        // The registered verb ran, with the rule as the initiator. The engine itself neither
+        // submits to Autopilot nor approves a plan: the plan card is Autopilot's to show.
+        #expect(h.recorder.calls.map(\.verb) == ["autopilot.runSaved"])
+        #expect(h.recorder.calls[0].params["task"] == .text("Tidy the Downloads folder"))
+        #expect(h.autopilot.submitted.isEmpty)
+        #expect(h.autopilot.approved.isEmpty)
         #expect(h.engine.runLog.last?.result == .ran)
         let report = await h.engine.testRun(h.engine.rule(r.id)!)
-        #expect(report.actions[0].description.contains("Autopilot still asks before risky steps"))
-        #expect(h.autopilot.submitted.count == 1)                          // Test run submitted nothing
+        #expect(report.actions[0].description.contains("autopilot.runSaved"))
+        #expect(h.recorder.calls.count == 1)                               // Test run ran nothing
+    }
+
+    @Test func withAutopilotOffTheActionIsUnavailableAndTheRuleCannotBeEnabled() {
+        let h = Harness()
+        h.engine.start()
+        let r = rule(h, verb: "autopilot.runSaved", params: ["task": .text("Tidy")])
+        #expect(!h.engine.availableActions().contains { $0.id == "autopilot.runSaved" })
+        guard case .needsSetup(let problems) = h.engine.setEnabled(r.id, true) else {
+            Issue.record("expected needsSetup")
+            return
+        }
+        #expect(problems.contains { $0.contains("autopilot.runSaved is not available") })
+        #expect(h.autopilot.approved.isEmpty)
     }
 
     // MARK: Templates
@@ -298,7 +321,7 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
     @Test func aTemplateAsksForItsMissingPiecesWhenSwitchedOn() {
         let h = Harness()
         h.registry.register(Verb(id: "windows.applyLayout", title: "Apply layout", feature: .windows,
-                                 parameters: [VerbParameter(name: "layout", title: "Layout", kind: .text)], effect: .benign,
+                                 parameters: [VerbParameter(name: "name", title: "Layout name", kind: .text)], effect: .benign,
                                  describe: { _ in "" }, run: { _, _ in .done(nil) }))
         h.engine.start()
         let rule = h.engine.addTemplate(RuleTemplates.template("deskMode")!)
@@ -306,22 +329,22 @@ private let fast = RuleLimits(debounceSeconds: 0, cooldownSeconds: 0, maxPerHour
             Issue.record("expected needsSetup")
             return
         }
-        #expect(problems.contains { $0.contains("Layout is needed") })
+        #expect(problems.contains { $0.contains("Layout name is needed") })
         var filled = h.engine.rule(rule.id)!
-        filled.actions[0].params["layout"] = .text("Desk")
+        filled.actions[0].params["name"] = .text("Desk")
         h.engine.update(filled)
         #expect(h.engine.setEnabled(rule.id, true) == .enabled)
     }
 
     @Test func theWiFiTemplateNeedsLocationAndAsksForIt() {
         let h = Harness()
-        h.addVerb("launcher.open", feature: .launcher, parameters: [VerbParameter(name: "target", title: "Target", kind: .text)])
+        h.addVerb("launcher.openApp", feature: .launcher, parameters: [VerbParameter(name: "app", title: "App name", kind: .text)])
         h.permissions.statuses[.location] = .notDetermined
         h.engine.start()
         let rule = h.engine.addTemplate(RuleTemplates.template("homeWiFi")!)
         var filled = rule
         filled.trigger.params["ssid"] = .string("Home")
-        filled.actions[0].params["target"] = .text("Safari")
+        filled.actions[0].params["app"] = .text("Safari")
         h.engine.update(filled)
         guard case .needsSetup(let problems) = h.engine.setEnabled(rule.id, true) else {
             Issue.record("expected needsSetup")

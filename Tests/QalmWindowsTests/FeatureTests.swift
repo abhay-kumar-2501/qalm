@@ -209,7 +209,7 @@ import Testing
 
     // MARK: - Verbs
 
-    @Test func verbsRegisteredOnStartAndRemovedOnStop() {
+    @Test func verbsRegisteredOnStartAndRemovedOnStop() throws {
         let feature = makeFeature()
         #expect(harness.context.verbs.verb("windows.snap") == nil)
         feature.start()
@@ -220,6 +220,7 @@ import Testing
         #expect(snap?.effect([:]) == .benign)
         #expect(apply?.effect([:]) == .benign)
         #expect(apply?.parameters.map(\.name) == ["name"])
+        try VerbSignatureSync.check(harness.context.verbs.all.filter { $0.feature == .windows }, prefix: "windows.")
         if case .text = apply?.parameters.first?.kind {} else { Issue.record("name is a text parameter") }
         guard case .choice(let choices)? = snap?.parameters.first?.kind else {
             Issue.record("action is a choice parameter")

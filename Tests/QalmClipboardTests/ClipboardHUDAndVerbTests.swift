@@ -87,7 +87,7 @@ private struct StubSecrets: SecretStoring {
         return (ClipboardFeature(context: context, pasteboard: pasteboard, storeDirectory: directory), context, directory, pasteboard)
     }
 
-    @Test func clearHistoryVerbIsRegisteredWhileRunningAndRemovedOnStop() {
+    @Test func clearHistoryVerbIsRegisteredWhileRunningAndRemovedOnStop() throws {
         let (feature, context, directory, _) = makeFeature()
         defer { try? FileManager.default.removeItem(at: directory) }
         #expect(context.verbs.verb("clipboard.clearHistory") == nil)
@@ -96,6 +96,7 @@ private struct StubSecrets: SecretStoring {
         #expect(verb?.feature == .clipboard)
         #expect(verb?.effect([:]) == .destructive)
         #expect(verb?.parameters.isEmpty == true)
+        try VerbSignatureSync.check(context.verbs.all.filter { $0.feature == .clipboard }, prefix: "clipboard.")
         feature.stop()
         #expect(context.verbs.verb("clipboard.clearHistory") == nil)
     }

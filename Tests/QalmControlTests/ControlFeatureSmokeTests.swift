@@ -29,11 +29,12 @@ import Testing
         #expect(h.feature.commandProviders.allSatisfy { $0.feature == .control })
     }
 
-    @Test func verbsAreRegisteredOnStartAndRemovedOnStop() {
+    @Test func verbsAreRegisteredOnStartAndRemovedOnStop() throws {
         let h = ControlHarness()
         #expect(h.verbs.verbs(of: .control).isEmpty)
         h.feature.start()
         #expect(h.verbs.verbs(of: .control).map(\.id) == Self.allVerbs)
+        try VerbSignatureSync.check(h.verbs.verbs(of: .control), prefix: "control.")
         h.feature.stop()
         #expect(h.verbs.verbs(of: .control).isEmpty)
     }
