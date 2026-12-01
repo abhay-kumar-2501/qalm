@@ -49,9 +49,26 @@ enum SnapRefusal: Equatable, Sendable {
 }
 
 enum SnapOutcome: Equatable, Sendable {
-    /// The window's frame after the move, as read back from the app.
-    case placed(CGRect)
+    /// The window's frame after the move, as read back from the app, and the frame it had just
+    /// before (the snap ghost travels from there). `from` is nil for callers that do not know it.
+    case placed(frame: CGRect, from: CGRect? = nil)
     case refused(SnapRefusal)
+
+    /// Two outcomes are equal when they place the window at the same frame or refuse for the same
+    /// reason; the pre-snap frame is decoration for the ghost and takes no part.
+    static func == (lhs: SnapOutcome, rhs: SnapOutcome) -> Bool {
+        switch (lhs, rhs) {
+        case let (.placed(a, _), .placed(b, _)): return a == b
+        case let (.refused(a), .refused(b)): return a == b
+        default: return false
+        }
+    }
+
+    /// The placed frame, nil for a refusal.
+    var placedFrame: CGRect? {
+        if case .placed(let frame, _) = self { return frame }
+        return nil
+    }
 }
 
 /// What the keys, the command bar and the verbs ask the snapper to do.
@@ -163,7 +180,7 @@ enum WindowCommand: Equatable, Sendable {
         let result = WindowSnapper.place(window, target: target, visible: visible, resize: resize) ?? target
         remember(Entry(window: window, restoreFrame: restoreFrame, lastAction: action, lastStep: step,
                        lastFrame: result))
-        return .placed(result)
+        return .placed(frame: result, from: current)
     }
 
     /// `windows.restore`: the window goes back to the frame it had before qalm first snapped it.
@@ -183,6 +200,34 @@ enum WindowCommand: Equatable, Sendable {
                    fallback: axScreens[screenIndex].visibleFrame)
     }
 
+    /// The snap picker's Esc: puts `window` back at `frame` (the frame it had when the picker
+    /// opened). A restore frame qalm held from before keeps; one the picker session created (it
+    /// equals `frame`) is forgotten, along with the half-key cycle.
+    @discardableResult
+    func revert(_ window: any SnappableWindow, to frame: CGRect) -> SnapOutcome {
+        guard let current = window.frame() else { return .refused(.noFocusedWindow) }
+        if window.isFullScreen { return .refused(.fullScreen) }
+        guard window.canSetPosition, window.canSetSize || frame.size == current.size else {
+            return .refused(.notSettable)
+        }
+        let axScreens = ScreenGeometry.axScreens(screens.screens)
+        guard let index = ScreenGeometry.screenIndex(for: frame, in: axScreens) else { return .refused(.noScreen) }
+        let resize = window.canSetSize && frame.size != current.size
+        let result = WindowSnapper.place(window, target: frame, visible: axScreens[index].visibleFrame,
+                                         resize: resize) ?? frame
+        if var known = entry(for: window) {
+            if let restore = known.restoreFrame, SnapGeometry.matches(restore, frame, tolerance: Self.restoreTolerance) {
+                entries.removeAll { $0.window.isSameWindow(as: window) }
+            } else {
+                known.lastAction = nil
+                known.lastStep = 0
+                known.lastFrame = result
+                remember(known)
+            }
+        }
+        return .placed(frame: result, from: current)
+    }
+
     // MARK: - Restore bookkeeping
 
     /// Puts the window at its restore frame and forgets the entry.
@@ -196,7 +241,7 @@ enum WindowCommand: Equatable, Sendable {
         let resize = window.canSetSize && frame.size != current.size
         let result = WindowSnapper.place(window, target: frame, visible: visible, resize: resize) ?? frame
         entries.removeAll { $0.window.isSameWindow(as: window) }
-        return .placed(result)
+        return .placed(frame: result, from: current)
     }
 
     private func isSetByQalm(_ current: CGRect, _ entry: Entry?) -> Bool {

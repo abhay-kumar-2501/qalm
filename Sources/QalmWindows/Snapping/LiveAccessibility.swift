@@ -87,6 +87,32 @@ import ApplicationServices
         return set(element, attribute, value)
     }
 
+    @discardableResult
+    static func perform(_ element: AXUIElement, _ action: String) -> Bool {
+        AXUIElementPerformAction(element, action as CFString) == .success
+    }
+
+    /// Closes a window the way its close button does: `AXPress` on `AXCloseButton` (switcher ⌘W,
+    /// on the user's key press only). False when the window has no close button.
+    @discardableResult
+    static func pressCloseButton(of window: AXUIElement) -> Bool {
+        guard let button = element(window, kAXCloseButtonAttribute) else { return false }
+        return perform(button, kAXPressAction)
+    }
+
+    /// Minimises or restores a window (`AXMinimized`; switcher ⌘M).
+    @discardableResult
+    static func setMinimized(_ window: AXUIElement, _ minimized: Bool) -> Bool {
+        set(window, kAXMinimizedAttribute, minimized ? kCFBooleanTrue : kCFBooleanFalse)
+    }
+
+    /// Makes a window its app's main window and raises it, without activating any app (snap
+    /// picker Tab: the next window of the target app becomes the one the keys act on).
+    static func focusWithinApp(_ window: AXUIElement) {
+        set(window, kAXMainAttribute, kCFBooleanTrue)
+        perform(window, kAXRaiseAction)
+    }
+
     private static func axValue(_ element: AXUIElement, _ attribute: String) -> AXValue? {
         guard let value = value(element, attribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         return unsafeDowncast(value, to: AXValue.self)
