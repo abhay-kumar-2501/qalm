@@ -67,93 +67,32 @@ enum TelemetrySnapshot {
         return unknown.isEmpty ? .success(found) : .failure(UnknownCategories(names: unknown))
     }
 
-    /// The snapshot schema of the dashboard's export (schema qalm.snapshot/1, spec 7.5), without the
-    /// "host" block: `{schema, takenAt, metrics: [{id, title, category, value, unit, state, quality,
-    /// source: {class, detail}, sampledAt}]}`, in category then id order. Readings without a
-    /// descriptor, metrics the taxonomy marks not available, and every reading whose descriptor is
-    /// identifying are left out. The export's encoder lives in QalmTelemetry, which this target may
-    /// not import, so this mirrors it (see the PR's Core change requests).
+    /// The dashboard export's JSON (schema qalm.snapshot/1, spec 7.5), built and encoded by Core's
+    /// `SnapshotEncoder`, the same code the export uses, so the two match byte for byte for the
+    /// same readings. Two differences, both by design: identifying metrics are always left out
+    /// (the export's "Include identifiers" is never on here) and there is no history block. The
+    /// `host` block is kept: model, chip and macOS version identify the kind of Mac, not the Mac,
+    /// and they help answer "is this normal for this machine?". When the text would exceed
+    /// `maxBytes`, metrics are dropped from the end (whole metrics) and `"truncated": true` is set;
+    /// an empty result carries a `note`. Both keys are absent from the export.
     static func render(readings: [MetricReading], descriptor: (MetricID) -> MetricDescriptor?, now: Date) -> String {
-        let categoryOrder = Dictionary(uniqueKeysWithValues: MetricCategory.allCases.enumerated().map { ($1, $0) })
-        var entries: [(order: Int, id: String, json: JSON)] = []
-        for reading in readings {
-            guard let d = descriptor(reading.id), !d.isIdentifying else { continue }
-            if MetricTaxonomy.leaf(d.id)?.status == .notAvailable { continue }
-            var state = MetricState.normal
-            if case .number(let n) = reading.value { state = d.state(for: n) }
-            let object: [String: JSON] = [
-                "id": .string(d.id.rawValue),
-                "title": .string(d.title),
-                "category": .string(d.category.rawValue),
-                "value": jsonValue(reading.value, fractionDigits: d.fractionDigits),
-                "unit": .string(d.unit.symbol),
-                "state": .string(state.rawValue),
-                "quality": .string(quality(reading.quality)),
-                "source": ["class": .string(sourceClass(d.source)), "detail": .string(sourceDetail(d.source))],
-                "sampledAt": .string(iso(reading.date, fractional: true)),
-            ]
-            entries.append((categoryOrder[d.category] ?? 0, d.id.rawValue, .object(object)))
+        var document = SnapshotEncoder.document(readings: readings, descriptor: descriptor, includeIdentifiers: false,
+                                                takenAt: now)
+        if document.metrics.isEmpty { document.note = "No readings were available for those categories." }
+        var text = (try? SnapshotEncoder.json(document)) ?? "{}"
+        if text.utf8.count > maxBytes {
+            // The longest prefix of whole metrics that fits, found by bisection on the encoded text.
+            let all = document.metrics
+            document.truncated = true
+            var low = 0, high = all.count - 1
+            while low < high {
+                let mid = (low + high + 1) / 2
+                document.metrics = Array(all.prefix(mid))
+                if ((try? SnapshotEncoder.json(document)) ?? "").utf8.count <= maxBytes { low = mid } else { high = mid - 1 }
+            }
+            document.metrics = Array(all.prefix(low))
+            text = (try? SnapshotEncoder.json(document)) ?? "{}"
         }
-        entries.sort { $0.order != $1.order ? $0.order < $1.order : $0.id < $1.id }
-
-        var kept: [JSON] = []
-        var size = 0
-        var truncated = false
-        for entry in entries {
-            let bytes = entry.json.encoded().count
-            if size + bytes > maxBytes { truncated = true; break }
-            size += bytes
-            kept.append(entry.json)
-        }
-        var root: [String: JSON] = ["schema": "qalm.snapshot/1", "takenAt": .string(iso(now, fractional: false)),
-                                    "metrics": .array(kept)]
-        if truncated { root["truncated"] = true }
-        if kept.isEmpty { root["note"] = "No readings were available for those categories." }
-        return JSON.object(root).encodedString
-    }
-
-    /// P public, U undocumented key, X private framework (spec 7.3).
-    static func sourceClass(_ source: MetricSource) -> String {
-        switch source {
-        case .publicAPI, .commandLine, .derived: return "P"
-        case .undocumentedKey: return "U"
-        case .privateFramework: return "X"
-        }
-    }
-
-    static func sourceDetail(_ source: MetricSource) -> String {
-        switch source {
-        case .publicAPI(let d), .undocumentedKey(let d), .privateFramework(let d), .commandLine(let d), .derived(let d): return d
-        }
-    }
-
-    static func iso(_ date: Date, fractional: Bool) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.formatOptions = fractional ? [.withInternetDateTime, .withFractionalSeconds] : [.withInternetDateTime]
-        return formatter.string(from: date)
-    }
-
-    private static func quality(_ quality: MetricReading.Quality) -> String {
-        switch quality {
-        case .measured: return "measured"
-        case .estimated: return "estimated"
-        case .stale: return "stale"
-        }
-    }
-
-    private static func jsonValue(_ value: MetricValue, fractionDigits: Int) -> JSON {
-        switch value {
-        case .number(let n): return number(n, fractionDigits: fractionDigits)
-        case .vector(let values): return .array(values.map { number($0, fractionDigits: fractionDigits) })
-        case .text(let text): return .string(text)
-        case .flag(let flag): return .bool(flag)
-        }
-    }
-
-    private static func number(_ n: Double, fractionDigits: Int) -> JSON {
-        guard n.isFinite else { return .null }
-        let scale = pow(10, Double(max(0, fractionDigits)))
-        return .double((n * scale).rounded() / scale)
+        return text
     }
 }
