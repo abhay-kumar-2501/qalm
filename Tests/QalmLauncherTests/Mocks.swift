@@ -311,15 +311,6 @@ final class FakeLiveFeed: Sendable {
     func hide() { isVisible = false; hideCount += 1 }
 }
 
-@MainActor final class MockPrompter: NamePrompting {
-    var name: String?
-    var suggestions: [String] = []
-    func askName(suggestion: String) async -> String? {
-        suggestions.append(suggestion)
-        return name
-    }
-}
-
 /// Collects every snapshot a provider yields for a query.
 @MainActor func collect(_ provider: any CommandProvider, _ text: String, sequence: UInt64 = 1) async -> [[CommandItem]] {
     var snapshots: [[CommandItem]] = []
@@ -332,6 +323,16 @@ final class FakeLiveFeed: Sendable {
 func isDismiss(_ outcome: CommandOutcome) -> Bool {
     if case .dismiss = outcome { return true }
     return false
+}
+
+func isKeepOpen(_ outcome: CommandOutcome) -> Bool {
+    if case .keepOpen = outcome { return true }
+    return false
+}
+
+func replacement(_ outcome: CommandOutcome) -> String? {
+    if case .replaceQuery(let text) = outcome { return text }
+    return nil
 }
 
 func hit(_ path: String, name: String? = nil, type: String? = nil, modified: Date? = nil) -> FileHit {

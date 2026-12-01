@@ -2,8 +2,9 @@ import AppKit
 import QalmCore
 import SwiftUI
 
-/// Settings > Launcher: script folders and refused scripts, quicklinks, emoji recents,
-/// calculator history and live queries.
+/// Settings > Launcher: command bar behaviour (preview pane, Esc, currency, suggestions),
+/// script folders and refused scripts, quicklinks, emoji recents, calculator history and live
+/// queries.
 struct LauncherSettingsView: View {
     let store: LiveQueryStore
     let windows: LiveQueryWindows
@@ -14,6 +15,7 @@ struct LauncherSettingsView: View {
 
     var body: some View {
         Form {
+            CommandBarSettingsSection(settings: settings)
             ScriptSettingsSection(settings: settings, catalog: catalog, scriptsFolder: scriptsFolder)
             QuicklinkSettingsSection(settings: settings)
             ExtrasSettingsSection(settings: settings, history: history)
@@ -34,6 +36,94 @@ private struct Note: View {
             .font(.caption)
             .foregroundStyle(tint)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+// MARK: Command bar
+
+struct CommandBarSettingsSection: View {
+    let settings: any SettingsStoring
+    @State private var detailPane: CommandDetailPaneMode = .auto
+    @State private var escClearsFirst = true
+    @State private var currency = false
+    @State private var pinnedText = ""
+    @State private var pinnedProblem: String?
+    @State private var suggestionCount = 0
+
+    var body: some View {
+        Section {
+            Picker("Preview pane", selection: $detailPane) {
+                ForEach(CommandDetailPaneMode.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .onChange(of: detailPane) { _, value in settings.set(.launcherDetailPane, value) }
+            Toggle("Esc clears the field before closing", isOn: $escClearsFirst)
+                .onChange(of: escClearsFirst) { _, value in settings.set(.launcherEscClearsFirst, value) }
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Currency conversion", isOn: $currency)
+                    .onChange(of: currency) { _, value in settings.set(.launcherCurrencyEnabled, value) }
+                Note(text: "Fetches daily reference rates from the European Central Bank when you convert. Your query is not sent.")
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                TextField("Currencies to show", text: $pinnedText, prompt: Text("USD, EUR, GBP"))
+                    .onSubmit { savePinned() }
+                    .disabled(!currency)
+                if let pinnedProblem { Note(text: pinnedProblem, tint: .red) }
+                else { Note(text: "Offered as Copy as … in the action panel. Press Return to save.") }
+            }
+            LabeledContent("Suggestions") {
+                HStack(spacing: 8) {
+                    TagLabel("\(suggestionCount) remembered")
+                    Button("Reset suggestions") {
+                        SettingsCommandUsageStore(settings: settings).reset()
+                        suggestionCount = 0
+                    }
+                    .disabled(suggestionCount == 0)
+                }
+            }
+        } header: {
+            Text("Command bar")
+        } footer: {
+            Text("The preview pane shows the selected file, app, script or quicklink; ⌘Y toggles it. Suggestions are the commands you run most, shown when the field is empty.")
+        }
+        .onAppear(perform: reload)
+    }
+
+    private func reload() {
+        detailPane = settings.get(.launcherDetailPane)
+        escClearsFirst = settings.get(.launcherEscClearsFirst)
+        currency = settings.get(.launcherCurrencyEnabled)
+        pinnedText = settings.get(.launcherCurrencyPinned).joined(separator: ", ")
+        suggestionCount = settings.get(.launcherUsage).count
+    }
+
+    private func savePinned() {
+        switch Self.parsePinned(pinnedText) {
+        case .success(let codes):
+            pinnedProblem = nil
+            settings.set(.launcherCurrencyPinned, codes)
+            pinnedText = codes.joined(separator: ", ")
+        case .failure(let error):
+            pinnedProblem = error.message
+        }
+    }
+
+    struct PinnedError: Error, Equatable {
+        var message: String
+    }
+
+    /// "usd eur, gbp" → ["USD", "EUR", "GBP"]; unknown codes are an error. Pure.
+    static func parsePinned(_ text: String) -> Result<[String], PinnedError> {
+        var codes: [String] = []
+        var unknown: [String] = []
+        for word in text.split(whereSeparator: { $0 == "," || $0.isWhitespace }) {
+            let code = word.uppercased()
+            if CurrencyCatalog.names[code] == nil { unknown.append(String(word)) }
+            else if !codes.contains(code) { codes.append(code) }
+        }
+        if !unknown.isEmpty {
+            return .failure(PinnedError(message: "Not an ECB currency: " + unknown.joined(separator: ", ")))
+        }
+        return .success(codes)
     }
 }
 

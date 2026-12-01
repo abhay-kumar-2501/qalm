@@ -214,6 +214,8 @@ enum Recents {
 /// `:fire` or `emoji fire`. Return pastes into the app that was frontmost; ⌘Return copies.
 @MainActor final class EmojiProvider: CommandProvider {
     let id = "launcher.emoji"
+    /// The command bar's emoji grid holds 8 × 4 (spec 3.7).
+    static let barLimit = 32
     let feature = FeatureID.launcher
     private let store: EmojiIndexStore
     private let settings: any SettingsStoring
@@ -244,9 +246,9 @@ enum Recents {
             let found: [EmojiEntry]
             if term.isEmpty {
                 let bySymbol = Dictionary(entries.map { ($0.symbol, $0) }, uniquingKeysWith: { a, _ in a })
-                found = recents.compactMap { bySymbol[$0] }.prefix(CommandRanking.maxRows).map { $0 }
+                found = recents.compactMap { bySymbol[$0] }.prefix(Self.barLimit).map { $0 }
             } else {
-                found = EmojiSearch.search(term, in: entries, recents: recents, limit: CommandRanking.maxRows)
+                found = EmojiSearch.search(term, in: entries, recents: recents, limit: Self.barLimit)
             }
             let items = found.enumerated().map { index, entry in item(entry, score: 0.99 - 0.001 * Double(index)) }
             if !items.isEmpty { continuation.yield(items) }
@@ -263,10 +265,19 @@ enum Recents {
                 await self?.paste(symbol, context: context)
                 return .dismiss
             },
-            secondary: [("Copy", { [weak self] _ in
-                self?.copy(symbol)
-                return .dismiss
-            })])
+            secondary: [
+                ("Copy", { [weak self] _ in
+                    self?.copy(symbol)
+                    return .dismiss
+                }),
+                // Return already pastes; ⇧Return is the bar-wide paste key, so it pastes too.
+                ("Paste", { [weak self] context in
+                    await self?.paste(symbol, context: context)
+                    return .dismiss
+                }),
+            ],
+            group: .emoji,
+            secondaryInfo: [CommandActionInfo(symbol: "doc.on.doc", shortcut: ["⌘", "↩"]), ResultPaster.info])
     }
 
     func copy(_ symbol: String) {

@@ -257,13 +257,19 @@ struct ScriptDanger: Equatable, Sendable {
 
     private func item(for entry: ScriptEntry, score: Double, argumentText: String) -> CommandItem {
         let rowID = "\(id):\(entry.url.path)"
+        let controller = controller
+        let danger = controller.danger(of: entry)
+        let preview = LauncherPreviews.script(entry, danger: danger)
+        let reveal: [(title: String, action: CommandAction)] = [("Reveal in Finder", { _ in Actions.reveal(entry.url); return .dismiss })]
         guard entry.isRunnable else {
             return CommandItem(id: rowID, title: entry.title,
                                subtitle: "Refused: \(entry.refusal?.reason ?? "unknown") · \(entry.url.lastPathComponent)",
                                icon: .symbol("nosign"), score: score,
-                               action: { _ in NSSound.beep(); return .keepOpen })
+                               action: { _ in NSSound.beep(); return .keepOpen },
+                               secondary: reveal,
+                               accessory: .tag("Refused", .warning), preview: preview,
+                               secondaryInfo: [Actions.revealInfo])
         }
-        let controller = controller
         let arguments = ArgumentSplitter.split(argumentText)
         var subtitle: String
         if let inline = controller.inlineResults[entry.url.path], entry.metadata.mode == .inline {
@@ -273,7 +279,9 @@ struct ScriptDanger: Equatable, Sendable {
         } else {
             subtitle = "Script · \(entry.url.lastPathComponent)"
         }
-        if controller.danger(of: entry).isDangerous { subtitle += " · asks first" }
+        if danger.isDangerous { subtitle += " · asks first" }
+        // Tab fills the title in so the arguments can follow.
+        let completion = entry.metadata.arguments.isEmpty ? nil : entry.title + " "
         return CommandItem(
             id: rowID, title: entry.title, subtitle: subtitle, icon: .symbol("terminal"), score: score,
             action: { context in
@@ -289,6 +297,10 @@ struct ScriptDanger: Equatable, Sendable {
                 Task { @MainActor in await controller.runFromUser(entry, arguments: arguments) }
                 return .dismiss
             },
-            secondary: [("Reveal in Finder", { _ in Actions.reveal(entry.url); return .dismiss })])
+            secondary: reveal,
+            accessory: danger.isDangerous ? .tag("Asks first", .caution) : nil,
+            preview: preview,
+            completion: completion,
+            secondaryInfo: [Actions.revealInfo])
     }
 }

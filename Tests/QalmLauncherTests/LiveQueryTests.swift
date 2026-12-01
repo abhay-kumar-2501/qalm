@@ -177,10 +177,11 @@ struct LiveQueryParserTests {
 }
 
 @MainActor struct LiveQueryProviderTests {
-    private func makeProvider(store: LiveQueryStore, search: MockFileSearch, prompter: MockPrompter) -> LiveQueryProvider {
+    private func makeProvider(store: LiveQueryStore, search: MockFileSearch,
+                              now: @escaping @MainActor () -> Date = { Date() }) -> LiveQueryProvider {
         LiveQueryProvider(store: store, fileSearch: search, windows: LiveQueryWindows(fileSearch: search),
-                          prompter: prompter, pasteboardGuard: PasteboardGuard(), debounce: .milliseconds(1),
-                          home: URL(fileURLWithPath: "/Users/tester", isDirectory: true))
+                          pasteboardGuard: PasteboardGuard(), debounce: .milliseconds(1),
+                          home: URL(fileURLWithPath: "/Users/tester", isDirectory: true), now: now)
     }
 
     private func tempStore() -> LiveQueryStore {
@@ -188,23 +189,30 @@ struct LiveQueryParserTests {
             .appendingPathComponent("qalm-tests-\(UUID().uuidString)/live-queries.json"))
     }
 
+    private func context(_ text: String = "", host: MockHost = MockHost()) -> CommandContext {
+        CommandContext(query: CommandQuery(text: text, sequence: 1), host: host, targetApp: nil)
+    }
+
     @Test func builderShowsSaveRowThenResults() async throws {
         let search = MockFileSearch()
         search.searchHits = [hit("/Users/tester/a.pdf"), hit("/Users/tester/b.pdf")]
-        let provider = makeProvider(store: tempStore(), search: search, prompter: MockPrompter())
+        let provider = makeProvider(store: tempStore(), search: search)
         let snapshots = await collect(provider, "? kind:pdf modified:7d")
         #expect(snapshots.count == 2)
         #expect(snapshots[0].map(\.title) == ["Save as Live Query…"])
         #expect(snapshots[1].map(\.title) == ["Save as Live Query…", "a.pdf", "b.pdf"])
         #expect(snapshots[1][1].score > snapshots[1][2].score)
         #expect(snapshots[1][1].secondary.first?.title == "Save as Live Query…")
+        #expect(snapshots[1][1].secondaryInfo.first?.symbol == "plus.magnifyingglass")
         #expect(search.searches.first?.predicate.contains("com.adobe.pdf") == true)
         #expect(search.searches.first?.limit == 30)
+        guard case .facts(_, _, let rows) = snapshots[0][0].preview else { Issue.record("no facts preview"); return }
+        #expect(rows.first == CommandFact("Filter", "kind:pdf modified:7d"))
     }
 
     @Test func builderErrorsAreShownNotSearched() async {
         let search = MockFileSearch()
-        let provider = makeProvider(store: tempStore(), search: search, prompter: MockPrompter())
+        let provider = makeProvider(store: tempStore(), search: search)
         let snapshots = await collect(provider, "? kind:nope")
         #expect(snapshots.count == 1)
         #expect(snapshots[0][0].subtitle?.contains("Unknown kind") == true)
@@ -213,31 +221,72 @@ struct LiveQueryParserTests {
         #expect(hint.first?.first?.title == "Live query")
     }
 
-    @Test func savingNamesAndStoresTheQuery() async {
+    /// "Save as Live Query…" asks for the name in the field: no alert, no hiding, no activation.
+    @Test func savingNamesTheQueryInTheBar() async throws {
         let search = MockFileSearch()
         let store = tempStore()
-        let prompter = MockPrompter()
-        prompter.name = "My PDFs"
-        let provider = makeProvider(store: store, search: search, prompter: prompter)
+        let provider = makeProvider(store: store, search: search)
         let host = MockHost()
-        let snapshots = await collect(provider, "? kind:pdf in:~/Documents")
-        let save = snapshots[0][0]
-        let outcome = await save.action(CommandContext(query: CommandQuery(text: "", sequence: 1), host: host, targetApp: nil))
-        #expect(isDismiss(outcome))
-        #expect(host.hideCount == 1)
-        #expect(prompter.suggestions == ["kind:pdf in:~/Documents"])
+        let save = try #require(await collect(provider, "? kind:pdf in:~/Documents").first?.first)
+        let outcome = await save.action(context(host: host))
+        guard case .replaceQuery(let text) = outcome else { Issue.record("expected replaceQuery"); return }
+        #expect(text == LiveQueryProvider.namePrefix)
+        #expect(host.hideCount == 0)
+        #expect(store.queries.isEmpty)
+
+        let prompt = try #require(await collect(provider, text).first?.first)
+        #expect(prompt.title == "Type a name for the live query")
+        #expect(isKeepOpen(await prompt.action(context(text))))
+
+        let named = try #require(await collect(provider, text + "My PDFs").first?.first)
+        #expect(named.title == "Save live query as \u{2018}My PDFs\u{2019}")
+        #expect(named.score == 1.0)
+        guard case .facts(let title, _, let rows) = named.preview else { Issue.record("no facts preview"); return }
+        #expect(title == "My PDFs")
+        #expect(rows.contains(CommandFact("Searches", "~/Documents")) || rows.contains { $0.label == "Searches" })
+        #expect(isDismiss(await named.action(context(text + "My PDFs", host: host))))
         #expect(store.queries.count == 1)
         #expect(store.queries[0].name == "My PDFs")
         #expect(store.queries[0].scopes.map(\.path) == ["/Users/tester/Documents"])
         #expect(store.queries[0].predicate.contains("com.adobe.pdf"))
+        // The capture is used up: the prefix alone no longer offers to save.
+        #expect(await collect(provider, text + "Again").isEmpty)
+        #expect(provider.pending == nil)
     }
 
-    @Test func cancellingTheNamePromptSavesNothing() async {
-        let store = tempStore()
-        let provider = makeProvider(store: store, search: MockFileSearch(), prompter: MockPrompter())
-        let save = await collect(provider, "? kind:pdf")[0][0]
-        _ = await save.action(CommandContext(query: CommandQuery(text: "", sequence: 1), host: MockHost(), targetApp: nil))
-        #expect(store.queries.isEmpty)
+    @Test func savingFromAResultRowCapturesToo() async throws {
+        let search = MockFileSearch()
+        search.searchHits = [hit("/Users/tester/a.pdf")]
+        let provider = makeProvider(store: tempStore(), search: search)
+        let row = try #require(await collect(provider, "? kind:pdf").last?.last)
+        let outcome = await row.secondary[0].action(context())
+        guard case .replaceQuery(let text) = outcome else { Issue.record("expected replaceQuery"); return }
+        #expect(text == "save query ")
+        #expect(provider.pending?.query.summary == "kind:pdf")
+    }
+
+    @Test func theCaptureEndsWithTheBarSession() async throws {
+        var clock = Date(timeIntervalSince1970: 1_000_000)
+        let provider = makeProvider(store: tempStore(), search: MockFileSearch(), now: { clock })
+        let save = try #require(await collect(provider, "? kind:pdf").first?.first)
+        _ = await save.action(context())
+        #expect(await collect(provider, "save query x").count == 1)
+        // An empty query (the bar opened again or the field was cleared) forgets it.
+        _ = await collect(provider, "")
+        #expect(await collect(provider, "save query x").isEmpty)
+        // So do ten minutes.
+        _ = await save.action(context())
+        clock += LiveQueryProvider.captureLifetime + 1
+        #expect(await collect(provider, "save query x").isEmpty)
+    }
+
+    @Test func typedNameParsing() {
+        #expect(LiveQueryProvider.typedName("save query My PDFs") == "My PDFs")
+        #expect(LiveQueryProvider.typedName("  Save Query  Weekly ") == "Weekly")
+        #expect(LiveQueryProvider.typedName("save query") == "")
+        #expect(LiveQueryProvider.typedName("save query ") == "")
+        #expect(LiveQueryProvider.typedName("saved queries") == nil)
+        #expect(LiveQueryProvider.typedName("kind:pdf") == nil)
     }
 
     @Test func savedQueriesAppearByNameAndOpenAWindow() async {
@@ -246,8 +295,7 @@ struct LiveQueryParserTests {
         let saved = store.add(name: "Recent PDFs", predicate: "kMDItemDisplayName == \"*a*\"cd", scopes: [])
         store.add(name: "Holiday photos", predicate: "kMDItemDisplayName == \"*b*\"cd", scopes: [])
         let windows = LiveQueryWindows(fileSearch: search)
-        let provider = LiveQueryProvider(store: store, fileSearch: search, windows: windows, prompter: MockPrompter(),
-                                         pasteboardGuard: PasteboardGuard())
+        let provider = LiveQueryProvider(store: store, fileSearch: search, windows: windows, pasteboardGuard: PasteboardGuard())
         let items = await collect(provider, "recent").first ?? []
         #expect(items.map(\.title) == ["Recent PDFs"])
         #expect(items[0].score > 0.5 && items[0].score <= 0.9)
