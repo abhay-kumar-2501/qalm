@@ -1,0 +1,99 @@
+import Foundation
+import QalmCore
+import Testing
+@testable import QalmIsland
+
+@MainActor @Suite struct ReadoutSettingsModelTests {
+    @Test func showsTheDefaultsUntilTheUserEdits() {
+        let harness = ReadoutContextHarness()
+        let model = ReadoutSettingsModel(context: harness.context)
+        // The harness catalogue lacks nothing the defaults need except battery.isCharging (not needed).
+        #expect(model.usesDefaults)
+        #expect(model.fields.map(\.metric.rawValue) == ["power.systemLoad", "thermal.soc.max", "battery.percent"])
+        #expect(model.canAdd)
+    }
+
+    @Test func editingStoresTheListAndResetClearsIt() {
+        let harness = ReadoutContextHarness()
+        let model = ReadoutSettingsModel(context: harness.context)
+        model.add("cpu.load.total")
+        #expect(!model.usesDefaults)
+        #expect(harness.settings.get(.readoutFields).map(\.metric.rawValue)
+                == ["power.systemLoad", "thermal.soc.max", "battery.percent", "cpu.load.total"])
+        #expect(!model.canAdd)                                       // four is the maximum
+        model.add("memory.pressure")
+        #expect(model.fields.count == 4)
+        model.move(at: 3, by: -3)
+        #expect(model.fields.first?.metric == "cpu.load.total")
+        model.setFormat(.shortLabel, at: 0)
+        #expect(harness.settings.get(.readoutFields)[0].format == .shortLabel)
+        model.remove(at: 0)
+        #expect(model.fields.count == 3)
+        model.resetToDefaults()
+        #expect(model.usesDefaults)
+        #expect(harness.settings.get(.readoutFields).isEmpty)
+    }
+
+    @Test func theLastFieldCannotBeRemoved() {
+        let harness = ReadoutContextHarness()
+        harness.settings.set(.readoutFields, [ReadoutField(metric: "battery.percent")])
+        let model = ReadoutSettingsModel(context: harness.context)
+        model.remove(at: 0)
+        #expect(model.fields.count == 1)   // an empty list would silently mean "defaults"
+    }
+
+    @Test func togglesWriteTheirKeys() {
+        let harness = ReadoutContextHarness()
+        let model = ReadoutSettingsModel(context: harness.context)
+        model.setEnabled(false)
+        model.setCompact(false)
+        model.setColorByState(false)
+        #expect(!harness.settings.get(.readoutEnabled))
+        #expect(!harness.settings.get(.readoutCompact))
+        #expect(!harness.settings.get(.readoutColorByState))
+        #expect(!model.enabled && !model.compact && !model.colorByState)
+    }
+
+    @Test func followsSettingChangesMadeElsewhere() {
+        let harness = ReadoutContextHarness()
+        let model = ReadoutSettingsModel(context: harness.context)
+        harness.settings.set(.readoutFields, [ReadoutField(metric: "cpu.load.total", format: .glyph)])
+        #expect(model.fields == [ReadoutField(metric: "cpu.load.total", format: .glyph)])
+        harness.settings.set(.readoutEnabled, false)
+        #expect(!model.enabled)
+    }
+
+    @Test func emptyCatalogueMeansSensorsAreOff() {
+        let harness = ReadoutContextHarness(catalog: [])
+        let model = ReadoutSettingsModel(context: harness.context)
+        #expect(model.sensorsOff)
+        #expect(model.fields.isEmpty)
+        #expect(model.addable.isEmpty)
+        // The catalogue arriving later is picked up.
+        harness.hub.catalog = Array(defaultDescriptors().values)
+        #expect(!model.sensorsOff)
+        #expect(model.fields.count == 3)
+    }
+
+    @Test func fallsBackToDocumentedDefaultsWhenUndocumentedSensorsAreOff() {
+        var catalog = defaultDescriptors()
+        catalog.removeValue(forKey: "thermal.soc.max")
+        catalog.removeValue(forKey: "power.systemLoad")
+        let model = ReadoutSettingsModel(context: ReadoutContextHarness(catalog: Array(catalog.values)).context)
+        #expect(model.fields.map(\.metric.rawValue) == ["battery.percent", "cpu.load.total", "memory.pressure"])
+    }
+
+    @Test func addableListsOnlyNumericUnchosenMetricsByCategory() {
+        var catalog = Array(defaultDescriptors().values)
+        catalog.append(readoutDescriptor("system.name", unit: .none))        // no unit, no range: not numeric
+        let harness = ReadoutContextHarness(catalog: catalog)
+        harness.hub.publish("cpu.load.total", .number(12))
+        harness.hub.publish("battery.isCharging", .flag(true))
+        let model = ReadoutSettingsModel(context: harness.context)
+        let ids = model.addable.flatMap(\.metrics).map(\.id.rawValue)
+        #expect(!ids.contains("system.name"))
+        #expect(!ids.contains("battery.percent"))          // already a default field
+        #expect(ids.contains("cpu.load.total"))
+        #expect(ids.contains("memory.pressure"))
+    }
+}
