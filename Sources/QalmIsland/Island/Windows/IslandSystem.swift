@@ -1,0 +1,160 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import QalmCore
+
+/// System events the Island reacts to. No global input monitor: only notifications.
+enum IslandSystemEvent: Sendable, Equatable {
+    /// `NSApplication.didChangeScreenParametersNotification`.
+    case screensChanged
+    /// `NSWorkspace.didActivateApplicationNotification`.
+    case appActivated
+    /// `NSWorkspace.activeSpaceDidChangeNotification`.
+    case spaceChanged
+    /// An app launched or quit (status items may have come or gone).
+    case appsChanged
+}
+
+/// The frontmost app's last menu title, read through Accessibility.
+struct IslandMenuEdge: Sendable, Equatable {
+    /// Right edge of the last title (x is the same in AppKit and CoreGraphics coordinates).
+    var maxX: CGFloat
+    /// Top of the title in CoreGraphics coordinates, which tells the display.
+    var cgY: CGFloat
+}
+
+/// Everything the Island reads from the system, behind one seam so tests use a fake.
+@MainActor protocol IslandSystemProviding: AnyObject {
+    var screens: [IslandScreen] { get }
+    /// Height of the primary display (the one at the global origin), for CG ↔ AppKit conversion.
+    var primaryScreenHeight: CGFloat { get }
+    /// On-screen windows (`CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)`).
+    func windowList() -> [IslandWindowInfo]
+    var frontmostPID: Int32? { get }
+    /// Reads the frontmost app's menu bar off the main thread with a 150 ms timeout; nil without
+    /// Accessibility or on failure.
+    func readMenuEdge(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuEdge?) -> Void)
+    /// Starts the notification observers; the token removes them.
+    func observe(_ handler: @escaping @MainActor (IslandSystemEvent) -> Void) -> ObservationToken
+    /// Notification observers installed now (Diagnostics).
+    var observerCount: Int { get }
+    func appName(bundleID: String) -> String
+}
+
+@MainActor final class LiveIslandSystem: IslandSystemProviding {
+    private(set) var observerCount = 0
+
+    var screens: [IslandScreen] {
+        let main = NSScreen.main
+        return NSScreen.screens.map { screen in
+            let number = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+            return IslandScreen(id: number, frame: screen.frame, visibleFrame: screen.visibleFrame,
+                                notch: ScreenGeometry.notch(of: screen), isBuiltIn: CGDisplayIsBuiltin(number) != 0,
+                                isMain: screen == main)
+        }
+    }
+
+    var primaryScreenHeight: CGFloat {
+        NSScreen.screens.first { $0.frame.origin == .zero }?.frame.height ?? NSScreen.screens.first?.frame.height ?? 0
+    }
+
+    func windowList() -> [IslandWindowInfo] {
+        guard let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+        return raw.compactMap { entry in
+            guard let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                  let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else { return nil }
+            // Window numbers stay Int: some (our own status items) do not fit `CGWindowID`.
+            let number = (entry[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0
+            let pid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
+            return IslandWindowInfo(number: number, layer: layer, bounds: bounds, ownerPID: pid,
+                                    ownerName: entry[kCGWindowOwnerName as String] as? String)
+        }
+    }
+
+    var frontmostPID: Int32? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+
+    func readMenuEdge(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuEdge?) -> Void) {
+        guard AXIsProcessTrusted() else {
+            completion(nil)
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let edge = Self.lastMenuTitle(pid: pid)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { completion(edge) }
+            }
+        }
+    }
+
+    /// Runs off the main thread. Reads `kAXMenuBarAttribute`, then the frame of its last child.
+    nonisolated static func lastMenuTitle(pid: Int32) -> IslandMenuEdge? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, IslandConstants.accessibilityTimeout)
+        var barRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &barRef) == .success,
+              let barRef, CFGetTypeID(barRef) == AXUIElementGetTypeID() else { return nil }
+        let bar = barRef as! AXUIElement   // checked by type ID above
+        AXUIElementSetMessagingTimeout(bar, IslandConstants.accessibilityTimeout)
+        var childrenRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(bar, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+              let children = childrenRef as? [AXUIElement], let last = children.last else { return nil }
+        var positionRef: CFTypeRef?
+        var sizeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(last, kAXPositionAttribute as CFString, &positionRef) == .success,
+              AXUIElementCopyAttributeValue(last, kAXSizeAttribute as CFString, &sizeRef) == .success,
+              let positionRef, let sizeRef,
+              CFGetTypeID(positionRef) == AXValueGetTypeID(), CFGetTypeID(sizeRef) == AXValueGetTypeID() else { return nil }
+        var position = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(positionRef as! AXValue, .cgPoint, &position),
+              AXValueGetValue(sizeRef as! AXValue, .cgSize, &size) else { return nil }
+        return IslandMenuEdge(maxX: position.x + size.width, cgY: position.y)
+    }
+
+    func observe(_ handler: @escaping @MainActor (IslandSystemEvent) -> Void) -> ObservationToken {
+        let workspace = NSWorkspace.shared.notificationCenter
+        let center = NotificationCenter.default
+        var entries: [(NotificationCenter, any NSObjectProtocol)] = []
+        func add(_ nc: NotificationCenter, _ name: Notification.Name, _ event: IslandSystemEvent) {
+            let token = nc.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { handler(event) }
+            }
+            entries.append((nc, token))
+        }
+        add(center, NSApplication.didChangeScreenParametersNotification, .screensChanged)
+        add(workspace, NSWorkspace.didActivateApplicationNotification, .appActivated)
+        add(workspace, NSWorkspace.activeSpaceDidChangeNotification, .spaceChanged)
+        add(workspace, NSWorkspace.didLaunchApplicationNotification, .appsChanged)
+        add(workspace, NSWorkspace.didTerminateApplicationNotification, .appsChanged)
+        observerCount += entries.count
+        let count = entries.count
+        nonisolated(unsafe) let installed = entries
+        return ObservationToken { [weak self] in
+            islandOnMain {
+                for (nc, token) in installed { nc.removeObserver(token) }
+                self?.observerCount -= count
+            }
+        }
+    }
+
+    func appName(bundleID: String) -> String {
+        if let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == bundleID }),
+           let name = app.localizedName {
+            return name
+        }
+        return bundleID.split(separator: ".").last.map(String.init) ?? bundleID
+    }
+}
+
+/// Runs `body` on the main actor: at once on the main thread, else asynchronously (a token may be
+/// released on any thread).
+func islandOnMain(_ body: @escaping @MainActor @Sendable () -> Void) {
+    if Thread.isMainThread {
+        MainActor.assumeIsolated { body() }
+    } else {
+        DispatchQueue.main.async { MainActor.assumeIsolated { body() } }
+    }
+}
