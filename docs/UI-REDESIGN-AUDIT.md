@@ -251,3 +251,93 @@ The engineer agents cannot honestly mark these done in one pass. Split each phas
 12. **Make the always-on tests real (F40, F29, F42).** Run the glass budget without the render directory. Define how the render catalogue is checked for completeness. Replace vague criteria with checkable ones.
 13. **Separate agent gates from owner checks (F41)** in every phase table.
 14. **Fix the smaller items (F3, F7, F9, F10, F12, F13, F19, F20, F25, F31, F32, F36 to F39).** Exempt acronyms from lowercasing; settle the phase tags; size M by formula; inject the simulated glass from the render kit; fix the calendar-selection wording; add isolation self-tests and the IslandPanels allowance; correct the `.fullScreenNone` rationale; handle Stage Manager in placement; make `DesktopFace` `@MainActor`; add `GlassBackground` tint parameters; name the string helper; update the licence rows with verified holders and dates.
+
+---
+
+## Re-check of revision 2
+
+Scope: commit `335cf21` ("Lumen, three themes"), Appendix A, and the sections it touches. This was a focused re-check, not a second full audit. I recomputed every contrast figure with the same WCAG 2.x sRGB-compositing script.
+
+**Verdict on revision 2:** both Blockers are resolved. Of the 13 Majors, 12 are resolved and 1 (F27) is mostly resolved. The revision introduces **2 new Majors** (N1, N2) and 5 Minors. Fix N1 and N2 (each is a few lines) and the PRD is ready for the implementation pass.
+
+### Blockers
+
+**F1 Owner fit: resolved in substance.**
+- The BRAND.md look is gone. Lumen is a new direction: smoked full-panel glass with clear control bands, a graphite and violet palette, SF Pro (not Rounded), Expanded labels, sentence case, and a static accent glow.
+- 1.1 now states the PR #20 history honestly.
+- Three themes (`ion`, `sage`, `system`) are rendered for every review pair, so the owner picks the default at P6.
+- I accept the rebuttal (no gate before P2) as the manager's call. It only costs anything if the owner rejects the *structure*, not just the palette.
+
+Residual risk (Minor, R1): the light appearance body is `base` at 86% (`#F3F4F8`), which is still close to today's near-white slab. The new identity mainly shows in dark. Cheap mitigation that does not block anything: send the owner the P1 renders plus the P2a kit sheets in all three themes as soon as they exist, so a structural objection arrives before P4 rather than at P6.
+
+**F22 Lens contrast: resolved.** I recomputed 6.5 independently. Lens scrim, worst case:
+
+| Theme | Scrim | `textPrimary` | `textSecondary` | `accent` | `line` |
+|---|---|---|---|---|---|
+| `ion` dark | `#32343A` | 11.43 | 7.61 | 5.58 | 3.91 |
+| `ion` light | `#D1D2D5` | 12.56 | 7.38 | 4.95 | 3.27 |
+| `sage` dark / light | | 11.06 / 12.37 | 7.47 / 7.21 | 6.27 / 5.38 | 3.82 / 3.30 |
+| `system` dark / light | | 11.25 / 12.49 | 7.36 / 7.48 | (uses `textPrimary`) | 3.67 / 3.45 |
+
+- These match the PRD within 0.04.
+- Every arc is now a solid token (no alpha-blended ink), and every value clears its "needs" column.
+- The 3.2.4 body, plate and selection table also checks out. `ion` dark plate rounds to `#24252C` rather than `#23252B`; that is immaterial.
+- Lowest allowed text ratio is 4.57 (`system` dark tertiary on body), matching the PRD's 4.56 claim within rounding.
+
+### Majors: spot-check of resolutions
+
+| Finding | Status | Note |
+|---|---|---|
+| F2 visual delta | Resolved | Telemetry overview is in scope (P4c), the command bar geometry changes, and 12 before-and-after pairs are listed (10.4) |
+| F5 glass depth | Resolved on paper | Depth rule and budget are defined (3.5), popovers are opaque, and B5 reads a `QGlassCensus` preference. See N4 and N5 |
+| F6 lens lifecycle | Resolved | The shell owns the host, `DayFace` lives in Core, and Time only adds or removes its own face |
+| F14 fallback face | Resolved | Battery and "time left today" rows; no bare clock during the day |
+| F18 endless animation | Resolved | B3 patterns cover `isActive:` effects and indeterminate `ProgressView`; the allow-list names the files |
+| F21 titles | Resolved | Off by default, with honest Settings text |
+| F23 positioning | Resolved | Settings only; a position pad owns the arrows; `acceptsFirstMouse` plus `performDrag(with:)` drags a never-key panel; snap only on release |
+| F27 scope | Mostly resolved | Autopilot is out, so one large surface is gone. But adding the Telemetry overview means P2 still builds almost every component (only `QTable` is deferred). Still large for one pass; the cut order remains the safety valve |
+| F28 sequencing | Resolved, but see N1 | |
+| F29 catalogue completeness | Resolved | Per-target tests plus a post-run manifest check |
+| F33 selection contrast | Resolved | Verified: selection over worst-case plate, `ion` text is at least 5.02 dark and 5.21 light; selected chips use `textPrimary` |
+| F40 CI coverage | Resolved | The census needs no PNG or render directory |
+| F41 owner checks | Resolved | Every phase splits "agent gate" from "owner check" |
+
+No other rejections in Appendix A. F39 is partly accepted: shadcn/ui and cmdk get a P6 verify-or-drop gate, which is adequate.
+
+### New findings introduced by revision 2
+
+**N1 Major: P3 runs alongside P2a but depends on it, and two engineers own one directory in the same phase.**
+- 11.2 runs P2a (engineer A) and P3 (engineer C) in parallel.
+- P3 wires `QPanelHost` into `FloatingPanel` so that every panel gets the frame, bands and body. Those parts are `QPanelFrame` and `QGlass`, which A builds in P2a in `Kit/Containers`.
+- C also owns `Kit/Containers/QPanelHost.swift` in that same phase. That breaks 11.3's own rule ("no directory has two owners in the same phase") and hides a dependency.
+
+Fix, either:
+- move `QGlass`, `QPanelFrame` and the `QGlassCensus` preference into P1, or into a small "P2a-1" that merges before P3 starts; or
+- put `QPanelHost` in its own directory, and make P3 wait for P2a's containers PR.
+
+**N2 Major: the `system` theme's accent graphics fall below 3:1, and nothing tests them.**
+- 3.2.2 says `system` draws accent lines and glyphs with `accentFill`, which is `controlAccentColor`.
+- That colour carries the beam (the only progress indicator), running-ring arcs, sparkline live data and the selection edge.
+- With default system blue `#0A84FF`, worst case: **2.93:1 on dark body** and **2.42:1 on light body** (3.06 on light plate). Other user accents are worse; yellow on light, for example.
+- `ThemeContrastTests` only checks `line`, state glyphs and `onAccent` for graphics, so this ships untested. `system` is one of the three candidate defaults.
+
+Fix: in `system`, derive a per-appearance graphics accent from `controlAccentColor` by shifting its lightness until it reaches 3:1 against worst-case body and plate (or fall back to `textPrimary`). Add "accent graphics at least 3:1 on body and plate" to `ThemeContrastTests` for every theme, testing `system` against a sample of the macOS accents.
+
+**N3 Minor: the selection edge is too faint in light appearance.** The edge is `accent` at 55% over `plate`: about 2.55:1 for `ion`, `sage` and `system`. In dark it is about 3.1 to 3.4. The selected state is a non-text indicator, so a solid 1 pt `accent` edge is better (`ion` light: 6.27). The tint alone is too weak to carry the state.
+
+**N4 Minor: the census can be bypassed.**
+- `GlassBudgetTests` only sees glass created through `QGlass`. A direct `.glassEffect(` or `.buttonStyle(.glass)` call skips it.
+- Add a source-scan rule: these are allowed only in the `QGlass` file.
+- The frame glass is AppKit (`GlassBackground`), so `QPanelHost` must register depth 0 in the census explicitly.
+
+**N5 Minor: depth-1 glass over AppKit glass is unproven on device.** The depth rule matches what the APIs allow: SwiftUI glass controls in a `GlassEffectContainer`, inside an `NSHostingView`, inside an `NSGlassEffectView`'s `contentView`. But how glass sampling glass looks (muddy, double-tinted) cannot be judged from simulated renders. Add it to the P3 owner check. Name the fallback now: bands with an opaque `base` underlay beneath the control container.
+
+**N6 Minor: engineer C is the critical path.** C owns P0, P3, P4d, P4f, P5 and P6, which is most of the serial path. A and B wait on C at both P0 and P3. Move P4f (quick controls, `Sources/QalmControl`) to A or B.
+
+**R1 Minor:** the residual owner-fit note under F1 above.
+
+### Required before implementation
+
+1. Fix N1: either container parts in P1, or P3 waits for the containers PR, with one owner per directory.
+2. Fix N2: a derived graphics accent for `system`, plus a test for accent graphics at 3:1 in every theme.
+3. Optional and cheap: N3 to N6, and the R1 early peek for the owner.
