@@ -1,0 +1,27 @@
+{
+  "format": "qalm.uitree/0",
+  "truncated": true,
+  "nodes": [
+    {
+      "id": "1",
+      "role": "window",
+      "label": "Export"
+    },
+    {
+      "id": "2",
+      "parent": "1",
+      "role": "button",
+      "label": "Share",
+      "flags": [
+        "disabled"
+      ]
+    },
+    {
+      "id": "3",
+      "parent": "1",
+      "role": "field",
+      "label": "To",
+      "value": "ana@example.com"
+    }
+  ]
+}

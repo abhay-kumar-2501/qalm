@@ -1,0 +1,46 @@
+{
+  "background" : "partial",
+  "commitWords" : [
+    "zahlungspflichtig bestellen"
+  ],
+  "consentRejectName" : "Ablehnen",
+  "entryPoints" : {
+    "bills" : "/konto/rechnungen"
+  },
+  "format" : "qalm.siteadapter/1",
+  "id" : "stromio",
+  "purchasePaths" : [
+    "/kasse"
+  ],
+  "recipes" : [
+    {
+      "name" : "bill.latest",
+      "params" : [
+        "folder"
+      ],
+      "postcondition" : {
+        "fileExists" : {
+          "minSize" : 1,
+          "path" : "$folder/*.pdf"
+        }
+      },
+      "steps" : [
+        {
+          "open" : "bills"
+        },
+        {
+          "act" : "download",
+          "key" : "link|Rechnung herunterladen|main>table>row[1]"
+        }
+      ]
+    }
+  ],
+  "signInPaths" : [
+    "/login"
+  ],
+  "signedInText" : "Mein Konto",
+  "sites" : [
+    "stromio.example"
+  ],
+  "version" : 1
+}

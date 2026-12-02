@@ -1,0 +1,46 @@
+{
+  "epoch" : "d7",
+  "format" : "qalm.uitree/1",
+  "nodes" : [
+    {
+      "extra" : {
+        "region" : "content"
+      },
+      "flags" : [
+        "expanded"
+      ],
+      "id" : "d7:1",
+      "key" : "main||",
+      "name" : "",
+      "role" : "main"
+    },
+    {
+      "extra" : {
+        "offsite" : "help.example/de"
+      },
+      "flags" : [
+        "focused"
+      ],
+      "id" : "d7:2",
+      "key" : "link|Hilfe – Kontakt|main",
+      "name" : "Hilfe – Kontakt",
+      "parent" : "d7:1",
+      "role" : "link"
+    },
+    {
+      "extra" : {
+        "autocomplete" : "email"
+      },
+      "flags" : [
+        "required"
+      ],
+      "id" : "d7:3",
+      "key" : "field|Email|main>form[1]",
+      "name" : "Email",
+      "parent" : "d7:1",
+      "role" : "field",
+      "value" : "ana@example.com"
+    }
+  ],
+  "truncated" : false
+}
