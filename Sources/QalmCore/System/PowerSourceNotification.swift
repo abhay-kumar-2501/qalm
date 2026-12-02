@@ -32,9 +32,15 @@ public final class PowerSourceNotification: @unchecked Sendable {
     }
 
     deinit {
-        // Invalidate is thread-safe and removes the source from every run loop, so the callback
-        // cannot fire after this line; only then is the box released.
+        // Invalidate is thread-safe and removes the source from every run loop, so no new callback
+        // fires after this line. A callback already running on the main run loop may still hold
+        // the box, so it is released on the main queue, after any such callback has returned.
         if let source { CFRunLoopSourceInvalidate(source) }
-        box.release()
+        let box = self.box
+        if Thread.isMainThread {
+            box.release()
+        } else {
+            DispatchQueue.main.async { box.release() }
+        }
     }
 }
