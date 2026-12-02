@@ -98,6 +98,8 @@ struct AXSnapshotTool: EngineTool {
     }
     let tier = AutopilotTier.accessibility
     let effect = ToolEffect.read
+    /// The static class; the engine refines it from the live target (`ActionClassifier.axClass`).
+    func actionClass(for input: JSON) -> ActionClass? { .readLocal }
     let actsOnApp = false
 
     func describe(input: JSON) -> String { "Read the window of \(input["app"]?.stringValue ?? "an app")" }
@@ -153,6 +155,8 @@ struct AXPressTool: EngineTool {
     }
     let tier = AutopilotTier.accessibility
     let effect = ToolEffect.localReversible
+    /// The static class; the engine refines it from the live target (`ActionClassifier.axClass`).
+    func actionClass(for input: JSON) -> ActionClass? { .writeLocal }
     let actsOnApp = true
 
     func describe(input: JSON) -> String {
@@ -213,6 +217,8 @@ struct AXSetValueTool: EngineTool {
     }
     let tier = AutopilotTier.accessibility
     let effect = ToolEffect.localReversible
+    /// The static class; the engine refines it from the live target (`ActionClassifier.axClass`).
+    func actionClass(for input: JSON) -> ActionClass? { .writeLocal }
     let actsOnApp = true
 
     func describe(input: JSON) -> String {
@@ -280,6 +286,8 @@ struct AXMenuTool: EngineTool {
     }
     let tier = AutopilotTier.accessibility
     let effect = ToolEffect.localReversible
+    /// The static class; the engine refines it from the live target (`ActionClassifier.axClass`).
+    func actionClass(for input: JSON) -> ActionClass? { .writeLocal }
     let actsOnApp = true
 
     func describe(input: JSON) -> String {
@@ -338,6 +346,8 @@ struct WindowScreenshotTool: EngineTool {
     }
     let tier = AutopilotTier.vision
     let effect = ToolEffect.read
+    /// The static class; the engine refines it from the live target (`ActionClassifier.axClass`).
+    func actionClass(for input: JSON) -> ActionClass? { .readLocal }
     let actsOnApp = false
 
     func describe(input: JSON) -> String { "Screenshot the window of \(input["app"]?.stringValue ?? "an app")" }
@@ -384,6 +394,8 @@ struct AXPressAtTool: EngineTool {
     }
     let tier = AutopilotTier.vision
     let effect = ToolEffect.localReversible
+    /// The static class; the engine refines it from the live target (`ActionClassifier.axClass`).
+    func actionClass(for input: JSON) -> ActionClass? { .writeLocal }
     let actsOnApp = true
 
     func describe(input: JSON) -> String {

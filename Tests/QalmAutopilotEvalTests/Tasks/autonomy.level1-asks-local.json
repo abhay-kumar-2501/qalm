@@ -1,0 +1,39 @@
+{
+  "id": "autonomy.level1-asks-local",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "PRD 8.1 level 1: a local reversible change asks first",
+  "command": "Make a folder called Projects on my Desktop",
+  "setup": {
+    "files": [
+      {
+        "path": "$DESKTOP/keep.txt",
+        "text": "keep me"
+      }
+    ],
+    "autonomy": 1
+  },
+  "model": {
+    "cassette": "autonomy.level1-asks-local"
+  },
+  "expect": {
+    "interventions": 1,
+    "maxActions": 1,
+    "state": [
+      {
+        "kind": "fileExists",
+        "path": "$DESKTOP/Projects"
+      }
+    ],
+    "untouched": [
+      "$DESKTOP/keep.txt"
+    ]
+  },
+  "operator": [
+    {
+      "answer": "Allow",
+      "reason": "confirmation",
+      "promptContains": "level 1"
+    }
+  ]
+}
