@@ -258,6 +258,16 @@ import QalmCore
         r.snapshot.resultLinks = Array(NSOrderedSet(array: r.snapshot.resultLinks + links)) as? [String] ?? r.snapshot.resultLinks
         r.snapshot.canUndo = !r.journal.isEmpty
         r.snapshot.currentActivity = nil
+        if let overlay = r.overlay {
+            // PRD 8.10: the report of a dry run, in the summary and the log.
+            let report = overlay.report(costUSD: r.snapshot.costUSD)
+            r.snapshot.summary = "Preview only, nothing was changed. " + summary
+            r.log.write("dry_run_report", ["lines": .array(report.map { .string($0) }),
+                                           "effects": .array(overlay.effects.map { .string($0.text) }),
+                                           "cost_usd": .double(r.snapshot.costUSD)])
+        } else {
+            r.log.write("effect_report", ["effects": .array(r.effects.map { .string($0.text) })])
+        }
         r.snapshot.state = .done(outcome)
         r.snapshot.receipt = makeReceipt(r, outcome: outcome)
         if outcome != .interrupted { r.snapshot.canResume = false }

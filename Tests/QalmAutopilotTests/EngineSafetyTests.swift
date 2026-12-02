@@ -12,7 +12,7 @@ import Testing
         await h.until("out of scope") { h.state(id) == .awaitingUser(.outOfScope) }
         let pending = h.snapshot(id)?.pending
         #expect(pending?.prompt.contains("Notes, which was not in the plan") == true)
-        #expect(pending?.choices == ["Allow once", "Stop"])
+        #expect(pending?.choices == ["Allow once", "Decline", "Stop"])
         h.engine.answer(.choice("Stop"), for: id)
         await h.until("stopped") { h.state(id) == .done(.stopped) }
         #expect(notes.runs == 0)
@@ -145,6 +145,26 @@ import Testing
         let id = await h.startApproved()
         await h.until("done") { h.state(id)?.isFinished == true }
         #expect(h.ax.presses.isEmpty)
+        #expect(resultText(toolResults(h.model.actRequests[2])[0]).contains("never sends"))
+    }
+
+    /// Phase 2 acceptance 4: sending exists only as `mail_send`; Mail's Send button stays refused
+    /// even at level 3 with a grant that covers sending email from Mail.
+    @Test func mailSendIsNeverPressedEvenUnderASendGrant() async {
+        let store = GrantStore()
+        store.save(AutonomyGrant(actionClass: .sendEmail, target: .app("com.apple.mail"), origin: "test"))
+        let h = Harness(model: TestModel([Turns.plan(apps: ["com.apple.mail"], effects: [.outward], tiers: [2]),
+                                          Turns.call("ax_press", ["app": "com.apple.mail", "node": 2]), Turns.finish()]),
+                        grants: store)
+        h.settings.set(.autopilotAutonomyLevel, .useGrants)
+        h.ax.add(app: "com.apple.mail", window: "Re: Monday", nodes: [
+            AXNode(id: 2, role: "AXButton", label: "Send", actions: ["AXPress"], isDefaultButton: true),
+        ])
+        let id = await h.startApproved()
+        await h.until("done") { h.state(id)?.isFinished == true }
+        #expect(h.ax.presses.isEmpty)
+        let used = h.log(id).filter { $0["type"]?.stringValue == "grant_used" }
+        #expect(used.isEmpty)
         #expect(resultText(toolResults(h.model.actRequests[2])[0]).contains("never sends"))
     }
 

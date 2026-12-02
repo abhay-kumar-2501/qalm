@@ -39,6 +39,8 @@ extension AutopilotEngine {
 
     /// Input keys that name recipients.
     static let recipientKeys: Set<String> = ["to", "cc", "bcc", "recipient", "recipients", "address", "addresses", "attendees"]
+    /// Tools whose `reply_to_message_id` makes the recipient the original sender (enforced by the tool).
+    static let replyTools: Set<String> = ["mail_send"]
 
     /// What a grant would have to cover for this call.
     func grantRequest(_ actionClass: ActionClass, toolName: String, input: JSON, apps: [String], paths: [URL]) -> GrantRequest {
@@ -62,22 +64,32 @@ extension AutopilotEngine {
             let date = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
             return date.map { now.timeIntervalSince($0) / 86_400 }
         }
+        let replyID = object["reply_to_message_id"]?.stringValue ?? ""
+        // A reply with copies goes beyond the original sender: it is not "reply to sender only".
+        let copies = ["cc", "bcc"].contains { !(object[$0]?.arrayValue ?? []).isEmpty }
         return GrantRequest(actionClass: actionClass, apps: apps, sites: Array(NSOrderedSet(array: sites)) as? [String] ?? sites,
                             paths: itemPaths, shortcut: toolName == "shortcuts_run" ? object["name"]?.stringValue : nil,
                             recipients: recipients, attachments: attachments, itemCount: max(1, itemPaths.count),
-                            ageDays: ages)
+                            ageDays: ages, replyToSender: Self.replyTools.contains(toolName) && !replyID.isEmpty && !copies)
     }
 
     /// The task's view for the grant check.
-    func grantContext(_ r: TaskRecord, input: JSON) -> GrantContext {
+    func grantContext(_ r: TaskRecord, input: JSON, rule: RuleOfTwo? = nil) -> GrantContext {
         let store = env.grants
         let now = env.now()
         let usesToday = Dictionary(uniqueKeysWithValues: store.grants.map { ($0.id, store.usesToday(id: $0.id, at: now)) })
-        let contacts = Set(env.settings.get(.autopilotPlaces).filter { $0.kind == .contact }.map { $0.target.lowercased() })
-        return GrantContext(autonomy: autonomy(r), taintedValues: r.taint.flagged(in: input),
-                            injectionConfirmed: r.injectionConfirmed, entry: r.submission.entry, ruleOfTwo: false,
+        let places = Set(env.settings.get(.autopilotPlaces).filter { $0.kind == .contact }.map { $0.target.lowercased() })
+        let cache = r.contactCache
+        return GrantContext(autonomy: overlayLevel(r), taintedValues: r.taint.flagged(in: input),
+                            injectionConfirmed: r.injectionConfirmed, entry: r.submission.entry, ruleOfTwo: rule?.holds ?? false,
+                            untrustedInfluence: rule?.untrustedInfluence ?? false,
                             itemsThisTask: r.grantItems, usesToday: { usesToday[$0] ?? 0 },
-                            isContact: { contacts.contains($0.lowercased()) }, now: now)
+                            isContact: { places.contains($0.lowercased()) || cache[$0.lowercased()] == true }, now: now)
+    }
+
+    /// The level grants are judged at: a dry run reports what its real run would do.
+    func overlayLevel(_ r: TaskRecord) -> AutonomyLevel {
+        r.overlay != nil ? reportingLevel(r) : autonomy(r)
     }
 
     /// Records one use of a grant: the store's count, the task, the audit log and the receipt.
@@ -173,6 +185,13 @@ extension AutopilotEngine {
 
     /// The receipt a finished task leaves (PRD 9.5).
     func makeReceipt(_ r: TaskRecord, outcome: AutopilotOutcome) -> AutopilotReceipt {
+        if let overlay = r.overlay {
+            // A dry run's receipt is its "what would happen" report (PRD 8.10).
+            let report = overlay.report(costUSD: r.snapshot.costUSD)
+            return AutopilotReceipt(done: ["Preview only: nothing was changed."] + report,
+                                    outward: overlay.effects.filter { $0.tool == "mail_send" }.map(\.text),
+                                    costUSD: r.snapshot.costUSD)
+        }
         let done = r.stepSummaries.keys.sorted().compactMap { r.stepSummaries[$0] }
         var notDone: [String] = []
         if let plan = r.plan {

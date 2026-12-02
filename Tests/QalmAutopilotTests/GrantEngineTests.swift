@@ -406,19 +406,21 @@ extension Harness {
 
     // MARK: Level 0 and level changes
 
-    @Test func levelZeroRefusesTheChangingCallWithTheSuggestMessage() async {
+    @Test func levelZeroIsADryRunThatSimulatesTheChangingCall() async {
         let r = GrantRig(level: .suggest) { files, _ in
             [Turns.plan(effects: [.destructive]), Turns.call("files_trash", ["paths": [.string(files[0].path)]]), Turns.finish()]
         }
         let id = await r.h.start()
         await r.h.until("done") { r.h.state(id)?.isFinished == true }
-        #expect(r.trash.runs == 0)
+        #expect(r.trash.runs == 0)                                   // nothing changed
         let result = toolResults(r.h.model.actRequests[2]).first ?? [:]
-        #expect(result["is_error"] == true)
-        #expect(resultText(result) == "Refused: \(PolicyGate.suggestRefusal)")
-        #expect(r.records(id, "ask").isEmpty)
+        #expect(result["is_error"] != true)
+        #expect(resultText(result).contains("Preview only"))
+        #expect(r.records(id, "ask").isEmpty)                        // a dry run never asks to change
         #expect(r.records(id, "grant_used").isEmpty)
-        #expect(r.h.notices.shown.last?.message == PolicyGate.suggestRefusal)
+        #expect(r.records(id, "dry_run_report").count == 1)
+        let report = r.records(id, "dry_run_report").first?["lines"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        #expect(report.first?.contains("would ask you first") == true)   // the Trash would ask at level 2
     }
 
     @Test func levelZeroStillRunsReads() async {

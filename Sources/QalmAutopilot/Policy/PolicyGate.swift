@@ -63,8 +63,9 @@ public struct PolicyDecision: Sendable, Equatable {
 
 /// The policy table. Pure, so every rule is unit-tested (10A.7 item 4).
 public enum PolicyGate {
-    /// What a level 0 task says when it reaches a changing call (dry run arrives in phase 2b).
-    public static let suggestRefusal = "This task runs at level 0, Suggest: Autopilot plans and reads but changes nothing. Previews of what would happen arrive in a later update. To let it act, choose another level on the plan card or in Settings > Autopilot > Autonomy."
+    /// What a level 0 task says when a changing call reaches the gate outside a dry run (the
+    /// engine runs level 0 tasks as dry runs, PRD 8.10, so this is a backstop).
+    public static let suggestRefusal = "This task runs at level 0, Suggest: Autopilot plans, reads and previews what would happen, but changes nothing. To let it act, choose another level on the plan card or in Settings > Autopilot > Autonomy."
 
     /// PolicyGate v3 (PRD 8.1, 8.2): the v2 table, then the autonomy level, then grants.
     ///
@@ -76,8 +77,38 @@ public enum PolicyGate {
     ///   class is grantable and no "when a grant does not apply" condition holds.
     public static func decide(_ call: PolicyCall, scope: AutopilotScope, access: AppAccessPolicy, autonomy: AutonomyLevel,
                               request: GrantRequest? = nil, grants: [AutonomyGrant] = [], context: GrantContext? = nil,
-                              vetoes: [any GrantVeto] = GrantMatcher.defaultVetoes,
+                              vetoes: [any GrantVeto] = GrantMatcher.defaultVetoes, ruleOfTwo: RuleOfTwo? = nil,
                               appName: (String) -> String = { $0 }) -> PolicyDecision {
+        let decision = grantDecision(call, scope: scope, access: access, autonomy: autonomy, request: request, grants: grants,
+                                     context: context, vetoes: vetoes, appName: appName)
+        return enforce(ruleOfTwo, on: decision, call: call, request: request)
+    }
+
+    /// The rule of two at the gate (PRD 8.5): a call that would run without asking but combines
+    /// untrusted influence, private data and an outward effect (or untrusted influence and a
+    /// destructive one) asks instead, showing why. A "reply to the original sender only" grant
+    /// is the one exception for outward calls.
+    public static func enforce(_ rule: RuleOfTwo?, on decision: PolicyDecision, call: PolicyCall,
+                               request: GrantRequest?) -> PolicyDecision {
+        guard let rule, let why = rule.reason(effect: call.effect) else { return decision }
+        switch decision.verdict {
+        case .allow:
+            if let grant = decision.grant, call.effect != .destructive, grant.constraints.rule == .replyToSender,
+               request?.replyToSender == true {
+                return decision
+            }
+            return PolicyDecision(verdict: .confirm(why),
+                                  grantSkipped: decision.grant.map { _ in ["the rule of two applies to this call"] } ?? decision.grantSkipped)
+        case .confirm(let reason):
+            return PolicyDecision(verdict: .confirm("\(reason) \(why)"), grant: nil, grantSkipped: decision.grantSkipped)
+        default:
+            return decision
+        }
+    }
+
+    static func grantDecision(_ call: PolicyCall, scope: AutopilotScope, access: AppAccessPolicy, autonomy: AutonomyLevel,
+                              request: GrantRequest?, grants: [AutonomyGrant], context: GrantContext?,
+                              vetoes: [any GrantVeto], appName: (String) -> String) -> PolicyDecision {
         let verdict = evaluate(call, scope: scope, access: access, autonomy: autonomy, appName: appName)
         guard case .confirm = verdict, autonomy == .useGrants, let request, let context,
               call.effect != .blocked, request.actionClass.isGrantable else {
