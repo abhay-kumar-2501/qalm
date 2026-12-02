@@ -121,7 +121,7 @@ final class ClipboardLike: RecordingFeature { override class var id: FeatureID {
     }
 
     @Test func sensorConsumersAreTheFeaturesThatHoldTheHub() {
-        #expect(FeatureRunner.sensorConsumers == [.island, .telemetry, .scale, .automations])
+        #expect(FeatureRunner.sensorConsumers == [.island, .telemetry, .scale, .automations, .control])
         #expect(!FeatureRunner.sensorConsumers.contains(.sensors))
     }
 
