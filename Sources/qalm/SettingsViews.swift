@@ -219,10 +219,8 @@ struct ClaudePane: View {
     let featureView: AnyView?
     @State private var model: String
 
-    private static let models: [(name: String, id: String)] = [
-        ("Claude Opus 5.5 (default)", "claude-opus-5-5"),
-        ("Claude Haiku 5.5 (faster)", "claude-haiku-5-5"),
-    ]
+    /// The chat models, from `ClaudeModel.chatModels` (no model id literals here).
+    private static let models: [(name: String, id: String)] = ClaudeModel.chatModels.map { ($0.settingsTitle, $0.rawValue) }
 
     init(env: ShellEnvironment, permissions: PermissionsModel, featureView: AnyView?) {
         self.env = env
@@ -301,6 +299,17 @@ struct AboutPane: View {
             NSWorkspace.shared.activateFileViewerSelecting([folder])
         } else {
             NSWorkspace.shared.open(folder.deletingLastPathComponent())
+        }
+    }
+}
+
+private extension ClaudeModel {
+    /// The Settings > Claude picker title.
+    var settingsTitle: String {
+        switch self {
+        case .opus: "Claude Opus 5.5 (default)"
+        case .haiku: "Claude Haiku 5.5 (faster)"
+        case .sonnet: "Claude Sonnet 5.5"
         }
     }
 }
