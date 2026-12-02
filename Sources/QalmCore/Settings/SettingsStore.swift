@@ -55,7 +55,7 @@ import Foundation
         } catch {
             if reportedBadKeys.insert(key.name).inserted {
                 unexpectedTypeLogCount += 1
-                log.error("Setting \(key.name) has an unexpected type; using the default", category: "settings")
+                log.error("Setting \(public: key.name) has an unexpected type; using the default", category: "settings")
             }
             return key.defaultValue
         }
@@ -66,7 +66,7 @@ import Foundation
         do {
             values[key.name] = try JSONValue.from(value)
         } catch {
-            log.error("Could not encode setting \(key.name)", category: "settings")
+            log.error("Could not encode setting \(public: key.name)", category: "settings")
             return
         }
         cache[key.name] = value
