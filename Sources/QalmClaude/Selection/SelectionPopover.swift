@@ -8,6 +8,30 @@ enum SelectionAction: Equatable, Sendable {
     case ask(String)
 
     static let quickActions: [SelectionAction] = [.explain, .rewrite, .summarize, .fixGrammar]
+
+    /// Quick action for a number key: 1 Explain, 2 Rewrite, 3 Summarize, 4 Fix grammar.
+    static func quickAction(forKey key: Character) -> SelectionAction? {
+        guard let digit = key.wholeNumberValue, (1...quickActions.count).contains(digit) else { return nil }
+        return quickActions[digit - 1]
+    }
+
+    /// The key that runs this quick action ("1" to "4"); nil for Ask.
+    var keyEquivalent: Character? {
+        Self.quickActions.firstIndex(of: self).flatMap { Character("\($0 + 1)") }
+    }
+
+    /// Rewrite and Fix grammar return a changed version of the text, so a word diff makes sense.
+    var offersChangeView: Bool { self == .rewrite || self == .fixGrammar }
+
+    var symbol: String {
+        switch self {
+        case .explain: return "text.magnifyingglass"
+        case .rewrite: return "pencil.and.outline"
+        case .summarize: return "list.bullet.rectangle"
+        case .fixGrammar: return "checkmark.seal"
+        case .ask: return "questionmark.bubble"
+        }
+    }
     /// Selections longer than this use the default model instead of Haiku.
     static let haikuCharacterLimit = 4_000
 
@@ -16,7 +40,7 @@ enum SelectionAction: Equatable, Sendable {
         case .explain: return "Explain"
         case .rewrite: return "Rewrite"
         case .summarize: return "Summarize"
-        case .fixGrammar: return "Fix Grammar"
+        case .fixGrammar: return "Fix grammar"
         case .ask: return "Ask…"
         }
     }
@@ -46,7 +70,9 @@ enum SelectionAction: Equatable, Sendable {
 @Observable @MainActor final class SelectionModel {
     enum Phase: Equatable { case choosing, unavailable(String), streaming, done, failed(String) }
 
-    var phase: Phase = .choosing
+    var phase: Phase = .choosing {
+        didSet { if phase != oldValue { onPhaseChange(phase) } }
+    }
     var preview = ""
     var result = ""
     var askText = ""
@@ -54,6 +80,16 @@ enum SelectionAction: Equatable, Sendable {
     var status: String?
     var offerClipboard = false
     var hasKey = true
+    /// The action that produced `result` (decides the change view and the Replace emphasis).
+    private(set) var lastAction: SelectionAction?
+    /// Token sums for the latest action (E7).
+    private(set) var usage = Usage()
+    /// Estimated cost of the latest action in US dollars.
+    private(set) var cost: Double = 0
+    /// The model the latest action ran on.
+    private(set) var modelUsed: ClaudeModel?
+    /// "Show changes" for Rewrite and Fix grammar.
+    var showsChanges = false
 
     @ObservationIgnored var selection: CapturedSelection?
     @ObservationIgnored private let client: AnthropicClient
@@ -61,6 +97,8 @@ enum SelectionAction: Equatable, Sendable {
     @ObservationIgnored private let defaultModel: () -> ClaudeModel
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored var closePanel: () -> Void = {}
+    /// The panel sets its frame once per phase change (never animated with the content).
+    @ObservationIgnored var onPhaseChange: (Phase) -> Void = { _ in }
     /// "Open in chat" (2.5): moves the selection into the chat panel as a quoted block.
     @ObservationIgnored var openInChat: (String) -> Void = { _ in }
     @ObservationIgnored private var focusedAtOpen: AXUIElement?
@@ -77,6 +115,7 @@ enum SelectionAction: Equatable, Sendable {
         status = nil
         isAsking = false
         askText = ""
+        resetRun()
         focusedAtOpen = SelectionReader.focusedElement()
         switch captured {
         case .success(let selection):
@@ -117,10 +156,11 @@ enum SelectionAction: Equatable, Sendable {
         status = nil
         phase = .streaming
         let model = action.model(selectionLength: selection.text.count, defaultModel: defaultModel())
+        resetRun()
+        lastAction = action
+        modelUsed = model
         let engine = ChatEngine(client: client, toolBox: nil, system: Prompts.selectionSystem)
-        engine.onEvent = { [weak self] event in
-            if case .textDelta(let text) = event { self?.result += text }
-        }
+        engine.onEvent = { [weak self] event in self?.handle(event) }
         task = Task { [weak self] in
             let outcome = await engine.send(userContent: action.userContent(selection: selection.text), model: model)
             guard let self, !Task.isCancelled else { return }
@@ -137,6 +177,40 @@ enum SelectionAction: Equatable, Sendable {
         }
     }
 
+    func handle(_ event: EngineEvent) {
+        switch event {
+        case .textDelta(let text):
+            result += text
+        case .usage(let requestUsage, let requestModel):
+            usage = usage.adding(requestUsage)
+            cost += context.settings.get(.autopilotPriceTable).cost(of: requestUsage, model: requestModel.rawValue)
+            modelUsed = requestModel
+        case .requestStarted, .toolStarted, .toolFinished:
+            break
+        }
+    }
+
+    private func resetRun() {
+        usage = Usage()
+        cost = 0
+        modelUsed = nil
+        lastAction = nil
+        showsChanges = false
+    }
+
+    /// Whether the change view applies: Rewrite or Fix grammar, finished, with a result.
+    var offersChangeView: Bool {
+        guard phase == .done, !result.isEmpty, let lastAction else { return false }
+        return lastAction.offersChangeView
+    }
+
+    /// "Haiku · $0.0004" once usage arrived.
+    var costCaption: String? {
+        guard let modelUsed, usage != Usage() else { return nil }
+        let amount = cost > 0 && cost < 0.00005 ? "< $0.0001" : String(format: "$%.4f", cost)
+        return "\(modelUsed.displayName) · \(amount)"
+    }
+
     func stop() {
         task?.cancel()
         task = nil
@@ -146,6 +220,11 @@ enum SelectionAction: Equatable, Sendable {
     func copy() {
         PasteboardWriter.write(result, guard: context.pasteboardGuard)
         status = "Copied."
+    }
+
+    /// Copies any text (code blocks in the result), marked as qalm's own write.
+    func copy(text: String) {
+        PasteboardWriter.write(text, guard: context.pasteboardGuard)
     }
 
     func replace() {
