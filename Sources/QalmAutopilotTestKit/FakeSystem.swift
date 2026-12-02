@@ -175,17 +175,23 @@ public final class FakeAXTree: AXDriving {
         }
     }
 
-    public func press(app: String, node: Int) async throws {
+    public func press(app: String, node: Int, expecting: AXControlFingerprint?) async throws {
         try state.withLock { s in
-            guard s.apps[app]?.nodes[node] != nil else { throw AXDriverError.staleNode(node) }
+            guard let n = s.apps[app]?.nodes[node] else {
+                throw expecting == nil ? AXDriverError.staleNode(node) : AXDriverError.targetChanged(node)
+            }
+            if let expecting, AXControlFingerprint(n) != expecting { throw AXDriverError.targetChanged(node) }
             s.presses.append("\(app)#\(node)")
         }
         apply("\(app)#\(node)", app: app)
     }
 
-    public func setValue(app: String, node: Int, text: String) async throws {
+    public func setValue(app: String, node: Int, text: String, expecting: AXControlFingerprint?) async throws {
         try state.withLock { s in
-            guard s.apps[app]?.nodes[node] != nil else { throw AXDriverError.staleNode(node) }
+            guard let n = s.apps[app]?.nodes[node] else {
+                throw expecting == nil ? AXDriverError.staleNode(node) : AXDriverError.targetChanged(node)
+            }
+            if let expecting, AXControlFingerprint(n) != expecting { throw AXDriverError.targetChanged(node) }
             s.apps[app]?.nodes[node]?.value = text
             s.values.append("\(app)#\(node)=\(text)")
         }

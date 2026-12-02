@@ -231,6 +231,8 @@ extension AutopilotEngine {
                 if effect.needsConfirmation {
                     r.receiptOutward.append("Confirmed by you: \(describe)")
                 }
+                // The confirmed action stays bound to the control shown (`ToolPreparation.binding`).
+                prep?.confirmedByUser = true
                 decided = true
             }
         }
@@ -258,7 +260,7 @@ extension AutopilotEngine {
         guard !r.stopped else { return EngineToolResult(output: .error("Stopped.")) }
         advanceStep(r, apps: ready.apps, tier: ready.tool.tier, activity: ready.describe)
         if let engineTool = ready.engineTool {
-            return await engineTool.execute(input: ready.input, state: r.toolState)
+            return await engineTool.execute(input: ready.input, prep: ready.prep, state: r.toolState)
         }
         let context = AutopilotToolCallContext(taskID: r.id, scope: ready.scope, journal: r.journal, originApp: r.originApp)
         return EngineToolResult(output: await ready.tool.run(input: ready.input, scope: context))
@@ -599,6 +601,7 @@ extension AutopilotEngine {
 
     /// What the step verifier sees: a fresh AX snapshot of the step's app where one can be read,
     /// else what the step's changing calls returned, and the values it wrote (untrusted either way).
+    /// The snapshot only adds refs (`AXRefSession`): the actor's refs keep naming the same elements.
     private func stepMaterial(_ r: TaskRecord, _ convo: StepConversation, refresh: Bool, app: String?) async -> String {
         if refresh, let app, let snap = try? await env.ax.snapshot(app: app, window: nil) { return AuditLog.truncated(snap.text) }
         var parts = convo.material

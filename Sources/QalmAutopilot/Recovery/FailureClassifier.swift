@@ -56,7 +56,7 @@ enum FailureClassifier {
         let t = text.lowercased()
         if t.hasPrefix("refused:") || t.contains("outside the folders") || t.contains("not in the plan") { return .policyBlock }
         if ["not in the latest snapshot", "no pressable element", "no enabled menu item", "matched nothing",
-            "no element", "no matching window"].contains(where: t.contains) { return .groundingMiss }
+            "no element", "no matching window", "the control changed"].contains(where: t.contains) { return .groundingMiss }
         if ["timed out", "timeout", "not responding", "temporarily unavailable", "try again later", "is busy",
             "not yet present", "not ready"].contains(where: t.contains) { return .transient }
         if ["sign in", "signin", "password", "captcha", "two-factor", "verification code", "permission dialog"].contains(where: t.contains) {
