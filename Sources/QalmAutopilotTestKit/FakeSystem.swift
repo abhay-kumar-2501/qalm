@@ -173,7 +173,7 @@ public final class FakeAXTree: AXDriving {
             let sheet = a.nodes.values.filter { $0.role == "AXSheet" && $0.depth < n.depth }.max { $0.depth < $1.depth }
             return AXTargetDetails(info: AXTargetInfo(appBundleID: app, role: n.role, subrole: n.subrole, label: n.label,
                                                       identifier: n.identifier, windowTitle: a.window, isDefaultButton: n.isDefaultButton,
-                                                      container: sheet.map { AXContainer(role: $0.role, label: $0.label) }),
+                                                      container: sheet.map { AXContainer(role: $0.role, label: $0.label, identifier: $0.identifier, subrole: $0.subrole) }),
                                    node: n, windowFrame: CGRect(x: 0, y: 0, width: 800, height: 600))
         }
     }

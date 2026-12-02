@@ -189,9 +189,12 @@ public actor LiveAXDriver: AXDriving {
             let subrole = string(parent, kAXSubroleAttribute) ?? ""
             let isDialog = role == (kAXWindowRole as String) && (subrole == "AXDialog" || subrole == "AXSystemDialog")
             if role == (kAXSheetRole as String) || isDialog {
-                let label = string(parent, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : $0 }
-                    ?? string(parent, kAXDescriptionAttribute) ?? ""
-                return AXContainer(role: role == (kAXSheetRole as String) ? "AXSheet" : "AXDialog", label: label)
+                let title = string(parent, kAXTitleAttribute) ?? ""
+                let description = string(parent, kAXDescriptionAttribute) ?? ""
+                let identifier = string(parent, kAXIdentifierAttribute)
+                let label = title.isEmpty ? description : title
+                let kind = role == (kAXSheetRole as String) ? "AXSheet" : "AXDialog"
+                return AXContainer(role: kind, label: label, identifier: identifier, subrole: subrole.isEmpty ? nil : subrole)
             }
             current = parent
         }

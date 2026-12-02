@@ -23,13 +23,18 @@ public enum Commitments {
         public var isTrustedAddress: @Sendable (String) -> Bool
         /// Addresses of the contacts a name the user typed refers to.
         public var addressesForName: @Sendable (String) -> [String]
+        /// True when a short value is whole words of the user's text ("Sam"); a name pins only
+        /// with this and a contact behind it.
+        public var isUserWord: @Sendable (String) -> Bool
 
         public init(isUserText: @escaping @Sendable (String) -> Bool,
                     isTrustedAddress: @escaping @Sendable (String) -> Bool = { _ in false },
-                    addressesForName: @escaping @Sendable (String) -> [String] = { _ in [] }) {
+                    addressesForName: @escaping @Sendable (String) -> [String] = { _ in [] },
+                    isUserWord: @escaping @Sendable (String) -> Bool = { _ in false }) {
             self.isUserText = isUserText
             self.isTrustedAddress = isTrustedAddress
             self.addressesForName = addressesForName
+            self.isUserWord = isUserWord
         }
     }
 
@@ -42,14 +47,19 @@ public enum Commitments {
         var dropped: [String] = []
         pinned.recipients = proposed.recipients.filter { r in
             let ok = trust.isUserText(r) || (r.contains("@") && trust.isTrustedAddress(r.lowercased()))
+                || (!r.contains("@") && trust.isUserWord(r) && !trust.addressesForName(r).isEmpty)
             if !ok { dropped.append("recipient \(r)") }
             return ok
         }
-        pinned.sites = proposed.sites.filter { site in
-            let ok = trust.isUserText(site) || trust.isUserText(site.split(separator: ".").first.map(String.init) ?? site)
+        // A site pins as its registrable domain, and only when the user named that domain or
+        // its own label: "amazon" pins amazon.com or amazon.co.uk, never amazon.evil.ru.
+        pinned.sites = Set(proposed.sites.compactMap { site -> String? in
+            let domain = Domains.registrable(site)
+            let label = Domains.label(ofRegistrable: domain)
+            let ok = trust.isUserText(domain) || (!label.isEmpty && trust.isUserText(label))
             if !ok { dropped.append("site \(site)") }
-            return ok
-        }
+            return ok ? domain : nil
+        })
         if let rule = proposed.recipientRule, RecipientPredicate(rawValue: rule) == nil {
             pinned.recipientRule = nil
             dropped.append("recipient rule \(rule)")
@@ -147,7 +157,7 @@ public enum Commitments {
             out.append(Widening(line: "New recipient: \(r)", provenance: source.map { "from \($0)" } ?? "not in your words",
                                 tainted: source != nil))
         }
-        for site in request.sites where !pinned.sites.contains(where: { site == $0 || site.hasSuffix("." + $0) }) {
+        for site in request.sites where !pinned.sites.contains(Domains.registrable(site)) {
             let source = provenance(site)
             out.append(Widening(line: "New site: \(site)", provenance: source.map { "from \($0)" }, tainted: source != nil))
         }
@@ -178,5 +188,44 @@ public enum Commitments {
 
     static func stepKey(_ step: AutopilotPlanStep) -> String {
         "\(step.effect.rawValue)|\(step.actionClass?.rawValue ?? "")|\(step.app ?? "")"
+    }
+}
+
+/// Registrable domains (eTLD+1) for site pinning. A small built-in list of multi-label public
+/// suffixes, not the full Public Suffix List: a suffix it does not know (say `com.ar`) is taken
+/// as one label, so `shop.com.ar` and `evil.com.ar` would both read as `com.ar`. That errs
+/// strict for pinning (both collapse to one domain the user must have named, `com.ar`, which a
+/// user rarely types), never toward accepting a lookalike under a known site.
+public enum Domains {
+    /// Multi-label public suffixes and shared hosting zones whose subdomains belong to
+    /// different owners.
+    public static let multiLabelSuffixes: Set<String> = [
+        "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "ltd.uk", "plc.uk",
+        "com.au", "net.au", "org.au", "edu.au", "gov.au", "co.nz", "org.nz",
+        "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "co.kr", "or.kr",
+        "com.br", "com.mx", "com.ar", "com.co", "com.tr", "com.cn", "com.hk", "com.sg", "com.tw",
+        "co.in", "net.in", "org.in", "co.za", "co.il", "com.pl", "co.id", "com.my",
+        "github.io", "gitlab.io", "herokuapp.com", "blogspot.com", "netlify.app", "vercel.app",
+        "pages.dev", "web.app", "firebaseapp.com", "azurewebsites.net", "cloudfront.net",
+        "s3.amazonaws.com", "appspot.com",
+    ]
+
+    /// The registrable domain of a host or URL ("www.shop.amazon.co.uk" → "amazon.co.uk").
+    public static func registrable(_ raw: String) -> String {
+        var host = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if let url = URL(string: host), let h = url.host { host = h }
+        host = host.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let labels = host.split(separator: ".").map(String.init)
+        guard labels.count > 2, !labels.allSatisfy({ $0.allSatisfy(\.isNumber) }) else { return host }
+        let lastTwo = labels.suffix(2).joined(separator: ".")
+        let lastThree = labels.suffix(3).joined(separator: ".")
+        if multiLabelSuffixes.contains(lastThree) { return labels.suffix(min(4, labels.count)).joined(separator: ".") }
+        if multiLabelSuffixes.contains(lastTwo) { return lastThree }
+        return lastTwo
+    }
+
+    /// The owner's label of a registrable domain ("amazon.co.uk" → "amazon").
+    public static func label(ofRegistrable domain: String) -> String {
+        String(domain.split(separator: ".").first ?? "")
     }
 }

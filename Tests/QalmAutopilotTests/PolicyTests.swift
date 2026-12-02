@@ -192,7 +192,7 @@ import Testing
         #expect(c.reason.contains("default button"))
     }
 
-    func saveSheet(_ label: String = "Save", app: String = "com.apple.Preview", sheet: AXContainer? = AXContainer(role: "AXSheet", label: "Export"),
+    func saveSheet(_ label: String = "Save", app: String = "com.apple.Preview", sheet: AXContainer? = AXContainer(role: "AXSheet", label: "Export", identifier: "save-panel"),
                    isDefault: Bool = true) -> AXTargetInfo {
         AXTargetInfo(appBundleID: app, role: "AXButton", label: label, windowTitle: "W", isDefaultButton: isDefault, container: sheet)
     }
@@ -219,6 +219,10 @@ import Testing
         #expect(AXClassifier.classify(saveSheet("Continue")).effect == .outward)
         #expect(AXClassifier.classify(saveSheet("Save")).actionClass == .writeOverwrite)
         #expect(AXClassifier.classify(saveSheet("Replace")).actionClass == nil)
+        // Review fix: a sheet the system does not mark as a save panel stays outward, label or not.
+        #expect(AXClassifier.classify(saveSheet(sheet: AXContainer(role: "AXSheet", label: ""))).effect == .outward)
+        #expect(AXClassifier.classify(saveSheet(sheet: AXContainer(role: "AXSheet", label: "Save"))).effect == .outward)
+        #expect(AXClassifier.classify(saveSheet(sheet: AXContainer(role: "AXSheet", label: "", subrole: "NSSavePanel"))).effect == .localReversible)
     }
 
     @Test func mailAndMessagesKeepTheirSendRefusal() {

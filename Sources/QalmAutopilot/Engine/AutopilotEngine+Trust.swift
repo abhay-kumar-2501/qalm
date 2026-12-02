@@ -50,7 +50,8 @@ extension AutopilotEngine {
         return Commitments.Trust(
             isUserText: { taint.isUserText($0) },
             isTrustedAddress: { a in cache[a.lowercased()] == true || places.contains(a.lowercased()) || listed.contains(a.lowercased()) },
-            addressesForName: { names[$0.lowercased()] ?? [] })
+            addressesForName: { names[$0.lowercased()] ?? [] },
+            isUserWord: { taint.isUserWord($0) })
     }
 
     /// Looks up addresses in the contacts store once per task.
@@ -104,9 +105,17 @@ extension AutopilotEngine {
 
     // MARK: - Labels and the rule of two (PRD 8.5)
 
-    func argumentLabels(_ r: TaskRecord, input: JSON) -> [String: Set<TaintLabel>] {
+    /// The call's argument labels. An engine tool (an Accessibility press, a screenshot click)
+    /// acts on whatever the window shows, which its arguments do not describe: once the task is
+    /// tainted, its outward or destructive calls always carry `untrusted:model`, whatever the
+    /// arguments say (an `app: "Safari"` the user typed must not clear a Submit press).
+    func argumentLabels(_ r: TaskRecord, input: JSON, engineTool: Bool = false, effect: ToolEffect = .read) -> [String: Set<TaintLabel>] {
         let trust = trust(r)
-        return r.taint.argumentLabels(in: input, isTrusted: { trust.isTrustedAddress($0) })
+        var labels = r.taint.argumentLabels(in: input, isTrusted: { trust.isTrustedAddress($0) })
+        if engineTool, r.taint.isTainted, effect >= .destructive, effect != .blocked {
+            labels["(target)", default: []].insert(TaintLabel(kind: .untrusted, source: "model"))
+        }
+        return labels
     }
 
     // MARK: - Quarantined reader (PRD 8.5)

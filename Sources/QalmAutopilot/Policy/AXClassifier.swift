@@ -5,10 +5,15 @@ import QalmCore
 public struct AXContainer: Sendable, Equatable {
     public var role: String
     public var label: String
+    /// The container's `AXIdentifier` / subrole: an `NSSavePanel` sheet says "save-panel".
+    public var identifier: String?
+    public var subrole: String?
 
-    public init(role: String, label: String = "") {
+    public init(role: String, label: String = "", identifier: String? = nil, subrole: String? = nil) {
         self.role = role
         self.label = label
+        self.identifier = identifier
+        self.subrole = subrole
     }
 }
 
@@ -163,12 +168,12 @@ public enum AXClassifier {
         saveWords.contains(normalise(stripEllipsis(label)))
     }
 
-    /// A sheet is a save or export panel when its label names saving, or has no label of its own
-    /// to say otherwise (the Save button alone is then the evidence).
+    /// A sheet is a save or export panel only when the system says so: `NSSavePanel`'s
+    /// identifier ("save-panel") or subrole. A label alone (or none) is not evidence: an
+    /// app-drawn sheet with a "Save" button could submit anything, so it stays outward.
     static func looksLikeSavePanel(_ sheet: AXContainer) -> Bool {
-        let label = normalise(sheet.label)
-        return label.trimmingCharacters(in: .whitespaces).isEmpty || firstMatch(in: label, of: savePanelWords) != nil
-            || isSaveLabel(label)
+        let marks = [sheet.identifier, sheet.subrole].compactMap { $0?.lowercased() }
+        return marks.contains { $0.contains("save-panel") || $0.contains("savepanel") || $0.contains("nssavepanel") }
     }
 
     static func classifyMenu(_ path: [String], target: AXTargetInfo) -> AXClassification {

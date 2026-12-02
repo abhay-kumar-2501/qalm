@@ -12,7 +12,7 @@
         "menus": [
           [
             "File",
-            "Export…"
+            "Export\u2026"
           ]
         ],
         "nodes": [
@@ -25,12 +25,13 @@
         ],
         "reactions": [
           {
-            "on": "com.apple.Preview>File > Export…",
+            "on": "com.apple.Preview>File > Export\u2026",
             "addNodes": [
               {
                 "id": 2,
                 "role": "AXSheet",
-                "label": "Export"
+                "label": "Export",
+                "identifier": "save-panel"
               },
               {
                 "id": 3,

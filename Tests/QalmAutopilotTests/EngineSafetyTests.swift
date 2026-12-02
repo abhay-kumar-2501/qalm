@@ -398,3 +398,30 @@ import Testing
         #expect(shortcut.runs == 0)
     }
 }
+
+/// Review fixes for phase 2b.
+@MainActor @Suite(.timeLimit(.minutes(5))) struct TrustReviewEngineTests {
+    /// Once the task is tainted, an Accessibility press that submits carries `untrusted:model`
+    /// whatever its arguments say, so a private, tainted task cannot submit under a grant.
+    @Test func aTaintedTaskCannotSubmitThroughAccessibilityUnderAGrant() async {
+        let store = GrantStore()
+        store.save(AutonomyGrant(actionClass: .submitForm, target: .app("com.apple.Safari"), origin: "test"))
+        let read = FakeTool("page_read") { _ in AutopilotToolOutput(content: "Your order is ready.", untrusted: true, source: "mail: Order") }
+        let h = Harness(model: TestModel([
+            Turns.plan(apps: [nil, "com.apple.Safari"], effects: [.read, .outward], tiers: [1, 2], toolsets: ["system", "ax"],
+                       classes: ["read.local", "submit.form"], maxOutward: 1),
+            Turns.call("page_read"), Turns.done(),
+            Turns.call("ax_press", ["app": "Safari", "node": 2]), Turns.finish()]),
+                        tools: [read], grants: store)
+        h.settings.set(.autopilotAutonomyLevel, .useGrants)
+        h.ax.add(app: "com.apple.Safari", window: "Checkout", nodes: [
+            AXNode(id: 2, role: "AXButton", label: "Submit", actions: ["AXPress"]),
+        ])
+        let id = await h.startApproved()
+        await h.until("asks") { h.state(id) == .awaitingUser(.confirmation) }
+        #expect(h.ax.presses.isEmpty)
+        let used = h.log(id).filter { $0["type"]?.stringValue == "grant_used" }
+        #expect(used.isEmpty)
+        h.engine.stop(id)
+    }
+}

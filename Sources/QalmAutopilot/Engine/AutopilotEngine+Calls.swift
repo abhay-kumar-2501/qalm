@@ -36,6 +36,9 @@ extension AutopilotEngine {
         var note: String?
         /// `dryRun(input:)`, taken before the call runs (PRD 8.10 report).
         var effectText = ""
+        /// The class the gate judged; a call whose class changed by execution (a file that
+        /// appeared after a "Create" card) does not run.
+        var actionClass: ActionClass?
     }
 
     enum Prepared {
@@ -130,7 +133,7 @@ extension AutopilotEngine {
         let grantRequest = grantRequest(actionClass, toolName: call.name, input: input, apps: apps, paths: paths)
         // Taint labels on every argument and the rule of two (PRD 8.5).
         if !grantRequest.recipients.isEmpty { await refreshContacts(r, addresses: grantRequest.recipients) }
-        let labels = argumentLabels(r, input: input)
+        let labels = argumentLabels(r, input: input, engineTool: engineTool != nil, effect: effect)
         let rule = RuleOfTwo.evaluate(effect: effect, labels: labels, taskReadPrivateData: r.taint.hasReadPrivateData,
                                       shipsFiles: !grantRequest.attachments.isEmpty)
         func decide() -> PolicyDecision {
@@ -190,6 +193,8 @@ extension AutopilotEngine {
             }
             let note = widenings.isEmpty ? dryRunNote(verdict, grant: decision.grant)
                 : "would ask you first: \(widenings.map(\.text).joined(separator: "; "))"
+            // Count it, so a later outward call past the plan's limit shows as a widening too.
+            if effect == .outward { r.outwardCount += 1 }
             return .ready(ReadyCall(call: call, input: input, tool: tool, engineTool: engineTool, effect: effect,
                                     describe: describe, apps: apps, prep: prep, scope: plan.scope, simulate: true, note: note,
                                     effectText: tool.dryRun(input: input)))
@@ -334,8 +339,11 @@ extension AutopilotEngine {
             ?? (prep?.confirmedByUser == true ? "asked you first" : nil)
         return .ready(ReadyCall(call: call, input: input, tool: tool, engineTool: engineTool, effect: effect,
                                 describe: describe, apps: apps, prep: prep, scope: plan.scope, note: note,
-                                effectText: tool.dryRun(input: input)))
+                                effectText: tool.dryRun(input: input), actionClass: engineTool == nil ? tool.actionClass(for: input) : nil))
     }
+
+    /// Engine tools settle their class from the live target, not from `actionClass(for:)`.
+    func engineToolClassStable(_ ready: ReadyCall) -> Bool { ready.engineTool == nil }
 
     static func labelsJSON(_ labels: [String: Set<TaintLabel>]) -> JSON {
         .object(labels.mapValues { set in
@@ -353,6 +361,11 @@ extension AutopilotEngine {
         }
         if let engineTool = ready.engineTool {
             return await engineTool.execute(input: ready.input, prep: ready.prep, state: r.toolState)
+        }
+        // The class must still be the one the user (or the gate) approved.
+        if let approved = ready.actionClass, engineToolClassStable(ready), let now = ready.tool.actionClass(for: ready.input),
+           now != approved {
+            return EngineToolResult(output: .error("Not run: \(ready.describe) changed since it was approved (now \(now.rawValue), was \(approved.rawValue)); for example the file appeared meanwhile. Nothing was changed. Call it again to be asked anew."))
         }
         let context = AutopilotToolCallContext(taskID: r.id, scope: ready.scope, journal: r.journal, originApp: r.originApp,
                                                isDryRun: r.overlay != nil, taskFolder: r.log.directory)

@@ -77,10 +77,25 @@ public struct TaintTracker: Sendable {
         return !(s.hasPrefix("safari") || s.hasPrefix("web") || s.hasPrefix("page") || s.hasPrefix("http"))
     }
 
-    /// True when `text` is (normalised) part of what the user typed or chose.
+    /// Values shorter than this never count as the user's words ("a", "yes", "app" appear in
+    /// almost any instruction).
+    public static let minimumUserTextLength = 4
+
+    /// True when `text` is (normalised) a run of whole words of what the user typed or chose, at
+    /// least `minimumUserTextLength` characters long. "amazon" in "order from amazon" counts;
+    /// "zon", or "am" inside "amazon", does not.
     public func isUserText(_ text: String) -> Bool {
         let n = Self.normalised(text)
-        return !n.isEmpty && Self.normalised(trustedText).contains(n)
+        guard n.count >= Self.minimumUserTextLength else { return false }
+        return (" " + Self.normalised(trustedText) + " ").contains(" " + n + " ")
+    }
+
+    /// True when `text` is whole words of the user's text, however short ("Sam"). Only for
+    /// names that a trusted store must also vouch for (pinning a recipient by name).
+    public func isUserWord(_ text: String) -> Bool {
+        let n = Self.normalised(text)
+        guard n.count >= 2 else { return false }
+        return (" " + Self.normalised(trustedText) + " ").contains(" " + n + " ")
     }
 
     // MARK: Argument labels (PRD 8.5)
