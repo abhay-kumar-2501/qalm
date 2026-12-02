@@ -1,5 +1,7 @@
 # Contributing
 
+How PRs are sized, built, tested, reviewed and merged is in [docs/ENGINEERING.md](docs/ENGINEERING.md).
+
 ## Workflow
 
 - Never push to `main`. Every change goes through a pull request with green CI.
@@ -12,12 +14,10 @@
 ## Before you open a PR
 
 ```sh
-scripts/test.sh                                  # tests
-swift build -c release -Xswiftc -warnings-as-errors   # CI builds with warnings as errors
-scripts/build-app.sh                             # produces build/qalm.app
+taskpolicy -b scripts/test.sh --filter <SuiteName>   # targeted tests, shared build folder
 ```
 
-CI runs the same steps on a macOS runner. Tests must not touch the real Keychain, the user's pasteboard or system settings; use fakes. A test that truly cannot run on a headless runner gets an explicit runtime skip when the `CI` environment variable is set. Do not delete tests to get green.
+CI runs the full suite, a release build with warnings as errors and `scripts/build-app.sh`; see [docs/ENGINEERING.md](docs/ENGINEERING.md#builds-and-tests). Tests must not touch the real Keychain, the user's pasteboard or system settings; use fakes. A test that truly cannot run on a headless runner gets an explicit runtime skip when the `CI` environment variable is set. Do not delete tests to get green.
 
 ## Secrets
 
