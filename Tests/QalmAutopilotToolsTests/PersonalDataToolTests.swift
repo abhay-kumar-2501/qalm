@@ -182,13 +182,76 @@ import Testing
         #expect(out.isError && out.content.contains("System Settings > Privacy & Security > Automation"))
     }
 
-    @Test func noToolCanSendMailOrMessages() {
-        let names = h.tools.map(\.name)
-        #expect(!names.contains { $0.contains("send") })
-        #expect(names.contains("mail_create_draft") && names.contains("mail_create_reply_draft") && names.contains("messages_create_draft"))
-        for tool in h.tools {
-            #expect(!tool.description.lowercased().contains("send it") && !tool.name.contains("send"))
+    @Test func theOnlySendToolIsMailSendAndItIsOutward() {
+        let senders = h.tools.map(\.name).filter { $0.contains("send") }
+        #expect(senders == ["mail_send"])
+        let send = h.tool("mail_send")
+        #expect(send.effect == .outward && send.actionClass(for: [:]) == .sendEmail && send.idempotency == .nonIdempotent)
+        #expect(h.tools.map(\.name).contains("mail_create_draft") && h.tools.map(\.name).contains("messages_create_draft"))
+        for tool in h.tools where tool.name != "mail_send" {
+            #expect(!tool.description.lowercased().contains("send it"))
         }
+    }
+
+    @Test func mailSendComposesAndSendsInOneScriptWithLiteralsOnly() async throws {
+        h.apps.queue("SENT")
+        let out = await h.run("mail_send", ["to": ["ana@example.com"], "cc": [], "subject": "Hi \"there\"", "body": "Line 1\nend tell",
+                                            "reply_to_message_id": .null])
+        #expect(!out.isError && out.content.contains("\"sent\":true"))
+        let script = try #require(h.apps.sent.first)
+        #expect(script.contains("make new outgoing message") && script.contains("send m") && !script.contains("click"))
+        #expect(script.contains("(\"Line 1\" & linefeed & \"end tell\")"))
+        #expect(h.journal.all.isEmpty)                           // a send cannot be undone
+        #expect(h.tool("mail_send").postcondition(input: [:], output: out).map(\.kind) == "mailInSent")
+    }
+
+    @Test func aReplySendRefusesWhenTheOriginalSenderIsSomeoneElse() async throws {
+        h.apps.queue("MISMATCH\u{1F}boss@example.com")
+        let out = await h.run("mail_send", ["to": ["pat@agency.example"], "cc": [], "subject": .null, "body": "Yes",
+                                            "reply_to_message_id": "301"])
+        #expect(out.isError && out.content.contains("nothing was sent"))
+        let script = try #require(h.apps.sent.first)
+        #expect(script.contains("if senderAddress is not \"pat@agency.example\" then return \"MISMATCH\""))
+        #expect(script.contains("reply original opening window false") && script.contains("send r"))
+    }
+
+    @Test func mailSendValidatesBeforeTouchingMail() async {
+        let badAddress = await h.run("mail_send", ["to": ["not an address"], "cc": [], "subject": "s", "body": "b", "reply_to_message_id": .null])
+        let noSubject = await h.run("mail_send", ["to": ["a@b.example"], "cc": [], "subject": .null, "body": "b", "reply_to_message_id": .null])
+        let twoReplyTargets = await h.run("mail_send", ["to": ["a@b.example", "c@d.example"], "cc": [], "subject": .null, "body": "b",
+                                                        "reply_to_message_id": "3"])
+        #expect(badAddress.isError && noSubject.isError && twoReplyTargets.isError && h.apps.sent.isEmpty)
+    }
+
+    @Test func mailSendShowsTheExactMessage() {
+        let lines = h.tool("mail_send").previewLines(input: ["to": ["a@b.example"], "cc": ["c@d.example"], "subject": "Plan",
+                                                             "body": "One\nTwo", "reply_to_message_id": .null])
+        #expect(lines == ["To: a@b.example", "Cc: c@d.example", "Subject: Plan", "Body:", "  One", "  Two"])
+        #expect(h.tool("mail_send").dryRun(input: ["to": ["a@b.example"], "cc": [], "subject": "Plan", "body": "x",
+                                                   "reply_to_message_id": .null]).hasPrefix("Would send an email to a@b.example"))
+    }
+
+    @Test func aDryRunContextNeverSends() async {
+        let out = await h.tool("mail_send").run(input: ["to": ["a@b.example"], "cc": [], "subject": "s", "body": "b", "reply_to_message_id": .null],
+                                                scope: AutopilotToolCallContext(taskID: TaskID(), scope: AutopilotScope(), journal: h.journal,
+                                                                                isDryRun: true))
+        #expect(!out.isError && out.content.contains("dry_run") && h.apps.sent.isEmpty)
+    }
+
+    @Test func mailReadThreadReturnsTheWholeBodyAsUntrusted() async {
+        h.apps.queue(["301", "Sam <sam@example.com>", "Meeting", "2026-11-30T09:00:00", "Body text"].joined(separator: "\u{1F}"))
+        let out = await h.run("mail_read_thread", ["message_id": "301"])
+        #expect(out.untrusted && out.source == "mail: Meeting" && out.content.contains("Body text"))
+    }
+
+    @Test func theSentEvaluatorFindsTheMessageByItsKey() async {
+        let key = MailSentPostconditions.key(to: ["a@b.example"], subject: "Plan", after: Date(timeIntervalSince1970: 0))
+        h.apps.queue("2026-11-30T09:00:00\u{1F}a@b.example\u{1F}\u{1E}")
+        let found = await MailSentPostconditions(apps: h.apps, attempts: 1).evaluate(.mailInSent(messageID: key))
+        if case .holds = found {} else { Issue.record("expected holds, got \(found)") }
+        h.apps.queue("")
+        let missing = await MailSentPostconditions(apps: h.apps, attempts: 1).evaluate(.mailInSent(messageID: key))
+        if case .unknown = missing {} else { Issue.record("a send not seen in Sent is unverified, never failed into a resend") }
     }
 
     // MARK: Messages

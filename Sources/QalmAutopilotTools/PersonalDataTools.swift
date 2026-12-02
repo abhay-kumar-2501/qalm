@@ -114,6 +114,13 @@ public struct ContactInfo: Sendable, Equatable {
 
 public protocol ContactsLooking: Sendable {
     func find(name: String) async throws -> [ContactInfo]
+    /// Contacts with this email address. Never asks for access (the trusted store, PRD 8.5);
+    /// default: none.
+    func find(email: String) async throws -> [ContactInfo]
+}
+
+public extension ContactsLooking {
+    func find(email: String) async throws -> [ContactInfo] { [] }
 }
 
 // MARK: Live EventKit
@@ -269,6 +276,23 @@ public struct SystemContacts: ContactsLooking {
         let contacts = try store.unifiedContacts(matching: CNContact.predicateForContacts(matchingName: name), keysToFetch: keys)
         return contacts.prefix(10).map {
             ContactInfo(name: CNContactFormatter.string(from: $0, style: .fullName) ?? name,
+                        emails: $0.emailAddresses.map { $0.value as String })
+        }
+    }
+
+    /// Only when access was already granted: the trusted-store check never prompts.
+    public func find(email: String) async throws -> [ContactInfo] {
+        guard await isEnabled() else { return [] }
+        switch CNContactStore.authorizationStatus(for: .contacts) {
+        case .authorized, .limited: break
+        default: return []
+        }
+        let keys: [CNKeyDescriptor] = [CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
+                                       CNContactEmailAddressesKey as CNKeyDescriptor]
+        let contacts = try CNContactStore().unifiedContacts(matching: CNContact.predicateForContacts(matchingEmailAddress: email),
+                                                            keysToFetch: keys)
+        return contacts.prefix(10).map {
+            ContactInfo(name: CNContactFormatter.string(from: $0, style: .fullName) ?? email,
                         emails: $0.emailAddresses.map { $0.value as String })
         }
     }

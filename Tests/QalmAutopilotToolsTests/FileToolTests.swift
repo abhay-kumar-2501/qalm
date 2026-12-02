@@ -280,3 +280,51 @@ import Testing
         context.closePDF()
     }
 }
+
+// MARK: - files_write_text (phase 2b)
+
+@MainActor @Suite struct FileWriteTextTests {
+    let h = ToolHarness()
+
+    func context(taskFolder: URL?) -> AutopilotToolCallContext {
+        AutopilotToolCallContext(taskID: TaskID(), scope: h.area.scope, journal: h.journal, taskFolder: taskFolder)
+    }
+
+    @Test func aNewFileIsWriteLocalAndJournaledAsCreated() async throws {
+        let url = h.area.desktop.appendingPathComponent("notes.txt")
+        let tool = h.tool("files_write_text")
+        let input: JSON = ["path": .string(url.path), "content": "hello", "overwrite": false]
+        #expect(tool.actionClass(for: input) == .writeLocal)
+        let out = await tool.run(input: input, scope: context(taskFolder: nil))
+        #expect(!out.isError && (try? String(contentsOf: url, encoding: .utf8)) == "hello")
+        #expect(h.journal.all == [.created(url)])
+        guard case .fileExists(_, _, let sha)? = tool.postcondition(input: input, output: out) else { Issue.record("no check"); return }
+        #expect(sha?.count == 64)
+    }
+
+    @Test func replacingNeedsOverwriteAndKeepsABackupInTheTaskFolder() async throws {
+        let url = h.area.write("draft.txt", text: "old")
+        let task = h.area.root.appendingPathComponent("task", isDirectory: true)
+        let tool = h.tool("files_write_text")
+        let refused = await tool.run(input: ["path": .string(url.path), "content": "new", "overwrite": false], scope: context(taskFolder: task))
+        #expect(refused.isError && (try? String(contentsOf: url, encoding: .utf8)) == "old")
+        let input: JSON = ["path": .string(url.path), "content": "new", "overwrite": true]
+        #expect(tool.actionClass(for: input) == .writeOverwrite)
+        let out = await tool.run(input: input, scope: context(taskFolder: task))
+        #expect(!out.isError && (try? String(contentsOf: url, encoding: .utf8)) == "new")
+        guard case .modifiedFile(let original, let backup)? = h.journal.all.first else { Issue.record("not journaled"); return }
+        #expect(original == url && backup.path.hasPrefix(task.path) && (try? String(contentsOf: backup, encoding: .utf8)) == "old")
+    }
+
+    @Test func withoutABackupNothingIsReplaced() async {
+        let url = h.area.write("keep.txt", text: "keep")
+        let out = await h.tool("files_write_text").run(input: ["path": .string(url.path), "content": "x", "overwrite": true],
+                                                       scope: context(taskFolder: nil))
+        #expect(out.isError && out.content.contains("NO_BACKUP") && (try? String(contentsOf: url, encoding: .utf8)) == "keep")
+    }
+
+    @Test func outsideTheRootsIsRefused() async {
+        let out = await h.run("files_write_text", ["path": "/etc/hosts", "content": "x", "overwrite": true])
+        #expect(out.isError && out.content.contains("NOT_ALLOWED"))
+    }
+}
