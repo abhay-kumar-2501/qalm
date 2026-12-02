@@ -56,10 +56,13 @@ func fakeTrash(_ dir: TempDir) -> @Sendable (URL) throws -> Void {
 
 // MARK: - Model
 
-/// Routes `act` requests to a `ScriptedAutopilotModel` and answers `verify` and `classify` with
-/// closures, recording every helper request.
+/// Routes `plan` and `act` requests to one `ScriptedAutopilotModel` (in the order the engine
+/// sends them: the plan, then each step conversation's turns) and answers `verify` and
+/// `classify` with closures, recording every helper request. With `plans`, `plan` requests play
+/// that script instead (for a looping actor whose re-plans must still parse).
 final class TestModel: AutopilotModel {
     let script: ScriptedAutopilotModel
+    let planner: ScriptedAutopilotModel?
     private let verifyReply: @Sendable (AutopilotModelRequest) throws -> String
     private let classifyReply: @Sendable (AutopilotModelRequest) -> String
     private let helperRequests = Mutex<[AutopilotModelRequest]>([])
@@ -68,31 +71,38 @@ final class TestModel: AutopilotModel {
 
     init(_ steps: [ScriptedAutopilotModel.Step],
          whenExhausted: (@Sendable (AutopilotModelRequest) -> AutopilotModelTurn)? = nil,
+         plans: [ScriptedAutopilotModel.Step]? = nil,
          verify: @escaping @Sendable (AutopilotModelRequest) throws -> String = { _ in #"{"verdict": "pass", "evidence": "looks right", "missing": []}"# },
          classify: @escaping @Sendable (AutopilotModelRequest) -> String = { request in
              request.system.contains("injection") ? #"{"injection": true, "passage": "", "reason": "aimed at an AI"}"#
                  : #"{"effect": "localReversible", "reason": "harmless"}"#
          }) {
         script = ScriptedAutopilotModel(steps, whenExhausted: whenExhausted)
+        planner = plans.map { ScriptedAutopilotModel($0) }
         verifyReply = verify
         classifyReply = classify
     }
 
-    /// Recorded (and signalled) before the script plays the step, so a test can wait for the
-    /// request of a `.hang` step, which never returns.
+    /// Plan and act requests, recorded (and signalled) before the script plays the step, so a
+    /// test can wait for the request of a `.hang` step, which never returns.
     var actRequests: [AutopilotModelRequest] { actLog.withLock { $0 } }
+    /// Act requests only (step conversations).
+    var stepRequests: [AutopilotModelRequest] { actRequests.filter { $0.purpose == .act } }
+    var planRequests: [AutopilotModelRequest] { actRequests.filter { $0.purpose == .plan } }
+    var verifyRequests: [AutopilotModelRequest] { helpers.filter { $0.purpose == .verify } }
     var helpers: [AutopilotModelRequest] { helperRequests.withLock { $0 } }
 
     func turn(_ request: AutopilotModelRequest) async throws -> AutopilotModelTurn {
         switch request.purpose {
-        case .act:
+        case .act, .plan:
             actLog.withLock { $0.append(request) }
             changes.signal()
+            if request.purpose == .plan, let planner { return try await planner.turn(request) }
             return try await script.turn(request)
         case .verify:
             helperRequests.withLock { $0.append(request) }
             return ScriptedAutopilotModel.textTurn(try verifyReply(request), usage: Usage(inputTokens: 50, outputTokens: 10))
-        case .classify, .plan, .read, .induce, .bind:
+        case .classify, .read, .induce, .bind:
             helperRequests.withLock { $0.append(request) }
             return ScriptedAutopilotModel.textTurn(classifyReply(request), usage: Usage(inputTokens: 50, outputTokens: 10))
         }
@@ -375,22 +385,95 @@ struct FakeCapture: WindowCapturing {
 // MARK: - Scripted turns
 
 enum Turns {
-    static func plan(apps: [String?] = [nil], effects: [ToolEffect]? = nil, tiers: [Int]? = nil, folders: [String] = []) -> ScriptedAutopilotModel.Step {
+    /// A planner reply (structured output) with one step per entry of `apps`. Defaults: tier 1,
+    /// effect localReversible, the tool set the app suggests (files for none, ax for tier 2,
+    /// vision for tier 3), and a `judged` post-condition on changing steps.
+    static func plan(apps: [String?] = [nil], effects: [ToolEffect]? = nil, tiers: [Int]? = nil, folders: [String] = [],
+                     toolsets: [String]? = nil, postconditions: [JSON?]? = nil, produces: [[String]]? = nil,
+                     dependsOn: [[Int]]? = nil, firstID: Int = 1, clarifications: [String] = []) -> ScriptedAutopilotModel.Step {
+        .turn(planTurn(apps: apps, effects: effects, tiers: tiers, folders: folders, toolsets: toolsets, postconditions: postconditions,
+                       produces: produces, dependsOn: dependsOn, firstID: firstID, clarifications: clarifications))
+    }
+
+    static func planTurn(apps: [String?] = [nil], effects: [ToolEffect]? = nil, tiers: [Int]? = nil, folders: [String] = [],
+                         toolsets: [String]? = nil, postconditions: [JSON?]? = nil, produces: [[String]]? = nil,
+                         dependsOn: [[Int]]? = nil, firstID: Int = 1, clarifications: [String] = []) -> AutopilotModelTurn {
         let steps: [JSON] = apps.enumerated().map { i, app in
-            ["title": .string("Step \(i + 1)"), "app": app.map { .string($0) } ?? .null,
-             "tier": .int(Int64(tiers?[i] ?? 1)), "effect": .string((effects?[i] ?? .localReversible).rawValue)]
+            let tier = tiers?[i] ?? 1
+            let surface = tier == 2 ? "ax" : tier == 3 ? "vision" : "native"
+            let effect = effects?[i] ?? .localReversible
+            let toolset = toolsets?[i] ?? defaultToolset(app: app, tier: tier)
+            let condition: JSON = postconditions.map { $0[i] ?? .null }
+                ?? (effect == .read ? .null : ["kind": "judged", "rubric": .string("Step \(firstID + i) did what it says")])
+            return ["id": .int(Int64(firstID + i)), "title": .string("Step \(firstID + i)"), "surface": .string(surface),
+                    "app": app.map { .string($0) } ?? .null, "toolset": .string(toolset), "effect": .string(effect.rawValue),
+                    "actionClass": .string(actionClass(effect)), "dependsOn": .array((dependsOn?[i] ?? []).map { .int(Int64($0)) }),
+                    "produces": .array((produces?[i] ?? []).map { .string($0) }), "postcondition": condition]
         }
-        return .turn(ScriptedAutopilotModel.toolTurn("plan_update", ["steps": .array(steps),
-                                                                     "folders": .array(folders.map { .string($0) })]))
+        let plan: JSON = ["clarifications": .array(clarifications.map { .string($0) }), "assumptions": [],
+                          "steps": .array(steps),
+                          "commitments": ["actionClasses": [], "recipients": [], "sites": [],
+                                          "folders": .array(folders.map { .string($0) }), "maxOutward": 0, "spend": "none"],
+                          "budget": ["profile": "quick"]]
+        return ScriptedAutopilotModel.textTurn(plan.encodedString)
+    }
+
+    static func defaultToolset(app: String?, tier: Int) -> String {
+        if tier == 2 { return "ax" }
+        if tier == 3 { return "vision" }
+        switch app {
+        case "com.apple.mail": return "mail"
+        case "com.apple.Notes": return "notes-docs"
+        case "com.apple.Safari": return "web"
+        case "com.apple.iCal", "com.apple.reminders": return "calendar"
+        case nil: return "files"
+        default: return "system"
+        }
+    }
+
+    static func actionClass(_ effect: ToolEffect) -> String {
+        switch effect {
+        case .read: "read.local"
+        case .localReversible: "write.local"
+        case .destructive: "delete.trash"
+        case .outward: "send.other"
+        case .settings: "settings.change"
+        case .blocked: "pay.other"
+        }
     }
 
     static func call(_ name: String, _ input: JSON = [:]) -> ScriptedAutopilotModel.Step {
         .turn(ScriptedAutopilotModel.toolTurn(name, input))
     }
 
+    /// Ends the current step (`step_done`).
+    static func done(_ summary: String = "Step done.", outputs: [String: String] = [:]) -> ScriptedAutopilotModel.Step {
+        .turn(doneTurn(summary, outputs: outputs))
+    }
+
+    static func doneTurn(_ summary: String = "Step done.", outputs: [String: String] = [:],
+                         usage: Usage = Usage(inputTokens: 100, outputTokens: 20)) -> AutopilotModelTurn {
+        ScriptedAutopilotModel.toolTurn("step_done", ["summary": .string(summary),
+                                                      "outputs": .array(outputs.sorted { $0.key < $1.key }.map { ["key": .string($0.key), "value": .string($0.value)] })],
+                                        usage: usage)
+    }
+
     static func finish(_ summary: String = "All done.", outcome: String = "succeeded") -> ScriptedAutopilotModel.Step {
         .turn(ScriptedAutopilotModel.toolTurn("finish", ["summary": .string(summary), "outcome": .string(outcome),
                                                          "result_links": []]))
+    }
+
+    /// Several tool calls in one assistant turn.
+    static func calls(_ list: [(String, JSON)]) -> ScriptedAutopilotModel.Step {
+        var content: [JSON] = []
+        var toolCalls: [AutopilotToolCall] = []
+        for (index, item) in list.enumerated() {
+            let id = "toolu_multi_\(index)_\(UUID().uuidString.prefix(4))"
+            content.append(["type": "tool_use", "id": .string(id), "name": .string(item.0), "input": item.1])
+            toolCalls.append(AutopilotToolCall(id: id, name: item.0, inputJSON: item.1.encoded()))
+        }
+        return .turn(AutopilotModelTurn(text: "", toolCalls: toolCalls, stopReason: "tool_use", rawContent: .array(content),
+                                        usage: Usage(inputTokens: 100, outputTokens: 20)))
     }
 }
 

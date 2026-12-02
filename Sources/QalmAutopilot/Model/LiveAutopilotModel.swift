@@ -20,7 +20,9 @@ protocol ModelIdentifying: Sendable {
 /// - `act`: `claude-opus-5-5`, streaming, `max_tokens` 64000, adaptive thinking, effort
 ///   `medium` (Opus 5.5's default, set explicitly), the strict tool list in its fixed order,
 ///   top-level `cache_control`, and the server-side refusal fallback (`fallbacks: "default"`,
-///   beta `server-side-fallback-2026-07-01`). `plan` (r3) is the same without tools.
+///   beta `server-side-fallback-2026-07-01`). `plan` (r3) is the same without tools. Both send
+///   the system prompt as one block with an explicit cache breakpoint at its end (PRD 4.6): the
+///   actor's prompt is frozen, so step conversations on the same tool set share the prefix.
 /// - `verify`, `classify`, `read`, `bind`: `claude-haiku-5-5`, no tools, `max_tokens` 4096,
 ///   effort `low`, and structured output (`output_config.format`) when the engine passes a
 ///   schema (r3). An escalated `verify` goes to `claude-sonnet-5-5` at effort `medium`, with the
@@ -66,7 +68,8 @@ public final class LiveAutopilotModel: AutopilotModel, ModelIdentifying {
         return MessagesRequest(model: model, purpose: long ? .chat : .quick,
                                system: request.system, messages: request.messages,
                                tools: withTools ? request.tools : [], outputFormat: request.outputSchema,
-                               effortOverride: !long && model == .sonnet ? "medium" : nil)
+                               effortOverride: !long && model == .sonnet ? "medium" : nil,
+                               systemCacheBreakpoint: long)
     }
 
     public func turn(_ request: AutopilotModelRequest) async throws -> AutopilotModelTurn {

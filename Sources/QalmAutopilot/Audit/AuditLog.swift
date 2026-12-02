@@ -62,8 +62,8 @@ public final class AuditLog: Sendable {
         }
     }
 
-    static func truncated(_ text: String) -> String {
-        text.count > maxResultCharacters ? String(text.prefix(maxResultCharacters)) + "\u{2026} [truncated]" : text
+    static func truncated(_ text: String, limit: Int = maxResultCharacters) -> String {
+        text.count > limit ? String(text.prefix(limit)) + "\u{2026} [truncated]" : text
     }
 
     private static func redacted(_ value: JSON) -> JSON {

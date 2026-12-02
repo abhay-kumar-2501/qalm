@@ -96,7 +96,11 @@ enum AuditStepLog {
                 }
                 openStep = append(entry)
             case "tool_result":
-                guard let index = openStep, entries[index].tool == r["name"]?.stringValue else {
+                // Parallel reads log their calls first, then their results in the same order.
+                let name = r["name"]?.stringValue
+                let pending = entries.indices.first { entries[$0].kind == .step && entries[$0].tool == name
+                    && entries[$0].result.isEmpty && entries[$0].durationMS == nil && !entries[$0].isError }
+                guard let index = pending ?? openStep.flatMap({ entries[$0].tool == name ? $0 : nil }) else {
                     note(.note, date, r["content"]?.stringValue ?? "")
                     return
                 }

@@ -110,10 +110,14 @@ public struct MessagesRequest: Sendable, Equatable {
     public var eagerInputStreaming: Bool
     /// Overrides the purpose's effort ("low" … "max") (r3).
     public var effortOverride: String?
+    /// Sends `system` as one text block with an explicit `cache_control` breakpoint, at the end
+    /// of the static system prefix (PRD 4.6 item 3). The top-level `cache_control` stays.
+    public var systemCacheBreakpoint: Bool
 
     public init(model: ClaudeModel, purpose: RequestPurpose, system: String, messages: [JSON], tools: [JSON] = [],
                 outputFormat: JSON? = nil, contextManagement: ContextManagement? = nil, taskBudget: Int? = nil,
-                thinkingDisplay: ThinkingDisplay? = nil, eagerInputStreaming: Bool = false, effortOverride: String? = nil) {
+                thinkingDisplay: ThinkingDisplay? = nil, eagerInputStreaming: Bool = false, effortOverride: String? = nil,
+                systemCacheBreakpoint: Bool = false) {
         self.model = model
         self.purpose = purpose
         self.system = system
@@ -125,6 +129,7 @@ public struct MessagesRequest: Sendable, Equatable {
         self.thinkingDisplay = thinkingDisplay
         self.eagerInputStreaming = eagerInputStreaming
         self.effortOverride = effortOverride
+        self.systemCacheBreakpoint = systemCacheBreakpoint
     }
 
     public var maxTokens: Int { purpose == .chat ? 64_000 : 4_096 }
@@ -160,7 +165,9 @@ public struct MessagesRequest: Sendable, Equatable {
             "model": .string(model.rawValue),
             "max_tokens": .int(Int64(maxTokens)),
             "stream": true,
-            "system": .string(system),
+            "system": systemCacheBreakpoint
+                ? [["type": "text", "text": .string(system), "cache_control": ["type": "ephemeral"]]]
+                : .string(system),
             "messages": .array(messages),
             "thinking": .object(thinking),
             "output_config": .object(outputConfig),

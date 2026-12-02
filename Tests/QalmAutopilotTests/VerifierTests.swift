@@ -409,10 +409,24 @@ private struct StubEvaluator: PostconditionEvaluating {
 
 private let verifierDown: @Sendable (AutopilotModelRequest) throws -> String = { _ in throw AutopilotModelError.api(.network("offline")) }
 
+/// Answers `fail` (or anything) for the first `count` verify calls, then `pass`.
+private func failingFirst(_ count: Int, with reply: @escaping @Sendable () throws -> String) -> @Sendable (AutopilotModelRequest) throws -> String {
+    let calls = Mutex(0)
+    return { _ in
+        let n = calls.withLock { c in c += 1; return c }
+        return n <= count ? try reply() : #"{"verdict": "pass", "evidence": "looks right", "missing": []}"#
+    }
+}
+
+/// Verification per step (PRD 4.3 "Verify"): the planned post-condition and every changing
+/// call's deterministic check first, the independent verifier only where code cannot read the
+/// state, fail closed; then the goal check.
 @MainActor @Suite struct VerifierEngineTests {
     private func verifyRecords(_ h: Harness, _ id: TaskID, mode: String) -> [[String: JSON]] {
         h.log(id).filter { $0["type"]?.stringValue == "verify" && $0["mode"]?.stringValue == mode }
     }
+
+    private let systemPlan = Turns.plan(toolsets: ["system"])
 
     @Test func anErroringVerifierAsksAndTheToolRanOnlyOnce() async {
         let make = FakeTool("files_make_folder", effect: .localReversible)
@@ -430,6 +444,10 @@ private let verifierDown: @Sendable (AutopilotModelRequest) throws -> String = {
         #expect(h.model.helpers.map(\.escalated) == [false, false, true])
 
         h.engine.answer(.choice("It worked"), for: id)
+        // The goal check cannot confirm the task either: the user says.
+        await h.until("goal question") { h.snapshot(id)?.pending?.choices == ["It worked", "Not done"] }
+        #expect(h.snapshot(id)?.pending?.requestKind == .unverified)
+        h.engine.answer(.choice("It worked"), for: id)
         await h.until("done") { h.state(id) == .done(.succeeded) }
         #expect(make.runs == 1)
         #expect(verifyRecords(h, id, mode: "user").first?["ok"] == true)
@@ -437,7 +455,7 @@ private let verifierDown: @Sendable (AutopilotModelRequest) throws -> String = {
 
     @Test func anUncertainVerifierAsksAfterThreeCalls() async {
         let make = FakeTool("files_make_folder", effect: .localReversible)
-        let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_make_folder", ["name": "X"])], verify: { _ in uncertain }),
+        let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_make_folder", ["name": "X"]), Turns.done()], verify: { _ in uncertain }),
                         tools: [make])
         let id = await h.startApproved()
         await h.until("unverified question") { h.state(id) == .awaitingUser(.question) }
@@ -453,13 +471,14 @@ private let verifierDown: @Sendable (AutopilotModelRequest) throws -> String = {
 
     @Test func tryAgainTellsTheModelToCheckFirstAndNeverRunsTheToolBlind() async {
         let make = FakeTool("files_make_folder", effect: .localReversible)
-        let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_make_folder", ["name": "X"]), Turns.finish()], verify: verifierDown),
+        let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_make_folder", ["name": "X"]), Turns.finish(), Turns.finish()],
+                                         verify: failingFirst(3) { throw AutopilotModelError.api(.network("offline")) }),
                         tools: [make])
         let id = await h.startApproved()
         await h.until("unverified question") { h.state(id) == .awaitingUser(.question) }
         h.engine.answer(.choice("Try again"), for: id)
         await h.until("done") { h.state(id) == .done(.succeeded) }
-        let result = toolResults(h.model.actRequests[2]).first ?? [:]
+        let result = toolResults(h.model.actRequests[3]).first ?? [:]
         #expect(result["is_error"] == true)
         let text = resultText(result)
         #expect(text.contains("could not be confirmed"))
@@ -481,7 +500,7 @@ private let verifierDown: @Sendable (AutopilotModelRequest) throws -> String = {
     @Test(arguments: [#"{"ok": true, "evidence": "looks right"}"#, #"{"ok": true}"#, "Looks fine to me.", "{}"])
     func theV2ReplyIsNoLongerAccepted(reply: String) async {
         let make = FakeTool("files_make_folder", effect: .localReversible)
-        let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_make_folder", ["name": "X"])], verify: { _ in reply }),
+        let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_make_folder", ["name": "X"]), Turns.done()], verify: { _ in reply }),
                         tools: [make])
         let id = await h.startApproved()
         await h.until("unverified question") { h.state(id) == .awaitingUser(.question) }
@@ -497,8 +516,9 @@ private let verifierDown: @Sendable (AutopilotModelRequest) throws -> String = {
         let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_make_folder", ["name": "X"]), Turns.finish()]), tools: [make])
         let id = await h.startApproved()
         await h.until("done") { h.state(id) == .done(.succeeded) }
-        #expect(h.model.helpers.count == 1)
-        #expect(h.model.helpers.first?.escalated == false)
+        // One call for the step (code could not check the change), one for the goal.
+        #expect(h.model.helpers.count == 2)
+        #expect(h.model.helpers.allSatisfy { !$0.escalated })
         #expect(make.runs == 1)
     }
 
@@ -517,7 +537,8 @@ private let verifierDown: @Sendable (AutopilotModelRequest) throws -> String = {
 
     @Test func theAttemptsOfAnUnverifiedStepAreAllLogged() async {
         let make = FakeTool("files_make_folder", effect: .localReversible)
-        let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_make_folder", ["name": "X"])], verify: { _ in uncertain }), tools: [make])
+        let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_make_folder", ["name": "X"]), Turns.done()], verify: { _ in uncertain }),
+                        tools: [make])
         let id = await h.startApproved()
         await h.until("unverified question") { h.state(id) == .awaitingUser(.question) }
         let record = verifyRecords(h, id, mode: "model").first
@@ -529,63 +550,67 @@ private let verifierDown: @Sendable (AutopilotModelRequest) throws -> String = {
         h.engine.stop(id)
     }
 
+    /// A definite fail is a wrong effect (undo, retry on another route), not an unverified question.
     @Test func aDefiniteFailRetriesWithoutAskingAboutUnverified() async {
         let make = FakeTool("files_make_folder", effect: .localReversible)
-        let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_make_folder", ["name": "X"]), Turns.finish()], verify: { _ in fail }),
+        let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_make_folder", ["name": "X"]), Turns.finish(), Turns.finish()],
+                                         verify: failingFirst(1) { fail }),
                         tools: [make])
         let id = await h.startApproved()
         await h.until("done") { h.state(id) == .done(.succeeded) }
-        let text = resultText(toolResults(h.model.actRequests[2]).first ?? [:])
-        #expect(text.contains("retry 1 of 2") && text.contains("no folder X"))
-        #expect(h.model.helpers.count == 1)
+        let text = resultText(toolResults(h.model.actRequests[3]).first ?? [:])
+        #expect(text.contains("did not verify") && text.contains("no folder X") && text.contains("Try a different route"))
+        #expect(!h.log(id).contains { $0["type"]?.stringValue == "ask" })
+        #expect(h.model.helpers.count == 3)   // the failed step check, the retried one, the goal
     }
 
     // MARK: Deterministic post-conditions
 
-    @Test func aHoldingPostconditionNeedsNoVerifierCall() async {
+    @Test func aHoldingPostconditionNeedsNoStepVerifierCall() async {
         let dir = TempDir()
         let real = dir.file("made.txt")
         let tool = ConditionTool { _, _ in .fileExists(path: real.path, minSize: 1, sha256: nil) }
-        let h = Harness(model: TestModel([Turns.plan(), Turns.call("make_thing"), Turns.finish()]), tools: [tool])
+        let h = Harness(model: TestModel([systemPlan, Turns.call("make_thing"), Turns.finish()]), tools: [tool])
         let id = await h.startApproved()
         await h.until("done") { h.state(id) == .done(.succeeded) }
-        #expect(h.model.helpers.isEmpty)
+        #expect(h.model.helpers.count == 1)   // the goal check only
         #expect(tool.runCount == 1)
         let record = verifyRecords(h, id, mode: "deterministic").first
         #expect(record?["kind"]?.stringValue == "fileExists" && record?["result"]?.stringValue == "holds" && record?["ok"] == true)
-        #expect(verifyRecords(h, id, mode: "model").isEmpty)
+        // The goal check re-read the held condition.
+        #expect(h.log(id).contains { $0["type"]?.stringValue == "goal_check" && $0["rechecked"]?.intValue == 1 })
     }
 
-    @Test func aFailingPostconditionRetriesWithoutAskingTheVerifier() async {
+    @Test func aFailingPostconditionIsAWrongEffectWithoutAskingTheVerifier() async {
         let dir = TempDir()
         let missing = dir.url.appendingPathComponent("never-made.txt")
         let tool = ConditionTool { _, _ in .fileExists(path: missing.path, minSize: nil, sha256: nil) }
-        let h = Harness(model: TestModel([Turns.plan(), Turns.call("make_thing"), Turns.finish()]), tools: [tool])
+        let h = Harness(model: TestModel([systemPlan, Turns.call("make_thing"), Turns.finish()]), tools: [tool])
         let id = await h.startApproved()
-        await h.until("done") { h.state(id) == .done(.succeeded) }
+        await h.until("done") { h.state(id)?.isFinished == true }
         let result = toolResults(h.model.actRequests[2]).first ?? [:]
         #expect(result["is_error"] == true)
-        #expect(resultText(result).contains("retry 1 of 2"))
+        #expect(resultText(result).contains("did not verify"))
         #expect(resultText(result).contains("missing"))
-        #expect(h.model.helpers.isEmpty)
         #expect(verifyRecords(h, id, mode: "deterministic").first?["result"]?.stringValue == "fails")
+        #expect(h.log(id).contains { $0["type"]?.stringValue == "recovery" && $0["class"]?.stringValue == "wrongEffect" })
     }
 
     @Test(arguments: [Postcondition.judged(rubric: "the file looks right"), .eventExists(identifier: "E1", title: nil, start: nil),
                       .all([.judged(rubric: "r")]), .blackboardHas(key: "nothing")])
     fileprivate func anUnknownPostconditionFallsThroughToTheVerifier(condition: Postcondition) async {
         let tool = ConditionTool { _, _ in condition }
-        let h = Harness(model: TestModel([Turns.plan(), Turns.call("make_thing"), Turns.finish()]), tools: [tool])
+        let h = Harness(model: TestModel([systemPlan, Turns.call("make_thing"), Turns.finish()]), tools: [tool])
         let id = await h.startApproved()
         await h.until("done") { h.state(id) == .done(.succeeded) }
-        #expect(h.model.helpers.count == 1 && h.model.helpers.first?.purpose == .verify)
+        #expect(h.model.helpers.count == 2 && h.model.helpers.allSatisfy { $0.purpose == .verify })
         #expect(verifyRecords(h, id, mode: "deterministic").first?["result"]?.stringValue == "unknown")
         #expect(verifyRecords(h, id, mode: "model").first?["result"]?.stringValue == "verified")
     }
 
     @Test func anUnknownPostconditionWithADownVerifierIsUnverifiedNotVerified() async {
         let tool = ConditionTool { _, _ in .judged(rubric: "r") }
-        let h = Harness(model: TestModel([Turns.plan(), Turns.call("make_thing")], verify: verifierDown), tools: [tool])
+        let h = Harness(model: TestModel([systemPlan, Turns.call("make_thing"), Turns.done()], verify: verifierDown), tools: [tool])
         let id = await h.startApproved()
         await h.until("unverified question") { h.state(id) == .awaitingUser(.question) }
         #expect(h.snapshot(id)?.pending?.requestKind == .unverified)
@@ -595,33 +620,32 @@ private let verifierDown: @Sendable (AutopilotModelRequest) throws -> String = {
 
     @Test func aRegisteredEvaluatorAnswersForItsKind() async {
         let tool = ConditionTool { _, _ in .eventExists(identifier: "E1", title: "Dinner", start: nil) }
-        let h = Harness(model: TestModel([Turns.plan(), Turns.call("make_thing"), Turns.finish()]), tools: [tool])
+        let h = Harness(model: TestModel([systemPlan, Turns.call("make_thing"), Turns.finish()]), tools: [tool])
         h.registry.registerEvaluator(StubEvaluator(kinds: ["eventExists"], result: .holds("the event is in Calendar")))
         let id = await h.startApproved()
         await h.until("done") { h.state(id) == .done(.succeeded) }
-        #expect(h.model.helpers.isEmpty)
+        #expect(h.model.helpers.count == 1)
         let record = verifyRecords(h, id, mode: "deterministic").first
         #expect(record?["kind"]?.stringValue == "eventExists" && record?["evidence"]?.stringValue == "the event is in Calendar")
     }
 
     @Test func aRegisteredEvaluatorThatFailsRetriesTheStep() async {
         let tool = ConditionTool { _, _ in .eventExists(identifier: "E1", title: "Dinner", start: nil) }
-        let h = Harness(model: TestModel([Turns.plan(), Turns.call("make_thing"), Turns.finish()]), tools: [tool])
+        let h = Harness(model: TestModel([systemPlan, Turns.call("make_thing"), Turns.finish()]), tools: [tool])
         h.registry.registerEvaluator(StubEvaluator(kinds: ["eventExists"], result: .fails("no event with id E1 in Calendar")))
         let id = await h.startApproved()
-        await h.until("done") { h.state(id) == .done(.succeeded) }
+        await h.until("done") { h.state(id)?.isFinished == true }
         let text = resultText(toolResults(h.model.actRequests[2]).first ?? [:])
-        #expect(text.contains("retry 1 of 2") && text.contains("no event with id E1"))
-        #expect(h.model.helpers.isEmpty)
+        #expect(text.contains("did not verify") && text.contains("no event with id E1"))
     }
 
     @Test func aRegisteredEvaluatorThatCannotReadFallsThroughToTheVerifier() async {
         let tool = ConditionTool { _, _ in .eventExists(identifier: "E1", title: nil, start: nil) }
-        let h = Harness(model: TestModel([Turns.plan(), Turns.call("make_thing"), Turns.finish()]), tools: [tool])
+        let h = Harness(model: TestModel([systemPlan, Turns.call("make_thing"), Turns.finish()]), tools: [tool])
         h.registry.registerEvaluator(StubEvaluator(kinds: ["eventExists"], result: .unknown("this store cannot look items up")))
         let id = await h.startApproved()
         await h.until("done") { h.state(id) == .done(.succeeded) }
-        #expect(h.model.helpers.count == 1)
+        #expect(h.model.helpers.count == 2)
     }
 
     // MARK: AX classifier

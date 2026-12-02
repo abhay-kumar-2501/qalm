@@ -4,183 +4,6 @@ import QalmCore
 /// Handling one tool call: control tools, the policy gate, confirmations, running, the
 /// credential filter, taint, the injection scanner and verification.
 extension AutopilotEngine {
-    func handle(_ call: AutopilotToolCall, _ r: TaskRecord) async -> CallOutcome {
-        guard let input = call.input else {
-            r.log.write("tool_call", ["name": .string(call.name), "error": "INVALID_JSON"])
-            return .error("INVALID_JSON: the input was not a JSON object. Send the call again with valid JSON.")
-        }
-        guard r.offeredTools.contains(call.name) else {
-            r.log.write("tool_call", ["name": .string(call.name), "error": "unknown tool"])
-            return .error("There is no tool named \(call.name).")
-        }
-        switch call.name {
-        case "plan_update": return await handlePlanUpdate(input, r)
-        case "ask_user": return await handleAskUser(input, r)
-        case "finish": return handleFinish(input, r)
-        default: return await handleTool(call, input, r)
-        }
-    }
-
-    // MARK: - Control tools
-
-    private func handlePlanUpdate(_ input: JSON, _ r: TaskRecord) async -> CallOutcome {
-        let plan: AutopilotPlan
-        switch parsePlan(input, r) {
-        case .failure(let message):
-            r.log.write("plan_rejected", ["reason": .string(message.text)])
-            return .error(message.text)
-        case .success(let parsed):
-            plan = parsed
-        }
-        r.log.write("plan", ["plan": Self.planJSON(plan)])
-
-        if !r.approved {
-            r.plan = plan
-            r.snapshot.plan = plan
-            r.stepPointer = 0
-            let skip = env.settings.get(.autopilotSkipPlanCard)
-                && plan.steps.allSatisfy { $0.tier == .directAPI && !$0.asksConfirmation }
-            if skip {
-                r.approved = true
-                r.log.write("plan_approved", ["by": "setting"])
-                setActive(r)
-                return .ok("The plan is approved. Carry it out now, step by step.")
-            }
-            let answer = await waitForUser(r, nil, state: .awaitingStart)
-            if r.stopped { return .halt }
-            switch answer {
-            case .approve, .rememberAndApprove, .grant, .choice:
-                r.approved = true
-                r.log.write("plan_approved", ["by": "user"])
-                setActive(r)
-                return .ok("The user approved the plan. Carry it out now, step by step.")
-            case .text(let edited):
-                r.taint.trust(edited)
-                r.plan = nil
-                r.snapshot.plan = nil
-                r.snapshot.instruction = edited
-                setActive(r)
-                return .ok("The user changed the task to: \(edited)\nCall plan_update with a new plan for it.")
-            case .decline:
-                stop(r.id)
-                return .halt
-            }
-        }
-
-        // A revision while running: a narrower or equal scope is accepted, a wider one asks.
-        guard let current = r.plan else { return .error("No plan.") }
-        let widening = Self.widening(from: current.scope, to: plan.scope, appName: appName)
-        if !widening.isEmpty {
-            let request = AutopilotPendingRequest(reason: .outOfScope, prompt: "Autopilot wants to change the plan and needs more access.",
-                                                  details: widening, choices: ["Allow", "Keep the plan"],
-                                                  tainted: r.taint.isTainted)
-            let answer = await waitForUser(r, request, state: .awaitingUser(.outOfScope))
-            if r.stopped { return .halt }
-            guard Self.isYes(answer, yes: "Allow") else {
-                return .error("The user kept the original plan. Work within it.")
-            }
-        }
-        r.plan = plan
-        r.snapshot.plan = plan
-        r.stepPointer = 0
-        publish()
-        return .ok("Plan updated.")
-    }
-
-    private func handleAskUser(_ input: JSON, _ r: TaskRecord) async -> CallOutcome {
-        let question = input["question"]?.stringValue ?? "Autopilot has a question."
-        let choices = input["choices"]?.arrayValue?.compactMap(\.stringValue) ?? []
-        let request = AutopilotPendingRequest(reason: .question, prompt: question, choices: choices, tainted: r.taint.isTainted)
-        let answer = await waitForUser(r, request, state: .awaitingUser(.question))
-        if r.stopped { return .halt }
-        switch answer {
-        case .choice(let s), .text(let s):
-            r.taint.trust(s)
-            return .ok("The user answered: \(s)")
-        case .approve: return .ok("The user answered: yes.")
-        case .rememberAndApprove, .grant: return .ok("The user answered: yes, and asked to remember it.")
-        case .decline: return .ok("The user did not answer. Do without it, or finish.")
-        }
-    }
-
-    private func handleFinish(_ input: JSON, _ r: TaskRecord) -> CallOutcome {
-        let outcome = AutopilotOutcome(rawValue: input["outcome"]?.stringValue ?? "") ?? .succeeded
-        let summary = input["summary"]?.stringValue ?? "Done."
-        let links = input["result_links"]?.arrayValue?.compactMap(\.stringValue) ?? []
-        r.finishedByTool = (outcome == .stopped || outcome == .interrupted ? .partial : outcome, summary, links)
-        return .ok("Finished.")
-    }
-
-    struct PlanError: Error { let text: String }
-
-    private func parsePlan(_ input: JSON, _ r: TaskRecord) -> Result<AutopilotPlan, PlanError> {
-        guard let rawSteps = input["steps"]?.arrayValue, !rawSteps.isEmpty else {
-            return .failure(PlanError(text: "The plan needs at least one step."))
-        }
-        guard rawSteps.count <= AutopilotPlan.maxSteps else {
-            return .failure(PlanError(text: "The plan has \(rawSteps.count) steps; at most \(AutopilotPlan.maxSteps) are allowed. Merge steps."))
-        }
-        let roots = AutopilotRoots.resolved(env.settings.get(.autopilotAllowedRoots))
-        let rootScope = AutopilotScope(allowedRoots: roots)
-        var steps: [AutopilotPlanStep] = []
-        var apps = Set<String>()
-        for (index, raw) in rawSteps.enumerated() {
-            let title = raw["title"]?.stringValue ?? "Step \(index + 1)"
-            let app = raw["app"]?.stringValue.flatMap { $0.isEmpty ? nil : (env.resolveApp($0) ?? $0) }
-            let tier = AutopilotTier(rawValue: raw["tier"]?.intValue ?? 1) ?? .directAPI
-            let effect = ToolEffect(rawValue: raw["effect"]?.stringValue ?? "") ?? .read
-            if tier == .vision && !visionAvailable {
-                return .failure(PlanError(text: "Step \(index + 1) uses screenshots, which are not available (Screen Recording is off or screenshots are disabled). Plan without them."))
-            }
-            if tier > .directAPI, let app, hasDirectTools(for: app), !r.tierReplanUsed {
-                r.tierReplanUsed = true
-                return .failure(PlanError(text: "Step \(index + 1) (\(title)) is planned at tier \(tier.rawValue), but direct-API tools exist for \(appName(app)). Re-plan it at tier 1."))
-            }
-            if let app { apps.insert(app) }
-            steps.append(AutopilotPlanStep(id: index + 1, title: title, app: app, tier: tier, effect: effect,
-                                           asksConfirmation: effect.needsConfirmation || effect == .blocked))
-        }
-        var folders: [URL] = []
-        for raw in input["folders"]?.arrayValue?.compactMap(\.stringValue) ?? [] {
-            let url = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).standardizedFileURL
-            guard rootScope.allows(url) else {
-                return .failure(PlanError(text: "\((url.path as NSString).abbreviatingWithTildeInPath) is outside the folders Autopilot may use."))
-            }
-            folders.append(url)
-        }
-        let maxEffect = steps.map(\.effect).filter { $0 != .blocked }.max() ?? .read
-        return .success(AutopilotPlan(steps: steps, scope: AutopilotScope(apps: apps, folders: folders, maxEffect: maxEffect,
-                                                                          allowedRoots: roots)))
-    }
-
-    private func hasDirectTools(for app: String) -> Bool {
-        let prefixes = CallInspector.prefixApps.filter { $0.1 == app }.map(\.0)
-            + ((app == "com.apple.Music" || app == "com.spotify.client") ? ["music_"] : [])
-        return env.tools.tools.contains { tool in prefixes.contains { tool.name.hasPrefix($0) } }
-    }
-
-    static func widening(from old: AutopilotScope, to new: AutopilotScope, appName: (String) -> String) -> [String] {
-        var lines: [String] = []
-        for app in new.apps.subtracting(old.apps).sorted() { lines.append("New app: \(appName(app))") }
-        if !old.folders.isEmpty {
-            for folder in new.folders where !old.folders.contains(where: { PolicyGate.isInside(folder, $0) }) {
-                lines.append("New folder: \((folder.path as NSString).abbreviatingWithTildeInPath)")
-            }
-        }
-        if new.maxEffect > old.maxEffect { lines.append("Higher effect class: \(PolicyGate.describe(new.maxEffect))") }
-        return lines
-    }
-
-    static func planJSON(_ plan: AutopilotPlan) -> JSON {
-        ["steps": .array(plan.steps.map { s in
-            ["id": .int(Int64(s.id)), "title": .string(s.title), "app": s.app.map { .string($0) } ?? .null,
-             "tier": .int(Int64(s.tier.rawValue)), "effect": .string(s.effect.rawValue), "asks": .bool(s.asksConfirmation)]
-        }),
-         "apps": .array(plan.scope.apps.sorted().map { .string($0) }),
-         "folders": .array(plan.scope.folders.map { .string($0.path) }),
-         "max_effect": .string(plan.scope.maxEffect.rawValue)]
-    }
-
     func appName(_ bundleID: String) -> String {
         if let name = LiveAppLookup.knownNames.first(where: { $0.value == bundleID })?.key {
             return name.split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
@@ -196,13 +19,55 @@ extension AutopilotEngine {
 
     // MARK: - Acting tools
 
-    private func handleTool(_ call: AutopilotToolCall, _ input: JSON, _ r: TaskRecord) async -> CallOutcome {
+    /// A call that passed the class, the gate, any confirmation and the courtesy wait, ready to run.
+    struct ReadyCall {
+        var call: AutopilotToolCall
+        var input: JSON
+        var tool: any AutopilotTool
+        var engineTool: (any EngineTool)?
+        var effect: ToolEffect
+        var describe: String
+        var apps: [String]
+        var prep: ToolPreparation?
+        var scope: AutopilotScope
+    }
+
+    enum Prepared {
+        case done(CallOutcome)
+        case ready(ReadyCall)
+    }
+
+    /// One acting call, start to finish: prepare (class, gate, confirmation), run (with the
+    /// transient retry of PRD 6.3), then complete (filter, taint, scan, deterministic check).
+    func handleTool(_ call: AutopilotToolCall, _ input: JSON, _ convo: StepConversation, _ r: TaskRecord) async -> CallOutcome {
+        switch await prepareCall(call, input, r) {
+        case .done(let outcome):
+            return outcome
+        case .ready(let ready):
+            let started = env.now()
+            var result = await executeCall(ready, r)
+            var attempt = 0
+            while result.output.isError, !r.stopped, attempt < FailureClassifier.backoff.count,
+                  FailureClassifier.classify(toolError: result.output.content) == .transient,
+                  FailureClassifier.mayRetry(ready.tool, effect: ready.effect) {
+                r.log.write("retry", ["class": .string(FailureClass.transient.rawValue), "tool": .string(call.name),
+                                      "error": .string(AuditLog.truncated(result.output.content)), "attempt": .int(Int64(attempt + 1))])
+                do { try await env.sleep(FailureClassifier.backoff[attempt]) } catch { return .halt }
+                if r.stopped { return .halt }
+                attempt += 1
+                result = await executeCall(ready, r)
+            }
+            return await completeCall(ready, result, ms: env.now().timeIntervalSince(started) * 1000, convo, r)
+        }
+    }
+
+    func prepareCall(_ call: AutopilotToolCall, _ input: JSON, _ r: TaskRecord) async -> Prepared {
         guard r.approved, let plan = r.plan else {
-            return .error("No plan is approved yet. Call plan_update first; no other tool runs before the user approves a plan.")
+            return .done(.error("No plan is approved yet; no tool runs before the user approves a plan."))
         }
         let engineTool = r.engineTools[call.name]
         guard let tool: any AutopilotTool = engineTool ?? env.tools.tool(named: call.name) else {
-            return .error("The tool \(call.name) is no longer available.")
+            return .done(.error("The tool \(call.name) is no longer available."))
         }
         var describe = tool.describe(input: input)
 
@@ -212,13 +77,13 @@ extension AutopilotEngine {
         var prep: ToolPreparation?
         if let engineTool {
             let p = await engineTool.prepare(input: input, state: r.toolState)
-            if r.stopped { return .halt }
+            if r.stopped { return .done(.halt) }
             effect = max(effect, p.effect)
             prep = p
         }
         if let target = prep?.secondOpinion, effect < .blocked, prep?.refusal == nil {
             let opinion = await classifyAction(r, target)
-            if r.stopped { return .halt }
+            if r.stopped { return .done(.halt) }
             if opinion > effect {
                 r.log.write("classification", ["tool": .string(call.name), "lexicon": .string(effect.rawValue),
                                                "haiku": .string(opinion.rawValue)])
@@ -267,15 +132,15 @@ extension AutopilotEngine {
                                         message: reason, symbol: "hand.raised"))
                 r.snapshot.currentActivity = "Refused: \(reason)"
                 publish()
-                return .error("Refused: \(reason)")
+                return .done(.error("Refused: \(reason)"))
             case .askAccess(let app):
                 askedAccess += 1
-                guard askedAccess <= 1 else { return .error("Refused: no access to \(appName(app)).") }
+                guard askedAccess <= 1 else { return .done(.error("Refused: no access to \(appName(app)).")) }
                 let request = AutopilotPendingRequest(reason: .question,
                                                       prompt: "Autopilot wants to use \(appName(app)) for the first time. What may it do there?",
                                                       details: [describe], choices: ["Act", "Read only", "Open only", "Deny"])
                 let answer = await waitForUser(r, request, state: .awaitingUser(.question))
-                if r.stopped { return .halt }
+                if r.stopped { return .done(.halt) }
                 let level: AutopilotAppAccessLevel = switch answer {
                 case .choice("Act"), .approve, .rememberAndApprove: .act
                 case .choice("Read only"): .read
@@ -292,22 +157,22 @@ extension AutopilotEngine {
                                                       choices: ["Allow once", "Stop"], tainted: r.taint.isTainted,
                                                       flaggedProvenance: r.taint.flagged(in: input))
                 let answer = await waitForUser(r, request, state: .awaitingUser(.outOfScope))
-                if r.stopped { return .halt }
+                if r.stopped { return .done(.halt) }
                 guard Self.isYes(answer, yes: "Allow once") else {
                     stop(r.id)
-                    return .halt
+                    return .done(.halt)
                 }
                 verdict = effect.needsConfirmation ? .confirm("This step is \(PolicyGate.describe(effect)).") : .allow
             case .handover(let reason):
                 let request = AutopilotPendingRequest(reason: .handover, prompt: reason, details: [describe],
                                                       choices: ["Continue", "End task"], tainted: r.taint.isTainted)
                 let answer = await waitForUser(r, request, state: .awaitingUser(.handover))
-                if r.stopped { return .halt }
+                if r.stopped { return .done(.halt) }
                 guard Self.isYes(answer, yes: "Continue") else {
                     finalize(r, .partial, summary: "Ended at a step that needs you: \(reason)")
-                    return .halt
+                    return .done(.halt)
                 }
-                return .ok("The user did this step themselves. Continue with the rest of the plan; do not try it again.")
+                return .done(.ok("The user did this step themselves. Continue with the rest of the plan; do not try it again."))
             case .confirm(let reason):
                 var details = preview + (prep?.details ?? [])
                 if r.taint.isTainted {
@@ -318,9 +183,9 @@ extension AutopilotEngine {
                                                       tainted: r.taint.isTainted, flaggedProvenance: r.taint.flagged(in: input),
                                                       screenshot: prep?.screenshot)
                 let answer = await waitForUser(r, request, state: .awaitingUser(.confirmation))
-                if r.stopped { return .halt }
+                if r.stopped { return .done(.halt) }
                 guard Self.isYes(answer, yes: "Allow") else {
-                    return .error("The user declined this action.")
+                    return .done(.error("The user declined this action."))
                 }
                 decided = true
             }
@@ -328,28 +193,39 @@ extension AutopilotEngine {
 
         // 3. Courtesy: a tier 2 action waits while its app is frontmost.
         if engineTool?.actsOnApp == true, let app = prep?.app {
-            guard await courtesyWait(r, app: app) else { return .halt }
+            guard await courtesyWait(r, app: app) else { return .done(.halt) }
         }
         await holdIfPaused(r)
-        if r.stopped { return .halt }
+        if r.stopped { return .done(.halt) }
 
-        // 4. Run. Nothing starts after Stop: `stopped` is checked on the main actor right here.
-        advanceStep(r, apps: apps, tier: tool.tier, activity: describe)
-        let started = env.now()
-        let result: EngineToolResult
-        if let engineTool {
-            result = await engineTool.execute(input: input, state: r.toolState)
-        } else {
-            let context = AutopilotToolCallContext(taskID: r.id, scope: plan.scope, journal: r.journal, originApp: r.originApp)
-            result = EngineToolResult(output: await tool.run(input: input, scope: context))
+        return .ready(ReadyCall(call: call, input: input, tool: tool, engineTool: engineTool, effect: effect,
+                                describe: describe, apps: apps, prep: prep, scope: plan.scope))
+    }
+
+    /// Runs a prepared call. Nothing starts after Stop: `stopped` is checked on the main actor
+    /// right before.
+    func executeCall(_ ready: ReadyCall, _ r: TaskRecord) async -> EngineToolResult {
+        guard !r.stopped else { return EngineToolResult(output: .error("Stopped.")) }
+        advanceStep(r, apps: ready.apps, tier: ready.tool.tier, activity: ready.describe)
+        if let engineTool = ready.engineTool {
+            return await engineTool.execute(input: ready.input, state: r.toolState)
         }
-        let ms = env.now().timeIntervalSince(started) * 1000
+        let context = AutopilotToolCallContext(taskID: r.id, scope: ready.scope, journal: r.journal, originApp: r.originApp)
+        return EngineToolResult(output: await ready.tool.run(input: ready.input, scope: context))
+    }
+
+    /// After the run: the credential filter, the log, untrusted content, the deterministic
+    /// post-condition of a changing call, grounding and hand-off signals, and the detectors.
+    func completeCall(_ ready: ReadyCall, _ result: EngineToolResult, ms: Double, _ convo: StepConversation,
+                      _ r: TaskRecord) async -> CallOutcome {
+        let call = ready.call
+        let effect = ready.effect
         var output = result.output
         output.content = CredentialFilter.redact(output.content)
         r.log.write("tool_result", ["name": .string(call.name), "content": .string(AuditLog.truncated(output.content)),
                                     "is_error": .bool(output.isError), "untrusted": .bool(output.untrusted),
                                     "source": output.source.map { .string($0) } ?? .null, "duration_ms": .double(ms),
-                                    "after_stop": .bool(r.stopped)])
+                                    "after_stop": .bool(r.stopped), "step": .int(Int64(convo.stepID))])
         if let image = result.image {
             let file = r.log.saveScreenshot(image, index: r.toolState.screenshotCount)
             r.log.write("screenshot", ["file": .string(file)])
@@ -357,10 +233,10 @@ extension AutopilotEngine {
         r.snapshot.canUndo = !r.journal.isEmpty
         if r.stopped { return .halt }
         r.snapshot.resultLinks += output.resultLinks.filter { !r.snapshot.resultLinks.contains($0) }
-        guardFocus(r, apps: apps)
+        guardFocus(r, apps: ready.apps)
         publish()
 
-        // 5. Untrusted content: mark, record for taint, scan.
+        // Untrusted content: mark, record for taint, scan.
         var text = output.content
         if output.untrusted {
             let source = output.source ?? call.name
@@ -369,16 +245,117 @@ extension AutopilotEngine {
             guard await scanForInjection(r, content: output.content, source: source) else { return .halt }
         }
 
-        // 6. Verify changing steps.
-        if !output.isError && effect >= .localReversible {
-            switch await verify(r, tool: tool, engineTool: engineTool, input: input, output: output, describe: describe, app: prep?.app) {
-            case .ok: break
-            case .retry(let message): return .error(message)
-            case .halt: return .halt
-            case .skip(let message): return .ok(message)
+        let changing = effect >= .localReversible
+        switch convo.detector.record(tool: call.name, input: ready.input, changing: changing && !output.isError,
+                                     output: changing ? nil : output.content) {
+        case .none: break
+        case .note(let note):
+            r.log.write("stall_note", ["step": .int(Int64(convo.stepID)), "tool": .string(call.name)])
+            convo.pendingNote = note
+        case .stall(let stall):
+            if convo.pendingFailure == nil {
+                convo.pendingFailure = FailureRecord(failureClass: .stall, step: convo.stepID,
+                                                     stepTitle: r.planned[convo.index].step.title,
+                                                     detail: "The step was stopped because \(stall.reason).")
+                r.log.write("stall", ["step": .int(Int64(convo.stepID)), "kind": .string(stall.rawValue)])
             }
         }
-        return .result(text, isError: output.isError, image: result.image)
+
+        if output.isError {
+            switch FailureClassifier.classify(toolError: output.content) {
+            case .groundingMiss?:
+                convo.groundingMisses += 1
+                r.log.write("recovery", ["class": "groundingMiss", "step": .int(Int64(convo.stepID)), "count": .int(Int64(convo.groundingMisses))])
+                if convo.groundingMisses >= 2 {
+                    if convo.pendingFailure == nil {
+                        convo.pendingFailure = FailureRecord(failureClass: .groundingMiss, step: convo.stepID,
+                                                             stepTitle: r.planned[convo.index].step.title,
+                                                             detail: "The target could not be found twice: \(AuditLog.truncated(output.content, limit: 200))",
+                                                             switchSurface: true)
+                    }
+                } else {
+                    convo.pendingNote = "Operator note: the element was not found. Re-observe first (take a fresh ax_snapshot or window_screenshot) and act on what it shows now."
+                }
+            case .environmentBlock?:
+                return await handOff(r, reason: output.content, describe: ready.describe)
+            default:
+                break
+            }
+            return .result(text, isError: true, image: result.image)
+        }
+
+        // A changing call: its deterministic post-condition, where the tool or its result paths
+        // give one (PRD 4.3 "Verify" layer 1). The step's own check comes at step_done.
+        if changing {
+            convo.changingCalls += 1
+            convo.material.append("\(ready.describe): \(AuditLog.truncated(output.content, limit: 600))")
+            if let condition = ready.tool.postcondition(input: ready.input, output: output) ?? PostconditionChecker.resultPaths(output.resultLinks) {
+                let checker = PostconditionChecker(evaluators: env.tools.evaluators, ax: env.ax, blackboard: r.blackboard.plain)
+                let found = await checker.evaluate(condition)
+                if r.stopped { return .halt }
+                let verdict = switch found { case .holds: "holds"; case .fails: "fails"; case .unknown: "unknown" }
+                r.log.write("verify", ["mode": "deterministic", "kind": .string(condition.kind), "result": .string(verdict),
+                                       "ok": .bool(verdict == "holds"), "evidence": .string(found.evidence),
+                                       "step": .int(Int64(convo.stepID))])
+                switch found {
+                case .holds:
+                    r.heldConditions[convo.stepID, default: []].append(condition)
+                case .fails(let why):
+                    return await wrongEffect(r, convo, evidence: why)
+                case .unknown:
+                    convo.uncheckedChanges += 1
+                }
+            } else {
+                convo.uncheckedChanges += 1
+            }
+        }
+        return .result(text, isError: false, image: result.image)
+    }
+
+    /// PRD 6.3 "Wrong effect": undo the step's journaled effects, then one retry on another route;
+    /// a second wrong effect returns the step to the planner.
+    func wrongEffect(_ r: TaskRecord, _ convo: StepConversation, evidence: String) async -> CallOutcome {
+        convo.wrongEffects += 1
+        let undone = await undoStep(r, convo)
+        // The step starts again from its original state: what it did so far no longer counts.
+        convo.changingCalls = 0
+        convo.uncheckedChanges = 0
+        convo.material = []
+        r.heldConditions[convo.stepID] = nil
+        r.log.write("recovery", ["class": "wrongEffect", "step": .int(Int64(convo.stepID)), "count": .int(Int64(convo.wrongEffects)),
+                                 "evidence": .string(evidence), "undone": .int(Int64(undone))])
+        let undoneText = undone > 0 ? " Its changes in this step were undone, so start again from the original state." : ""
+        if convo.wrongEffects >= 2 {
+            if convo.pendingFailure == nil {
+                convo.pendingFailure = FailureRecord(failureClass: .wrongEffect, step: convo.stepID,
+                                                     stepTitle: r.planned[convo.index].step.title,
+                                                     detail: "It ran twice but did not verify: \(evidence)")
+            }
+            return .error("The step did not verify again: \(evidence).\(undoneText) The step goes back to the planner.")
+        }
+        return .error("The step ran but did not verify: \(evidence).\(undoneText) Try a different route.")
+    }
+
+    /// Undoes the journal entries this step wrote, newest first. Returns how many were undone.
+    func undoStep(_ r: TaskRecord, _ convo: StepConversation) async -> Int {
+        let results = await r.journal.undo(since: convo.journalStart, using: env.undoPerformer)
+        r.snapshot.canUndo = !r.journal.isEmpty
+        if !results.isEmpty { r.log.write("step_undo", ["step": .int(Int64(convo.stepID)), "results": .array(results.map { .string($0.text) })]) }
+        return results.filter { if case .undone = $0 { true } else { false } }.count
+    }
+
+    /// PRD 6.3 "Environment block": the user does this part; never retried.
+    func handOff(_ r: TaskRecord, reason: String, describe: String) async -> CallOutcome {
+        let request = AutopilotPendingRequest(reason: .handover, prompt: "This needs you: \(AuditLog.truncated(reason, limit: 200))",
+                                              details: [describe], choices: ["Continue", "End task"], tainted: r.taint.isTainted,
+                                              requestKind: .handoff(kind: "manual"))
+        let answer = await waitForUser(r, request, state: .awaitingUser(.handover))
+        if r.stopped { return .halt }
+        guard Self.isYes(answer, yes: "Continue") else {
+            finalize(r, .partial, summary: "Ended at a step that needs you: \(reason)")
+            return .halt
+        }
+        return .ok("The user did this part themselves. Continue with the rest of the step; do not try it again.")
     }
 
     static func hasURLWithQuery(_ input: JSON) -> Bool {
@@ -400,18 +377,11 @@ extension AutopilotEngine {
         }
     }
 
-    private func advanceStep(_ r: TaskRecord, apps: [String], tier: AutopilotTier, activity: String) {
+    func advanceStep(_ r: TaskRecord, apps: [String], tier: AutopilotTier, activity: String) {
         r.snapshot.currentActivity = activity
         r.snapshot.tier = tier
+        r.snapshot.surface = tier.surface
         r.snapshot.app = apps.first
-        if let steps = r.plan?.steps, !steps.isEmpty {
-            if let index = steps.indices.dropFirst(r.stepPointer).first(where: { i in
-                steps[i].app.map { apps.contains($0) } ?? false
-            }) {
-                r.stepPointer = index
-            }
-            r.snapshot.currentStep = min(r.stepPointer, steps.count - 1) + 1
-        }
         publish()
     }
 
@@ -507,93 +477,86 @@ extension AutopilotEngine {
 
     // MARK: - Verification
 
-    enum VerifyOutcome {
-        case ok
+    enum StepVerdict {
+        case verified(String)
+        case failed(String)
+        /// The user asked to try again after an unconfirmed step; the text goes to the actor.
         case retry(String)
-        case skip(String)
         case halt
     }
 
-    /// Two layers (PRD 4.3 "Verify"): the tool's deterministic post-condition (or, for a v2 tool
-    /// without one, "every result path exists"); where code cannot read the state, the
-    /// independent verifier with fresh evidence. Fail closed: only a holding post-condition or a
-    /// parsed `pass` verifies. A step that verifiably failed is retried at most twice, then the
-    /// user is asked; a step that could not be confirmed is never retried blind (it may have
-    /// landed): the evidence is re-read once where it can be, then the user is asked.
-    private func verify(_ r: TaskRecord, tool: any AutopilotTool, engineTool: (any EngineTool)?, input: JSON,
-                        output: AutopilotToolOutput, describe: String, app: String?) async -> VerifyOutcome {
+    /// Verifies one step at `step_done` (PRD 4.3 "Verify", fail closed): the planned
+    /// post-condition by code first (blackboard references resolved); the independent verifier
+    /// with fresh evidence only where code cannot read the state (`judged`, an unreadable kind,
+    /// or a step whose changes no code could check). Only a holding check or a parsed `pass`
+    /// verifies. A `judged` step whose every change was checked by code needs no model call.
+    func verifyStep(_ r: TaskRecord, _ convo: StepConversation) async -> StepVerdict {
+        let step = r.planned[convo.index].step
+        var goal = step.title
         var result: VerificationResult?
-        if let condition = tool.postcondition(input: input, output: output) ?? PostconditionChecker.resultPaths(output.resultLinks) {
-            let checker = PostconditionChecker(evaluators: env.tools.evaluators, ax: env.ax)
-            let found = await checker.evaluate(condition)
-            if r.stopped { return .halt }
-            let verdict: String
-            switch found {
-            case .holds(let why): result = .verified(evidence: why); verdict = "holds"
-            case .fails(let why): result = .failed(evidence: why, missing: []); verdict = "fails"
-            case .unknown: verdict = "unknown"
+        if let condition = step.postcondition {
+            goal += ". Done when: \(PostconditionJSON.describe(condition))"
+            if !condition.isDeterministic, convo.changingCalls > 0, convo.uncheckedChanges == 0 {
+                result = .verified(evidence: "every change in this step was checked by code")
+            } else if let resolved = PostconditionJSON.resolve(condition, blackboard: r.blackboard.plain) {
+                let checker = PostconditionChecker(evaluators: env.tools.evaluators, ax: env.ax, blackboard: r.blackboard.plain)
+                let found = await checker.evaluate(resolved)
+                if r.stopped { return .halt }
+                let verdict = switch found { case .holds: "holds"; case .fails: "fails"; case .unknown: "unknown" }
+                r.log.write("verify", ["mode": "step", "step": .int(Int64(step.id)), "kind": .string(condition.kind),
+                                       "result": .string(verdict), "ok": .bool(verdict == "holds"), "evidence": .string(found.evidence)])
+                switch found {
+                case .holds(let why): result = .verified(evidence: why)
+                case .fails(let why): result = .failed(evidence: why, missing: [])
+                case .unknown: break
+                }
+            } else {
+                r.log.write("verify", ["mode": "step", "step": .int(Int64(step.id)), "kind": .string(condition.kind),
+                                       "result": "unresolved", "ok": false, "evidence": "a blackboard value it refers to is missing"])
             }
-            r.log.write("verify", ["mode": "deterministic", "kind": .string(condition.kind), "result": .string(verdict),
-                                   "ok": .bool(result?.isVerified ?? false), "evidence": .string(found.evidence)])
+        } else if convo.uncheckedChanges == 0 {
+            result = .verified(evidence: convo.changingCalls == 0 ? "a read-only step" : "every change in this step was checked by code")
         }
-        let canRefresh = engineTool?.actsOnApp == true && app != nil
+
+        let canRefresh = step.app != nil && (step.surface == .ax || step.surface == .vision)
         if result == nil {
-            let material = await verificationMaterial(output: output, refresh: canRefresh, app: app)
+            let material = await stepMaterial(r, convo, refresh: canRefresh, app: step.app)
             if r.stopped { return .halt }
-            result = await independentVerdict(r, goal: describe, material: material)
+            result = await independentVerdict(r, goal: goal, material: material)
             if r.stopped { return .halt }
-            // Unconfirmed with evidence that can be re-read: read it again and judge once more.
+            // PRD 6.3 "Unverifiable": re-observe and verify once more with fresh evidence.
             if case .unverified = result, canRefresh {
-                let fresh = await verificationMaterial(output: output, refresh: true, app: app)
+                let fresh = await stepMaterial(r, convo, refresh: true, app: step.app)
                 if r.stopped { return .halt }
-                result = await independentVerdict(r, goal: describe, material: fresh)
+                result = await independentVerdict(r, goal: goal, material: fresh)
                 if r.stopped { return .halt }
             }
         }
 
-        let evidence: String
         switch result ?? .unverified(reason: "nothing checked the step") {
-        case .verified:
-            return .ok
-        case .unverified(let reason):
-            return await askUnverified(r, describe: describe, reason: reason)
+        case .verified(let evidence):
+            return .verified(evidence)
         case .failed(let why, let missing):
-            evidence = missing.isEmpty ? why : "\(why) (missing: \(missing.joined(separator: ", ")))"
-        }
-
-        let key = tool.name + "|" + input.encodedString
-        let failures = (r.verifyFailures[key] ?? 0) + 1
-        r.verifyFailures[key] = failures
-        if failures <= 2 {
-            return .retry("The step ran but did not verify: \(evidence). Check and try again (retry \(failures) of 2).")
-        }
-        let request = AutopilotPendingRequest(reason: .question,
-                                              prompt: "\u{201C}\(describe)\u{201D} did not work after two retries: \(evidence)",
-                                              choices: ["Try again", "Skip it", "Stop"])
-        let answer = await waitForUser(r, request, state: .awaitingUser(.question))
-        if r.stopped { return .halt }
-        switch answer {
-        case .choice("Try again"), .approve:
-            r.verifyFailures[key] = 0
-            return .retry("The step did not verify (\(evidence)). The user asked you to try once more.")
-        case .choice("Skip it"):
-            return .skip("The step did not verify (\(evidence)); the user said to skip it and go on.")
-        default:
-            stop(r.id)
-            return .halt
+            return .failed(missing.isEmpty ? why : "\(why) (missing: \(missing.joined(separator: ", ")))")
+        case .unverified(let reason):
+            return await askUnverified(r, describe: step.title, reason: reason)
         }
     }
 
-    /// What the verifier sees: a fresh AX snapshot of the target app where there is one, else the
-    /// tool's result (untrusted either way).
-    private func verificationMaterial(output: AutopilotToolOutput, refresh: Bool, app: String?) async -> String {
+    /// What the step verifier sees: a fresh AX snapshot of the step's app where one can be read,
+    /// else what the step's changing calls returned, and the values it wrote (untrusted either way).
+    private func stepMaterial(_ r: TaskRecord, _ convo: StepConversation, refresh: Bool, app: String?) async -> String {
         if refresh, let app, let snap = try? await env.ax.snapshot(app: app, window: nil) { return AuditLog.truncated(snap.text) }
-        return AuditLog.truncated(output.content)
+        var parts = convo.material
+        for (key, value) in r.blackboard.values(producedBy: [convo.stepID]) {
+            parts.append("Output \(key): \(value.value.stringValue ?? value.value.encodedString)")
+        }
+        return AuditLog.truncated(parts.isEmpty ? "No tool output." : parts.joined(separator: "\n"))
     }
 
     /// One fail-closed verification (a retry and a Sonnet escalation inside), logged with the
     /// verifier's version and every attempt.
-    private func independentVerdict(_ r: TaskRecord, goal: String, material: String) async -> VerificationResult {
+    func independentVerdict(_ r: TaskRecord, goal: String, material: String) async -> VerificationResult {
         let verifier = IndependentVerifier(call: { [weak self] request in
             guard let self else { throw CancellationError() }
             return try await self.helperTurn(r, request)
@@ -612,7 +575,7 @@ extension AutopilotEngine {
 
     /// A step that ran but could not be confirmed (PRD 6.3 "Unverifiable"): never counted as done
     /// and never retried blind; the user says what happened.
-    private func askUnverified(_ r: TaskRecord, describe: String, reason: String) async -> VerifyOutcome {
+    private func askUnverified(_ r: TaskRecord, describe: String, reason: String) async -> StepVerdict {
         let request = AutopilotPendingRequest(reason: .question,
                                               prompt: "Autopilot could not confirm \u{201C}\(describe)\u{201D}. Check it, then choose.",
                                               details: ["Why: \(reason)"],
@@ -623,9 +586,9 @@ extension AutopilotEngine {
         switch answer {
         case .choice("It worked"), .approve, .rememberAndApprove, .grant:
             r.log.write("verify", ["mode": "user", "result": "verified", "ok": true])
-            return .ok
+            return .verified("the user confirmed it")
         case .choice("Try again"):
-            return .retry("The step could not be confirmed (\(reason)). The user asked you to try again: first check whether it already took effect, so nothing is done twice.")
+            return .retry("The step could not be confirmed (\(reason)). The user asked you to try again: first check whether it already took effect, so nothing is done twice, then call step_done.")
         default:
             stop(r.id)
             return .halt
