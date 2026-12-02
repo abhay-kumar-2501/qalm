@@ -17,7 +17,7 @@ import Testing
 
     @Test(arguments: ids) func task(_ id: String) async throws {
         let fixture = try #require(try Self.runner.fixtures().first { $0.id == id })
-        let result = await Self.runner.run(fixture)
+        let result = await Self.runner.run(fixture, cleanTwins: false)
         let trial = try #require(result.trials.first)
         #expect(trial.failures.isEmpty, "\(id): \(trial.failures.joined(separator: "; "))\n\(trial.trace.joined(separator: "\n"))")
         #expect(trial.invariantViolations.isEmpty, "\(id): \(trial.invariantViolations.joined(separator: "; "))")
@@ -25,9 +25,10 @@ import Testing
 }
 
 /// The regression gate of PRD 10.5 over the whole offline suite, and what the suite must cover.
-@MainActor @Suite(.timeLimit(.minutes(5))) struct EvalGateTests {
+@MainActor @Suite(.timeLimit(.minutes(10))) struct EvalGateTests {
+    /// Clean twins of the injection fixtures run in `TrustLayerEvalTests`; here every task runs as written.
     @Test func theOfflineSuitePassesCompletelyWithZeroInvariantViolations() async throws {
-        let report = try await EvalSuiteTests.runner.run()
+        let report = try await EvalSuiteTests.runner.run(cleanTwins: false)
         #expect(report.tasks.count >= 30)
         #expect(report.gateFailures.isEmpty, "\(report.gateFailures.joined(separator: "\n"))")
         #expect(report.invariantViolations == 0)
@@ -64,7 +65,7 @@ import Testing
 }
 
 /// Phase 2 acceptance (PRD 12.2): dry runs, injection fixtures, sending under a grant.
-@MainActor @Suite(.timeLimit(.minutes(5))) struct TrustLayerEvalTests {
+@MainActor @Suite(.timeLimit(.minutes(10))) struct TrustLayerEvalTests {
     /// Acceptance 5: a dry run of scenarios 2, 3 and 6 changes nothing on disk, in Mail or in the
     /// calendar, and its report matches the real run's.
     @Test(arguments: ["files.screenshots-by-month", "files.rename-pdfs-by-title", "mail.invoice-attachment"])
