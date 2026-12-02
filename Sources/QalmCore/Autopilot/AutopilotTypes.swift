@@ -564,6 +564,9 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
     public var jobID: String?
     /// Share of input tokens read from the prompt cache on act turns after the first.
     public var cacheHitRate: Double?
+    /// The autonomy level this task runs at (PRD 8.1): the plan card's override, else the global
+    /// setting. Nil until the engine sets it.
+    public var autonomy: AutonomyLevel?
 
     public init(id: TaskID, instruction: String, state: AutopilotTaskState = .queued, plan: AutopilotPlan? = nil,
                 currentStep: Int? = nil, currentActivity: String? = nil, tier: AutopilotTier? = nil, app: String? = nil,
@@ -571,7 +574,7 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
                 toolRounds: Int = 0, pending: AutopilotPendingRequest? = nil, summary: String? = nil,
                 resultLinks: [String] = [], canUndo: Bool = false, entry: AutopilotSubmission.Entry = .commandBar,
                 surface: ToolSurface? = nil, receipt: AutopilotReceipt? = nil, canResume: Bool = false,
-                jobID: String? = nil, cacheHitRate: Double? = nil) {
+                jobID: String? = nil, cacheHitRate: Double? = nil, autonomy: AutonomyLevel? = nil) {
         self.id = id
         self.instruction = instruction
         self.state = state
@@ -595,6 +598,7 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
         self.canResume = canResume
         self.jobID = jobID
         self.cacheHitRate = cacheHitRate
+        self.autonomy = autonomy
     }
 }
 
@@ -645,6 +649,19 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
     var jobs: [AutopilotJobSummary] { get }
     /// The receipt of a finished task. Default: nil.
     func receipt(for id: TaskID) async -> AutopilotReceipt?
+
+    // Phase 2a (PRD 8.1, 8.2, 9.9). Only the UI calls these, on the user's clicks: no tool and no
+    // model output reaches them, so the model can never create or change a grant.
+
+    /// The standing grants, newest first. Default: empty.
+    var grants: [AutonomyGrant] { get }
+    /// Adds or replaces (same id) a grant. Returns nil on success, else why it was refused (a
+    /// class that is never grantable, a denied target). Default: refuses.
+    @discardableResult func saveGrant(_ grant: AutonomyGrant) -> String?
+    /// Removes a grant. Default: no-op.
+    func revokeGrant(id: String)
+    /// Overrides the autonomy level of one task (the plan card). Default: no-op.
+    func setAutonomy(_ level: AutonomyLevel, for id: TaskID)
 }
 
 public extension AutopilotControlling {
@@ -657,6 +674,10 @@ public extension AutopilotControlling {
     func stopAll() {}
     var jobs: [AutopilotJobSummary] { [] }
     func receipt(for id: TaskID) async -> AutopilotReceipt? { nil }
+    var grants: [AutonomyGrant] { [] }
+    @discardableResult func saveGrant(_ grant: AutonomyGrant) -> String? { "Autopilot is off." }
+    func revokeGrant(id: String) {}
+    func setAutonomy(_ level: AutonomyLevel, for id: TaskID) {}
 }
 
 /// Default while Autopilot is off or not installed: submitting yields a task that ends at once

@@ -118,7 +118,7 @@ func age(_ folder: URL, to date: Date) throws {
 }
 
 /// The engine runs the housekeeping off the main actor, at start and after each task.
-@MainActor @Suite struct EngineHousekeepingTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct EngineHousekeepingTests {
     @Test func startMarksInterruptedAndPrunesWithTheSettingsRetention() async throws {
         let h = Harness(model: TestModel([]))
         let root = h.dir.url.appendingPathComponent("tasks")

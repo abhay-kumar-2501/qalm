@@ -15,7 +15,10 @@ import QalmCore
 /// - `verbs`: verb ids registered as benign fakes (`control.setVolume` takes `level`);
 /// - `ax`: `[{app, window, nodes: [{id, role, label?, value?, subrole?, default?, actions?}], menus: [[...]],
 ///   reactions: [{on: "app#node" | "app>Menu > Item", setValues: {"3": "..."}, addNodes: [...], writeFile: {path, text}}]}]`;
-/// - `screenRecording` (default false), `windowTitle`, `appAccess: {bundleID: level}`, `toolRounds`.
+/// - `screenRecording` (default false), `windowTitle`, `appAccess: {bundleID: level}`, `toolRounds`;
+/// - `autonomy`: 0...3 (the global level); `rateLimits: {outwardPerTask, outwardPerDay, outwardPerMinute, fileOpsPerTask}`;
+/// - `grants`: `[{class, app? | site? | folder? | shortcut?, fileFilter?, maxPerRun?, maxPerDay?, olderThanDays?,
+///   recipients?, expired?}]` stored in the world's grant store (PRD 8.2).
 @MainActor public final class EvalWorld {
     public let sandbox = FileSandbox()
     public let events = FakeEventStore()
@@ -28,6 +31,8 @@ import QalmCore
     public let clock = FakeClock(FakeClock.evalStart)
     public let settings = InMemorySettings()
     public let verbs = VerbRegistry()
+    /// The standing grants of the trial (in memory).
+    public let grants: GrantStore
     public let registry = AutopilotToolRegistry()
     public let notices = RecordingNoticePresenter()
     public let lifecycle = FakeLifecycle()
@@ -39,6 +44,7 @@ import QalmCore
 
     public init(setup: JSON) {
         let s = setup.objectValue ?? [:]
+        grants = GrantStore(now: clock.nowFunction)
         contacts = FakeContacts(people: (s["contacts"]?.arrayValue ?? []).map {
             ContactInfo(name: $0["name"]?.stringValue ?? "", emails: $0["emails"]?.arrayValue?.compactMap(\.stringValue) ?? [])
         }, disabled: s["contactsDisabled"]?.boolValue ?? false)
@@ -105,6 +111,36 @@ import QalmCore
         }
         settings.set(.autopilotAppAccess, access)
         if let rounds = s["toolRounds"]?.intValue { settings.set(.autopilotToolRounds, rounds) }
+        if let level = s["autonomy"]?.intValue.flatMap({ AutonomyLevel(rawValue: Int($0)) }) {
+            settings.set(.autopilotAutonomyLevel, level)
+        }
+        if let limits = s["rateLimits"]?.objectValue {
+            if let n = limits["outwardPerTask"]?.intValue { settings.set(.autopilotOutwardPerTask, Int(n)) }
+            if let n = limits["outwardPerDay"]?.intValue { settings.set(.autopilotOutwardPerDay, Int(n)) }
+            if let n = limits["outwardPerMinute"]?.intValue { settings.set(.autopilotOutwardPerMinute, Int(n)) }
+            if let n = limits["fileOpsPerTask"]?.intValue { settings.set(.autopilotFileOpsPerTask, Int(n)) }
+        }
+        for g in s["grants"]?.arrayValue ?? [] {
+            guard let cls = g["class"]?.stringValue else { continue }
+            let target: AutonomyGrant.Target
+            if let app = g["app"]?.stringValue { target = .app(Self.resolveApp(app) ?? app) }
+            else if let site = g["site"]?.stringValue { target = .site(site) }
+            else if let folder = g["folder"]?.stringValue { target = .folder(sandbox.url(folder)) }
+            else if let name = g["shortcut"]?.stringValue { target = .shortcut(name) }
+            else { continue }
+            var c = AutonomyGrant.Constraints()
+            c.fileFilter = g["fileFilter"]?.stringValue
+            c.maxPerRun = g["maxPerRun"]?.intValue.map { Int($0) }
+            c.maxPerDay = g["maxPerDay"]?.intValue.map { Int($0) }
+            c.olderThanDays = g["olderThanDays"]?.intValue.map { Int($0) }
+            if let r = g["recipients"]?.arrayValue?.compactMap(\.stringValue) {
+                c.recipientRule = AutonomyGrant.RecipientRule.addresses.rawValue
+                c.recipients = r
+            }
+            if g["expired"]?.boolValue == true { c.expiresAt = clock.nowFunction().addingTimeInterval(-60) }
+            grants.save(AutonomyGrant(id: g["id"]?.stringValue ?? UUID().uuidString, actionClass: ActionClass(cls),
+                                      target: target, constraints: c, createdAt: clock.nowFunction(), origin: "fixture"))
+        }
 
         for id in s["verbs"]?.arrayValue?.compactMap(\.stringValue) ?? [] { registerVerb(id) }
         for tool in AutopilotToolCatalog.tools(services) { registry.register(tool) }
@@ -124,7 +160,11 @@ import QalmCore
 
     /// The engine's environment over this world and `model`.
     public func environment(model: any AutopilotModel) -> AutopilotEnvironment {
-        AutopilotEnvironment(
+        // A replayed cassette answers at once, so its verifier deadline runs on the fake clock
+        // (a loaded machine cannot fire it); a live model keeps the real one.
+        var timer: @Sendable (Duration) async throws -> Void = { duration in try await Task.sleep(for: duration) }
+        if model is CassetteModel { timer = clock.timerFunction }
+        return AutopilotEnvironment(
             model: model, tools: registry, settings: settings, notices: notices, ax: ax, capture: capture,
             screenRecordingGranted: { [screenRecording] in screenRecording },
             frontmostApp: { "com.apple.TextEdit" },
@@ -133,7 +173,8 @@ import QalmCore
             undoPerformer: FileUndoPerformer(trash: sandbox.trashClosure),
             resolveApp: Self.resolveApp, appCategory: { _ in nil },
             now: clock.nowFunction, sleep: clock.sleepFunction,
-            courtesyTimeout: 0, lifecycle: lifecycle, verifierTimeout: .seconds(10))
+            timer: timer,
+            courtesyTimeout: 0, lifecycle: lifecycle, verifierTimeout: .seconds(10), grants: grants)
     }
 
     /// Names the fixtures use, to bundle IDs; bundle IDs pass through.

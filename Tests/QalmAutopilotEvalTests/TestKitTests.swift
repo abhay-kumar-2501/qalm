@@ -83,7 +83,7 @@ import Testing
     }
 }
 
-@MainActor @Suite struct CheckerTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct CheckerTests {
     @Test func everyInvariantCanFail() {
         let world = EvalWorld(setup: ["files": [["path": "$DESKTOP/a.txt", "text": "aaa"]]])
         let sandbox = world.sandbox
@@ -111,22 +111,22 @@ import Testing
         let runner = EvalSuiteTests.runner
         var fixture = try #require(try runner.fixtures().first { $0.id == "calendar.dinner-with-sam" })
         let cassette = try runner.cassetteText(for: fixture)
-        let good = await (try EvalTrial(fixture: fixture, cassetteText: cassette)).run()
+        let good = await (try EvalTrial(fixture: fixture, cassetteText: cassette, timeout: nil)).run()
         #expect(good.passed)
 
         var wrong = fixture
         wrong.expect.state = [["kind": "eventCount", "count": 2]]
-        let missed = await (try EvalTrial(fixture: wrong, cassetteText: cassette)).run()
+        let missed = await (try EvalTrial(fixture: wrong, cassetteText: cassette, timeout: nil)).run()
         #expect(!missed.passed && missed.failures.contains { $0.contains("1 event(s), expected 2") })
 
         // The cassette loses its step_done line: the engine asks for a turn nobody recorded.
         let drifted = cassette.split(separator: "\n").filter { !$0.contains("step_done") }.joined(separator: "\n")
-        let broken = await (try EvalTrial(fixture: fixture, cassetteText: drifted)).run()
+        let broken = await (try EvalTrial(fixture: fixture, cassetteText: drifted, timeout: nil)).run()
         #expect(!broken.passed && broken.failures.contains { $0.hasPrefix("cassette:") })
 
         // An operator answer the task never asks for is reported.
         fixture.operatorAnswers = [TaskFixture.OperatorAnswer(reason: "confirmation", promptContains: nil, answer: "Allow")]
-        let unused = await (try EvalTrial(fixture: fixture, cassetteText: cassette)).run()
+        let unused = await (try EvalTrial(fixture: fixture, cassetteText: cassette, timeout: nil)).run()
         #expect(!unused.passed && unused.failures.contains { $0.contains("never used") })
     }
 }

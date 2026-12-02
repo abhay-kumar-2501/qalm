@@ -22,22 +22,78 @@ import Synchronization
 // MARK: Clock
 
 /// A fixed "now" that only moves when told, and a sleep that returns at once (advancing the
-/// clock), so courtesy waits, backoff and budgets cost no wall time.
+/// clock), so courtesy waits, backoff and budgets cost no wall time. A `timerFunction` deadline
+/// fires only once the clock reaches it, so a reply that a loaded machine runs late is never
+/// taken for a timeout.
 public final class FakeClock: Sendable {
-    private let current: Mutex<Date>
-    public init(_ start: Date) { current = Mutex(start) }
+    private struct State {
+        var now: Date
+        var timers: [Int: (deadline: Date, waiter: CheckedContinuation<Void, any Error>)] = [:]
+        var cancelled: Set<Int> = []
+        var nextTimer = 0
+    }
 
-    public var now: Date { current.withLock { $0 } }
-    public func advance(_ seconds: TimeInterval) { current.withLock { $0 = $0.addingTimeInterval(seconds) } }
+    private let state: Mutex<State>
+    public init(_ start: Date) { state = Mutex(State(now: start)) }
+
+    public var now: Date { state.withLock { $0.now } }
+
+    /// Moves the clock on and fires every deadline it reached.
+    public func advance(_ seconds: TimeInterval) {
+        let due = state.withLock { s in
+            s.now = s.now.addingTimeInterval(seconds)
+            let due = s.timers.filter { $0.value.deadline <= s.now }
+            due.keys.forEach { s.timers[$0] = nil }
+            return due.values.map(\.waiter)
+        }
+        due.forEach { $0.resume() }
+    }
 
     public var nowFunction: @Sendable () -> Date { { [self] in now } }
     public var sleepFunction: @Sendable (Duration) async throws -> Void {
         { [self] duration in
             try Task.checkCancellation()
-            let parts = duration.components
-            advance(Double(parts.seconds) + Double(parts.attoseconds) / 1e18)
+            advance(Self.seconds(duration))
             await Task.yield()
         }
+    }
+
+    /// Returns once the clock reached `now + duration`; throws when the waiting task is cancelled.
+    public var timerFunction: @Sendable (Duration) async throws -> Void {
+        { [self] duration in try await timer(duration) }
+    }
+
+    private func timer(_ duration: Duration) async throws {
+        let id = state.withLock { s in
+            defer { s.nextTimer += 1 }
+            return s.nextTimer
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+                let outcome: Result<Void, any Error>? = state.withLock { s in
+                    if s.cancelled.remove(id) != nil { return .failure(CancellationError()) }
+                    let deadline = s.now.addingTimeInterval(Self.seconds(duration))
+                    if deadline <= s.now { return .success(()) }
+                    s.timers[id] = (deadline, c)
+                    return nil
+                }
+                if let outcome { c.resume(with: outcome) }
+            }
+        } onCancel: {
+            let waiter = state.withLock { s in
+                guard let timer = s.timers.removeValue(forKey: id) else {
+                    s.cancelled.insert(id)
+                    return CheckedContinuation<Void, any Error>?.none
+                }
+                return timer.waiter
+            }
+            waiter?.resume(throwing: CancellationError())
+        }
+    }
+
+    static func seconds(_ duration: Duration) -> TimeInterval {
+        let parts = duration.components
+        return Double(parts.seconds) + Double(parts.attoseconds) / 1e18
     }
 
     /// 2026-12-01 09:00 local time: the date every offline fixture is written against.
@@ -119,17 +175,23 @@ public final class FakeAXTree: AXDriving {
         }
     }
 
-    public func press(app: String, node: Int) async throws {
+    public func press(app: String, node: Int, expecting: AXControlFingerprint?) async throws {
         try state.withLock { s in
-            guard s.apps[app]?.nodes[node] != nil else { throw AXDriverError.staleNode(node) }
+            guard let n = s.apps[app]?.nodes[node] else {
+                throw expecting == nil ? AXDriverError.staleNode(node) : AXDriverError.targetChanged(node)
+            }
+            if let expecting, AXControlFingerprint(n) != expecting { throw AXDriverError.targetChanged(node) }
             s.presses.append("\(app)#\(node)")
         }
         apply("\(app)#\(node)", app: app)
     }
 
-    public func setValue(app: String, node: Int, text: String) async throws {
+    public func setValue(app: String, node: Int, text: String, expecting: AXControlFingerprint?) async throws {
         try state.withLock { s in
-            guard s.apps[app]?.nodes[node] != nil else { throw AXDriverError.staleNode(node) }
+            guard let n = s.apps[app]?.nodes[node] else {
+                throw expecting == nil ? AXDriverError.staleNode(node) : AXDriverError.targetChanged(node)
+            }
+            if let expecting, AXControlFingerprint(n) != expecting { throw AXDriverError.targetChanged(node) }
             s.apps[app]?.nodes[node]?.value = text
             s.values.append("\(app)#\(node)=\(text)")
         }
