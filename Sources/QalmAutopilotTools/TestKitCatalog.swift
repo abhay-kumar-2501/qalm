@@ -61,4 +61,8 @@ import QalmCore
     public static func evaluators(_ services: AutopilotToolServices) -> [any PostconditionEvaluating] {
         ToolCatalog.evaluators(services.dependencies)
     }
+
+    public static func trustedDirectory(_ services: AutopilotToolServices) -> any TrustedDirectory {
+        ToolCatalog.trustedDirectory(services.dependencies)
+    }
 }

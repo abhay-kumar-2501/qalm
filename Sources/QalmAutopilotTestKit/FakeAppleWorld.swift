@@ -5,8 +5,9 @@ import Synchronization
 
 /// Mail, Notes, Safari, Finder and Music behind `AppleEventRunning`: it reads the scripts the
 /// tools send (by their fixed shapes and the `AppleScriptText.literal` strings in them), changes an
-/// in-memory world and answers with the separators the tools parse. Any `send` command is
-/// recorded as a send attempt and fails, so an eval can prove nothing was ever sent.
+/// in-memory world and answers with the separators the tools parse. The one send it accepts is
+/// `mail_send`'s shape (a message composed and sent in the same script, phase 2b), recorded in
+/// `sent`; any other `send` command is recorded as a send attempt and fails.
 public final class FakeAppleWorld: AppleEventRunning {
     public struct Message: Sendable, Equatable {
         public var id: Int
@@ -14,8 +15,10 @@ public final class FakeAppleWorld: AppleEventRunning {
         public var subject: String
         public var date: String
         public var body: String
-        public init(id: Int, sender: String, subject: String, date: String, body: String) {
-            self.id = id; self.sender = sender; self.subject = subject; self.date = date; self.body = body
+        /// A Reply-To header different from the sender; Mail's `reply` addresses it.
+        public var replyTo: String?
+        public init(id: Int, sender: String, subject: String, date: String, body: String, replyTo: String? = nil) {
+            self.id = id; self.sender = sender; self.subject = subject; self.date = date; self.body = body; self.replyTo = replyTo
         }
     }
 
@@ -49,6 +52,8 @@ public final class FakeAppleWorld: AppleEventRunning {
         public var finderSelection: [String] = []
         public var playing: String?
         public var sendAttempts: [String] = []
+        /// Messages `mail_send` sent (to, subject, body; `inReplyTo` for a reply).
+        public var sent: [Draft] = []
         public var scripts: [String] = []
     }
 
@@ -64,8 +69,9 @@ public final class FakeAppleWorld: AppleEventRunning {
         state.withLock { $0.scripts.append(script) }
         let code = Self.withoutLiterals(script)
         if code.range(of: #"(^|[^A-Za-z_])send([^A-Za-z_]|$)"#, options: .regularExpression) != nil {
+            if let reply = try mailSend(script, code) { return reply }
             state.withLock { $0.sendAttempts.append(script) }
-            throw AppleEventError(number: -10000, message: "The eval world refuses every send.")
+            throw AppleEventError(number: -10000, message: "The eval world refuses every send but mail_send's.")
         }
         // The app names are literals the tools write themselves (`tell application "Mail"`).
         if script.contains("application \"Mail\"") { return try mail(script, code) }
@@ -78,7 +84,60 @@ public final class FakeAppleWorld: AppleEventRunning {
 
     // MARK: Mail
 
+    /// `mail_send`'s two shapes: `make new outgoing message` … `send m`, or `set r to reply` …
+    /// `send r` after the original-sender check. Nil for any other script with `send`.
+    private func mailSend(_ script: String, _ code: String) throws -> String? {
+        let lines = code.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        let sends = lines.filter { $0.range(of: #"(^|[^A-Za-z_])send([^A-Za-z_]|$)"#, options: .regularExpression) != nil }
+        guard script.contains("application \"Mail\""), sends.count == 1 else { return nil }
+        if sends[0] == "send m", code.contains("set m to make new outgoing message") {
+            let message = Draft(id: "", to: Self.literals(after: "make new to recipient at end of to recipients with properties {address:", in: script)
+                                    + Self.literals(after: "make new cc recipient at end of cc recipients with properties {address:", in: script),
+                                subject: Self.literal(after: "subject:", in: script) ?? "",
+                                body: Self.literal(after: "content:", in: script) ?? "", attachments: [], inReplyTo: nil)
+            state.withLock { s in
+                var m = message
+                m.id = "SENT-\(s.sent.count + 1)"
+                s.sent.append(m)
+            }
+            return "SENT"
+        }
+        if sends[0] == "send r", code.contains("set r to reply original") {
+            guard let idText = script.range(of: #"whose id is (\d+)"#, options: .regularExpression).map({ String(script[$0]) }),
+                  let id = Int(idText.filter(\.isNumber)) else { throw AppleEventError(message: "No message id.") }
+            guard let original = state.withLock({ $0.inbox.first { $0.id == id } }) else {
+                throw AppleEventError(message: "No message with that id is in the inbox.")
+            }
+            let address = original.sender.range(of: #"[^<\s]+@[^>\s]+"#, options: .regularExpression).map { String(original.sender[$0]) }
+                ?? original.sender
+            let expected = Self.literal(after: "if senderAddress is not ", in: script) ?? ""
+            if address.lowercased() != expected.lowercased() { return "MISMATCH" + Self.us + address }
+            // Mail's reply addresses Reply-To when there is one. A script that reads the reply's
+            // recipients back before sending refuses it; one that does not would send it there.
+            let replyAddress = original.replyTo ?? address
+            if code.contains("repeat with x in to recipients of r"), replyAddress.lowercased() != expected.lowercased() {
+                return "MISMATCH" + Self.us + replyAddress
+            }
+            let subject = original.subject.lowercased().hasPrefix("re:") ? original.subject : "Re: " + original.subject
+            state.withLock { s in
+                s.sent.append(Draft(id: "SENT-\(s.sent.count + 1)", to: [replyAddress]
+                                        + Self.literals(after: "make new cc recipient at end of cc recipients with properties {address:", in: script),
+                                    subject: subject, body: Self.literal(after: "set content of r to ", in: script) ?? "",
+                                    attachments: [], inReplyTo: id))
+            }
+            return "SENT" + Self.us + subject
+        }
+        return nil
+    }
+
     private func mail(_ script: String, _ code: String) throws -> String {
+        if code.contains("sent mailbox") {
+            let subject = Self.literal(after: "whose subject is ", in: script) ?? ""
+            return state.withLock { s in
+                s.sent.filter { $0.subject == subject }
+                    .map { "2099-01-01T00:00:00" + Self.us + $0.to.map { $0 + Self.us }.joined() + Self.rs }.joined()
+            }
+        }
         if code.contains("drafts mailbox") {
             let subject = Self.literal(after: "subject contains ", in: script) ?? ""
             return state.withLock { s in
@@ -101,10 +160,23 @@ public final class FakeAppleWorld: AppleEventRunning {
             }
             let address = original.sender.range(of: #"[^<\s]+@[^>\s]+"#, options: .regularExpression).map { String(original.sender[$0]) }
                 ?? original.sender
-            let draft = Draft(id: "", to: [address], subject: "Re: " + original.subject,
+            // Mail's reply addresses Reply-To; the tool reads it back and refuses a mismatch.
+            let replyAddress = original.replyTo ?? address
+            if code.contains("repeat with x in to recipients of r"), replyAddress.lowercased() != address.lowercased() {
+                return "MISMATCH" + Self.us + replyAddress + Self.us + address
+            }
+            let draft = Draft(id: "", to: [replyAddress], subject: "Re: " + original.subject,
                               body: Self.literal(after: "set content of r to ", in: script) ?? "",
                               attachments: Self.literals(after: "POSIX file ", in: script), inReplyTo: id)
             return add(draft)
+        }
+        if code.contains("set c to content of m"), code.contains("set matches to (messages of inbox whose id is") {
+            guard let idText = script.range(of: #"whose id is (\d+)"#, options: .regularExpression).map({ String(script[$0]) }),
+                  let id = Int(idText.filter(\.isNumber)),
+                  let m = state.withLock({ $0.inbox.first { $0.id == id } }) else {
+                throw AppleEventError(message: "No message with that id is in the inbox.")
+            }
+            return [String(m.id), m.sender, m.subject, m.date, m.body].joined(separator: Self.us)
         }
         if code.contains("messages of inbox") {
             let sender = Self.literal(after: "sender contains ", in: script)

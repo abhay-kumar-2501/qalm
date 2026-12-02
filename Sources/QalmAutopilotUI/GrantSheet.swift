@@ -229,6 +229,16 @@ struct GrantForm: Equatable {
 
     var canSave: Bool { problem == nil }
 
+    /// Why the engine would refuse `grant` (a validation failure, or a class other than the one a
+    /// confirmation card asked about); nil when it would be accepted. Mirrors the engine's
+    /// `acceptGrant` so the sheet can say so before anything is sent.
+    static func refusal(of grant: AutonomyGrant, expected: ActionClass?) -> String? {
+        if let expected, grant.actionClass != expected {
+            return "The grant is for \(grant.actionClass.rawValue), not \(expected.rawValue)."
+        }
+        return grant.refusalReason
+    }
+
     /// The grant this form describes, or nil while `problem` is set.
     func build() -> AutonomyGrant? {
         guard problem == nil, let target = target() else { return nil }
@@ -270,12 +280,16 @@ struct GrantSheet: View {
     @State private var form: GrantForm
     @State private var refusal: String?
     let title: String
+    let expectedClass: ActionClass?
     let onSave: (AutonomyGrant) -> String?
     let onCancel: () -> Void
 
-    init(grant: AutonomyGrant? = nil, title: String? = nil, onSave: @escaping (AutonomyGrant) -> String?, onCancel: @escaping () -> Void) {
+    /// `expectedClass`: set when opened from a confirmation card; a grant for another class, or
+    /// one the store would refuse, keeps the sheet open with the reason instead of being sent.
+    init(grant: AutonomyGrant? = nil, title: String? = nil, expectedClass: ActionClass? = nil, onSave: @escaping (AutonomyGrant) -> String?, onCancel: @escaping () -> Void) {
         _form = State(initialValue: grant.map { GrantForm(grant: $0) } ?? GrantForm())
         self.title = title ?? (grant == nil ? "Add a grant" : "Edit grant")
+        self.expectedClass = expectedClass
         self.onSave = onSave
         self.onCancel = onCancel
     }
@@ -321,7 +335,7 @@ struct GrantSheet: View {
                 Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
                 Button("Save") {
                     guard let grant = form.build() else { return }
-                    refusal = onSave(grant)
+                    refusal = GrantForm.refusal(of: grant, expected: expectedClass) ?? onSave(grant)
                 }
                 .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!form.canSave)
             }

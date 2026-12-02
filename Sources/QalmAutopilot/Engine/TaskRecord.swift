@@ -47,6 +47,17 @@ import QalmCore
     var grantItems: [String: Int] = [:]
     /// Receipt lines for outward, destructive and settings calls: confirmed or under a grant.
     var receiptOutward: [String] = []
+    /// Dry run (PRD 8.10): the overlay simulated changes live in. Nil in a real run.
+    var overlay: DryRunOverlay?
+    /// Every changing call that ran (or, in a dry run, was simulated), as its `dryRun(input:)`
+    /// text: the report a dry run and the real run are compared on.
+    var effects: [DryRunOverlay.Effect] = []
+    /// Trusted-store answers this task already looked up (address to "is a contact").
+    var contactCache: [String: Bool] = [:]
+    /// Addresses of the names the pinned commitments list, from contacts.
+    var nameAddresses: [String: [String]] = [:]
+    /// What pinning dropped from the planner's commitments (PRD 8.4), for the log.
+    var pinnedDropped: [String] = []
     /// Where a resumed task picks up (PRD 4.9), consumed by the first step it runs.
     var resume: ResumePoint?
     /// The one interruption notification was shown.

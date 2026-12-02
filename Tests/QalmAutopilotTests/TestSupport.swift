@@ -592,14 +592,19 @@ enum Turns {
     /// vision for tier 3), and a `judged` post-condition on changing steps.
     static func plan(apps: [String?] = [nil], effects: [ToolEffect]? = nil, tiers: [Int]? = nil, folders: [String] = [],
                      toolsets: [String]? = nil, postconditions: [JSON?]? = nil, produces: [[String]]? = nil,
-                     dependsOn: [[Int]]? = nil, firstID: Int = 1, clarifications: [String] = []) -> ScriptedAutopilotModel.Step {
+                     dependsOn: [[Int]]? = nil, firstID: Int = 1, clarifications: [String] = [],
+                     classes: [String]? = nil, maxOutward: Int = 0) -> ScriptedAutopilotModel.Step {
         .turn(planTurn(apps: apps, effects: effects, tiers: tiers, folders: folders, toolsets: toolsets, postconditions: postconditions,
-                       produces: produces, dependsOn: dependsOn, firstID: firstID, clarifications: clarifications))
+                       produces: produces, dependsOn: dependsOn, firstID: firstID, clarifications: clarifications,
+                       classes: classes, maxOutward: maxOutward))
     }
 
+    /// `classes` and `maxOutward` are the pinned commitments' (PRD 8.4): the class of each step
+    /// and the outward actions the plan commits to.
     static func planTurn(apps: [String?] = [nil], effects: [ToolEffect]? = nil, tiers: [Int]? = nil, folders: [String] = [],
                          toolsets: [String]? = nil, postconditions: [JSON?]? = nil, produces: [[String]]? = nil,
-                         dependsOn: [[Int]]? = nil, firstID: Int = 1, clarifications: [String] = []) -> AutopilotModelTurn {
+                         dependsOn: [[Int]]? = nil, firstID: Int = 1, clarifications: [String] = [],
+                         classes: [String]? = nil, maxOutward: Int = 0) -> AutopilotModelTurn {
         let steps: [JSON] = apps.enumerated().map { i, app in
             let tier = tiers?[i] ?? 1
             let surface = tier == 2 ? "ax" : tier == 3 ? "vision" : "native"
@@ -609,13 +614,14 @@ enum Turns {
                 ?? (effect == .read ? .null : ["kind": "judged", "rubric": .string("Step \(firstID + i) did what it says")])
             return ["id": .int(Int64(firstID + i)), "title": .string("Step \(firstID + i)"), "surface": .string(surface),
                     "app": app.map { .string($0) } ?? .null, "toolset": .string(toolset), "effect": .string(effect.rawValue),
-                    "actionClass": .string(actionClass(effect)), "dependsOn": .array((dependsOn?[i] ?? []).map { .int(Int64($0)) }),
+                    "actionClass": .string(classes?[i] ?? actionClass(effect)), "dependsOn": .array((dependsOn?[i] ?? []).map { .int(Int64($0)) }),
                     "produces": .array((produces?[i] ?? []).map { .string($0) }), "postcondition": condition]
         }
         let plan: JSON = ["clarifications": .array(clarifications.map { .string($0) }), "assumptions": [],
                           "steps": .array(steps),
                           "commitments": ["actionClasses": [], "recipients": [], "sites": [],
-                                          "folders": .array(folders.map { .string($0) }), "maxOutward": 0, "spend": "none"],
+                                          "folders": .array(folders.map { .string($0) }), "maxOutward": .int(Int64(maxOutward)),
+                                          "spend": "none"],
                           "budget": ["profile": "quick"]]
         return ScriptedAutopilotModel.textTurn(plan.encodedString)
     }

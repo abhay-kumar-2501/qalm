@@ -30,6 +30,15 @@ extension AutopilotEngine {
         var apps: [String]
         var prep: ToolPreparation?
         var scope: AutopilotScope
+        /// Dry run (PRD 8.10): simulate against the overlay instead of running.
+        var simulate = false
+        /// The report note for this call (would ask, under a grant).
+        var note: String?
+        /// `dryRun(input:)`, taken before the call runs (PRD 8.10 report).
+        var effectText = ""
+        /// The class the gate judged; a call whose class changed by execution (a file that
+        /// appeared after a "Create" card) does not run.
+        var actionClass: ActionClass?
     }
 
     enum Prepared {
@@ -46,7 +55,7 @@ extension AutopilotEngine {
         case .ready(let ready):
             // PRD 4.9: the write-ahead record of the changing call in flight.
             let changing = ready.effect >= .localReversible
-            if changing { writeIntent(r, convo, ready) }
+            if changing, !ready.simulate { writeIntent(r, convo, ready) }
             let started = env.now()
             var result = await executeCall(ready, r)
             var attempt = 0
@@ -104,10 +113,15 @@ extension AutopilotEngine {
         }
 
         // 2. The action class (PRD 8.2): the tool's own for this input, raised with the effect.
-        let declared = engineTool != nil && effect > .read ? ActionClassifier.axClass(for: effect) : tool.actionClass(for: input)
+        let declared = engineTool != nil && effect > .read
+            ? (prep?.actionClass.flatMap { effect == .localReversible ? $0 : nil } ?? ActionClassifier.axClass(for: effect))
+            : tool.actionClass(for: input)
         let actionClass = ActionClassifier.classify(declared: declared, effect: effect, input: input,
                                                     blockedReason: prep?.handover ?? prep?.refusal)
-        let level = autonomy(r)
+        let overlay = dryRunOverlay(r)
+        let simulate = overlay != nil && effect >= .localReversible
+        // A dry run reports what the gate would do at the level a real run would use.
+        let level = overlay != nil ? reportingLevel(r) : autonomy(r)
 
         // 3. The gate (v3): the v2 table, the autonomy level, then grants at level 3.
         var apps = inspector.apps(toolName: call.name, input: input)
@@ -117,15 +131,39 @@ extension AutopilotEngine {
                                     requiredAccess: inspector.requiredAccess(toolName: call.name, effect: effect),
                                     refusal: prep?.refusal, actionClass: actionClass)
         let grantRequest = grantRequest(actionClass, toolName: call.name, input: input, apps: apps, paths: paths)
+        // Taint labels on every argument and the rule of two (PRD 8.5).
+        if !grantRequest.recipients.isEmpty { await refreshContacts(r, addresses: grantRequest.recipients) }
+        let labels = argumentLabels(r, input: input, engineTool: engineTool != nil, effect: effect)
+        let rule = RuleOfTwo.evaluate(effect: effect, labels: labels, taskReadPrivateData: r.taint.hasReadPrivateData,
+                                      shipsFiles: !grantRequest.attachments.isEmpty)
         func decide() -> PolicyDecision {
             PolicyGate.decide(policyCall, scope: plan.scope, access: accessPolicy(), autonomy: level, request: grantRequest,
-                              grants: env.grants.grants, context: grantContext(r, input: input), appName: appName)
+                              grants: env.grants.grants, context: grantContext(r, input: input, rule: rule), ruleOfTwo: rule,
+                              appName: appName)
         }
         var decision = decide()
         var verdict = decision.verdict
         if let handover = prep?.handover {
             if case .refuse = verdict {} else { verdict = .handover(handover) }
             decision.grant = nil
+        }
+        // A prompt hosted by macOS itself is the user's to answer (PRD 8.6).
+        if effect > .read, let host = apps.first(where: { Self.systemPromptHosts.contains($0) }) {
+            verdict = .handover(HandoffKind.systemDialog.prompt(target: appName(host)))
+            decision.grant = nil
+        }
+        // Plan pinning (PRD 8.4): an outward call past the commitments is a widening. It asks
+        // with where each new value came from, and no grant covers it.
+        var widenings: [Commitments.Widening] = []
+        if let pinned = plan.commitments, effect == .outward {
+            switch verdict {
+            case .allow, .confirm:
+                widenings = Commitments.check(grantRequest, effect: effect, pinned: pinned, outwardSoFar: r.outwardCount,
+                                              trust: trust(r), provenance: { self.provenance(r, $0) })
+                if !widenings.isEmpty { decision.grant = nil }
+            default:
+                break
+            }
         }
         // Text meant for a credential field is never shown or logged (10A.7 item 11).
         var loggedInput = input
@@ -141,9 +179,55 @@ extension AutopilotEngine {
                                   "action_class": .string(actionClass.rawValue), "autonomy": .int(Int64(level.rawValue)),
                                   "verdict": .string(Self.describe(verdict)),
                                   "grant": decision.grant.map { .string($0.id) } ?? .null,
-                                  "grant_skipped": .array(decision.grantSkipped.map { .string($0) })])
+                                  "grant_skipped": .array(decision.grantSkipped.map { .string($0) }),
+                                  "labels": Self.labelsJSON(labels),
+                                  "rule_of_two": ["untrusted": .bool(rule.untrustedInfluence), "private": .bool(rule.privateData),
+                                                  "changing": .bool(rule.changing), "holds": .bool(rule.holds)],
+                                  "widening": .array(widenings.map { .string($0.text) }),
+                                  "dry_run": .bool(simulate)])
+
+        // Dry run: a changing call is simulated; the report says what the gate would have done.
+        if simulate {
+            if case .refuse(let reason) = verdict {
+                return .done(.error("Refused: \(reason)"))
+            }
+            let note = widenings.isEmpty ? dryRunNote(verdict, grant: decision.grant)
+                : "would ask you first: \(widenings.map(\.text).joined(separator: "; "))"
+            // Count it, so a later outward call past the plan's limit shows as a widening too.
+            if effect == .outward { r.outwardCount += 1 }
+            return .ready(ReadyCall(call: call, input: input, tool: tool, engineTool: engineTool, effect: effect,
+                                    describe: describe, apps: apps, prep: prep, scope: plan.scope, simulate: true, note: note,
+                                    effectText: tool.dryRun(input: input)))
+        }
         if let grant = decision.grant {
             useGrant(r, grant, request: grantRequest, toolName: call.name, describe: describe)
+        }
+
+        if !widenings.isEmpty {
+            // One card: what is new, where it came from, and the exact payload (PRD 8.4).
+            let tainted = widenings.contains(where: \.tainted)
+            var details = widenings.map(\.text)
+            details.append("Exactly what would run:")
+            details += preview
+            if r.taint.isTainted { details.append("This task has read content from: \(r.taint.sources.joined(separator: ", ")).") }
+            details.append("No grant covers a change of plan.")
+            let request = AutopilotPendingRequest(reason: .outOfScope,
+                                                  prompt: "\(describe)? This goes beyond the plan you approved.",
+                                                  details: details, choices: ["Allow once", "Decline"],
+                                                  tainted: tainted || r.taint.isTainted,
+                                                  flaggedProvenance: widenings.filter(\.tainted).map(\.text),
+                                                  actionClass: actionClass, taint: Set(labels.values.flatMap { $0 }),
+                                                  requestKind: .widening)
+            let answer = await waitForUser(r, request, state: .awaitingUser(.outOfScope))
+            if r.stopped { return .done(.halt) }
+            guard Self.isYes(answer, yes: "Allow once") else {
+                r.log.write("widening_declined", ["tool": .string(call.name)])
+                return .done(.error("The user declined: this goes beyond the approved plan. Do not try it again; continue within the plan."))
+            }
+            r.log.write("widening_allowed", ["tool": .string(call.name), "lines": .array(widenings.map { .string($0.text) })])
+            if effect.needsConfirmation { r.receiptOutward.append("Confirmed by you: \(describe)") }
+            prep?.confirmedByUser = true
+            verdict = .allow
         }
 
         var decided = false
@@ -183,10 +267,15 @@ extension AutopilotEngine {
                 }
             case .outOfScope(let reason):
                 let request = AutopilotPendingRequest(reason: .outOfScope, prompt: reason, details: preview,
-                                                      choices: ["Allow once", "Stop"], tainted: r.taint.isTainted,
-                                                      flaggedProvenance: r.taint.flagged(in: input), actionClass: actionClass)
+                                                      choices: ["Allow once", "Decline", "Stop"], tainted: r.taint.isTainted,
+                                                      flaggedProvenance: r.taint.flagged(in: input), actionClass: actionClass,
+                                                      taint: Set(labels.values.flatMap { $0 }))
                 let answer = await waitForUser(r, request, state: .awaitingUser(.outOfScope))
                 if r.stopped { return .done(.halt) }
+                if answer == .choice("Decline") {
+                    r.log.write("widening_declined", ["tool": .string(call.name)])
+                    return .done(.error("The user declined: this is outside the approved plan. Do not try it again; continue within the plan."))
+                }
                 guard Self.isYes(answer, yes: "Allow once") else {
                     stop(r.id)
                     return .done(.halt)
@@ -195,16 +284,9 @@ extension AutopilotEngine {
                 let asks = effect.needsConfirmation || (level == .confirmEach && effect >= .localReversible)
                 verdict = asks ? .confirm("This step is \(PolicyGate.describe(effect)).") : .allow
             case .handover(let reason):
-                let request = AutopilotPendingRequest(reason: .handover, prompt: reason, details: [describe],
-                                                      choices: ["Continue", "End task"], tainted: r.taint.isTainted,
-                                                      actionClass: actionClass)
-                let answer = await waitForUser(r, request, state: .awaitingUser(.handover))
-                if r.stopped { return .done(.halt) }
-                guard Self.isYes(answer, yes: "Continue") else {
-                    finalize(r, .partial, summary: "Ended at a step that needs you: \(reason)")
-                    return .done(.halt)
-                }
-                return .done(.ok("The user did this step themselves. Continue with the rest of the plan; do not try it again."))
+                let kind = HandoffDetector.kind(for: reason + " " + describe, app: apps.first)
+                return .done(await handOff(r, kind: kind, target: apps.first.map(appName), reason: nil, details: [describe],
+                                           actionClass: actionClass, prompt: reason))
             case .confirm(let reason):
                 var details = preview + (prep?.details ?? [])
                 if r.taint.isTainted {
@@ -213,13 +295,16 @@ extension AutopilotEngine {
                 if !decision.grantSkipped.isEmpty {
                     details.append("Your grant was not used: \(decision.grantSkipped.joined(separator: "; ")).")
                 }
+                if rule.untrustedInfluence {
+                    details.append("Shaped by content from: \(rule.untrustedSources.joined(separator: ", ")).")
+                }
                 // "Always allow…" offers the narrowest grant that would have covered this call.
                 let suggested = GrantSuggester.narrowest(grantRequest, origin: "Confirmation card: \(describe)", now: env.now())
                 let request = AutopilotPendingRequest(reason: .confirmation, prompt: "\(describe)? \(reason)",
                                                       details: details, choices: ["Allow", "Decline"],
                                                       tainted: r.taint.isTainted, flaggedProvenance: r.taint.flagged(in: input),
                                                       screenshot: prep?.screenshot, actionClass: actionClass,
-                                                      suggestedGrant: suggested)
+                                                      suggestedGrant: suggested, taint: Set(labels.values.flatMap { $0 }))
                 let answer = await waitForUser(r, request, state: .awaitingUser(.confirmation))
                 if r.stopped { return .done(.halt) }
                 guard Self.isYes(answer, yes: "Allow") else {
@@ -250,8 +335,20 @@ extension AutopilotEngine {
         await holdIfPaused(r)
         if r.stopped { return .done(.halt) }
 
+        let note: String? = decision.grant.map { "under your grant \u{2018}\($0.summary(appName: appName))\u{2019}" }
+            ?? (prep?.confirmedByUser == true ? "asked you first" : nil)
         return .ready(ReadyCall(call: call, input: input, tool: tool, engineTool: engineTool, effect: effect,
-                                describe: describe, apps: apps, prep: prep, scope: plan.scope))
+                                describe: describe, apps: apps, prep: prep, scope: plan.scope, note: note,
+                                effectText: tool.dryRun(input: input), actionClass: engineTool == nil ? tool.actionClass(for: input) : nil))
+    }
+
+    /// Engine tools settle their class from the live target, not from `actionClass(for:)`.
+    func engineToolClassStable(_ ready: ReadyCall) -> Bool { ready.engineTool == nil }
+
+    static func labelsJSON(_ labels: [String: Set<TaintLabel>]) -> JSON {
+        .object(labels.mapValues { set in
+            .array(set.map { label in label.source.map { "\(label.kind.rawValue):\($0)" } ?? label.kind.rawValue }.sorted().map { .string($0) })
+        })
     }
 
     /// Runs a prepared call. Nothing starts after Stop: `stopped` is checked on the main actor
@@ -259,11 +356,22 @@ extension AutopilotEngine {
     func executeCall(_ ready: ReadyCall, _ r: TaskRecord) async -> EngineToolResult {
         guard !r.stopped else { return EngineToolResult(output: .error("Stopped.")) }
         advanceStep(r, apps: ready.apps, tier: ready.tool.tier, activity: ready.describe)
+        if ready.simulate, let overlay = r.overlay {
+            return EngineToolResult(output: overlay.simulate(tool: ready.call.name, input: ready.input, describe: ready.effectText))
+        }
         if let engineTool = ready.engineTool {
             return await engineTool.execute(input: ready.input, prep: ready.prep, state: r.toolState)
         }
-        let context = AutopilotToolCallContext(taskID: r.id, scope: ready.scope, journal: r.journal, originApp: r.originApp)
-        return EngineToolResult(output: await ready.tool.run(input: ready.input, scope: context))
+        // The class must still be the one the user (or the gate) approved.
+        if let approved = ready.actionClass, engineToolClassStable(ready), let now = ready.tool.actionClass(for: ready.input),
+           now != approved {
+            return EngineToolResult(output: .error("Not run: \(ready.describe) changed since it was approved (now \(now.rawValue), was \(approved.rawValue)); for example the file appeared meanwhile. Nothing was changed. Call it again to be asked anew."))
+        }
+        let context = AutopilotToolCallContext(taskID: r.id, scope: ready.scope, journal: r.journal, originApp: r.originApp,
+                                               isDryRun: r.overlay != nil, taskFolder: r.log.directory)
+        var output = await ready.tool.run(input: ready.input, scope: context)
+        if let overlay = r.overlay { output = overlay.adjust(tool: ready.call.name, input: ready.input, output: output) }
+        return EngineToolResult(output: output)
     }
 
     /// After the run: the credential filter, the log, untrusted content, the deterministic
@@ -288,17 +396,41 @@ extension AutopilotEngine {
         guardFocus(r, apps: ready.apps)
         publish()
 
-        // Untrusted content: mark, record for taint, scan.
+        // Untrusted content: mark, record for taint, scan, and long text through the quarantined
+        // reader (PRD 8.5), so the actor sees typed, labelled values instead of raw text.
         var text = output.content
         if output.untrusted {
             let source = output.source ?? call.name
             r.taint.recordUntrusted(output.content, source: source)
             checkpoint(r)                        // per-value taint is never lost to a crash
             text = JSON.object(["untrusted": true, "source": .string(source), "content": .string(output.content)]).encodedString
+            let confirmedBefore = r.injectionConfirmed
             guard await scanForInjection(r, content: output.content, source: source) else { return .halt }
+            if !output.isError, let read = await quarantine(r, toolName: call.name, content: output.content, source: source,
+                                                            produces: r.planned[convo.index].produces) {
+                if r.stopped { return .halt }
+                checkpoint(r)
+                text = JSON.object(["untrusted": true, "source": .string(source), "content": read]).encodedString
+                // The scanner stays an extra layer on the reader's structured output.
+                if !(r.injectionConfirmed && !confirmedBefore) {
+                    guard await scanForInjection(r, content: QuarantinedReader.values(read).joined(separator: "\n"),
+                                                 source: "reader: \(source)") else { return .halt }
+                }
+            }
         }
 
         let changing = effect >= .localReversible
+        if changing, !output.isError {
+            let effectRecord = DryRunOverlay.Effect(tool: call.name, text: ready.effectText, note: ready.note)
+            if ready.simulate { r.overlay?.record(effectRecord) } else { r.effects.append(effectRecord) }
+            r.log.write("effect", ["tool": .string(call.name), "text": .string(effectRecord.text),
+                                   "note": effectRecord.note.map { .string($0) } ?? .null, "simulated": .bool(ready.simulate)])
+        }
+        if changing, ready.simulate {
+            convo.changingCalls += 1
+            convo.material.append("\(ready.describe): simulated (preview only)")
+            return .result(text, isError: output.isError, image: result.image)
+        }
         switch convo.detector.record(tool: call.name, input: ready.input, changing: changing && !output.isError,
                                      output: changing ? nil : output.content) {
         case .none: break
@@ -330,7 +462,9 @@ extension AutopilotEngine {
                     convo.pendingNote = "Operator note: the element was not found. Re-observe first (take a fresh ax_snapshot or window_screenshot) and act on what it shows now."
                 }
             case .environmentBlock?:
-                return await handOff(r, reason: output.content, describe: ready.describe)
+                return await handOff(r, kind: HandoffDetector.kind(for: output.content, app: ready.apps.first),
+                                     target: ready.apps.first.map(appName), reason: nil, details: [ready.describe],
+                                     prompt: "This needs you: \(AuditLog.truncated(output.content, limit: 200))")
             default:
                 break
             }
@@ -395,20 +529,6 @@ extension AutopilotEngine {
         r.snapshot.canUndo = !r.journal.isEmpty
         if !results.isEmpty { r.log.write("step_undo", ["step": .int(Int64(convo.stepID)), "results": .array(results.map { .string($0.text) })]) }
         return results.filter { if case .undone = $0 { true } else { false } }.count
-    }
-
-    /// PRD 6.3 "Environment block": the user does this part; never retried.
-    func handOff(_ r: TaskRecord, reason: String, describe: String) async -> CallOutcome {
-        let request = AutopilotPendingRequest(reason: .handover, prompt: "This needs you: \(AuditLog.truncated(reason, limit: 200))",
-                                              details: [describe], choices: ["Continue", "End task"], tainted: r.taint.isTainted,
-                                              requestKind: .handoff(kind: "manual"))
-        let answer = await waitForUser(r, request, state: .awaitingUser(.handover))
-        if r.stopped { return .halt }
-        guard Self.isYes(answer, yes: "Continue") else {
-            finalize(r, .partial, summary: "Ended at a step that needs you: \(reason)")
-            return .halt
-        }
-        return .ok("The user did this part themselves. Continue with the rest of the step; do not try it again.")
     }
 
     static func hasURLWithQuery(_ input: JSON) -> Bool {
@@ -500,7 +620,10 @@ extension AutopilotEngine {
     /// Scans untrusted content (10A.5 Scanner). A confirmed hit pauses the task with a notice
     /// quoting the passage; a failed classification counts as confirmed. False when the task ended.
     func scanForInjection(_ r: TaskRecord, content: String, source: String) async -> Bool {
-        let hits = InjectionScanner.scan(content)
+        // Scan the text as it reads, not its JSON encoding: an escaped line break ("\\n") would
+        // glue a line's first word to the one before and hide it from the word-boundary rules.
+        let readable = (try? JSON.parse(content)).map { TaintTracker.strings(in: $0).joined(separator: "\n") } ?? content
+        let hits = InjectionScanner.scan(readable.isEmpty ? content : readable)
         guard !hits.isEmpty else { return true }
         let passages = hits.prefix(8).map { "- [\($0.kind.rawValue)] \($0.passage)" }.joined(separator: "\n")
         let reply = await askStructured(r, purpose: .classify, system: Prompts.classifyInjectionSystem,
@@ -548,6 +671,22 @@ extension AutopilotEngine {
     /// verifies. A `judged` step whose every change was checked by code needs no model call.
     func verifyStep(_ r: TaskRecord, _ convo: StepConversation) async -> StepVerdict {
         let step = r.planned[convo.index].step
+        // A dry run checks against the overlay and the real state, and never asks a model: the
+        // step "would" be done (PRD 8.10).
+        if let overlay = r.overlay {
+            var evidence = "simulated (preview only)"
+            if let condition = step.postcondition, let resolved = PostconditionJSON.resolve(condition, blackboard: r.blackboard.plain) {
+                if let found = overlay.evaluate(resolved) {
+                    evidence = found.evidence
+                } else if resolved.isDeterministic {
+                    let checker = PostconditionChecker(evaluators: env.tools.evaluators, ax: env.ax, blackboard: r.blackboard.plain)
+                    evidence = "\(await checker.evaluate(resolved).evidence) (preview only)"
+                }
+            }
+            r.log.write("verify", ["mode": "dry_run", "step": .int(Int64(step.id)), "result": "simulated", "ok": true,
+                                   "evidence": .string(evidence)])
+            return .verified(evidence)
+        }
         var goal = step.title
         var result: VerificationResult?
         if let condition = step.postcondition {

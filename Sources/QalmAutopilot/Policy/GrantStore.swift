@@ -42,46 +42,7 @@ import QalmCore
     /// `secret.entry`, `schedule.create` and `memory.write` are never grantable; reads and local
     /// writes need none; qalm itself and denied apps are never a target; the target kind must fit
     /// the class.
-    public nonisolated static func validate(_ grant: AutonomyGrant) -> String? {
-        let cls = grant.actionClass
-        switch cls.grantability {
-        case .never:
-            return "\(cls.title) (\(cls.rawValue)) can never run under a grant."
-        case .notNeeded:
-            return "\(cls.title) (\(cls.rawValue)) runs without asking already; it needs no grant."
-        case .grantable:
-            break
-        }
-        guard cls.grantTargetKinds.contains(grant.target.kind) else {
-            let kinds = cls.grantTargetKinds.map(\.rawValue).sorted().joined(separator: " or ")
-            return "A grant for \(cls.title.lowercased()) attaches to \(kinds.isEmpty ? "nothing" : "a \(kinds)")."
-        }
-        switch grant.target {
-        case .app(let id):
-            if id.isEmpty { return "The grant names no app." }
-            if id == AutopilotAppAccessDefaults.ownBundleID { return "A grant can never cover qalm itself." }
-            if let why = AutopilotAppAccessDefaults.deny[id] { return "\(id) is \(why); Autopilot never acts on it." }
-        case .site(let domain):
-            if domain.trimmingCharacters(in: .whitespaces).isEmpty || domain.contains("/") { return "The grant names no site." }
-        case .folder(let url):
-            if !url.isFileURL || url.path == "/" { return "The grant names no folder." }
-        case .shortcut(let name):
-            if name.trimmingCharacters(in: .whitespaces).isEmpty { return "The grant names no shortcut." }
-        case .mcpTool(let server, let tool):
-            if server.isEmpty || tool.isEmpty { return "The grant names no MCP tool." }
-        }
-        let c = grant.constraints
-        if let n = c.maxPerDay, n < 1 { return "At most per day must be 1 or more." }
-        if let n = c.maxPerRun, n < 1 { return "At most per task must be 1 or more." }
-        if let n = c.olderThanDays, n < 0 { return "Older than must be 0 days or more." }
-        switch c.rule {
-        case .addresses?: if (c.recipients ?? []).isEmpty { return "List at least one address." }
-        case .domains?: if (c.recipientDomains ?? []).isEmpty { return "List at least one domain." }
-        default: break
-        }
-        if c.recipientRule != nil, c.rule == nil { return "Unknown recipient rule \(c.recipientRule!)." }
-        return nil
-    }
+    public nonisolated static func validate(_ grant: AutonomyGrant) -> String? { grant.refusalReason }
 
     // MARK: Changes (the user's clicks only; see the type comment)
 

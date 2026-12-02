@@ -123,6 +123,35 @@ public protocol PostconditionEvaluating: Sendable {
     func evaluate(_ condition: Postcondition) async -> PostconditionResult
 }
 
+/// The user's contacts as a trusted store (PRD 8.4, 8.5). An address in it is not tainted even
+/// when Autopilot also read it in an email; a name the user typed resolves to its addresses.
+/// Returns nothing when contacts access is off. Never throws.
+public protocol TrustedDirectory: Sendable {
+    /// Addresses of the contacts whose name matches `name` (every word of it), lowercased.
+    func addresses(named name: String) async -> [String]
+    /// True when `address` belongs to a contact.
+    func isContact(_ address: String) async -> Bool
+}
+
+/// What a hand-off asks the user to do themselves (PRD 5.2 `handoff`, 8.6).
+public enum HandoffKind: String, Sendable, Codable, CaseIterable {
+    case signIn, twoFactor, captcha, payment, systemDialog, terms, manual
+
+    /// The card's prompt. `target` names the app or site.
+    public func prompt(target: String?) -> String {
+        let t = (target?.isEmpty == false) ? target! : nil
+        switch self {
+        case .signIn: return "Sign in to \(t ?? "the app") yourself, then press Continue. Autopilot never types passwords."
+        case .twoFactor: return "Enter the verification code in \(t ?? "the app") yourself, then press Continue. Autopilot never reads or types codes."
+        case .captcha: return "\(t ?? "The page") is checking for a person. Answer the challenge yourself, then press Continue."
+        case .payment: return "Payment is yours to do: enter the details or press the final button in \(t ?? "the app") yourself, then press Continue."
+        case .systemDialog: return "macOS is asking for permission. That is yours to answer. Press Continue when it is done."
+        case .terms: return "Accepting terms is yours to decide in \(t ?? "the app"). Press Continue when it is done."
+        case .manual: return "This step needs you\(t.map { " in \($0)" } ?? ""). Do it yourself, then press Continue."
+        }
+    }
+}
+
 /// One provenance label on a value (PRD 8.5).
 public struct TaintLabel: Hashable, Codable, Sendable {
     public enum Kind: String, Codable, Sendable { case user, trusted, privateData, untrusted }
@@ -537,5 +566,52 @@ public enum AutopilotRequestKind: Sendable, Equatable, Codable {
         case .outOfScope: self = .widening
         case .proposal: self = .proposal
         }
+    }
+}
+
+extension AutonomyGrant {
+    /// Why this grant cannot be stored, or nil. The one rule set behind `GrantStore.validate` and
+    /// the "Always allow…" sheet (PRD 8.2, 8.3): `purchase.commit`, `secret.entry`,
+    /// `schedule.create` and `memory.write` are never grantable; reads and local writes need none;
+    /// qalm itself and denied apps are never a target; the target kind must fit the class.
+    public var refusalReason: String? {
+        let cls = actionClass
+        switch cls.grantability {
+        case .never:
+            return "\(cls.title) (\(cls.rawValue)) can never run under a grant."
+        case .notNeeded:
+            return "\(cls.title) (\(cls.rawValue)) runs without asking already; it needs no grant."
+        case .grantable:
+            break
+        }
+        guard cls.grantTargetKinds.contains(target.kind) else {
+            let kinds = cls.grantTargetKinds.map(\.rawValue).sorted().joined(separator: " or ")
+            return "A grant for \(cls.title.lowercased()) attaches to \(kinds.isEmpty ? "nothing" : "a \(kinds)")."
+        }
+        switch target {
+        case .app(let id):
+            if id.isEmpty { return "The grant names no app." }
+            if id == AutopilotAppAccessDefaults.ownBundleID { return "A grant can never cover qalm itself." }
+            if let why = AutopilotAppAccessDefaults.deny[id] { return "\(id) is \(why); Autopilot never acts on it." }
+        case .site(let domain):
+            if domain.trimmingCharacters(in: .whitespaces).isEmpty || domain.contains("/") { return "The grant names no site." }
+        case .folder(let url):
+            if !url.isFileURL || url.path == "/" { return "The grant names no folder." }
+        case .shortcut(let name):
+            if name.trimmingCharacters(in: .whitespaces).isEmpty { return "The grant names no shortcut." }
+        case .mcpTool(let server, let tool):
+            if server.isEmpty || tool.isEmpty { return "The grant names no MCP tool." }
+        }
+        let c = constraints
+        if let n = c.maxPerDay, n < 1 { return "At most per day must be 1 or more." }
+        if let n = c.maxPerRun, n < 1 { return "At most per task must be 1 or more." }
+        if let n = c.olderThanDays, n < 0 { return "Older than must be 0 days or more." }
+        switch c.rule {
+        case .addresses?: if (c.recipients ?? []).isEmpty { return "List at least one address." }
+        case .domains?: if (c.recipientDomains ?? []).isEmpty { return "List at least one domain." }
+        default: break
+        }
+        if c.recipientRule != nil, c.rule == nil { return "Unknown recipient rule \(c.recipientRule!)." }
+        return nil
     }
 }

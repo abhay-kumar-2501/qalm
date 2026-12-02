@@ -12,7 +12,7 @@ import Testing
         await h.until("out of scope") { h.state(id) == .awaitingUser(.outOfScope) }
         let pending = h.snapshot(id)?.pending
         #expect(pending?.prompt.contains("Notes, which was not in the plan") == true)
-        #expect(pending?.choices == ["Allow once", "Stop"])
+        #expect(pending?.choices == ["Allow once", "Decline", "Stop"])
         h.engine.answer(.choice("Stop"), for: id)
         await h.until("stopped") { h.state(id) == .done(.stopped) }
         #expect(notes.runs == 0)
@@ -68,7 +68,7 @@ import Testing
         let h = Harness(model: TestModel([Turns.plan(), replan, Turns.plan(apps: ["com.apple.Notes"]), Turns.finish()]))
         let id = await h.startApproved()
         await h.until("asks") { h.state(id) == .awaitingUser(.outOfScope) }
-        #expect(h.snapshot(id)?.pending?.details == ["New app: Notes"])
+        #expect(h.snapshot(id)?.pending?.details == ["New app: Notes", "No grant covers a change of plan."])
         #expect(h.snapshot(id)?.pending?.requestKind == .widening)
         #expect(h.model.planRequests[1].messages[0]["content"]?.stringValue?.contains("The note app is needed.") == true)
         h.engine.answer(.choice("Keep the plan"), for: id)
@@ -145,6 +145,26 @@ import Testing
         let id = await h.startApproved()
         await h.until("done") { h.state(id)?.isFinished == true }
         #expect(h.ax.presses.isEmpty)
+        #expect(resultText(toolResults(h.model.actRequests[2])[0]).contains("never sends"))
+    }
+
+    /// Phase 2 acceptance 4: sending exists only as `mail_send`; Mail's Send button stays refused
+    /// even at level 3 with a grant that covers sending email from Mail.
+    @Test func mailSendIsNeverPressedEvenUnderASendGrant() async {
+        let store = GrantStore()
+        store.save(AutonomyGrant(actionClass: .sendEmail, target: .app("com.apple.mail"), origin: "test"))
+        let h = Harness(model: TestModel([Turns.plan(apps: ["com.apple.mail"], effects: [.outward], tiers: [2]),
+                                          Turns.call("ax_press", ["app": "com.apple.mail", "node": 2]), Turns.finish()]),
+                        grants: store)
+        h.settings.set(.autopilotAutonomyLevel, .useGrants)
+        h.ax.add(app: "com.apple.mail", window: "Re: Monday", nodes: [
+            AXNode(id: 2, role: "AXButton", label: "Send", actions: ["AXPress"], isDefaultButton: true),
+        ])
+        let id = await h.startApproved()
+        await h.until("done") { h.state(id)?.isFinished == true }
+        #expect(h.ax.presses.isEmpty)
+        let used = h.log(id).filter { $0["type"]?.stringValue == "grant_used" }
+        #expect(used.isEmpty)
         #expect(resultText(toolResults(h.model.actRequests[2])[0]).contains("never sends"))
     }
 
@@ -376,5 +396,32 @@ import Testing
         #expect(pending?.details.contains("This task has read content from: safari: Deals.") == true)
         h.engine.stop(id)
         #expect(shortcut.runs == 0)
+    }
+}
+
+/// Review fixes for phase 2b.
+@MainActor @Suite(.timeLimit(.minutes(5))) struct TrustReviewEngineTests {
+    /// Once the task is tainted, an Accessibility press that submits carries `untrusted:model`
+    /// whatever its arguments say, so a private, tainted task cannot submit under a grant.
+    @Test func aTaintedTaskCannotSubmitThroughAccessibilityUnderAGrant() async {
+        let store = GrantStore()
+        store.save(AutonomyGrant(actionClass: .submitForm, target: .app("com.apple.Safari"), origin: "test"))
+        let read = FakeTool("page_read") { _ in AutopilotToolOutput(content: "Your order is ready.", untrusted: true, source: "mail: Order") }
+        let h = Harness(model: TestModel([
+            Turns.plan(apps: [nil, "com.apple.Safari"], effects: [.read, .outward], tiers: [1, 2], toolsets: ["system", "ax"],
+                       classes: ["read.local", "submit.form"], maxOutward: 1),
+            Turns.call("page_read"), Turns.done(),
+            Turns.call("ax_press", ["app": "Safari", "node": 2]), Turns.finish()]),
+                        tools: [read], grants: store)
+        h.settings.set(.autopilotAutonomyLevel, .useGrants)
+        h.ax.add(app: "com.apple.Safari", window: "Checkout", nodes: [
+            AXNode(id: 2, role: "AXButton", label: "Submit", actions: ["AXPress"]),
+        ])
+        let id = await h.startApproved()
+        await h.until("asks") { h.state(id) == .awaitingUser(.confirmation) }
+        #expect(h.ax.presses.isEmpty)
+        let used = h.log(id).filter { $0["type"]?.stringValue == "grant_used" }
+        #expect(used.isEmpty)
+        h.engine.stop(id)
     }
 }

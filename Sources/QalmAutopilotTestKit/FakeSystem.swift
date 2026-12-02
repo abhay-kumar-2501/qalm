@@ -169,8 +169,11 @@ public final class FakeAXTree: AXDriving {
         try state.withLock { s in
             guard let a = s.apps[app] else { throw AXDriverError.notRunning(app) }
             guard let n = a.nodes[node] else { throw AXDriverError.staleNode(node) }
+            // Nodes are flat with a depth: a node deeper than a sheet node sits inside that sheet.
+            let sheet = a.nodes.values.filter { $0.role == "AXSheet" && $0.depth < n.depth }.max { $0.depth < $1.depth }
             return AXTargetDetails(info: AXTargetInfo(appBundleID: app, role: n.role, subrole: n.subrole, label: n.label,
-                                                      identifier: n.identifier, windowTitle: a.window, isDefaultButton: n.isDefaultButton),
+                                                      identifier: n.identifier, windowTitle: a.window, isDefaultButton: n.isDefaultButton,
+                                                      container: sheet.map { AXContainer(role: $0.role, label: $0.label, identifier: $0.identifier, subrole: $0.subrole) }),
                                    node: n, windowFrame: CGRect(x: 0, y: 0, width: 800, height: 600))
         }
     }

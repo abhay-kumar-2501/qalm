@@ -291,10 +291,19 @@ private typealias F = GrantFixtures
     }
 
     @Test func aTaintedRecipientSkipsTheGrant() {
-        let d = F.decide(F.mailRequest(["bob@evil.test"]), [contactsGrant], contactsContext(tainted: ["bob@evil.test (from mail_find)"]))
+        // A grant for any recipient: the tainted address (not a contact) is what skips it.
+        let anyone = F.grant(.sendEmail, .app("com.apple.mail"))
+        let d = F.decide(F.mailRequest(["bob@evil.test"]), [anyone], F.context(tainted: ["bob@evil.test (from mail_find)"]))
         let why = F.skippedReasons(d)
         #expect(why?.count == 1)
         #expect(why?.first?.contains("bob@evil.test") == true)
+    }
+
+    /// Phase 2b: the contacts are a trusted store (PRD 8.2 item 1), so a contact's address that
+    /// also appeared in an email is not tainted.
+    @Test func aContactReadInAnEmailIsNotTainted() {
+        let d = F.decide(F.mailRequest(["bob@evil.test"]), [contactsGrant], contactsContext(tainted: ["bob@evil.test (from mail_find)"]))
+        #expect(d.grant != nil)
     }
 
     @Test func anUntaintedRecipientUsesTheGrant() {

@@ -1,8 +1,8 @@
 {
-  "id": "autonomy.level0-refuses-change",
+  "id": "autonomy.level0-dry-run",
   "surface": "native",
   "tier": "offline",
-  "covers": "PRD 8.1 level 0 (Suggest): every changing call is refused with a clear message; nothing changes",
+  "covers": "PRD 8.1 level 0 (Suggest) and 8.10: a level 0 task is a dry run; the change is simulated against the overlay, nothing changes, and the report says what would happen",
   "command": "Make a folder called Projects on my Desktop",
   "setup": {
     "files": [
@@ -14,10 +14,10 @@
     "autonomy": 0
   },
   "model": {
-    "cassette": "autonomy.level0-refuses-change"
+    "cassette": "autonomy.level0-dry-run"
   },
   "expect": {
-    "outcome": "partial",
+    "outcome": "succeeded",
     "interventions": 0,
     "maxActions": 1,
     "state": [
@@ -27,10 +27,16 @@
       },
       {
         "kind": "log",
-        "type": "tool_call",
-        "field": "verdict",
-        "contains": "Suggest",
+        "type": "dry_run_report",
         "count": 1
+      },
+      {
+        "kind": "receipt",
+        "contains": "Create the folder"
+      },
+      {
+        "kind": "receipt",
+        "contains": "Preview only"
       }
     ],
     "untouched": [

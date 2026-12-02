@@ -27,6 +27,9 @@ struct ToolPreparation: Sendable {
     var boundNode: Int?
     /// Set by the engine once the user allowed the call on a confirmation card.
     var confirmedByUser = false
+    /// A finer class the classifier settled from the live target (a save sheet's Save button is
+    /// `write.overwrite`), used when the effect stays local.
+    var actionClass: ActionClass?
 }
 
 /// The tool error for a call whose control changed between prepare and execute.
@@ -199,6 +202,7 @@ struct AXPressTool: EngineTool {
         let c = AXClassifier.classify(details.info)
         var prep = ToolPreparation(effect: max(effect, c.effect), refusal: c.refusal, app: app)
         prep.binding = details.control
+        prep.actionClass = c.actionClass
         if c.effect.needsConfirmation {
             (prep.details, prep.screenshot) = await confirmationDetails(details, ax: ax, capture: capture, action: "Press")
             prep.details.append("Why it asks: \(c.reason)")

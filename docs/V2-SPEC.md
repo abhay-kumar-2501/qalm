@@ -2270,16 +2270,16 @@ Contract revision r3, Autopilot v3 PRD section 12.1, landed in phase 1a. `Autopi
 | `AutopilotAnswer` | `grant(AutonomyGrant)`, plus `approves` | Approve and remember the grant the user edited (8.2) |
 | `AutopilotModelRequest.Purpose` | `plan`, `read`, `induce`, `bind` | Planner, quarantined reader, recipe inducer and binder (4.5); `act`, `verify` and `classify` keep their meaning |
 
-**Additive: new types.** `ToolSurface`, `ActionClass`, `ToolIdempotency`, `Postcondition` (the 6.1 vocabulary, with `kind`, `isDeterministic`, `kinds`), `PostconditionResult` (`holds`, `fails`, `unknown`), the `PostconditionEvaluating` protocol, `TaintLabel`, `PlanCommitments`, `AutonomyLevel`, `AutonomyGrant` (with `Target` and `Constraints`), `AutopilotSubmission` (with `Entry`), `AutopilotReceipt`, `AutopilotJobSummary`, `StepStatus`, `AutopilotHoldReason` and `AutopilotRequestKind` (`confirmation`, `widening`, `handoff(kind:)`, `proposal`, `clarification`, `unverified`).
+**Additive: new types.** `ToolSurface`, `ActionClass`, `ToolIdempotency`, `Postcondition` (the 6.1 vocabulary, with `kind`, `isDeterministic`, `kinds`), `PostconditionResult` (`holds`, `fails`, `unknown`), the `PostconditionEvaluating` protocol, `TaintLabel`, `PlanCommitments`, `AutonomyLevel`, `AutonomyGrant` (with `Target` and `Constraints`), `AutopilotSubmission` (with `Entry`), `AutopilotReceipt`, `AutopilotJobSummary`, `StepStatus`, `AutopilotHoldReason` and `AutopilotRequestKind` (`confirmation`, `widening`, `handoff(kind:)`, `proposal`, `clarification`, `unverified`). Phase 2b adds the `TrustedDirectory` protocol and `HandoffKind` (`signIn`, `twoFactor`, `captcha`, `payment`, `systemDialog`, `terms`, `manual`, with the card's prompt); `AutonomyGrant.refusalReason` moved the grant store's validation into Core so the grant sheet can show it.
 
 **Additive: new members with defaults** (existing conformers and fakes compile unchanged)
 
 | Type | New members | Default |
 |---|---|---|
 | `AutopilotTool` | `surface`, `actionClass(for:)`, `postcondition(input:output:)`, `idempotency`, `parallelSafe`, `dryRun(input:)`, `supportedPostconditions` | from `tier`; nil; nil; `.nonIdempotent` for outward, else `.checkable`; `effect == .read`; `describe(input:)`; empty |
-| `AutopilotToolRegistering` | `registerEvaluator(_:)`, `evaluators` (an evaluator replaces earlier ones sharing a kind; `AutopilotToolRegistry` keeps them) | no-op; empty |
+| `AutopilotToolRegistering` | `registerEvaluator(_:)`, `evaluators` (an evaluator replaces earlier ones sharing a kind; `AutopilotToolRegistry` keeps them); phase 2b: `registerTrustedDirectory(_:)`, `trustedDirectory` (the contacts as a trusted store, PRD 8.5) | no-op; empty; no-op; nil |
 | `AutopilotToolOutput` | `evidence: [String: JSON]` (never sent to the model), `taint: Set<TaintLabel>` | empty |
-| `AutopilotToolCallContext` | `blackboard`, `isDryRun`, `grantUsed` | empty, false, nil |
+| `AutopilotToolCallContext` | `blackboard`, `isDryRun`, `grantUsed`; phase 2b: `taskFolder` (where `files_write_text` keeps a backup) | empty, false, nil, nil |
 | `AutopilotScope` | `sites`, `commitments` | empty, nil |
 | `AutopilotPlanStep` | `surface`, `actionClass`, `dependsOn`, `postcondition`, `status`, `site` | from `tier`; nil; `[]`; nil; `.pending`; nil |
 | `AutopilotPlan` | `assumptions`, `commitments`, `budgetProfile`, `revision` | `[]`, nil, `"standard"`, 0 |

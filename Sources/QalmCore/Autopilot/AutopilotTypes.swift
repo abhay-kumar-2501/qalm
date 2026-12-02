@@ -239,9 +239,14 @@ public struct AutopilotToolCallContext: Sendable {
     public let isDryRun: Bool
     /// The standing grant that let this call run without asking, if any (r3, PRD 8.2).
     public let grantUsed: AutonomyGrant?
+    /// The task's own folder, where a tool keeps backups before it overwrites a file (PRD 5.4);
+    /// nil when the caller has none (r3, phase 2b).
+    public let taskFolder: URL?
 
     public init(taskID: TaskID, scope: AutopilotScope, journal: any UndoJournaling, originApp: AutopilotTaskOrigin? = nil,
-                blackboard: [String: JSON] = [:], isDryRun: Bool = false, grantUsed: AutonomyGrant? = nil) {
+                blackboard: [String: JSON] = [:], isDryRun: Bool = false, grantUsed: AutonomyGrant? = nil,
+                taskFolder: URL? = nil) {
+        self.taskFolder = taskFolder
         self.taskID = taskID
         self.scope = scope
         self.journal = journal
@@ -328,11 +333,17 @@ public extension AutopilotTool {
     /// EventKit store, Mail). An evaluator replaces earlier ones that share a kind (r3).
     func registerEvaluator(_ evaluator: any PostconditionEvaluating)
     var evaluators: [any PostconditionEvaluating] { get }
+    /// The user's contacts as a trusted store (PRD 8.4, 8.5): the tools target registers it, so
+    /// the engine can tell an address the user knows from one read in untrusted content (r3).
+    func registerTrustedDirectory(_ directory: any TrustedDirectory)
+    var trustedDirectory: (any TrustedDirectory)? { get }
 }
 
 public extension AutopilotToolRegistering {
     func registerEvaluator(_ evaluator: any PostconditionEvaluating) {}
     var evaluators: [any PostconditionEvaluating] { [] }
+    func registerTrustedDirectory(_ directory: any TrustedDirectory) {}
+    var trustedDirectory: (any TrustedDirectory)? { nil }
 }
 
 /// Core's tool registry. The engine reads it; the tools target fills it in its `start()`.
@@ -364,6 +375,12 @@ public extension AutopilotToolRegistering {
     }
 
     public var evaluators: [any PostconditionEvaluating] { evaluatorList }
+
+    private var directory: (any TrustedDirectory)?
+
+    public func registerTrustedDirectory(_ directory: any TrustedDirectory) { self.directory = directory }
+
+    public var trustedDirectory: (any TrustedDirectory)? { directory }
 }
 
 // MARK: - Task state, for the UI and the Island

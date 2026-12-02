@@ -10,6 +10,11 @@ public struct TaintTracker: Sendable {
     /// Entity (lowercased) to the first untrusted source it was seen in.
     private var untrustedEntities: [String: String] = [:]
     public private(set) var sources: [String] = []
+    /// Typed values the quarantined reader extracted (normalised text to source), so an argument
+    /// built from one keeps its label (PRD 8.5: labels propagate through the reader's output).
+    private var untrustedValues: [String: String] = [:]
+    /// Sources of private data the task read (mail, files, calendar ...), in order.
+    public private(set) var privateSources: [String] = []
 
     public init(instruction: String) { trustedText = instruction.lowercased() }
 
@@ -19,14 +24,22 @@ public struct TaintTracker: Sendable {
         public var trustedText: String
         public var untrustedEntities: [String: String]
         public var sources: [String]
+        // Phase 2b; absent in older files.
+        public var untrustedValues: [String: String]?
+        public var privateSources: [String]?
     }
 
-    public var saved: Saved { Saved(trustedText: trustedText, untrustedEntities: untrustedEntities, sources: sources) }
+    public var saved: Saved {
+        Saved(trustedText: trustedText, untrustedEntities: untrustedEntities, sources: sources,
+              untrustedValues: untrustedValues, privateSources: privateSources)
+    }
 
     public init(saved: Saved) {
         trustedText = saved.trustedText
         untrustedEntities = saved.untrustedEntities
         sources = saved.sources
+        untrustedValues = saved.untrustedValues ?? [:]
+        privateSources = saved.privateSources ?? saved.sources.filter(Self.isPrivateSource)
     }
 
     public var isTainted: Bool { !sources.isEmpty }
@@ -37,9 +50,112 @@ public struct TaintTracker: Sendable {
     /// Records untrusted content read from `source`.
     public mutating func recordUntrusted(_ content: String, source: String) {
         if !sources.contains(source) { sources.append(source) }
+        if Self.isPrivateSource(source), !privateSources.contains(source) { privateSources.append(source) }
         for entity in Self.entities(in: content) where untrustedEntities[entity] == nil {
             untrustedEntities[entity] = source
         }
+    }
+
+    /// Records typed values extracted from untrusted content (the quarantined reader's fields).
+    /// Short values (under 4 characters) carry no provenance worth tracking.
+    public mutating func recordUntrustedValues(_ values: [String], source: String) {
+        for value in values {
+            recordUntrusted(value, source: source)
+            let key = Self.normalised(value)
+            guard key.count >= 4, untrustedValues[key] == nil, untrustedValues.count < 2_000 else { continue }
+            untrustedValues[key] = source
+        }
+    }
+
+    /// True when the task has read private data (PRD 8.5 rule of two, item b).
+    public var hasReadPrivateData: Bool { !privateSources.isEmpty }
+
+    /// Mail, files, calendar, reminders, contacts, notes, the clipboard, Finder and shortcut
+    /// output are the user's private data; a web page is not (PRD 8.5 `private:<source>`).
+    public static func isPrivateSource(_ source: String) -> Bool {
+        let s = source.lowercased()
+        return !(s.hasPrefix("safari") || s.hasPrefix("web") || s.hasPrefix("page") || s.hasPrefix("http"))
+    }
+
+    /// Values shorter than this never count as the user's words ("a", "yes", "app" appear in
+    /// almost any instruction).
+    public static let minimumUserTextLength = 4
+
+    /// True when `text` is (normalised) a run of whole words of what the user typed or chose, at
+    /// least `minimumUserTextLength` characters long. "amazon" in "order from amazon" counts;
+    /// "zon", or "am" inside "amazon", does not.
+    public func isUserText(_ text: String) -> Bool {
+        let n = Self.normalised(text)
+        guard n.count >= Self.minimumUserTextLength else { return false }
+        return (" " + Self.normalised(trustedText) + " ").contains(" " + n + " ")
+    }
+
+    /// True when `text` is whole words of the user's text, however short ("Sam"). Only for
+    /// names that a trusted store must also vouch for (pinning a recipient by name).
+    public func isUserWord(_ text: String) -> Bool {
+        let n = Self.normalised(text)
+        guard n.count >= 2 else { return false }
+        return (" " + Self.normalised(trustedText) + " ").contains(" " + n + " ")
+    }
+
+    // MARK: Argument labels (PRD 8.5)
+
+    /// Input keys whose values are references (ids, refs), not content: they carry no label.
+    static let referenceKeys: Set<String> = ["message_id", "reply_to_message_id", "draft_id", "id", "identifier",
+                                             "node", "ref", "event_id", "note_id", "list_id"]
+
+    /// The provenance labels of every string argument of a call, by input key (PRD 8.5 "every
+    /// tool-call argument carries labels"):
+    /// - `user`: the value is part of the user's words (or answers);
+    /// - `trusted`: every address in it is a contact (`isContact`) or listed by the caller;
+    /// - `untrusted:<source>`: it holds an entity or a reader value read in untrusted content
+    ///   and not in the user's words;
+    /// - `untrusted:model` once the task has read untrusted content: text the model wrote after
+    ///   that, whose provenance is lost inside a model turn (the v2 backstop, made explicit);
+    /// - `trusted` otherwise (model text before anything untrusted was read).
+    public func argumentLabels(in input: JSON, isTrusted: (String) -> Bool = { _ in false }) -> [String: Set<TaintLabel>] {
+        var out: [String: Set<TaintLabel>] = [:]
+        for (key, value) in input.objectValue ?? [:] where !Self.referenceKeys.contains(key) {
+            var labels: Set<TaintLabel> = []
+            for s in Self.strings(in: value) where !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                labels.formUnion(self.labels(of: s, isTrusted: isTrusted))
+            }
+            if !labels.isEmpty { out[key] = labels }
+        }
+        return out
+    }
+
+    func labels(of text: String, isTrusted: (String) -> Bool) -> Set<TaintLabel> {
+        let entities = Self.entities(in: text)
+        var flagged: Set<TaintLabel> = []
+        for e in entities {
+            if let source = untrustedEntities[e], !trustedText.contains(e), !isTrusted(e) {
+                flagged.insert(TaintLabel(kind: .untrusted, source: source))
+            }
+        }
+        if !flagged.isEmpty { return flagged }
+        if isUserText(text) { return [TaintLabel(kind: .user)] }
+        if !entities.isEmpty,
+           entities.allSatisfy({ trustedText.contains($0) || isTrusted($0) }),
+           Self.normalised(text) == Self.normalised(entities.joined(separator: " ")) {
+            return [TaintLabel(kind: .trusted, source: "contacts")]
+        }
+        let n = Self.normalised(text)
+        if n.count >= 8 {
+            for (value, source) in untrustedValues where n.contains(value) || (value.count >= 8 && value.contains(n)) {
+                return [TaintLabel(kind: .untrusted, source: source)]
+            }
+        }
+        if isTainted { return [TaintLabel(kind: .untrusted, source: "model")] }
+        return [TaintLabel(kind: .trusted, source: "model")]
+    }
+
+    /// Lowercased, letters and digits only, single spaces.
+    static func normalised(_ text: String) -> String {
+        let mapped = text.lowercased().map { $0.isLetter || $0.isNumber || $0 == "@" || $0 == "." ? $0 : " " }
+        return String(mapped).split(separator: " ")
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ".@")) }
+            .filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     /// Entities in a tool call's input that came from untrusted content and not from the user,
