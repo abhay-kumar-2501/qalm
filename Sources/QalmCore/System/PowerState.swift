@@ -37,11 +37,8 @@ public extension PowerStateProviding {
     private var locked = false
     private var sessionInactive = false
     private let observers = ObserverList<() -> Void>()
-    nonisolated(unsafe) private var tokens: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
-    /// The IOKit source holds an unretained pointer to this object; `deinit` removes it, or a
-    /// power-source change after release would call into freed memory (seen as a crash in the
-    /// test process, which creates and drops many of these).
-    nonisolated(unsafe) private var runLoopSource: CFRunLoopSource?
+    private var tokens: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
+    private var runLoopSource: CFRunLoopSource?
 
     public init() {
         source = Self.readPowerSource()
@@ -49,11 +46,6 @@ public extension PowerStateProviding {
         thermalState = ProcessInfo.processInfo.thermalState
         isOnBuiltInDisplayOnly = Self.readBuiltInOnly()
         installObservers()
-    }
-
-    deinit {
-        if let rls = runLoopSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), rls, .commonModes) }
-        for (center, token) in tokens { center.removeObserver(token) }
     }
 
     public func observe(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken {
