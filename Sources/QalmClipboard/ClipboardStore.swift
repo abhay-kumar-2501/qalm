@@ -27,13 +27,21 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     @ObservationIgnored private let fileManager = FileManager.default
     /// The classifier's path rule; tests substitute a fake.
     @ObservationIgnored var fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
-    /// Set when lazily classified items changed in memory but not yet on disk.
+    /// Set when items changed in memory but not yet on disk (lazy classification, or an index
+    /// write waiting out `indexWriteDelay`).
     @ObservationIgnored private(set) var hasPendingIndexWrite = false
+    /// Seconds an index write waits so a burst of changes costs one rewrite. 0 writes at once.
+    @ObservationIgnored let indexWriteDelay: TimeInterval
+    @ObservationIgnored private var indexWriteScheduled = false
+    /// Index rewrites since launch (the disk budget test reads it).
+    @ObservationIgnored private(set) var indexWriteCount = 0
 
-    init(directory: URL, limits: ClipboardStoreLimits = ClipboardStoreLimits(), log: Log = Log()) {
+    init(directory: URL, limits: ClipboardStoreLimits = ClipboardStoreLimits(), log: Log = Log(),
+         indexWriteDelay: TimeInterval = 0) {
         self.directory = directory
         self.limits = limits
         self.log = log
+        self.indexWriteDelay = indexWriteDelay
     }
 
     private var indexURL: URL { directory.appendingPathComponent("index.json") }
@@ -63,15 +71,17 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     // MARK: Adding
 
     /// Records captured content. An identical consecutive item only refreshes the timestamp.
+    /// `hash` is `Self.hash(of: content)` when the caller already computed it off the main actor.
     @discardableResult
-    func add(_ content: CapturedContent, source: SourceApp?, now: Date = Date()) -> ClipboardItem? {
+    func add(_ content: CapturedContent, source: SourceApp?, now: Date = Date(),
+             hash precomputed: String? = nil) -> ClipboardItem? {
         ensureDirectory()
-        let hash = Self.hash(of: content)
+        let hash = precomputed ?? Self.hash(of: content)
         if let index = items.indices.first, items[index].hash == hash {
             items[index].date = now
             items[index].sourceName = source?.name ?? items[index].sourceName
             items[index].sourceBundleID = source?.bundleID ?? items[index].sourceBundleID
-            writeIndex()
+            scheduleIndexWrite()
             return items[index]
         }
 
@@ -106,7 +116,7 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         }
         items.insert(item, at: 0)
         evict()
-        writeIndex()
+        scheduleIndexWrite()
         return items.contains(where: { $0.id == id }) ? item : nil
     }
 
@@ -165,7 +175,7 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         remove(items[index])
         items.remove(at: index)
-        writeIndex()
+        scheduleIndexWrite()
     }
 
     /// Returns false when pinning would exceed the pinned cap.
@@ -176,7 +186,7 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         if pinned && pinnedCount >= limits.maxPinned { return false }
         items[index].isPinned = pinned
         if !pinned { evict() }
-        writeIndex()
+        scheduleIndexWrite()
         return true
     }
 
@@ -187,7 +197,7 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         item.date = now
         item.useCount = (item.useCount ?? 0) + 1
         items.insert(item, at: 0)
-        writeIndex()
+        scheduleIndexWrite()
     }
 
     // MARK: Lazy classification (items stored before flavours existed)
@@ -219,13 +229,29 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         writeIndex()
     }
 
+    /// Writes the index now, or once `indexWriteDelay` has passed since the first unsaved
+    /// change. `flushPendingIndexWrite()` (feature stop, quit) writes anything still waiting.
+    private func scheduleIndexWrite() {
+        guard indexWriteDelay > 0 else { return writeIndex() }
+        hasPendingIndexWrite = true
+        guard !indexWriteScheduled else { return }
+        indexWriteScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + indexWriteDelay) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.indexWriteScheduled = false
+                self.flushPendingIndexWrite()
+            }
+        }
+    }
+
     // MARK: Undoable delete (ClipboardUndo)
 
     /// Removes an item from the index but keeps its blobs, so it can be restored.
     func removeEntryKeepingBlobs(id: UUID) -> (item: ClipboardItem, index: Int)? {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return nil }
         let item = items.remove(at: index)
-        writeIndex()
+        scheduleIndexWrite()
         return (item, index)
     }
 
@@ -235,7 +261,7 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         guard !items.contains(where: { $0.id == item.id }),
               fileManager.fileExists(atPath: blobURL(item.blob).path) else { return false }
         items.insert(item, at: min(max(index, 0), items.count))
-        writeIndex()
+        scheduleIndexWrite()
         return true
     }
 
@@ -249,7 +275,7 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     func clearUnpinned() {
         for item in items where !item.isPinned { remove(item) }
         items.removeAll { !$0.isPinned }
-        writeIndex()
+        scheduleIndexWrite()
     }
 
     // MARK: Internals
@@ -293,6 +319,7 @@ struct ClipboardStoreLimits: Equatable, Sendable {
 
     private func writeIndex() {
         hasPendingIndexWrite = false
+        indexWriteCount += 1
         do {
             let data = try JSONEncoder.clipboard.encode(IndexFile(items: items))
             try data.write(to: indexURL, options: .atomic)
@@ -310,14 +337,14 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     }
 
     /// Pixel width and height from the image header, without decoding.
-    static func pixelSize(of data: Data) -> (width: Int, height: Int)? {
+    nonisolated static func pixelSize(of data: Data) -> (width: Int, height: Int)? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int else { return nil }
         return (w, h)
     }
 
-    static func hash(of content: CapturedContent) -> String {
+    nonisolated static func hash(of content: CapturedContent) -> String {
         var hasher = SHA256()
         hasher.update(data: Data(content.kind.rawValue.utf8))
         hasher.update(data: content.data)

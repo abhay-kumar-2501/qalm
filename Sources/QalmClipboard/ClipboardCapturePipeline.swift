@@ -1,0 +1,81 @@
+import AppKit
+import Foundation
+
+/// What the monitor read on the main actor, before any heavy work.
+enum RawCapture: Sendable, Equatable {
+    /// Text, rich text or files: already final, only the hash is left to compute.
+    case content(CapturedContent)
+    /// PNG bytes straight from the pasteboard.
+    case png(Data)
+    /// TIFF bytes that still need converting to PNG, and the text to record instead if the
+    /// conversion fails or the PNG is over the limit.
+    case tiff(Data, fallback: CapturedContent?)
+}
+
+/// Captured content plus its history hash, ready for `ClipboardStore.add`.
+struct PreparedCapture: Sendable, Equatable {
+    var content: CapturedContent
+    var hash: String
+}
+
+extension RawCapture {
+    /// The heavy half of a capture (TIFF to PNG, the image header read, SHA-256). Pure and
+    /// thread-safe, so it runs off the main actor. Nil when the payload is over the limits.
+    func prepare() -> PreparedCapture? {
+        let content: CapturedContent
+        switch self {
+        case .content(let ready):
+            content = ready
+        case .png(let png):
+            guard let image = Self.imageContent(png: png) else { return nil }
+            content = image
+        case .tiff(let tiff, let fallback):
+            if tiff.count <= ClipboardLimits.maxImageBytes * 4,
+               let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]),
+               let image = Self.imageContent(png: png) {
+                content = image
+            } else if let fallback {
+                content = fallback
+            } else {
+                return nil
+            }
+        }
+        return PreparedCapture(content: content, hash: ClipboardStore.hash(of: content))
+    }
+
+    private static func imageContent(png: Data) -> CapturedContent? {
+        guard png.count <= ClipboardLimits.maxImageBytes else { return nil }
+        // Header read only (ImageIO properties), not a second full decode of the PNG.
+        let detail = ClipboardStore.pixelSize(of: png).map { "\($0.width)×\($0.height)" }
+        return CapturedContent(kind: .image, data: png, plain: nil, preview: "Image", detail: detail)
+    }
+}
+
+/// Runs `RawCapture.prepare` and hands results back on the main actor, in submission order.
+@MainActor protocol CapturePipeline: AnyObject {
+    func submit(_ raw: RawCapture, apply: @escaping @MainActor @Sendable (PreparedCapture) -> Void)
+}
+
+/// Prepares on one serial utility queue and applies on the main queue. The queue is serial and
+/// each result is enqueued on main in the order it finished, so history order is copy order
+/// even when a large image is followed by a quick text copy.
+@MainActor final class BackgroundCapturePipeline: CapturePipeline {
+    private let queue = DispatchQueue(label: "qalm.clipboard.capture", qos: .utility)
+
+    func submit(_ raw: RawCapture, apply: @escaping @MainActor @Sendable (PreparedCapture) -> Void) {
+        queue.async {
+            guard let prepared = raw.prepare() else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { apply(prepared) }
+            }
+        }
+    }
+}
+
+/// Prepares and applies synchronously on the caller (tests, and anything that needs the item
+/// in the store before `tick()` returns).
+@MainActor final class InlineCapturePipeline: CapturePipeline {
+    func submit(_ raw: RawCapture, apply: @escaping @MainActor @Sendable (PreparedCapture) -> Void) {
+        if let prepared = raw.prepare() { apply(prepared) }
+    }
+}

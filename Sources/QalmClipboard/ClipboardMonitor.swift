@@ -3,13 +3,26 @@ import QalmCore
 
 /// Watches the pasteboard change count and records new items. Read-only: it never writes the
 /// pasteboard. The only timer in the feature lives here.
+///
+/// The poll backs off while the user is idle (no keyboard or mouse input for `idleThreshold`):
+/// a change count is never lost, only observed a little later, and nobody copies without input.
+/// Reading the pasteboard stays on the main actor (it must); converting, measuring and hashing
+/// the payload runs in `pipeline`, off the main actor in the app.
 @MainActor final class ClipboardMonitor {
+    /// Seconds without input after which the poll slows to `idleInterval`.
+    static let idleThreshold: TimeInterval = 30
+    /// Poll interval while idle.
+    static let idleInterval: TimeInterval = 3
+
     private let pasteboard: any PasteboardAccess
     private let store: ClipboardStore
     private let pasteboardGuard: PasteboardGuard
     private let power: any PowerStateProviding
     private let excludedBundleIDs: () -> [String]
     private let frontmostApp: () -> SourceApp?
+    /// Seconds since the last user input (a read-only query, not an event tap), nil if unknown.
+    private let idleSeconds: () -> TimeInterval?
+    private let pipeline: any CapturePipeline
     private let log: Log
 
     private var timer: Timer?
@@ -23,13 +36,18 @@ import QalmCore
 
     init(pasteboard: any PasteboardAccess, store: ClipboardStore, pasteboardGuard: PasteboardGuard,
          power: any PowerStateProviding, excludedBundleIDs: @escaping () -> [String],
-         frontmostApp: @escaping () -> SourceApp?, log: Log) {
+         frontmostApp: @escaping () -> SourceApp?,
+         idleSeconds: @escaping () -> TimeInterval?,
+         pipeline: any CapturePipeline,
+         log: Log) {
         self.pasteboard = pasteboard
         self.store = store
         self.pasteboardGuard = pasteboardGuard
         self.power = power
         self.excludedBundleIDs = excludedBundleIDs
         self.frontmostApp = frontmostApp
+        self.idleSeconds = idleSeconds
+        self.pipeline = pipeline
         self.log = log
     }
 
@@ -55,14 +73,37 @@ import QalmCore
         return source == .ac ? 0.5 : 1.0
     }
 
+    /// The power-state interval, slowed to `idleInterval` once the user has been idle for
+    /// `idleThreshold` seconds. Unknown idle time counts as active.
+    static func interval(source: PowerSource, lowPower: Bool, idleSeconds: TimeInterval?) -> TimeInterval {
+        let base = interval(source: source, lowPower: lowPower)
+        guard let idleSeconds, idleSeconds >= idleThreshold else { return base }
+        return max(base, idleInterval)
+    }
+
+    private var wantedInterval: TimeInterval {
+        Self.interval(source: power.source, lowPower: power.isLowPowerMode, idleSeconds: idleSeconds())
+    }
+
     /// Picks the interval from the power state; stops the timer while the screen is locked or asleep.
     func reschedule() {
         invalidateTimer()
         guard isRunning, !power.isScreenAsleepOrLocked else { return }
-        let interval = Self.interval(source: power.source, lowPower: power.isLowPowerMode)
+        arm(wantedInterval)
+        tick()   // catches a change that happened while the timer was stopped
+    }
+
+    private func arm(_ interval: TimeInterval) {
+        ActiveTimers.invalidate(timer)
         timer = ActiveTimers.schedule(interval: interval, tolerance: interval * 0.2) { [weak self] in self?.tick() }
         scheduledInterval = interval
-        tick()   // catches a change that happened while the timer was stopped
+    }
+
+    /// Re-arms the timer when the user went idle or came back. One clock read per tick.
+    private func retimeIfNeeded() {
+        guard let current = scheduledInterval else { return }
+        let wanted = wantedInterval
+        if wanted != current { arm(wanted) }
     }
 
     private func invalidateTimer() {
@@ -75,6 +116,7 @@ import QalmCore
 
     /// Reads the integer change count; touches nothing else unless it changed.
     func tick() {
+        retimeIfNeeded()
         let count = pasteboard.changeCount
         guard count != lastChangeCount else { return }
         lastChangeCount = count
@@ -87,19 +129,34 @@ import QalmCore
         if ClipboardFilter.declaresBlockedType(types) { return }
         let app = frontmostApp()
         if ClipboardFilter.isExcluded(bundleID: app?.bundleID, excluded: excludedBundleIDs()) { return }
-        guard let content = readContent(types: types) else { return }
-        store.add(content, source: app)
+        guard let raw = readRaw(types: types) else { return }
+        let store = store
+        pipeline.submit(raw) { prepared in
+            store.add(prepared.content, source: app, hash: prepared.hash)
+        }
     }
 
-    /// First match wins: file URLs, image, rich text, plain string.
-    func readContent(types: [String]) -> CapturedContent? {
+    /// First match wins: file URLs, image, rich text, plain string. Images come back as raw
+    /// bytes; `RawCapture.prepare` converts and measures them off the main actor.
+    func readRaw(types: [String]) -> RawCapture? {
         if types.contains(PasteboardTypes.fileURL) {
             let urls = pasteboard.fileURLs()
-            if !urls.isEmpty { return Self.filesContent(urls) }
+            if !urls.isEmpty { return .content(Self.filesContent(urls)) }
         }
         if types.contains(PasteboardTypes.png) || types.contains(PasteboardTypes.tiff) {
-            if let content = imageContent(types: types) { return content }
+            if let png = pasteboard.data(for: PasteboardTypes.png) {
+                if png.count <= ClipboardLimits.maxImageBytes { return .png(png) }
+            } else if let tiff = pasteboard.data(for: PasteboardTypes.tiff),
+                      tiff.count <= ClipboardLimits.maxImageBytes * 4 {
+                // If the TIFF turns out unusable, the text on the pasteboard is recorded instead.
+                return .tiff(tiff, fallback: readText(types: types))
+            }
         }
+        return readText(types: types).map(RawCapture.content)
+    }
+
+    /// Text-only part of `readRaw`: rich text, then plain string.
+    private func readText(types: [String]) -> CapturedContent? {
         if types.contains(PasteboardTypes.rtf), let rtf = pasteboard.data(for: PasteboardTypes.rtf) {
             let plain = pasteboard.string() ?? Self.plainText(fromRTF: rtf) ?? ""
             if rtf.count <= ClipboardLimits.maxTextBytes, plain.utf8.count <= ClipboardLimits.maxTextBytes,
@@ -122,22 +179,6 @@ import QalmCore
         let names = urls.map(\.lastPathComponent).joined(separator: ", ")
         let detail = urls.count == 1 ? "1 file" : "\(urls.count) files"
         return CapturedContent(kind: .files, data: data, plain: nil, preview: names.clipboardPreview, detail: detail)
-    }
-
-    private func imageContent(types: [String]) -> CapturedContent? {
-        let png: Data?
-        if let direct = pasteboard.data(for: PasteboardTypes.png) {
-            png = direct
-        } else if let tiff = pasteboard.data(for: PasteboardTypes.tiff) {
-            guard tiff.count <= ClipboardLimits.maxImageBytes * 4 else { return nil }
-            png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
-        } else {
-            png = nil
-        }
-        guard let png, png.count <= ClipboardLimits.maxImageBytes else { return nil }
-        var detail: String?
-        if let rep = NSBitmapImageRep(data: png) { detail = "\(rep.pixelsWide)×\(rep.pixelsHigh)" }
-        return CapturedContent(kind: .image, data: png, plain: nil, preview: "Image", detail: detail)
     }
 
     private static func plainText(fromRTF data: Data) -> String? {

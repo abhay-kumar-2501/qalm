@@ -115,14 +115,16 @@ func text(_ value: String) -> CapturedContent {
     let monitor: ClipboardMonitor
     let frontmost = Box<SourceApp?>(SourceApp(bundleID: "com.example.editor", name: "Editor"))
     let excluded = Box<[String]>(ClipboardFilter.defaultExcludedBundleIDs)
+    let idleSeconds = Box<TimeInterval?>(0)
 
     init(limits: ClipboardStoreLimits = ClipboardStoreLimits()) {
         store = ClipboardStore(directory: directory, limits: limits)
         store.load()
-        let front = frontmost, excl = excluded
+        let front = frontmost, excl = excluded, idle = idleSeconds
         monitor = ClipboardMonitor(
             pasteboard: pasteboard, store: store, pasteboardGuard: guardian, power: power,
-            excludedBundleIDs: { excl.value }, frontmostApp: { front.value }, log: Log())
+            excludedBundleIDs: { excl.value }, frontmostApp: { front.value },
+            idleSeconds: { idle.value }, pipeline: InlineCapturePipeline(), log: Log())
         monitor.start()
     }
 
