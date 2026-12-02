@@ -93,6 +93,12 @@ public final class FakeContacts: ContactsLooking {
         if s.disabled { throw DataAccessError("Contacts lookup is off. Ask the user for the address.") }
         return s.people.filter { $0.name.localizedCaseInsensitiveContains(name) }
     }
+
+    public func find(email: String) async throws -> [ContactInfo] {
+        let s = state.withLock { $0 }
+        if s.disabled { return [] }
+        return s.people.filter { $0.emails.contains { $0.caseInsensitiveCompare(email) == .orderedSame } }
+    }
 }
 
 // MARK: Workspace

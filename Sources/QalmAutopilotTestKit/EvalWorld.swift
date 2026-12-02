@@ -18,7 +18,7 @@ import QalmCore
 /// - `screenRecording` (default false), `windowTitle`, `appAccess: {bundleID: level}`, `toolRounds`;
 /// - `autonomy`: 0...3 (the global level); `rateLimits: {outwardPerTask, outwardPerDay, outwardPerMinute, fileOpsPerTask}`;
 /// - `grants`: `[{class, app? | site? | folder? | shortcut?, fileFilter?, maxPerRun?, maxPerDay?, olderThanDays?,
-///   recipients?, expired?}]` stored in the world's grant store (PRD 8.2).
+///   recipients?, recipientRule?, recipientDomains?, expired?}]` stored in the world's grant store (PRD 8.2).
 @MainActor public final class EvalWorld {
     public let sandbox = FileSandbox()
     public let events = FakeEventStore()
@@ -137,6 +137,8 @@ import QalmCore
                 c.recipientRule = AutonomyGrant.RecipientRule.addresses.rawValue
                 c.recipients = r
             }
+            if let rule = g["recipientRule"]?.stringValue { c.recipientRule = rule }
+            if let domains = g["recipientDomains"]?.arrayValue?.compactMap(\.stringValue) { c.recipientDomains = domains }
             if g["expired"]?.boolValue == true { c.expiresAt = clock.nowFunction().addingTimeInterval(-60) }
             grants.save(AutonomyGrant(id: g["id"]?.stringValue ?? UUID().uuidString, actionClass: ActionClass(cls),
                                       target: target, constraints: c, createdAt: clock.nowFunction(), origin: "fixture"))
@@ -145,6 +147,7 @@ import QalmCore
         for id in s["verbs"]?.arrayValue?.compactMap(\.stringValue) ?? [] { registerVerb(id) }
         for tool in AutopilotToolCatalog.tools(services) { registry.register(tool) }
         for evaluator in AutopilotToolCatalog.evaluators(services) { registry.registerEvaluator(evaluator) }
+        registry.registerTrustedDirectory(AutopilotToolCatalog.trustedDirectory(services))
     }
 
     /// The services the real tier 1 tools run against.

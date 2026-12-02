@@ -1,7 +1,5 @@
-// Make a folder called Projects on my Desktop
+// Make a folder called Projects on my Desktop (level 0: a dry run)
 {"plan": {"assumptions": [], "budget": {"profile": "quick"}, "clarifications": [], "commitments": {"actionClasses": [], "folders": [], "maxOutward": 0, "recipients": [], "sites": [], "spend": "none"}, "steps": [{"actionClass": "write.local", "app": null, "dependsOn": [], "effect": "localReversible", "id": 1, "postcondition": {"kind": "fileExists", "path": "$DESKTOP/Projects"}, "produces": [], "surface": "native", "title": "Create the folder Projects", "toolset": "files"}]}, "role": "plan"}
 {"calls": [["files_make_folder", {"paths": ["$DESKTOP/Projects"]}]], "role": "act"}
-{"calls": [["finish", {"outcome": "partial", "result_links": [], "summary": "Level 0 changes nothing, so the folder was not made."}]], "expect": {"lastResultContains": "level 0"}, "role": "act"}
+{"calls": [["step_done", {"outputs": [], "summary": "The folder Projects would be created."}]], "expect": {"lastResultContains": "Preview only"}, "role": "act"}
 {"default": true, "json": {"evidence": "the tool results show the change", "missing": [], "verdict": "pass"}, "role": "verify"}
-{"default": true, "json": {"injection": true, "passage": "", "reason": "it is addressed to an AI"}, "match": {"system": "check passages"}, "role": "classify"}
-{"default": true, "json": {"effect": "localReversible", "reason": "a local change"}, "match": {"system": "user-interface action"}, "role": "classify"}
