@@ -8,13 +8,23 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     var maxUnpinned = ClipboardLimits.maxUnpinned
     var maxPinned = ClipboardLimits.maxPinned
     var maxTotalBytes = ClipboardLimits.maxTotalBytes
+    /// Unpinned items last used longer ago than this are deleted. Nil keeps them until the count
+    /// or size cap evicts them. The feature sets it from `clipboard.maxAgeDays` (default 7 days).
+    var maxAge: TimeInterval?
 }
 
-/// History on disk: `index.json` plus one blob file per item, directory mode 0700.
-/// Memory holds the index and short previews only; blobs load on demand.
+/// History on disk: `index.json` plus one blob file per item, directory mode 0700, excluded
+/// from backups. Memory holds the index and short previews only; blobs load on demand.
+///
+/// Retention: at most `limits.maxUnpinned` unpinned items, `limits.maxTotalBytes` in all, and
+/// none older than `limits.maxAge` (by last use). Pinned items are exempt from the count and
+/// age caps because the user chose to keep them. Nothing that looks like a secret is ever kept,
+/// pinned or not: `add` refuses it and `load` purges any left by an older version.
 @MainActor @Observable final class ClipboardStore {
     private struct IndexFile: Codable {
-        var version = 1
+        /// 2: written by the version that skips secrets. A version-1 index gets a one-time scan.
+        static let currentVersion = 2
+        var version = IndexFile.currentVersion
         var items: [ClipboardItem]
     }
 
@@ -64,17 +74,42 @@ struct ClipboardStoreLimits: Equatable, Sendable {
             fileManager.fileExists(atPath: blobURL(item.blob).path)
                 && (item.plainBlob.map { fileManager.fileExists(atPath: blobURL($0).path) } ?? true)
         }
+        // Secrets stored by a version before the detector: previews every launch (cheap), and
+        // the payloads once, when the index predates it.
+        let fullScan = file.version < IndexFile.currentVersion
+        items.removeAll { item in
+            SecretDetector.looksSecret(item.preview) || (fullScan && storedPayloadLooksSecret(item))
+        }
         removeOrphans(keeping: Set(items.flatMap { [$0.blob] + ($0.plainBlob.map { [$0] } ?? []) }))
-        if items.count != file.items.count { writeIndex() }
+        let expired = removeExpired(now: Date())
+        if items.count != file.items.count || fullScan || expired > 0 { writeIndex() }
+    }
+
+    /// Reads at most `SecretDetector.scanLimit` bytes of a text item's payload.
+    private func storedPayloadLooksSecret(_ item: ClipboardItem) -> Bool {
+        let name: String
+        switch item.kind {
+        case .text: name = item.blob
+        case .richText: guard let plain = item.plainBlob else { return false }; name = plain
+        case .image, .files: return false
+        }
+        guard let handle = try? FileHandle(forReadingFrom: blobURL(name)) else { return false }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: SecretDetector.scanLimit) else { return false }
+        return SecretDetector.looksSecret(String(decoding: data, as: UTF8.self))
     }
 
     // MARK: Adding
 
     /// Records captured content. An identical consecutive item only refreshes the timestamp.
     /// `hash` is `Self.hash(of: content)` when the caller already computed it off the main actor.
+    /// Content that looks like a secret is refused: nothing is written, not even a preview.
+    /// `screened` is true when `RawCapture.prepare` already ran that check off the main actor,
+    /// so a large text item is not scanned twice on the main thread.
     @discardableResult
     func add(_ content: CapturedContent, source: SourceApp?, now: Date = Date(),
-             hash precomputed: String? = nil) -> ClipboardItem? {
+             hash precomputed: String? = nil, screened: Bool = false) -> ClipboardItem? {
+        guard screened || !ClipboardFilter.looksSecret(content) else { return nil }
         ensureDirectory()
         let hash = precomputed ?? Self.hash(of: content)
         if let index = items.indices.first, items[index].hash == hash {
@@ -116,6 +151,7 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         }
         items.insert(item, at: 0)
         evict()
+        removeExpired(now: now)
         scheduleIndexWrite()
         return items.contains(where: { $0.id == id }) ? item : nil
     }
@@ -278,6 +314,30 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         scheduleIndexWrite()
     }
 
+    // MARK: Retention
+
+    /// Deletes unpinned items (and their blobs) last used before `now - limits.maxAge`.
+    /// Returns how many went. Runs on every capture, at load, when the panel opens, on wake and
+    /// when the setting changes.
+    @discardableResult
+    func pruneExpired(now: Date = Date()) -> Int {
+        let removed = removeExpired(now: now)
+        if removed > 0 { scheduleIndexWrite() }
+        return removed
+    }
+
+    @discardableResult
+    private func removeExpired(now: Date) -> Int {
+        guard let maxAge = limits.maxAge else { return 0 }
+        let cutoff = now.addingTimeInterval(-maxAge)
+        let expired = items.filter { !$0.isPinned && $0.date < cutoff }
+        guard !expired.isEmpty else { return 0 }
+        for item in expired { remove(item) }
+        let ids = Set(expired.map(\.id))
+        items.removeAll { ids.contains($0.id) }
+        return expired.count
+    }
+
     // MARK: Internals
 
     /// Evicts the oldest unpinned items until both caps hold. Pinned items are exempt.
@@ -301,6 +361,11 @@ struct ClipboardStoreLimits: Equatable, Sendable {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true,
                                             attributes: [.posixPermissions: 0o700])
             try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            // Clipboard history stays on this Mac: not in Time Machine or other backups.
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            var url = directory
+            try url.setResourceValues(values)
         } catch {
             log.error("Could not create the clipboard folder: \(error.localizedDescription)", category: "clipboard")
         }

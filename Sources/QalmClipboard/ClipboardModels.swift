@@ -43,6 +43,27 @@ enum ClipboardLimits {
     static let maxTotalBytes = 200 * 1024 * 1024
 }
 
+/// How long unpinned history is kept (setting `clipboard.maxAgeDays`).
+enum ClipboardRetention {
+    /// Default for `clipboard.maxAgeDays`.
+    static let defaultDays = 7
+    /// The Settings choices, in days; 0 stands for "Forever" (the count and size caps still apply).
+    static let choices = [1, 7, 30, 90, 0]
+
+    /// The stored setting (0 = forever) as a store limit.
+    static func maxAge(days: Int) -> TimeInterval? {
+        days > 0 ? TimeInterval(days) * 86_400 : nil
+    }
+
+    static func title(days: Int) -> String {
+        switch days {
+        case 0: "Forever"
+        case 1: "1 day"
+        default: "\(days) days"
+        }
+    }
+}
+
 struct SourceApp: Equatable, Sendable {
     var bundleID: String?
     var name: String?

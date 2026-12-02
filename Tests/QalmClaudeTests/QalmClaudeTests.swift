@@ -424,7 +424,7 @@ import QalmCore
         #expect(OpenAppTool().policy(for: ["name": "Safari"]) == .auto)
         #expect(SearchFilesTool().policy(for: ["query": "x"]) == .auto)
         #expect(OpenFileTool().policy(for: ["path": .string(doc.path)]) == .auto)
-        #expect(ReadClipboardTool().policy(for: [:]) == .confirmOncePerConversation(.outward))
+        #expect(ReadClipboardTool().policy(for: [:]) == .confirmEveryTime(.outward))
         #expect(WriteClipboardTool().policy(for: ["text": "hello"]) == .confirmEveryTime(.normal))
         #expect(RunShortcutTool().policy(for: ["name": "X"]) == .confirmEveryTime(.outward))
         #expect(CreateNoteTool().policy(for: ["title": "a", "body": "b"]) == .confirmEveryTime(.normal))

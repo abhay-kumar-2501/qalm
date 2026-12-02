@@ -78,7 +78,8 @@ struct LinkInfo: Equatable, Sendable {
     @ObservationIgnored var onChoose: ((ClipboardItem, PanelKey) -> Void)?
     @ObservationIgnored var handlers = ClipboardPanelHandlers()
     @ObservationIgnored var linkIconsEnabled: () -> Bool = { false }
-    @ObservationIgnored var excludedBundleIDs: () -> [String] = { ClipboardFilter.defaultExcludedBundleIDs }
+    /// The user's additions; the built-in password managers are added when shown.
+    @ObservationIgnored var excludedBundleIDs: () -> [String] = { [] }
     /// Fetches link metadata; replaced in tests. Only called when link icons are on.
     @ObservationIgnored var fetchLinkInfo: @MainActor (URL) async -> LinkInfo? = { await LinkMetadataFetcher.fetch($0) }
     @ObservationIgnored let now: () -> Date
@@ -285,7 +286,8 @@ struct LinkInfo: Equatable, Sendable {
                 self?.run(d.id)
             }
         }
-        actions.open(entries, footnote: ClipboardPanelText.privacyFootnote(excluded: excludedBundleIDs()))
+        actions.open(entries, footnote: ClipboardPanelText.privacyFootnote(
+            excluded: ClipboardFilter.allExcluded(user: excludedBundleIDs())))
     }
 
     var selectedIsJSON: Bool { selectedItem?.language == "json" }

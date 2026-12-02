@@ -201,35 +201,62 @@ struct SearchFilesTool: ClaudeTool {
 
 // MARK: read_clipboard
 
+/// What `read_clipboard` sees on the pasteboard: the declared types and the plain string.
+struct ClipboardSnapshot: Sendable, Equatable {
+    var types: [String]
+    var text: String?
+}
+
 struct ReadClipboardTool: ClaudeTool {
     static let name = "read_clipboard"
-    static let description = "Read the text currently on the clipboard (at most 20,000 characters)."
+    static let description = "Read the text currently on the clipboard (at most 20,000 characters). The user confirms each time; API keys, tokens and private keys are redacted."
     static let parameters: [ToolParameter] = []
     static let maxCharacters = 20_000
-    static let refusedTypes = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType",
-                               "com.agilebits.onepassword", "de.petermaurer.TransientPasteboardType"]
 
-    func policy(for input: [String: JSON]) -> ToolPolicy { .confirmOncePerConversation(.outward) }
+    /// Reads the pasteboard (read-only; the change count does not move). Tests pass a fake.
+    let snapshot: @MainActor @Sendable () -> ClipboardSnapshot
+
+    init(snapshot: @escaping @MainActor @Sendable () -> ClipboardSnapshot = ReadClipboardTool.systemSnapshot) {
+        self.snapshot = snapshot
+    }
+
+    @MainActor static func systemSnapshot() -> ClipboardSnapshot {
+        let pasteboard = NSPasteboard.general
+        let types = (pasteboard.types ?? []).map(\.rawValue)
+        // A concealed item's string is never even read.
+        guard !PasteboardPrivacy.declaresBlockedType(types) else { return ClipboardSnapshot(types: types, text: nil) }
+        return ClipboardSnapshot(types: types, text: pasteboard.string(forType: .string))
+    }
+
+    /// Every call asks: the clipboard changes between calls, so one approval must not cover the
+    /// next read. `ToolBox` keeps no consent for `.confirmEveryTime`.
+    func policy(for input: [String: JSON]) -> ToolPolicy { .confirmEveryTime(.outward) }
 
     func confirmation(for input: [String: JSON]) -> ConfirmationRequest {
         ConfirmationRequest(title: "Send clipboard text to Claude?",
-                            message: "Claude asked to read your clipboard. Its text will be sent to Anthropic. You will not be asked again in this conversation.",
+                            message: "Claude asked to read your clipboard. Its text will be sent to Anthropic. Anything that looks like an API key, token or private key is replaced with a placeholder first.",
                             confirmTitle: "Send", style: .outward)
     }
 
     @MainActor func run(input: [String: JSON], context: AppContext) async -> ToolOutput {
-        Self.read(from: .general)
+        Self.output(for: snapshot())
     }
 
-    @MainActor static func read(from pasteboard: NSPasteboard) -> ToolOutput {
-        let types = (pasteboard.types ?? []).map(\.rawValue)
-        if types.contains(where: refusedTypes.contains) {
+    /// Refuses blocked types (the shared `PasteboardPrivacy` set) and redacts secrets with
+    /// `SecretDetector` before the text can reach the model, saying so in the result.
+    static func output(for snapshot: ClipboardSnapshot) -> ToolOutput {
+        if PasteboardPrivacy.declaresBlockedType(snapshot.types) {
             return .error("The clipboard holds concealed content (such as a password); it was not read.")
         }
-        guard let text = pasteboard.string(forType: .string), !text.isEmpty else {
+        guard let text = snapshot.text, !text.isEmpty else {
             return .ok("The clipboard has no text.")
         }
-        return .ok(String(text.prefix(maxCharacters)))
+        // Redact before clipping, over a window a little past the cap, so a token cut by the
+        // cap is still recognised whole and no fragment of it is sent.
+        let window = String(text.prefix(maxCharacters + 8_192))
+        guard SecretDetector.looksSecret(window) else { return .ok(String(text.prefix(maxCharacters))) }
+        let redacted = String(SecretDetector.redact(window).prefix(maxCharacters))
+        return .ok(redacted +"\n\n[Note: qalm replaced text that looks like secrets (API keys, tokens or private keys) with [redacted ...] markers. The originals were not sent.]")
     }
 }
 
