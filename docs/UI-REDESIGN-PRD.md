@@ -1,66 +1,66 @@
 # qalm UI/UX redesign: product requirements
 
-Status: draft for implementation on branch `claude/feat-ui-redesign`. Date: 2026-12-02.
+Status: revision 2 (after the independent audit in `docs/UI-REDESIGN-AUDIT.md`; responses in Appendix A). For implementation on branch `claude/feat-ui-redesign`. Date: 2026-12-02.
 
-Scope: every user-facing surface of the qalm macOS menu bar app, one unified design system ("Stillwater", token schema v1) that replaces both systems in the code today (`HUDTheme` and the `Native*` tokens), a shared component kit, a new opt-in desktop element, and a shared render kit that produces PNGs of every surface.
+Scope: every user-facing surface of the qalm macOS menu bar app, one unified design system ("Lumen", token schema v1) that replaces both systems in the code today (`HUDTheme` and the `Native*` tokens), three built-in themes for the owner to choose between, a shared component kit, a new opt-in desktop element, and a shared render kit that produces PNGs of every surface.
 
 How to read this with the other docs:
 
-- `docs/BRAND.md` still owns the name, voice, wordmark, logo and app icon (sections 1 to 8, 11, 12). This PRD supersedes BRAND.md sections 9 and 10 and `docs/V2-SPEC.md` section 5 wherever they differ on look. Behaviour, shortcuts, budgets and coexistence rules in `docs/MVP-SPEC.md` and `docs/V2-SPEC.md` are unchanged.
+- `docs/BRAND.md` still owns the name, voice, wordmark, logo and app icon (sections 1 to 8, 11, 12). This PRD supersedes BRAND.md sections 9 and 10 and `docs/V2-SPEC.md` section 5 on look. Behaviour, shortcuts, budgets and coexistence rules in `docs/MVP-SPEC.md` and `docs/V2-SPEC.md` are unchanged.
 - `docs/PRD.md` and `docs/specs/00-architecture.md` describe an unrelated operating system and are ignored.
-- Section numbers here are stable; implementation PRs cite them (for example "UI-PRD 4.9").
+- Another session owns `Sources/QalmAutopilot*` and `Tests/QalmAutopilot*`. This branch plans no edits there (sections 5.14, 5.15, 11).
+- Section numbers are stable; implementation PRs cite them (for example "UI-PRD 4.9").
 
-Contents: 1 Goals, non-goals, principles. 2 Users and jobs. 3 Visual language. 4 Component kit. 5 Surface specs. 6 Desktop element. 7 Accessibility and localisation. 8 Performance budgets. 9 Coexistence compliance. 10 Render kit. 11 Implementation plan. 12 Risks and open questions. 13 Acknowledgements and licences.
+Contents: 1 Goals, non-goals, principles. 2 Users and jobs. 3 Visual language. 4 Component kit. 5 Surface specs. 6 Desktop element. 7 Accessibility and localisation. 8 Performance budgets. 9 Coexistence compliance. 10 Render kit. 11 Implementation plan. 12 Risks and open questions. 13 Acknowledgements and licences. Appendix A Audit response.
 
 ---
 
 ## 1. Goals, non-goals, principles
 
-### 1.1 The problem
+### 1.1 The problem, and the history
 
-The owner dislikes the current UI. Looking at `docs/screenshots/`, the reasons are concrete:
+The app has had two looks, and the owner is happy with neither.
 
-1. **Two looks in one app.** Most panels use system greys with the default blue accent; the Island, the menu bar readout tints, parts of Telemetry, Autopilot and Automations still use the older sage `HUDTheme`. Nothing looks like it belongs to the same product.
-2. **No identity.** The native panels are indistinguishable from any stock SwiftUI utility: flat `.quaternary` cards, stock segmented controls, stock sliders. The documented brand (still pond, one ripple) is almost invisible.
-3. **Glass is used as a background, not a design.** Every panel is one sheet of `NSGlassEffectView` with flat grey boxes on top. There is no layering, so text contrast depends on the wallpaper and the glass adds nothing.
-4. **Data is not typeset.** Numbers, units and labels share one size and weight in many places (Control panel percentages, Claude telemetry tiles), so nothing reads at a glance.
-5. **Inconsistent parts.** Each feature has its own row, chip, footer, toast and progress treatment.
+- **Look 1, "calm pond" (BRAND.md sections 9 and 10, `HUDTheme`):** sage-teal accent, green-grey neutrals, SF Pro Rounded, lowercase labels, ripples and breathing. It was soft and quiet, and it lowercased acronyms and looked foreign next to macOS.
+- **PR #20 (commit `9575cff`, "native macOS 26 look")** deliberately removed look 1 from every surface except the Island: system fonts, semantic colours, the user's accent, stock controls, one sheet of Liquid Glass per panel. Its aim was to look native.
+- **Look 2, today:** native but anonymous. Looking at `docs/screenshots/`: flat grey boxes on a grey or near-white slab, default blue, stock segmented controls and sliders, numbers and labels at one size, glass used only as a backdrop. The Island, readout tints, parts of Telemetry, Autopilot and Automations still draw look 1, so the app also disagrees with itself.
+
+The owner dislikes look 2, and nothing shows the owner liked look 1. So this redesign does neither again. **Why this time is different:** it keeps what #20 got right (native controls, system fonts, real Liquid Glass, standard keys) and adds what neither look had: a structure for glass (clear glass carries controls, smoked glass carries content), real depth, a confident accent used as light, and typeset numerals. And because taste cannot be settled on paper, the theme seam ships three built-in themes and the render kit renders the review set in all three, so the owner chooses the default at review time (section 3.2.5, 10.4) instead of the build stopping for a decision.
 
 ### 1.2 Goals
 
 | # | Goal | Measured by |
 |---|---|---|
-| G1 | One design system. Every surface draws only from Stillwater tokens and kit components | No `HUDColor`/`HUDFont`/`NativeMetrics`/`NativeType` use outside the legacy shim files after the in-scope phases (grep test, section 8.3) |
-| G2 | A distinctive, calm identity that looks at home on macOS 26 | Owner review of `docs/screenshots/redesign/` for every in-scope surface in light and dark |
+| G1 | One design system. Every surface draws only from Lumen tokens and kit components | No `HUDColor`/`HUDFont`/`NativeMetrics`/`NativeType` use outside the bridge files and a shrinking allow-list (test, 8.3) |
+| G2 | A distinctive look that is plainly native macOS 26 and plainly not today's | Owner review of the before-and-after pairs in 10.4, in three themes |
 | G3 | Every element serves an everyday job | Each surface section states its job; anything without one is listed under "cut" |
-| G4 | Legible on any wallpaper, in light and dark, with every accessibility setting | Contrast unit tests (3.2.4) and the render matrix (10.4) |
-| G5 | No footprint regression; idle cost stays near zero | Section 8 budgets, each with a test |
-| G6 | Future-proof seams | Versioned theme schema, kit API manifest test, desktop face protocol |
+| G4 | Legible on any wallpaper, in dark and light, with every accessibility setting | Token contrast tests for everything drawn on token surfaces (3.2.4); text on clear glass uses system vibrancy and is checked on device (7.1) |
+| G5 | No footprint regression; idle cost stays near zero | Section 8 budgets, each with a test that runs in CI |
+| G6 | Future-proof seams | Versioned theme schema with three themes, kit API usage file, desktop face protocol |
 | G7 | qalm is visible on the desktop itself, without branding | Section 6, opt-in, tested click-through and idle cost |
-| G8 | Designers and reviewers can see every surface without running the app | One command renders all surfaces to PNG (section 10) |
+| G8 | Reviewers can see every surface without running the app | One command renders all in-scope surfaces to PNG (section 10) |
 
 ### 1.3 Non-goals
 
-- No change to behaviour contracts: hotkey ids and defaults, verb ids, metric and activity ids, existing `settings.json` keys, `FeatureModule`/`CommandProvider`/`AppContext` shapes, isolation rules. New settings keys are additive only.
-- No new features except the desktop element and an Appearance setting. No new data collection, no network use.
+- No change to behaviour contracts: hotkey ids and defaults, verb ids, metric and activity ids, existing `settings.json` keys, `FeatureModule`/`CommandProvider`/`AppContext` shapes, key maps, isolation rules. New settings keys are additive only.
+- No new features except the desktop element and the Appearance settings. No new data collection, no network use.
 - No new dependencies, fonts, images, audio or resource bundles. All UI stays code; icons stay SF Symbols plus glyphs drawn in code.
-- No sound design (sound stays off; the synthesised sounds in BRAND.md 10.6 are not part of this work).
-- No Xcode-only technology: no WidgetKit, no app extensions, no asset catalogs, no Icon Composer.
-- No redesign of the wordmark, logo or app icon.
+- No sound. No Xcode-only technology (no WidgetKit, app extensions, asset catalogs, Icon Composer).
+- No redesign of the wordmark, logo or app icon. No edits to Autopilot targets.
 - No pixel-golden test suite (glass cannot be captured offscreen; see 10.5).
 
 ### 1.4 Principles
 
-These decide every argument later in the document. In order of priority:
+In order of priority:
 
-1. **Coexist.** qalm adds to macOS and never competes with it: no focus stealing, no intercepted input, no blocked menu bar click, no system setting written by the UI layer (section 9).
-2. **Useful before beautiful.** An element earns its place by doing a job a person has on an ordinary day. Decoration that looks like function is cut.
-3. **Still by default.** Nothing moves without a cause; every animation is one-shot, runs only while its surface is visible, and has a Reduce Motion form. Nothing repeats forever.
-4. **Glass frames, paper holds.** Liquid Glass is the control and navigation layer. Content sits on a near-opaque sheet inside it. Text contrast never depends on the wallpaper.
-5. **Numbers are typeset.** Tabular digits, a unit on every value, a clear size step between value, unit and label, fixed widths so nothing jitters.
-6. **One accent, earned state colour.** Pond is the only interaction colour. Moss, honey and clay appear only when a state is real, and never without a word or glyph.
-7. **Follow the Mac.** System appearance, accessibility settings, standard controls where they exist, standard keys.
-8. **One part, one job, everywhere.** A row, chip, toast or progress line looks and behaves the same in every feature because it is the same kit component.
+1. **Coexist.** qalm adds to macOS and never competes with it: no focus stealing, no intercepted input, no blocked menu bar or desktop click, no system setting written by the UI layer (section 9).
+2. **Useful before beautiful.** An element earns its place by doing a job a person has on an ordinary day.
+3. **Still by default.** Nothing moves without a cause; every animation is one-shot, runs only while its surface is visible, and has a Reduce Motion form. Nothing repeats forever, including spinners.
+4. **Clear glass carries controls, smoked glass carries content.** Liquid Glass is used boldly, across the whole panel, and contrast is still guaranteed by token math, not by hoping for a kind wallpaper.
+5. **Numbers are typeset.** Big, tight, tabular numerals; a unit on every value; a clear size step between value, unit and label.
+6. **One accent, used as light.** The accent marks what is selected and what is live. State colour appears only when a state is real, and never without a shape and a word.
+7. **Follow the Mac.** System appearance, accessibility settings, standard controls and keys, sentence case, acronyms left alone.
+8. **One part, one job, everywhere.** A row, chip, toast or progress line is the same kit component in every feature.
 
 ---
 
@@ -99,268 +99,285 @@ Every surface in section 5 names one of these jobs. A surface with no job is not
 
 ---
 
-## 3. Visual language: Stillwater v1
+## 3. Visual language: Lumen v1
 
 One system, one set of tokens, one theme value. It replaces `HUDTheme` (`Sources/QalmCore/UI/HUD/`) and the `Native*` tokens (`Sources/QalmCore/UI/Native/`).
 
 ### 3.1 Identity in one paragraph
 
-**A sheet of paper held in a frame of glass, with one ripple.** Each panel is a Liquid Glass frame that carries the controls (search field, tabs, key hints) and picks up the wallpaper; inside it, content sits on a near-opaque, faintly green-grey sheet where text is always legible. Numbers are set large in SF Pro Rounded with tabular digits; labels are small and lowercase. There is one accent, pond (a quiet teal). State is shown by a drop and its rings, not by coloured dots. Progress is always a thin line at an edge, the waterline, never a spinner. Confirmation is one ring leaving the point of action. Everything else is still.
+**A slab of smoked glass, lit from within.** Every panel is one piece of Liquid Glass. Its top and bottom bands are clear glass and carry the controls (search field, tabs, prompt bar, key hints) as glass capsules that merge and morph. Between the bands the same glass is smoked: a tinted scrim that lets the wallpaper's colour through but fixes the contrast. Content sits on it in plates of denser glass with a lit top edge. One vivid accent behaves like light: it fills the selection, draws live data, and runs along an edge as a thin glowing beam when something is working. Numbers are large, tight and tabular, with small wide-set units. The design is authored dark first; in light appearance the smoke becomes frost and every rule still holds.
 
-The five signatures, each with a job:
+The six signatures, each with a job:
 
 | Signature | What it is | Job |
 |---|---|---|
-| Frame and sheet | Glass chrome around an inset paper sheet (3.5) | Wallpaper-aware beauty without wallpaper-dependent contrast |
-| Typeset numerals | Rounded tabular numerals, small lowercase unit and label (3.3) | Values readable at a glance (J5, J8) |
-| Ripple state glyph | Drop, drop plus one ring, drop plus two rings (4.19) | State without relying on colour |
-| Waterline | 2 pt progress line on the top or bottom edge of a container (4.27) | One progress idiom; no spinners, no shimmer |
-| One-ring confirmation | A single 0.9 s ring from the control that acted (3.7) | Confirms an action without a banner |
+| Smoked slab | Whole-panel glass with a body scrim at 80% (dark) or 86% (light) (3.5) | Bold glass and wallpaper colour without wallpaper-dependent contrast |
+| Clear control bands | Header and footer bands of untinted glass carrying glass capsules (3.5) | Controls read as a separate, touchable layer |
+| Dense plates | Cards that are denser glass with a 1 pt lit top edge (3.6) | Real depth without drop shadows or grey boxes |
+| Live light | Accent beam, accent fills and a soft static glow on things that are running (3.7.3, 4.27) | Shows what is selected and what is live; one progress idiom, no spinners |
+| Typeset numerals | 20 to 52 pt tabular numerals, tight tracking, expanded-width unit (3.3) | Values readable at a glance (J5, J8) |
+| Shape-coded state | Circle, triangle, octagon glyphs with a word (4.19) | State without relying on colour |
 
-What was deliberately rejected: gradient text, animated mesh or aurora backgrounds, infinite shimmer, pulsing status dots, animated borders, dock-style magnification, cursor-following spotlight glows, glass on glass, drop shadows inside panels, breathing loops (retired, see 3.7.4).
+Deliberately rejected: gradient text, animated mesh or aurora backgrounds, infinite shimmer, pulsing dots, animated borders, dock-style magnification, cursor-following glows, glass stacked over content, spinners, breathing loops, lowercase-everything, Rounded type.
 
 ### 3.2 Colour
 
-#### 3.2.1 Palette (theme `pond`, the default)
+#### 3.2.1 Token roles
 
-The hex values of the core tokens are carried over from BRAND.md section 9 unchanged, because they are already contrast-tested and are the brand. What changes is that every surface now uses them, and five tokens are added for the frame-and-sheet model.
+Every theme supplies these roles for dark and light. Text and state tokens are opaque colours; surface tokens are a colour plus an opacity.
 
-| Token | Light | Dark | Use |
-|---|---|---|---|
-| `canvas` | `#F2F5F3` | `#0E1615` | Normal windows (Settings, onboarding) |
-| `panel` | `#F8FAF9` | `#141D1C` | Colour of the sheet and of opaque panels |
-| `raised` | `#FFFFFF` | `#1B2725` | Cards on a sheet, hovered rows |
-| `inset` | `#E9EEEB` | `#0A100F` | Wells, chart beds, text fields, code blocks |
-| `void` | `#000000` | `#000000` | Island body only |
-| `hairline` | `#DCE4E0` | `#22302D` | Dividers |
-| `lineStrong` | `#B4C3BD` | `#3A4C48` | Card edges, gauge tracks |
-| `textPrimary` | `#1D2826` | `#E6EEEB` | Values, titles, body |
-| `textSecondary` | `#485753` | `#A8B8B3` | Labels, units, secondary lines |
-| `textTertiary` | `#5E6D68` | `#82948E` | Captions, ticks, key hints |
-| `accent` | `#2C6E63` | `#8CC7BA` | Selection, links, live data, primary button fill |
-| `onAccent` (new) | `#FFFFFF` | `#0E1615` | Text and glyphs on an accent fill (5.97:1 light, 9.61:1 dark) |
-| `brand` | `#559286` | `#7FB5A9` | Large fills and the mark only; never text |
-| `series2` (was `dusk`) | `#5F5B91` | `#ABA7DA` | Second data series (dashed) |
-| `series3` (was `muted`) | `#6B6A5F` | `#BDB5A2` | Third data series |
-| `normal` | `#2F7150` | `#86C9A1` | Normal state, sparingly |
-| `caution` | `#855A0B` | `#DDB069` | Caution state |
-| `warning` | `#A8443A` | `#E79385` | Warning state, destructive actions |
-| `hcLine` | `#5E6D68` | `#82948E` | Lines under Increase Contrast |
-| `hcTextSecondary` | `#33413E` | `#CBD7D3` | Secondary text under Increase Contrast |
+| Role | Meaning |
+|---|---|
+| `base` | The theme's neutral: the scrim colour of the smoked body, and the opaque panel colour under Reduce Transparency |
+| `plateSolid` | Opaque card colour: popovers, chips, keycaps, exported images, normal windows' cards |
+| `well` | Opaque recessed bed: charts, code, text fields |
+| `line` | Meaning-carrying lines: gauge tracks, card edges under Increase Contrast, chart axes (3:1 or better) |
+| `hairline` | Decorative dividers: white 10% (dark), black 10% (light) |
+| `textPrimary`, `textSecondary`, `textTertiary` | Values and titles; labels and units; captions and hints |
+| `accent` | Accent for text, lines, glyphs and live data on token surfaces |
+| `accentFill`, `onAccent` | Accent for filled controls and the selection tint; the text colour on a full `accentFill` |
+| `series2`, `series3` | Second (dashed) and third data series; graphics only |
+| `normal`, `caution`, `warning` | State colours for glyphs, state words and threshold marks |
 
-Derived tokens (computed from the above, never authored separately):
+Derived tokens (computed, never authored):
 
 | Token | Definition | Use |
 |---|---|---|
-| `sheet` (new) | `panel` at 94% opacity (both appearances) | The content sheet inside a glass frame |
-| `selection` (new) | `accent` at 14% (light) or 20% (dark) over the surface beneath | Selected row, selected tile, user chat bubble |
-| `hover` (new) | `textPrimary` at 5% (light) or 7% (dark) | Hovered row or control |
-| `frameTint` (new) | `panel` at 30% (light) or 36% (dark) | Tint handed to the glass (`NSGlassEffectView.tintColor`, `Glass.regular.tint`) |
-| `lensScrim` (new) | `panel` (light) or `canvas` (dark) at 62% | Desktop element disc under its content (6.5) |
-| `accentWash` | `accent` at 10% | Chip fills, filled sparkline bed start |
-| `stateWash(s)` | state colour at 12% | Background of a caution or warning status line |
+| `body` | `base` at 80% (dark), 86% (light) | The smoked scrim between the bands |
+| `plate` | Dark: a further `base` at 50% over `body` (denser, darker). Light: white at 55% over `body` | Cards on the body |
+| `selection` | `plate` plus `accentFill` at 30% (dark) or 14% (light), with a 1 pt `accent` edge at 55% | Selected row, tile, chip; the user's chat bubble |
+| `hover` | `textPrimary` at 6% | Hovered row or control |
+| `lensScrim` | `base` at 84% (dark), 86% (light) | Desktop element disc (6.5) |
+| `stateWash(s)` | State colour at 14% over `plate` | Background of a caution or warning status line |
+| `glow` | Shadow of `accent` at 50%, radius 6, no offset; dark appearance only; off under Reduce Transparency and Increase Contrast | Live light (3.7.3) |
 
-#### 3.2.2 Theme `system`
+Dark plates get darker, not lighter, on purpose: a lighter overlay would lose contrast over a bright wallpaper. Depth comes from density and the lit edge.
 
-A second built-in theme for people who want qalm to follow their macOS accent: `accent` is `NSColor.controlAccentColor` and `onAccent` is white or black by luminance, with every other token unchanged (so text contrast guarantees still hold; the accent contrast guarantee becomes 3:1 for graphics only, and accent-coloured text falls back to `textPrimary` with an underline for links). Setting: `appearance.theme` = `pond` (default) | `system`, in Settings > General > Appearance. This is an additive key; `AppearanceSettingsMigration` is untouched.
+#### 3.2.2 The three built-in themes
+
+All three share structure, type, shape and motion; only palettes differ. The owner picks the default at review (3.2.5).
+
+**`ion` (proposed default): cool graphite with electric violet.**
+
+| Role | Dark | Light |
+|---|---|---|
+| `base` | `#0B0D14` | `#F3F4F8` |
+| `plateSolid` | `#171A22` | `#FFFFFF` |
+| `well` | `#06070B` | `#E6E8EE` |
+| `line` | `#8A90A3` | `#6A7080` |
+| `textPrimary` / `Secondary` / `Tertiary` | `#F4F5FA` / `#C6CAD8` / `#A7ACBD` | `#0E1018` / `#363B4A` / `#4E5464` |
+| `accent` | `#ABA3FF` | `#4A3AD0` |
+| `accentFill` / `onAccent` | `#6A55F5` / `#FFFFFF` (4.96:1) | `#5B47E8` / `#FFFFFF` (5.98:1) |
+| `series2` / `series3` | `#5CC8E8` / `#C2B8A3` | `#0E6C8A` / `#6B6557` |
+| `normal` / `caution` / `warning` | `#62D68C` / `#F2B84B` / `#FF8F85` | `#165E36` / `#744E00` / `#A8231C` |
+
+**`sage`: the calm alternative.** Green-tinted graphite with the brand's pond teal; it matches the logo and app icon. `base` `#0B1210` / `#F2F6F4`; `plateSolid` `#161F1C` / `#FFFFFF`; `well` `#060A09` / `#E5EBE8`; `line` `#86958F` / `#66736F`; text `#F2F7F5`, `#C3CFCB`, `#A3B2AD` / `#0D1513`, `#34403D`, `#4B5753`; `accent` `#8CC7BA` / `#22594F`; `accentFill` `#2C6E63` both, `onAccent` white (5.97:1); series and states as `ion`.
+
+**`system`: the native alternative.** Neutral greys and the user's macOS accent. `base` `#0E0E10` / `#F4F4F6`; `plateSolid` `#1A1A1D` / `#FFFFFF`; `well` `#070708` / `#E8E8EC`; `line` `#8C8C94` / `#6C6C74`; text `#F5F5F7`, `#C8C8CE`, `#A9A9B1` / `#111113`, `#3A3A40`, `#515157`; `accentFill` = `NSColor.controlAccentColor`; `onAccent` = black or white, whichever contrasts more (for system blue `#0A84FF`: black 5.76:1, white 3.65:1, so black); `accent` for text falls back to `textPrimary` with an underline for links, because an arbitrary user accent cannot be guaranteed 4.5:1; accent lines and glyphs use `accentFill` (graphics). Series and states as `ion`.
+
+Settings (additive keys, Settings > General > Appearance): `appearance.theme` = `ion` | `sage` | `system`; `appearance.mode` = `system` (default) | `dark` | `light`, applied by setting each qalm window's `appearance` (no system setting is written). `AppearanceSettingsMigration` is untouched.
 
 #### 3.2.3 Rules
 
-- One accent. `series2` and `series3` are for charts only.
-- State colour appears only on a status glyph, a state word, a threshold mark, the value that crossed it, or a status line's wash. A panel in a normal state shows no colour except pond.
-- State is never colour alone: always the ripple glyph (4.19) and a word available to VoiceOver.
-- Token text colours are for `sheet`, `raised`, `inset`, `panel` and `canvas`. On the glass frame, text and glyphs use the system vibrant hierarchy instead (`.primary` and `.secondary` foreground styles, which adapt to what is behind the glass), at 11 pt medium or heavier; never `.tertiary`, never long text. Dense or small regular-weight text always sits on a sheet, card or well.
-- In a selected row, tertiary text is promoted to `textSecondary` (tertiary on `selection` is below 4.5:1).
-- Gradients are allowed in exactly three places: the fill under a chart line (12% to 0%), the Island's existing edge fade, and the render kit's sample wallpapers. Nowhere else.
-- Privacy indicators keep macOS meanings: microphone honey (`caution`), camera moss (`normal`).
-- The Island always uses the dark token set on `void`.
+- One accent per theme. `series2` and `series3` are for charts only.
+- State colour appears only on a state glyph, a state word, a threshold mark or a status line's wash. State is never colour alone: always the shape glyph (4.19) and a word.
+- **Token text colours are for token surfaces:** `body`, `plate`, `plateSolid`, `well`, `selection`. Their contrast is guaranteed by the math in 3.2.4.
+- **On clear glass (the bands)** text and glyphs use the system vibrant styles (`.primary`, `.secondary`), 11 pt medium or heavier, never `.tertiary`, never long text. Their contrast cannot be computed or rendered offscreen; it is the system's job, checked on device (7.1), and under Increase Contrast or Reduce Transparency the bands become opaque `base` and token rules apply.
+- **Chips, keycaps and buttons always carry their own fill** (`plateSolid`, `well`, `accentFill`, or glass for glass controls), so their text follows token rules wherever they sit, including on a band.
+- On `selection`: text is `textPrimary` or `textSecondary` only (tertiary is promoted to secondary; state words use `textPrimary`; a selected chip's text is `textPrimary`, with the accent in the fill and edge).
+- Gradients: only the fill under a chart line (accent 16% to 0%), the Island's existing edge fade, and the render kit's sample wallpapers.
+- Privacy indicators keep macOS meanings: microphone `caution`, camera `normal`.
+- The Island always uses the dark token set on pure black (`#000000`).
 
 #### 3.2.4 Contrast guarantees (unit-tested)
 
-Ratios are WCAG 2.x. `sheet` is tested in the worst case, composited over pure black (light appearance) and pure white (dark appearance), which is harsher than any glass can be:
+Method (WCAG 2.x, sRGB compositing). The worst case for a translucent surface ignores the glass entirely and assumes the harshest backdrop: pure white behind dark surfaces, pure black behind light ones. `body` = `base` x opacity + backdrop x (1 - opacity), then `plate` and `selection` are composited on top. Example, `ion` dark: `body` = 0.80 x `#0B0D14` + 0.20 x white = `#3C3D43`; `plate` = 0.5 x `#0B0D14` + 0.5 x `#3C3D43` = `#23252B`; `selection` = 0.30 x `#6A55F5` + 0.70 x `#23252B` = `#393468`.
 
-| Text on worst-case `sheet` | Light (`#E9EBEA`) | Dark (`#222B2A`) |
-|---|---|---|
-| `textPrimary` | 12.68 | 12.35 |
-| `textSecondary` | 6.35 | 7.06 |
-| `textTertiary` | 4.54 | 4.57 |
-| `accent` | 4.99 | 7.63 |
-| `caution` / `warning` / `normal` | 5.06 / 4.94 / 4.87 | 7.28 / 6.19 / 7.56 |
+Worst-case ratios, `ion`:
 
-On opaque `panel`, `raised` and `inset` the BRAND.md 9 ratios apply (all text at least 4.63:1). On `selection` over `panel`: primary 11.93 / 9.45, secondary 5.97 / 5.40 (light / dark). The 94% sheet opacity is the lowest value at which tertiary text passes in the worst case; do not lower it.
+| Token on | body dark `#3C3D43` | plate dark `#23252B` | selection dark `#393468` | body light `#D1D2D5` | plate light `#EAEBEC` | selection light `#D6D4EC` |
+|---|---|---|---|---|---|---|
+| `textPrimary` | 9.90 | 14.02 | 10.40 | 12.55 | 15.89 | 13.08 |
+| `textSecondary` | 6.59 | 9.33 | 6.93 | 7.38 | 9.34 | 7.69 |
+| `textTertiary` | 4.76 | 6.75 | not used | 5.00 | 6.33 | not used |
+| `accent` | 4.83 | 6.84 | 5.08 | 4.94 | 6.26 | 5.15 |
+| `normal` / `caution` / `warning` | 5.91 / 6.02 / 4.89 | 8.37 / 8.53 / 6.92 | glyph only | 5.16 / 4.90 / 4.75 | 6.53 / 6.20 / 6.01 | glyph only |
+| `line` (graphics, 3:1) | 3.39 | 4.80 | 3.56 | 3.27 | 4.14 | 3.41 |
 
-Test `ThemeContrastTests` (replaces the contrast part of `HUDTokenTests`) recomputes every figure above for every built-in theme and fails below 4.5:1 for text and 3:1 for meaning-carrying graphics.
+Lowest text ratio across all three themes on `body`, `plate` and `selection` (allowed tokens only): 4.56 (`system` dark tertiary on body). `sage`: tertiary 4.69 dark, 5.02 light; accent 5.42 dark, 5.36 light. The body opacities (80% dark, 86% light) are floors for these palettes; lowering either fails the test.
+
+`ThemeContrastTests` recomputes the whole matrix for every built-in theme (and any theme that decodes later): text at least 4.5:1 on every surface it is allowed on, `line` and state glyphs at least 3:1, `onAccent` on `accentFill` at least 4.5:1.
+
+#### 3.2.5 Choosing the default theme
+
+The review set (10.4) is rendered in `ion`, `sage` and `system`, dark and light. The owner picks the default at the P6 review; changing it is a one-line change to `ThemeRegistry.defaultID` and never blocks the build. The other two stay as user options.
 
 ### 3.3 Typography
 
-System fonts only. Three families with fixed roles: **SF Pro Rounded** for numerals, titles, labels and keycaps (the wordmark's nearest relative; this is the identity); **SF Pro** for anything read as language; **SF Mono** for dense data and code. All numerals use tabular digits (`.monospacedDigit()`).
+System fonts only, default design (not Rounded). Identity comes from weight, tracking, tabular digits and one width variant: **SF Pro Expanded** for units and labels (`Font.system(size:weight:).width(.expanded)`), which makes small text look engraved without changing its case. **SF Mono** for dense data and code.
 
 | Token | Family | Size / line (pt) | Weight | Tracking | Use |
 |---|---|---|---|---|---|
-| `display` | Rounded | 34 / 40 | light | -0.4 | Onboarding and About headline, one per screen |
-| `numeralXL` | Rounded, tabular | 48 / 52 | light | -0.6 | The single giant value: timer dial, scale grams |
-| `numeralL` | Rounded, tabular | 30 / 34 | regular | -0.3 | Hero value on a card, command bar answer, desktop element |
-| `numeralM` | Rounded, tabular | 20 / 24 | medium | -0.1 | Stat tile value, Island value |
-| `field` | SF Pro | 22 / 28 | regular | 0 | Command bar input |
-| `title` | Rounded | 15 / 20 | semibold | 0 | Panel and card titles |
+| `display` | SF Pro | 32 / 38 | semibold | -0.6 | Onboarding and About headline |
+| `numeralXL` | SF Pro, tabular | 52 / 54 | medium | -1.5 | The single giant value: timer dial, scale grams |
+| `numeralL` | SF Pro, tabular | 32 / 36 | semibold | -0.8 | Hero value on a plate, command bar answer, desktop element |
+| `numeralM` | SF Pro, tabular | 20 / 24 | semibold | -0.3 | Stat tile value, Island value |
+| `field` | SF Pro | 26 / 32 | regular | -0.3 | Command bar input |
+| `title` | SF Pro | 15 / 20 | semibold | 0 | Panel and plate titles |
 | `rowTitle` | SF Pro | 14 / 20 | medium | 0 | List row titles |
-| `body` | SF Pro | 13 / 18 | regular | 0 | Prose, row subtitles, settings text (prose line height 19) |
-| `headline` | SF Pro | 13 / 18 | semibold | 0 | Emphasis within body, table headers |
-| `value` | SF Mono | 15 / 20 | medium | 0 | Readout values in dense instruments |
+| `body` | SF Pro | 13 / 18 | regular | 0 | Prose (line 19), row subtitles, settings text |
+| `headline` | SF Pro | 13 / 18 | semibold | 0 | Emphasis, table headers |
+| `value` | SF Mono | 14 / 18 | medium | 0 | Inline readout values in dense instruments |
 | `data` | SF Mono | 12 / 16 | regular | 0 | Data rows, tables, step logs |
 | `code` | SF Mono | 12 / 17 | regular | 0 | Code blocks |
-| `label` | Rounded | 11 / 14 | medium | +0.3 | Field labels, units beside numerals, state words, chips, section headers; drawn lowercase |
+| `label` | SF Pro Expanded | 11 / 14 | medium | +0.2 | Units, field labels, state words, chips, section headers |
 | `caption` | SF Pro | 11 / 14 | regular | 0 | Meta, footers, timestamps |
-| `keycap` | Rounded | 11 / 14 | semibold | 0 | Key hints |
-| `micro` | SF Mono | 10 / 12 | medium | +0.2 | Chart ticks and source lines; the minimum size anywhere (raised from 9) |
+| `keycap` | SF Pro | 11 / 14 | semibold | 0 | Key hints |
+| `micro` | SF Mono | 10 / 12 | medium | +0.2 | Chart ticks and source lines; the minimum size anywhere |
 | `menuBar` | SF Mono | 11 | medium | 0 | Menu bar readout (AppKit attributed title) |
 
 Rules:
 
-- **Value, unit, label.** A value is a numeral token; its unit is `label` in `textSecondary`, separated by a thin space, baseline-aligned; its label is `label` above or below. Example: `82` (numeralL) `%` (label) over `battery` (label). Units keep their case (`W`, `°C`, `GB`); only labels are lowercased, by `.textCase(.lowercase)`, never by changing strings.
-- Fixed widths per metric (existing `HUDFormat` rules, moved to `QFormat`) so values never shift neighbours.
+- **Value, unit, label.** A value is a numeral token; its unit is `label` in `textSecondary`, after a thin space, baseline-aligned; its label is `label` above or below. Example: `82` (numeralL) `%` (label) over `Battery` (label).
+- **Case:** sentence case everywhere, as written in code. Acronyms and proper nouns are never altered (SoC, CPU, GPU, AirPods). The theme has a `labelCase` field (default `nil`, meaning as written) kept only so a later theme could opt in to a transform; nothing in this release uses it. The wireframes in section 5 are schematic; read their labels as sentence case.
+- Fixed widths per metric (existing `HUDFormat` rules, moved to `QFormat`).
 - Values change with `.contentTransition(.numericText(value:))`; countdowns with `.numericText(countsDown: true)`.
-- Paragraphs are never Rounded or Mono.
-- Floating panels use fixed sizes (they are instruments); Settings, onboarding and the Claude transcript scale with the system text size setting through `@ScaledMetric` on `body`, `rowTitle` and `code` (cap 1.5x).
+- Paragraphs are never Expanded or Mono.
+- Floating panels use fixed sizes; Settings, onboarding and the Claude transcript scale with the system text size through `@ScaledMetric` on `body`, `rowTitle` and `code` (cap 1.5x).
 
 ### 3.4 Space, shape, radius
 
 - **Grid:** 4 pt. Tokens `s1` 2, `s2` 4, `s3` 8, `s4` 12, `s5` 16, `s6` 24, `s7` 32, `s8` 48.
-- **Standard insets:** frame gutter 8 (glass visible between frame edge and sheet); sheet padding 12 (lists 6); card padding 16 (compact 12); gap between cards 12 (compact 8); row height 40 (compact 32, tall two-line 52); control height 28 (large 36, small 22).
+- **Standard measures:** header band 52 (command bar 72); footer band 44; body padding 12 (lists 8); plate padding 16 (compact 12); gap between plates 10; row height 44 (compact 32, two-line 56); control height 30 (large 36, small 22).
 - **Corners** are `.continuous` and concentric: inner radius = outer radius minus the gap, never under 4.
 
 | Token | Value | Use |
 |---|---|---|
-| `frame` | 24 | Every floating panel's glass frame |
-| `frameCompact` | 18 | Panels 360 pt wide or narrower: notices, quick controls, quiet Autopilot panels, selection popover |
-| `sheet` | 16 (10 in a compact frame) | The content sheet (frame minus gutter) |
-| `card` | 12 | Cards and wells on a sheet |
-| `control` | 8 | Buttons, fields, rows, tiles |
-| `chip` | capsule | Chips, pills, toggles, status pills |
-| `keycap` | 5 | Key hints |
-| Island | existing `IslandConstants` (6/10, 7/12, 12/22) | Hardware-matched; unchanged |
+| `frame` | 26 | Every floating panel |
+| `frameCompact` | 20 | Panels 360 pt wide or narrower |
+| `plate` | 16 (12 compact) | Plates and wells |
+| `control` | 10 | Buttons, fields, rows, tiles |
+| `chip` | capsule | Chips, pills, toggles, glass capsules on bands |
+| `keycap` | 6 | Key hints |
+| Island | existing `IslandConstants` | Hardware-matched; unchanged |
 
-- **Strokes:** hairline 1 pt snapped to the pixel grid (0.5 pt at 2x), data line 1.5, gauge and ring 3 (6 on the timer dial), waterline 2; round caps and joins.
-- **Separation:** a hairline or a one-step surface change, never both, never an inner shadow.
+- **Strokes:** hairline 1 pt pixel-snapped; data line 1.5; gauge and ring 4 (8 on the timer dial); beam 2; round caps and joins.
 
 ### 3.5 Materials and layers
 
-The layer model, bottom to top. A surface uses each layer at most once; glass is never placed on glass.
-
 | Layer | What | Material | Carries |
 |---|---|---|---|
-| L0 Frame | The panel window body | macOS 26: `NSGlassEffectView` style `.regular`, `tintColor = frameTint`, corner radius `frame`. macOS 15 fallback: `NSVisualEffectView` `.popover`, behind-window blending, plus `panel` at 60% | Field, tab bar, toolbar, action bar, gutters |
-| L1 Sheet | Inset rounded rect inside the frame, 8 pt gutter | Flat `sheet` (94% `panel`) | Lists, transcripts, pages, forms |
-| L2 Card / well | On the sheet | Flat `raised` (card) or `inset` (well) | Grouped content, charts, code |
-| L3 Popover | Above the panel content (action panel, menus, tooltips) | Glass in its own `GlassEffectContainer`, with shadow `e2`; it floats over the sheet, not over frame glass | Transient choices |
+| G0 Frame | The whole panel | macOS 26: `NSGlassEffectView` style `.regular`, corner radius `frame`. macOS 15: `NSVisualEffectView` `.hudWindow` (dark) / `.popover` (light), behind-window | Everything |
+| Bands | Header and footer regions of G0, left clear | No scrim; a `hairline` separates band from body | Glass controls (G1), vibrant text |
+| G1 Glass controls | Capsules placed directly on a band: glass buttons, the segmented pill and its track, the prompt bar, tile groups | SwiftUI `glassEffect` / `.buttonStyle(.glass)`, all controls of one band inside one `GlassEffectContainer` | A control's own label |
+| Body | The region between the bands | `body` scrim drawn above G0 | Token text, plates, wells |
+| Plate, well | On the body | `plate` (denser, lit top edge) or opaque `well` | Grouped content, charts, code |
+| Popover | Action panel, menus, usage popover, toasts over content | Opaque `plateSolid`, shadow `e2`. Not glass | Transient choices |
 
-Small panels made of modules (quick controls, notices, quiet Autopilot panels) skip the single sheet and place several `sheet`-coloured cards directly on the frame, Control Centre style, with 8 pt glass gutters between them.
+**Glass depth rule (tested, B5).** Depth 0 is the frame. Depth 1 is a glass control placed directly on a clear band, inside that band's single `GlassEffectContainer`. That is the only allowed nesting. Forbidden: glass over the body, a plate, a well or a popover; glass inside another depth-1 glass; a second container in one band. Budget per surface: 1 frame, at most 2 containers (one per band), at most 8 depth-1 shapes.
 
-SwiftUI glass use is limited to controls that float on the frame or over content: `QButton` glass styles (`.buttonStyle(.glass)` / `.glassProminent`), the segmented control's selected pill and the prompt bar (`glassEffect(.regular.interactive(), in: .capsule)`), grouped in one `GlassEffectContainer` per bar so shapes can merge and morph with `glassEffectID`. Budget: at most 6 glass layers per surface including the frame (tested, 8.2).
+Small module panels (quick controls, notices) have no header band: plates sit on a full-height body; their footer band carries the hints or tile group.
 
-Wallpaper awareness comes from the frame: gutters, field strip and action bar tint with whatever is behind the window. The sheet guarantees contrast. This is the whole trick, and it is why the look is both lively and safe.
+`GlassBackground.make` (AppKit wrapper) gains parameters: `shape` (rounded rect radius or circle), `bodyScrim` (colour, opacity, insets for the bands) and `fallbackMaterial`. Listed as an API change in P3.
 
 Accessibility substitutions (single switch `QRendering.opaque`):
 
-| Setting | Frame | Sheet | Other |
+| Setting | Frame and bands | Body, plates | Controls |
 |---|---|---|---|
-| Reduce Transparency | Opaque `inset` | Opaque `panel` | Glass controls become flat `raised` with a hairline |
-| Increase Contrast | Opaque `inset`, 1 pt `hcLine` edge | Opaque `panel`, 1 pt `hcLine` edge | Every card gains an `hcLine` edge; `textSecondary` becomes `hcTextSecondary`; chart fills removed; focus ring 3 pt |
+| Reduce Transparency | Opaque `base` | Opaque `base`; plates `plateSolid` | Glass controls become `plateSolid` with a hairline; no `glow` |
+| Increase Contrast | Opaque `base`, 1 pt `line` edge | As above, every plate with a `line` edge | As above; tertiary text becomes secondary; chart fills removed; focus ring 3 pt |
 
-Material by surface kind:
+Other surface kinds: the Island is pure black with dark tokens and no glass; normal windows (Settings, onboarding, what's new, diagnostics) are standard windows with opaque `base` content and `plateSolid` cards; the desktop element is one glass disc with `lensScrim` (6.5); the snap ghost and OCR rectangle are `accentFill` at 18% with a 1.5 pt `accent` stroke and no glass.
 
-| Surface kind | Material |
-|---|---|
-| Floating panels | L0 to L3 as above |
-| Island | `void`, no glass, dark tokens, existing edge fade into the tray |
-| Normal windows (Settings, onboarding, what's new, diagnostics) | Standard window; content background `canvas`; sidebar is the system sidebar material |
-| Desktop element | One glass disc plus `lensScrim` (6.5) |
-| Snap ghost, OCR selection rectangle | `accent` at 16% fill, 1.5 pt `accent` stroke, no glass (they overlay other apps' content and must stay cheap) |
+### 3.6 Elevation and depth
 
-### 3.6 Elevation
-
-| Token | Shadow | Use |
+| Token | Treatment | Use |
 |---|---|---|
-| `e0` | none | Everything inside a panel |
-| `e1` | The system window shadow (`hasShadow = true`) | Floating panels |
-| `e2` | y 6, blur 24, black 16% (light) / 36% (dark) | L3 popovers, toasts over content |
+| `e0` | None | Wells, rows |
+| `plateEdge` | 1 pt inner top-edge highlight: white 12% (dark), white 80% (light), fading to 0 by 40% of the height; light appearance adds a shadow y 1, blur 3, black 6% | Every plate; this is the depth cue inside panels |
+| `e1` | System window shadow | Floating panels |
+| `e2` | y 8, blur 28, black 22% (light) / 45% (dark) | Popovers and toasts over content |
 | Island | existing radius 8, 35% | Unchanged |
-| Desktop element | none | The glass edge is its own separation |
+| Desktop element | none | The glass edge separates it |
 
 ### 3.7 Motion
 
 #### 3.7.1 Tokens
 
-All are one-shot. Springs are SwiftUI `.spring(response:dampingFraction:)`.
+All one-shot. Springs are SwiftUI `.spring(response:dampingFraction:)`.
 
 | Token | Curve | Used for |
 |---|---|---|
 | `glide` | spring 0.18 / 0.90 | Hover highlight moving between rows or nav items |
 | `select` | spring 0.22 / 0.86 | Selection highlight, segmented pill, toggle thumb |
-| `settle` | spring 0.32 / 0.86 | Detail pane swap, card expand and collapse, layout change |
-| `press` | spring 0.20 / 0.70, scale 0.97 | Press feedback on buttons and tiles |
-| `morph` | spring 0.38 / 0.78 open, 0.28 / 0.90 close | Island (existing values), glass shapes merging |
+| `settle` | spring 0.32 / 0.86 | Detail swap, plate expand and collapse, layout change |
+| `press` | spring 0.20 / 0.70, scale 0.97 | Press feedback |
+| `morph` | spring 0.38 / 0.78 open, 0.28 / 0.90 close | Island (existing values), glass capsules merging (`glassEffectID`) |
 | `value` | `.snappy(duration: 0.24)` | Numerals, small bars |
-| `tide` | ease-in-out 0.9 s | Gauges, rings and levels fed at 1 Hz or slower |
-| `surfaceIn` | ease-out 0.12 s, opacity 0 to 1, scale 0.985 to 1 | Panel appears (kept fast: J1 must not wait) |
+| `level` | ease-in-out 0.9 s | Gauges, rings and levels fed at 1 Hz or slower |
+| `surfaceIn` | ease-out 0.12 s, opacity 0 to 1, scale 0.985 to 1 | Panel appears |
 | `surfaceOut` | ease-in 0.08 s | Panel leaves |
 | `resize` | 0.16 s ease-in-out (AppKit frame animation, top edge fixed) | Panel height change |
-| `ripple` | ease-out 0.9 s: one ring, radius 1x to 2.6x, opacity 0.5 to 0, stroke 1.5 to 0.5 | Confirmation |
-| `sweep` | linear 1.1 s, once | Waterline indeterminate start |
-| `stagger` | 20 ms per item, capped at 0.16 s | Rows settling into a panel that just appeared (first 8 rows only) |
+| `spark` | 0.45 s: accent edge and `glow` rise in 0.08 s, fall in 0.37 s (`keyframeAnimator` with a `trigger:`) | Confirmation on the control or value that acted |
+| `sweep` | linear 1.1 s, once | Beam indeterminate start |
+| `stagger` | 20 ms per item, capped at 0.12 s | Only the Telemetry overview's tiles on first appearance. Forbidden on speed surfaces (command bar, clipboard, switcher, quick controls) |
 | `fade` | ease-out 0.12 s | Reduce Motion substitute for all of the above |
 
 #### 3.7.2 Rules
 
-1. **Value-triggered only.** Animations are attached with `.animation(token, value:)` or `withAnimation` inside an event handler. `phaseAnimator` and `keyframeAnimator` are allowed only with a `trigger:` (one pass). `repeatForever`, `TimelineView(.animation)` and `CABasicAnimation.repeatCount = .infinity` are forbidden in `Sources/` (tests, 8.3).
+1. **Value-triggered only.** `.animation(token, value:)`, or `withAnimation` in an event handler. `phaseAnimator` and `keyframeAnimator` only with a `trigger:`. Forbidden in `Sources/` (test B3): `repeatForever`, `TimelineView(.animation`, infinite repeat counts, indefinite symbol effects driven by `isActive:`, and indeterminate `ProgressView()`.
 2. **Visible only.** Every surface provides `\.qSurfaceVisible` (true only while its window is on screen, not occluded, and the display is awake; generalised from `QalmTime`'s `WindowActivity`). Kit components skip animation and periodic work when it is false.
-3. **Clocks.** The only periodic view driver is `TimelineView(.periodic(from:by:))` at 1 Hz or slower, only while `qSurfaceVisible` and only where a running clock is shown (timers, elapsed time). One timeline per surface; child views take the date from the environment.
-4. **Leaving is faster than arriving.** Typing is never blocked by an animation: the field is first responder before `surfaceIn` starts.
-5. **Reduce Motion:** every token resolves to `fade`; no ripple (a ring fades in place for 0.12 s), no stagger, no numeric roll, no scale on surfaces, gauges jump. Resolved in one place (`QMotion.resolved(_:)`, replacing `NativeMotion.resolved` and `HUDMotion`).
-6. **Low Power Mode:** `tide` and `stagger` are skipped (values jump), matching Telemetry's existing `InstrumentMotion.allowed`.
+3. **Clocks.** Periodic view drivers are `TimelineView(.periodic(from:by:))` at 1 s or slower and `TimelineView(.everyMinute)`, only behind `qSurfaceVisible`, each listed in the allow-list of test B4. One clock per surface; children read the date from the environment.
+4. **Leaving is faster than arriving.** The field is first responder when `show()` returns; no animation delays typing.
+5. **Reduce Motion:** every token resolves to `fade`; no spark, stagger, numeric roll or scale; gauges jump. One resolver, `QMotion.resolved(_:)`.
+6. **Low Power Mode:** `level` and `stagger` are skipped, matching Telemetry's `InstrumentMotion.allowed`.
 
-#### 3.7.3 Micro-interactions that exist, each with its job
+#### 3.7.3 Live light
+
+The accent marks what is live, and in dark appearance live things carry the static `glow`: the beam, the progress arc of a running ring, the live end of a sparkline, the desktop lens's now-dot. The glow is a fixed shadow (no animation, no extra layers per frame) and is removed for anything not currently running. It is the one piece of "cool" that also tells the user something: lit means live.
+
+#### 3.7.4 Micro-interactions, each with its job
 
 | Interaction | Where | Job |
 |---|---|---|
-| Gliding highlight | Lists, sidebar, segmented control | Shows where the keyboard or pointer is without a jump |
+| Gliding highlight | Lists, sidebar, segmented control | Shows where the keyboard or pointer is |
 | Numeric roll | Any changing value | Shows the direction of change |
-| One ring | Copy, paste, snap landed, timer started, step approved | Confirms without a banner |
-| Waterline | Search, streaming, task progress, undo countdown | Shows work or time remaining at an edge |
-| Press scale | Buttons, tiles | Acknowledges the press before the panel leaves |
-| SF Symbol `.replace` / `.bounce` (value-triggered) | Play to pause, mute, pin, check | Shows the new state of a control |
+| Spark | Copy, paste, snap landed, timer started, approval given | Confirms without a banner |
+| Beam | Search, streaming, task progress, undo countdown | Work or time remaining, at an edge |
+| Glass morph | Send becoming stop, segmented pill, tile group | Shows a control changing role |
+| SF Symbol `.replace` / `.bounce` (value-triggered, finite) | Play to pause, mute, pin, check | The new state of a control |
 
-#### 3.7.4 Retired
-
-`breath` and `BreathGroup` (up to a minute of animation after an event) are retired. "Alive but waiting" is shown by the status pill (4.23) with an elapsed-time numeral on the shared 1 Hz clock, which says more and costs less. The two-ring "needs you" ripple remains (two rings, 0.18 s apart, once).
+Retired: `breath`, `BreathGroup`, the ripple, `tide` by that name, indeterminate spinners. "Alive but waiting" is the status pill (4.23) with elapsed time on the shared clock.
 
 ### 3.8 Iconography
 
-- SF Symbols, weight regular, `.symbolRenderingMode(.hierarchical)`, `textSecondary` by default, `accent` when selected, state colour only with a state. Outline variants at rest, filled when selected. Sizes: 13 pt in rows, 16 pt in toolbars and tiles, 11 pt in the Island wings, 20 pt in empty states.
-- Custom glyphs drawn in code on a 16 pt grid, 1.25 pt stroke, round caps: the ripple state glyph (4.19), the ripple mark for the menu bar (5.1), the Autopilot drop-and-arc.
-- App and file icons come from `IconCache` at 28 pt in rows and 20 pt in compact rows.
-- No emoji in chrome (the emoji picker's content is the exception). No aircraft or cockpit imagery.
+- SF Symbols, weight medium, `.symbolRenderingMode(.hierarchical)`, `textSecondary` by default, `accent` when selected, state colour only with a state. Sizes: 14 pt in rows, 16 pt in bands and tiles, 11 pt in the Island wings, 22 pt in empty states.
+- Custom glyphs drawn in code only where no symbol exists: the menu bar mark (5.1) and the Autopilot glyph. State glyphs are SF Symbols (4.19).
+- App and file icons from `IconCache`: 32 pt in rows, 44 pt in the command bar's top hit, 20 pt compact.
+- No emoji in chrome. No aircraft or cockpit imagery.
 
 ### 3.9 Sound and haptics
 
-Sound: none. Haptics unchanged (`appearance.haptics`, `NSHapticFeedbackManager`, only for the user's own direct action).
+Sound: none. Haptics unchanged (`appearance.haptics`, only for the user's own direct action).
 
 ### 3.10 The token seam (versioned)
 
 ```
 Sources/QalmCore/UI/Kit/Tokens/
   QalmTheme.swift        // the data: Codable, Sendable, schemaVersion
-  ThemeRegistry.swift    // built-ins, lookup by id, setting key appearance.theme
+  ThemeRegistry.swift    // ion, sage, system; defaultID; keys appearance.theme, appearance.mode
   ResolvedTheme.swift    // theme + colour scheme + accessibility -> concrete values
   QColor.swift QFont.swift QSpace.swift QRadius.swift QMotion.swift QElevation.swift QFormat.swift
-  QRendering.swift       // accessibility flags, opaque switch, surface visibility
+  QRendering.swift       // accessibility flags, opaque switch, surface visibility, glass renderer
+  QStrings.swift         // the single home for new UI strings (7.2)
 ```
 
-- `QalmTheme` is plain data: `schemaVersion: Int` (1), `id`, `name`, `light` and `dark` palettes (hex `UInt32`), type table (family, size, weight, tracking per token), shape table, motion table. It is `Codable` so a later version can load `~/Library/Application Support/qalm/themes/*.json`; loading user themes is out of scope, but the schema, the version field and a decode-or-fall-back-to-`pond` path are in scope and tested.
-- Compatibility rule: within schema v1, tokens may be added with defaults; a token is never removed or renamed. A breaking change is v2 with a migration function `QalmTheme.migrate(from:)`.
-- Views never read a global. `ResolvedTheme` is injected with `.environment(\.qTheme, ...)` at each surface root by the panel host (4.1), built from the registry's current theme, `colorScheme` and `QRendering`. This lets the render kit force any combination and lets the Island force dark.
-- `QColor.textPrimary` and friends are `ShapeStyle`s that resolve from the environment (`ShapeStyle.resolve(in:)`), so call sites read `.foregroundStyle(QColor.textPrimary)`. AppKit call sites (menu bar readout, status item) use `ResolvedTheme.nsColor(_:)`.
-- Legacy bridge: `HUDColor`, `HUDFont`, `HUDMetrics`, `HUDMotion`, `NativeMetrics`, `NativeType`, `NativeMotion` become thin deprecated forwards to Stillwater tokens in phase 1, so every surface changes colour, type and radius at once before its layout is touched. They are deleted in the final clean-up phase (11, P10).
+- `QalmTheme` is plain data: `schemaVersion` (1), `id`, `name`, dark and light palettes (hex `UInt32` plus the surface opacities), type table, shape table, motion table, `labelCase`. It is `Codable` so a later version can load `~/Library/Application Support/qalm/themes/*.json`; loading user themes is out of scope, but the schema, version field, contrast validation on decode and fall-back to the default are in scope and tested.
+- Compatibility: within schema v1, tokens may be added with defaults; none is removed or renamed. A breaking change is v2 with `QalmTheme.migrate(from:)`.
+- Views never read a global. `ResolvedTheme` is injected with `.environment(\.qTheme, ...)` at each surface root by the panel host (4.1). The render kit forces any theme and variant; the Island forces dark.
+- `QColor.textPrimary` and friends are `ShapeStyle`s resolved from the environment. AppKit call sites use `ResolvedTheme.nsColor(_:)`.
+- **Glass renderer seam:** `QGlass` (the kit's single glass entry point) draws real glass by default and otherwise calls a `QGlassRenderer` taken from `\.qGlassRenderer`. The simulated-glass renderer lives in `QalmRenderKit` (test-only), so no simulation code ships in the app.
+- **Legacy bridge:** `HUDColor`, `HUDFont`, `HUDMetrics`, `HUDMotion`, `NativeMetrics`, `NativeType`, `NativeMotion` become deprecated forwards to Lumen tokens in P1. Because `NativeType` uses system text styles and semantic fills, metrics will shift slightly; the acceptance is "layout and key-map tests green, before and after renders reviewed", not "no layout change". The bridge is deleted in P10.
 
 ---
 
@@ -368,38 +385,40 @@ Sources/QalmCore/UI/Kit/Tokens/
 
 ### 4.0 Kit contract
 
-- **Where:** `Sources/QalmCore/UI/Kit/` (`Tokens/`, `Containers/`, `Controls/`, `Lists/`, `Data/`, `Agent/`, `Feedback/`). Features depend only on `QalmCore`, as today. The kit imports nothing but SwiftUI and AppKit.
-- **Naming:** public types are prefixed `Q` (`QCard`, `QChip`). The prefix is code only and never appears in UI text.
-- **Stable API:** the kit is `public` and versioned as `QKit.version = 1`. A manifest `Tests/QalmCoreTests/KitSurface.json` (same idea as `Tests/VerbSignatures.json`) lists every public kit type and initialiser label; `KitSurfaceTests` fails when a listed symbol disappears or changes labels. Additions are free; removals need a deprecation in one release first.
-- **Rules every component obeys:** reads only `\.qTheme` and `\.qRendering`; no feature knowledge; no timers; no animation without a value trigger; honours `\.qSurfaceVisible`; one accessibility element with label, value and traits unless it is a container; keyboard reachable where interactive; renders offscreen in the render kit without flags (replaces `commandBarOffscreen`, `scaleInertRendering` and similar).
-- **Standard controls first:** where AppKit or SwiftUI has the control (Toggle, Slider, Picker, TextField, Menu, Table), the kit provides a style for it, not a re-implementation.
-- **Inspiration policy:** ideas only, re-implemented natively; no code copied from any source. Each component names its inspiration and that source's licence; the list is collected in section 13.
+- **Where:** `Sources/QalmCore/UI/Kit/` (`Tokens/`, `Containers/`, `Controls/`, `Lists/`, `Data/`, `Agent/`, `Feedback/`). Features depend only on `QalmCore`. The kit imports nothing but SwiftUI and AppKit.
+- **Naming:** public types are prefixed `Q`. The prefix never appears in UI text.
+- **Built in this branch:** only components an in-scope surface uses (P3 to P5). Everything in this section is in scope except `QTable` (4.14), which waits for its first consumer in P7.
+- **Stable API:** the kit is `public`, `QKit.version = 1`. `Tests/QalmCoreTests/KitUsage.swift` constructs every public component with its full initialiser labels, so removing or relabelling an API breaks the test build (8.3). Additions are free; removals need a deprecation in one release first.
+- **Rules every component obeys:** reads only `\.qTheme` and `\.qRendering`; no feature knowledge; no timers; no animation without a value trigger; honours `\.qSurfaceVisible`; one accessibility element with label, value and traits unless it is a container; keyboard reachable where interactive; lays out offscreen without special flags.
+- **Standard controls first:** where AppKit or SwiftUI has the control (Toggle, Slider, Picker, TextField, Menu), the kit provides a style, not a re-implementation.
+- **Inspiration policy:** ideas only, re-implemented natively; no code copied. Each component names its inspiration and that source's licence (collected in section 13).
 
-Each component below is specified as: purpose (the job), anatomy, states, sizes, motion, accessibility, inspiration.
+Each component is specified as: purpose (the job), anatomy, states, sizes, motion, accessibility, inspiration.
 
 ### Containers
 
-#### 4.1 QPanelFrame (and QPanelHost)
-- **Purpose:** the one chrome for every floating panel: glass frame, optional header, sheet, optional action bar. Replaces `NativePanel`, `GlassBackground` call sites and per-feature panel roots.
-- **Anatomy:** frame (L0, radius `frame` or `frameCompact`) > header slot (on glass, height 44; the command bar uses 60) > sheet (L1, 8 pt gutter left, right and bottom; flush under the header) > footer slot (`QActionBar`, on glass, 36). Variants: `.sheet` (one sheet), `.modules` (cards on glass, no sheet), `.bare` (frame only, for the ghost-like minimal panels).
-- **Host:** `QPanelHost` wraps `FloatingPanel.setContent` and injects `qTheme`, `qRendering`, `qSurfaceVisible` (from `NSWindow.occlusionState` plus screen sleep and lock notifications) and the shared 1 Hz clock. `FloatingPanel` window behaviour (non-activating, `.floating`, Esc closes, placement) is unchanged.
-- **States:** normal; opaque (Reduce Transparency or Increase Contrast); key or not key (when not key, the selection highlight drops to `hover` strength).
+#### 4.1 QPanelFrame, QPanelHost and QGlass
+- **Purpose:** the one chrome for every floating panel: glass slab, clear bands, smoked body. Replaces `NativePanel`, `GlassBackground` call sites and per-feature panel roots.
+- **Anatomy:** frame glass (depth 0, radius `frame` or `frameCompact`) > header band (clear, 52 high; command bar 72) > body (the `body` scrim, edge to edge between the bands, 12 pt padding) > footer band (clear, 44 high, usually a `QActionBar`). A `hairline` separates each band from the body. Variants: `.banded` (header, body, footer), `.modules` (no header; plates on a full-height body; optional footer), `.bare` (frame only).
+- **QGlass:** the single entry point for any glass. It registers itself in the `QGlassCensus` preference (depth, container, parent) so the depth rule in 3.5 is testable, and it draws through `\.qGlassRenderer` when one is injected (render kit).
+- **Host:** `QPanelHost` wraps `FloatingPanel.setContent` and injects `qTheme`, `qRendering`, `qSurfaceVisible` (from `NSWindow.occlusionState` plus screen sleep and lock notifications) and the shared 1 Hz clock, and applies `appearance.mode`. `FloatingPanel` window behaviour (non-activating, `.floating`, Esc closes, placement) is unchanged.
+- **States:** normal; opaque (Reduce Transparency or Increase Contrast); key or not key (when not key, the selection loses its accent edge).
 - **Motion:** `surfaceIn`, `surfaceOut`, `resize`.
 - **Accessibility:** the frame is an AX group titled with the surface name; Esc always closes.
-- **Inspiration:** Apple HIG Materials (glass as the control layer above content); Apple's terms.
+- **Inspiration:** Apple HIG Materials and Liquid Glass (glass as the control layer); Apple's terms.
 
-#### 4.2 QSheet, QCard, QWell
-- **Purpose:** the three content surfaces: the sheet (reading area), a card (a grouped unit), a well (a recessed bed for charts, code, fields).
-- **Anatomy:** rounded rect with padding; `QCard` takes an optional header (title in `title`, trailing accessory) and footer.
-- **States:** rest; hover (interactive cards only: `hover` overlay); selected (`selection` fill plus 1.5 pt `accent` edge); disabled (40% opacity).
-- **Sizes:** padding regular 16, compact 12; radius `card`.
+#### 4.2 QCard and QWell
+- **Purpose:** the two content surfaces on a body: a card (a plate: one grouped unit) and a well (a recessed bed for charts, code, fields).
+- **Anatomy:** `QCard` is a `plate` rounded rect with `plateEdge` (3.6), padding, optional header (title in `title`, trailing accessory) and footer. `QWell` is opaque `well` with no edge. `QCard(solid: true)` uses `plateSolid` (popovers, normal windows, exports).
+- **States:** rest; hover (interactive cards only: `hover` overlay); selected (`selection`); disabled (40% opacity).
+- **Sizes:** padding regular 16, compact 12; radius `plate`.
 - **Motion:** `settle` on expand or collapse.
 - **Accessibility:** a card with a title is an AX group with that label.
-- **Inspiration:** HyperUI stat and card blocks for density (MIT); beautifului.dev card proportions (MIT).
+- **Inspiration:** beautifului.dev card proportions (MIT); HyperUI stat and card blocks for density (MIT).
 
 #### 4.3 QActionBar
 - **Purpose:** tells the user what the keys do right now, and carries transient confirmations. Replaces `ActionBar`, `PanelFooter`.
-- **Anatomy:** on glass, 36 high: leading context text or `QToast`; trailing up to 4 hints, each a verb (`body`, vibrant secondary) plus `QKeycap`s; the primary hint's verb is vibrant primary.
+- **Anatomy:** the footer band, 44 high: leading context text or `QToast`; trailing up to 4 hints, each a verb (`body`, vibrant secondary) plus `QKeycap`s; the primary hint's verb is vibrant primary.
 - **States:** hints; toast showing (replaces the leading text for its lifetime); overflow (hints beyond 4 fold into "Actions").
 - **Motion:** toast cross-fade `fade`.
 - **Accessibility:** each hint is a button (clicking performs the action); VoiceOver reads "Open, Return".
@@ -407,7 +426,7 @@ Each component below is specified as: purpose (the job), anatomy, states, sizes,
 
 #### 4.4 QActionPanel
 - **Purpose:** every other thing you can do with the selected item, filterable by typing (Command-K). Replaces `ActionPanel`.
-- **Anatomy:** L3 popover, 280 wide, glass in its own container, shadow `e2`: filter field, sectioned `QRow`s (compact), keycaps trailing.
+- **Anatomy:** popover (opaque `plateSolid`, never glass), 280 wide, shadow `e2`: filter field, sectioned `QRow`s (compact), keycaps trailing.
 - **States:** list; filtered; empty ("No actions match").
 - **Motion:** `surfaceIn` anchored bottom-trailing; `glide` highlight.
 - **Accessibility:** menu semantics; first row focused; Esc returns focus to the list.
@@ -417,16 +436,16 @@ Each component below is specified as: purpose (the job), anatomy, states, sizes,
 
 #### 4.5 QButton
 - **Purpose:** an action. One component, five styles.
-- **Styles:** `primary` (accent fill, `onAccent` text; at most one per view), `secondary` (`raised` fill, hairline), `quiet` (text only, hover wash), `destructive` (`warning` text; the fill appears only in a confirmation), `glass` and `glassProminent` (only on the frame layer; `.buttonStyle(.glass)` / `.glassProminent` on macOS 26, `secondary` / `primary` look before).
+- **Styles:** `primary` (accent fill, `onAccent` text; at most one per view), `secondary` (`plateSolid` fill, hairline), `quiet` (text only, hover wash), `destructive` (`warning` text; the fill appears only in a confirmation), `glass` and `glassProminent` (only directly on a clear band, inside that band's `GlassEffectContainer`: depth 1 in 3.5; `.buttonStyle(.glass)` / `.glassProminent` on macOS 26, `secondary` / `primary` look before).
 - **Anatomy:** optional symbol, label (`body` medium), optional trailing keycap.
-- **States:** rest, hover, pressed (`press`), focused (2 pt accent ring, offset 2), disabled, busy (label stays, a waterline runs along the bottom edge; never a spinner).
+- **States:** rest, hover, pressed (`press`), focused (2 pt accent ring, offset 2), disabled, busy (label stays, a beam runs along the bottom edge; never a spinner).
 - **Sizes:** small 22, regular 28, large 36; radius `control`; capsule variant for chip-like actions.
 - **Accessibility:** standard button; busy announces "in progress".
 - **Inspiration:** Apple Liquid Glass buttons (Apple's terms); beautifului.dev Approval Card buttons (MIT).
 
 #### 4.6 QSegmented
 - **Purpose:** switch between 2 to 5 views or modes of one surface.
-- **Anatomy:** capsule track (`inset` on a sheet; glass container on the frame) with a selected pill that slides (`matchedGeometryEffect`; on glass, `glassEffectID` within a `GlassEffectContainer`).
+- **Anatomy:** capsule track (`well` on a body; on a band, track and pill are depth-1 glass in the band's container) with a selected pill that slides (`matchedGeometryEffect`; on glass, `glassEffectID` within a `GlassEffectContainer`).
 - **States:** selected, hover, focused, disabled segment.
 - **Sizes:** height 28 (large 32); segment min width 64.
 - **Motion:** `select`.
@@ -441,17 +460,17 @@ Each component below is specified as: purpose (the job), anatomy, states, sizes,
 - **Inspiration:** macOS Control Centre (Apple HIG); uiverse toggles (MIT).
 
 #### 4.8 QField and QPromptBar
-- **Purpose:** text entry. `QField` is the search and filter field; `QPromptBar` is the composer for Claude and Autopilot.
-- **QField anatomy:** leading symbol, text (AppKit `NSTextField` host, as today), trailing accessory (clear button, count, or mode chip). Sizes: hero 60 (command bar, `field` type), regular 36, compact 28. A waterline can run along its bottom edge while a provider is searching.
-- **QPromptBar anatomy:** a glass capsule (`glassEffect(.regular.interactive(), in: .capsule)`, min height 40, grows to 5 lines then scrolls): leading attach button, text, trailing model chip (menu) and send button (accent circle 28 with arrow; becomes a stop square while streaming). Optional row of `QContextChip`s above it.
+- **Purpose:** text entry. `QField` is the search and filter field; `QPromptBar` is the composer for Claude (and later Autopilot).
+- **QField anatomy:** leading symbol, text (AppKit `NSTextField` host, as today), trailing accessory (clear button, count, or mode chip). Sizes: hero 60 (command bar, `field` type), regular 36, compact 28. A beam can run along its bottom edge while a provider is searching.
+- **QPromptBar anatomy:** lives in the footer band only. A glass capsule (`glassEffect(.regular.interactive(), in: .capsule)`, min height 40, grows to 5 lines then scrolls): leading attach button, text, trailing model chip (menu) and send button (accent circle 28 with arrow; becomes a stop square while streaming). Optional row of `QContextChip`s above it.
 - **States:** empty (placeholder), typing, focused (2 pt accent ring replaces the edge), disabled (no key: placeholder explains), streaming (send becomes stop).
 - **Accessibility:** text field with label; send and stop are buttons with spoken shortcuts.
 - **Inspiration:** beautifului.dev Prompt Bar and Search (MIT); cmdk input (MIT).
 
 #### 4.9 QChip and QKeycap
 - **Purpose:** a small labelled token. Kinds: `tag` (static type or state word), `filter` (toggle with optional count), `tool` (summary of agent tool calls, "4 tool calls", expandable), `context` (an attachment: selection, screenshot, file; removable), `action` (a capsule button, used in the Island and the selection popover).
-- **Anatomy:** capsule, optional 11 pt symbol, `label` text (lowercase), optional count (tabular) or close glyph. `QKeycap` is a 5 pt-radius rounded rect, min 18 x 18, `keycap` type, `inset` fill on sheets and vibrant fill on glass.
-- **States:** rest (`inset` fill), hover, selected (`selection` fill, `accent` text), disabled; state chips take `stateWash` plus the ripple glyph.
+- **Anatomy:** capsule with its own opaque fill (so token text rules hold even on a band), optional 11 pt symbol, `label` text, optional count (tabular) or close glyph. `QKeycap` is a 6 pt-radius rounded rect, min 18 x 18, `keycap` type, `well` fill on bodies and vibrant fill on glass.
+- **States:** rest (`well` fill), hover, selected (`selection` fill and edge, `textPrimary` text), disabled; state chips take `stateWash` plus the state glyph.
 - **Sizes:** height 22 (large 28 for action chips).
 - **Motion:** `select` on toggle; count uses numeric roll.
 - **Accessibility:** filter chips are toggles ("Images, 12, selected"); keycaps are read as key names (existing `ShortcutText.spoken`).
@@ -462,7 +481,7 @@ Each component below is specified as: purpose (the job), anatomy, states, sizes,
 #### 4.10 QRow and QSelectionList
 - **Purpose:** the one list row and the one keyboard-driven list. Replaces `SelectionList`, `nativeRow`, `NativeSelectionBackground` and feature copies.
 - **Row anatomy:** leading icon (28, or 20 compact) > title (`rowTitle`, match ranges in `headline` weight, not colour) > subtitle (`body`, `textSecondary`, same line after 8 pt, or second line in the tall size) > spacer > trailing accessory (one of: `label` type word, keycaps, inline control, value numeral, hover actions).
-- **States:** rest; hover (`hover` wash); selected (`selection` fill, radius `control`; one highlight per list that glides between rows with `matchedGeometryEffect`); selected but panel not key (wash only); disabled; running (waterline on the row's bottom edge).
+- **States:** rest; hover (`hover` wash); selected (`selection` fill, radius `control`; one highlight per list that glides between rows with `matchedGeometryEffect`); selected but panel not key (wash only); disabled; running (beam on the row's bottom edge).
 - **Hover actions:** up to 3 quiet icon buttons appear trailing on hover or selection (opacity 0.12 s).
 - **Sizes:** 40 regular, 32 compact, 52 two-line; list inset 6.
 - **Motion:** `glide` (pointer), `select` (keyboard); insert and remove with `.move(edge: .top)` plus opacity under `settle`.
@@ -471,10 +490,10 @@ Each component below is specified as: purpose (the job), anatomy, states, sizes,
 - **Inspiration:** cmdk lists (MIT); beautifului.dev Search and Records Table rows (MIT); HyperUI hover row actions (MIT).
 
 #### 4.11 QSectionHeader
-- **Purpose:** names a group. `label` type, lowercase, `textTertiary`, height 24, optional trailing count or action. Not sticky. AX header trait.
+- **Purpose:** names a group. `label` type, sentence case, `textTertiary`, height 24, optional trailing count or action. Not sticky. AX header trait.
 
 #### 4.12 QSidebarNav
-- **Purpose:** move between pages of a multi-page tool (Telemetry, Autopilot groups).
+- **Purpose:** move between pages of a multi-page tool (Telemetry now; Autopilot groups later).
 - **Anatomy:** on the frame glass, 200 wide (72 rail under the surface's breakpoint): compact `QRow`s with symbol, title, optional trailing value or count; one gliding highlight.
 - **States:** selected, hover, unavailable (dimmed, tooltip says why), collapsed rail.
 - **Motion:** `glide`.
@@ -483,15 +502,15 @@ Each component below is specified as: purpose (the job), anatomy, states, sizes,
 
 #### 4.13 QTaskRow
 - **Purpose:** one step of a plan or run: what it is, its state, and one metric (J9, J4).
-- **Anatomy:** step number (tabular `label`, in a 20 pt circle) > title (`rowTitle`) and optional detail line (`data`) > trailing metric (`data`: duration, cost or count) > state glyph. The number circle doubles as the state: outline (pending), accent ring with waterline under the row (running), check drawn once (done, `.symbolEffect(.drawOn)` where available), `caution` drop plus ring (needs approval), `warning` (failed), dash (skipped).
+- **Anatomy:** step number (tabular `label`, in a 20 pt circle) > title (`rowTitle`) and optional detail line (`data`) > trailing metric (`data`: duration, cost or count) > state glyph. The number circle doubles as the state: outline (pending), accent ring with a beam under the row (running), check drawn once (done, `.symbolEffect(.drawOn)` where available), `caution` triangle (needs approval), `warning` octagon (failed), dash (skipped).
 - **States:** pending, running, waiting, done, failed, skipped; expanded (shows tool input and output in a `QWell`).
-- **Motion:** state change `settle`; one ring on done.
+- **Motion:** state change `settle`; one spark on done.
 - **Accessibility:** "Step 2 of 5, Move files, running, 4 seconds".
 - **Inspiration:** beautifului.dev Task Rows (MIT).
 
 #### 4.14 QTable
 - **Purpose:** aligned records where columns matter (Telemetry table mode, run logs, diff of before and after values).
-- **Anatomy:** SwiftUI `Table` with a kit style: header `headline` on `inset`, rows 28, `data` type for numeric columns right-aligned, optional state glyph column, optional delta column (signed, with arrow glyph).
+- **Anatomy:** SwiftUI `Table` with a kit style: header `headline` on `well`, rows 28, `data` type for numeric columns right-aligned, optional state glyph column, optional delta column (signed, with arrow glyph).
 - **States:** sortable header, selected row, empty, stale row (tertiary plus age).
 - **Accessibility:** native table semantics.
 - **Inspiration:** beautifului.dev Records Table and Diff Table (MIT); HyperUI tables (MIT).
@@ -510,14 +529,14 @@ Each component below is specified as: purpose (the job), anatomy, states, sizes,
 #### 4.16 QStatTile
 - **Purpose:** one metric at glance depth: value, change, short trend.
 - **Anatomy:** `QCard` compact: label (top), `QNumeral` M, optional delta chip (signed, arrow glyph, `label` type; coloured only when the metric defines good and bad), optional `QSparkline` (height 24) along the bottom.
-- **States:** live, stale, unavailable, threshold crossed (value takes the state colour, glyph appears, one ring from the sparkline's live end).
+- **States:** live, stale, unavailable, threshold crossed (value takes the state colour, glyph appears, one spark from the sparkline's live end).
 - **Sizes:** min 132 x 72; the tall size (132 x 104) includes the sparkline.
 - **Accessibility:** "Memory pressure, 91 percent, warning, down 3 in the last minute".
 - **Inspiration:** beautifului.dev Insight Cards (MIT); HyperUI stats (MIT).
 
 #### 4.17 QSparkline
 - **Purpose:** the last minute or hour of a metric in very little space.
-- **Anatomy:** one `Canvas` draw: monotone-cubic line 1.5 pt, 12% to 0% fill, 3 pt drop at the live end; at most 60 points (decimated by the existing `Decimator`); gaps stay gaps.
+- **Anatomy:** one `Canvas` draw: monotone-cubic line 1.5 pt, 12% to 0% fill, 3 pt dot at the live end (with `glow` while live); at most 60 points (decimated by the existing `Decimator`); gaps stay gaps.
 - **States:** live, frozen, empty (a flat hairline).
 - **Motion:** none; it redraws when a sample arrives and only while visible.
 - **Accessibility:** hidden when inside a tile (the tile speaks); otherwise one element with a range summary.
@@ -525,22 +544,22 @@ Each component below is specified as: purpose (the job), anatomy, states, sizes,
 
 #### 4.18 QRing and QGauge
 - **Purpose:** a bounded quantity as a shape: progress of a timer or task (ring), a level against limits (gauge).
-- **Anatomy:** `Circle().trim` stroke with round caps over a `lineStrong` track; the ring is a full circle, the gauge a 240 degree arc with optional limit arcs outside the track in the state colour. Centre slot for a `QNumeral`.
-- **States:** value, indeterminate (not supported: use a waterline), complete (one ring), over limit.
+- **Anatomy:** `Circle().trim` stroke with round caps over a `line` track; the ring is a full circle, the gauge a 240 degree arc with optional limit arcs outside the track in the state colour. Centre slot for a `QNumeral`.
+- **States:** value, indeterminate (not supported: use a beam), complete (one spark), over limit.
 - **Sizes:** 16 (inline, 2 pt stroke), 44, 96, 280 (timer dial, 6 pt stroke).
-- **Motion:** `tide` for 1 Hz data, `value` for user-driven changes.
+- **Motion:** `level` for 1 Hz data, `value` for user-driven changes.
 - **Accessibility:** one element with value and limits.
 - **Inspiration:** Animata progress components (MIT); uiverse gauges (MIT).
 
 #### 4.19 QStatusGlyph
-- **Purpose:** state without colour dependence; the signature.
-- **Anatomy:** on a 12 pt grid: hollow ring (off or unknown), filled drop (normal), drop with one ring (caution), drop with two rings (warning). Colour follows the state token; with Differentiate Without Colour, a triangle or cross glyph is added before the word.
-- **States:** the four above; `changed` emits one ring (two when the user is needed).
+- **Purpose:** state without colour dependence.
+- **Anatomy:** SF Symbols at 12 pt, one shape per state: `circle` (off or unknown, `textTertiary`), `circle.fill` (normal), `exclamationmark.triangle.fill` (caution), `xmark.octagon.fill` (warning). Colour follows the state token. A state word always accompanies it, visibly or for VoiceOver.
+- **States:** the four above; on change the glyph does one `.symbolEffect(.bounce, value:)` (finite), and when the user is needed the owning control sparks twice, 0.18 s apart, once.
 - **Accessibility:** speaks the state word; hidden when a parent speaks it.
-- **Inspiration:** qalm's own brand (BRAND.md 10.8).
+- **Inspiration:** Apple's system status conventions (HIG).
 
 #### 4.20 QLevelBar
-- **Purpose:** a read-only level (battery, storage, budget used). 6 pt capsule, fill `accent` or state colour, optional ticks at 25% steps under it, optional threshold mark. Motion `tide`. One AX element.
+- **Purpose:** a read-only level (battery, storage, budget used). 6 pt capsule, fill `accent` or state colour, optional ticks at 25% steps under it, optional threshold mark. Motion `level`. One AX element.
 
 ### Agent (Claude and Autopilot)
 
@@ -555,14 +574,14 @@ Each component below is specified as: purpose (the job), anatomy, states, sizes,
 #### 4.22 QApprovalCard
 - **Purpose:** ask for a decision before an agent acts, showing exactly what will happen (C16, C17).
 - **Anatomy:** `QCard`: question (`title`), exact content in a `QWell` (the text to be written, the files to be moved, the command), up to 4 stacked options as full-width `secondary` buttons with a keycap each (1 to 4), footer with a pager ("1 of 3", arrows) when several approvals queue, "Skip" (quiet) and the primary action. A destructive action is never the default.
-- **States:** waiting (status glyph: caution, two rings once), answered (collapses to a one-line receipt: "Approved, 14:06"), expired, failed.
+- **States:** waiting (status glyph: caution, two sparks once), answered (collapses to a one-line receipt: "Approved, 14:06"), expired, failed.
 - **Motion:** `settle` on collapse; pager cross-fade.
 - **Accessibility:** announced when it appears ("Autopilot needs approval"); focus lands on the safe option; Return activates the focused option only.
 - **Inspiration:** beautifului.dev Approval Card (MIT).
 
 #### 4.23 QStatusPill
 - **Purpose:** the state of an agent or long action in one glance: "working 0:14", "waiting for you", "done", "stopped", "failed".
-- **Anatomy:** capsule 22 high: `QStatusGlyph` or Autopilot glyph, state word (`label`), elapsed numeral (tabular, driven by the surface's shared 1 Hz clock; the glyph's ring steps through three static positions on the same tick, so there is no second timer).
+- **Anatomy:** capsule 22 high: `QStatusGlyph` or Autopilot glyph, state word (`label`), elapsed numeral (tabular, driven by the surface's shared 1 Hz clock; no second timer, no spinner).
 - **States:** working, waiting, done, stopped, failed. Reduce Motion: static glyph, elapsed time still counts.
 - **Accessibility:** live region, polite; elapsed time is not re-announced.
 - **Inspiration:** beautifului.dev Agent Screen status pill and Loading State's elapsed timer (MIT), without the looping loader.
@@ -584,15 +603,15 @@ Each component below is specified as: purpose (the job), anatomy, states, sizes,
 ### Feedback
 
 #### 4.26 QToast and QNotice
-- **QToast purpose:** confirm a reversible action and offer Undo. Anatomy: one line (glyph, sentence, optional "Undo" quiet button with keycap Z) in the action bar's leading slot, or an L3 capsule over content when the surface has no action bar; a waterline shrinks along its bottom edge for its lifetime (one linear animation, 2 s plain, 5 s with Undo). Motion `fade`.
+- **QToast purpose:** confirm a reversible action and offer Undo. Anatomy: one line (glyph, sentence, optional "Undo" quiet button with keycap Z) in the action bar's leading slot, or a `plateSolid` capsule (shadow `e2`) over content when the surface has no action bar; a beam shrinks along its bottom edge for its lifetime (one linear animation, 2 s plain, 5 s with Undo). Motion `fade`.
 - **QNotice purpose:** a one-time, non-modal message that needs reading or one decision. Anatomy: `frameCompact` panel 360 wide, one card: symbol, one sentence (`body`), optional second sentence saying what to do, up to 2 buttons. Max 3 stacked (existing rule). Every action dismisses.
 - **Accessibility:** toast is a polite announcement; notice is an AX dialog without stealing focus.
 - **Inspiration:** uiverse toast and loader bars (MIT) for the countdown line.
 
-#### 4.27 QWaterline
+#### 4.27 QBeam
 - **Purpose:** the only progress indicator.
-- **Anatomy:** a 2 pt `accent` line on the top or bottom edge of its container (field, row, card, panel, button), clipped to the container's corner.
-- **States:** determinate (width = fraction, `value` motion); indeterminate (a 30% segment sweeps once with `sweep`, then rests full-width at 35% opacity until done; the elapsed time in a status pill or hint carries the "still working" message); countdown (shrinks linearly); done (fades 0.12 s; one ring if the action was the user's).
+- **Anatomy:** a 2 pt `accent` line on the top or bottom edge of its container (field, row, card, panel, button), clipped to the container's corner, with `glow` in dark appearance while it is running.
+- **States:** determinate (width = fraction, `value` motion); indeterminate (a 30% segment sweeps once with `sweep`, then rests full-width at 35% opacity until done; the elapsed time in a status pill or hint carries the "still working" message); countdown (shrinks linearly); done (fades 0.12 s; one spark if the action was the user's).
 - **Accessibility:** progress indicator semantics with value or "in progress".
 - **Inspiration:** replaces Magic UI and Aceternity shimmer ideas, which the footprint rule excludes; uiverse loader bars (MIT) for the shape.
 
@@ -603,18 +622,19 @@ Each component below is specified as: purpose (the job), anatomy, states, sizes,
 - **Inspiration:** beautifului.dev Search empty state (MIT); BRAND.md voice rules.
 
 #### 4.29 Carried over, restyled only
-`MiniScreen` (window placement miniature), `TypeTile`, `ThumbnailLoader`, `IconCache`, `Haptics`, `HUDFormat` (as `QFormat`), `HUDBrandMark` (as `QMark`, used only in onboarding, About and the menu bar glyph). The Telemetry instrument kit (`Sources/QalmTelemetry/Views/Kit/`) stays in its target and re-bases on `QRing`, `QSparkline`, `QLevelBar`, `QStatTile` and Stillwater tokens.
+`MiniScreen` (window placement miniature), `TypeTile`, `ThumbnailLoader`, `IconCache`, `Haptics`, `HUDFormat` (as `QFormat`), `HUDBrandMark` (as `QMark`, used only in onboarding, About and the menu bar glyph). The Telemetry instrument kit (`Sources/QalmTelemetry/Views/Kit/`) stays in its target; the parts the overview uses re-base on `QGauge`, `QSparkline`, `QLevelBar` and `QStatTile` in P4c, the rest in P7.
 
 ### 4.30 Considered and cut
 
 | Idea (source) | Why it is cut |
 |---|---|
-| Pixel-grid looping loader (beautifului.dev Loading State) | A loop while idle-waiting; the waterline plus elapsed time does the job |
+| Pixel-grid looping loader (beautifului.dev Loading State) | A loop while idle-waiting; the beam plus elapsed time does the job |
 | Streaming text shimmer or typewriter cursor | The arriving text is the motion; new text fades in 0.12 s per chunk |
 | Recommendation Card with confidence meter, Fine-tune Card, Flowchart (beautifului.dev) | qalm has no confidence data, no tuning controls and no graph-shaped data; no job |
 | Animated borders, spotlight hover glow, dock magnify, mesh backgrounds, gradient text (Magic UI, Aceternity, React Bits) | Decorative; continuous GPU work; flagged by the sources research |
-| Custom chat bubbles for the assistant | Assistant text reads better as plain prose on the sheet; only the user's message gets a bubble |
-| Pulsing status dots | Replaced by the static ripple glyph that emits one ring on change |
+| Custom chat bubbles for the assistant | Assistant text reads better as plain prose on the body; only the user's message gets a bubble |
+| Pulsing status dots, spinners | Replaced by static shape glyphs, the beam and elapsed time |
+| Glass popovers and glass cards over content | Break the depth rule (3.5); popovers are opaque plates |
 
 ---
 
@@ -622,10 +642,11 @@ Each component below is specified as: purpose (the job), anatomy, states, sizes,
 
 Every surface in the inventory appears exactly once. Sizes are content sizes in points. Window classes, levels, activation behaviour, hotkeys and key maps are unchanged unless a line says otherwise. Each surface is tagged:
 
-- **[Full]**: re-laid-out in this branch (phase 4 or 5 in section 11).
-- **[Skin]**: in this branch it receives the new tokens (through the legacy bridge) and the new frame and sheet (through `QPanelFrame`), but its layout is redone in a follow-up phase. The spec below is the target for that follow-up.
+- **[Full]**: re-laid-out in this branch (P3, P4 or P5 in section 11).
+- **[Skin]**: in this branch it receives the new tokens (through the bridge) and the new frame, bands and smoked body (through `QPanelHost`); its layout is redone in a follow-up phase. The spec below is the target for that follow-up.
+- **[Follow-up, other owner]**: Autopilot surfaces; no edits in this branch.
 
-In the wireframes, `░` marks glass frame, plain boxes are the sheet or cards, `[ ]` is a button or chip, `( )` is a capsule.
+Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the boxed region is the smoked body, which in the real panel runs edge to edge between the bands; `[ ]` is a button or chip, `( )` is a capsule. Labels in wireframes are schematic: real labels are sentence case and acronyms keep their case (3.3).
 
 ### 5.1 Menu bar status item and menu [Full]
 
@@ -633,9 +654,9 @@ In the wireframes, `░` marks glass frame, plain boxes are the sheet or cards, 
 - **Layout:** native `NSStatusItem` and native `NSMenu`, rebuilt on open as today. Never a popover or custom window.
 
 ```
- ◉  (18 pt template ripple glyph; 4 pt caution dot top-right when attention is needed)
+ ◉  (18 pt template brand mark; 4 pt caution dot top-right when attention is needed)
 ┌──────────────────────────────────────────┐
-│  82 % battery   6.8 W power   41 °C soc  │  header row: up to 3 pinned metrics (view item)
+│  82 % Battery   6.8 W Power   41 °C SoC  │  header row: only when the readout is off
 ├──────────────────────────────────────────┤
 │  Command bar                    ⌃⌥Space  │
 │  Clipboard                          ⌃⌥V  │
@@ -655,15 +676,15 @@ In the wireframes, `░` marks glass frame, plain boxes are the sheet or cards, 
 
 - **Hierarchy:** attention items are the only coloured rows (symbol in `caution`). Tool rows list only running features, with SF Symbols and the user's current shortcut shown as the menu item's key equivalent text.
 - **Interactions:** standard menu keyboard behaviour. The header row is a non-interactive `NSMenuItem.view` (an `NSHostingView` of three `QNumeral` M) sampled once in `menuNeedsUpdate`; it never updates while open and holds no timer.
-- **States:** no pinned metrics or sensors off: header row omitted. Island fallback readout row (existing) merges into the header row.
-- **Changes vs today:** the glyph becomes the brand ripple mark drawn in code as a template image (BRAND.md section 8 finally ships) instead of `smallcircle.filled.circle`; the menu gains the header row, tool rows with shortcuts and symbols. The DEBUG "Diagnostics" item stays.
+- **States:** the header row is omitted when the menu bar readout is on (it would repeat it), when no metrics are pinned, or when sensors are off. Island fallback readout row (existing) merges into the header row.
+- **Changes vs today:** the glyph becomes the brand mark drawn in code as a template image (the logo is unchanged brand, BRAND.md section 8) instead of `smallcircle.filled.circle`; the menu gains the header row, tool rows with shortcuts and symbols. The DEBUG "Diagnostics" item stays.
 
 ### 5.2 Menu bar readout [Full, small]
 
 - **Job:** J5: pinned values without opening anything.
 - **Layout:** unchanged second `NSStatusItem`: one attributed string, `menuBar` type (SF Mono 11 medium), fields separated by two spaces; units in the menu bar's secondary label colour so the digits lead.
 - **States:** the fallback ladder (full, compact, dropped, glyph, island) is unchanged. Caution and warning tint the affected field only, with `ResolvedTheme.nsColor(.caution/.warning)` adjusted for the menu bar's effective appearance, plus a leading triangle glyph when Differentiate Without Colour is on. The glyph step draws a 16 pt `QRing`.
-- **Changes vs today:** colours come from Stillwater instead of `HUDFont`/`HUDColor`; units are de-emphasised. No behaviour change, no new timers.
+- **Changes vs today:** colours come from Lumen instead of `HUDFont`/`HUDColor`; units are de-emphasised. No behaviour change, no new timers.
 
 ### 5.3 The Island [Full]
 
@@ -681,11 +702,11 @@ In the wireframes, `░` marks glass frame, plain boxes are the sheet or cards, 
 └──────────────────────────────────────────────────────────┘
 ```
 
-  Peek (wings): symbol in the left wing, `numeralM`-style value at 12 pt in the right wing, the thin level strip under the notch drawn as a `QWaterline` in white.
+  Peek (wings): symbol in the left wing, `numeralM`-style value at 12 pt in the right wing, the thin level strip under the notch drawn as a `QBeam` in white.
 - **Hierarchy:** one activity at a time (arbiter unchanged); value first, cause second, actions last.
 - **Interactions:** unchanged (hover 0.1 s or click to expand, click pins, 20 s timeout, at most 3 actions).
-- **States:** agent activities (Claude, Autopilot) show a `QStatusPill` and a determinate waterline when the step count is known; "needs you" emits two rings once. Timer activity shows an inline 16 pt `QRing` and a countdown numeral on the 1 Hz clock, only while expanded or peeking. Idle expanded: pinned metrics as up to 3 `QNumeral` M.
-- **Changes vs today:** dark Stillwater tokens replace `HUDTheme` (still `void` black, no glass); typeset numerals with units; chips replace the grey rounded buttons; level strip becomes the waterline; breathing glyph removed.
+- **States:** agent activities (Claude, Autopilot) show a `QStatusPill` and a determinate beam when the step count is known; "needs you" emits two sparks once. Timer activity shows an inline 16 pt `QRing` and a countdown numeral on the 1 Hz clock, only while expanded or peeking. Idle expanded: pinned metrics as up to 3 `QNumeral` M.
+- **Changes vs today:** dark Lumen tokens replace `HUDTheme` (still pure black, no glass); typeset numerals with units; chips replace the grey rounded buttons; level strip becomes the beam; breathing glyph removed.
 
 ### 5.4 Notices and confirmations [Full for notices; alerts unchanged]
 
@@ -706,31 +727,47 @@ In the wireframes, `░` marks glass frame, plain boxes are the sheet or cards, 
 
 ### 5.5 Command bar [Full]
 
-- **Job:** J1. The main surface; must feel instant.
-- **Layout:** 760 wide; field 60; body up to 420; action bar 36 (constants in `CommandBarLayout` stay; frame radius becomes 24 with a 16-radius sheet).
+- **Job:** J1. The main surface; must feel instant, and must look unmistakably new.
+- **Geometry (changes `CommandBarLayout`; its tests are updated in the same PR):**
+
+| Constant | Today | New |
+|---|---|---|
+| Width | 760 | 800 |
+| Field band | 60, 22 pt text | 72, `field` 26 pt, on clear glass |
+| Top hit | a normal 40 pt row | a 68 pt hero plate: 44 pt icon, `title` name, kind and path line, primary action as a glass-prominent capsule at the trailing edge |
+| Rows | 40, icon 28 | 44, icon 32, radius 10 |
+| Detail pane | 440, flat, divider | 360, one plate with `plateEdge`, 10 pt from the list |
+| Action bar | 36 | 44 footer band: hints as glass capsules in one container |
+| Max body | 420 | 452 (top hit + 8 rows + headers) |
+| Radius | 24 | `frame` 26 |
 
 ```
-░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
-░  ⌕  Search apps, files and commands                       (prefix) ░  field on glass, 22 pt
-░▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁░  waterline while searching
-░┌──────────────────────────────────────┬─────────────────────────────┐░
-░│ suggestions                          │                             │░
-░│▐▣  Calendar            application  ▌│   detail pane (440)         │░  selected row: selection wash
-░│ ▣  Notes               application   │   preview, then meta table  │░
-░│ ◧  Window: left half       ⌃ ⌥ ←     │   label      value          │░
-░│ ◒  Keep awake  until off    (toggle) │                             │░
-░│ ▤  Budget 2027.numbers  ~/Documents  │                             │░
-░└──────────────────────────────────────┴─────────────────────────────┘░
-░  Calendar                         Open ↩    Paste ⇧↩    Actions ⌘K  ░  action bar on glass
-░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+░                                                                          ░
+░   ⌕   Search apps, files and commands                         ( > cmd )  ░  clear band, 72; 26 pt
+░                                                                          ░
+░━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━░  beam (glowing) while searching
+│ ╔══════════════════════════════════════╗  ┌───────────────────────────┐ │  smoked body
+│ ║ ▣▣  Calendar                ( Open ↩ )║  │ preview                   │ │  top hit: selection plate
+│ ║ ▣▣  Application · /System/Apps        ║  │                           │ │
+│ ╚══════════════════════════════════════╝  │ ───────────────────────── │ │
+│  Suggestions                              │ Kind       Application    │ │
+│  ▣  Notes                  Application    │ Version    15.0           │ │  detail plate (360)
+│  ◧  Window: left half          ⌃ ⌥ ←      │ Last used  Today 14:02    │ │
+│  ◒  Keep awake   Until off      (toggle)  │                           │ │
+│  ▤  Budget 2027.numbers    ~/Documents    │                           │ │
+│                                           └───────────────────────────┘ │
+░──────────────────────────────────────────────────────────────────────────░
+░   Calendar                        ( Open ↩ ) ( Paste ⇧↩ ) ( Actions ⌘K ) ░  clear band, 44; glass capsules
+░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 ```
 
-- **Hierarchy:** the query, then the selected row, then its primary action. Section headers are lowercase `label`. The trailing accessory is one of: type word (`label`, tertiary), keycaps, inline control, answer value.
-- **Hero answer** (calculator, units, currency, dates): a `QCard` at the top of the sheet, 112 high: result in `numeralL` with its unit, the interpreted input above in `caption`, source and age for currency below in `micro`; Return copies and emits one ring from the value.
-- **Interactions and keys:** all of `CommandBarKeyMap`, unchanged. Selection highlight glides (`select` for keys, `glide` for pointer). The detail pane opens after the existing 120 ms dwell with `settle`. Prefix keys show as a chip at the field's trailing edge once typed; the always-on prefix strip in the action bar is removed (it is in the cheat sheet).
-- **States:** empty query: Suggestions (frecency, 5). No results: the "Ask Claude" fallback row plus one line "No matches" in the section header position. Loading: waterline under the field only while a provider is still running after 150 ms. Provider error: a single row with a caution glyph and the cause. Toasts in the action bar's leading slot.
-- **Emoji grid and inline controls:** tiles use `selection`; the inline slider is the compact `QLevelSlider`.
-- **Changes vs today:** frame and sheet instead of one grey slab; typeset answer card; lowercase section labels; keycaps as real keycaps; one waterline instead of no loading signal; action bar shows the selected item's name leading.
+- **Hierarchy:** the query; then the top hit, which is visibly the thing Return will open; then other rows; then the detail plate. Section headers are `label`, sentence case. A row's trailing accessory is one of: kind word (`label`, tertiary), keycaps, inline control, answer value.
+- **Top hit:** the first result (or first suggestion on an empty query) is always drawn as the hero plate. When the selection moves down, the hero plate returns to a plain `plate` and the `selection` treatment glides to the chosen row. This is drawing only: result order, the "Top hit" section and every key are unchanged.
+- **Hero answer** (calculator, units, currency, dates): replaces the top hit: result in `numeralL` with its unit, the interpreted input above in `caption`, source and age for currency in `micro`; Return copies and the value sparks.
+- **Interactions and keys:** all of `CommandBarKeyMap`, unchanged. Highlight glides (`select` for keys, `glide` for pointer); no stagger. The detail plate appears after the existing 120 ms dwell with `settle`; under 720 pt of available width it is hidden, as today. A typed prefix shows as a chip at the field's trailing edge; the always-on prefix strip is removed (it is in the cheat sheet).
+- **States:** empty query: top hit plus Suggestions (frecency, 5 in all). No results: the "Ask Claude" row as the top hit with "No matches" as its section header. Loading: the beam under the field band, only when a provider is still running after 150 ms. Provider error: one row with a caution glyph and the cause. Toasts in the footer band's leading slot. Emoji grid tiles use `selection`; the inline slider is the compact `QLevelSlider`. Action panel (Command-K): opaque popover anchored above the "Actions" capsule.
+- **Changes vs today:** wider and taller field; smoked glass body instead of a grey slab; a hero top hit with its own action capsule; lit plates; glass capsule hints; a glowing beam for search; sentence-case labels and real keycaps.
 
 ### 5.6 Windows tool: snap ghost, picker, switcher [Skin; ghost Full]
 
@@ -749,7 +786,7 @@ In the wireframes, `░` marks glass frame, plain boxes are the sheet or cards, 
 ░  Left half                    Apply ↩   Next display ⇥   ░
 ```
 
-- **Switcher list (720 wide):** `QField` regular on glass; sheet with `QRow`s: app icon, window title, app name (secondary), trailing chips for display and Space when more than one; sections by app or recency as today. Grid mode: thumbnails in `QCard`s with the selected card edged in `accent`; title under each.
+- **Switcher list (720 wide):** `QField` regular on glass; body with `QRow`s: app icon, window title, app name (secondary), trailing chips for display and Space when more than one; sections by app or recency as today. Grid mode: thumbnails in `QCard`s with the selected card edged in `accent`; title under each.
 - **Keys:** unchanged, including the local monitor that exists only while the switcher is visible.
 - **States:** no windows: `QEmptyState` "No windows match". Screen Recording not granted in grid mode: needs-permission empty state with a button to Settings; list mode keeps working. Accessibility not granted: needs-permission state.
 - **Changes vs today:** shared rows, chips and tiles; the ghost becomes accent-tinted with a typeset size.
@@ -757,7 +794,7 @@ In the wireframes, `░` marks glass frame, plain boxes are the sheet or cards, 
 ### 5.7 Quick controls [Full]
 
 - **Job:** J6: change sound device, volume, dimming, keep-awake or a system state in one step.
-- **Layout:** 360 wide, height follows content, `frameCompact`, `.modules` variant (cards on glass):
+- **Layout:** 360 wide, height follows content, `frameCompact`, `.modules` variant (plates on the smoked body; the system tiles are a glass group in the footer band):
 
 ```
 ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
@@ -786,7 +823,7 @@ In the wireframes, `░` marks glass frame, plain boxes are the sheet or cards, 
 - **Hierarchy:** the level you are adjusting is the largest thing in each card; values are numerals with units, right-aligned in a fixed column.
 - **Interactions:** existing `ControlPanelKeys` (arrows move and adjust, number keys pick devices, Tab between modules). Focus is a 2 pt accent ring on the focused control. Destructive tiles (Empty Trash) keep the system confirmation.
 - **States:** failure: the control springs back (`settle`) and a status line with `stateWash(warning)` appears inside that card stating cause and fix. Module off in Settings: card absent. No external display: one dimming row. Keep-awake countdown ticks on the 1 Hz clock only while the panel is visible.
-- **Changes vs today:** Control Centre-style level sliders; cards on glass instead of grey boxes on a grey slab; typeset values; system tiles become a merged glass group.
+- **Changes vs today:** Control Centre-style level sliders; lit plates on smoked glass instead of grey boxes on a white slab; typeset values; system tiles become a merged glass group.
 
 ### 5.8 Clipboard timeline [Full]
 
@@ -809,7 +846,7 @@ In the wireframes, `░` marks glass frame, plain boxes are the sheet or cards, 
 ```
 
 - **Hierarchy:** the item text or thumbnail leads; the type is shown by the leading `TypeTile`, not by a word; time is in the section header and the detail meta table.
-- **Interactions and keys:** all of `ClipboardKeyMap`, unchanged. Tab and Shift-Tab move across filter chips. Hover or selection reveals row actions (pin, delete). Delete shows a `QToast` with Undo (Z) and a 5 s countdown waterline.
+- **Interactions and keys:** all of `ClipboardKeyMap`, unchanged. Tab and Shift-Tab move across filter chips. Hover or selection reveals row actions (pin, delete). Delete shows a `QToast` with Undo (Z) and a 5 s countdown beam.
 - **States:** empty history: "Nothing copied yet. Copy something and it appears here." No results: "No clips match" plus the active operators as removable chips. Locked or paused monitor: a status line under the chips. Caps reached: toast (existing rule). Edit and zoom views replace the detail pane under `settle`.
 - **Changes vs today:** filter chips with counts; one row component; meta as a typeset table; undo countdown visible.
 
@@ -843,10 +880,10 @@ In the wireframes, `░` marks glass frame, plain boxes are the sheet or cards, 
 - **States:**
   - Empty: three suggestion rows ("Why is my Mac warm?", "Summarise the selection", "What is using my battery?") and the privacy line.
   - No API key: needs-setup `QEmptyState` with an inline `QField` for the key (existing key prompt), nothing else.
-  - Streaming: text appears as it arrives; a `QStatusPill` ("working 0:04") sits above the prompt bar; send becomes stop; a waterline runs on the prompt bar's top edge.
+  - Streaming: text appears as it arrives; a `QStatusPill` ("working 0:04") sits above the prompt bar; send becomes stop; a beam runs on the prompt bar's top edge.
   - Cut off or failed: a status line with the cause and "Retry".
-  - Usage popover: L3 popover with a `QTable` (input, output, cache, cost).
-- **Changes vs today:** prompt bar and header float on glass; tool cards collapse to chips; telemetry tiles become typeset stat tiles with ripple state glyphs; the blue default accent and focus-ring-as-border are gone.
+  - Usage popover: opaque popover with a four-row `Grid` (input, output, cache, cost) in `data` type.
+- **Changes vs today:** prompt bar and header float on glass; tool cards collapse to chips; telemetry tiles become typeset stat tiles with state glyphs; the blue default accent and focus-ring-as-border are gone.
 
 ### 5.10 Claude selection popover [Full]
 
@@ -868,7 +905,7 @@ In the wireframes, `░` marks glass frame, plain boxes are the sheet or cards, 
 ```
 
 - **Interactions:** number keys pick an action; typing goes to the prompt; Return replaces the selection in the target app (existing AX path, target app re-activated as today); Command-C copies.
-- **States:** working: the selection card shows a waterline and the status pill; no selection readable: "No selected text found. Copy it first, then press the shortcut." with the copy-fallback setting link; failure: status line with cause; long result scrolls inside the sheet card.
+- **States:** working: the selection card shows a beam and the status pill; no selection readable: "No selected text found. Copy it first, then press the shortcut." with the copy-fallback setting link; failure: status line with cause; long result scrolls inside the plate.
 - **Changes vs today:** action chips with number keys replace the plain list; diff styling no longer relies on colour alone.
 
 ### 5.11 Plan & time [Skin]
@@ -890,44 +927,47 @@ In the wireframes, `░` marks glass frame, plain boxes are the sheet or cards, 
 ░  3 timers, 1 paused        Start ↩   Pause space   Add a minute +       ░
 ```
 
-- **Hierarchy:** the dial's numeral (`numeralXL`) is the one hero; the ring is 6 pt accent on a `lineStrong` track with no minute numbers around it (ticks only at 5-minute marks); rows carry a 16 pt `QRing` each.
+- **Hierarchy:** the dial's numeral (`numeralXL`) is the one hero; the ring is 8 pt accent on a `line` track with no minute numbers around it (ticks only at 5-minute marks); rows carry a 16 pt `QRing` each.
 - **States:** no timers: the dial shows the setter with the placeholder duration; Schedule without Calendar permission: needs-permission empty state (opt-in, working "no"); focus running: ring plus "focus" label and the session count.
 - **Interactions:** unchanged. Sweep layers keep `WindowActivity` gating, now through `qSurfaceVisible`.
-- **Changes vs today:** quieter dial (numbers round the face removed), typeset numerals, shared rows, segmented control on glass.
+- **Changes vs today:** quieter dial (numbers round the face removed), typeset numerals, shared rows, segmented control as glass in the header band.
 
 ### 5.12 Trackpad scale [Skin]
 
 - **Job:** J12.
-- **Target layout (580 x 520):** header on glass with `QSegmented` for modes (check, calibrate, sensor, history, about). Sheet: hero card (grams in `numeralXL`, unit `g`, state word and ripple glyph: "stable"), stability shown as a 96 pt `QGauge` beside it, confidence as a `QLevelBar` with ticks, then the pad diagram in a `QWell`. Inspector stays a separate 280-wide popover built from `QTable`.
+- **Target layout (580 x 520):** header on glass with `QSegmented` for modes (check, calibrate, sensor, history, about). Body: hero card (grams in `numeralXL`, unit `g`, state word and state glyph: "stable"), stability shown as a 96 pt `QGauge` beside it, confidence as a `QLevelBar` with ticks, then the pad diagram in a `QWell`. Inspector stays a separate 280-wide popover built from `QTable`.
 - **States:** no contact (numeral is an en dash, hint "Rest the object on the trackpad"), over range (warning status line), relative fallback (caution line, "relative only"), calibrating (wizard steps as `QTaskRow`s), paused after 3 minutes (button "Resume").
 - **Changes vs today:** one hero; shared gauge and bar; honest-limits copy unchanged.
 
-### 5.13 Telemetry dashboard, spec card, network test [Skin]
+### 5.13 Telemetry dashboard, spec card, network test [Overview page and window chrome Full; other pages Skin]
 
 - **Job:** J8.
-- **Target layout (1040 x 680 default, min 760 x 480):**
+- **Layout (1040 x 680 default, min 760 x 480):**
 
 ```
-░ telemetry  ◉ system normal      (instruments | table)  ( ⌕ filter )  [⏸][⇪] ░
-░ overview    ░┌───────────────────────────────────────────┬──────────────────┐░
-░ power    ∿  ░│ ┌ power flow (wide card) ────────────────┐│ inspector        │░
-░ thermal  ∿  ░│ │ adapter ▸ 8.31 W ▸ battery 83 %        ││ value, unit      │░
-░ compute  ∿  ░│ └────────────────────────────────────────┘│ source · rate ·  │░
-░ memory   ∿  ░│ ┌ cpu ───┐ ┌ gpu ───┐ ┌ memory ┐ ┌ temp ─┐│ age              │░
-░ storage     ░│ │ 26 %   │ │ 14 %   │ │ 49 %   │ │44.7 °C││ thresholds       │░
-░ ...         ░│ │ ∿∿∿∿∿  │ │ ∿∿∿∿   │ │ ∿∿∿∿   │ │ ∿∿∿∿  ││ chart (QWell)    │░
-░ (QSidebarNav░│ └────────┘ └────────┘ └────────┘ └───────┘│                  │░
-░  on glass)  ░└───────────────────────────────────────────┴──────────────────┘░
-░ MacBook Air · M4 · up 3 d 04:12 · 91 metrics        Page ⌘1-9  Detail ↩  Copy ⌘C ░
+░ Telemetry  ● System normal          ( Instruments | Table )  ( ⌕ Filter )  ( ⏸ ) ( ⇪ ) ░  clear band: glass segmented, glass buttons
+│ Overview  ▌ ╔ Power ═══════════════════════════════════╗ ┌ CPU ──────────┐│ Inspector    │
+│ Power    ∿  ║  8.31 W          30 W adapter ▸ 83 %     ║ │  ◜◝  26 %     ││ CPU load     │
+│ Thermal  ∿  ║  ∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿●     ║ │  P 2.57 GHz   ││ 26 %         │
+│ Compute  ∿  ╚══════════════════════════════════════════╝ └───────────────┘│ Source · 1 Hz│
+│ Memory   ∿  ┌ GPU ─────────┐ ┌ Memory ──────┐ ┌ Thermal ─────┐ ┌ Battery ┐│ Age 0.4 s    │
+│ Storage     │ ◜◝  14 %     │ │ ◜◝  49 %     │ │ ◜◝ 44.7 °C   │ │ 83 %    ││ Thresholds   │
+│ ...         │ ∿∿∿∿∿∿∿●     │ │ ∿∿∿∿∿∿∿●     │ │ ∿∿∿∿∿∿●      │ │ ▬▬▬▬▬▭  ││ ┌ chart ───┐ │
+│ (sidebar    └──────────────┘ └──────────────┘ └──────────────┘ └─────────┘│ └──────────┘ │
+│  column)    ┌ Network ─────────────────────┐ ┌ Storage ─────────────────┐ │              │
+░ MacBook Air · M4 · up 3 d 04:12 · 91 metrics          Page ⌘1-9   Detail ↩   Copy ⌘C   ░  clear band
 ```
 
-- **Hierarchy:** three depths as in BRAND.md 10.1: glance (stat tiles), look (hover shows range and state), study (inspector). The overview is a bento grid of `QStatTile`s plus the power-flow card; instruments (die map, thermal map, core heatmap, battery pack) stay custom but re-base on Stillwater tokens and the single-hue ramp.
-- **States:** sensor unavailable: tile absent, page lists it under "not readable on this Mac"; stale: tertiary plus age; frozen or scrubbing: a caution chip "frozen 14:06" in the header; table mode: `QTable`.
-- **Spec card (880 x 600) and network test:** same frame and sheet; the exported PNG uses opaque `panel` (no glass) with typeset numerals; the network test shows a determinate waterline per phase and result stat tiles.
-- **Changes vs today:** sidebar on glass with gliding highlight; arc gauges on the overview replaced by stat tiles with sparklines (more information in less ink); remaining `HUD*` use removed.
+- **Overview bento (in scope):** a 4-column grid of plates. The power plate spans two columns and is the hero: system power in `numeralL`, the adapter-to-battery flow as one typeset line, and a wide sparkline whose live end is lit. Every other tile is a `QStatTile` (tall) with a 44 pt `QGauge` beside its `numeralM` value where the metric is bounded (CPU, GPU, memory, thermal) or a `QLevelBar` (battery, storage), and a sparkline along the bottom. Tiles appear with the one permitted `stagger`.
+- **Hierarchy:** three depths: glance (tile value), look (hover shows range and state), study (inspector column, 300 pt, a plate with a `QWell` chart).
+- **Sidebar (in scope):** `QSidebarNav` as a column of the body with a gliding selection; each row keeps its tiny trend.
+- **States:** sensor unavailable: tile absent and listed under "Not readable on this Mac"; stale: value in tertiary with its age; frozen or scrubbing: a caution chip "Frozen 14:06" in the header band; threshold crossed: the value takes the state colour with its shape glyph and the tile sparks once.
+- **Not in this branch:** the other 12 pages, table mode, the instrument kit beyond what the overview uses, the spec card and the network test. They keep the bridge skin and the new chrome; targets: same plates and tiles, `QTable` for table mode, opaque `plateSolid` for the exported spec card, a determinate beam per network test phase (which also removes that view's spinner).
+- **Changes vs today:** smoked glass with lit plates instead of flat grey cards; a hero power plate; compact gauges with typeset numerals and lit sparklines in every tile instead of four large arc gauges; glass controls in the header band; no legacy `HUD*` tokens in the overview.
 
-### 5.14 Autopilot task panel [Full, last in the cut order]
+### 5.14 Autopilot task panel [Follow-up, other owner]
 
+- **Ownership:** another session owns `Sources/QalmAutopilot*`. This branch makes no edits there; these panels still change colour, type and chrome through the bridge and `QPanelHost`. The layout below is the target for that session, built from existing kit parts so nothing new is invented: `QTaskRow`, `QApprovalCard`, `QStatusPill`, `QChip`, `QDisclosure`, and `QTable` (added in P7). The same parts cover the other surfaces in `docs/AUTOPILOT-V3-PRD.md` section 9: history and replay timeline (`QTable` plus `QTaskRow`), schedules and skills (`QRow` lists with `QToggle`), takeover and hand-back (`QStatusPill` plus `QNotice`), and the Autopilot settings pane (grouped `Form` with kit rows).
 - **Job:** J9: watch, steer and stop delegated work.
 - **Layout:** 820 x 560, min 640 x 420.
 
@@ -953,13 +993,13 @@ In the wireframes, `░` marks glass frame, plain boxes are the sheet or cards, 
 
 - **Hierarchy:** Stop is always visible, top right, in every state. Then the current step, then approvals, then the log (collapsed `QDisclosure` under the plan).
 - **Interactions:** existing keys (Command-period, Space, Command-E). The panel never activates qalm and never becomes key unless clicked.
-- **States:** no tasks: empty state with the command bar hint ("Type Autopilot in the command bar"); running: status pill with elapsed, cost and tokens on the 1 Hz clock while visible; waiting: two rings once and the approval card focused; finished: result card with receipt lines and Undo where the tool supports it; failed or stopped: status line and the last step expanded.
-- **Changes vs today:** removes the last `HUDTheme` use in Autopilot; steps become task rows with metrics; requests become approval cards; one status pill.
+- **States:** no tasks: empty state with the command bar hint ("Type Autopilot in the command bar"); running: status pill with elapsed, cost and tokens on the 1 Hz clock while visible; waiting: two sparks once and the approval card focused; finished: result card with receipt lines and Undo where the tool supports it; failed or stopped: status line and the last step expanded.
+- **Changes vs today (when its owner does the work):** steps become task rows with metrics; requests become approval cards; one status pill; no `HUDTheme` use and no spinners.
 
-### 5.15 Autopilot quiet panels: plan card, request, first run, grant sheet [Full, with 5.14]
+### 5.15 Autopilot quiet panels: plan card, request, first run, grant sheet [Follow-up, other owner]
 
 - **Job:** J9 and J13: approve a plan or request without the panel taking the keyboard; understand what leaves the Mac; grant access deliberately.
-- **Layout:** `frameCompact` panels shown with `orderFrontRegardless`, never key until clicked (unchanged). Plan card 520 x 520: title, numbered `QTaskRow`s (pending), estimated cost numeral, autonomy level chip, "Run" primary and "Edit" quiet. Request 480 x 440: one `QApprovalCard` with pager. First run 480 x 400: three plain statements with symbols (what is sent, what is never sent, how to stop) and one primary button. Grant sheet: the app or folder, the access level as a `QSegmented`, the duration, and the exact consequence sentence.
+- **Layout:** `frameCompact` panels shown with `orderFrontRegardless`, never key until clicked (unchanged). Plan card 520 x 520: title, numbered `QTaskRow`s (pending), estimated cost numeral, autonomy level chip, "Run" primary and "Edit" quiet. Request 480 x 440: one `QApprovalCard` with pager. First run 480 x 400: three plain statements with symbols (what is sent, what is never sent, how to stop) and one primary button. Grant body: the app or folder, the access level as a `QSegmented`, the duration, and the exact consequence sentence.
 - **States:** expired request (collapses to a receipt), several queued (pager), screenshots disabled by setting (statement shown).
 - **Changes vs today:** shared approval card and task rows; identical wording and button order across all four.
 
@@ -982,34 +1022,34 @@ In the wireframes, `░` marks glass frame, plain boxes are the sheet or cards, 
 ### 5.18 Settings window [Skin, plus two new panes Full]
 
 - **Job:** J13.
-- **Layout:** unchanged normal `NSWindow` (the one intentional activation path), 820 x 580, `NavigationSplitView`. Background `canvas`; panes are `Form` with `.formStyle(.grouped)` restyled with kit rows; standard controls throughout.
+- **Layout:** unchanged normal `NSWindow` (the one intentional activation path), 820 x 580, `NavigationSplitView`. Background `base`; panes are `Form` with `.formStyle(.grouped)` restyled with kit rows; standard controls throughout.
 - **Sidebar regrouped into labelled sections** (order is not a contract): *qalm*: General, Appearance (new), Shortcuts, Desktop (new). *Tools*: Command bar, Windows, Clipboard, Quick controls, Plan & time, Capture. *Instruments*: Island & menu bar, Telemetry, Sensors, Scale. *Agents*: Claude, Autopilot, Automations. Last: About.
-- **Appearance pane [Full]:** theme (`pond` or follow the macOS accent), haptics (moved from General). Nothing else; light and dark follow the system.
-- **Desktop pane [Full]:** section 6.9.
-- **States:** permission rows show the ripple glyph with granted, not granted or not asked, and one button; a feature that is off shows its pane with the toggle and a one-line description only.
+- **Appearance pane [Full]:** theme (`ion`, `sage`, `system`, each with a small live preview plate), appearance (follow the system, always dark, always light), haptics (moved from General).
+- **Desktop pane [Full]:** section 6.10.
+- **States:** permission rows show the state glyph with granted, not granted or not asked, and one button; a feature that is off shows its pane with the toggle and a one-line description only.
 - **About:** `QMark`, version, data folder, complete-removal instructions, and the Acknowledgements list (section 13).
 - **Changes vs today:** grouped sidebar; two new panes; all panes on one row style. Per-pane re-layout of existing feature panes is follow-up work.
 
-### 5.19 Onboarding [Skin]
+### 5.19 Onboarding [Skin; one toggle row added in P5]
 
 - **Job:** J13: get to a working command bar with only the permissions the user chooses.
 - **Target layout (560 x 520):** one step per screen: `display` headline, one sentence, one control group, a step indicator (dots, static), "Continue" primary and "Not now" quiet on every permission step (C14). The "Your cockpit" step is renamed "At a glance" (cockpit language is retired) and gains a Desktop element toggle, off by default.
-- **States:** permission granted while the window is open: the row's glyph changes with one ring. Closing by any route completes onboarding (unchanged).
+- **States:** permission granted while the window is open: the row's glyph changes with one spark. Closing by any route completes onboarding (unchanged).
 
-### 5.20 Cheat sheet [Skin]
+### 5.20 Cheat body [Skin]
 
 - **Job:** J13: recall shortcuts.
-- **Target layout (520 x 420):** frame and sheet; two columns of `QRow` compact with keycaps trailing; the arrow cluster as `MiniScreen` tiles; unbound commands in a collapsed `QDisclosure`; a filter `QField` (type to filter).
+- **Target layout (520 x 420):** bands and body; two columns of `QRow` compact with keycaps trailing; the arrow cluster as `MiniScreen` tiles; unbound commands in a collapsed `QDisclosure`; a filter `QField` (type to filter).
 
-### 5.21 What's-new notice and Diagnostics [Skin]
+### 5.21 What's-new notice and Diagnostics [Skin; rows added in P6]
 
 - **What's new (640 x 600, was "v2 notice"):** normal window shown only after the user's own first menu open (unchanged): `display` headline and up to 5 rows (symbol, one sentence, optional "Show me"). Reused for this redesign's release, including a row for the desktop element with a "Turn on" button.
-- **Diagnostics (DEBUG, 420 x 420):** `QTable` of counters; gains the footprint counters in section 8.4.
+- **Diagnostics (DEBUG, 420 x 420):** a plain `Grid` of counters; gains the footprint counters in section 8.4.
 
 ### 5.22 Script output panels and live query windows [Skin]
 
 - **Job:** J1: read the result of a script or a live query started from the command bar.
-- **Target layout:** frame and sheet; output in a `QCodeBlock` without height cap (560 x 380); live queries (520 x 420) as a `QSelectionList` with a count in the header and a waterline while the query gathers. Exit status as a status line (normal or warning) with duration.
+- **Target layout:** bands and body; output in a `QCodeBlock` without height cap (560 x 380); live queries (520 x 420) as a `QSelectionList` with a count in the header and a beam while the query gathers. Exit status as a status line (normal or warning) with duration.
 
 ---
 
@@ -1019,146 +1059,169 @@ In the wireframes, `░` marks glass frame, plain boxes are the sheet or cards, 
 
 - **Job:** J5 and J7: when the desktop is in view (between tasks, after Show Desktop, on a second display), see where the day stands and what is next, without opening anything.
 - **Owner requirement:** qalm is visible on the desktop itself, with no branding at all, as a single dynamic element.
-- **Constraint:** real desktop widgets need a WidgetKit app extension, which needs Xcode. This is therefore an ordinary window at desktop level, owned by the app.
+- **Constraint:** real desktop widgets need a WidgetKit app extension, which needs Xcode. This is an ordinary window at desktop level, owned by the app.
 
 ### 6.2 Which single element, and why
 
-Chosen: **the day lens**, a glass disc holding a 24-hour ring (noon at the top, so "now" travels over the top like the sun) with today's events as arcs, a drop at now, and one typeset line in the centre saying how long until the next thing.
+Chosen: **the day lens**, a glass disc holding a 24-hour ring (noon at the top, so "now" travels over the top like the sun) with a dot at now, arcs for what is scheduled, and one typeset line in the centre saying how long until the next thing.
 
 | Candidate | Useful at a desktop glance? | Why not chosen |
 |---|---|---|
-| **Day ring with next event and focus block** | Yes: "what is next and how long do I have" is the question people have when they surface between tasks; the menu bar clock does not answer it | Chosen |
-| System pressure glyph (CPU, memory, heat) | Rarely: you look at the desktop when you are not working the machine; the Island, readout and Telemetry already cover it | Redundant; needs sensor subscriptions that wake irregularly; not actionable from a click-through element |
-| Battery or power tide | Sometimes | Duplicates the menu bar battery and the Island |
-| Clock digits only | No | Duplicates the menu bar clock |
-| Text-only "next up" line | Yes | Small text over arbitrary wallpaper is the hardest thing to keep legible; less beautiful; it is kept as the lens's centre line |
-| Now playing | Sometimes | The Island and Control Centre own it; changes too often for a minute cadence |
-| Weather | Yes | Needs network and location; outside qalm's scope and rules |
+| **Day ring with the next thing and time left** | Yes: "what is next and how long do I have" is the question between tasks; the menu bar clock does not answer it | Chosen |
+| System pressure glyph (CPU, memory, heat) | Rarely; the Island, readout and Telemetry cover it | Redundant; irregular sensor wakes; not actionable from a click-through element |
+| Battery or power alone | Sometimes | Duplicates the menu bar; kept as one line of the default face on battery |
+| Clock digits or date only | No | Duplicates the menu bar clock; therefore never the lens's main content (6.3) |
+| Text-only "next up" line | Yes | Small text on arbitrary wallpaper is hardest to keep legible; kept as the centre line |
+| Now playing | Sometimes | The Island owns it; changes too often for a minute cadence |
+| Weather | Yes | Needs network and location; outside qalm's rules |
 
-The lens also works with no Calendar permission (date face plus qalm timers), so the opt-in permission has a working "no" (C14).
+### 6.3 Faces and content
 
-### 6.3 Anatomy
+The host always has a face. There are two, and exactly one rule for which shows:
 
-Size M is 176 pt across. All drawing is one `Canvas` plus three `Text`s.
+- **Default face (`DayFace`, in the host, `QalmCore`)**: uses only data qalm already owns without any permission: the clock, the user's day-end time and the power state.
+- **Day lens face (`DayLensFace`, in `QalmTime`)**: registered while Plan & time is running; it adds qalm timers, focus blocks and, with Calendar access, events. When Plan & time is off or stops, the host returns to the default face. The lens never disappears because another feature is off.
+
+Centre content, first match wins. Lines: 1 = `label`, 2 = numeral with unit, 3 = `label`.
+
+| # | Face | Condition | Line 1 / 2 / 3 | Ring extra |
+|---|---|---|---|---|
+| 1 | Day lens | A qalm timer or focus block is running | Timer name or "Focus" / remaining "24 min" (under a minute: "<1 min"; never seconds) / "until 15:30" | Accent arc from now to its end |
+| 2 | Day lens | A calendar event is in progress | "Now" / "18 min" left / title, or "until 15:00" when titles are off | That event's arc in accent |
+| 3 | Day lens | The next event today starts within 10 h | "Next" / "12 min" or "1 h 20" / title, or "at 14:30" when titles are off | That event's arc in accent |
+| 4 | Both | On battery with a time estimate under 3 h | "Battery" / "1 h 40" / "82% left" | None |
+| 5 | Both | Before the day-end time (`desktop.dayEnd`, default 18:00) | "Today" / "3 h 20" / "until 18:00" (Day lens adds "· 1 h 30 focus" when today's focus total is above zero) | Accent arc from now to day end |
+| 6 | Both | After day end | "Tomorrow" / the next morning's first qalm timer or event time if known, else the weekday / date | None |
+
+Rows 4 to 6 are the default face; none of them is a clock or a bare date during the working day. All-day events are skipped; declined events are already filtered by `TimeServices`. Events come from all calendars the user has in macOS Calendar (qalm has no calendar picker; adding one is out of scope).
+
+Durations are formatted with `Duration.formatted(.units(allowed: [.hours, .minutes], width: .narrow))` in the user's locale, never by string concatenation.
+
+No wordmark, no logo, no "qalm" text, no tooltip.
+
+### 6.4 Anatomy
+
+Drawn at a reference diameter of 160 pt; everything scales by `diameter / 160` (text never below 11 pt). One `Canvas` plus three `Text`s.
 
 ```
               ╭──────── noon ────────╮
           ╭───╯   ▂▂▂ (event arc)    ╰───╮
-        ╭─╯                             ●╰─╮      ● now-drop (9 pt)
-       ╱              in                    ╲     track: 3 pt, ink 18%
- 06 ─ │             12 min                   │ ─ 18   elapsed arc: 3 pt, ink 55%
-       ╲        design review               ╱     event arcs: 5 pt, ink 45% (past 22%)
-        ╰─╮                             ╭─╯       next event arc: 5 pt, accent
-          ╰───╮                     ╭───╯         ticks at 0, 6, 12, 18 h: 1 x 4 pt
+        ╭─╯                             ●╰─╮      ● now-dot
+       ╱             Next                   ╲
+ 06 ─ │             12 min                   │ ─ 18
+       ╲           at 14:30                 ╱
+        ╰─╮                             ╭─╯
+          ╰───╮                     ╭───╯
               ╰───── midnight ──────╯
 ```
 
-| Part | Spec (size M) |
-|---|---|
-| Disc | 176 pt circle: glass plus `lensScrim` (6.5); no shadow, no border beyond the glass edge |
-| Ring | Radius 72, centred; midnight at the bottom, clockwise, noon at the top |
-| Centre, line 1 | `label` 11 pt, lowercase: "in", "now", "focus", a timer's name, or the weekday |
-| Centre, line 2 | `numeralL` 30 pt with a `label` unit: "12 min"; 26 pt for "1 h 20" |
-| Centre, line 3 | `label` 11 pt, one line, max 96 pt wide, tail-truncated: the event title, or the month |
-| Ink | `textPrimary` of the lens's appearance; the lens follows the system appearance |
+| Part | Spec at 160 pt | Colour (solid tokens only, no alpha-blended ink) |
+|---|---|---|
+| Disc | 160 pt circle: glass plus `lensScrim` | |
+| Ring track | Radius 66, 4 pt stroke | `line` |
+| Elapsed arc (midnight to now) | 4 pt | `textPrimary` |
+| Event arcs | 6 pt, outside edge aligned to the track | Upcoming `textSecondary`; past events are not drawn (the elapsed arc covers them) |
+| Next or current arc | 6 pt | `accent`, with `glow` in dark |
+| Now-dot | 10 pt, with a 2 pt gap ring in the scrim colour | `textPrimary` |
+| Ticks at 0, 6, 12, 18 h | 1.5 x 5 pt inside the track | `line` |
+| Line 1, line 3 | `label` 11 pt; line 3 max 92 pt wide, tail-truncated | `textSecondary` |
+| Line 2 | `numeralL` 32 pt with `label` unit ("1 h 20" at 26 pt) | `textPrimary` |
 
-Centre priority ladder (first match wins):
+### 6.5 Legibility on any wallpaper
 
-| # | Condition | Line 1 / 2 / 3 | Ring extra |
-|---|---|---|---|
-| 1 | A qalm timer or focus block is running | name or "focus" / remaining "24 min" ("<1 min" under a minute; never seconds) / "until 15:30" | Accent arc from now to the end time |
-| 2 | A calendar event is in progress | "now" / "18 min" / title | That event's arc in accent |
-| 3 | A next event today starts within 10 h | "in" / "12 min" or "1 h 20" / title | Next event's arc in accent |
-| 4 | Otherwise (or no Calendar access) | weekday / day of month / month | None |
+- **Glass disc:** `NSGlassEffectView` style `.regular` through `GlassBackground.make(shape: .circle, bodyScrim: lensScrim)`. macOS 15: `NSVisualEffectView` `.hudWindow`, same scrim.
+- **Scrim and the math.** `lensScrim` = `base` at 84% (dark) or 86% (light). Worst case ignores the glass: dark over pure white, light over pure black. For `ion` dark: 0.84 x `#0B0D14` + 0.16 x `#FFFFFF` = `#32343A`. For `ion` light: 0.86 x `#F3F4F8` + 0.14 x `#000000` = `#D1D2D5`. Ratios against those:
 
-All-day and declined events are ignored; the calendars shown follow Plan & time's existing calendar selection. With `desktop.showTitles` off, line 3 shows the start time instead of the title.
+| Token (role on the lens) | Needs | `ion` dark `#32343A` | `ion` light `#D1D2D5` | `sage` dark / light | `system` dark / light |
+|---|---|---|---|---|---|
+| `textPrimary` (numeral, elapsed arc, now-dot) | 4.5 | 11.47 | 12.55 | 11.06 / 12.34 | 11.32 / 12.47 |
+| `textSecondary` (lines 1 and 3, event arcs) | 4.5 | 7.63 | 7.38 | 7.47 / 7.19 | 7.40 / 7.47 |
+| `accent` (next arc) | 3.0 | 5.60 | 4.94 | 6.27 / 5.36 | uses `textPrimary` |
+| `line` (track, ticks) | 3.0 | 3.92 | 3.27 | 3.83 / 3.29 | 3.69 / 3.44 |
 
-No wordmark, no ripple mark, no "qalm" text, no tooltip. The only link to qalm is Settings.
+  `LensContrastTests` recomputes this table for every theme and fails below the "needs" column. The opacities are floors.
+- **Trade-off, stated plainly:** at 84 to 86% the disc is smoked or frosted rather than clear; the wallpaper shows as colour, not detail. That is the price of guaranteed legibility; it is judged on the `busy` backdrop render and on device.
+- **Reduce Transparency or Increase Contrast:** opaque `base` disc with a 1 pt `line` edge.
 
-### 6.4 Window
+### 6.6 Window
 
-`DesktopPanel: NSPanel` in `Sources/QalmCore/UI/Desktop/` (the only place desktop-level windows may be created; isolation rule added, 9.2).
+`DesktopPanel: NSPanel` in `Sources/QalmCore/UI/Desktop/` (the only place desktop-level windows may be created; isolation rule, 9.2).
 
 | Property | Value | Why |
 |---|---|---|
 | Style | `[.borderless, .nonactivatingPanel]`; `canBecomeKey` and `canBecomeMain` false | Never takes focus |
-| Level | `CGWindowLevelForKey(.desktopWindow) + 1` | Above the wallpaper, below desktop icons and every app window; icons are never covered |
-| Mouse | `ignoresMouseEvents = true` always, except in positioning mode (6.8) | Clicks reach Finder's desktop: click-to-reveal-desktop, icon drags and context menus work as if the lens were not there |
-| Collection behaviour | `[.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]` | On every Space; does not slide with Spaces or tile in Mission Control or Exposé; absent from full-screen Spaces and Command-backtick cycling |
+| Level | `CGWindowLevelForKey(.desktopWindow) + 1` | Above the wallpaper, below desktop icons and every app window |
+| Mouse | `ignoresMouseEvents = true` always, except in positioning mode (6.9) | Clicks reach Finder's desktop: reveal-desktop clicks, icon drags and context menus work as if the lens were absent |
+| Collection behaviour | `[.canJoinAllSpaces, .stationary, .ignoresCycle]`, and deliberately not `.fullScreenAuxiliary` | On every desktop Space; does not slide with Spaces or tile in Mission Control or Exposé; not in window cycling. It is absent from full-screen Spaces because it is at desktop level and lacks `.fullScreenAuxiliary` |
 | Other | `isExcludedFromWindowsMenu = true`, `hidesOnDeactivate = false`, `hasShadow = false`, `isOpaque = false`, clear background, `animationBehavior = .none`, `isReleasedWhenClosed = false` | Invisible to window management |
-| Capture | `sharingType = .none` unless `desktop.showInCaptures` is on (default off) | Event titles stay out of screen sharing and screenshots by default |
-| Content | `NSHostingView` inside the existing AppKit glass wrapper (`GlassBackground`, circular radius) | Reuses tested code |
-| Accessibility | One static AX element: "Day, 14:06. Design review in 12 minutes." | The same facts are reachable in Plan & time; the lens needs no interaction |
+| Capture | `sharingType = .none` unless `desktop.showInCaptures` is on (default off) | Best effort only: some capture paths ignore it, which is why titles default to off (6.10) |
+| Accessibility | One static AX element: "Day lens. Next: 12 minutes, at 14:30." | No interaction needed; the same facts are in Plan & time |
 
-### 6.5 Legibility on any wallpaper
+### 6.7 Placement, sizing, displays
 
-- **Glass disc:** macOS 26 `NSGlassEffectView` style `.regular` (not `.clear`: regular adapts for legibility). The wallpaper shows through and tints the disc, which is what makes it feel part of the desktop.
-- **Scrim:** `lensScrim` (62% of `panel` in light, `canvas` in dark) between glass and content. Worst case, ignoring the glass's own frosting: dark lens over a pure white wallpaper gives white-ish ink 5.1:1; light lens over pure black gives ink 5.4:1. So 11 pt labels pass 4.5:1 on any wallpaper, and the test `LensContrastTests` recomputes this. 62% is the floor; do not lower it.
-- **macOS 15 fallback:** `NSVisualEffectView` material `.hudWindow`, behind-window blending, same scrim.
-- **Reduce Transparency or Increase Contrast:** opaque `panel`/`canvas` disc with a 1 pt `hcLine` edge.
-- **Render check:** the render kit draws the lens over three sample wallpapers (bright, dark, busy high-frequency) in light and dark (10.4).
+- **Size:** S, M (default), L = 13%, 17%, 22% of the shorter side of the display's `visibleFrame`, clamped to 120...280 pt, rounded to 4 pt. On the reference 13-inch Air (visible height about 900 pt) M is about 152 pt. Size S drops line 3 before any text would go under 11 pt.
+- **Default position:** bottom-left of the `visibleFrame`, inset 48 pt (icons fill from the top-right, Apple's widgets usually sit top-left, the Dock is excluded by `visibleFrame`). If Stage Manager is on (read-only read of `com.apple.WindowManager` `GloballyEnabled`; any failure means "off"), the default is bottom-right, because the Stage Manager strip uses the left edge.
+- **Stored position:** a unit point within the `visibleFrame` per display, keyed by `CGDisplayCreateUUIDFromDisplayID`. Always clamped fully inside the `visibleFrame`.
+- **Displays:** "Show on": menu-bar display (default; `NSScreen.screens.first`, never `NSScreen.main`, which follows the key window), all displays, or a named display. One panel per shown display; rebuilt on `NSApplication.didChangeScreenParametersNotification`.
 
-### 6.6 Placement, sizing, displays
+### 6.8 Update cadence and idle cost
 
-- **Size:** setting S, M (default), L = 13%, 17%, 22% of the shorter side of the display's `visibleFrame`, clamped to 120...280 pt and rounded to 4 pt. Type and strokes scale by `diameter / 176`, with text never below 11 pt (size S drops line 3 before shrinking text).
-- **Default position:** bottom-left of the `visibleFrame`, inset 48 pt. Reason: icons fill from the top-right downward, Apple's widgets are usually placed top-left, the Dock is accounted for by `visibleFrame`.
-- **Stored position:** a unit point within the `visibleFrame` (0...1, 0...1) per display, keyed by the display's UUID (`CGDisplayCreateUUIDFromDisplayID`), so resolution, scaling and Dock changes keep the relative place. The disc is always clamped fully inside the `visibleFrame`.
-- **Displays:** setting "Show on": main display (default), all displays, or a named display. One panel per shown display; rebuilt on `NSApplication.didChangeScreenParametersNotification` (debounced by one run-loop turn). An unknown display uses the default position.
-
-### 6.7 Update cadence and idle cost
-
-The lens is event-driven with one coarse one-shot timer. Nothing below one minute ever happens.
+Event-driven, with one coarse one-shot timer. Nothing below one minute ever happens.
 
 | Trigger | Action |
 |---|---|
-| One-shot timer aligned to the next wall-clock minute (leeway 5 s) when the centre shows a countdown under 60 min or a running timer; aligned to the next 5-minute mark otherwise; 5-minute marks always in Low Power Mode | Redraw; reschedule |
+| One-shot timer to the next wall-clock minute (leeway 5 s) when line 2 shows under 60 min; to the next 5-minute mark otherwise and always in Low Power Mode | Redraw; reschedule |
 | `EKEventStoreChanged` (through `CalendarProviding.observeChanges`), debounced 2 s | Refetch today's events once (at most 50 kept); redraw |
-| qalm timer or focus block starts, changes or ends | Redraw; reschedule |
+| qalm timer or focus block starts, changes or ends; power source changes | Redraw; reschedule |
 | `NSCalendarDayChanged`, `NSSystemClockDidChange`, time zone change, wake | Refetch; redraw; reschedule |
-| Window `occlusionState` loses `.visible` (fully covered), screen locked, display asleep, session resigned, feature or setting off | Cancel the timer; do nothing until visible again |
+| `occlusionState` loses `.visible`, screen locked, display asleep, session resigned, setting off | Cancel the timer; do nothing until visible again |
 | Becomes visible again | Redraw immediately; reschedule |
 
-- The ring's drop moves 0.25 degrees a minute (about 0.3 pt at size M), so there is no animation of the ring at all. The centre numeral uses `contentTransition(.numericText(countsDown: true))`, one shot per change, skipped under Reduce Motion.
-- EventKit is never queried on the minute tick; ticks only recompute from the cached list.
-- Budgets (section 8): at most 1 wake a minute while visible and 0 while hidden; under 4 ms main-thread per redraw; at most 4 MB resident per display; zero cost when the setting is off (no window, no observers).
+- The now-dot moves about 0.3 pt a minute, so the ring is never animated. Line 2 uses `contentTransition(.numericText(countsDown: true))`, one shot per change, skipped under Reduce Motion.
+- EventKit is never queried on a tick.
+- Budgets (section 8): at most 1 wake a minute while visible and 0 while hidden; zero cost when the setting is off (no window, no observers).
+- Assumes a still wallpaper. With a video or live wallpaper the window server recomposites the glass whenever the wallpaper changes (12.1); Reduce Transparency removes that cost.
 
-### 6.8 Positioning without ever taking clicks in normal use
+### 6.9 Positioning without ever taking clicks in normal use
 
-- **Enter:** "Reposition..." in Settings > Desktop, or the command bar row "Move desktop element". There is no way to enter by clicking the lens.
-- **In the mode:** the panel sets `ignoresMouseEvents = false`, moves to `.floating` level and shows a dashed 1.5 pt accent outline with a hint capsule under it: "Drag to move · arrows nudge · return to finish". Drag is handled by the panel's own `mouseDown`/`mouseDragged` (no monitors). Arrows nudge 8 pt (Shift 1 pt). It snaps to a 3 x 3 grid of anchor positions within 12 pt. The panel still cannot become key by click-through of other apps; arrow and Return keys are read from the Settings window while it is key, and from the command bar's own key handling in the second route.
-- **Exit:** Return, Esc (reverts), the "Done" button in Settings, closing Settings, or 60 s without input (one-shot). On exit: `ignoresMouseEvents = true`, level back to desktop, position saved.
-- **Without dragging:** the Desktop pane has a 3 x 3 position picker and a "Reset position" button, which is also the accessible route.
-- **Guarantee (tested):** `ignoresMouseEvents` is true whenever the mode is not `.positioning`, and the mode cannot outlive 60 s of inactivity or the Settings window.
+One route only: **Settings > Desktop**. (The command bar row "Move desktop element" just opens that pane with positioning switched on.)
 
-### 6.9 Settings > Desktop
+- **The position pad.** The pane has a focusable control, a 3 x 3 grid drawn as a miniature display. It is the accessible route and the keyboard route: with the pad focused, arrows nudge the lens 8 pt (Shift: 1 pt), keys 1 to 9 jump to the nine anchors, Return finishes, Esc reverts. Arrow keys belong to the pad only while it has focus, so they never fight other form controls.
+- **Drag.** Switching on "Reposition" puts the panel in positioning mode: `ignoresMouseEvents = false`, level `.floating`, a dashed 1.5 pt accent outline and a hint capsule ("Drag to move"). The panel's content view returns true from `acceptsFirstMouse(for:)` and starts `window.performDrag(with:)` in `mouseDown`, so it drags without ever becoming key. On drag end (`windowDidMove`, settled for one run-loop turn) the position is clamped to the `visibleFrame` and snaps to an anchor only if it was released within 12 pt of one; keyboard nudges never snap.
+- **Exit:** the "Done" button, Return or Esc in the pad, switching pane, closing Settings, or 60 s without input (one-shot). On exit: `ignoresMouseEvents = true`, level back to desktop, position saved.
+- **Guarantee (tested):** `ignoresMouseEvents` is true whenever the mode is not `.positioning`; the mode cannot outlive the Desktop pane or 60 s of inactivity; nothing but the pane can start it.
+
+### 6.10 Settings > Desktop
 
 | Control | Key (new, additive) | Default |
 |---|---|---|
 | Show the day lens on the desktop | `desktop.enabled` | off |
-| Show on (main, all, a display) | `desktop.display` | `main` |
+| Show on (menu-bar display, all, a display) | `desktop.display` | `menubar` |
 | Size (S, M, L) | `desktop.size` | `m` |
-| Position: 3 x 3 picker, "Reposition...", "Reset" | `desktop.position.<displayUUID>` | bottom-left |
-| Show event titles | `desktop.showTitles` | on |
+| Position pad, "Reposition", "Reset" | `desktop.position.<displayUUID>` | by rule in 6.7 |
+| Day ends at | `desktop.dayEnd` | 18:00 |
+| Show event titles | `desktop.showTitles` | **off** (start times are shown instead) |
 | Show in screenshots and screen sharing | `desktop.showInCaptures` | off |
-| Calendar access row (shared with Plan & time) | existing permission flow | not asked until switched on |
+| Calendar access row (shared with Plan & time) | existing permission flow | not asked until the user asks for events |
 
-The pane shows a live miniature of the lens (the same view at 96 pt). If Plan & time is off, the pane says "The day lens uses Plan & time. Turn it on to show timers and events." and the lens falls back to the date face.
+Under "Show event titles" the pane says: "Titles appear on your desktop. Hiding the lens from screen sharing is not reliable on every Mac, so leave this off if you share your screen." The pane shows a live miniature of the lens. If Plan & time is off it says: "Turn on Plan & time to add timers, focus and events."
 
-### 6.10 Code placement and the face seam
+### 6.11 Code placement and the face seam
 
-- `Sources/QalmCore/UI/Desktop/`: `DesktopPanel`, `DesktopHost` (displays, visibility, scheduling, positioning mode), `DesktopScheduler` (pure, clock-injected), and the versioned protocol:
+- `Sources/QalmCore/UI/Desktop/`: `DesktopPanel`, `DesktopHost` (displays, visibility, scheduling, positioning mode, face registry), `DesktopScheduler` (pure, clock-injected), `DayFace` (the default face), `DayRingView` (the shared ring drawing) and the versioned protocol:
 
 ```swift
-public protocol DesktopFace: AnyObject {            // DesktopFaceAPI.version = 1
-    static var id: String { get }
-    func nextRefresh(after now: Date, lowPower: Bool) -> Date   // never sooner than 60 s
-    @MainActor func makeView(diameter: CGFloat) -> AnyView
-    func observe(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken
+@MainActor public protocol DesktopFace: AnyObject {     // DesktopFaceAPI.version = 1
+    var id: String { get }
+    func nextRefresh(after now: Date, lowPower: Bool) -> Date   // host clamps to 60 s or later
+    func makeView(diameter: CGFloat) -> AnyView
+    func observe(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken   // public in QalmCore
 }
 ```
 
-- `Sources/QalmTime/Desktop/DayLensFace.swift`: the only face in this release; it owns the data it already has (calendar, timers, focus). `TimeFeature.start()` registers it; `stop()` removes it and the host closes its windows (C8).
-- Future faces (a different instrument, or a user choice between faces) plug in through `DesktopFace` with no change to the host. One face at a time; the "single element" rule is part of the host.
+- The host is owned by the shell (`Sources/qalm`), created when `desktop.enabled` turns on and torn down when it turns off (C8), independent of any feature.
+- `Sources/QalmTime/Desktop/DayLensFace.swift`: `TimeFeature.start()` calls `context.desktop.register(face)`; `stop()` unregisters it and the host shows `DayFace` again. `AppContext` gains one additive property, `desktop: any DesktopFaceRegistering` (default no-op), set by the shell like `navigator`.
+- One face at a time; the "single element" rule lives in the host.
 
 ---
 
@@ -1166,67 +1229,65 @@ public protocol DesktopFace: AnyObject {            // DesktopFaceAPI.version = 
 
 ### 7.1 Accessibility
 
-| Area | Requirement |
-|---|---|
-| Contrast | Text 4.5:1, meaning-carrying graphics 3:1, in every theme, appearance and worst-case sheet (3.2.4, 6.5); unit-tested |
-| Colour independence | State = glyph plus word; series 2 dashed; diff uses strike and underline; selection has a shape, not only a tint |
-| Reduce Motion | Every token becomes `fade`; no ripple, roll, stagger or scale (3.7.2) |
-| Reduce Transparency, Increase Contrast | Opaque frame and sheet, `hcLine` edges, `hcTextSecondary`, 3 pt focus ring (3.5) |
-| Differentiate Without Colour | Extra triangle or cross before state words; menu bar readout gains a glyph |
-| Keyboard | Every action reachable without the pointer; focus ring 2 pt `accent`, offset 2, radius of the control plus 2; focus order follows reading order; Esc always unwinds one level |
-| VoiceOver | One element per instrument (label, value, unit, state); decorative layers hidden; lowercase-drawn labels carry the original string as the AX label; live regions polite and rate-limited (4.21, 4.23) |
-| Pointer targets | Minimum 24 x 24 pt hit area even when the drawn control is smaller |
-| Text size | Settings, onboarding and the Claude transcript follow the system text size up to 1.5x; fixed-size instruments do not, and expose values to VoiceOver and to the hover zoom |
-| Non-activating panels | Remain operable with Full Keyboard Access and VoiceOver; focus is never taken from another app without the user's hotkey |
-
-Each row has a render-matrix variant (10.4) or a unit test (8.3).
+| Area | Requirement | Checked by |
+|---|---|---|
+| Contrast on token surfaces | Text 4.5:1, meaning-carrying graphics 3:1, every theme, both appearances, worst-case backdrop (3.2.4, 6.5) | `ThemeContrastTests`, `LensContrastTests` (always on) |
+| Text on clear glass bands | System vibrant styles, 11 pt medium or heavier; not computable offscreen | On-device RELEASE-CHECK over three wallpapers; Increase Contrast makes bands opaque |
+| Colour independence | State = shape plus word; series 2 dashed; diff uses strike and underline; selection has an edge, not only a tint | `StateGlyphTests` (greyscale) |
+| Reduce Motion | Every token becomes `fade`; no spark, roll, stagger or scale | `ReduceMotionTests` |
+| Reduce Transparency, Increase Contrast | Opaque `base`, `line` edges, tertiary becomes secondary, no glow, 3 pt focus ring (3.5) | Render variants; `QRenderingTests` |
+| Differentiate Without Colour | Already met by shape glyphs; the menu bar readout gains a glyph | Render variant |
+| Keyboard | Every action reachable without the pointer; focus ring 2 pt `accent`, offset 2; Esc unwinds one level | Key-map tests; manual pass |
+| VoiceOver | One element per instrument (label, value, unit, state); decorative layers hidden; live regions polite and rate-limited | Component tests assert labels |
+| Pointer targets | Minimum 24 x 24 pt hit area | Component tests |
+| Text size | Settings, onboarding and the Claude transcript follow the system text size up to 1.5x | Render at 1.5x |
+| Non-activating panels | Operable with Full Keyboard Access and VoiceOver; focus never taken without the user's hotkey | `FloatingPanelChromeTests` |
 
 ### 7.2 Localisation
 
-- Strings stay in code as today (no resource bundles); all new strings go through the existing string helpers so a later catalogue is mechanical. English only in this release.
+- Strings stay in code (no resource bundles). Every new or changed UI string goes through one new helper, `QStrings` (`Sources/QalmCore/UI/Kit/Tokens/QStrings.swift`: static functions returning `String(localized:)` values with a key and comment), so a later catalogue is mechanical. English only in this release.
 - Layout must survive 40% longer strings: no fixed-width text containers except numerals; chips and buttons grow; rows truncate the subtitle before the title; the lens truncates line 3.
-- Numbers, dates, durations and units use `FormatStyle` with the user's locale (decimal separator, 12 or 24 hour clock, first weekday), through `QFormat`. The lens's ring always has midnight at the bottom regardless of locale.
-- Lowercasing of labels is applied with the locale-aware `.textCase(.lowercase)`; languages where lowercasing changes meaning can switch it off in the theme (`labelCase: nil`), which is why it is a token.
-- Right-to-left: rows, chips and bars mirror via SwiftUI layout direction; rings, gauges, the day lens and sparklines (time flows left to right) do not mirror.
+- Numbers, dates, durations and units use `FormatStyle` with the user's locale, through `QFormat`.
+- Right-to-left: rows, chips and bars mirror via layout direction; rings, gauges, the day lens and sparklines (time flows left to right) do not.
 
 ---
 
 ## 8. Performance and footprint budgets
 
-All existing budgets in `docs/V2-SPEC.md` section 12 stand. The redesign may not raise any of them. New and restated budgets, each with its test:
+All budgets in `docs/V2-SPEC.md` section 12 stand. Every test below runs in the normal `scripts/test.sh` run and in CI unless marked "render run" or "manual".
 
 ### 8.1 Budgets
 
 | # | Budget | How it is tested |
 |---|---|---|
-| B1 | Idle (no qalm window visible, lens off): no change from today: under 0.5% CPU, under 165 MB resident, no timer under 5 s | Existing structural tests (Island, sensors, automations) stay green; manual `ps` check in RELEASE-CHECK N11 before and after |
-| B2 | The kit starts no timers and no observers by itself | `KitIdleTests`: instantiate every kit component offscreen with `qSurfaceVisible = false`; assert the injected scheduler and clock received zero requests |
-| B3 | No endless animation anywhere | `noRepeatForeverAnywhere` widened from `UI/HUD` to all of `Sources/`; also forbids `TimelineView(.animation`, `.repeatCount(.infinity`, `repeatCount = .infinity`, `.symbolEffect(` with `.repeating` and no count |
-| B4 | Periodic view drivers: only `TimelineView(.periodic` at 1 s or slower, only behind `qSurfaceVisible` | Source scan test lists every `TimelineView(` and requires it to be in an allow-list file with its interval; `SurfaceVisibilityTests` checks the clock stops when the window is occluded, hidden or the screen sleeps (fake notifications) |
-| B5 | At most 6 glass layers per surface, never nested | `QGlass` increments a counter in the render environment; `GlassBudgetTests` renders every catalogued surface and asserts count and nesting depth |
-| B6 | Command bar: hotkey to first frame within the existing budget; `surfaceIn` never delays first responder | Existing layout and key-map tests; new `CommandBarAppearTests` asserts the field is first responder before the animation transaction is committed |
-| B7 | Panel trees are released on close | Existing per-feature stop and release tests; new `PanelHostTests.contentIsReleasedOnClose` (weak reference to the root model) |
+| B1 | Idle (no qalm window visible, lens off): unchanged from today: under 0.5% CPU, under 165 MB resident, no timer under 5 s | Existing structural tests stay green (always on). The `ps` measurement is a manual RELEASE-CHECK item (11.4) |
+| B2 | The kit starts no timers and no observers by itself | `KitIdleTests`: build every kit component offscreen with `qSurfaceVisible = false`; the injected scheduler and clock receive zero requests |
+| B3 | No endless animation | `noEndlessAnimationAnywhere` (replaces `noRepeatForeverAnywhere`, scans all of `Sources/`, comment lines ignored). Forbidden patterns: `repeatForever`; `TimelineView(.animation`; `.repeatCount(.infinity`; `repeatCount = .infinity`; `.repeating` without a count; `.symbolEffect(` on the same statement as `isActive:` for pulse, variableColor, breathe, rotate, wiggle or bounce; `ProgressView()` and `ProgressView {` without `value:`. A checked-in allow-list `Tests/QalmCoreTests/EndlessAnimationAllowList.txt` (path:line pattern, reason) starts with today's uses in files this branch does not rewrite: `QalmTelemetry/Views/PanelCards.swift` (network test spinner) and any in Autopilot targets. The P4 surfaces must remove theirs: `QalmClaude/Chat/ChatHeader.swift` (spinner and `variableColor`), `Chat/MessageViews.swift`, `Chat/ToolCardView.swift`, `QalmClipboard/Previews/ImagePreview.swift`. The list is empty by P10 |
+| B4 | Periodic view drivers: only `TimelineView(.periodic` at 1 s or slower and `TimelineView(.everyMinute)`, behind `qSurfaceVisible` | `timelineAllowList` test: every `TimelineView(` in `Sources/` must appear in `Tests/QalmCoreTests/TimelineAllowList.txt` with its interval. Initial entries: `QalmTime/UI/StopwatchFace.swift` (`.everyMinute`), `QalmTime/UI/ScheduleTab.swift` (`.everyMinute`), `qalm/Diagnostics.swift` (`.periodic`, DEBUG only, exempt from the visibility gate), plus the kit's shared clock. `SurfaceVisibilityTests` checks the kit clock stops when the window is occluded, hidden or the screen sleeps (fake notifications) |
+| B5 | Glass: 1 frame, at most 2 containers, at most 8 depth-1 shapes per surface; no glass over body, plate, well or popover; no glass inside depth-1 glass (3.5) | `GlassBudgetTests`: lays out each registered surface in an offscreen `NSHostingView` (no PNG, no render directory needed) and reads a `QGlassCensus` preference key that every `QGlass` contributes to (depth, container id, parent kind) |
+| B6 | Command bar: `surfaceIn` never delays typing | `CommandBarAppearTests`: the field is the panel's first responder when `show()` returns |
+| B7 | Panel trees are released on close | Existing per-feature tests; new `PanelHostTests.contentIsReleasedOnClose` (weak reference) |
 | B8 | Day lens: at most 1 wake per minute while visible, 0 when occluded, locked, asleep or off; EventKit never queried on a tick | `DesktopSchedulerTests` with an injected clock: `ticksAlignToTheMinute`, `fiveMinuteCadenceWhenNoCountdown`, `noTimerWhileOccluded`, `noTimerWhileLockedOrAsleep`, `offMeansNoWindowsNoObservers`, `tickDoesNotFetchEvents` |
-| B9 | Day lens: under 4 ms per redraw, at most 4 MB resident per display | `DayLensRenderTests` measures 100 offscreen redraws (median under 4 ms on the CI runner, generous 3x ceiling to avoid flakes); memory is a manual RELEASE-CHECK line |
-| B10 | Sparkline and chart: at most 60 points drawn; redraw only on a new sample while visible | `QSparklineTests` (decimation), reuse of the passive-subscription tests |
-| B11 | Each rendered PNG under 300 KB; the whole render run under 120 s | Render kit asserts file size; CI job time |
-| B12 | Binary size growth under 1.5 MB for the in-scope phases | `scripts/build-app.sh` output compared in the PR description (manual) |
+| B9 | Day lens redraw is cheap | `DayRingViewTests.redrawIsCheap`: 100 offscreen layouts and draws of `DayRingView`, median under 8 ms (one number; runs everywhere because it writes no PNG). Resident memory (at most 4 MB per display) is manual |
+| B10 | Sparkline and chart: at most 60 points drawn; redraw only on a new sample while visible | `QSparklineTests` (decimation); existing passive-subscription tests |
+| B11 | Each rendered PNG under 300 KB; whole render run under 180 s | Render run only (asserted by the render kit) |
+| B12 | Binary size growth under 1.5 MB | Manual: `scripts/build-app.sh` output compared in the P6 PR |
 
 ### 8.2 Design rules that keep the budgets
 
-- Glass is composited by the window server; a static panel over a static desktop costs nothing between frames. Do not animate anything behind or inside glass continuously.
-- `Canvas` for rings, sparklines and the lens (one draw call, no view tree per point). No `.drawingGroup()` unless measured.
+- Glass is composited by the window server; a still panel over a still desktop costs nothing between frames. Nothing animates continuously behind or inside glass. `glow` is a static shadow.
+- `Canvas` for rings, sparklines and the lens. No `.drawingGroup()` unless measured.
 - One selection highlight per list (moved, not re-created). Lists stay lazy.
-- Hover effects exist only on interactive rows and cards, and do no work without a pointer.
-- The render kit, its sample wallpapers and its simulated glass are test-only code and are never linked into the app.
+- Hover effects only on interactive rows and plates.
+- The render kit, its wallpapers and its simulated-glass renderer are test-only code in `QalmRenderKit` and are never linked into the app (3.10).
 
-### 8.3 Contract tests (new or replaced)
+### 8.3 Contract tests (new or replaced; all always on)
 
-`ThemeContrastTests`, `ThemeSchemaTests` (decode v1, unknown keys ignored, bad file falls back to `pond`), `ThemeBridgeTests` (every legacy `HUD*`/`Native*` token forwards to a Stillwater token), `KitSurfaceTests` (API manifest), `KitRenderSmokeTests` (every component, every state, light and dark, non-blank), `LegacyTokenUseTests` (after phase 4: no `HUDColor`, `HUDFont`, `NativeMetrics`, `NativeType` outside the bridge files and the [Skin] surfaces' allow-list, which shrinks to empty by P10), `ReduceMotionTests` (every motion token resolves to `fade`), `StateGlyphTests` (four states distinguishable in greyscale renders), `DesktopPanelTests` (level, behaviour flags, click-through invariant, positioning timeout), `LensContrastTests`.
+`ThemeContrastTests`, `ThemeSchemaTests` (decode v1, unknown keys ignored, a failing-contrast or malformed theme falls back to the default), `ThemeBridgeTests` (every legacy token forwards to a Lumen token), `KitUsageTests` (a compile-time usage file, `Tests/QalmCoreTests/KitUsage.swift`, constructs every public kit component with its full initialiser labels; a removed or relabelled API breaks the build; `KitSurface.md` beside it is documentation only), `KitRenderSmokeTests` (every component and state lays out non-empty in dark and light), `LegacyTokenUseTests` (no `HUDColor`, `HUDFont`, `NativeMetrics`, `NativeType` outside the bridge files and an allow-list of not-yet-migrated directories that shrinks to empty by P10), `ReduceMotionTests`, `StateGlyphTests`, `QRenderingTests`, `DesktopPanelTests` (level, behaviour flags, `.fullScreenAuxiliary` absent, never key, click-through invariant, positioning timeout), `LensContrastTests`, and per-target `RenderCompletenessTests` (10.2).
 
 ### 8.4 Diagnostics counters (DEBUG window)
 
-Live panels, live glass layers, active periodic timelines, desktop panels, next lens tick, theme id and schema version.
+Live panels, live glass shapes, active timelines, desktop panels, next lens tick, theme id and schema version.
 
 ---
 
@@ -1236,115 +1297,168 @@ Live panels, live glass layers, active periodic timelines, desktop panels, next 
 
 | Rule | How the redesign honours it | Evidence |
 |---|---|---|
-| No event taps, no global monitors (C5) | Nothing new listens outside qalm's windows. Lens positioning uses its own window's mouse events. Hover uses tracking areas and `onHover` in qalm's own views | `scripts/check-isolation.sh` unchanged rules; no new exceptions |
-| No system-setting writes (C3, C11) | The UI layer writes only qalm's own `settings.json`. The lens reads the display list, calendar and wallpaper-independent glass; it writes nothing | Isolation script; `desktop.*` keys only |
-| No focus stealing | All panels stay `.nonactivatingPanel`; `QPanelHost` does not change `FloatingPanel` activation; the lens and ghost can never be key; quiet Autopilot panels keep `orderFrontRegardless`. The only activation paths remain Settings, onboarding, what's new and system alerts | `FloatingPanelChromeTests` extended; `DesktopPanelTests.neverKeyNeverMain` |
-| Private APIs read-only and only in `QalmSensors` (C4) | The kit, the lens and the render kit use public AppKit, SwiftUI, EventKit and CoreGraphics only. `CGWindowLevelForKey` is public | Isolation script |
-| Menu bar clicks never blocked (C13) | Status item and readout remain native `NSStatusItem`s with a native `NSMenu`; the Island's hit area is unchanged; no new window sits at or above the menu bar | `IslandGeometryTests`; no new window above `.floating` except in lens positioning mode, which is `.floating` and user-started |
-| Desktop clicks never blocked (new, same spirit) | The lens is click-through at all times outside positioning mode, sits below icons, and is absent from full-screen Spaces | `DesktopPanelTests.clickThroughUnlessPositioning`, `.positioningEndsAfterSixtySeconds` |
-| Add, never replace (C2) | No system UI is replaced or covered: not Spotlight, not Control Centre, not the Dock, not Apple's widgets | Design review |
-| Opt-in permissions with a working "no" (C14) | The lens works without Calendar access; switcher grid, OCR and Schedule keep their needs-permission states | Empty-state renders in the catalogue |
-| Independent switches, clean stop (C8) | `desktop.enabled` off or Plan & time off closes lens windows and observers; theme change needs no restart | `offMeansNoWindowsNoObservers`; `FeatureRunnerTests` |
-| Fail visibly (C10) | Every surface has an explicit failed state (status line or empty state); nothing fails silently into a blank panel | Catalogue contains a failed-state render per [Full] surface |
-| Agents never get the last word (C16, C17) | `QApprovalCard` shows exact content, never defaults to a destructive option, and Stop is always visible | Autopilot UI tests |
+| No event taps, no global monitors (C5) | Nothing new listens outside qalm's windows. Lens positioning uses its own window's mouse events and the Settings pane's focused pad. Hover uses tracking areas in qalm's own views | Isolation script, unchanged rules, no new exceptions |
+| No system-setting writes (C3, C11) | The UI writes only qalm's `settings.json`. `appearance.mode` sets `NSWindow.appearance` on qalm's own windows. The lens reads the display list, power state, calendar and one Stage Manager preference; it writes nothing | Isolation script (`CFPreferencesSet` stays forbidden) |
+| No focus stealing | Panels stay `.nonactivatingPanel`; `QPanelHost` does not change `FloatingPanel` activation; the lens and ghost can never be key. The only activation paths remain Settings, onboarding, what's new and system alerts | `FloatingPanelChromeTests` extended; `DesktopPanelTests.neverKeyNeverMain` |
+| Private APIs read-only and only in `QalmSensors` (C4) | Kit, lens and render kit use public AppKit, SwiftUI, EventKit and CoreGraphics only | Isolation script |
+| Menu bar clicks never blocked (C13) | Status item and readout stay native with a native `NSMenu`; Island hit area unchanged; no new window at or above the menu bar | `IslandGeometryTests` |
+| Desktop clicks never blocked (new, same spirit) | The lens is click-through outside positioning mode, below icons, absent from full-screen Spaces | `DesktopPanelTests.clickThroughUnlessPositioning`, `.positioningEndsAfterSixtySeconds`, `.onlyThePaneStartsPositioning` |
+| Add, never replace (C2) | No system UI is replaced or covered | Design review |
+| Opt-in permissions with a working "no" (C14) | The lens is useful with no permission (default face); grid switcher, OCR and Schedule keep needs-permission states | Empty-state renders |
+| Independent switches, clean stop (C8) | `desktop.enabled` off closes lens windows and observers; Plan & time off only removes its face; theme and mode changes need no restart | `offMeansNoWindowsNoObservers`; `FeatureRunnerTests` |
+| Fail visibly (C10) | Every [Full] surface has an explicit failed state | Render completeness (10.2) |
+| Agents never get the last word (C16, C17) | `QApprovalCard` shows exact content and never defaults to a destructive option | Claude tests |
 
-### 9.2 Isolation script additions (made by the implementation PRs, not by this document)
+### 9.2 Isolation script additions (made by P0 and P5, each with a `--self-test` case, as the script's convention requires)
 
 - `desktopWindow`, `desktopIconWindow` and `kCGDesktop` may appear only under `Sources/QalmCore/UI/Desktop/`.
-- `ignoresMouseEvents = false` may appear only in `DesktopHost.swift` (positioning) and existing allow-listed files.
-- `QalmRenderKit` may be imported only by test targets (same rule as `QalmAutopilotTestKit`).
-- `Sources/QalmCore/UI/Kit/` may not import or name any feature target.
+- `ignoresMouseEvents = false` may appear only in `Sources/QalmCore/UI/Desktop/DesktopHost.swift` and `Sources/QalmIsland/Island/Windows/IslandPanels.swift` (the existing use).
+- `import QalmRenderKit` only in test targets (same rule as `QalmAutopilotTestKit`).
+- `Sources/QalmCore/UI/Kit/` may not import or name a feature target.
+- `com.apple.WindowManager` may be named only in `DesktopHost.swift`, and only with read calls.
 
 ---
 
 ## 10. Rendering and screenshot plan
 
-### 10.1 Goal
+### 10.1 Goal and command
 
-One command renders every surface, in every required variant, to PNG, with no app launch, no Xcode and no permissions, so the owner can review the redesign and reviewers can see each PR's effect.
+One command renders every in-scope surface, in every required theme and variant, to PNG, with no app launch, no Xcode and no permissions.
 
 ```
-QALM_RENDER_DIR="$PWD/docs/screenshots/redesign" scripts/test.sh --filter RedesignRenders
+scripts/render.sh                      # wraps: QALM_RENDER_DIR="$PWD/docs/screenshots/redesign" scripts/test.sh --filter Renders, then the manifest check
 ```
 
-Optional: `QALM_RENDER_ONLY=commandbar,claude` (surface ids), `QALM_RENDER_VARIANTS=light,dark`. With `QALM_RENDER_DIR` unset the suites are skipped (as today, so CI is unaffected). The six existing `QALM_*_SNAPSHOTS` variables keep working until P10.
+Optional: `QALM_RENDER_ONLY=commandbar,claude` (surface ids), `QALM_RENDER_THEMES=ion`, `QALM_RENDER_VARIANTS=dark,light`. With `QALM_RENDER_DIR` unset the render suites skip, as today. The seven existing variables keep working until P10: `QALM_COMMANDBAR_SNAPSHOTS`, `QALM_ISLAND_SNAPSHOTS`, `QALM_CLAUDE_SNAPSHOTS`, `QALM_SCALE_SNAPSHOTS`, `QALM_TELEMETRY_SNAPSHOTS`, `QALM_TIME_SNAPSHOTS`, `QALM_PREVIEW_DIR`.
 
 ### 10.2 The kit
 
-- New test-only target `QalmRenderKit` (`Sources/QalmRenderKit/`, depends on `QalmCore`; not a dependency of the `qalm` executable; import forbidden outside test targets).
-- One technique: offscreen borderless `NSWindow` + `NSHostingView` + `layoutSubtreeIfNeeded` + a short run-loop spin + `cacheDisplay(in:to:)` into an `NSBitmapImageRep` at 2x. This draws real AppKit-backed controls (sliders, toggles, text fields, lists), which `ImageRenderer` cannot, so the per-feature offscreen flags and look-alike drawings are deleted as surfaces migrate.
+- New test-only target `QalmRenderKit` (`Sources/QalmRenderKit/`, depends on `QalmCore`; not a dependency of the `qalm` executable).
+- One technique, the one already used in `Tests/QalmControlTests/ControlSnapshotRenders.swift` and `Tests/QalmScaleTests/TestSupport.swift`: offscreen borderless `NSWindow` + `NSHostingView` + `layoutSubtreeIfNeeded` + a short run-loop spin + `cacheDisplay(in:to:)` at 2x. It draws real AppKit-backed controls. The P0 baseline ports the two `ImageRenderer` suites (`Tests/QalmCoreTests/CommandBarSnapshotRenders.swift`, `HUDPreviewTests.swift`) to it; per-feature offscreen flags and look-alike drawings are deleted as surfaces migrate.
 - API:
 
 ```swift
 public enum Render {
-    public static func png<V: View>(_ view: V, id: SurfaceID, state: String,
-                                    size: CGSize, variants: Set<Variant> = .standard,
+    public static func png<V: View>(_ view: V, id: SurfaceID, state: String, size: CGSize,
+                                    themes: [String] = ThemeRegistry.builtInIDs,
+                                    variants: Set<Variant> = [.dark, .light],
                                     backdrop: Backdrop = .dusk) throws
 }
-public enum Variant { case light, dark, increaseContrast, reduceTransparency, reduceMotion }
+public enum Variant { case dark, light, increaseContrast, reduceTransparency }
 public enum Backdrop { case dusk, noon, busy, flat }   // drawn in code, no image files
 ```
 
-- `SurfaceID` is a `CaseIterable` enum of every surface in section 5 plus `desktopLens` and `kit`. Each feature's test target registers its surfaces and states with `@testable import` (views stay `internal`). `RenderCatalogTests` fails if a [Full] surface has no entry, or lacks its empty, loading and failed states.
+- `SurfaceID` (in `QalmRenderKit`) is a `CaseIterable` enum of every surface in section 5 plus `desktopLens` and `kit`, each with its owning test target and its required states.
+- **Completeness, two mechanisms.** (a) Always on: each feature test target has `RenderCompletenessTests`, which checks that the target's own registration list covers the required states of the `SurfaceID`s it owns (pure data, no rendering). (b) Render run: `scripts/render.sh` ends by comparing the output directory with the full `SurfaceID x state x theme x variant` manifest and fails on a missing file.
 
 ### 10.3 Simulating glass
 
-Real `NSGlassEffectView` cannot be captured offscreen. The kit sets `\.qGlassMode = .simulated(backdrop)`; in that mode `QGlass` (the kit's single glass entry point, used by `QPanelFrame`, glass buttons and the lens) draws: the backdrop cropped to its rect and blurred once (Core Image Gaussian, radius 30), saturation +20%, `frameTint`, a 1 pt inner highlight (white 30% at the top fading to 0) and a 0.5 pt outer edge (black 12%). The sample wallpapers are code-drawn gradients: `dusk` (blue to rose, like today's screenshots), `noon` (bright sky), `busy` (high-contrast stripes and noise for worst-case legibility), `flat` (grey, for small files). The simulation is labelled in the catalogue as an approximation; final judgement of glass is on a real Mac (RELEASE-CHECK).
+Real glass cannot be captured offscreen. `QalmRenderKit` installs a `QGlassRenderer` through `\.qGlassRenderer` (3.10) that draws: the backdrop cropped to the shape and blurred once (Core Image Gaussian, radius 30), saturation +20%, a 1 pt inner highlight (white 30% at the top fading to 0) and a 0.5 pt outer edge (black 12%). The body scrim, plates and controls are drawn by the real kit on top, so everything that is token-governed is exact; only the clear glass is approximate. Wallpapers are code-drawn: `dusk` (blue to rose), `noon` (bright sky), `busy` (high-contrast stripes and noise), `flat` (grey).
 
-### 10.4 Matrix and output
+### 10.4 Matrix, and the pairs the owner judges
 
-| Set | Variants | Backdrops |
+| Set | Themes | Variants | Backdrops |
+|---|---|---|---|
+| **Review set:** the after image of each pair below | `ion`, `sage`, `system` | dark, light | dusk |
+| Every [Full] surface, every state | default theme | dark, light | dusk |
+| Every [Full] surface, main state | default theme | increase contrast, reduce transparency (dark) | dusk |
+| Every [Skin] surface registered in this branch, main state | default theme | dark, light | dusk |
+| Component kit sheets | all three | dark, light, increase contrast | flat |
+| Desktop lens: every row of 6.3, sizes S, M, L | all three | dark, light, reduce transparency | dusk, noon, busy |
+
+Before-and-after pairs (before = the existing file under `docs/screenshots/`; after = the new render of the same state and size):
+
+| # | Before | After (id / state) |
 |---|---|---|
-| Every [Full] surface, every state | light, dark | dusk |
-| Every [Full] surface, main state | increase contrast, reduce transparency (light and dark) | dusk |
-| Every [Skin] surface, main state | light, dark | dusk |
-| Component kit sheet (every component and state on one page per group) | light, dark, increase contrast | flat |
-| Desktop lens: four ladder states, sizes S, M, L | light, dark, reduce transparency | dusk, noon, busy |
+| 1 | `commandbar/commandbar-suggestions-dark.png`, `commandbar-suggestions.png` | `commandbar` / `suggestions` |
+| 2 | `commandbar/commandbar-answer-units.png` | `commandbar` / `answer` |
+| 3 | `commandbar/commandbar-sections-file-preview.png` | `commandbar` / `results-detail` |
+| 4 | `claude/chat-conversation.png`, `chat-conversation-dark.png` | `claude` / `conversation` |
+| 5 | `claude/chat-streaming.png` | `claude` / `streaming` |
+| 6 | `claude/selection-changes.png` | `selection` / `changes` |
+| 7 | `telemetry/telemetry-overview-dark.png`, `telemetry-overview-light.png` | `telemetry` / `overview` |
+| 8 | `island/island-idle-expanded.png`, `island-volume-peek.png` | `island` / `idle-expanded`, `volume-peek` |
+| 9 | `commandbar/clipboard-text.png`, `clipboard-image.png` | `clipboard` / `text`, `image` |
+| 10 | `commandbar/control-panel.png`, `control-panel-failure.png` | `control` / `main`, `failure` |
+| 11 | none (new) | `desktopLens` / `next-event` and `default-day` over dusk, noon, busy |
+| 12 | none (no existing render) | `menu` / `open` |
 
-Output: `docs/screenshots/redesign/<surface>/<surface>-<state>-<variant>.png`, opaque, 2x, each under 300 KB, plus a generated `docs/screenshots/redesign/index.html` contact sheet (plain HTML, no scripts) grouping files by surface. Before-and-after pairs reuse the existing files under `docs/screenshots/`.
+Output: `docs/screenshots/redesign/<theme>/<surface>/<surface>-<state>-<variant>.png`, opaque, 2x, under 300 KB each, plus a generated `docs/screenshots/redesign/index.html` (plain HTML, no scripts) that shows each pair as before, then the three themes side by side.
 
 ### 10.5 What the renders assert
 
-Not golden images. Each render asserts: non-blank, expected pixel size, more than a minimum count of distinct colours, file size, glass layer count (B5), and for text-bearing kit components a sampled contrast between the darkest and lightest text pixels and their neighbourhood. Greyscale conversion of the state-glyph sheet must keep four distinct shapes.
+Not golden images. Each render asserts: non-blank, expected pixel size, a minimum count of distinct colours, file size. Token contrast and the glass budget are tested elsewhere, always on (8.1, 8.3), and do not depend on the render run.
 
 ### 10.6 Limits
 
-Needs a logged-in GUI session (WindowServer). Over plain SSH or on CI the suites skip. Symbol effects, springs and glass refraction are not captured; motion is reviewed on device with the checklist in P6.
+Needs a logged-in GUI session; over plain SSH or on CI the render suites skip. Motion, symbol effects and real glass refraction are not captured; they are owner checks (11.4).
 
 ---
 
 ## 11. Implementation plan
 
-Phases are PR-sized (one squash-merged PR each unless split is noted), ordered so the app is shippable after every phase. **P0 to P6 are IN SCOPE for this branch** (one implementation pass by a few engineers). P7 to P10 are follow-ups. Within P4 there is an explicit cut order: if time runs out, cut from the bottom.
+### 11.1 Scope
 
-Suggested split for three engineers after P1: A = P2 kit (controls, lists) then P4a, P4c; B = P2 kit (data, agent, feedback) then P4b, P4e; C = P0, P3, then P5 and P4d.
+**IN SCOPE for this branch: P0 to P6.** Follow-up: P7 to P10. Autopilot surfaces are follow-up and owned by another session: this branch edits nothing under `Sources/QalmAutopilot*` or `Tests/QalmAutopilot*`; those panels still pick up the new tokens and frame through the bridge and `FloatingPanel`, both of which live in `QalmCore`.
 
-### IN SCOPE
+### 11.2 Sequence
 
-| Phase | Work | Acceptance criteria |
+```
+P0 render kit + Package.swift ──► P1 tokens, themes, bridge ──► P2a kit: containers, controls, lists ─┐
+                                                            ├─► P2b kit: data, agent, feedback     ├─► P4a..P4f surfaces ─► P6 gates
+                                                            └─► P3 frame host + shell ─────────────┘        P5 desktop ───┘
+```
+
+- P0 merges first (it captures the baseline before anything changes), then P1. P2a, P2b and P3 run in parallel after P1. P4 and P5 start only when P2a, P2b and P3 have merged, because `QPanelHost` changes `FloatingPanel.setContent`, which every panel uses. P6 is last.
+- **`Package.swift` has one owner (engineer C) and one edit (P0):** it adds `QalmRenderKit` and its dependency to every non-Autopilot test target up front. Nobody else touches it; SwiftPM discovers new source files in existing target directories by itself.
+- P2 builds only what P3 to P5 use (4.0).
+
+### 11.3 File ownership (three engineers; no directory has two owners in the same phase)
+
+| Engineer | Phases | Owns (sources and their tests) |
 |---|---|---|
-| **P0 Render kit** | `QalmRenderKit` target, `Render.png`, backdrops, simulated glass, `SurfaceID`, catalogue driver, `index.html`; register the existing surfaces as they are today to produce a baseline set | The one command (10.1) writes a PNG for every surface in light and dark into `docs/screenshots/redesign/baseline/`; suites skip when the variable is unset; isolation script forbids importing the kit from app targets; CI green |
-| **P1 Tokens and theme seam** | `Kit/Tokens/*`, `QalmTheme` v1, `ThemeRegistry` (`pond`, `system`), `ResolvedTheme`, `QRendering`, `qSurfaceVisible`, `QFormat`; legacy `HUD*` and `Native*` tokens forward to Stillwater; `appearance.theme` key | `ThemeContrastTests`, `ThemeSchemaTests`, `ThemeBridgeTests`, `ReduceMotionTests` pass; existing `HUDTokenTests` assertions that still apply are ported, not deleted; every existing surface renders with the new palette, type and radii with no layout change; `noRepeatForeverAnywhere` widened to all of `Sources/` and passing |
-| **P2 Component kit** | All components in section 4 (may be split into two PRs: containers, controls, lists / data, agent, feedback); `QGlass`; `KitSurface.json` | `KitRenderSmokeTests`, `KitSurfaceTests`, `KitIdleTests`, `GlassBudgetTests`, `StateGlyphTests` pass; the kit sheet renders for all variants; no component needs an offscreen flag; `BreathGroup` has no remaining call sites in the kit |
-| **P3 Frame adoption and shell** | `QPanelHost` and `QPanelFrame` wired into `FloatingPanel` so all panels get frame and sheet; menu bar ripple glyph and menu (5.1); readout colours (5.2); notices (5.4); snap ghost (5.6); Settings sidebar grouping and Appearance pane (5.18) | Every floating panel shows the glass frame with a sheet or module cards and passes `GlassBudgetTests`; `FloatingPanelChromeTests` extended and green (activation behaviour unchanged); status menu matches 5.1; `SurfaceVisibilityTests` pass |
-| **P4 Flagship surfaces** (cut order, top first) | **a** Command bar (5.5). **b** Claude chat and selection popover (5.9, 5.10). **c** Quick controls (5.7) and Clipboard (5.8). **d** Island content (5.3). **e** Autopilot task panel and quiet panels (5.14, 5.15) | Per surface: layout matches the wireframe; all states in the spec are in the render catalogue (empty, loading, failed included); key-map tests unchanged and green; no `HUD*`/`Native*` use left in that surface (`LegacyTokenUseTests` allow-list shrinks); feature budget tests green; before-and-after PNGs in the PR |
-| **P5 Desktop element** | `UI/Desktop/*`, `DayLensFace` in `QalmTime`, Settings > Desktop pane, command bar row, onboarding toggle, isolation rules (9.2) | All B8 and B9 tests and `DesktopPanelTests`, `LensContrastTests` pass; off by default; lens renders for the matrix in 10.4; manual check on the reference Mac: clicks pass through to icons and wallpaper, absent from Mission Control tiles and full-screen Spaces, pauses when covered and when locked, positioning mode exits on every route |
-| **P6 Gates and review set** | Full render run committed to `docs/screenshots/redesign/`; RELEASE-CHECK additions (real-glass legibility over three wallpapers, motion checklist, idle `ps` measurement, lens memory); Acknowledgements in About; what's-new rows | Owner sign-off on the PNG set; idle CPU and RSS within B1 on the reference Mac; `scripts/test.sh` and `scripts/build-app.sh` green with warnings as errors |
+| **A** | P1; P2a; P4a command bar; P4e clipboard | `Sources/QalmCore/UI/Kit/Tokens`, `UI/HUD` and `UI/Native` (bridge only), `Kit/Containers`, `Kit/Controls`, `Kit/Lists`; `Sources/QalmCore/CommandBar`, `Sources/QalmLauncher` (views only); `Sources/QalmClipboard`; `Tests/QalmCoreTests` (token, kit and command bar files), `Tests/QalmLauncherTests`, `Tests/QalmClipboardTests` |
+| **B** | P2b; P4b Claude chat and selection; P4c Telemetry overview | `Kit/Data`, `Kit/Agent`, `Kit/Feedback`; `Sources/QalmClaude`; `Sources/QalmTelemetry` (`Views/TelemetryRootView`, `SidebarView`, the overview in `PageViews`, `MetricCard`, `Views/Kit/Sparkline`, `Complication`, `ScaleBar`; other files untouched); `Tests/QalmClaudeTests`, `Tests/QalmTelemetryTests`, kit test files for its groups |
+| **C** | P0; P3; P4d Island; P4f quick controls; P5; P6 | `Package.swift`, `Sources/QalmRenderKit`, `scripts/render.sh`, `scripts/check-isolation.sh`, the allow-list files; `Sources/QalmCore/UI/FloatingPanel.swift`, `Native/GlassBackground.swift`, `UI/Notices.swift`, `Kit/Containers/QPanelHost.swift`; `Sources/qalm` (menu, Settings shell, Appearance and Desktop panes, onboarding toggle, what's-new rows); `Sources/QalmIsland`; `Sources/QalmWindows/Ghost`; `Sources/QalmControl`; `Sources/QalmCore/UI/Desktop`, `Sources/QalmTime/Desktop` and the one registration line in `TimeFeature.swift`; `Sources/QalmCore/Feature.swift` (the additive `desktop` property); matching test directories; `docs/screenshots/redesign` |
 
-Honest estimate: P0 to P3 are about 40% of the effort, P4 about 45%, P5 about 10%, P6 about 5%. P4e is the likeliest cut; if it is cut, Autopilot still gets the new tokens and frame from P1 and P3 and moves to P7.
+In P0, C also creates an empty `RedesignRenders.swift` and `RenderCompletenessTests.swift` in every non-Autopilot test target; from then on each file belongs to the engineer who owns that target.
 
-### FOLLOW-UP (not this branch)
+**P4 cut order** (if time runs out, cut from the bottom): a command bar, b Claude, c Telemetry overview, d Island, e clipboard, f quick controls. A cut surface keeps the bridge skin and the new frame and moves to P9.
 
-| Phase | Work | Acceptance criteria |
+### 11.4 Phases and acceptance
+
+"Agent gate" items are automated and must pass before the phase is called done. "Owner check" items need a person at the reference Mac; they are collected into `docs/RELEASE-CHECK.md` by P6 and do not block merging earlier phases.
+
+| Phase | Work | Agent gate | Owner check |
+|---|---|---|---|
+| **P0 Render kit** | `QalmRenderKit`, `Render.png`, backdrops, simulated-glass renderer, `SurfaceID`, `scripts/render.sh`, `index.html`; `Package.swift`; isolation rule for the kit with self-test; baseline renders of today's surfaces (ports the `ImageRenderer` suites) | `scripts/test.sh` green; render suites skip when the variable is unset; `scripts/render.sh` writes a baseline PNG per non-Autopilot surface into `docs/screenshots/redesign/baseline/`; isolation self-test passes | None |
+| **P1 Tokens, themes, bridge** | `Kit/Tokens/*`; `QalmTheme` v1; `ion`, `sage`, `system`; `ResolvedTheme`; `QRendering`; `qSurfaceVisible`; `QFormat`; `QStrings`; legacy tokens forward to Lumen; keys `appearance.theme`, `appearance.mode`; `noEndlessAnimationAnywhere` and `timelineAllowList` with their initial allow-lists | `ThemeContrastTests`, `ThemeSchemaTests`, `ThemeBridgeTests`, `ReduceMotionTests`, B3 and B4 tests pass; still-relevant `HUDTokenTests` assertions are ported, not deleted; all existing layout and key-map tests green; `scripts/render.sh` produces a P1 set beside the baseline | Skim baseline against P1 renders for broken surfaces |
+| **P2a Kit: containers, controls, lists** | `QGlass`, `QPanelFrame`, `QCard`, `QWell`, `QActionBar`, `QActionPanel`, `QButton`, `QSegmented`, `QToggle`, `QLevelSlider`, `QField`, `QPromptBar`, `QChip`, `QKeycap`, `QRow`, `QSelectionList`, `QSectionHeader`, `QSidebarNav` | `KitUsageTests`, `KitRenderSmokeTests`, `KitIdleTests`, `GlassBudgetTests` (on kit fixtures) pass; kit sheets render in three themes | None |
+| **P2b Kit: data, agent, feedback** | `QNumeral`, `QStatTile`, `QSparkline`, `QRing`, `QGauge`, `QLevelBar`, `QStatusGlyph`, `QDisclosure`, `QApprovalCard`, `QStatusPill`, `QTaskRow`, `QCodeBlock`, `QDiffView`, `QSelectionToolbar`, `QToast`, `QNotice`, `QBeam`, `QEmptyState` | Same tests for its groups; `StateGlyphTests`, `QSparklineTests` pass | None |
+| **P3 Frame host and shell** | `QPanelHost` wired into `FloatingPanel`; `GlassBackground.make` parameters (3.5); menu bar glyph and menu (5.1); readout colours (5.2); notices (5.4); snap ghost (5.6); Settings sidebar groups and Appearance pane (5.18) | `FloatingPanelChromeTests` extended and green (activation unchanged); `SurfaceVisibilityTests`, `PanelHostTests`, `GlassBudgetTests` over every registered surface pass; theme and mode switch live in tests | Menu bar glyph at 1x and 2x, light and dark menu bars |
+| **P4a Command bar** (5.5) | New geometry and layout; `CommandBarLayout` constants and their tests updated together | `CommandBarLayoutTests` (new constants), `CommandBarKeyMapTests` (unchanged) and `CommandBarAppearTests` green; states `suggestions`, `results-detail`, `answer`, `no-results`, `loading`, `provider-error`, `action-panel`, `emoji` registered; no legacy tokens in the owned directories; pairs 1 to 3 rendered | Feel of hotkey-to-type on device |
+| **P4b Claude** (5.9, 5.10) | Chat and selection popover; spinners and `variableColor` removed | `QalmClaudeTests` green; B3 allow-list has no Claude entries; states `empty`, `no-key`, `conversation`, `streaming`, `approval`, `cut-off`, `usage`, and selection `choosing`, `working`, `changes`, `failed` registered; pairs 4 to 6 rendered | Streaming feel; replace-in-app on a real selection |
+| **P4c Telemetry overview** (5.13) | Sidebar on the band, overview bento, gauges and sparklines on kit parts; other pages untouched | `QalmTelemetryTests` green, including passive-subscription tests; no legacy tokens in the listed files; states `overview`, `overview-stale`, `overview-frozen`, `sensor-missing` registered; pair 7 rendered | Overview CPU budget (under 2% on AC) by `ps` |
+| **P4d Island** (5.3) | Content restyle on dark tokens | `QalmIslandTests` green (geometry, idle cost); states for power, volume peek and expanded, timer, agent, idle-expanded registered; pair 8 rendered | Notch alignment and wing fit on the built-in display |
+| **P4e Clipboard** (5.8) | Re-layout; image preview spinner removed | `QalmClipboardTests` green; states `text`, `image`, `empty`, `no-results`, `paused`, `undo-toast` registered; pair 9 rendered | None |
+| **P4f Quick controls** (5.7) | Re-layout | `QalmControlTests` green; states `main`, `failure`, `single-display` registered; pair 10 rendered | Slider drag feel |
+| **P5 Desktop element** (6) | `UI/Desktop/*`, `DayFace`, `DayLensFace`, Desktop pane with position pad, command bar row that opens the pane, a toggle row added to the existing onboarding "At a glance" step (its full restyle stays in P9), isolation rules with self-tests | `DesktopSchedulerTests`, `DesktopPanelTests`, `LensContrastTests`, `DayRingViewTests` pass; off by default; lens matrix rendered (pair 11) | Clicks pass through to icons and wallpaper; absent from Mission Control tiles and full-screen Spaces; pauses when covered and when locked; Stage Manager on and off; positioning exits on every route; `sharingType` behaviour in a screen share |
+| **P6 Gates and review set** | Full `scripts/render.sh` run committed; `index.html`; RELEASE-CHECK section "UI redesign" listing every owner check above plus real-glass legibility over three wallpapers, the motion checklist, idle `ps`, lens memory; Acknowledgements in About with licence texts re-read (13); what's-new rows added to the existing notice view (its restyle stays in P9) | Manifest check passes; `scripts/test.sh` and `scripts/build-app.sh` green with warnings as errors; `LegacyTokenUseTests` allow-list matches 11.5 | **Owner picks the default theme** from the review set; owner sign-off on the pairs; all RELEASE-CHECK items |
+
+Rough effort: P0 to P3 about 45%, P4 about 40%, P5 about 10%, P6 about 5%.
+
+### 11.5 Follow-up (not this branch)
+
+| Phase | Work | Done when |
 |---|---|---|
-| P7 Telemetry | Re-layout to 5.13; instrument kit re-based on `QRing`, `QSparkline`, `QStatTile` | No `HUD*` use in `QalmTelemetry`; overview budget (under 2% CPU on AC) re-measured |
-| P8 Time and Scale | Re-layout to 5.11, 5.12 | Sweep layers gated by `qSurfaceVisible`; render states complete |
-| P9 Remaining surfaces | Windows picker and switcher (5.6), Capture (5.16), Automations (5.17), Settings feature panes (5.18), Onboarding (5.19), cheat sheet (5.20), what's new and Diagnostics (5.21), script and live panels (5.22) | Each matches its target layout; catalogue complete for all `SurfaceID`s |
-| P10 Clean-up | Delete `UI/HUD` and `UI/Native` bridges, old snapshot suites and variables; update BRAND.md sections 9 and 10 and V2-SPEC section 5 to point here; consider user theme files | `LegacyTokenUseTests` allow-list empty; no deprecated symbol left |
+| P7 Telemetry (rest) and Autopilot | Remaining Telemetry pages and instruments on kit parts; Autopilot panels (5.14, 5.15) by their owning session, with `QTable` added to the kit | No legacy tokens in `QalmTelemetry` or Autopilot UI; B3 allow-list has no entries for them |
+| P8 Time and Scale | Re-layout to 5.11, 5.12 | Sweep layers gated by `qSurfaceVisible` |
+| P9 Remaining surfaces | Windows picker and switcher, Capture, Automations, Settings feature panes, Onboarding, cheat sheet, what's new, Diagnostics, script and live panels, any surface cut from P4 | Catalogue complete for every `SurfaceID` |
+| P10 Clean-up | Delete the bridges, old snapshot suites and variables; empty all allow-lists; update BRAND.md sections 9 and 10 and V2-SPEC section 5 to point here | No deprecated symbol left |
 
-### Definition of done for any phase
+### 11.6 Definition of done for any phase
 
-Tests and isolation check green; no new warning; render PNGs for touched surfaces attached; every new string follows the voice rules; no new settings key renamed or removed; no budget in section 8 exceeded.
+Agent gate green; isolation check green; no new warning; renders for touched surfaces attached; new strings in `QStrings` and following the voice rules; no settings key renamed or removed; no budget in section 8 exceeded; no file outside the engineer's ownership edited.
 
 ---
 
@@ -1354,56 +1468,108 @@ Tests and isolation check green; no new warning; render PNGs for touched surface
 
 | Risk | Likelihood | Effect | Mitigation |
 |---|---|---|---|
-| Real Liquid Glass looks different from the simulation (tint strength, edge highlights, adaptive darkening) | High | Token opacities (`frameTint`, `lensScrim`) need tuning | Contrast never depends on glass (sheet and scrim are tested in the worst case); P6 includes an on-device tuning pass limited to those two tokens |
-| Desktop-level window interacts badly with Apple's desktop widgets, Stage Manager, or "click wallpaper to reveal desktop" | Medium | Lens overlaps or is hidden by system UI | Level is below icons; position is user-set; manual matrix in P5; fall back to `.desktopIconWindow - 1` if widgets draw above it |
-| `sharingType = .none` is not honoured by every capture path on recent macOS | Medium | Event titles could appear in a screen share | `desktop.showTitles` off is the reliable control; the Settings text says so plainly |
-| `occlusionState` for a desktop-level window is reported differently than for normal windows | Medium | Lens ticks while covered (still only 1 per minute) or fails to resume | Wake, unlock, Space-change and screen-parameter notifications also trigger a redraw; worst case cost is one wake a minute |
-| Legacy bridge changes every surface at once in P1 | Medium | A [Skin] surface looks wrong until its follow-up | Baseline versus P1 renders reviewed for every surface before merge |
-| Scope: P4 is large | Medium | Not all flagship surfaces land | Explicit cut order; bridge and frame guarantee no surface is left on the old look |
-| Rounded titles and lowercase labels read as "too soft" or hurt scanning | Low | Identity needs adjusting | Both are single tokens (`title` family, `labelCase`) |
-| The 1 Hz shared clock is misused for more views | Low | Idle cost creeps up | Allow-list test B4 |
-| macOS 15 fallback drifts from the macOS 26 look | Medium | Two looks again | Fallback is specified per layer (3.5); render kit can force `qGlassMode = .material` |
+| The owner dislikes the new direction too | Medium | Rework | Three themes rendered for the review; palette, type and case are tokens; the structure (bands, smoked body, plates) is what the kit hard-codes, and it is theme-neutral |
+| Real Liquid Glass looks different from the simulation | High | Bands look heavier or lighter than the renders | Contrast never depends on glass; owner check over three wallpapers in P6; only band treatment may need tuning |
+| Smoked body at 80 to 86% still reads as a slab on some wallpapers | Medium | Less "glassy" than hoped | Dark-first default helps most; the opacities are floors for these palettes, so more translucency needs higher-contrast text tokens (possible in a later theme), not a lower opacity |
+| Vibrant text on clear bands is weak on some wallpapers | Medium | Hard-to-read hints | Bands carry only short, medium-weight text; controls carry their own fill; Increase Contrast makes bands opaque |
+| Desktop-level window interacts badly with Apple's widgets, Stage Manager or click-to-reveal-desktop | Medium | Lens overlapped or hidden | Below icons; user-set position; Stage Manager default; owner matrix in P5 |
+| `sharingType = .none` not honoured by every capture path | Medium | Lens visible in a share | Titles are off by default; the Settings text says so |
+| `occlusionState` unreliable at desktop level | Medium | A tick while covered, or late resume | Wake, unlock, Space and screen-parameter notifications also redraw; worst case one wake a minute |
+| Video or live wallpaper makes the lens's glass recomposite continuously | Low | GPU cost while the desktop is visible | Noted in the pane; Reduce Transparency or switching the lens off removes it |
+| The bridge shifts metrics on [Skin] surfaces in P1 | Medium | A surface looks off until its follow-up | Baseline against P1 renders reviewed; layout tests must stay green |
+| Scope | Medium | Not all of P4 lands | Cut order; a cut surface still has the new skin and frame |
+| Engineers collide | Low | Merge conflicts | One `Package.swift` edit; directory ownership (11.3) |
+| macOS 15 fallback drifts | Medium | Two looks again | Fallback specified per layer; the render kit can force the material path |
 
-### 12.2 Open questions for the owner
+### 12.2 Open questions for the owner (none blocks the build)
 
-1. **Accent:** is pond (teal) the default, with "follow macOS accent" as the option, or the other way round?
-2. **Lens dial:** 24-hour ring with noon at the top (chosen) or a waking-hours ring (for example 06:00 to 24:00) with more room per event?
-3. **Lens default corner:** bottom-left is proposed; is there a preferred corner on the reference Mac?
-4. **Minimum deployment:** keep the macOS 15 fallback paths, or raise the minimum to macOS 26 and delete them (simpler, smaller)?
-5. **Breathing:** retired here in favour of the status pill and elapsed time. Keep it anywhere (for example the Island's idle glyph)?
-6. **Event titles on the desktop:** on by default (proposed, hidden from captures) or off by default?
-7. **Menu header row** with pinned metrics: wanted, or should the menu stay text-only?
-8. **Autopilot in this branch (P4e):** keep as last in the cut order, or protect it by moving Clipboard to follow-up?
+1. **Default theme:** `ion`, `sage` or `system`, chosen from the review set in P6.
+2. **Lens dial:** 24-hour ring with noon at the top (built) or a waking-hours ring with more room per event?
+3. **Minimum deployment:** keep the macOS 15 fallback paths, or raise the minimum to macOS 26 and delete them?
+4. **`appearance.mode`:** should the default stay "follow the system", or be "always dark" to match the dark-first design?
 
 ---
 
 ## 13. Acknowledgements and licences
 
-Policy: ideas only. No code, CSS, markup, assets or text were or will be copied from any source below; every component is written from scratch in SwiftUI and AppKit. Re-implementing an idea does not trigger these licences' notice requirements; the list is a courtesy and is shown in Settings > About > Acknowledgements.
+Policy: ideas only. No code, CSS, markup, assets or text were or will be copied from any source below; every component is written from scratch in SwiftUI and AppKit. Re-implementing an idea does not trigger these licences' notice requirements; the list is a courtesy, shown in Settings > About > Acknowledgements.
 
 ### 13.1 Sources used, and why these
 
-| Source | Licence | What it inspired here | Why chosen |
+| Source | Licence and holder | What it inspired here | Why chosen |
 |---|---|---|---|
-| Apple Human Interface Guidelines, Liquid Glass and materials guidance, SF Symbols, SF fonts | Apple's developer terms; SF Symbols and system fonts used through system APIs only | Frame-and-sheet layering, glass controls, Control Centre-style sliders, iconography | The platform itself; the redesign must look native first |
-| beautifului.dev ("Crafted primitives for AI-native interfaces") | MIT, Copyright (c) 2026 Shane Levine (as stated by the owner at `/license`; re-verify before release, since the earlier sources research could not fetch the site) | Approval card, tool chips, task rows, thinking disclosure, prompt bar, status pill with elapsed time, filter chips with counts, gliding sidebar highlight, insight cards, code block, selection actions, search empty state | The only source in the set designed for agent interfaces, which is exactly Claude, Autopilot, the command bar and the selection popover; its pill-and-card calm matches the brand. Not used wholesale: its looping loader and shimmer conflict with the footprint rules, and it has no instrument or notch vocabulary |
-| Magic UI | MIT | Number ticker (as numeric content transitions), bento grid for the Telemetry overview | Best reference for the data roll; everything animated-forever from it is excluded |
-| Cult UI | MIT, Copyright (c) 2023 Jordan-Gilliam | Sliding segmented pill, dynamic-island morph reference | Closest reference to the Island and to merged glass controls |
-| HyperUI | MIT, Copyright (c) Mark Mead | Stat tile density, hover row actions, table layout | Accessibility-checked, restrained layouts |
-| Animata | MIT, Copyright (c) Animata | Progress ring and timer proportions | Simple, bounded animations |
-| shadcn/ui and cmdk | MIT | Command palette structure, action menu, key hints | The de facto command palette reference |
-| uiverse.io (galaxy repository) | MIT | Toggle thumb feel, toast countdown bar | Small, single-purpose ideas |
-| qalm's own `docs/BRAND.md` | Project | Palette, ripple, voice, numerals | Continuity with the brand |
+| Apple Human Interface Guidelines, Liquid Glass guidance, SF Symbols, SF fonts (developer.apple.com/design) | Apple's developer terms; symbols and fonts used through system APIs only | Glass as the control layer, glass controls that merge, Control Centre-style sliders, iconography | The platform; the redesign must be native first |
+| beautifului.dev, "Crafted primitives for AI-native interfaces" | MIT, Copyright (c) 2026 Shane Levine. Verified 2026-12-02 at https://www.beautifului.dev/license; every component cited here exists on its home page | Approval card, tool chips, task rows, thinking disclosure, prompt bar, status pill with elapsed time, filter chips with counts, gliding sidebar highlight, insight cards, code block, selection actions, search empty state | The only source in the set designed for agent interfaces, which is Claude, the command bar and the selection popover here (and Autopilot later); its pill-and-card restraint suits a utility. Not used wholesale: its looping loader and shimmer break the footprint rules, and it has no instrument, notch or desktop vocabulary |
+| Magic UI (https://magicui.design, github.com/magicuidesign/magicui) | MIT; `LICENSE.md` verified in the sources research | Number ticker (as numeric content transitions), bento grid for the Telemetry overview | Best reference for the data roll; its endless effects are excluded |
+| Cult UI (https://www.cult-ui.com, github.com/nolly-studio/cult-ui) | MIT, Copyright (c) 2023 Jordan-Gilliam (verified) | Sliding segmented pill, dynamic-island morph reference | Closest reference for the Island and merging capsules |
+| HyperUI (https://www.hyperui.dev, github.com/markmead/hyperui) | MIT, Copyright (c) Mark Mead (verified) | Stat tile density, hover row actions | Restrained, accessibility-checked layouts |
+| Animata (https://animata.design, github.com/codse/animata) | MIT, Copyright (c) Animata (verified) | Progress ring and timer proportions | Simple, bounded animations |
+| uiverse.io (github.com/uiverse-io/galaxy) | MIT per the repository `LICENSE` (verified through the repository) | Toggle thumb feel, toast countdown bar | Small single-purpose ideas |
+| shadcn/ui (https://ui.shadcn.com) and cmdk (github.com/pacocoursey/cmdk) | Reported MIT; **not yet verified** | Command palette structure, action menu, key hints | The usual command palette reference |
+
+P6 agent gate: before the About list ships, open each `LICENSE` above, record holder, URL and date in the list, and drop any entry that cannot be verified (the two "not yet verified" entries first).
 
 ### 13.2 Considered and not used
 
 | Source | Reason |
 |---|---|
-| Aceternity UI | Licence is per-item and not clearly MIT; style is showy and continuous, against principles 2 and 3 |
+| Aceternity UI | Licence is per-item and not clearly MIT; style is showy and continuous |
 | React Bits | MIT plus Commons Clause; mostly animated backgrounds and text effects with no job here |
 | 21st.dev | Per-author licences that cannot be verified as a set |
 | beUI | Overlaps the sources above without adding a pattern qalm needs |
+| qalm's own BRAND.md sections 9 and 10 as the default look | Removed once already by PR #20 and not shown to be liked; it survives only as the `sage` theme's accent |
 
 ### 13.3 Trademarks
 
 "Claude" is Anthropic's name and is written as they write it. Apple, macOS, SF Symbols and Liquid Glass are Apple's. The desktop element carries no marks of any kind, including qalm's.
+
+---
+
+## Appendix A. Audit response
+
+Findings are from `docs/UI-REDESIGN-AUDIT.md`. "Accepted" means the PRD now does what the finding requires.
+
+| Finding | Severity | Resolution |
+|---|---|---|
+| F1 | Blocker | Accepted in substance, with one rebuttal. The BRAND.md look is no longer the default: new direction (3.1), new palette and type (3.2, 3.3), history paragraph (1.1). **Rebuttal:** no owner gate before P2. By the manager's decision the seam ships three themes and the review set is rendered in all three, so the owner chooses at P6 without stopping the build (3.2.5, 10.4) |
+| F2 | Major | Accepted. Smoked full-panel glass instead of a 94% sheet; command bar geometry changes (5.5); Telemetry overview in scope instead of Autopilot (5.13, P4c); before-and-after pairs listed (10.4) |
+| F3 | Minor | Accepted. Sentence case as written; acronyms never altered; `labelCase` defaults to nil (3.3) |
+| F4 | Minor | Accepted. The accent is part of the theme choice at review; `system` follows the macOS accent (3.2.2) |
+| F5 | Major | Accepted. Glass depth rule defined (3.5); popovers are opaque, not glass; B5 tests exactly that rule |
+| F6 | Major | Accepted. One rule: the host always shows a face; Plan & time off only removes its face (6.3, 6.11, 9.1) |
+| F7 | Minor | Accepted. Onboarding toggle and what's-new rows are stated as small additions to existing views (P5, P6) |
+| F8 | Minor | Accepted. `.everyMinute` allowed; the three existing files named in the B4 allow-list |
+| F9 | Minor | Accepted. Size by formula; anatomy at a 160 pt reference (6.4, 6.7) |
+| F10 | Minor | Accepted. `QGlassRenderer` seam; simulation code lives in `QalmRenderKit` (3.10, 10.3) |
+| F11 | Minor | Accepted. One mapping line in 5.14 |
+| F12 | Minor | Accepted. Wording fixed: all calendars; no picker in scope (6.3) |
+| F13 | Minor | Accepted. Chips, keycaps and buttons carry their own fill (3.2.3, 4.9) |
+| F14 | Major | Accepted. Default face uses qalm-owned data: time left today, battery time, never a bare clock in the working day (6.3) |
+| F15 | Minor | Accepted. Menu header row is omitted when the menu bar readout is on (5.1) |
+| F16 | Minor | Accepted. P2 builds only consumed parts; `QTable` deferred; `QSidebarNav`, `QGauge`, `QLevelBar`, `QSparkline` now have a consumer (Telemetry overview) |
+| F17 | Minor | Accepted. Stagger forbidden on speed surfaces (3.7.1) |
+| F18 | Major | Accepted. B3 covers indeterminate `ProgressView` and `isActive:` symbol effects, with a shrinking allow-list and named removals |
+| F19 | Minor | Accepted. Self-test cases required; `IslandPanels.swift` named (9.2) |
+| F20 | Minor | Accepted. `.fullScreenNone` removed; rationale corrected; test asserts `.fullScreenAuxiliary` is absent (6.6) |
+| F21 | Major | Accepted. `desktop.showTitles` defaults to off; honest Settings text (6.10) |
+| F22 | Blocker | Accepted. Scrim 84% / 86%; arcs in solid tokens; computation shown; trade-off stated (6.5). Figures are for the new palettes |
+| F23 | Major | Accepted. One route through Settings; focusable position pad owns the arrows; snap only on drag release; `acceptsFirstMouse` plus `performDrag` (6.9) |
+| F24 | Minor | Accepted. Menu-bar display, `NSScreen.screens.first` (6.7) |
+| F25 | Minor | Accepted. Stage Manager read-only check for the default corner; in the P5 owner matrix |
+| F26 | Minor | Accepted. Noted in 6.8 and 12.1 |
+| F27 | Major | Accepted. P2 trimmed; "no layout change" replaced; Autopilot removed from scope. The owner gate is replaced by the three-theme review (see F1) |
+| F28 | Major | Accepted. Dependency graph, single `Package.swift` owner, directory ownership (11.2, 11.3) |
+| F29 | Major | Accepted. Both mechanisms: per-target completeness tests and a post-run manifest check (10.2) |
+| F30 | Minor | Accepted. `reduceMotion` variant dropped; `ImageRenderer` suites ported in P0; seven variables named |
+| F31 | Minor | Accepted. `@MainActor public protocol`; `ObservationToken` noted as public in `QalmCore` (6.11) |
+| F32 | Minor | Accepted. `GlassBackground.make` parameters listed in 3.5 and P3 |
+| F33 | Major | Accepted. Selection is composited over the worst-case plate and tested; selected chip text is `textPrimary` (3.2.3, 3.2.4) |
+| F34 | Minor | Superseded. The old palette's table is gone; the new table comes from the same script method and is recomputed by the test |
+| F35 | Minor | Accepted. Stated in 3.2.3, G4 and 7.1 |
+| F36 | Minor | Accepted. `QStrings` named and placed (7.2) |
+| F37 | Minor | Accepted. `Duration.formatted(.units(...))` (6.3) |
+| F38 | Minor | Accepted. Row updated with holder, URL and date (13.1) |
+| F39 | Minor | Partly accepted. URLs and verified holders added where the sources research verified them; shadcn/ui and cmdk are marked not yet verified, with a P6 gate to verify or drop them. I did not re-fetch licence files while writing this revision |
+| F40 | Major | Accepted. `GlassBudgetTests` and completeness tests are always on and write no PNG (8.1, 10.2) |
+| F41 | Major | Accepted. Every phase splits "agent gate" from "owner check" (11.4) |
+| F42 | Minor | Accepted. Per-surface state lists replace "matches the wireframe"; first responder on `show()` return; one number for B9; compile-time `KitUsage.swift` |
