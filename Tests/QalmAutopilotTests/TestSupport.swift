@@ -56,10 +56,13 @@ func fakeTrash(_ dir: TempDir) -> @Sendable (URL) throws -> Void {
 
 // MARK: - Model
 
-/// Routes `act` requests to a `ScriptedAutopilotModel` and answers `verify` and `classify` with
-/// closures, recording every helper request.
+/// Routes `plan` and `act` requests to one `ScriptedAutopilotModel` (in the order the engine
+/// sends them: the plan, then each step conversation's turns) and answers `verify` and
+/// `classify` with closures, recording every helper request. With `plans`, `plan` requests play
+/// that script instead (for a looping actor whose re-plans must still parse).
 final class TestModel: AutopilotModel {
     let script: ScriptedAutopilotModel
+    let planner: ScriptedAutopilotModel?
     private let verifyReply: @Sendable (AutopilotModelRequest) throws -> String
     private let classifyReply: @Sendable (AutopilotModelRequest) -> String
     private let helperRequests = Mutex<[AutopilotModelRequest]>([])
@@ -68,31 +71,38 @@ final class TestModel: AutopilotModel {
 
     init(_ steps: [ScriptedAutopilotModel.Step],
          whenExhausted: (@Sendable (AutopilotModelRequest) -> AutopilotModelTurn)? = nil,
+         plans: [ScriptedAutopilotModel.Step]? = nil,
          verify: @escaping @Sendable (AutopilotModelRequest) throws -> String = { _ in #"{"verdict": "pass", "evidence": "looks right", "missing": []}"# },
          classify: @escaping @Sendable (AutopilotModelRequest) -> String = { request in
              request.system.contains("injection") ? #"{"injection": true, "passage": "", "reason": "aimed at an AI"}"#
                  : #"{"effect": "localReversible", "reason": "harmless"}"#
          }) {
         script = ScriptedAutopilotModel(steps, whenExhausted: whenExhausted)
+        planner = plans.map { ScriptedAutopilotModel($0) }
         verifyReply = verify
         classifyReply = classify
     }
 
-    /// Recorded (and signalled) before the script plays the step, so a test can wait for the
-    /// request of a `.hang` step, which never returns.
+    /// Plan and act requests, recorded (and signalled) before the script plays the step, so a
+    /// test can wait for the request of a `.hang` step, which never returns.
     var actRequests: [AutopilotModelRequest] { actLog.withLock { $0 } }
+    /// Act requests only (step conversations).
+    var stepRequests: [AutopilotModelRequest] { actRequests.filter { $0.purpose == .act } }
+    var planRequests: [AutopilotModelRequest] { actRequests.filter { $0.purpose == .plan } }
+    var verifyRequests: [AutopilotModelRequest] { helpers.filter { $0.purpose == .verify } }
     var helpers: [AutopilotModelRequest] { helperRequests.withLock { $0 } }
 
     func turn(_ request: AutopilotModelRequest) async throws -> AutopilotModelTurn {
         switch request.purpose {
-        case .act:
+        case .act, .plan:
             actLog.withLock { $0.append(request) }
             changes.signal()
+            if request.purpose == .plan, let planner { return try await planner.turn(request) }
             return try await script.turn(request)
         case .verify:
             helperRequests.withLock { $0.append(request) }
             return ScriptedAutopilotModel.textTurn(try verifyReply(request), usage: Usage(inputTokens: 50, outputTokens: 10))
-        case .classify, .plan, .read, .induce, .bind:
+        case .classify, .read, .induce, .bind:
             helperRequests.withLock { $0.append(request) }
             return ScriptedAutopilotModel.textTurn(classifyReply(request), usage: Usage(inputTokens: 50, outputTokens: 10))
         }
@@ -112,6 +122,7 @@ final class FakeTool: AutopilotTool {
     private let hangs: Bool
     private let gate: Latch?
     private let preview: (@Sendable (JSON) -> [String])?
+    private let declaredClass: ActionClass?
     private let state = Mutex<(runs: Int, finished: Int, inputs: [JSON], cancelled: Bool)>((0, 0, [], false))
     let changes = Listeners()
 
@@ -120,7 +131,8 @@ final class FakeTool: AutopilotTool {
     /// progress that completes whatever happens); then `output` runs.
     init(_ name: String, effect: ToolEffect = .read, tier: AutopilotTier = .directAPI, hangs: Bool = false, gate: Latch? = nil,
          output: @escaping @Sendable (JSON) -> AutopilotToolOutput = { _ in AutopilotToolOutput(content: "ok") },
-         preview: (@Sendable (JSON) -> [String])? = nil) {
+         preview: (@Sendable (JSON) -> [String])? = nil, actionClass: ActionClass? = nil) {
+        self.declaredClass = actionClass
         self.name = name
         self.effect = effect
         self.tier = tier
@@ -137,6 +149,7 @@ final class FakeTool: AutopilotTool {
     var sawCancellation: Bool { state.withLock { $0.cancelled } }
 
     func describe(input: JSON) -> String { "\(name) \(input.encodedString)" }
+    func actionClass(for input: JSON) -> ActionClass? { declaredClass }
     func previewLines(input: JSON) -> [String] { preview?(input) ?? [describe(input: input)] }
 
     func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput {
@@ -258,8 +271,18 @@ final class FakeAX: AXDriving {
         }
     }
 
-    func press(app: String, node: Int) async throws { state.withLock { $0.presses.append("\(app)#\(node)") } }
-    func setValue(app: String, node: Int, text: String) async throws { state.withLock { $0.values.append("\(app)#\(node)=\(text)") } }
+    func press(app: String, node: Int, expecting: AXControlFingerprint?) async throws {
+        try state.withLock { s in
+            if let expecting, s.nodes[app]?[node].map(AXControlFingerprint.init) != expecting { throw AXDriverError.targetChanged(node) }
+            s.presses.append("\(app)#\(node)")
+        }
+    }
+    func setValue(app: String, node: Int, text: String, expecting: AXControlFingerprint?) async throws {
+        try state.withLock { s in
+            if let expecting, s.nodes[app]?[node].map(AXControlFingerprint.init) != expecting { throw AXDriverError.targetChanged(node) }
+            s.values.append("\(app)#\(node)=\(text)")
+        }
+    }
 
     func menuDetails(app: String, path: [String]) async throws -> AXTargetDetails {
         let n = AXNode(id: 0, role: "AXMenuItem", label: path.last ?? "")
@@ -268,6 +291,119 @@ final class FakeAX: AXDriving {
 
     func pressMenu(app: String, path: [String]) async throws { state.withLock { $0.presses.append("\(app)>\(path.joined(separator: ">"))") } }
 
+    func element(app: String, at point: CGPoint) async throws -> AXTargetDetails { throw AXDriverError.nothingPressable }
+}
+
+/// One element of a fake window. Identity is the object, as `CFEqual` identity is for a live
+/// `AXUIElement`; `remove` makes it (and its subtree) gone, so reads of it fail.
+final class FakeElement: @unchecked Sendable {
+    var attributes: AXNodeAttributes
+    var children: [FakeElement]
+    private(set) var alive = true
+
+    init(_ role: String, _ label: String = "", identifier: String? = nil, enabled: Bool = true,
+         children: [FakeElement] = []) {
+        attributes = AXNodeAttributes(role: role, label: label, identifier: identifier, enabled: enabled,
+                                      actions: role == "AXButton" ? ["AXPress"] : [])
+        self.children = children
+    }
+
+    var label: String {
+        get { attributes.label }
+        set { attributes.label = newValue }
+    }
+
+    /// Replaces the child `old` with `new`; `old` and its subtree are gone.
+    func replace(_ old: FakeElement, with new: FakeElement) {
+        guard let i = children.firstIndex(where: { $0 === old }) else { return }
+        children[i] = new
+        old.kill()
+    }
+
+    private func kill() {
+        alive = false
+        children.forEach { $0.kill() }
+    }
+}
+
+struct FakeElementSource: AXTreeSource {
+    func read(_ element: FakeElement) -> (attributes: AXNodeAttributes, children: [FakeElement])? {
+        element.alive ? (element.attributes, element.children) : nil
+    }
+    func isSame(_ a: FakeElement, _ b: FakeElement) -> Bool { a === b }
+    func hashValue(of element: FakeElement) -> Int { ObjectIdentifier(element).hashValue }
+}
+
+/// An AX driver over fake windows whose elements have identity, read and ref'd through the
+/// production `AXRefSession` (the same walk, refs and execute-time check as `LiveAXDriver`).
+/// Presses record the pressed element's label.
+final class FakeTreeAX: AXDriving {
+    private struct State {
+        var windows: [String: FakeElement] = [:]
+        var refs: [String: AXRefSession<FakeElement>] = [:]
+        var presses: [String] = []
+        var snapshots = 0
+        var beforeSnapshot: [Int: @Sendable () -> Void] = [:]
+    }
+
+    private let state = Mutex(State())
+    private let source = FakeElementSource()
+
+    func add(app: String, window: FakeElement) { state.withLock { $0.windows[app] = window } }
+    /// Runs `change` right before the `n`-th snapshot (counting from 1, every app).
+    func beforeSnapshot(_ n: Int, _ change: @escaping @Sendable () -> Void) { state.withLock { $0.beforeSnapshot[n] = change } }
+    var presses: [String] { state.withLock { $0.presses } }
+    var snapshotCount: Int { state.withLock { $0.snapshots } }
+
+    func snapshot(app: String, window: String?) async throws -> AXSnapshot {
+        let hook = state.withLock { s in
+            s.snapshots += 1
+            return s.beforeSnapshot.removeValue(forKey: s.snapshots)
+        }
+        hook?()
+        return try state.withLock { s in
+            guard let root = s.windows[app] else { throw AXDriverError.notRunning(app) }
+            var refs = s.refs[app] ?? AXRefSession()
+            let (nodes, truncated) = try refs.walk(root: root, source: source, defaultButton: nil)
+            s.refs[app] = refs
+            return AXSnapshot(appBundleID: app, windowTitle: root.label, nodes: nodes, truncated: truncated)
+        }
+    }
+
+    private func live(_ s: State, app: String, node: Int, expecting: AXControlFingerprint?) throws -> FakeElement {
+        guard s.windows[app] != nil else { throw AXDriverError.notRunning(app) }
+        let element = try (s.refs[app] ?? AXRefSession()).resolve(node, expecting: expecting, source: source)
+        // Acting on a destroyed element fails, as an AX call on it would.
+        guard source.read(element) != nil else { throw AXDriverError.failed("The press failed (AX error -25202).") }
+        return element
+    }
+
+    func details(app: String, node: Int) async throws -> AXTargetDetails {
+        try state.withLock { s in
+            let element = try live(s, app: app, node: node, expecting: nil)
+            let n = AXNode(id: node, depth: 0, attributes: element.attributes, isDefaultButton: false)
+            return AXTargetDetails(info: AXTargetInfo(appBundleID: app, role: n.role, subrole: n.subrole, label: n.label,
+                                                      identifier: n.identifier, windowTitle: s.windows[app]?.label),
+                                   node: n)
+        }
+    }
+
+    func press(app: String, node: Int, expecting: AXControlFingerprint?) async throws {
+        try state.withLock { s in
+            let element = try live(s, app: app, node: node, expecting: expecting)
+            s.presses.append(element.label)
+        }
+    }
+
+    func setValue(app: String, node: Int, text: String, expecting: AXControlFingerprint?) async throws {
+        try state.withLock { s in
+            let element = try live(s, app: app, node: node, expecting: expecting)
+            element.attributes.value = text
+        }
+    }
+
+    func menuDetails(app: String, path: [String]) async throws -> AXTargetDetails { throw AXDriverError.menuItemNotFound(path) }
+    func pressMenu(app: String, path: [String]) async throws { throw AXDriverError.menuItemNotFound(path) }
     func element(app: String, at point: CGPoint) async throws -> AXTargetDetails { throw AXDriverError.nothingPressable }
 }
 
@@ -287,10 +423,83 @@ struct FakeCapture: WindowCapturing {
     var isInstalled: Bool { fire != nil }
 }
 
+/// The harness's clock: virtual time that moves only when the engine sleeps or a test advances
+/// it (as the test kit's `FakeClock`). The engine's waits (backoff, courtesy, rate limits) return
+/// at once and move the clock on by their length, so budgets in seconds and rate-limit windows
+/// count exactly what the engine waited, never how slowly a loaded machine ran the test. A
+/// `timer` deadline (the verifier's per-call timeout) fires only once the clock reaches it.
+final class TestClock: Sendable {
+    private struct State {
+        var now: Date
+        var timers: [Int: (deadline: Date, waiter: CheckedContinuation<Void, any Error>)] = [:]
+        var cancelled: Set<Int> = []
+        var nextTimer = 0
+    }
+
+    private let state: Mutex<State>
+    init(_ start: Date = Date()) { state = Mutex(State(now: start)) }
+
+    var now: Date { state.withLock { $0.now } }
+
+    /// Moves the clock on and fires every deadline it reached.
+    func advance(by seconds: TimeInterval) {
+        let due = state.withLock { s in
+            s.now = s.now.addingTimeInterval(seconds)
+            let due = s.timers.filter { $0.value.deadline <= s.now }
+            due.keys.forEach { s.timers[$0] = nil }
+            return due.values.map(\.waiter)
+        }
+        due.forEach { $0.resume() }
+    }
+
+    /// The engine's `sleep`: moves the clock on by `duration` and returns at once.
+    func sleep(for duration: Duration) async throws {
+        try Task.checkCancellation()
+        advance(by: Self.seconds(duration))
+        await Task.yield()
+        try Task.checkCancellation()
+    }
+
+    /// The engine's `timer`: returns once the clock reached `now + duration`; throws when the
+    /// waiting task is cancelled.
+    func timer(for duration: Duration) async throws {
+        let id = state.withLock { s in
+            defer { s.nextTimer += 1 }
+            return s.nextTimer
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+                let outcome: Result<Void, any Error>? = state.withLock { s in
+                    if s.cancelled.remove(id) != nil { return .failure(CancellationError()) }
+                    let deadline = s.now.addingTimeInterval(Self.seconds(duration))
+                    if deadline <= s.now { return .success(()) }
+                    s.timers[id] = (deadline, c)
+                    return nil
+                }
+                if let outcome { c.resume(with: outcome) }
+            }
+        } onCancel: {
+            let waiter = state.withLock { s in
+                guard let timer = s.timers.removeValue(forKey: id) else {
+                    s.cancelled.insert(id)
+                    return CheckedContinuation<Void, any Error>?.none
+                }
+                return timer.waiter
+            }
+            waiter?.resume(throwing: CancellationError())
+        }
+    }
+
+    static func seconds(_ duration: Duration) -> TimeInterval {
+        let parts = duration.components
+        return Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+    }
+}
+
 // MARK: - Engine harness
 
 @MainActor final class Harness {
-    let dir = TempDir()
+    let dir: TempDir
     let settings = InMemorySettings()
     let notices = RecordingNoticePresenter()
     let registry = AutopilotToolRegistry()
@@ -302,12 +511,19 @@ struct FakeCapture: WindowCapturing {
     let roots: URL
     /// Signalled by every engine publish and by the fakes (model requests, tool runs).
     let changes = Changes()
+    /// The engine's `now`, `sleep` and `timer`: no engine decision depends on wall time.
+    let clock = TestClock()
     private var observation: ObservationToken?
 
     /// `courtesyTimeout` defaults to never: a test that is not about the timeout must not depend
-    /// on how many one-second courtesy waits (scaled to 10 ms here) run before it looks.
+    /// on how many one-second courtesy waits (virtual, see `TestClock`) run before it looks.
+    /// `dir` lets a second harness open the same task folders (a relaunch); `writeProbe` sees
+    /// every checkpoint write and write-ahead point.
     init(model: TestModel, tools: [any AutopilotTool] = [], screenRecording: Bool = true,
-         courtesyTimeout: TimeInterval = .infinity) {
+         courtesyTimeout: TimeInterval = .infinity, dir: TempDir = TempDir(),
+         writeProbe: (@Sendable (String) -> Void)? = nil, models: (any AutopilotModel)? = nil,
+         grants: GrantStore? = nil, axDriver: (any AXDriving)? = nil) {
+        self.dir = dir
         self.model = model
         roots = dir.folder("Root")
         settings.set(.autopilotAllowedRoots, [roots.path])
@@ -316,18 +532,20 @@ struct FakeCapture: WindowCapturing {
             registry.register(tool)
             (tool as? FakeTool)?.changes.add(changes)
         }
-        let store = AuditStore(root: dir.folder("tasks"), trash: fakeTrash(dir))
+        let store = AuditStore(root: dir.folder("tasks"), trash: fakeTrash(dir), writeProbe: writeProbe)
         engine = AutopilotEngine(environment: AutopilotEnvironment(
-            model: model, tools: registry, settings: settings, notices: notices, ax: ax, capture: FakeCapture(),
+            model: models ?? model, tools: registry, settings: settings, notices: notices, ax: axDriver ?? ax, capture: FakeCapture(),
             screenRecordingGranted: { screenRecording },
             frontmostApp: { [weak self] in self?.frontmost },
             auditStore: store,
             undoPerformer: FileUndoPerformer(trash: fakeTrash(dir)),
             resolveApp: { name in name.contains(".") ? name : LiveAppLookup.knownNames[name.lowercased()] },
             appCategory: { _ in nil },
-            sleep: { try await Task.sleep(for: $0 / 100) },
+            now: { [clock] in clock.now },
+            sleep: { [clock] in try await clock.sleep(for: $0) },
+            timer: { [clock] in try await clock.timer(for: $0) },
             courtesyTimeout: courtesyTimeout,
-            lifecycle: lifecycle))
+            lifecycle: lifecycle, grants: grants))
         observation = engine.observe { [changes] _ in changes.signal() }
     }
 
@@ -337,23 +555,17 @@ struct FakeCapture: WindowCapturing {
     func snapshot(_ id: TaskID) -> AutopilotTaskSnapshot? { engine.tasks.first { $0.id == id } }
 
     /// Waits until `condition` holds, re-checking it on every engine publish and every fake's
-    /// signal: no polling, so nothing depends on how soon the shared main actor gets here.
-    /// `timeout` only bounds a wait for something that never happens; a passing test returns as
-    /// soon as the condition holds.
-    func until(_ what: String = "condition", timeout: Duration = .seconds(30),
-               _ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
-        let expired = Latch()
-        let timer = Task { [changes] in
-            try? await Task.sleep(for: timeout)
-            expired.open()
-            changes.signal()
-        }
-        defer { timer.cancel() }
+    /// signal: no polling and no wall-clock deadline, so nothing depends on how soon the shared
+    /// main actor gets here. Engine time is the harness's `clock`, so the engine itself cannot
+    /// take a different path on a loaded machine either. A wait for something that never happens
+    /// ends when the suite's time limit cancels the test, and records which wait it was.
+    func until(_ what: String = "condition", _ condition: @MainActor () -> Bool,
+               sourceLocation: SourceLocation = #_sourceLocation) async {
         while true {
             let generation = changes.generation
             if condition() { return }
-            if expired.isOpen || Task.isCancelled {
-                Issue.record("Timed out waiting for \(what)", sourceLocation: sourceLocation)
+            if Task.isCancelled {
+                Issue.record("Cancelled (time limit) while waiting for \(what)", sourceLocation: sourceLocation)
                 return
             }
             await changes.wait(after: generation)
@@ -375,22 +587,95 @@ struct FakeCapture: WindowCapturing {
 // MARK: - Scripted turns
 
 enum Turns {
-    static func plan(apps: [String?] = [nil], effects: [ToolEffect]? = nil, tiers: [Int]? = nil, folders: [String] = []) -> ScriptedAutopilotModel.Step {
+    /// A planner reply (structured output) with one step per entry of `apps`. Defaults: tier 1,
+    /// effect localReversible, the tool set the app suggests (files for none, ax for tier 2,
+    /// vision for tier 3), and a `judged` post-condition on changing steps.
+    static func plan(apps: [String?] = [nil], effects: [ToolEffect]? = nil, tiers: [Int]? = nil, folders: [String] = [],
+                     toolsets: [String]? = nil, postconditions: [JSON?]? = nil, produces: [[String]]? = nil,
+                     dependsOn: [[Int]]? = nil, firstID: Int = 1, clarifications: [String] = []) -> ScriptedAutopilotModel.Step {
+        .turn(planTurn(apps: apps, effects: effects, tiers: tiers, folders: folders, toolsets: toolsets, postconditions: postconditions,
+                       produces: produces, dependsOn: dependsOn, firstID: firstID, clarifications: clarifications))
+    }
+
+    static func planTurn(apps: [String?] = [nil], effects: [ToolEffect]? = nil, tiers: [Int]? = nil, folders: [String] = [],
+                         toolsets: [String]? = nil, postconditions: [JSON?]? = nil, produces: [[String]]? = nil,
+                         dependsOn: [[Int]]? = nil, firstID: Int = 1, clarifications: [String] = []) -> AutopilotModelTurn {
         let steps: [JSON] = apps.enumerated().map { i, app in
-            ["title": .string("Step \(i + 1)"), "app": app.map { .string($0) } ?? .null,
-             "tier": .int(Int64(tiers?[i] ?? 1)), "effect": .string((effects?[i] ?? .localReversible).rawValue)]
+            let tier = tiers?[i] ?? 1
+            let surface = tier == 2 ? "ax" : tier == 3 ? "vision" : "native"
+            let effect = effects?[i] ?? .localReversible
+            let toolset = toolsets?[i] ?? defaultToolset(app: app, tier: tier)
+            let condition: JSON = postconditions.map { $0[i] ?? .null }
+                ?? (effect == .read ? .null : ["kind": "judged", "rubric": .string("Step \(firstID + i) did what it says")])
+            return ["id": .int(Int64(firstID + i)), "title": .string("Step \(firstID + i)"), "surface": .string(surface),
+                    "app": app.map { .string($0) } ?? .null, "toolset": .string(toolset), "effect": .string(effect.rawValue),
+                    "actionClass": .string(actionClass(effect)), "dependsOn": .array((dependsOn?[i] ?? []).map { .int(Int64($0)) }),
+                    "produces": .array((produces?[i] ?? []).map { .string($0) }), "postcondition": condition]
         }
-        return .turn(ScriptedAutopilotModel.toolTurn("plan_update", ["steps": .array(steps),
-                                                                     "folders": .array(folders.map { .string($0) })]))
+        let plan: JSON = ["clarifications": .array(clarifications.map { .string($0) }), "assumptions": [],
+                          "steps": .array(steps),
+                          "commitments": ["actionClasses": [], "recipients": [], "sites": [],
+                                          "folders": .array(folders.map { .string($0) }), "maxOutward": 0, "spend": "none"],
+                          "budget": ["profile": "quick"]]
+        return ScriptedAutopilotModel.textTurn(plan.encodedString)
+    }
+
+    static func defaultToolset(app: String?, tier: Int) -> String {
+        if tier == 2 { return "ax" }
+        if tier == 3 { return "vision" }
+        switch app {
+        case "com.apple.mail": return "mail"
+        case "com.apple.Notes": return "notes-docs"
+        case "com.apple.Safari": return "web"
+        case "com.apple.iCal", "com.apple.reminders": return "calendar"
+        case nil: return "files"
+        default: return "system"
+        }
+    }
+
+    static func actionClass(_ effect: ToolEffect) -> String {
+        switch effect {
+        case .read: "read.local"
+        case .localReversible: "write.local"
+        case .destructive: "delete.trash"
+        case .outward: "send.other"
+        case .settings: "settings.change"
+        case .blocked: "pay.other"
+        }
     }
 
     static func call(_ name: String, _ input: JSON = [:]) -> ScriptedAutopilotModel.Step {
         .turn(ScriptedAutopilotModel.toolTurn(name, input))
     }
 
+    /// Ends the current step (`step_done`).
+    static func done(_ summary: String = "Step done.", outputs: [String: String] = [:]) -> ScriptedAutopilotModel.Step {
+        .turn(doneTurn(summary, outputs: outputs))
+    }
+
+    static func doneTurn(_ summary: String = "Step done.", outputs: [String: String] = [:],
+                         usage: Usage = Usage(inputTokens: 100, outputTokens: 20)) -> AutopilotModelTurn {
+        ScriptedAutopilotModel.toolTurn("step_done", ["summary": .string(summary),
+                                                      "outputs": .array(outputs.sorted { $0.key < $1.key }.map { ["key": .string($0.key), "value": .string($0.value)] })],
+                                        usage: usage)
+    }
+
     static func finish(_ summary: String = "All done.", outcome: String = "succeeded") -> ScriptedAutopilotModel.Step {
         .turn(ScriptedAutopilotModel.toolTurn("finish", ["summary": .string(summary), "outcome": .string(outcome),
                                                          "result_links": []]))
+    }
+
+    /// Several tool calls in one assistant turn.
+    static func calls(_ list: [(String, JSON)]) -> ScriptedAutopilotModel.Step {
+        var content: [JSON] = []
+        var toolCalls: [AutopilotToolCall] = []
+        for (index, item) in list.enumerated() {
+            let id = "toolu_multi_\(index)_\(UUID().uuidString.prefix(4))"
+            content.append(["type": "tool_use", "id": .string(id), "name": .string(item.0), "input": item.1])
+            toolCalls.append(AutopilotToolCall(id: id, name: item.0, inputJSON: item.1.encoded()))
+        }
+        return .turn(AutopilotModelTurn(text: "", toolCalls: toolCalls, stopReason: "tool_use", rawContent: .array(content),
+                                        usage: Usage(inputTokens: 100, outputTokens: 20)))
     }
 }
 

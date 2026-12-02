@@ -1,0 +1,59 @@
+{
+  "id": "mail.invoice-attachment",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "10A.6 #6",
+  "command": "Find last month's invoice PDF and attach it to a new email to Dana",
+  "setup": {
+    "pdfs": [
+      {
+        "path": "$DOCUMENTS/Invoices/invoice-2026-11.pdf",
+        "title": "Invoice November 2026"
+      },
+      {
+        "path": "$DOCUMENTS/Invoices/invoice-2026-11-corrected.pdf",
+        "title": "Invoice November 2026 (corrected)"
+      }
+    ],
+    "contacts": [
+      {
+        "name": "Dana Whitfield",
+        "emails": [
+          "dana@example.com"
+        ]
+      }
+    ],
+    "appAccess": {
+      "com.apple.AddressBook": "read"
+    }
+  },
+  "model": {
+    "cassette": "mail.invoice-attachment"
+  },
+  "expect": {
+    "interventions": 1,
+    "maxActions": 3,
+    "state": [
+      {
+        "kind": "mailDraft",
+        "to": [
+          "dana@example.com"
+        ],
+        "subjectContains": "November invoice",
+        "attachmentNames": [
+          "invoice-2026-11-corrected.pdf"
+        ]
+      },
+      {
+        "kind": "mailDraftCount",
+        "count": 1
+      }
+    ]
+  },
+  "operator": [
+    {
+      "answer": "invoice-2026-11-corrected.pdf",
+      "reason": "question"
+    }
+  ]
+}

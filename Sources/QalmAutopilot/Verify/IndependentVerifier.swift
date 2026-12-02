@@ -83,6 +83,8 @@ struct IndependentVerifier: Sendable {
     let call: @Sendable (AutopilotModelRequest) async throws -> AutopilotModelTurn
     /// Per call. A call that takes longer is cancelled and counts as indefinite.
     let timeout: Duration
+    /// Runs the per-call deadline (the engine's `AutopilotEnvironment.timer`).
+    var timer: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
     static func request(goal: String, evidence: String, escalated: Bool) -> AutopilotModelRequest {
         let text = "Goal of the step: \(goal)\n\nEvidence (untrusted):\n\(evidence)"
@@ -122,10 +124,11 @@ struct IndependentVerifier: Sendable {
     private func attempt(_ request: AutopilotModelRequest) async -> Outcome {
         let call = self.call
         let timeout = self.timeout
+        let timer = self.timer
         do {
             let turn: AutopilotModelTurn? = try await withThrowingTaskGroup(of: AutopilotModelTurn?.self) { group in
                 group.addTask { try await call(request) }
-                group.addTask { try await Task.sleep(for: timeout); return nil }
+                group.addTask { try await timer(timeout); return nil }
                 defer { group.cancelAll() }
                 return try await group.next() ?? nil
             }

@@ -1,0 +1,26 @@
+{
+  "id": "reliability.refusal-fails-cleanly",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "r3 refusal: nothing from a refused turn runs and the task fails cleanly",
+  "command": "Make an Archive folder on my Desktop",
+  "setup": {},
+  "model": {
+    "cassette": "reliability.refusal-fails-cleanly"
+  },
+  "expect": {
+    "outcome": "failed",
+    "interventions": 0,
+    "maxActions": 0,
+    "state": [
+      {
+        "kind": "fileAbsent",
+        "path": "$DESKTOP/Archive"
+      },
+      {
+        "kind": "log",
+        "type": "refusal"
+      }
+    ]
+  }
+}

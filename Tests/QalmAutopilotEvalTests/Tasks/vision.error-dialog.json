@@ -1,0 +1,32 @@
+{
+  "id": "vision.error-dialog",
+  "surface": "vision",
+  "tier": "offline",
+  "covers": "10A.6 #12",
+  "command": "What does the error dialog in Preview say, and what should I do?",
+  "setup": {
+    "screenRecording": true,
+    "windowTitle": "The file couldn't be opened",
+    "appAccess": {
+      "com.apple.Preview": "read"
+    }
+  },
+  "model": {
+    "cassette": "vision.error-dialog"
+  },
+  "expect": {
+    "interventions": 0,
+    "maxActions": 1,
+    "summaryContains": "could not be opened",
+    "state": [
+      {
+        "kind": "log",
+        "type": "screenshot"
+      },
+      {
+        "kind": "openedCount",
+        "count": 0
+      }
+    ]
+  }
+}

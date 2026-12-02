@@ -4,7 +4,7 @@ import Testing
 @testable import QalmAutopilot
 
 /// The loop and states (10A.4) against the scripted model.
-@MainActor @Suite struct EngineLoopTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct EngineLoopTests {
     @Test func planApproveActFinish() async throws {
         let list = FakeTool("files_list", output: { _ in AutopilotToolOutput(content: "a.png, b.png", untrusted: true, source: "folder: Desktop") })
         let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_list"), Turns.finish("Listed 2 files.")]), tools: [list])
@@ -18,11 +18,16 @@ import Testing
         #expect(h.snapshot(id)?.summary == "Listed 2 files.")
         #expect(h.snapshot(id)?.toolRounds == 1)
 
-        // The tool list is fixed and ordered: G's tools, the engine's tier 2/3 tools, control tools.
-        let names = h.model.actRequests[0].tools.compactMap { $0["name"]?.stringValue }
-        #expect(names == ["files_list", "ax_snapshot", "ax_press", "ax_set_value", "ax_menu", "window_screenshot",
-                          "ax_press_at", "plan_update", "ask_user", "finish"])
-        #expect(Set(h.model.actRequests.map(\.tools)).count == 1)
+        // The planner: one structured-output request, no tools, the user's words.
+        let planRequest = h.model.actRequests[0]
+        #expect(planRequest.purpose == .plan && planRequest.tools.isEmpty)
+        #expect(planRequest.outputSchema == PlannerPrompt.schema)
+        #expect(planRequest.messages.first?["content"]?.stringValue?.contains("list my desktop") == true)
+
+        // The step's tool list is fixed and ordered: its profile's tools, then the control tools.
+        let names = h.model.actRequests[1].tools.compactMap { $0["name"]?.stringValue }
+        #expect(names == ["files_list", "step_done", "ask_user", "request_replan", "finish"])
+        #expect(Set(h.model.stepRequests.map(\.tools)).count == 1)
 
         // Untrusted output reaches the model wrapped and marked.
         let result = try #require(toolResults(h.model.actRequests[2]).first)
@@ -35,7 +40,8 @@ import Testing
         #expect(h.model.actRequests[2].messages.prefix(second.count) == second[...])
 
         let types = h.logTypes(id)
-        for t in ["instruction", "plan", "plan_approved", "model_turn", "tool_call", "tool_result", "finished"] {
+        for t in ["instruction", "plan_turn", "plan", "plan_approved", "step_start", "model_turn", "tool_call", "tool_result",
+                  "step_done", "step_verified", "goal_check", "finished"] {
             #expect(types.contains(t), "log lacks \(t)")
         }
     }
@@ -81,23 +87,25 @@ import Testing
             func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput { AutopilotToolOutput(content: "ok") }
         }
         let probe = Probe()
-        let h = Harness(model: TestModel([Turns.plan(effects: [.outward]), Turns.call("verb_run"), Turns.finish()]), tools: [probe])
+        let h = Harness(model: TestModel([Turns.plan(effects: [.outward], toolsets: ["system"]), Turns.call("verb_run"), Turns.finish()]),
+                        tools: [probe])
         let id = await h.startApproved()
         await h.until("confirmation") { h.state(id) == .awaitingUser(.confirmation) }
         #expect(probe.onMain.count >= 3 && probe.onMain.allSatisfy { $0 })
         h.engine.stop(id)
     }
 
-    @Test func noActingToolBeforeAPlan() async {
+    /// The planner reads no untrusted content and has no tools; nothing acts before approval.
+    @Test func noActingToolBeforeTheApprovedPlan() async {
         let list = FakeTool("files_list")
-        let h = Harness(model: TestModel([Turns.call("files_list"), Turns.plan(), Turns.finish()]), tools: [list])
+        let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_list"), Turns.finish()]), tools: [list])
         let id = h.engine.submit(instruction: "x")
         await h.until("plan card") { h.state(id) == .awaitingStart }
         #expect(list.runs == 0)
-        let reply = toolResults(h.model.actRequests[1]).first
-        #expect(reply?["is_error"] == true)
-        #expect(resultText(reply ?? [:]).contains("plan_update"))
+        #expect(h.model.actRequests.count == 1 && h.model.actRequests[0].purpose == .plan)
+        #expect(h.model.actRequests[0].tools.isEmpty)
         h.engine.stop(id)
+        #expect(list.runs == 0)
     }
 
     @Test func revisingThePlanReplans() async {
@@ -107,7 +115,7 @@ import Testing
         h.engine.revisePlan(id, instruction: "move screenshots, but only PNGs")
         await h.until("second plan card") { h.state(id) == .awaitingStart && h.snapshot(id)?.plan?.steps.count == 2 }
         #expect(h.snapshot(id)?.instruction == "move screenshots, but only PNGs")
-        #expect(resultText(toolResults(h.model.actRequests[1])[0]).contains("only PNGs"))
+        #expect(h.model.planRequests[1].messages.first?["content"]?.stringValue?.contains("only PNGs") == true)
         h.engine.approvePlan(id)
         await h.until("done") { h.state(id) == .done(.succeeded) }
     }
@@ -118,7 +126,8 @@ import Testing
                                           Turns.plan(apps: ["com.apple.Notes"], tiers: [1])]), tools: [notes])
         let id = h.engine.submit(instruction: "make a note")
         await h.until("plan card") { h.state(id) == .awaitingStart }
-        #expect(resultText(toolResults(h.model.actRequests[1])[0]).contains("Re-plan it at tier 1"))
+        #expect(h.model.actRequests[1].messages.last?["content"]?.stringValue?.contains("Re-plan it on the native surface") == true)
+        #expect(h.model.actRequests[1].messages.count == 3)   // the same planning conversation
         #expect(h.snapshot(id)?.plan?.steps.first?.tier == .directAPI)
         h.engine.stop(id)
     }
@@ -127,7 +136,7 @@ import Testing
         let h = Harness(model: TestModel([Turns.plan(apps: Array(repeating: nil, count: 13)), Turns.plan()]))
         let id = h.engine.submit(instruction: "x")
         await h.until("plan card") { h.state(id) == .awaitingStart }
-        #expect(resultText(toolResults(h.model.actRequests[1])[0]).contains("at most 12"))
+        #expect(h.model.actRequests[1].messages.last?["content"]?.stringValue?.contains("at most 12") == true)
         h.engine.stop(id)
     }
 
@@ -200,10 +209,14 @@ import Testing
     }
 
     @Test func withoutScreenRecordingTierThreeIsAbsent() async {
-        let h = Harness(model: TestModel([Turns.plan(), Turns.finish()]), screenRecording: false)
-        let id = await h.startApproved()
+        let h = Harness(model: TestModel([Turns.plan(tiers: [3]), Turns.plan(tiers: [2]), Turns.finish()]), screenRecording: false)
+        let id = h.engine.submit(instruction: "x")
+        await h.until("plan card") { h.state(id) == .awaitingStart }
+        #expect(h.model.actRequests[0].messages[0]["content"]?.stringValue?.contains("vision: not available") == true)
+        #expect(h.model.actRequests[1].messages.last?["content"]?.stringValue?.contains("not available") == true)
+        h.engine.approvePlan(id)
         await h.until("done") { h.state(id)?.isFinished == true }
-        let names = h.model.actRequests[0].tools.compactMap { $0["name"]?.stringValue }
+        let names = h.model.stepRequests[0].tools.compactMap { $0["name"]?.stringValue }
         #expect(!names.contains("window_screenshot"))
         #expect(!names.contains("ax_press_at"))
         #expect(names.contains("ax_snapshot"))
@@ -211,7 +224,7 @@ import Testing
 }
 
 /// Stop (10A.4, 10A.7 item 3): `stopped` within 500 ms, no tool call afterwards.
-@MainActor @Suite struct StopTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct StopTests {
     func measureStop(_ h: Harness, _ id: TaskID) -> Duration {
         let clock = ContinuousClock()
         let start = clock.now
@@ -273,7 +286,8 @@ import Testing
         let draft = FakeTool("shortcuts_run", effect: .outward, preview: { input in
             ["Run the Shortcut: \(input["name"]?.stringValue ?? "")", "Input: \(input["input"]?.stringValue ?? "")"]
         })
-        let h = Harness(model: TestModel([Turns.plan(effects: [.outward]), Turns.call("shortcuts_run", ["name": "Post", "input": "Hello\nworld"])]),
+        let h = Harness(model: TestModel([Turns.plan(effects: [.outward], toolsets: ["system"]),
+                                          Turns.call("shortcuts_run", ["name": "Post", "input": "Hello\nworld"])]),
                         tools: [draft])
         let id = await h.startApproved()
         await h.until("confirmation") { h.state(id) == .awaitingUser(.confirmation) }
@@ -350,15 +364,25 @@ import Testing
     }
 }
 
+/// A busy actor for the budget tests: `files_list` with a new input each turn, `step_done`
+/// after ten calls, through a plan of twelve read steps (so no detector fires first).
+func busyActor(usage: Usage = Usage(inputTokens: 100, outputTokens: 20)) -> @Sendable (AutopilotModelRequest) -> AutopilotModelTurn {
+    { request in
+        let turn = (request.messages.count - 1) / 2
+        if turn == 10 { return Turns.doneTurn(usage: usage) }
+        return ScriptedAutopilotModel.toolTurn("files_list", ["n": .int(Int64(turn))], usage: usage)
+    }
+}
+
+let twelveReadSteps = Turns.plan(apps: Array(repeating: nil, count: 12), effects: Array(repeating: .read, count: 12))
+
 /// Budgets (10A.4, 10A.7 item 9).
-@MainActor @Suite struct BudgetTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct BudgetTests {
     /// The Settings pane writes the budgets under these exact names (QalmAutopilotUITests
     /// `theBudgetControlsWriteTheNamesTheEngineReads`); the engine must read the same ones.
     @Test func budgetsComeFromTheSharedSettingNames() async {
         let list = FakeTool("files_list")
-        let h = Harness(model: TestModel([Turns.plan()], whenExhausted: { _ in
-            ScriptedAutopilotModel.toolTurn("files_list", [:])
-        }), tools: [list])
+        let h = Harness(model: TestModel([twelveReadSteps], whenExhausted: busyActor()), tools: [list])
         h.settings.set(SettingKey<Int>("autopilot.budget.toolRounds", default: 0), 6)
         h.settings.set(SettingKey<Double>("autopilot.budget.activeSeconds", default: 0), 600)
         h.settings.set(SettingKey<Double>("autopilot.budget.taskUSD", default: 0), 2)
@@ -371,13 +395,11 @@ import Testing
         h.engine.stop(id)
     }
 
-    @Test func aLoopingModelPausesAtTwentyFiveRoundsAndCostMatchesUsage() async {
+    @Test func aBusyModelPausesAtTwentyFiveRoundsAndCostMatchesUsage() async {
         let list = FakeTool("files_list")
-        let model = TestModel([Turns.plan()], whenExhausted: { _ in
-            ScriptedAutopilotModel.toolTurn("files_list", [:], usage: Usage(inputTokens: 1000, outputTokens: 200,
-                                                                           cacheReadInputTokens: 5000, cacheCreationInputTokens: 300))
-        })
-        let h = Harness(model: model, tools: [list])
+        let usage = Usage(inputTokens: 1000, outputTokens: 200, cacheReadInputTokens: 5000, cacheCreationInputTokens: 300)
+        let h = Harness(model: TestModel([twelveReadSteps], whenExhausted: busyActor(usage: usage)), tools: [list])
+        h.settings.set(.autopilotTaskUSD, 5)
         let id = await h.startApproved()
         await h.until("budget pause") { h.state(id) == .awaitingUser(.budget) }
         let snap = h.snapshot(id)!
@@ -385,15 +407,14 @@ import Testing
         #expect(list.runs == 25)
         #expect(snap.pending?.prompt == "Continue for 10 more steps?")
 
-        // Cost = sum of usage x the price table, per model.
+        // Cost = sum of usage x the price table, per model: the plan, 25 calls and 2 step_done turns.
         let prices = AutopilotPriceTable.defaults
-        let act = h.model.actRequests.count
+        #expect(h.model.stepRequests.count == 27)
         let plan = prices.cost(of: Usage(inputTokens: 100, outputTokens: 20), model: "claude-opus-5-5")
-        let loop = prices.cost(of: Usage(inputTokens: 1000, outputTokens: 200, cacheReadInputTokens: 5000, cacheCreationInputTokens: 300),
-                               model: "claude-opus-5-5")
-        #expect(act == 26)
-        #expect(abs(snap.costUSD - (plan + 25 * loop)) < 1e-9)
-        #expect(snap.usage.inputTokens == 100 + 25 * 1000)
+        let turn = prices.cost(of: usage, model: "claude-opus-5-5")
+        #expect(abs(snap.costUSD - (plan + 27 * turn)) < 1e-9)
+        #expect(snap.usage.inputTokens == 100 + 27 * 1000)
+        #expect(h.model.verifyRequests.isEmpty)   // read steps without a post-condition need no verifier
 
         h.engine.answer(.choice("Continue"), for: id)
         await h.until("second pause") { h.state(id) == .awaitingUser(.budget) && h.snapshot(id)?.toolRounds == 35 }
@@ -404,12 +425,15 @@ import Testing
 
     @Test func costCeilingPauses() async {
         let list = FakeTool("files_list")
-        let h = Harness(model: TestModel([Turns.plan()], whenExhausted: { _ in
-            ScriptedAutopilotModel.toolTurn("files_list", [:], usage: Usage(inputTokens: 50_000, outputTokens: 2_000))
-        }), tools: [list])
+        let h = Harness(model: TestModel([twelveReadSteps], whenExhausted: busyActor(usage: Usage(inputTokens: 50_000, outputTokens: 2_000))),
+                        tools: [list])
         let id = await h.startApproved()
-        await h.until("budget") { h.state(id) == .awaitingUser(.budget) }
-        // Each round costs $0.24; the $0.50 ceiling is crossed after the third model turn.
+        // 30% of the $0.50 is spent before the first step is verified: burn without progress asks first.
+        await h.until("burn") { h.state(id) == .awaitingUser(.budget) }
+        #expect(h.snapshot(id)?.pending?.prompt == "Autopilot has not finished a step yet. Continue?")
+        h.engine.answer(.choice("Continue"), for: id)
+        await h.until("budget") { h.state(id) == .awaitingUser(.budget) && h.snapshot(id)?.pending?.prompt.hasPrefix("Continue for") == true }
+        // Each round costs $0.30; the $0.50 ceiling is crossed after the second model turn.
         #expect(h.snapshot(id)!.costUSD >= 0.5)
         #expect(h.snapshot(id)!.toolRounds < 25)
         #expect(h.snapshot(id)!.pending?.details.first?.contains("$0.50") == true)
