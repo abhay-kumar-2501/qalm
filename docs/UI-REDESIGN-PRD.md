@@ -1,6 +1,6 @@
 # qalm UI/UX redesign: product requirements
 
-Status: revision 3 (revision 2 answered the independent audit in `docs/UI-REDESIGN-AUDIT.md`; revision 3 adds the owner's product bar, section 1.5 and 2.4 to 2.7, and the audit re-check items N1 to N6; responses in Appendix A). For implementation on branch `claude/feat-ui-redesign`. Date: 2026-12-02.
+Status: revision 4. Revision 2 answered the design audit (`docs/UI-REDESIGN-AUDIT.md`); revision 3 added the owner's product bar and re-check items N1 to N6; revision 4 aligns with the independent product audit (`qalm-product-audit.md`, in the scratch workspace root): a default product of five visible tools, its glossary, onboarding and settings structure. **The owner has since decided** (2.8 is now the resolved table): the instruments suite stays but hides and restores in one step; a request to do something simply runs in the background; AI uses the user's own key, asked for at first use; the target is macOS 26 and later; the audit's other cuts stand. This branch owns product-audit roadmap items 4, 6, 7, 8, 14, 22 and 24, and deleting the v2 notice (11.7). Responses in Appendix A. For implementation on branch `claude/feat-ui-redesign`. Date: 2026-12-02.
 
 Scope: every user-facing surface of the qalm macOS menu bar app, one unified design system ("Lumen", token schema v1) that replaces both systems in the code today (`HUDTheme` and the `Native*` tokens), three built-in themes for the owner to choose between, a shared component kit, a new opt-in desktop element, and a shared render kit that produces PNGs of every surface.
 
@@ -43,10 +43,11 @@ The owner dislikes look 2, and nothing shows the owner liked look 1. So this red
 ### 1.3 Non-goals
 
 - No change to behaviour contracts: hotkey ids and defaults, verb ids, metric and activity ids, existing `settings.json` keys, `FeatureModule`/`CommandProvider`/`AppContext` shapes, key maps, isolation rules. New settings keys are additive only.
+- **Target OS: macOS 26 and later** (owner decision). There are no non-glass fallback designs; Reduce Transparency and Increase Contrast are the only opaque paths. Raising `Package.swift`'s platform to `.macOS(.v26)` is a one-line change made by engineer C in P0; existing `#available(macOS 26.0, *)` guards stay harmless and are removed in P10.
 - No new features except the desktop element, the Appearance settings, and what the first minute needs (starters in the empty bar, the "Ask Claude" capsule and its ranking rule, a three-step first run, fresh-install defaults). No new data collection, no network use.
 - No new dependencies, fonts, images, audio or resource bundles. All UI stays code; icons stay SF Symbols plus glyphs drawn in code.
 - No sound. No Xcode-only technology (no WidgetKit, app extensions, asset catalogs, Icon Composer).
-- No redesign of the wordmark, logo or app icon. No edits to Autopilot targets.
+- No redesign of the wordmark, logo or app icon. No edits to Autopilot targets, except one coordinated change to `Sources/QalmAutopilotUI/AutopilotCommandProvider.swift` for the request contract (5.5), made by or with the agreement of the Autopilot session.
 - No pixel-golden test suite (glass cannot be captured offscreen; see 10.5).
 
 ### 1.4 Principles
@@ -67,17 +68,20 @@ In order of priority (principle 0 is the owner's product bar and outranks the re
 
 **Owner check (the real test), P6.** Hand the reference Mac, with a fresh qalm install, to someone who is not technical and say nothing. Pass if, within 60 seconds and without help, they (1) open qalm, (2) do one useful thing (open an app, find a file, or ask a question and get an answer), and (3) can say in a sentence what qalm is for. Repeat with two people. Any place they hesitate is logged and fixed before sign-off.
 
+Target, from the product audit: median time from first launch to the first accepted paste, fix or answer under 60 seconds.
+
 **Agent gates (automated proxies, always on):**
 
 | Test | Asserts |
 |---|---|
 | `FirstRunTests.defaultsMatchTheTable` | A fresh settings store enables exactly the default-on set in 2.6 and nothing else |
-| `FirstRunTests.onboardingIsThreeStepsEachSkippable` | First run has at most 3 steps; every step has a working "Not now"; no step requires a permission or a key |
-| `FirstRunTests.emptyBarShowsStarters` | With no usage history, the bar's empty state shows the six starter rows in 2.5, with "Ask Claude" first |
-| `FirstRunTests.everySurfaceIsReachableFromTheBar` | Every surface id in 2.5's table has a command registered under its plain name |
+| `FirstRunTests.onboardingIsThreeScreensWithNoPrompts` | First run has exactly 3 screens; none requests a permission, a key or a setting other than "Open at login"; each can be closed |
+| `FirstRunTests.emptyBarShowsStarters` | With no usage history, the bar's empty state shows the starter rows in 2.5 |
+| `FirstRunTests.visibleToolsAreReachableFromTheBar` | Each of the five visible tools (2.6) has a row under its plain name; nothing marked hidden in 2.6 appears in the bar on a fresh install |
+| `PermissionCardTests.neverAtLaunchNeverTwo` | No permission is requested at launch; a first-use card (5.4) names one permission, one sentence and one button; two cards are never shown at once |
 | `PlainLanguageTests.noJargonInStrings` | No string in `QStrings` contains a word on the banned list `Tests/QalmCoreTests/JargonList.txt` (initially: telemetry, readout, HUD, cockpit, probe, frecency, provider, daemon, payload, instrument, inspector, annunciator, quiet panel, tier, verb) |
 | `PlainLanguageTests.namesMatchTheTable` | Every user-visible feature name equals the "Name in the UI" column of 2.7 |
-| `SettingsDisclosureTests.advancedIsCollapsed` | On a fresh install the Settings sidebar shows the "Advanced" group collapsed, and no advanced pane is reachable in fewer than two clicks |
+| `SettingsDisclosureTests.fourPanesPlusAdvanced` | On a fresh install the Settings sidebar shows exactly General, Shortcut, Privacy & permissions, Tasks, and a collapsed Advanced group |
 
 ---
 
@@ -114,88 +118,135 @@ Every surface in section 5 names one of these jobs. A surface with no job is not
 - J4 and J9 are trust jobs: the surface must always show what is happening, what it will do next, what it cost, and how to stop it.
 - J8 is a study job: density is welcome, but every number needs its unit, source and age within one step.
 
-### 2.4 Each job against the bar (broad, real)
+### 2.4 The default product: five visible tools
 
-| Job | Broad? | Real problem? | Consequence |
-|---|---|---|---|
-| J1 Launch and find, J3 Paste again, J4 Ask, J6 Adjust, J7 Keep time | Yes: most Mac users, daily | Yes | On by default; reachable from the bar in the first minute |
-| J2 Arrange windows | Yes | Yes | On by default; needs one permission, asked the first time it is used |
-| J5 Glance (notch alerts) | Yes on notch Macs | Yes: feedback you would otherwise miss | On by default; menu bar stats are off by default (a taste, not a need) |
-| J8 Understand ("Mac health") | Fairly: "why is my Mac hot or slow" is common, the detail is not | Yes for the overview | Overview on and reachable; the 12 detail pages and the table are behind "More detail" |
-| J10 Capture text or colour | Yes for text, narrower for colour | Yes | On, reached from the bar; no shortcut assigned by default |
-| J9 Delegate, J11 Automate | Narrower today; the premier bar depends on J9 being ready for ordinary users | Yes | Off until set up; one plain setup screen; owned by the Autopilot session for J9 |
-| J12 Weigh | No: a curiosity | No | Hidden: off by default, under Settings > Advanced; no row in the bar until switched on |
-| J13 Set up and trust | Yes | Yes | Three-step first run; everything else asked at the moment it is needed |
+The product audit's verdict is that qalm fails "simple" today (7 onboarding steps, 15 settings panes, 21 shortcuts, about 88 settings keys) and that the default product should be five tools. This PRD adopts that as the target for a new user. The sentence: **"Press one key and tell your Mac what you need. qalm finds it, answers it, or does it in the background, and shows you what it did."**
+
+| # | Visible tool (name in the UI) | Jobs | Surface | In this branch |
+|---|---|---|---|---|
+| 1 | The bar (no name; "Open qalm") | J1 find and launch, quick answers, J4 ask, J9 start a task, J6 and J7 as typed commands | 5.5 | Full |
+| 2 | Clipboard | J3 | 5.8 | Full |
+| 3 | Fix my text | J4 on selected text | 5.10 | Full |
+| 4 | The notch status light | J5: task status, "needs you", timer, charging | 5.3 | Full |
+| 5 | Background tasks | J9 | 5.14, 5.15 | Specified here; built by the session that owns `Sources/QalmAutopilot*` |
+
+Everything else is either reached as a row in the bar, or hidden for new users (2.6). Nothing is deleted in this branch: hiding means fresh-install defaults and visibility only.
 
 ### 2.5 One entry point
 
-**Decision: the bar.** One shortcut, Control-Option-Space (unchanged), opens one surface, and the menu bar icon's first item opens the same surface. In UI copy it has no feature name: the menu says "Open qalm", the field says "Ask anything, or search your Mac". Everything qalm does is reachable by typing a plain word there; no other shortcut needs to be learned (the others remain for people who want them, listed in "Shortcuts").
+**Decision: the bar.** One field with the placeholder **"Search, ask, or tell me what to do"**.
 
-**Ask is front and centre.**
-- The field's placeholder invites a question.
-- The footer band always carries an "Ask Claude" capsule, which runs the existing ask row for the current text (no new key; it is the existing fallback row's action, also reachable by arrow and Return).
-- When the text reads as a sentence (four or more words, or ends with a question mark) the ask row is the top hit; otherwise it stays the last row, as today. This is a ranking rule inside the existing sections, not a new key or section.
-- With no Claude key, the ask row opens a one-screen plain setup ("Connect Claude") instead of an error.
+- **Ways in, all the same bar:** the shortcut (Control-Option-Space, unchanged default; first run offers "Change"); a click on the menu bar icon (5.1); an "Open qalm" chip on the idle notch panel (5.3).
+- **What typing does:**
+  - A name shows apps and files, as now.
+  - A question shows an **Answer** row as the top hit. Return shows the answer in the bar's detail plate, with "Continue in chat" (5.5).
+  - An instruction ("tidy the screenshots on my Desktop") is not a separate choice. The same top row carries it; Return hands it to the background-task engine, the bar says so in one short line and closes, the user keeps working, and progress shows at the notch (5.5, 5.3). qalm never takes focus to do it. There is no "Do this in the background" row and no mode to pick.
+  - A command word runs the thing directly: "timer 20", "keep awake 1 hour", "mute", "dark mode", "copy text from screen".
+- **Text selected in another app** (product audit item 14): if Accessibility is already granted, the bar reads the selection after it has appeared (existing `SelectionReader`, existing 150 ms budget, never delaying the field) and shows it as a context chip with the four Fix my text actions as the first rows. Without the permission nothing is read and nothing is asked.
+- **One shortcut taught.** Clipboard keeps its own (Control-Option-V). Every other shortcut still exists and is listed under Settings > Shortcut, but none is taught, and for a new user only the window halves and maximise keys stay bound (D5).
 
-**Starters.** Until there is usage history, the empty bar shows six starter rows instead of an empty Suggestions list; they double as the map of the product. They are replaced by real suggestions as history builds (still five rows plus the top hit).
+**Starters** (product audit item 15). Until there is usage history, the empty bar shows starter rows, written as things to do, not feature names:
 
-| Starter row (also the word to type) | Opens | Section |
+| Starter | Runs | Source |
 |---|---|---|
-| Ask Claude | Claude chat | 5.9 |
-| Clipboard history | Clipboard | 5.8 |
-| Arrange windows | Window picker | 5.6 |
-| Sound and display | Quick controls | 5.7 |
-| Set a timer | Timers and schedule | 5.11 |
-| Mac health | Mac health overview | 5.13 |
+| Paste something I copied earlier | Clipboard | This branch |
+| Fix the grammar in a sentence | Fix my text, on sample text if nothing is selected | This branch |
+| Set a timer for 20 minutes | Timer command; shown at the notch | This branch |
+| Keep my Mac awake for an hour | Keep-awake command | This branch |
+| Why is my Mac warm? | The Mac health answer in the bar (5.13) | This branch |
+| Tidy the screenshots on my Desktop, and the other starter tasks | Runs in the background (5.5); anything that sends, buys or deletes still asks at the notch | Task suggestions come from the Autopilot provider when its session ships them; the bar shows whatever suggestions providers return, at most eight |
 
-**Every other surface, from the bar:** selection actions ("Improve selected text"), switch windows ("Switch windows"), grab text from screen and pick a colour (5.16), Autopilot ("Autopilot ..."), scale ("Scale", only when switched on), shortcuts list ("Shortcuts"), Settings ("Settings"), the day ring ("Day ring" opens its Settings pane). Passive surfaces (notch alerts, menu bar stats, notices, the day ring) are not opened; they are switched on or off in Settings, which the bar opens.
+With a calendar connected, the empty bar's first line is "Next: 3 pm, Design review" (the whole value of the Schedule tab in one line).
 
-### 2.6 What a new user gets (fresh installs only; existing users keep their settings; no settings key is renamed)
+### 2.6 What a new user sees (fresh installs only; existing users keep their settings; no key is renamed)
 
-| Feature (name in the UI) | Default | Why |
+| Feature | New-user state | Decision |
 |---|---|---|
-| The bar: apps, files, calculator and conversions, ask Claude | On | The entry point |
-| Clipboard history | On | Broad, daily |
-| Window arranging and switching | On; Accessibility permission asked on first use | Broad, daily |
-| Sound and display controls | On | Broad |
-| Timers and schedule | On; Calendar access asked only when Schedule is opened | Broad |
-| Notch alerts | On (notch Macs); off on Macs without a notch | Passive and useful; a floating pill on other Macs is a taste |
-| Grab text, pick colour, snippets | On, no default shortcut | Reached from the bar |
-| Mac health | On (costs nothing until opened) | Reached from the bar |
-| Claude | On; works after "Connect Claude" | Central to the bar |
-| Menu bar stats | Off | Optional glance; adds menu bar clutter |
-| Day ring on the desktop | Off | Optional; see 6.12 |
-| Autopilot | Off until its setup is completed | Needs consent and a key |
-| Automations | Off; under Advanced | Narrow |
-| Extra sensors, Scale | Off; under Advanced | Narrow; Scale is a curiosity |
-| Diagnostics | Debug builds only | Not for users |
+| The bar: apps, files, calculator, units, dates, time zones, answers, requests that run in the background | On | D6, owner 2 |
+| Clipboard | On, simplified default view (5.8) | D9 |
+| Fix my text | On | |
+| Notch status light | On: task status, "needs you", timer, charging. Volume, brightness and now playing off | D7 |
+| Background tasks | On; started from the bar; a Claude key is asked for at first use | Owner 2, 3 |
+| Copy text from screen | On, as a bar command | |
+| Window halves and maximise keys | On; other window keys unbound; picker, saved layouts and switcher not shown | D5 |
+| Timers, keep awake, sound output, mute, dark mode, lock, sleep | Typed commands in the bar; no panel shown | D3, D4 |
+| Mac health answer | On, in the bar | Roadmap 22 |
+| **Instruments** (Mac health dashboard, menu bar stats, extra sensors, scale) | **Hidden**, restored in one step ("Show instruments", 2.9) | Owner 1 |
+| Day ring | Off; Advanced | 6.12 |
+| Display dimming; stopwatch and focus sessions; emoji grid, quicklinks, scripts, live queries, snippets, colour picker; automation rules editor; shortcut cheat sheet | Off and not shown; still present in the build and switchable under Advanced | D3, D4, D8, D10, D11, D12 |
+| The "what changed" notice | Deleted (`Sources/qalm/V2Notice.swift`); there are no v1 users | D12, roadmap 23 |
+| Diagnostics | Debug builds only | |
 
-Progressive disclosure, everywhere: each Settings pane shows at most six controls; the rest sit under a "More options" disclosure. Advanced search operators, per-kind notch switches, budgets, price tables, sampling rates and thresholds are all under "More options" or the Advanced group.
+All of these states live in one file, `Sources/qalm/FreshInstallDefaults.swift` (engineer C), applied once when no `settings.json` exists. Apart from the v2 notice, nothing is removed from the code.
 
-### 2.7 Plain names (UI copy only; code names, target names, hotkey ids and settings keys do not change)
+**Progressive disclosure:** Settings is four panes plus Advanced (5.18); each pane shows at most six controls with the rest under "More options"; model choice, budgets, price tables, token and cost clocks, sampling rates and thresholds are Advanced only; the bar's footer advertises at most three actions.
 
-| Code or spec name | Name in the UI | Note |
+### 2.7 Plain names (UI copy only; code names, targets, hotkey ids and settings keys do not change)
+
+| Code or spec name | Say instead | Note |
 |---|---|---|
-| Command bar, launcher | no name; "Open qalm", "the bar" in help text | |
-| Telemetry, dashboard | Mac health | Pages: Overview, Battery and power, Temperature, Processor, Memory, Storage, Network, Accessories, Display, Sound, Keyboard and trackpad, System, Security |
-| Instruments / Table (view modes) | Cards / List | |
-| Inspector | Details | "Source, rate, age" become "Where this comes from", "Updated" |
-| Menu bar readout | Menu bar stats | "Pinned metrics" become "pinned stats" |
-| The Island | Notch alerts | In sentences: "shown at the notch" |
-| Control, quick controls | Sound and display | The system tile row keeps its plain verbs |
-| Plan & time | Timers and schedule | |
-| Capture, OCR | Grab text from screen; Pick a colour | |
-| Snap picker; switcher; snap ghost | Arrange windows; Switch windows; (the ghost has no name) | |
-| Selection popover | Improve selected text | |
-| Desktop element, day lens | Day ring | |
-| Sensors, undocumented sensors | Extra sensors | Under Advanced, with the existing honest description |
+| Command bar, launcher | No name: "Open qalm" | Placeholder "Search, ask, or tell me what to do" |
+| Ask Claude row | "Answer" | "Continue in chat" opens the chat panel |
+| Selection popover, selection actions | "Fix my text" | Actions: Fix grammar, Rewrite, Summarise, Explain |
+| Autopilot | "Tasks" (in Settings and receipts); in the bar it has no name, the request just runs | Whether the word "Autopilot" appears anywhere is the one open naming question (D14) |
+| Plan card | "Here is what I will do" | |
+| Grant | "Always allow this" | |
+| Autonomy level | "How often to ask me" | Three plain choices; the rest under Advanced |
+| Hand-off | "Your turn" | Sign in, pay, solve the puzzle |
+| Outward or destructive action | "Send", "Delete", "Buy": name the thing | |
+| Dry run | "Show me first" | |
+| Telemetry, instruments, readout, dashboard | "Mac health" | Menu bar readout: "Menu bar stats" |
+| Inspector; Instruments / Table | "Details"; "Cards / List" | Only if the dashboard stays (D1) |
+| The Island | Not named in first run; "at the notch" in sentences; "Notch" in Settings | |
+| Control, quick controls | "Sound and display" | Only if the panel stays (D3) |
+| Plan & time | "Timers" | |
+| Capture, OCR | "Copy text from screen" | |
+| "Accessibility permission needed..." | "Turn on pasting and window control" | |
+| Desktop element, day lens | "Day ring" | |
 | Themes `ion`, `sage`, `system` | Violet, Sage, Match macOS | |
-| SoC temperature; memory pressure; P-cores, E-cores | Chip temperature; Memory in use; Performance cores, Efficiency cores | Original terms stay available in Details |
-| API key | "Claude key" on the Connect Claude screen, with one sentence on where to get it | |
-| Autopilot quiet panels, grant sheet | no name in the UI: "Autopilot needs your OK", "Allow access" | Owned by the Autopilot session |
-| Tokens (usage) | shown as cost first; token counts under "More" | |
+| SoC temperature; memory pressure | Chip temperature; Memory in use | Original terms stay in Details |
+| API key | "Claude key", with one sentence on where to get one | Asked for by one card when a feature first needs it (5.4); never in first run |
+| Telemetry + readout + sensors + scale, as a group | "Instruments" | "Hide instruments", "Show instruments" (2.9) |
+| Verbs, tiers, taint, rule of two, quarantined reader, tokens | Never shown (token counts under "More" at most) | |
 
-Sections 4 to 6 keep code names for precision; wherever a wireframe shows a label, read it through this table.
+**Rules for all copy:** say what happens, not how; one sentence per card; no feature names in the first run; every error ends with what the user can do next. Sections 4 to 6 keep code names for precision; read wireframe labels through this table.
+
+### 2.8 Decisions (resolved by the owner, 2026-12-02)
+
+Owner decisions 1 to 4 were given directly; "the audit's other cuts stand" resolves the rest. Fresh installs only, unless noted.
+
+| # | Question | Resolution | What this branch does |
+|---|---|---|---|
+| D1 | Instruments suite (Mac health dashboard, menu bar stats, extra sensors) | **Stays.** One step to hide, one step to restore, state and data preserved (owner 1). Hidden by default for a new user | 2.9; `instruments.hidden`; P4c overview restyle back in scope; Mac health answer in the bar (P4h) |
+| D2 | Scale | Part of Instruments: hidden and restored with them; off until switched on | 2.9 |
+| D3 | Sound and display panel; display dimming | Audit stands: actions are bar rows; the panel is not shown; dimming off | Bar rows restyled and simplified (P4a, P4i); panel re-layout **H2 stays held and is not built** unless the owner reverses this |
+| D4 | Timers panel, stopwatch, focus sessions, schedule tab | Audit stands: "timer 20" and the notch; "Next:" line in the empty bar; panel not shown | P4i; panel keeps the shared skin only |
+| D5 | Window keys | Audit stands: halves and maximise bound; other keys unbound; picker, layouts and switcher not shown | Fresh-install bindings in `FreshInstallDefaults.swift`; ghost restyled; no picker or switcher re-layout |
+| D6 | Chat merged into the bar | Audit stands: the answer appears in the bar; chat is "Continue in chat" | Answer plate (P4a, P4b); chat panel restyled as the continuation, last part of P4b; its own shortcut unbound for new users |
+| D7 | Notch defaults | Audit stands: task status, needs you, timer, charging on; volume, brightness, now playing off | `island.kind.*` fresh-install defaults; design covers all kinds |
+| D8 | Emoji grid, quicklinks, scripts and script panels, live queries, snippets | Audit stands: off and not shown | Defaults only; no dedicated design work |
+| D9 | Clipboard default view | Audit stands: operators, edit and zoom modes, single-key shortcuts leave the default view (still working, under "More") | P4e |
+| D10 | Colour picker | Audit stands: not shown | Default only |
+| D11 | Automation rules editor | Audit stands: off, Advanced only | Default only |
+| D12 | Cheat sheet; "what changed" notice | Cheat sheet under Advanced; notice **deleted** | `V2Notice.swift` and its trigger removed in P3 (the one code deletion in this branch) |
+| D13 | Menu bar icon click | Audit stands: a click opens the bar; secondary click opens the menu | 5.1, P3 |
+| D15 | AI access | **API key for now** (owner 3): one clear "add your key" step when a feature first needs it; no account, no keyless tier | First-use key card (5.4); not in first run |
+| D16 | Target OS | **macOS 26 and later** (owner 4); no fallback designs | 1.3, 3.5; one-line `Package.swift` change in P0 |
+| D17 | "Do this in the background" row | **No separate row or choice** (owner 2): a request runs in the background, the bar acknowledges and closes, progress at the notch | 5.5 acknowledgement, 5.3 progress, the `QalmCore` contract |
+
+Still open, not blocking: **D14**, whether the word "Autopilot" appears to users at all. This branch's strings say "Tasks" behind one `QStrings` constant.
+
+### 2.9 Hiding and restoring Instruments (owner decision 1)
+
+"Instruments" is the group name for four existing features: the Mac health dashboard (`telemetry`), menu bar stats (the readout), extra sensors (`sensors`) and the scale (`scale`).
+
+- **One key.** `instruments.hidden` (Bool, new, additive). When absent: `false` for an existing install, `true` for a fresh one (set by `FreshInstallDefaults.swift`). Why hidden by default: the product audit found this the largest module with the smallest audience, and a new user who meets 13 pages of readings in the first minute fails the simplicity bar; one typed phrase brings it all back, so nothing is lost by starting quiet.
+- **What hiding does.** The shell stops the four features through the existing `FeatureRunner` (so they cost nothing), removes the menu bar stats item, hides their Settings panes and their rows in the bar. It changes no other key: each feature's own `feature.<id>.enabled`, pinned stats, window frames, sensor history, scale calibration and thresholds are untouched on disk.
+- **What restoring does.** Sets the key to false and restarts exactly the features whose own switches were on, with their windows, pins and history as they were. Nothing is re-asked.
+- **Hide, one step, from three places:** the bar ("Hide instruments"); the "More" menu in the Mac health window's header band, the scale panel's header and the menu bar stats menu; Settings > Advanced > Instruments. After hiding, a notice says "Instruments hidden. Type "Show instruments" to bring them back." with Undo.
+- **Restore, one step, from two places:** the bar ("Show instruments"; also offered as the row when someone types "Mac health", "telemetry", "sensors", "scale" or "stats" while hidden) and Settings > Advanced, where a single "Show instruments" switch is the first row. Restoring opens the Mac health overview once, so the user sees that it worked.
+- **Not affected by hiding:** the Mac health answer in the bar (5.13), which reads only documented readings on demand, and the notch's charging and timer activities.
+- **Tests:** `InstrumentsVisibilityTests`: `hideStopsAllFourAndWritesOneKey`, `restoreBringsBackExactlyWhatWasOn`, `dataSurvivesHideAndRestore` (pins, frame, history file, calibration unchanged byte for byte), `freshInstallIsHiddenExistingInstallIsNot`, `showRowAppearsForInstrumentWordsWhileHidden`.
 
 ---
 
@@ -368,7 +419,7 @@ Rules:
 
 | Layer | What | Material | Carries |
 |---|---|---|---|
-| G0 Frame | The whole panel | macOS 26: `NSGlassEffectView` style `.regular`, corner radius `frame`. macOS 15: `NSVisualEffectView` `.hudWindow` (dark) / `.popover` (light), behind-window | Everything |
+| G0 Frame | The whole panel | `NSGlassEffectView` style `.regular`, corner radius `frame`. | Everything |
 | Bands | Header and footer regions of G0, left clear | No scrim; a `hairline` separates band from body | Glass controls (G1), vibrant text |
 | G1 Glass controls | Capsules placed directly on a band: glass buttons, the segmented pill and its track, the prompt bar, tile groups | SwiftUI `glassEffect` / `.buttonStyle(.glass)`, all controls of one band inside one `GlassEffectContainer` | A control's own label |
 | Body | The region between the bands | `body` scrim drawn above G0 | Token text, plates, wells |
@@ -379,7 +430,7 @@ Rules:
 
 Small module panels (quick controls, notices) have no header band: plates sit on a full-height body; their footer band carries the hints or tile group.
 
-`GlassBackground.make` (AppKit wrapper) gains parameters: `shape` (rounded rect radius or circle), `bodyScrim` (colour, opacity, insets for the bands) and `fallbackMaterial`. Listed as an API change in P3.
+`GlassBackground.make` (AppKit wrapper) gains parameters: `shape` (rounded rect radius or circle) and `bodyScrim` (colour, opacity, insets for the bands). Listed as an API change in P3.
 
 Accessibility substitutions (single switch `QRendering.opaque`):
 
@@ -538,7 +589,7 @@ Each component is specified as: purpose (the job), anatomy, states, sizes, motio
 
 #### 4.5 QButton
 - **Purpose:** an action. One component, five styles.
-- **Styles:** `primary` (accent fill, `onAccent` text; at most one per view), `secondary` (`plateSolid` fill, hairline), `quiet` (text only, hover wash), `destructive` (`warning` text; the fill appears only in a confirmation), `glass` and `glassProminent` (only directly on a clear band, inside that band's `GlassEffectContainer`: depth 1 in 3.5; `.buttonStyle(.glass)` / `.glassProminent` on macOS 26, `secondary` / `primary` look before).
+- **Styles:** `primary` (accent fill, `onAccent` text; at most one per view), `secondary` (`plateSolid` fill, hairline), `quiet` (text only, hover wash), `destructive` (`warning` text; the fill appears only in a confirmation), `glass` and `glassProminent` (only directly on a clear band, inside that band's `GlassEffectContainer`: depth 1 in 3.5; `.buttonStyle(.glass)` / `.glassProminent`).
 - **Anatomy:** optional symbol, label (`body` medium), optional trailing keycap.
 - **States:** rest, hover, pressed (`press`), focused (2 pt accent ring, offset 2), disabled, busy (label stays, a beam runs along the bottom edge; never a spinner).
 - **Sizes:** small 22, regular 28, large 36; radius `control`; capsule variant for chip-like actions.
@@ -760,7 +811,7 @@ Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the 
 ┌──────────────────────────────────────────┐
 │  Open qalm                      ⌃⌥Space  │  the entry point, always first
 ├──────────────────────────────────────────┤
-│  ▲ Let qalm arrange windows...           │  only when true (permission missing)
+│  ▲ Turn on pasting and window control... │  only after a feature needed it and was refused
 │  ▲ 2 shortcuts need attention...         │  only when true
 ├──────────────────────────────────────────┤
 │  Shortcuts...                            │
@@ -771,6 +822,7 @@ Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the 
 
 - **Hierarchy:** one obvious action. Attention rows are the only coloured rows (symbol in `caution`) and are written as what to do, not what is wrong.
 - **Interactions:** standard menu behaviour. Feature-contributed items (the existing `menuItems()` seam) appear between the first and second separators and are kept to one line each.
+- **Click behaviour (D13, resolved):** a click opens the bar. A secondary click or Control-click opens the menu below. When something needs attention (the caution dot), the bar opens with that item as a card at the top of its body. The menu is never blocked or replaced by a custom window; it is the native menu on the secondary click.
 - **Cut against the bar:** the list of every tool with its shortcut (the bar's starters do this better, 2.5) and the pinned-stats header row (it repeated the menu bar stats and the notch).
 - **Changes vs today:** the icon becomes the brand mark drawn in code as a template image instead of `smallcircle.filled.circle`; "Open Command Bar" becomes "Open qalm"; warnings are plain sentences. The DEBUG "Diagnostics" item stays in debug builds.
 
@@ -782,6 +834,8 @@ Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the 
 - **Changes vs today:** colours come from Lumen instead of `HUDFont`/`HUDColor`; units are de-emphasised. No behaviour change, no new timers.
 
 ### 5.3 The Island [Full]
+
+- **Role (product audit):** first of all the status light for background tasks and the place "needs you" appears; then timer and charging. It does not chase notch-app feature parity. For a new user only those kinds are on (D7); the design below still covers every kind for users who switch them on. The idle expanded panel gains one action chip, "Open qalm" (2.5).
 
 - **Job:** J5 and J7: transient system feedback (volume, brightness, power, privacy, timers, agent progress) at the notch, and a pinned-metrics peek on hover.
 - **Layout:** geometry, modes, dwell times, hit-testing and window behaviour are unchanged (`IslandConstants`). Only the content design changes. Expanded (420 wide, 130 to 170 high):
@@ -801,6 +855,24 @@ Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the 
 - **Hierarchy:** one activity at a time (arbiter unchanged); value first, cause second, actions last.
 - **Interactions:** unchanged (hover 0.1 s or click to expand, click pins, 20 s timeout, at most 3 actions).
 - **States:** agent activities (Claude, Autopilot) show a `QStatusPill` and a determinate beam when the step count is known; "needs you" emits two sparks once. Timer activity shows an inline 16 pt `QRing` and a countdown numeral on the 1 Hz clock, only while expanded or peeking. Idle expanded: pinned metrics as up to 3 `QNumeral` M.
+- **Background task progress (owner decision 2; the visible half of the request contract in 5.5).** Posted through the existing `ActivityPosting` seam with the existing `autopilot` activity kind; this branch draws it, the engine supplies the payload (title, step index and count when known, state, optional receipt line and undo token).
+
+```
+ peek (wings)        ◔  2 of 5                         left: task glyph   right: step count, or elapsed "0:42" when the count is unknown
+ expanded            Tidying your screenshots          ( Working 0:42 )   title in plain words; status pill
+                     Moving 42 files to Pictures                          current step, one line
+                     ━━━━━━━━━━━━━━━━━━━──────────────                    determinate beam (glowing); one sweep then steady when the count is unknown
+                     ( Stop )  ( Details )                                Details opens the task's own view (other session)
+ needs you           Tidying your screenshots          ( Needs you )      two sparks once; stays until answered, never takes focus
+                     Delete 3 duplicates?
+                     ( Allow )  ( Skip )  ( Show )
+ done                Moved 42 screenshots into 3 folders                  receipt line; dwell 8 s
+                     ( Undo )  ( Details )
+ failed              Could not finish: Pictures is read-only              what happened and what to do next
+                     ( Try again )  ( Details )
+```
+
+  A second running task shows as a count badge on the left wing ("2"); expanding lists up to three, newest first (existing tray rows). Stop is always the first chip while anything runs.
 - **Changes vs today:** dark Lumen tokens replace `HUDTheme` (still pure black, no glass); typeset numerals with units; chips replace the grey rounded buttons; level strip becomes the beam; breathing glyph removed.
 
 ### 5.4 Notices and confirmations [Full for notices; alerts unchanged]
@@ -818,12 +890,42 @@ Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the 
 
 - **Interactions:** Tab reaches buttons when the notice is clicked; never becomes key by itself. When the Island is on, notices route to the Island as today.
 - **Confirmations:** `ConfirmationPresenter` stays a system `NSAlert` at `.modalPanel` that activates and then re-activates the previous app (unchanged; a system alert is the right, familiar tool for a rare irreversible choice). Agent approvals inside Claude and Autopilot use `QApprovalCard` instead and never activate qalm.
-- **Changes vs today:** one card component, voice rules applied (one sentence plus what to do).
+- **First-use permission card (product audit item 7).** A `QNotice` variant shown at the moment an action first needs a permission, never at launch, never two at once: one sentence saying why, one button that opens the right System Settings pane, and "Not now". The action continues by itself once the permission is granted.
+
+| Permission | Asked when | The sentence |
+|---|---|---|
+| Accessibility | First paste from Clipboard, first "Replace" in Fix my text, first window key | "To paste into the app you are using, macOS needs you to allow qalm under Accessibility. qalm uses it only when you ask for something." |
+| Screen Recording | First "Copy text from screen" | "To read text from the screen, allow qalm to see it. It looks only when you ask." |
+| Calendar | First time the "Next:" line or a calendar task is wanted | "To show your next event, allow qalm to use Calendar." |
+| Claude key | First answer, Fix my text or background task | "This uses Claude. Add your Claude key to turn it on." One field, one "Where do I get a key?" link, one "Add" button; the action that needed it continues by itself. The key goes to the Keychain as today |
+
+  Automation, Reminders, Contacts and folder access are asked by Background tasks at first use, in the same card style (other session).
+- **Changes vs today:** one card component, voice rules applied (one sentence plus what to do); permissions move out of first run to first use.
 
 ### 5.5 Command bar [Full]
 
 - **Job:** J1, and the one entry point for everything (2.5). Must feel instant, look unmistakably new, and make sense to someone who has never seen it.
-- **First-minute content:** placeholder "Ask anything, or search your Mac"; with no history the body shows the six starters of 2.5 (first row "Ask Claude" as the top hit); the footer band shows at most three capsules: the primary action, "Ask Claude", and "More ⌘K". Advanced keys (section jumps, Command-1 to 9, paste-into-app) work as today but are not advertised here; they are in "Shortcuts".
+- **First-minute content:** placeholder "Search, ask, or tell me what to do"; with no history the body shows the starters of 2.5; the footer band shows at most three capsules: the primary action, "Answer", and "More ⌘K". Advanced keys work as today but are not advertised.
+- **One row for a sentence (owner decision 2).** When the text reads as a sentence (four or more words, or ends with a question mark, or starts with a verb the engine recognises), the top hit is the request itself, drawn as the hero plate with the user's words and one capsule, "Go ↩". There is no second row offering to do it in the background and nothing to choose. On Return the bar asks the registered handler what the request is and shows one of two states:
+  - **Answer** (a question): the reply streams into the detail plate, as below.
+  - **Acknowledgement** (something to do): the body collapses to a single plate with one plain line and a check that draws once, for example "On it. Tidying your screenshots; watch the notch." The bar then closes by itself after 1.2 s, or at once on any key or click. Focus returns to the app the user was in, exactly as when the bar is dismissed today; qalm takes focus at no point. While the handler is deciding (normally well under a second) the field band shows the beam; if it takes longer than 2 s the bar acknowledges with "On it." and closes anyway, and the notch carries the rest.
+  - If a task cannot start: the plate says why and what to do ("Add your Claude key to run tasks", with the key card of 5.4), and the bar stays open.
+- **The contract (in `QalmCore`, the only thing this branch needs from the task engine):**
+
+```swift
+public enum RequestOutcome: Sendable {
+    case answer                      // the bar streams an answer in its detail plate
+    case started(summary: String)    // one plain line for the acknowledgement; progress follows through ActivityPosting
+    case unavailable(reason: String, fix: RequestFix?)
+}
+@MainActor public protocol RequestHandling: AnyObject {      // RequestAPI.version = 1; additive property on AppContext, default nil
+    func handle(_ text: String, context: [RequestContextItem]) async -> RequestOutcome
+}
+```
+
+  With no handler registered (tasks not set up, or that feature off) every sentence is an Answer. Registering the handler is the one coordinated change in `Sources/QalmAutopilotUI/AutopilotCommandProvider.swift`: it stops offering its own row and registers a `RequestHandling` instead. That edit is made by, or with the agreement of, the Autopilot session; nothing else under `QalmAutopilot*` is touched.
+- **Answer in the bar (D6):** an answer streams into the detail plate (same markdown, code block and tool chip parts as the chat, 5.9), with a beam on the plate's top edge while it arrives and one capsule, "Continue in chat". One flag, `claude.answerInBar` (new, additive, default on), switches back to opening the chat panel.
+- **Context chips (roadmap 14).** What the user is looking at rides along with the request as chips at the field's leading edge, each removable with Backspace and each passed to the handler marked as untrusted content: **selected text** ("Selected text, 312 characters"; read as in 2.5; when present the four Fix my text rows lead the list), **files selected in Finder** ("3 files"; only when Finder is the app in front and the read needs no new permission), and **the front window's text** (offered as a suggestion row "Use this window", never attached silently). Selected text is built first; the other two follow in the same phase and are the first things cut.
 - **Geometry (changes `CommandBarLayout`; its tests are updated in the same PR):**
 
 | Constant | Today | New |
@@ -854,7 +956,7 @@ Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the 
 │  ▤  Budget 2027.numbers    ~/Documents    │                           │ │
 │                                           └───────────────────────────┘ │
 ░──────────────────────────────────────────────────────────────────────────░
-░   Calendar                        ( Open ↩ ) ( Ask Claude ) ( More ⌘K )  ░  clear band, 44; glass capsules
+░   Calendar                        ( Open ↩ ) ( Answer ) ( More ⌘K )      ░  clear band, 44; glass capsules
 ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 ```
 
@@ -866,6 +968,8 @@ Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the 
 - **Changes vs today:** wider and taller field; smoked glass body instead of a grey slab; a hero top hit with its own action capsule; lit plates; glass capsule hints; a glowing beam for search; sentence-case labels and real keycaps.
 
 ### 5.6 Windows tool: snap ghost, picker, switcher [Skin; ghost Full]
+
+- **Product audit:** keep the keys and the ghost; the picker, saved layouts and switcher leave the default UI (D5). No re-layout of the picker or switcher is planned; the target layouts below are for a later phase, for users who switch them on.
 
 - **Job:** J2.
 - **Snap ghost [Full]:** target-rect preview: `accent` at 16% fill, 1.5 pt `accent` stroke, radius 12, and a centred size capsule (`numeralM`, for example `1280 × 800`). Click-through and non-activating as today. Appears with `fade` only (no scale: it must not look like a moving window).
@@ -887,7 +991,9 @@ Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the 
 - **States:** no windows: `QEmptyState` "No windows match". Screen Recording not granted in grid mode: needs-permission empty state with a button to Settings; list mode keeps working. Accessibility not granted: needs-permission state.
 - **Changes vs today:** shared rows, chips and tiles; the ghost becomes accent-tinted with a typeset size.
 
-### 5.7 Quick controls [Full]
+### 5.7 Quick controls [Not shown to new users (D3); panel re-layout H2 held, not built]
+
+- **Resolved (D3):** a second Control Centre is not needed; "keep awake 1 hour", "mute", "switch to AirPods", "dark mode", "lock" are typed rows in the bar, with the inline level slider and toggle where they help (P4a draws them; P4i trims the provider to these plain rows and removes dimming from the default set). The panel stays in the build, reachable only if switched on under Advanced, with the shared skin. The layout below is kept as the target should the owner ever reverse this; it is not built in this branch.
 
 - **Job:** J6: change sound device, volume, dimming, keep-awake or a system state in one step.
 - **Layout:** 360 wide, height follows content, `frameCompact`, `.modules` variant (plates on the smoked body; the system tiles are a glass group in the footer band):
@@ -923,7 +1029,8 @@ Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the 
 
 ### 5.8 Clipboard timeline [Full]
 
-- **Job:** J3.
+- **Job:** J3. One of the five visible tools.
+- **Default view (D9):** search field, type chips, the list, a preview, and three advertised actions (Paste, Pin, More). Search operators, edit and zoom modes and the single-key shortcuts keep working but are not shown in hints or placeholders; they are listed under "More ⌘K". Pinned items take the role of snippets.
 - **Layout:** 860 x 540 default, min 640 x 400, resizable; detail hides under the existing width threshold.
 
 ```
@@ -947,6 +1054,8 @@ Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the 
 - **Changes vs today:** filter chips with counts; one row component; meta as a typeset table; undo countdown visible.
 
 ### 5.9 Claude chat [Full]
+
+- **Product audit:** a second chat app loses to the first-party one; the answer belongs in the bar (D6). The chat panel is therefore the continuation ("Continue in chat") and the fallback, not a front door: it is not a starter, and its own shortcut is unbound for new users (D6). Its transcript parts are shared with the bar's answer plate, so the work is not wasted under either answer. The chat's own tools (write clipboard, create note, read telemetry) are to merge into Background tasks later; no new tool UI is built here.
 
 - **Job:** J4: ask in place, see what Claude is doing and what it cost, never lose the frontmost app.
 - **Layout:** 480 x 640, min 400 x 420.
@@ -981,16 +1090,17 @@ Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the 
   - Usage popover: opaque popover with a four-row `Grid` (input, output, cache, cost) in `data` type.
 - **Changes vs today:** prompt bar and header float on glass; tool cards collapse to chips; telemetry tiles become typeset stat tiles with state glyphs; the blue default accent and focus-ring-as-border are gone.
 
-### 5.10 Claude selection popover [Full]
+### 5.10 Fix my text (selection popover) [Full]
 
-- **Job:** J4: improve or explain the text selected in any app, and put the result back.
+- **Job:** J4: improve or explain the text selected in any app, and put the result back. A headline tool: the diff view and the one-key flow are where qalm is ahead of Apple Writing Tools.
+- **Actions, in this order:** Fix grammar, Rewrite, Summarise, Explain (number keys 1 to 4); anything else goes in the prompt field.
 - **Layout:** 440 wide, 196 to 460 high, `frameCompact`, placed near the pointer.
 
 ```
 ░┌──────────────────────────────────────────────┐░   choosing
 ░│ "Glass frames, paper holds. Liquid Glass…"   │░   the selection, 2 lines, secondary
 ░└──────────────────────────────────────────────┘░
-░ (✎ improve 1)(↧ shorter 2)(✓ fix 3)(⇄ translate 4)(? explain 5) ░  QSelectionToolbar
+░ (✓ Fix grammar 1)(✎ Rewrite 2)(≡ Summarise 3)(? Explain 4)      ░  QSelectionToolbar
 ░ ( Ask about this…                          ↑ ) ░
 
 ░┌──────────────────────────────────────────────┐░   result
@@ -1005,6 +1115,8 @@ Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the 
 - **Changes vs today:** action chips with number keys replace the plain list; diff styling no longer relies on colour alone.
 
 ### 5.11 Plan & time [Skin]
+
+- **Product audit:** people type "timer 20"; they do not open a dial. Timers are a bar command and a notch activity; the next meeting is one line in the empty bar. The panel, stopwatch and focus sessions are not shown to new users (D4); no re-layout is planned in this branch.
 
 - **Job:** J7.
 - **Target layout (760 x 540):**
@@ -1035,8 +1147,11 @@ Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the 
 - **States:** no contact (numeral is an en dash, hint "Rest the object on the trackpad"), over range (warning status line), relative fallback (caution line, "relative only"), calibrating (wizard steps as `QTaskRow`s), paused after 3 minutes (button "Resume").
 - **Changes vs today:** one hero; shared gauge and bar; honest-limits copy unchanged.
 
-### 5.13 Telemetry dashboard, spec card, network test [Overview page and window chrome Full; other pages Skin]
+### 5.13 Mac health: answer in the bar [Full, P4h]; dashboard overview [Full, P4c]; other pages, spec card, network test [Skin]
 
+- **Resolved (D1):** the dashboard stays as part of Instruments, hidden for a new user and restored in one step (2.9). Two things are built:
+  - **The Mac health answer (roadmap 22, P4h, engineer A).** Typing "Mac health", "why is my Mac warm", "why is my Mac slow" or "battery" shows one answer plate in the bar: a plain sentence as the title ("Your Mac is fine", "Your Mac is warm: Safari is working hard", "Battery is low: about 38 min left"), then at most four `QStatTile`s (Battery, Chip temperature, Memory in use, Free space) from documented readings in `QalmCore/Sensors` only, sampled while the plate is on screen and never otherwise. One capsule: "Open Mac health" when Instruments are shown, "Show instruments" when they are hidden. It works whether or not Instruments are hidden.
+  - **The overview restyle below (P4c, engineer B).** Its header band's "More" menu carries "Hide instruments".
 - **Job:** J8. Shown to users as "Mac health" (2.7).
 - **Plain first line:** the header band opens with a sentence, not a status code: "Your Mac is fine", "Your Mac is warm: Safari is working hard", "Battery is low: about 38 min left". Tiles use the plain labels of 2.7. "More detail" in the sidebar reveals the 12 further pages; a new user sees Overview only.
 - **Layout (1040 x 680 default, min 760 x 480):**
@@ -1065,6 +1180,7 @@ Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the 
 ### 5.14 Autopilot task panel [Follow-up, other owner]
 
 - **Ownership:** another session owns `Sources/QalmAutopilot*`. This branch makes no edits there; these panels still change colour, type and chrome through the bridge and `QPanelHost`. The layout below is the target for that session, built from existing kit parts so nothing new is invented: `QTaskRow`, `QApprovalCard`, `QStatusPill`, `QChip`, `QDisclosure`, and `QTable` (added in P7). The same parts cover the other surfaces in `docs/AUTOPILOT-V3-PRD.md` section 9: history and replay timeline (`QTable` plus `QTaskRow`), schedules and skills (`QRow` lists with `QToggle`), takeover and hand-back (`QStatusPill` plus `QNotice`), and the Autopilot settings pane (grouped `Form` with kit rows).
+- **Simplified target (product audit items 10, 11; this is tool 5, "Background tasks").** A mainstream user needs one card and a receipt, not a task manager: (1) before: nothing for ordinary requests, which simply start (owner decision 2); a card, "Here is what I will do", with "Show me first", "Go" and "Cancel", appears only when the task will send, buy or delete something, or when the user asked to see it first; (2) during: the notch shows progress and "needs you"; a "Your turn" card appears only for sign-in, payment or a puzzle; (3) after: one receipt card in plain words ("Moved 42 screenshots into 3 folders") with **Undo**. Cost and token clocks, the step log and the three-group list are under "More". Safety is three plain choices under "How often to ask me": ask before anything is sent, bought or deleted (default); ask before every step; ask only for payments. Grants ("Always allow this"), budgets, price table and app access are Advanced. The fuller layout below remains the "More" view.
 - **Job:** J9: watch, steer and stop delegated work.
 - **Layout:** 820 x 560, min 640 x 420.
 
@@ -1102,6 +1218,8 @@ Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the 
 
 ### 5.16 Capture tools: OCR overlay, colour picker, snippets [Skin]
 
+- **Product audit:** "Copy text from screen" stays as one bar command with the result on the clipboard; the colour picker leaves the default product (D10); snippets fold into pinned clipboard items (D8).
+
 - **Job:** J10.
 - **OCR overlay:** full-screen frozen frame as today; the selection rectangle uses the ghost style (accent 16% fill, 1.5 pt stroke) with a size capsule; the instruction is one glass capsule at the top centre ("Drag to select text · esc to cancel"). Result goes to the clipboard with an Island capture activity or a toast.
 - **Colour picker:** the system `NSColorSampler` loupe (no qalm UI); the result appears as a clipboard colour item (5.8) and an Island peek showing the swatch and hex in `value` type.
@@ -1111,17 +1229,19 @@ Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the 
 
 ### 5.17 Automations (in Settings) [Skin]
 
+- **Product audit:** mainstream users will not author trigger rules; "every Monday..." becomes a background task. The pane moves under Advanced and is off by default (D11); no re-layout is planned.
+
 - **Job:** J11.
 - **Target layout:** a Settings pane. Rules as `QCard` rows: a sentence built from chips, "when (lid closes) then (mute output)", a `QToggle`, last run time and result glyph. Editor: three stacked cards (when, only if, then), each a list of chips with a "+" menu; a live sentence preview at the top; a "Test" secondary button. Templates as a grid of `QCard`s. Run log as a `QTable`.
 - **States:** no rules: empty state with "Start from a template"; untrusted rule: caution status line with "Review"; paused: header chip "paused".
 - **Changes vs today:** removes `HUDTheme` use; rules read as sentences.
 
-### 5.18 Settings window [Skin, plus two new panes Full]
+### 5.18 Settings window [Shell regrouping and two new sections Full; existing panes Skin]
 
 - **Job:** J13.
 - **Layout:** unchanged normal `NSWindow` (the one intentional activation path), 820 x 580, `NavigationSplitView`. Background `base`; panes are `Form` with `.formStyle(.grouped)` restyled with kit rows; standard controls throughout.
-- **Sidebar, by progressive disclosure** (order is not a contract; names from 2.7): General, Appearance (new), Shortcuts, Claude; then one row per default-on feature (Clipboard, Windows, Sound and display, Timers and schedule, Notch alerts, Mac health, Grab text and colour); then a collapsed **Advanced** group: Menu bar stats, Day ring (new), Autopilot, Automations, Extra sensors, Scale; last: About. Each pane shows at most six controls, the rest under "More options".
-- **Appearance pane [Full]:** theme (three swatches labelled Violet, Sage, Match macOS), appearance (follow the system, always dark, always light), haptics (moved from General).
+- **Sidebar: four panes plus Advanced** (product audit 4.5). **General** (open at login, appearance: theme swatches and light or dark, haptics). **Shortcut** (the one shortcut with "Change", Clipboard's shortcut, and "All shortcuts" under More options). **Privacy & permissions** (each permission with its one-line why and state; what is sent to Claude; clipboard exclusions; data folder and complete removal). **Tasks** (the existing Autopilot pane shown under this name; its simplification to "How often to ask me" is the other session's work). A collapsed **Advanced** group holds every other existing pane unchanged (Claude key and model, Clipboard, Windows, Notch, Timers, Copy text from screen, Day ring, Mac health, Menu bar stats, Sound and display, Automations, Extra sensors, Scale) minus any hidden by a confirmed decision in 2.8, then About. Building this is a regrouping of existing panes in the shell, not a rewrite of them.
+- **Appearance (inside General) [Full]:** theme (three swatches labelled Violet, Sage, Match macOS), appearance (follow the system, always dark, always light), haptics (moved from General).
 - **Day ring pane [Full]:** section 6.10 (under Advanced).
 - **States:** permission rows show the state glyph with granted, not granted or not asked, and one button; a feature that is off shows its pane with the toggle and a one-line description only.
 - **About:** `QMark`, version, data folder, complete-removal instructions, and the Acknowledgements list (section 13).
@@ -1129,42 +1249,48 @@ Reading the wireframes: `░` is clear glass (bands, and the panel's edge); the 
 
 ### 5.19 First run [Full, small: P4g]
 
-- **Job:** J13, measured by the first-minute test (1.5): the user opens the bar and does one useful thing before being asked for anything.
-- **Layout (normal window, 520 x 420, three steps, `Sources/qalm/OnboardingView.swift`):**
+- **Job:** J13, measured by the first-minute test (1.5). Three screens, no permission prompts, no key, no settings (product audit 4.3).
+- **Layout (normal window, 520 x 400, `Sources/qalm/OnboardingView.swift`):**
 
 ```
 ┌──────────────────────────────────────────────────────┐
 │                                                      │
 │     Press  ( ⌃ ) ( ⌥ ) ( Space )                     │  display type; large keycaps
-│     to open qalm anywhere.                           │
 │                                                      │
-│     Search your Mac, or just ask.                    │  body, secondary
+│     Tell your Mac what you need.                     │  body, secondary
 │                                                      │
-│     ● ○ ○                    [ Not now ]  [ Try it ] │
+│     ● ○ ○                                  Change    │  "Change" opens the shortcut recorder
 └──────────────────────────────────────────────────────┘
 ```
 
-| Step | Says | Asks for | Skippable |
-|---|---|---|---|
-| 1 Try it | "Press Control-Option-Space to open qalm anywhere. Search your Mac, or just ask." Pressing the shortcut (or "Try it") opens the real bar with its starters; the step completes when the bar has been opened once | Nothing | Yes |
-| 2 Connect Claude | "Ask questions and get help with your writing." One field for the Claude key, one sentence on where to get it, a link | A key, optional | Yes ("Not now": the bar still searches; the ask row offers this screen again) |
-| 3 Arrange windows | "Move and tidy windows from the keyboard." A still picture of a window snapping to half the screen | Accessibility permission, optional | Yes (asked again only when a window command is first used) |
+| Screen | Shows | Completes when |
+|---|---|---|
+| 1 Press the key | Only the shortcut and one line. Pressing it opens the real bar over the window. "Change" lets the user pick another key, checked by the existing conflict detector | The bar has opened once |
+| 2 Try one thing | The bar is open with three chips: "Paste something I copied earlier", "Fix the grammar in this sentence" (sample text supplied), and "Set a timer for 5 minutes". When background tasks are set up, the third chip is "Tidy the screenshots on my Desktop" instead | One chip has been run, or the bar is closed |
+| 3 Done | "qalm lives in the menu bar and around the notch. It asks before anything is sent or deleted." One switch: Open at login. One button: Done | Done |
 
-- **What moved out of first run:** Screen Recording, the shortcut list, launch at login, the "Your cockpit" step (notch alerts, menu bar stats, sensors, scale) and the day ring. Each is asked or offered at the moment it is first needed, or lives in Settings. Launch at login is offered once by a notice after the third day of use.
-- **States:** permission granted while the window is open: the row's glyph bounces once and the step advances. Closing by any route completes first run (unchanged key `onboardingCompleted`). The menu's "Let qalm arrange windows..." row opens step 3 alone.
-- **Changes vs today:** seven steps become three; the first thing the user does is use the product; nothing is required.
+- **What left first run:** the Accessibility, Screen Recording and key steps, the shortcut list, the "Your cockpit" step, the day ring. Each permission is asked by a first-use card (5.4).
+- **The key (owner decision 3):** first run never asks for it. The "Fix the grammar" chip, like any feature that needs Claude, shows the one-step "Add your Claude key" card (5.4) the first time; paste, timer and search need nothing, and the first-minute test counts any of them as success.
+- **States:** closing by any route completes first run (unchanged key `onboardingCompleted`). The window never asks twice.
+- **Changes vs today:** seven steps become three screens; nothing is requested; the first thing the user does is use the product.
 
 ### 5.20 Cheat sheet [Skin]
+
+- **Product audit:** needed only because there are 21 shortcuts; with one taught shortcut it is an Advanced item (D12). No new work.
 
 - **Job:** J13: recall shortcuts.
 - **Target layout (520 x 420):** bands and body; two columns of `QRow` compact with keycaps trailing; the arrow cluster as `MiniScreen` tiles; unbound commands in a collapsed `QDisclosure`; a filter `QField` (type to filter).
 
-### 5.21 What's-new notice and Diagnostics [Skin; rows added in P6]
+### 5.21 What's-new notice [deleted] and Diagnostics [Skin]
+
+- **Resolved (D12):** there are no v1 users, so the "what changed" notice is deleted in P3: `Sources/qalm/V2Notice.swift`, its `v2NoticePending` trigger in `AppDelegate` and its tests. The `SurfaceID` list has no entry for it. The target layout line below is void.
 
 - **What's new (640 x 600, was "v2 notice"):** normal window shown only after the user's own first menu open (unchanged): `display` headline and up to 5 rows (symbol, one sentence, optional "Show me"). Reused for this redesign's release, including a row for the desktop element with a "Turn on" button.
 - **Diagnostics (DEBUG, 420 x 420):** a plain `Grid` of counters; gains the footprint counters in section 8.4.
 
 ### 5.22 Script output panels and live query windows [Skin]
+
+- **Product audit:** developer and inherited features; off for new users (D8). No work beyond the shared skin.
 
 - **Job:** J1: read the result of a script or a live query started from the command bar.
 - **Target layout:** bands and body; output in a `QCodeBlock` without height cap (560 x 380); live queries (520 x 420) as a `QSelectionList` with a count in the header and a beam while the query gathers. Exit status as a status line (normal or warning) with duration.
@@ -1247,7 +1373,7 @@ Drawn at a reference diameter of 160 pt; everything scales by `diameter / 160` (
 
 ### 6.5 Legibility on any wallpaper
 
-- **Glass disc:** `NSGlassEffectView` style `.regular` through `GlassBackground.make(shape: .circle, bodyScrim: lensScrim)`. macOS 15: `NSVisualEffectView` `.hudWindow`, same scrim.
+- **Glass disc:** `NSGlassEffectView` style `.regular` through `GlassBackground.make(shape: .circle, bodyScrim: lensScrim)`.
 - **Scrim and the math.** `lensScrim` = `base` at 84% (dark) or 86% (light). Worst case ignores the glass: dark over pure white, light over pure black. For `ion` dark: 0.84 x `#0B0D14` + 0.16 x `#FFFFFF` = `#32343A`. For `ion` light: 0.86 x `#F3F4F8` + 0.14 x `#000000` = `#D1D2D5`. Ratios against those:
 
 | Token (role on the lens) | Needs | `ion` dark `#32343A` | `ion` light `#D1D2D5` | `sage` dark / light | `system` dark / light |
@@ -1505,10 +1631,10 @@ Before-and-after pairs (before = the existing file under `docs/screenshots/`; af
 | 4 | `claude/chat-conversation.png`, `chat-conversation-dark.png` | `claude` / `conversation` |
 | 5 | `claude/chat-streaming.png` | `claude` / `streaming` |
 | 6 | `claude/selection-changes.png` | `selection` / `changes` |
-| 7 | `telemetry/telemetry-overview-dark.png`, `telemetry-overview-light.png` | `telemetry` / `overview` |
+| 7 | `telemetry/telemetry-overview-dark.png`, `telemetry-overview-light.png` | `telemetry` / `overview`; plus, with no before, `commandbar` / `mac-health-answer` and `commandbar` / `acknowledgement` |
 | 8 | `island/island-idle-expanded.png`, `island-volume-peek.png` | `island` / `idle-expanded`, `volume-peek` |
 | 9 | `commandbar/clipboard-text.png`, `clipboard-image.png` | `clipboard` / `text`, `image` |
-| 10 | `commandbar/control-panel.png`, `control-panel-failure.png` | `control` / `main`, `failure` |
+| 10 | `commandbar/commandbar-inline-slider.png` | `commandbar` / `inline-controls` (the Sound and display panel is not re-laid-out, D3) |
 | 11 | none (new) | `desktopLens` / `next-event` and `default-day` over dusk, noon, busy |
 | 12 | none (no existing render) | `menu` / `open` |
 
@@ -1528,13 +1654,17 @@ Needs a logged-in GUI session; over plain SSH or on CI the render suites skip. M
 
 ### 11.1 Scope
 
-**IN SCOPE for this branch: P0 to P6.** Follow-up: P7 to P10. Autopilot surfaces are follow-up and owned by another session: this branch edits nothing under `Sources/QalmAutopilot*` or `Tests/QalmAutopilot*`; those panels still pick up the new tokens and frame through the bridge and `FloatingPanel`, both of which live in `QalmCore`.
+**IN SCOPE: P0, P1, P2a, P2b, P3, and P4 in this order: a the bar, g first run, b answers and Fix my text (with context chips), d notch, e clipboard, c Mac health overview; the small items P4h (Mac health answer) and P4i (kept-tool simplifications) ride with their owners' main work; then P5 day ring and P6.**
+
+**Held, not built in this branch:** H2, the Sound and display panel re-layout (5.7), because D3 hides that panel.
+
+**Not in this branch:** P7 to P10, and everything under `Sources/QalmAutopilot*` or `Tests/QalmAutopilot*` except the one coordinated edit to `AutopilotCommandProvider.swift` (5.5). The Background tasks UI of 5.14 and 5.15 is specified here and built by its owning session; those panels still pick up the new tokens and chrome through `QalmCore`. Apart from deleting the v2 notice, no code is removed: every "not shown" in 2.6 is a fresh-install default or the `instruments.hidden` key, all applied from `Sources/qalm/FreshInstallDefaults.swift`.
 
 ### 11.2 Sequence
 
 ```
 P0 render kit + Package.swift ─► P1 tokens, themes, bridge, QGlass, QPanelFrame ─┬─► P2a kit: controls, lists ──────┐
-                                                                                 ├─► P2b kit: data, agent, feedback ├─► P4a..P4g surfaces ─► P6 gates
+                                                                                 ├─► P2b kit: data, agent, feedback ├─► P4a,g,b,d,e (+ held) ─► P6 gates
                                                                                  └─► P3 panel host + shell ─────────┘        P5 day ring ──┘
 ```
 
@@ -1547,13 +1677,13 @@ P0 render kit + Package.swift ─► P1 tokens, themes, bridge, QGlass, QPanelFr
 
 | Engineer | Phases | Owns (sources and their tests) |
 |---|---|---|
-| **A** | P1 (with `QGlass`, `QPanelFrame`); P2a; P4a the bar; P4g first run; P4e clipboard | `Sources/QalmCore/UI/Kit/Tokens`, `UI/HUD` and `UI/Native` (bridge only), `Kit/Containers`, `Kit/Controls`, `Kit/Lists`; `Sources/QalmCore/CommandBar`, `Sources/QalmLauncher` (views, starters, ask ranking); `Sources/qalm/OnboardingView.swift` (this one file, P4g only); `Sources/QalmClipboard`; `Tests/QalmCoreTests` (token, kit, bar, first-run and plain-language files), `Tests/QalmLauncherTests`, `Tests/QalmClipboardTests` |
-| **B** | P2b; P4b Claude chat and selection; P4c Mac health overview; P4f Sound and display | `Kit/Data`, `Kit/Agent`, `Kit/Feedback`; `Sources/QalmClaude`; `Sources/QalmTelemetry` (`Views/TelemetryRootView`, `SidebarView`, the overview in `PageViews`, `MetricCard`, `Views/Kit/Sparkline`, `Complication`, `ScaleBar`; other files untouched); `Sources/QalmControl`; `Tests/QalmClaudeTests`, `Tests/QalmTelemetryTests`, `Tests/QalmControlTests`, kit test files for its groups |
-| **C** | P0; P3; P4d notch alerts; P5; P6 | `Package.swift`, `Sources/QalmRenderKit`, `scripts/render.sh`, `scripts/check-isolation.sh`, the allow-list files; `Sources/QalmCore/UI/FloatingPanel.swift`, `Native/GlassBackground.swift`, `UI/Notices.swift`, `Kit/Host/` (`QPanelHost`); `Sources/qalm` except `OnboardingView.swift` (menu, Settings shell with the Advanced group, Appearance and Day ring panes, what's-new rows, fresh-install defaults); `Sources/QalmIsland`; `Sources/QalmWindows/Ghost`; `Sources/QalmCore/UI/Desktop`, `Sources/QalmTime/Desktop` and the one registration line in `TimeFeature.swift`; `Sources/QalmCore/Feature.swift` (the additive `desktop` property); matching test directories; `docs/screenshots/redesign` |
+| **A** | P1 (with `QGlass`, `QPanelFrame`); P2a; P4a the bar; P4g first run; P4e clipboard; P4h Mac health answer | `Sources/QalmCore/UI/Kit/Tokens`, `UI/HUD` and `UI/Native` (bridge only), `Kit/Containers`, `Kit/Controls`, `Kit/Lists`; `Sources/QalmCore/CommandBar`, `Sources/QalmLauncher` (views, starters, the request row, the Mac health answer provider); `Sources/qalm/OnboardingView.swift` (this one file, P4g only); `Sources/QalmClipboard`; `Tests/QalmCoreTests` (token, kit, bar, first-run and plain-language files), `Tests/QalmLauncherTests`, `Tests/QalmClipboardTests` |
+| **B** | P2b; P4b Answer plate, chat and Fix my text, context chips; first-use card call site in `SelectionReader`; P4c Mac health overview; P4i control rows (`QalmControl/Panel/ControlPanelProvider.swift` only) | `Kit/Data`, `Kit/Agent`, `Kit/Feedback`; `Sources/QalmClaude`; `Sources/QalmTelemetry` (`Views/TelemetryRootView`, `SidebarView`, the overview in `PageViews`, `MetricCard`, `Views/Kit/Sparkline`, `Complication`, `ScaleBar`; other files untouched); `Sources/QalmControl/Panel/ControlPanelProvider.swift`; `Tests/QalmClaudeTests`, `Tests/QalmTelemetryTests`, `Tests/QalmControlTests`, kit test files for its groups |
+| **C** | P0; P3; P4d notch alerts; P5; P6 | `Package.swift`, `Sources/QalmRenderKit`, `scripts/render.sh`, `scripts/check-isolation.sh`, the allow-list files; `Sources/QalmCore/UI/FloatingPanel.swift`, `Native/GlassBackground.swift`, `UI/Notices.swift` and `Permissions/` (first-use permission card), the one permission call site in `Sources/QalmWindows/WindowsFeature.swift`, `Kit/Host/` (`QPanelHost`); `Sources/qalm` except `OnboardingView.swift` (menu, Settings shell with the Advanced group, four panes plus Advanced, appearance and Day ring sections, `FreshInstallDefaults.swift`, the status item click, Instruments hide and restore (2.9), deletion of `V2Notice.swift`, the `RequestHandling` protocol and `AppContext` property in `Sources/QalmCore/Feature.swift`; `Sources/QalmTime/TimeCommands.swift` (P4i timers as a command)); `Sources/QalmIsland`; `Sources/QalmWindows/Ghost`; `Sources/QalmCore/UI/Desktop`, `Sources/QalmTime/Desktop` and the one registration line in `TimeFeature.swift`; `Sources/QalmCore/Feature.swift` (the additive `desktop` property); matching test directories; `docs/screenshots/redesign` |
 
 In P0, C also creates an empty `RedesignRenders.swift` and `RenderCompletenessTests.swift` in every non-Autopilot test target; from then on each file belongs to the engineer who owns that target. Renames of user-visible strings (2.7) are made by the owner of each directory, through `QStrings`.
 
-**P4 cut order** (if time runs out, cut from the bottom): a the bar, g first run, b Claude, c Mac health overview, d notch alerts, e clipboard, f Sound and display. A cut surface keeps the bridge skin and the new frame and moves to P9. P4a and P4g are never cut: they carry the first-minute test.
+**Final cut order** (if time runs out, cut from the bottom): a the bar; g first run; b answers and Fix my text (inside b, the first things to drop are the Finder and window context chips, then the chat panel re-layout); d notch; e clipboard; c Mac health overview. P4a and P4g are never cut. P4h and P4i are small and are cut only with their parent (a, and c or e). A cut surface keeps the bridge skin and the new chrome and moves to P9.
 
 ### 11.4 Phases and acceptance
 
@@ -1561,22 +1691,39 @@ In P0, C also creates an empty `RedesignRenders.swift` and `RenderCompletenessTe
 
 | Phase | Work | Agent gate | Owner check |
 |---|---|---|---|
-| **P0 Render kit** | `QalmRenderKit`, `Render.png`, backdrops, simulated-glass renderer, `SurfaceID`, `scripts/render.sh`, `index.html`; `Package.swift`; isolation rule for the kit with self-test; baseline renders of today's surfaces (ports the `ImageRenderer` suites) | `scripts/test.sh` green; render suites skip when the variable is unset; `scripts/render.sh` writes a baseline PNG per non-Autopilot surface into `docs/screenshots/redesign/baseline/`; isolation self-test passes | None |
+| **P0 Render kit** | `QalmRenderKit`, `Render.png`, backdrops, simulated-glass renderer, `SurfaceID`, `scripts/render.sh`, `index.html`; `Package.swift` (render kit dependencies, and the platform raised to `.macOS(.v26)`); isolation rule for the kit with self-test; baseline renders of today's surfaces (ports the `ImageRenderer` suites) | `scripts/test.sh` green; render suites skip when the variable is unset; `scripts/render.sh` writes a baseline PNG per non-Autopilot surface into `docs/screenshots/redesign/baseline/`; isolation self-test passes | None |
 | **P1 Tokens, themes, bridge, glass** | `Kit/Tokens/*`; `QGlass`, `QGlassCensus`, `QPanelFrame` and the `glassOnlyThroughQGlass` scan; `accentGraphic` derivation; `QalmTheme` v1; `ion`, `sage`, `system`; `ResolvedTheme`; `QRendering`; `qSurfaceVisible`; `QFormat`; `QStrings`; legacy tokens forward to Lumen; keys `appearance.theme`, `appearance.mode`; `noEndlessAnimationAnywhere` and `timelineAllowList` with their initial allow-lists | `ThemeContrastTests`, `ThemeSchemaTests`, `ThemeBridgeTests`, `ReduceMotionTests`, B3 and B4 tests pass; still-relevant `HUDTokenTests` assertions are ported, not deleted; all existing layout and key-map tests green; `scripts/render.sh` produces a P1 set beside the baseline | Skim baseline against P1 renders for broken surfaces |
 | **P2a Kit: cards, controls, lists** | `QCard`, `QWell`, `QActionBar`, `QActionPanel`, `QButton`, `QSegmented`, `QToggle`, `QLevelSlider`, `QField`, `QPromptBar`, `QChip`, `QKeycap`, `QRow`, `QSelectionList`, `QSectionHeader`, `QSidebarNav` | `KitUsageTests`, `KitRenderSmokeTests`, `KitIdleTests`, `GlassBudgetTests` (on kit fixtures) pass; kit sheets render in three themes | None |
 | **P2b Kit: data, agent, feedback** | `QNumeral`, `QStatTile`, `QSparkline`, `QRing`, `QGauge`, `QLevelBar`, `QStatusGlyph`, `QDisclosure`, `QApprovalCard`, `QStatusPill`, `QTaskRow`, `QCodeBlock`, `QDiffView`, `QSelectionToolbar`, `QToast`, `QNotice`, `QBeam`, `QEmptyState` | Same tests for its groups; `StateGlyphTests`, `QSparklineTests` pass | None |
-| **P3 Panel host and shell** | `QPanelHost` (`Kit/Host/`) wired into `FloatingPanel`, registering the AppKit frame as depth 0; fresh-install defaults (2.6); Settings Advanced group; `GlassBackground.make` parameters (3.5); menu bar glyph and menu (5.1); readout colours (5.2); notices (5.4); snap ghost (5.6); Settings sidebar groups and Appearance pane (5.18) | `FloatingPanelChromeTests` extended and green (activation unchanged); `SurfaceVisibilityTests`, `PanelHostTests`, `GlassBudgetTests` over every registered surface pass; theme and mode switch live in tests | Menu bar glyph at 1x and 2x, light and dark menu bars. **Glass on glass:** on the reference Mac, check the glass capsules in the bands of the bar and the chat over three wallpapers; if they look muddy or double-tinted, switch on `QRendering.bandUnderlay` (4.1) and re-check |
-| **P4a Command bar** (5.5) | New geometry and layout; placeholder, starters, "Ask Claude" capsule and the sentence ranking rule (2.5); `CommandBarLayout` constants and their tests updated together | `CommandBarLayoutTests` (new constants), `CommandBarKeyMapTests` (unchanged) and `CommandBarAppearTests` and `FirstRunTests.emptyBarShowsStarters`, `.everySurfaceIsReachableFromTheBar` green; state `starters` registered; states `suggestions`, `results-detail`, `answer`, `no-results`, `loading`, `provider-error`, `action-panel`, `emoji` registered; no legacy tokens in the owned directories; pairs 1 to 3 rendered | Feel of hotkey-to-type on device |
-| **P4b Claude** (5.9, 5.10) | Chat and selection popover; spinners and `variableColor` removed | `QalmClaudeTests` green; B3 allow-list has no Claude entries; states `empty`, `no-key`, `conversation`, `streaming`, `approval`, `cut-off`, `usage`, and selection `choosing`, `working`, `changes`, `failed` registered; pairs 4 to 6 rendered | Streaming feel; replace-in-app on a real selection |
-| **P4c Telemetry overview** (5.13) | Sidebar on the band, overview bento, gauges and sparklines on kit parts; other pages untouched | `QalmTelemetryTests` green, including passive-subscription tests; no legacy tokens in the listed files; states `overview`, `overview-stale`, `overview-frozen`, `sensor-missing` registered; pair 7 rendered | Overview CPU budget (under 2% on AC) by `ps` |
-| **P4d Island** (5.3) | Content restyle on dark tokens | `QalmIslandTests` green (geometry, idle cost); states for power, volume peek and expanded, timer, agent, idle-expanded registered; pair 8 rendered | Notch alignment and wing fit on the built-in display |
+| **P3 Panel host and shell** | `QPanelHost` (`Kit/Host/`) wired into `FloatingPanel`, registering the AppKit frame as depth 0; `FreshInstallDefaults.swift` (2.6); Instruments hide and restore with `instruments.hidden` and `InstrumentsVisibilityTests` (2.9); status item click opens the bar; `V2Notice.swift` deleted; `RequestHandling` protocol added to `QalmCore`; Settings as four panes plus Advanced; first-use permission card; `GlassBackground.make` parameters (3.5); menu bar glyph and menu (5.1); readout colours (5.2); notices (5.4); snap ghost (5.6); Settings sidebar groups and Appearance pane (5.18) | `FloatingPanelChromeTests` extended and green (activation unchanged); `SurfaceVisibilityTests`, `PanelHostTests`, `GlassBudgetTests` over every registered surface pass; theme and mode switch live in tests | Menu bar glyph at 1x and 2x, light and dark menu bars. **Glass on glass:** on the reference Mac, check the glass capsules in the bands of the bar and the chat over three wallpapers; if they look muddy or double-tinted, switch on `QRendering.bandUnderlay` (4.1) and re-check |
+| **P4a Command bar** (5.5) | New geometry and layout; placeholder, starters, the request row with its answer and acknowledgement states against a fake `RequestHandling` (2.5, 5.5), bar rows for control actions; `CommandBarLayout` constants and their tests updated together | `CommandBarLayoutTests` (new constants), `CommandBarKeyMapTests` (unchanged) and `CommandBarAppearTests` and `FirstRunTests.emptyBarShowsStarters`, `.everySurfaceIsReachableFromTheBar` green; states `starters`, `request`, `acknowledgement`, `request-unavailable`, `inline-controls` registered; `RequestRowTests`: no handler means answer; acknowledgement closes the bar within 1.2 s and never activates qalm; states `suggestions`, `results-detail`, `answer`, `no-results`, `loading`, `provider-error`, `action-panel`, `emoji` registered; no legacy tokens in the owned directories; pairs 1 to 3 rendered | Feel of hotkey-to-type on device |
+| **P4b Answer, chat, Fix my text** (5.5, 5.9, 5.10) | Answer in the bar's detail plate behind `claude.answerInBar`; Fix my text with its four actions; chat panel; context chips (selected text, then Finder files and "Use this window"); spinners and `variableColor` removed | `QalmClaudeTests` green; bar states `answer-streaming`, `answer-done` registered; `PermissionCardTests` green for the selection call site; B3 allow-list has no Claude entries; states `empty`, `no-key`, `conversation`, `streaming`, `approval`, `cut-off`, `usage`, and selection `choosing`, `working`, `changes`, `failed` registered; pairs 4 to 6 rendered | Streaming feel; replace-in-app on a real selection |
+| **P4c Mac health overview** (5.13) | "Hide instruments" in the header band's More menu; sidebar, overview bento, gauges and sparklines on kit parts; other pages untouched | `QalmTelemetryTests` green, including passive-subscription tests; no legacy tokens in the listed files; states `overview`, `overview-stale`, `overview-frozen`, `sensor-missing` registered; pair 7 rendered | Overview CPU budget (under 2% on AC) by `ps` |
+| **P4d Island** (5.3) | Content restyle on dark tokens; background task progress, needs-you, done and failed states; "Open qalm" chip; fresh-install activity defaults (D7) | `QalmIslandTests` green (geometry, idle cost); states `task-peek`, `task-expanded`, `task-needs-you`, `task-done`, `task-failed` and states for power, volume peek and expanded, timer, agent, idle-expanded registered; pair 8 rendered | Notch alignment and wing fit on the built-in display |
 | **P4e Clipboard** (5.8) | Re-layout; image preview spinner removed | `QalmClipboardTests` green; states `text`, `image`, `empty`, `no-results`, `paused`, `undo-toast` registered; pair 9 rendered | None |
-| **P4f Quick controls** (5.7) | Re-layout | `QalmControlTests` green; states `main`, `failure`, `single-display` registered; pair 10 rendered | Slider drag feel |
-| **P4g First run** (5.19) | Three-step first run in `OnboardingView.swift`; small (about a day) | `FirstRunTests.onboardingIsThreeStepsEachSkippable` green; states `try-it`, `connect-claude`, `arrange-windows` registered | Part of the first-minute test |
+| **H2 Sound and display panel** (5.7). **HELD, not built (D3)** | Re-layout, only if the owner reverses D3 | `QalmControlTests` green; states `main`, `failure`, `single-display` registered | Slider drag feel |
+| **P4h Mac health answer** (5.13, roadmap 22) | One answer plate in the bar from documented readings; small | `QalmLauncherTests` green; no sensor subscription unless the plate is visible (passive-subscription test); works with Instruments hidden; state `mac-health-answer` registered | Wording of the sentence on a warm Mac |
+| **P4i Kept-tool simplifications** (roadmap 24) | Timers as a command (`TimeCommands.swift`, C); control actions as plain bar rows without dimming (`ControlPanelProvider.swift`, B); notch activity defaults (C, with P4d); clipboard default view (A, with P4e) | Each owner's feature tests green; `FirstRunTests.visibleToolsAreReachableFromTheBar` green; "timer 20", "keep awake 1 hour", "mute" each resolve to one row | None |
+| **P4g First run** (5.19) | Three screens in `OnboardingView.swift`; small (about a day) | `FirstRunTests.onboardingIsThreeScreensWithNoPrompts` green; states `press-key`, `try-one-thing`, `done` registered | Part of the first-minute test |
 | **P5 Desktop element** (6) | `UI/Desktop/*`, `DayFace`, `DayLensFace`, Desktop pane with position pad, command bar row that opens the pane, isolation rules with self-tests | `DesktopSchedulerTests`, `DesktopPanelTests`, `LensContrastTests`, `DayRingViewTests` pass; off by default; lens matrix rendered (pair 11) | Clicks pass through to icons and wallpaper; absent from Mission Control tiles and full-screen Spaces; pauses when covered and when locked; Stage Manager on and off; positioning exits on every route; `sharingType` behaviour in a screen share |
-| **P6 Gates and review set** | Full `scripts/render.sh` run committed; `index.html`; RELEASE-CHECK section "UI redesign" listing every owner check above plus real-glass legibility over three wallpapers, the motion checklist, idle `ps`, lens memory; Acknowledgements in About with licence texts re-read (13); what's-new rows added to the existing notice view (its restyle stays in P9) | Manifest check passes; `scripts/test.sh` and `scripts/build-app.sh` green with warnings as errors; `LegacyTokenUseTests` allow-list matches 11.5; `PlainLanguageTests`, `FirstRunTests` and `SettingsDisclosureTests` green | **The first-minute test (1.5) with two non-technical people.** **Owner picks the default theme** from the review set; owner sign-off on the pairs; all RELEASE-CHECK items |
+| **P6 Gates and review set** | Full `scripts/render.sh` run committed; `index.html`; RELEASE-CHECK section "UI redesign" listing every owner check above plus real-glass legibility over three wallpapers, the motion checklist, idle `ps`, lens memory; Acknowledgements in About with licence texts re-read (13); the resolved decisions of 2.8 checked against `FreshInstallDefaults.swift` line by line | Manifest check passes; `scripts/test.sh` and `scripts/build-app.sh` green with warnings as errors; `LegacyTokenUseTests` allow-list matches 11.5; `PlainLanguageTests`, `FirstRunTests` and `SettingsDisclosureTests` green | **The first-minute test (1.5) with two non-technical people.** **Owner picks the default theme** from the review set; owner sign-off on the pairs; all RELEASE-CHECK items |
 
 Rough effort: P0 to P3 about 45%, P4 about 40% (first run and the plain-language pass are about 3 points of that), P5 about 10%, P6 about 5%.
+
+### 11.7 Product-audit roadmap items owned by this branch
+
+| Roadmap item | Phase | Owner | Files |
+|---|---|---|---|
+| 4 Essentials by default; Instruments one-step hide and restore | P3 | C | `Sources/qalm/FreshInstallDefaults.swift` (new), `AppDelegate.swift`, `ShellEnvironment.swift`, `SettingsViews.swift`; `Sources/QalmCore/Settings/SharedSettingKeys.swift` (the `instruments.hidden` key). No `Package.swift` optional targets: the suite stays in the build |
+| 6 Onboarding in three screens | P4g | A | `Sources/qalm/OnboardingView.swift` (and the step enum it owns) |
+| 7 Lazy permission cards | P3 for the card; call sites in P4b, P4e | C; B; A | `Sources/QalmCore/Permissions/PermissionCenter.swift`, `UI/Notices.swift`; `QalmClaude/Selection/SelectionReader.swift`; `QalmClipboard/ClipboardPanelController.swift`; one line in `QalmWindows/WindowsFeature.swift` (C) |
+| 8 One bar: search, ask, do | P4a; P3 for the status item and protocol; P4d for the notch chip | A; C | `Sources/QalmCore/CommandBar/CommandBarView.swift`, `CommandSectioning.swift`, `CommandBarController.swift`; `Sources/QalmClaude/ClaudeAsk.swift` (B, the Answer side); `Sources/qalm/AppDelegate.swift`; `Sources/QalmIsland/Island/IslandController.swift`; **`Sources/QalmAutopilotUI/AutopilotCommandProvider.swift`: one coordinated change, by or with the Autopilot session** |
+| 14 Context chips | P4b | B (chip drawing in the bar by A) | `Sources/QalmCore/CommandBar/` (chip), `QalmClaude/Selection/SelectionReader.swift` |
+| 22 Mac health in one answer | P4h | A | New provider in `Sources/QalmLauncher/Providers.swift` reading `Sources/QalmCore/Sensors/` |
+| 24 Simplify the kept tools | P4i, P4d, P4e | A, B, C | `QalmClipboard/ClipboardPanelView.swift`, `ClipboardKeyMap.swift` (hints only; the map is unchanged); `QalmIsland/Island/IslandSettings.swift`; `QalmTime/TimeCommands.swift`; `QalmControl/Panel/ControlPanelProvider.swift` |
+| 23 (part) Delete the v2 notice | P3 | C | `Sources/qalm/V2Notice.swift`, its trigger in `AppDelegate.swift`, its tests |
+
+Roadmap items 10 and 11 (receipt and Undo; three safety choices) are specified in 5.14 and belong to the Autopilot session.
 
 ### 11.5 Follow-up (not this branch)
 
@@ -1610,14 +1757,13 @@ Agent gate green; isolation check green; no new warning; renders for touched sur
 | The bridge shifts metrics on [Skin] surfaces in P1 | Medium | A surface looks off until its follow-up | Baseline against P1 renders reviewed; layout tests must stay green |
 | Scope | Medium | Not all of P4 lands | Cut order; a cut surface still has the new skin and frame |
 | Engineers collide | Low | Merge conflicts | One `Package.swift` edit; directory ownership (11.3) |
-| macOS 15 fallback drifts | Medium | Two looks again | Fallback specified per layer; the render kit can force the material path |
 
 ### 12.2 Open questions for the owner (none blocks the build)
 
-0. **Claude without a key:** the first-minute test passes for search without any setup, but "just ask" needs a Claude key, which is not something an everyday user has. A sign-in or bundled trial is outside a UI redesign; until then step 2 of first run is the plainest version of "paste a key". This is the largest gap against the "user-ready AI" part of the bar.
+0. **D14:** does the word "Autopilot" appear to users anywhere, or only "Tasks"?
+0. **Known gap, accepted for now (owner decision 3):** answers, Fix my text and tasks need the user's own Claude key. The one-step card is the plainest form of that; the first-minute test passes on paste, search or a timer without it.
 1. **Default theme:** `ion`, `sage` or `system`, chosen from the review set in P6.
 2. **Lens dial:** 24-hour ring with noon at the top (built) or a waking-hours ring with more room per event?
-3. **Minimum deployment:** keep the macOS 15 fallback paths, or raise the minimum to macOS 26 and delete them?
 4. **`appearance.mode`:** should the default stay "follow the system", or be "always dark" to match the dark-first design?
 
 ---
@@ -1721,3 +1867,49 @@ Findings are from `docs/UI-REDESIGN-AUDIT.md`. "Accepted" means the PRD now does
 ### A.3 Product-bar changes (revision 3)
 
 Added: principle 0 and the first-minute test (1.4, 1.5); each job judged against the bar (2.4); the single entry point and starters (2.5); fresh-install defaults and progressive disclosure (2.6); plain names (2.7); a three-step first run in scope as P4g (5.19); the day ring judged against the bar (6.12). Cut or hidden because they fail the bar: the menu's tool list and pinned-stats header row (5.1); the onboarding "cockpit" step and the day ring toggle in first run; Scale, Automations and extra sensors moved under Advanced and off by default; menu bar stats off by default; advanced key hints removed from the bar's footer.
+
+### A.4 Product audit (`qalm-product-audit.md`) to PRD
+
+Rows that said "pending" in the first draft of revision 4 are resolved by the owner decisions in 2.8.
+
+| Audit item | PRD resolution |
+|---|---|
+| 3.1 Command bar as the one entry point; answer cards kept | Adopted (2.5, 5.5) |
+| 3.1 Currency, emoji grid, quicklinks, scripts, live queries, snippets | Adopted (D8); no dedicated work in this branch (5.22, 5.16) |
+| 3.1 Window keys kept; picker, layouts, switcher out of the default UI | Adopted (D5); ghost restyled; no picker or switcher re-layout planned (5.6) |
+| 3.1 Clipboard: keep, simplify | Adopted as a visibility change, D9 (5.8) |
+| 3.1 Chat panel merged into the bar | Adopted (D6): answer plate in the bar; chat kept as "Continue in chat" |
+| 3.1 Selection actions promoted to a headline | Adopted: "Fix my text", four actions (2.4, 5.10) |
+| 3.1 Chat tools merged into Autopilot | Noted; no new tool UI here (5.9); other session |
+| 3.1 Island: keep, simplify, status light | Adopted for role and design; activity defaults adopted (D7) (5.3) |
+| 3.1 Menu bar readout off | Part of Instruments, hidden by default (2.9) |
+| 3.1 Telemetry dashboard out; "Mac health" answer | Owner decision 1: the suite stays, hidden by default, one step to hide or restore (2.9); overview restyled (P4c); the answer is built (P4h) |
+| 3.1 Sensors off by default | Part of Instruments, hidden by default (2.9) |
+| 3.1 Scale cut | Not cut (owner decision 1): part of Instruments, hidden by default |
+| 3.1 Timers as command and notch activity; stopwatch, focus cut; schedule as one line | Command path and "Next:" line adopted; panel visibility adopted (D4) (2.5, 5.11) |
+| 3.1 Control panel merged into bar rows; dimming cut | Adopted (D3): bar rows (P4a, P4i); panel not shown; its re-layout H2 held and not built |
+| 3.1 OCR kept; colour picker out | OCR adopted as "Copy text from screen"; colour picker adopted (D10) (5.16) |
+| 3.1 Automations rule editor cut | Adopted (D11); under Advanced (5.17) |
+| 3.1 Autopilot UI simplified; autonomy and grants hidden | Specified as the target (5.14, 5.15); built by the session that owns those files |
+| 3.1 Onboarding simplified | Adopted (5.19, P4g) |
+| 3.1 Settings to four panes plus Advanced | Adopted (5.18, P3) |
+| 3.1 Cheat sheet hidden; v2 notice cut | Adopted (D12): cheat sheet under Advanced; v2 notice deleted in P3 |
+| 3.1 Menu bar icon click opens the bar | Adopted (D13, 5.1) |
+| 4.1 Sentence, placeholder, three ways in, one shortcut taught | Adopted (2.4, 2.5), with one change by owner decision 2: no "Do this in the background" row; a request just runs (5.5). The notch way in is an "Open qalm" chip |
+| 4.2 Installer; no API key in the default path | Installer is outside a UI PRD. Keyless path declined for now (owner decision 3): key asked at first use by one card (5.4) |
+| 4.3 Three screens, no prompts | Adopted (5.19); default shortcut stays Control-Option-Space with "Change" |
+| 4.4 Permissions at first use with one sentence | Adopted (5.4, `PermissionCardTests`) |
+| 4.5 Defaults table | Adopted as fresh-install defaults; resolved in 2.6 and 2.8 |
+| 4.6 Glossary and copy rules | Adopted (2.7); "Autopilot" as a user-facing word is the one open question (D14) |
+| Roadmap 4 Essentials by default | Owned: P3, engineer C (11.7); Instruments hide and restore (2.9) |
+| Roadmap 6 Onboarding in three screens | Owned: P4g, engineer A (5.19) |
+| Roadmap 7 Lazy permission cards | Owned: P3 card (C), call sites P4b (B), P4e (A) (5.4) |
+| Roadmap 8 One bar: search, ask, do | Owned: P4a (A), P3 (C), P4d (C); request contract in `QalmCore`; one coordinated edit to `AutopilotCommandProvider.swift` (5.5, 11.7) |
+| Roadmap 10 Receipt and Undo | Specified in 5.14; other session |
+| Roadmap 11 Three safety choices and plain copy | Specified in 5.14 and 2.7; other session |
+| Roadmap 14 "Do it with what I'm looking at" | Owned: P4b, engineer B: selected text, Finder files, "Use this window" (5.5) |
+| Roadmap 15 Eight starter tasks | Bar draws provider suggestions; five non-task starters in this branch; task starters from the other session (2.5) |
+| Roadmap 22 "Mac health" in one answer | Owned: P4h, engineer A (5.13) |
+| Roadmap 24 Simplify the kept tools | Owned: P4i, P4d, P4e (11.7) |
+| Roadmap 23, v2 notice only | Owned: deleted in P3, engineer C (5.21) |
+| Decisions 1 to 4 for the owner | 1: key for now (D15). 2: Instruments stay, hide and restore (D1, D2). 3: macOS 26 and later (D16). 4: naming still open (D14) |
