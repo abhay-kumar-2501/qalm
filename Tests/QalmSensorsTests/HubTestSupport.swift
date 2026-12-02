@@ -96,6 +96,7 @@ class ScriptedProbe: SensorProbe, @unchecked Sendable {
     var events: Bool
     var slowRead: (() -> Void)?
     var minInterval: TimeInterval = 0
+    var budgetValue: TimeInterval = 0.020
     var onDemandModes: [MetricID: OnDemandRead] = [:]
     var onDemandValues: () -> [MetricReading] = { [] }
     var revealed: [MetricID: MetricReading] = [:]
@@ -113,6 +114,7 @@ class ScriptedProbe: SensorProbe, @unchecked Sendable {
 
     var hasEvents: Bool { events }
     var minimumInterval: TimeInterval { minInterval }
+    var budget: TimeInterval { budgetValue }
     func discover() -> [MetricDescriptor] { descriptors }
     func sample() -> [MetricReading] {
         samples += 1
@@ -183,10 +185,11 @@ func temporaryDirectory() -> URL {
         settings.set(SettingKey<Bool>.sensorsUndocumented, undocumented)
     }
 
-    func hub(_ factories: [ProbeFactory], build: String = "25F84", osMajor: Int = 26) -> LiveSensorHub {
+    func hub(_ factories: [ProbeFactory], build: String = "25F84", osMajor: Int = 26,
+             slowLane: (any SensorExecutor)? = nil) -> LiveSensorHub {
         let directory = self.directory
         return LiveSensorHub(power: power, settings: settings, log: Log(), factories: factories,
-                             executor: InlineExecutor(), timers: timers,
+                             executor: InlineExecutor(), slowLane: slowLane, timers: timers,
                              quarantine: { Quarantine(directory: directory, build: build) },
                              clock: clock.closure, osMajor: osMajor, force: NoTrackpadForce())
     }

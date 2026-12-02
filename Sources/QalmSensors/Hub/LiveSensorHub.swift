@@ -25,6 +25,9 @@ import QalmCore
     private let log: Log
     private let factories: [ProbeFactory]
     private let executor: any SensorExecutor
+    /// Where slow probes (command-line tools, over the 50 ms budget) are read, so they never
+    /// hold up the hub's queue. The same executor as `executor` in tests.
+    private let slowLane: any SensorExecutor
     private let timerScheduler: any SensorTimerScheduling
     private let engine: SensorEngine
     private let sharedQuarantine: SharedQuarantine
@@ -85,16 +88,19 @@ import QalmCore
     public convenience init(power: any PowerStateProviding, settings: any SettingsStoring, log: Log,
                             directory: URL) {
         let queue = DispatchQueue(label: "dev.qalm.sensors", qos: .utility)
+        let slowQueue = DispatchQueue(label: "dev.qalm.sensors.slow", qos: .utility)
         self.init(power: power, settings: settings, log: log,
                   factories: ProbeRegistry.all,
                   executor: SerialQueueExecutor(queue: queue),
+                  slowLane: SerialQueueExecutor(queue: slowQueue),
                   timers: DispatchTimerScheduler(queue: queue),
                   quarantine: { Quarantine(directory: directory) },
                   force: nil, hardware: HardwareChangeMonitor())
     }
 
     init(power: any PowerStateProviding, settings: any SettingsStoring, log: Log,
-         factories: [ProbeFactory], executor: any SensorExecutor, timers: any SensorTimerScheduling,
+         factories: [ProbeFactory], executor: any SensorExecutor, slowLane: (any SensorExecutor)? = nil,
+         timers: any SensorTimerScheduling,
          quarantine: @escaping @Sendable () -> Quarantine?,
          clock: @escaping SensorClock = monotonicClock,
          now: @escaping @Sendable () -> Date = { Date() },
@@ -106,6 +112,7 @@ import QalmCore
         self.log = log
         self.factories = factories
         self.executor = executor
+        self.slowLane = slowLane ?? executor
         self.timerScheduler = timers
         self.engine = SensorEngine(clock: clock, log: log, osMajor: osMajor)
         let shared = SharedQuarantine(quarantine)
@@ -159,11 +166,8 @@ import QalmCore
     public func snapshot(_ categories: Set<MetricCategory>) async -> [MetricReading] {
         let ids = catalogOrder.filter { categories.contains($0.category) }.map(\.id)
         let probes = orderedProbes(for: Set(ids))
-        let engine = self.engine
         let generation = self.generation
-        let tick: SensorEngine.Tick = await withCheckedContinuation { continuation in
-            executor.run { continuation.resume(returning: engine.sample(probes)) }
-        }
+        let tick = await sampleBoth(probes)
         deliver(tick, generation: generation)
         return ids.compactMap { latestByID[$0] }
     }
@@ -183,9 +187,7 @@ import QalmCore
         let executor = self.executor
         let generation = self.generation
         if !scheduled.isEmpty {
-            let tick: SensorEngine.Tick = await withCheckedContinuation { continuation in
-                executor.run { continuation.resume(returning: engine.sample(scheduled, fresh: true)) }
-            }
+            let tick = await sampleBoth(scheduled, fresh: true)
             deliver(tick, generation: generation)
         }
         for probeID in loadProbes {
@@ -456,9 +458,12 @@ import QalmCore
     private func makeTimer(_ tier: SampleDemand, interval: TimeInterval, probes: [String]) -> any SensorTimer {
         let engine = self.engine
         let generation = self.generation
+        let executor = self.executor
+        let slowLane = self.slowLane
         return timerScheduler.repeating(interval: interval, leeway: TierPolicy.leeway(tier, interval: interval)) { [weak self] in
-            let tick = engine.sample(probes)
-            onMain { self?.deliver(tick, generation: generation) }
+            Self.sampleLanes(probes, engine: engine, executor: executor, slowLane: slowLane, each: { tick in
+                onMain { self?.deliver(tick, generation: generation) }
+            })
         }
     }
 
@@ -471,9 +476,54 @@ import QalmCore
         let probes = orderedProbes(for: missing)
         let engine = self.engine
         let generation = self.generation
+        let executor = self.executor
+        let slowLane = self.slowLane
         executor.run {
-            let tick = engine.sample(probes)
-            onMain { [weak self] in self?.deliver(tick, generation: generation) }
+            Self.sampleLanes(probes, engine: engine, executor: executor, slowLane: slowLane, each: { tick in
+                onMain { [weak self] in self?.deliver(tick, generation: generation) }
+            })
+        }
+    }
+
+    // MARK: Lanes
+
+    /// Samples `probes` on the hub's queue and their slow ones on the slow lane; resumes with
+    /// every reading merged once the slow reads are back. The hub's queue is free meanwhile.
+    private func sampleBoth(_ probes: [String], fresh: Bool = false) async -> SensorEngine.Tick {
+        let engine = self.engine
+        let executor = self.executor
+        let slowLane = self.slowLane
+        return await withCheckedContinuation { continuation in
+            executor.run {
+                Self.sampleLanes(probes, fresh: fresh, engine: engine, executor: executor, slowLane: slowLane,
+                                 each: { _ in }, done: { continuation.resume(returning: $0) })
+            }
+        }
+    }
+
+    /// Runs on the hub's queue. Reads the fast probes at once and hands the slow ones to
+    /// `slowLane`; each result comes back to the hub's queue for the engine's checks. `each`
+    /// gets the fast tick and then one tick per slow read; `done` gets them all merged.
+    nonisolated static func sampleLanes(_ probes: [String], fresh: Bool = false, engine: SensorEngine,
+                                        executor: any SensorExecutor, slowLane: any SensorExecutor,
+                                        each: @escaping @Sendable (SensorEngine.Tick) -> Void,
+                                        done: (@Sendable (SensorEngine.Tick) -> Void)? = nil) {
+        let (fast, slow) = engine.sampleFast(probes, fresh: fresh)
+        each(fast)
+        guard !slow.isEmpty else {
+            done?(fast)
+            return
+        }
+        let batch = SlowBatch(remaining: slow.count, merged: fast)
+        for read in slow {
+            slowLane.run {
+                let (raw, elapsed) = read.read()
+                executor.run {
+                    let tick = engine.finishSlow(read, raw: raw, elapsed: elapsed)
+                    each(tick)
+                    if let merged = batch.add(tick) { done?(merged) }
+                }
+            }
         }
     }
 
@@ -511,5 +561,23 @@ import QalmCore
             let part = batch.filter { sub.ids.contains($0.id) }
             if !part.isEmpty { sub.onUpdate(part) }
         }
+    }
+}
+
+/// The slow reads of one `sampleLanes` call still out. Touched only on the hub's queue.
+private final class SlowBatch: @unchecked Sendable {
+    private var remaining: Int
+    private var merged: SensorEngine.Tick
+
+    init(remaining: Int, merged: SensorEngine.Tick) {
+        self.remaining = remaining
+        self.merged = merged
+    }
+
+    /// Adds one finished read; returns the merged tick when it was the last one.
+    func add(_ tick: SensorEngine.Tick) -> SensorEngine.Tick? {
+        merged.merge(tick)
+        remaining -= 1
+        return remaining == 0 ? merged : nil
     }
 }
