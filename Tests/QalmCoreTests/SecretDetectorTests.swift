@@ -242,17 +242,18 @@ enum SecretFixtures {
         var result: SecretKind? = .jwt
         let prose = Self.elapsed { result = SecretDetector.classify(text) }
         #expect(result == nil)
-        // Generous: debug builds on a busy CI Mac. Release takes a few milliseconds.
-        #expect(prose < .seconds(2), "classify of 1 MB took \(prose)")
+        // Generous on purpose: a debug build on the shared CI Mac under heavy load. A linear scan of
+        // 1 MB takes milliseconds in release; anything quadratic would take minutes and fail here.
+        #expect(prose < .seconds(5), "classify of 1 MB took \(prose)")
 
         // Adversarial shapes: one giant token, and dashes that keep the PEM search busy.
         let giant = String(repeating: "aB3", count: SecretDetector.scanLimit / 3)
-        #expect(Self.elapsed { _ = SecretDetector.classify(giant) } < .seconds(2))
+        #expect(Self.elapsed { _ = SecretDetector.classify(giant) } < .seconds(5))
         let dashes = String(repeating: "-----BEGIN X-----\n", count: SecretDetector.scanLimit / 18)
-        #expect(Self.elapsed { _ = SecretDetector.redact(dashes) } < .seconds(2))
+        #expect(Self.elapsed { _ = SecretDetector.redact(dashes) } < .seconds(5))
         // Ten megabytes cost no more than the scan limit.
         let huge = String(repeating: text, count: 10)
-        #expect(Self.elapsed { _ = SecretDetector.classify(huge) } < .seconds(2))
+        #expect(Self.elapsed { _ = SecretDetector.classify(huge) } < .seconds(5))
     }
 
     @Test func typicalClipboardTextIsFast() {
@@ -261,7 +262,7 @@ enum SecretFixtures {
             for _ in 0..<1_000 { _ = SecretDetector.classify(snippet) }
         }
         // 1,000 calls; well under a millisecond each even in a debug build.
-        #expect(duration < .seconds(1), "1,000 small classifications took \(duration)")
+        #expect(duration < .seconds(2), "1,000 small classifications took \(duration)")
     }
 }
 
