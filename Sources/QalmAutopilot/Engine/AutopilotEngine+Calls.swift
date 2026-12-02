@@ -614,7 +614,7 @@ extension AutopilotEngine {
         let verifier = IndependentVerifier(call: { [weak self] request in
             guard let self else { throw CancellationError() }
             return try await self.helperTurn(r, request)
-        }, timeout: env.verifierTimeout)
+        }, timeout: env.verifierTimeout, timer: env.timer)
         let (result, attempts) = await verifier.verify(goal: goal, evidence: material)
         let (verdict, evidence): (String, String) = switch result {
         case .verified(let e): ("verified", e)
