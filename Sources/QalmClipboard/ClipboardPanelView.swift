@@ -56,6 +56,9 @@ enum ClipboardPanelText {
         "com.apple.keychainaccess": "Keychain Access",
         "com.1password.1password": "1Password",
         "com.bitwarden.desktop": "Bitwarden",
+        "org.keepassxc.keepassxc": "KeePassXC",
+        "com.dashlane.Dashlane": "Dashlane",
+        "in.sinew.Enpass-Desktop": "Enpass",
     ]
 
     /// "Never recorded from Passwords, 1Password… Edit" (design spec 6.3).

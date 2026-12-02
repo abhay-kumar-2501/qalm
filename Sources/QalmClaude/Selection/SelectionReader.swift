@@ -58,7 +58,7 @@ enum SelectionFailure: Error, Equatable {
     static func clipboardText() -> String? {
         let pasteboard = NSPasteboard.general
         let types = (pasteboard.types ?? []).map(\.rawValue)
-        if types.contains(where: ReadClipboardTool.refusedTypes.contains) { return nil }
+        if PasteboardPrivacy.declaresBlockedType(types) { return nil }
         guard let text = pasteboard.string(forType: .string), !text.isEmpty else { return nil }
         return text
     }

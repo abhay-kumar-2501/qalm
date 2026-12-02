@@ -40,6 +40,9 @@ extension RawCapture {
                 return nil
             }
         }
+        // Secrets are dropped here, off the main actor, before any hashing or disk work.
+        // `ClipboardStore.add` checks any content that did not come through here.
+        guard !ClipboardFilter.looksSecret(content) else { return nil }
         return PreparedCapture(content: content, hash: ClipboardStore.hash(of: content))
     }
 
