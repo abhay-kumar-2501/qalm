@@ -10,11 +10,11 @@ import QalmCore
 // every caller, not only an automation, so there is no path that skips it. The verb itself is
 // `outward`: an Automation needs the rule's trust (or "ask every time") before it runs at all.
 //
-// One output path. The answer is shown by the Ambient verbs of the Island (`ambient.alert` for "On
-// the Island", `ambient.notify` for "As a notification"), the same verbs a rule can call, so there
-// is no second notification mechanism here. Only when those verbs are not registered (the Island
-// feature is off) does the answer fall back to a Core notice, which Core routes and the user can
-// dismiss, so it is never lost.
+// Output. The answer is always shown as a Core notice (on the Island when it is on, otherwise a
+// small HUD panel), which never leaves qalm. "As a notification" also posts a system notification
+// through `ambient.notify`, but with a fixed body and no answer text: the answer can quote the
+// user's selection or clipboard, and system notifications show on the lock screen and are stored
+// by the OS.
 
 enum AskOutput: String, CaseIterable, Sendable {
     case island, notification
@@ -82,18 +82,24 @@ extension Prompts {
         return flat.count > maxDisplayCharacters ? String(flat.prefix(maxDisplayCharacters)) + "…" : flat
     }
 
-    static let alertVerb = "ambient.alert"
     static let notifyVerb = "ambient.notify"
     static let noticeID = "claude.ask"
+    /// The only text a system notification carries. The answer can quote the user's selection or
+    /// clipboard, and a system notification shows on the lock screen and is stored by the OS, so it
+    /// never goes there.
+    static let notificationBody = "Claude answered \u{2014} open qalm to read it"
 
+    /// The answer stays inside qalm: a Core notice, which Core shows on the Island when it is on and
+    /// in a small HUD panel otherwise. "As a notification" also posts a system notification, with a
+    /// fixed body that holds no answer text.
     private func show(_ answer: String, output: AskOutput, initiator: Initiator) async {
-        let shown = Self.shortened(answer)
-        let verb = output == .island ? Self.alertVerb : Self.notifyVerb
-        let delivered = await context.verbs.run(verb, ["text": .text(shown), "title": .text("Claude")],
-                                                context: VerbContext(initiator: initiator))
-        if case .done = delivered { return }
+        if output == .notification {
+            _ = await context.verbs.run(Self.notifyVerb,
+                                        ["text": .text(Self.notificationBody), "title": .text("Claude")],
+                                        context: VerbContext(initiator: initiator))
+        }
         context.notices.show(Notice(
-            id: Self.noticeID, title: "Claude", message: shown, symbol: "sparkle",
+            id: Self.noticeID, title: "Claude", message: Self.shortened(answer), symbol: "sparkle",
             actions: [Notice.Action(id: "dismiss", title: "Dismiss", role: .primary)]))
     }
 }
