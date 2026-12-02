@@ -7,8 +7,8 @@
 # ships without a module. This adds the framework search path and rpath and turns cross-import
 # overlays off. With Xcode selected, it is plain `swift test`. Extra arguments pass through,
 # e.g. `scripts/test.sh --filter FuzzyMatcherTests`. The build folder, passed as `--scratch-path`,
-# is QALM_SCRATCH, default ~/Library/Caches/qalm-build: shared between worktrees, so no worktree
-# gets its own .build (docs/ENGINEERING.md).
+# is QALM_SCRATCH, default ~/Library/Caches/qalm-build, so no worktree gets its own .build. Sessions
+# set their own ~/Library/Caches/qalm-build-<name> (docs/ENGINEERING.md).
 set -eu
 QALM_SCRATCH="${QALM_SCRATCH:-$HOME/Library/Caches/qalm-build}"
 # Isolation rules first (spec section 13); a violation stops the run before swift test.

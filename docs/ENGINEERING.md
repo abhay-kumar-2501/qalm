@@ -2,15 +2,20 @@
 
 How qalm is built. Branch naming and secrets are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
-## One PR, one session
+## Session workflow
 
-- Each PR or sub-phase is built in its own fresh Claude Code session, started with a self-contained brief:
-  - goal
-  - design doc path
-  - base branch
-  - acceptance tests
-- The session ends when its PR is open and green.
-- A coordinator session only plans, reviews and merges. This keeps its context small and its usage low.
+- Sessions form a hierarchy:
+  - The coordinator, `qalm 0`, plans, reviews and runs the merge queue and roadmap. It writes no feature code.
+  - Leads, `qalm 1` and `qalm 2`, plan, brief, review and merge their area.
+  - Workers are named `qalm <lead>.<n> · <task> (<item>)`.
+- One task = one session = one branch = one PR.
+- Each new task gets a fresh session with a short, self-contained brief: goal, files, known facts and what done looks like (including design doc path, base branch and acceptance tests).
+- Searches, reviews and checks go to subagents, not sessions.
+- Small review and CI fixes stay in the PR's session.
+- Each lead has at most 2-3 active workers.
+- Run one local Swift build at a time, machine-wide. Every session builds through a shared lock script, which runs the build under `taskpolicy -b` with `-j 2`.
+- Locally, run only targeted `--filter` tests: no full suites or release builds. CI runs the full suite and is the source of truth.
+- After merge, remove the worktree, the branch and `~/Library/Caches/qalm-build-<name>`.
 
 ## PR size and shape
 
@@ -37,21 +42,19 @@ New user-facing surfaces ship behind a flag that is off by default (for example 
 
 ## Builds and tests
 
-CI is the source of truth. The `build-test` job in [.github/workflows/ci.yml](../.github/workflows/ci.yml) runs the full suite on the self-hosted runner `qalm-mac`, selected by the repo variable `CI_RUNS_ON`. GitHub-hosted macOS runners are blocked by billing.
+The `build-test` job in [.github/workflows/ci.yml](../.github/workflows/ci.yml) runs the full suite on the self-hosted runner `qalm-mac`, selected by the repo variable `CI_RUNS_ON`. GitHub-hosted macOS runners are blocked by billing.
 
-Locally:
+Local build limits are under [Session workflow](#session-workflow).
 
-- Run only targeted tests, at background priority:
+- Each session has its own build folder, `~/Library/Caches/qalm-build-<name>`, set with `QALM_SCRATCH`. Run this through the build lock:
 
   ```sh
-  taskpolicy -b scripts/test.sh --filter FuzzyMatcherTests
+  QALM_SCRATCH=~/Library/Caches/qalm-build-<name> scripts/test.sh --filter FuzzyMatcherTests
   ```
 
-- All builds share one build folder, `~/Library/Caches/qalm-build`. `scripts/test.sh` uses it by default (`QALM_SCRATCH` overrides it). Pass `--scratch-path ~/Library/Caches/qalm-build` to any direct `swift build` or `swift test`.
-- Never create a per-worktree `.build`. `scripts/build-app.sh` still builds into `.build`, so leave it to CI; if you need the app locally, delete `.build` afterwards.
-- CI's Test step sets `QALM_SCRATCH: .build`, so the runner does not share the local build folder.
-- Run the full suite locally only when no CI job is running (`pgrep -f Runner.Worker` prints nothing).
-- Remove a worktree once its branch is pushed.
+- Always set `QALM_SCRATCH`: when it is unset, `scripts/test.sh` falls back to `~/Library/Caches/qalm-build`. Pass the session's folder as `--scratch-path` to any direct `swift build` or `swift test`.
+- Never create a per-worktree `.build`. `scripts/build-app.sh` is a release build into `.build`, so leave it to CI.
+- CI's Test step sets `QALM_SCRATCH: .build`, so the runner does not use any local session's folder.
 - While CI runs, keep the Mac on AC power with the lid open. Sleep drops the runner.
 
 ## Review
