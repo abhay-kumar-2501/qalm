@@ -19,6 +19,19 @@ struct ClipboardItem: Codable, Identifiable, Equatable, Sendable {
     var plainBlob: String?
     var byteSize: Int
     var isPinned: Bool
+
+    // Added with the type-aware history (design spec 6.2). All optional: an `index.json`
+    // written before has none of these keys and decodes them as nil, so no migration.
+    /// Set by `ClipboardClassifier` on add, or lazily on first display for older items.
+    var flavor: ClipboardFlavor?
+    /// Code language from `CodeTint.guessLanguage` ("swift", "json"…).
+    var language: String?
+    var pixelWidth: Int?
+    var pixelHeight: Int?
+    /// Times the item was pasted or copied back from the panel.
+    var useCount: Int?
+    /// When the content was first copied (`date` moves on every reuse).
+    var firstCopied: Date?
 }
 
 enum ClipboardLimits {

@@ -1,0 +1,205 @@
+import AppKit
+import Foundation
+import QalmCore
+import Testing
+@testable import QalmClipboard
+
+// Fixtures shared by the timeline, search, undo and panel tests.
+
+enum TimelineFixture {
+    /// Tuesday 1 December 2026, 14:06, Europe/London.
+    static var calendar: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "Europe/London")!
+        c.locale = Locale(identifier: "en_GB")
+        c.firstWeekday = 2
+        return c
+    }
+
+    static var now: Date { calendar.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 14, minute: 6))! }
+
+    static func date(_ y: Int, _ m: Int, _ d: Int, _ h: Int = 12, _ min: Int = 0) -> Date {
+        calendar.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min))!
+    }
+
+    static func item(_ preview: String, date: Date, pinned: Bool = false, kind: ClipboardItem.Kind = .text,
+                     flavor: ClipboardFlavor? = nil, source: String? = nil, bundle: String? = nil) -> ClipboardItem {
+        ClipboardItem(id: UUID(), kind: kind, date: date, preview: preview, detail: nil, sourceName: source,
+                      sourceBundleID: bundle, hash: UUID().uuidString, blob: "x.bin", plainBlob: nil, byteSize: 10,
+                      isPinned: pinned, flavor: flavor)
+    }
+}
+
+struct ClipboardSectionsTests {
+    let cal = TimelineFixture.calendar
+    let now = TimelineFixture.now
+
+    @Test func buckets() {
+        typealias F = TimelineFixture
+        #expect(ClipboardSections.bucket(for: F.date(2026, 12, 1, 0, 1), now: now, calendar: cal) == .today)
+        #expect(ClipboardSections.bucket(for: F.date(2026, 11, 30, 23, 59), now: now, calendar: cal) == .yesterday)
+        // Monday is the first weekday: Monday 30 Nov is yesterday, so nothing else is "this week";
+        // Sunday 29 Nov belongs to the previous week → its month.
+        #expect(ClipboardSections.bucket(for: F.date(2026, 11, 29), now: now, calendar: cal) == .month(year: 2026, month: 11))
+        #expect(ClipboardSections.bucket(for: F.date(2025, 12, 24), now: now, calendar: cal) == .month(year: 2025, month: 12))
+    }
+
+    @Test func earlierThisWeek() {
+        typealias F = TimelineFixture
+        let thursday = F.date(2026, 12, 3, 16)
+        #expect(ClipboardSections.bucket(for: F.date(2026, 11, 30), now: thursday, calendar: cal) == .thisWeek)
+        #expect(ClipboardSections.bucket(for: F.date(2026, 12, 2), now: thursday, calendar: cal) == .yesterday)
+        #expect(ClipboardSections.title(for: .thisWeek, now: thursday, calendar: cal) == "Earlier this week")
+    }
+
+    @Test func sectionsInOrderWithPinnedFirst() {
+        typealias F = TimelineFixture
+        let rows = [
+            F.item("pinned old", date: F.date(2026, 6, 1), pinned: true),
+            F.item("just now", date: F.date(2026, 12, 1, 14, 2)),
+            F.item("this morning", date: F.date(2026, 12, 1, 9)),
+            F.item("yesterday", date: F.date(2026, 11, 30, 18)),
+            F.item("november", date: F.date(2026, 11, 12)),
+            F.item("last year", date: F.date(2025, 10, 3)),
+        ]
+        let sections = ClipboardSections.sections(for: rows, isSearching: false, now: now, calendar: cal)
+        #expect(sections.map(\.title) == ["Pinned", "Today", "Yesterday", "November", "October 2025"])
+        #expect(sections[1].items.map(\.preview) == ["just now", "this morning"])
+        #expect(Set(sections.map(\.id)).count == sections.count)
+    }
+
+    @Test func aQueryGivesOneFlatResultsList() {
+        typealias F = TimelineFixture
+        let rows = [F.item("a", date: F.date(2026, 1, 1), pinned: true), F.item("b", date: now)]
+        let sections = ClipboardSections.sections(for: rows, isSearching: true, now: now, calendar: cal)
+        #expect(sections.count == 1)
+        #expect(sections[0].title == "Results")
+        #expect(sections[0].items.map(\.preview) == ["a", "b"])
+        #expect(ClipboardSections.sections(for: [], isSearching: false, now: now, calendar: cal).isEmpty)
+    }
+
+    @Test func trailingTimeLabels() {
+        typealias F = TimelineFixture
+        let gb = Locale(identifier: "en_GB")
+        #expect(ClipboardSections.timeLabel(for: F.date(2026, 12, 1, 13, 58), now: now, calendar: cal, locale: gb) == "13:58")
+        #expect(ClipboardSections.timeLabel(for: F.date(2026, 11, 30, 9), now: now, calendar: cal, locale: gb) == "Mon")
+        #expect(ClipboardSections.timeLabel(for: F.date(2026, 11, 12), now: now, calendar: cal, locale: gb) == "12 Nov")
+        #expect(ClipboardSections.timeLabel(for: F.date(2025, 11, 12), now: now, calendar: cal, locale: gb) == "12 Nov 2025")
+    }
+}
+
+@MainActor struct ClipboardSearchOperatorTests {
+    typealias F = TimelineFixture
+
+    static let items: [ClipboardItem] = [
+        F.item("invoice april", date: F.now, flavor: .text, source: "Safari", bundle: "com.apple.Safari"),
+        F.item("Image", date: F.now, kind: .image, flavor: .image, source: "Preview", bundle: "com.apple.Preview"),
+        F.item("https://apple.com", date: F.now, flavor: .link, source: "Safari", bundle: "com.apple.Safari"),
+        F.item("#559286", date: F.now, pinned: true, flavor: .color, source: "Figma"),
+        F.item("func a() {}", date: F.now, flavor: .code, source: "Xcode"),
+        F.item("report.pdf", date: F.now, kind: .files, source: "Finder"),
+        F.item("invoice march", date: F.now, source: "Notes"),
+    ]
+
+    @Test func parseSplitsOperatorsFromWords() {
+        let parsed = ClipboardSearch.parse("from:Safari invoice type:link pinned april")
+        #expect(parsed.sources == ["safari"])
+        #expect(parsed.flavors == [.link])
+        #expect(parsed.pinnedOnly)
+        #expect(parsed.text == "invoice april")
+        #expect(ClipboardSearch.parse("type:nonsense hello").text == "type:nonsense hello")
+        #expect(ClipboardSearch.parse("from:").text == "from:")
+    }
+
+    @Test func operatorsFilter() {
+        func previews(_ q: String, _ chip: ClipboardChip = .all) -> [String] {
+            ClipboardSearch.rank(Self.items, query: q, chip: chip).map(\.preview)
+        }
+        #expect(previews("from:safari") == ["invoice april", "https://apple.com"])
+        #expect(previews("from:com.apple.preview") == ["Image"])
+        #expect(previews("type:image") == ["Image"])
+        #expect(previews("type:colour") == ["#559286"])
+        #expect(previews("type:files") == ["report.pdf"])   // unclassified files fall back to their kind
+        #expect(previews("pinned") == ["#559286"])
+        #expect(previews("from:safari invoice") == ["invoice april"])
+        #expect(previews("invoice") == ["invoice april", "invoice march"])
+    }
+
+    @Test func typeChipsPrefilter() {
+        func previews(_ chip: ClipboardChip, _ q: String = "") -> [String] {
+            ClipboardSearch.rank(Self.items, query: q, chip: chip).map(\.preview)
+        }
+        #expect(previews(.colours) == ["#559286"])
+        #expect(previews(.links) == ["https://apple.com"])
+        #expect(previews(.code) == ["func a() {}"])
+        #expect(previews(.images) == ["Image"])
+        #expect(previews(.files) == ["report.pdf"])
+        #expect(previews(.text) == ["invoice april", "invoice march"])
+        #expect(previews(.text, "march") == ["invoice march"])
+        #expect(previews(.all).count == Self.items.count)
+        #expect(previews(.all).first == "#559286")   // pinned first
+    }
+
+    @Test func chipsStepAndWrap() {
+        #expect(ClipboardChip.all.step(1) == .text)
+        #expect(ClipboardChip.all.step(-1) == .code)
+        #expect(ClipboardChip.code.step(1) == .all)
+        #expect(ClipboardChip.allCases.map(\.title) == ["All", "Text", "Links", "Images", "Files", "Colours", "Code"])
+    }
+
+    @Test func needleRejectsOnlyImpossibleCandidates() {
+        let needle = ClipboardSearch.Needle("Inv ap")
+        #expect(needle.mayMatch("invoice april"))
+        #expect(!needle.mayMatch("zebra"))
+        #expect(needle.mayMatch("café invoice"))   // non-ASCII candidate always goes to the matcher
+        #expect(ClipboardSearch.Needle("").mayMatch("anything"))
+    }
+
+    /// The byte scorer gives exactly what `FuzzyMatcher` gives for ASCII.
+    @Test func asciiScorerMatchesFuzzyMatcher() {
+        let candidates = ["invoice april", "Invoice", "inv", "func snapAction(_ a: Int) -> CGRect", "https://apple.com/macos",
+                          "my-file_name.txt", "camelCaseWord 2024 v2", "zebra", "a b c d e f", "Report Q3 (final).pdf",
+                          "x", "receipt 42 kitchen travel", "INVOICE APRIL"]
+        let queries = ["inv", "invoice", "ia", "snap", "apl", "fn", "ccw", "q3", "x", "abc", "rcpt", "INV APR", "e", "zz"]
+        for query in queries {
+            let needle = ClipboardSearch.Needle(query)
+            for candidate in candidates {
+                let expected = FuzzyMatcher.score(query: query, candidate: candidate)?.score
+                let actual = needle.score(query, candidate)
+                if let expected, let actual {
+                    #expect(abs(expected - actual) < 1e-12, "\(query) in \(candidate)")
+                } else {
+                    #expect(expected == nil && actual == nil, "\(query) in \(candidate): \(String(describing: expected)) vs \(String(describing: actual))")
+                }
+            }
+        }
+    }
+
+    /// Design spec 8: ≤ 8 ms for 600 items, a release-build budget (measured there at about
+    /// 0.6 ms with `scripts/test.sh -c release -Xswiftc -enable-testing`). An unoptimised
+    /// test build runs the per-byte loops roughly 40 times slower, so it gets a scaled bound.
+    @Test func searchOf600ItemsIsFast() {
+        #if DEBUG
+        let budget = Duration.milliseconds(60)
+        #else
+        let budget = Duration.milliseconds(8)
+        #endif
+        let words = ["invoice", "meeting", "func", "report", "https://example.com/a", "colour", "budget", "notes",
+                     "swift", "release", "draft", "deploy", "kitchen", "travel", "receipt"]
+        var items: [ClipboardItem] = []
+        for i in 0..<600 {
+            let text = (0..<12).map { words[(i * 7 + $0 * 3) % words.count] }.joined(separator: " ") + " \(i)"
+            items.append(F.item(String(text.prefix(200)), date: F.now, flavor: i % 5 == 0 ? .code : .text,
+                                source: i % 2 == 0 ? "Safari" : "Notes"))
+        }
+        let clock = ContinuousClock()
+        for query in ["recpt", "type:code deploy", "from:safari invoice"] {
+            var bestForQuery = Duration.seconds(1)
+            for _ in 0..<5 {
+                let elapsed = clock.measure { _ = ClipboardSearch.rank(items, query: query, chip: .all) }
+                bestForQuery = min(bestForQuery, elapsed)
+            }
+            #expect(bestForQuery < budget, "\(query): \(bestForQuery)")
+        }
+    }
+}
