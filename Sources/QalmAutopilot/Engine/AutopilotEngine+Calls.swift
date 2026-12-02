@@ -44,6 +44,9 @@ extension AutopilotEngine {
         case .done(let outcome):
             return outcome
         case .ready(let ready):
+            // PRD 4.9: the write-ahead record of the changing call in flight.
+            let changing = ready.effect >= .localReversible
+            if changing { writeIntent(r, convo, ready) }
             let started = env.now()
             var result = await executeCall(ready, r)
             var attempt = 0
@@ -57,7 +60,10 @@ extension AutopilotEngine {
                 attempt += 1
                 result = await executeCall(ready, r)
             }
-            return await completeCall(ready, result, ms: env.now().timeIntervalSince(started) * 1000, convo, r)
+            let outcome = await completeCall(ready, result, ms: env.now().timeIntervalSince(started) * 1000, convo, r)
+            // Cleared once its post-condition was checked; a halt (Stop, quit) leaves it for resume.
+            if changing, case .result = outcome { clearIntent(r) }
+            return outcome
         }
     }
 
@@ -241,6 +247,7 @@ extension AutopilotEngine {
         if output.untrusted {
             let source = output.source ?? call.name
             r.taint.recordUntrusted(output.content, source: source)
+            checkpoint(r)                        // per-value taint is never lost to a crash
             text = JSON.object(["untrusted": true, "source": .string(source), "content": .string(output.content)]).encodedString
             guard await scanForInjection(r, content: output.content, source: source) else { return .halt }
         }

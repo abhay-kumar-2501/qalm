@@ -200,6 +200,8 @@ struct FilesMakeFolderTool: AutopilotTool {
     let description = "Create folders (with missing parents) inside the allowed folders. A folder that exists is left alone."
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.localReversible
+    /// Creating a folder that exists leaves it alone: safe to run again (PRD 4.9 rule 3).
+    let idempotency = ToolIdempotency.idempotent
     var inputSchema: JSON { Schema.object([("paths", Schema.array(of: ["type": "string"], "Absolute paths of the folders."))]) }
 
     func effect(for input: JSON) -> ToolEffect {
@@ -234,8 +236,10 @@ struct FilesMakeFolderTool: AutopilotTool {
                 cursor = cursor.deletingLastPathComponent()
             }
             do {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                for url in missing { scope.journal.record(.created(url)) }
+                // Write-ahead (PRD 4.9): each folder's inverse is journaled before it is created.
+                for url in missing {
+                    try scope.journal.journaled(.created(url)) { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false) }
+                }
                 created.append(folder.path)
             } catch {
                 failed.append(["path": .string(raw), "error": .string(error.localizedDescription)])
@@ -299,8 +303,7 @@ struct FilesMoveTool: AutopilotTool {
             do {
                 try ensureFolder(folder, journal: scope.journal)
                 let target = UniqueName.url(for: folder.appendingPathComponent(source.lastPathComponent))
-                try FileManager.default.moveItem(at: source, to: target)
-                scope.journal.record(.moved(from: source, to: target))
+                try scope.journal.journaled(.moved(from: source, to: target)) { try FileManager.default.moveItem(at: source, to: target) }
                 moved.append(["from": .string(source.path), "to": .string(target.path)])
             } catch {
                 failed.append(["source": .string(source.path), "error": .string(error.localizedDescription)])
@@ -311,7 +314,7 @@ struct FilesMoveTool: AutopilotTool {
     }
 }
 
-/// Creates `folder` and its missing parents, journaling each one created.
+/// Creates `folder` and its missing parents, journaling each one before it is created.
 private func ensureFolder(_ folder: URL, journal: any UndoJournaling) throws {
     var missing: [URL] = []
     var cursor = folder
@@ -319,9 +322,9 @@ private func ensureFolder(_ folder: URL, journal: any UndoJournaling) throws {
         missing.insert(cursor, at: 0)
         cursor = cursor.deletingLastPathComponent()
     }
-    guard !missing.isEmpty else { return }
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    for url in missing { journal.record(.created(url)) }
+    for url in missing {
+        try journal.journaled(.created(url)) { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false) }
+    }
 }
 
 struct FilesRenameTool: AutopilotTool {
@@ -377,8 +380,7 @@ struct FilesRenameTool: AutopilotTool {
             }
             let target = UniqueName.url(for: source.deletingLastPathComponent().appendingPathComponent(newName))
             do {
-                try FileManager.default.moveItem(at: source, to: target)
-                scope.journal.record(.renamed(from: source, to: target))
+                try scope.journal.journaled(.renamed(from: source, to: target)) { try FileManager.default.moveItem(at: source, to: target) }
                 renamed.append(["from": .string(source.path), "to": .string(target.path)])
             } catch {
                 failed.append(["path": .string(source.path), "error": .string(error.localizedDescription)])
@@ -429,8 +431,7 @@ struct FilesCopyTool: AutopilotTool {
             do {
                 try ensureFolder(folder, journal: scope.journal)
                 let target = UniqueName.url(for: folder.appendingPathComponent(source.lastPathComponent))
-                try FileManager.default.copyItem(at: source, to: target)
-                scope.journal.record(.created(target))
+                try scope.journal.journaled(.created(target)) { try FileManager.default.copyItem(at: source, to: target) }
                 copied.append(["from": .string(source.path), "to": .string(target.path)])
             } catch {
                 failed.append(["source": .string(source.path), "error": .string(error.localizedDescription)])
@@ -440,6 +441,8 @@ struct FilesCopyTool: AutopilotTool {
                                links: copied.compactMap { $0["to"]?.stringValue })
     }
 }
+
+private struct ZipFailure: Error { let message: String }
 
 struct FilesZipTool: AutopilotTool {
     let name = "files_zip"
@@ -475,18 +478,23 @@ struct FilesZipTool: AutopilotTool {
         do {
             try ensureFolder(folder, journal: scope.journal)
             let target = UniqueName.url(for: folder.appendingPathComponent(zipName))
-            let result = try await services.processes.run("/usr/bin/ditto", ["-c", "-k", "--keepParent", source.path, target.path],
-                                                          standardInput: nil)
-            guard result.status == 0, FileManager.default.fileExists(atPath: target.path) else {
-                return ToolResult.fail("ZIP_FAILED", result.standardError.isEmpty ? "ditto exited with \(result.status)" : result.standardError)
+            // Write-ahead (PRD 4.9): the zip's inverse is journaled before ditto runs; a failed
+            // run abandons it.
+            try await scope.journal.journaledAsync(.created(target)) {
+                let result = try await services.processes.run("/usr/bin/ditto", ["-c", "-k", "--keepParent", source.path, target.path],
+                                                              standardInput: nil)
+                guard result.status == 0, FileManager.default.fileExists(atPath: target.path) else {
+                    throw ZipFailure(message: result.standardError.isEmpty ? "ditto exited with \(result.status)" : result.standardError)
+                }
             }
-            scope.journal.record(.created(target))
             let bytes = (try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             var output = ToolResult.json(["zip": .string(target.path), "bytes": .int(Int64(bytes))], links: [target.path])
             output.evidence = ["path": .string(target.path), "bytes": .int(Int64(bytes))]
             return output
         } catch is CancellationError {
             return ToolResult.fail("CANCELLED", "stopped")
+        } catch let failure as ZipFailure {
+            return ToolResult.fail("ZIP_FAILED", failure.message)
         } catch {
             return ToolResult.fail("ZIP_FAILED", error.localizedDescription)
         }
@@ -523,8 +531,10 @@ struct FilesTrashTool: AutopilotTool {
                 continue
             }
             do {
-                let destination = try services.trash.trash(url)
-                scope.journal.record(.moved(from: url, to: destination))
+                // Write-ahead (PRD 4.9): the original is journaled before it goes to the Trash.
+                _ = try scope.journal.journaledTrash(url, trashDirectory: services.trash.directory(for: url)) {
+                    try services.trash.trash(url)
+                }
                 trashed.append(["path": .string(url.path)])
             } catch {
                 failed.append(["path": .string(url.path), "error": .string(error.localizedDescription)])

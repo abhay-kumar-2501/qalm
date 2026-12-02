@@ -138,6 +138,39 @@ public enum UndoEntry: Sendable, Equatable, Codable {
 /// The task's undo journal, owned by the engine (F) and written by tools (G).
 public protocol UndoJournaling: Sendable {
     func record(_ entry: UndoEntry)
+    /// Write-ahead (r3, PRD 4.9, 6.6): records `entry` as pending before `effect` runs, then marks
+    /// it applied; an effect that throws leaves it abandoned. A crash between the two leaves a
+    /// pending entry the engine reconciles against the disk at resume. Default: runs `effect`,
+    /// then `record(entry)`.
+    func journaled<T>(_ entry: UndoEntry, _ effect: () throws -> T) rethrows -> T
+    /// The same for an effect that awaits (a child process). Default: runs `effect`, then
+    /// `record(entry)`.
+    func journaledAsync<T>(_ entry: UndoEntry, _ effect: () async throws -> T) async rethrows -> T
+    /// Write-ahead for a move to the Trash, whose destination is known only afterwards: the
+    /// original path is recorded as pending first (with the Trash folder, when known), then the
+    /// URL `effect` returns is recorded as `.moved(from: original, to:)` when applied. Default:
+    /// runs `effect`, then records the move.
+    func journaledTrash(_ original: URL, trashDirectory: URL?, _ effect: () throws -> URL) rethrows -> URL
+}
+
+public extension UndoJournaling {
+    func journaled<T>(_ entry: UndoEntry, _ effect: () throws -> T) rethrows -> T {
+        let result = try effect()
+        record(entry)
+        return result
+    }
+
+    func journaledAsync<T>(_ entry: UndoEntry, _ effect: () async throws -> T) async rethrows -> T {
+        let result = try await effect()
+        record(entry)
+        return result
+    }
+
+    func journaledTrash(_ original: URL, trashDirectory: URL?, _ effect: () throws -> URL) rethrows -> URL {
+        let destination = try effect()
+        record(.moved(from: original, to: destination))
+        return destination
+    }
 }
 
 /// What the plan the user approved allows (10A.5 scope lock). Tools check paths against

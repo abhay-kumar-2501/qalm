@@ -245,7 +245,14 @@ private struct Controls: View {
                 Button("Stop") { model.stop(task.id) }.buttonStyle(.bordered)
             case .planning, .queued, .awaitingUser, .waiting:
                 Button("Stop") { model.stop(task.id) }.buttonStyle(.bordered)
-            case .awaitingStart, .done:
+            case .done:
+                // An interrupted task picks up at its first unverified step (PRD 4.9).
+                if task.canResume {
+                    Button("Resume") { model.resumeInterrupted(task.id) }
+                        .buttonStyle(.borderedProminent)
+                        .help("Continue from the first step that is not verified")
+                }
+            case .awaitingStart:
                 EmptyView()
             }
             if task.canUndo {

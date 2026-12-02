@@ -94,6 +94,7 @@ extension AutopilotEngine {
         r.planned = planned
         r.snapshot.plan = plan
         r.log.write("plan", ["plan": Self.planJSON(plan, planned)])
+        checkpoint(r)
         publish()
     }
 
@@ -204,7 +205,8 @@ extension AutopilotEngine {
             }
             let replaced = Set(r.planned.dropFirst(done.count).map(\.step.id))
             r.blackboard.remove(producedBy: replaced)
-            for id in replaced { r.heldConditions[id] = nil; r.stepSummaries[id] = nil }
+            for id in replaced { r.heldConditions[id] = nil; r.stepSummaries[id] = nil; r.journalStart[id] = nil }
+            saveBlackboard(r)
             install(r, plan, planned)
             r.log.write("replanned", ["revision": .int(Int64(plan.revision))])
             return .accepted
