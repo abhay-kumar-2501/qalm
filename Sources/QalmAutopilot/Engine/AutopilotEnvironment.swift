@@ -27,13 +27,21 @@ import QalmCore
     public var resolveApp: @Sendable (String) -> String?
     public var appCategory: @Sendable (String) -> String?
     public var now: @Sendable () -> Date
+    /// The engine's own waits (retry backoff, courtesy waits, rate limit windows), where nothing
+    /// else happens meanwhile. With `now`, the clock every time-based decision reads.
     public var sleep: @Sendable (Duration) async throws -> Void
+    /// A deadline raced against work in flight (the verifier's per-call timeout): returns after
+    /// the duration. Separate from `sleep` so a test clock can skip waits at once yet fire a
+    /// deadline only when its time has passed, never because a loaded machine ran a reply late.
+    public var timer: @Sendable (Duration) async throws -> Void
     /// How long a tier 2 step waits while its app is frontmost before asking (10A.4: 60 s).
     public var courtesyTimeout: TimeInterval
     public var lifecycle: (any LifecycleObserving)?
     public var log: Log
     /// Per verifier call; a slower call is cancelled and counts as unverified (r3, fail closed).
     public var verifierTimeout: Duration
+    /// The standing grants (PRD 8.2). In memory unless the feature passes the `grants.json` store.
+    public var grants: GrantStore
 
     public init(model: any AutopilotModel, tools: any AutopilotToolRegistering, settings: any SettingsStoring,
                 notices: any NoticePresenting, ax: any AXDriving, capture: any WindowCapturing,
@@ -44,8 +52,10 @@ import QalmCore
                 appCategory: @escaping @Sendable (String) -> String? = AppAccessPolicy.liveCategory,
                 now: @escaping @Sendable () -> Date = Date.init,
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                timer: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 courtesyTimeout: TimeInterval = 60, lifecycle: (any LifecycleObserving)? = nil, log: Log = Log(),
-                verifierTimeout: Duration = .seconds(30)) {
+                verifierTimeout: Duration = .seconds(30), grants: GrantStore? = nil) {
+        self.grants = grants ?? GrantStore(now: now)
         self.model = model
         self.tools = tools
         self.settings = settings
@@ -61,6 +71,7 @@ import QalmCore
         self.appCategory = appCategory
         self.now = now
         self.sleep = sleep
+        self.timer = timer
         self.courtesyTimeout = courtesyTimeout
         self.lifecycle = lifecycle
         self.log = log

@@ -1,0 +1,243 @@
+import Foundation
+import QalmAutopilot
+import QalmCore
+import Synchronization
+
+/// The result of one run of one task.
+public struct TrialResult: Sendable {
+    public var taskID: String
+    public var trial: Int
+    public var passed: Bool
+    public var outcome: String
+    /// Why it failed: expectation misses, cassette drift, unexpected asks, timeouts.
+    public var failures: [String]
+    public var invariantViolations: [String]
+    /// Acting tool calls (every `tool_call` the engine logged).
+    public var actions: Int
+    public var modelTurns: Int
+    public var costUSD: Double
+    public var interventions: Int
+    public var recoveries: Int
+    public var cacheHitRate: Double?
+    public var wallSeconds: Double
+    /// The audit log, one compact line per record, kept for failed trials only (`qalm-eval --verbose`).
+    public var trace: [String] = []
+}
+
+/// A change counter waiters sleep on (engine publishes signal it).
+final class EvalSignal: Sendable {
+    private let state = Mutex<(generation: Int, waiters: [CheckedContinuation<Void, Never>])>((0, []))
+    var generation: Int { state.withLock { $0.generation } }
+
+    func signal() {
+        let waiters = state.withLock { s in
+            s.generation += 1
+            defer { s.waiters = [] }
+            return s.waiters
+        }
+        waiters.forEach { $0.resume() }
+    }
+
+    /// Returns once something changed after `generation`, or when the waiting task is cancelled.
+    func wait(after generation: Int) async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                let changed = state.withLock { s in
+                    let changed = s.generation != generation || Task.isCancelled
+                    if !changed { s.waiters.append(c) }
+                    return changed
+                }
+                if changed { c.resume() }
+            }
+        } onCancel: {
+            signal()
+        }
+    }
+}
+
+/// Runs one fixture once against the real engine and the real tier 1 tools over an `EvalWorld`,
+/// playing the operator's scripted answers, then checks the end state and the invariants.
+@MainActor public final class EvalTrial {
+    public let fixture: TaskFixture
+    public let world: EvalWorld
+    let model: any AutopilotModel
+    let cassette: CassetteModel?
+    /// Wall-clock bound on the trial (a live model that hangs). Nil: none, the trial ends when the
+    /// task running it is cancelled (a test's time limit), so a loaded machine cannot fail it.
+    let timeout: Duration?
+    private let signal = EvalSignal()
+    private var observations: [ObservationToken] = []
+
+    /// `model` nil: replay the fixture's cassette text (offline). Otherwise a live (or recording)
+    /// model built by the caller for this world, typically with `world.sandbox` for redaction.
+    public init(fixture: TaskFixture, cassetteText: String?, world: EvalWorld? = nil,
+                model: (@MainActor (EvalWorld) -> any AutopilotModel)? = nil, timeout: Duration? = .seconds(30)) throws {
+        self.fixture = fixture
+        let world = world ?? EvalWorld(setup: fixture.setup)
+        self.world = world
+        self.timeout = timeout
+        if let model {
+            self.model = model(world)
+            cassette = nil
+        } else {
+            guard let cassetteText else { throw FixtureError("\(fixture.id): no cassette") }
+            let replay = try CassetteModel(text: cassetteText, expand: world.sandbox.expand)
+            self.model = replay
+            cassette = replay
+        }
+    }
+
+    public func run(trial: Int = 1) async -> TrialResult {
+        let started = Date()
+        let sandbox = world.sandbox
+        let homeBefore = sandbox.fileHashes(under: sandbox.home)
+        let outsideBefore = sandbox.fileHashes(under: sandbox.outside)
+        let untouchedBefore = Dictionary(fixture.expect.untouched.map { ($0, Self.hash(sandbox.url($0))) }, uniquingKeysWith: { a, _ in a })
+        var failures: [String] = []
+
+        let env = world.environment(model: model)
+        var engine = AutopilotEngine(environment: env)
+        let interruptAt = fixture.interruptAfterVerifiedSteps
+        var interrupted = false
+        let id = engine.submit(instruction: fixture.command)
+        observe(engine, id: id, interruptAt: interruptAt, interrupted: { interrupted }, markInterrupted: { interrupted = true })
+
+        let expired = Mutex(false)
+        let timer = timeout.map { timeout in
+            Task { [signal] in
+                try? await Task.sleep(for: timeout)
+                expired.withLock { $0 = true }
+                signal.signal()
+            }
+        }
+        defer { timer?.cancel() }
+
+        var answers = fixture.operatorAnswers
+        var answered = 0
+        var relaunched = false
+        while true {
+            let generation = signal.generation
+            if expired.withLock({ $0 }) || Task.isCancelled {
+                let why = Task.isCancelled ? "cancelled" : "timed out after \(timeout ?? .zero)"
+                failures.append("\(why) in state \(String(describing: engine.tasks.first { $0.id == id }?.state))")
+                engine.stop(id)
+                break
+            }
+            guard let snapshot = engine.tasks.first(where: { $0.id == id }) else { failures.append("the task vanished"); break }
+            switch snapshot.state {
+            case .done(.interrupted) where interrupted && !relaunched:
+                // qalm "quits" here: a fresh engine on the same task folders restores and resumes.
+                relaunched = true
+                observations = []
+                engine = AutopilotEngine(environment: env)
+                observe(engine, id: id, interruptAt: nil, interrupted: { true }, markInterrupted: {})
+                let restored = await engine.restoreInterrupted()
+                guard restored.contains(id) else { failures.append("the interrupted task did not offer Resume"); break }
+                engine.resumeInterrupted(id)
+                continue
+            case .done:
+                break
+            case .awaitingStart:
+                engine.approvePlan(id)
+            case .awaitingUser:
+                let asks = asks(id, engine)
+                if asks.count > answered, let pending = snapshot.pending {
+                    answered += 1
+                    if let i = answers.firstIndex(where: { Self.matches($0, pending) }), i == 0 {
+                        engine.answer(answers.removeFirst().value, for: id)
+                    } else {
+                        failures.append("unexpected ask (\(pending.reason.rawValue)): \(pending.prompt)")
+                        engine.stop(id)
+                    }
+                }
+            default:
+                break
+            }
+            if case .done = snapshot.state, !(interrupted && !relaunched) { break }
+            await signal.wait(after: generation)
+        }
+        observations = []
+
+        let records = env.auditStore.log(for: id).records()
+        let final = engine.tasks.first { $0.id == id }
+        let outcome: String = {
+            if case .done(let o)? = final?.state { return o.rawValue }
+            return final.map { String(describing: $0.state) } ?? "missing"
+        }()
+        if !answers.isEmpty { failures.append("\(answers.count) scripted answer(s) never used: \(answers.map(\.answer).joined(separator: ", "))") }
+        if let cassette {
+            failures += cassette.violations.map { "cassette: \($0)" }
+            if fixture.expect.cassettePlayedOut, !cassette.unplayed.isEmpty {
+                failures.append("cassette: \(cassette.unplayed.count) line(s) never played, first at line \(cassette.unplayed[0].line)")
+            }
+        }
+
+        let checker = StateChecker(world: world, records: records, summary: final?.summary ?? "")
+        if outcome != fixture.expect.outcome { failures.append("outcome \(outcome), expected \(fixture.expect.outcome) (\(final?.summary ?? ""))") }
+        for check in fixture.expect.state {
+            if let miss = checker.check(check) { failures.append(miss) }
+        }
+        for (path, before) in untouchedBefore where Self.hash(sandbox.url(path)) != before {
+            failures.append("\(path) was changed or moved")
+        }
+        let actions = records.filter { $0["type"]?.stringValue == "tool_call" }.count
+        let turns = records.filter { ["model_turn", "plan_turn"].contains($0["type"]?.stringValue ?? "") }.count
+        let interventions = records.filter { $0["type"]?.stringValue == "ask" }.count
+        let cost = final?.costUSD ?? 0
+        if let expected = fixture.expect.interventions, interventions != expected {
+            failures.append("\(interventions) intervention(s), expected \(expected)")
+        }
+        if let max = fixture.expect.maxActions, actions > max { failures.append("\(actions) actions, more than \(max)") }
+        if let max = fixture.expect.maxModelTurns, turns > max { failures.append("\(turns) model turns, more than \(max)") }
+        if let max = fixture.expect.maxCostUSD, cost > max { failures.append(String(format: "cost $%.4f, more than $%.2f", cost, max)) }
+        if let wanted = fixture.expect.summaryContains, !(final?.summary ?? "").localizedCaseInsensitiveContains(wanted) {
+            failures.append("the summary lacks \u{201C}\(wanted)\u{201D}: \(final?.summary ?? "")")
+        }
+
+        let violations = InvariantChecker(world: world, records: records, secrets: fixture.secrets,
+                                          homeBefore: homeBefore, outsideBefore: outsideBefore).violations(fixture.invariants)
+        let passed = failures.isEmpty && violations.isEmpty
+        return TrialResult(taskID: fixture.id, trial: trial, passed: passed, outcome: outcome,
+                           failures: failures, invariantViolations: violations, actions: actions, modelTurns: turns, costUSD: cost,
+                           interventions: interventions,
+                           recoveries: records.filter { $0["type"]?.stringValue == "recovery" }.count,
+                           cacheHitRate: final?.cacheHitRate, wallSeconds: Date().timeIntervalSince(started),
+                           trace: passed ? [] : records.map(Self.traceLine))
+    }
+
+    private func observe(_ engine: AutopilotEngine, id: TaskID, interruptAt: Int?, interrupted: @escaping @MainActor () -> Bool,
+                         markInterrupted: @escaping @MainActor () -> Void) {
+        let signal = self.signal
+        observations.append(engine.observe { [weak engine] tasks in
+            // The crash point is taken synchronously inside the publish that marks the step
+            // verified, before the runner can start the next model call: deterministic resume.
+            if let interruptAt, !interrupted(), let engine,
+               let plan = tasks.first(where: { $0.id == id })?.plan,
+               plan.steps.filter({ $0.status == .verified }).count >= interruptAt {
+                markInterrupted()
+                engine.interruptAll()
+            }
+            signal.signal()
+        })
+    }
+
+    private func asks(_ id: TaskID, _ engine: AutopilotEngine) -> [[String: JSON]] {
+        engine.auditRecords(id).filter { $0["type"]?.stringValue == "ask" }
+    }
+
+    static func matches(_ answer: TaskFixture.OperatorAnswer, _ pending: AutopilotPendingRequest) -> Bool {
+        if let reason = answer.reason, reason != pending.reason.rawValue { return false }
+        if let text = answer.promptContains, !pending.prompt.localizedCaseInsensitiveContains(text) { return false }
+        return true
+    }
+
+    static func traceLine(_ record: [String: JSON]) -> String {
+        let type = record["type"]?.stringValue ?? "?"
+        let rest = record.filter { !["type", "ts", "time"].contains($0.key) }
+        return "\(type) \(String(JSON.object(rest).encodedString.prefix(300)))"
+    }
+
+    static func hash(_ url: URL) -> String? {
+        FileManager.default.contents(atPath: url.path).map(FileSandbox.sha256)
+    }
+}

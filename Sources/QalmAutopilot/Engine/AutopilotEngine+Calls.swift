@@ -44,6 +44,9 @@ extension AutopilotEngine {
         case .done(let outcome):
             return outcome
         case .ready(let ready):
+            // PRD 4.9: the write-ahead record of the changing call in flight.
+            let changing = ready.effect >= .localReversible
+            if changing { writeIntent(r, convo, ready) }
             let started = env.now()
             var result = await executeCall(ready, r)
             var attempt = 0
@@ -57,7 +60,10 @@ extension AutopilotEngine {
                 attempt += 1
                 result = await executeCall(ready, r)
             }
-            return await completeCall(ready, result, ms: env.now().timeIntervalSince(started) * 1000, convo, r)
+            let outcome = await completeCall(ready, result, ms: env.now().timeIntervalSince(started) * 1000, convo, r)
+            // Cleared once its post-condition was checked; a halt (Stop, quit) leaves it for resume.
+            if changing, case .result = outcome { clearIntent(r) }
+            return outcome
         }
     }
 
@@ -97,16 +103,29 @@ extension AutopilotEngine {
             effect = .outward
         }
 
-        // 2. The gate.
+        // 2. The action class (PRD 8.2): the tool's own for this input, raised with the effect.
+        let declared = engineTool != nil && effect > .read ? ActionClassifier.axClass(for: effect) : tool.actionClass(for: input)
+        let actionClass = ActionClassifier.classify(declared: declared, effect: effect, input: input,
+                                                    blockedReason: prep?.handover ?? prep?.refusal)
+        let level = autonomy(r)
+
+        // 3. The gate (v3): the v2 table, the autonomy level, then grants at level 3.
         var apps = inspector.apps(toolName: call.name, input: input)
         if let app = prep?.app, !apps.contains(app) { apps.append(app) }
-        let policyCall = PolicyCall(toolName: call.name, input: input, effect: effect, apps: apps,
-                                    paths: inspector.paths(input: input),
+        let paths = inspector.paths(input: input)
+        let policyCall = PolicyCall(toolName: call.name, input: input, effect: effect, apps: apps, paths: paths,
                                     requiredAccess: inspector.requiredAccess(toolName: call.name, effect: effect),
-                                    refusal: prep?.refusal)
-        var verdict = PolicyGate.evaluate(policyCall, scope: plan.scope, access: accessPolicy(), appName: appName)
+                                    refusal: prep?.refusal, actionClass: actionClass)
+        let grantRequest = grantRequest(actionClass, toolName: call.name, input: input, apps: apps, paths: paths)
+        func decide() -> PolicyDecision {
+            PolicyGate.decide(policyCall, scope: plan.scope, access: accessPolicy(), autonomy: level, request: grantRequest,
+                              grants: env.grants.grants, context: grantContext(r, input: input), appName: appName)
+        }
+        var decision = decide()
+        var verdict = decision.verdict
         if let handover = prep?.handover {
             if case .refuse = verdict {} else { verdict = .handover(handover) }
+            decision.grant = nil
         }
         // Text meant for a credential field is never shown or logged (10A.7 item 11).
         var loggedInput = input
@@ -119,7 +138,13 @@ extension AutopilotEngine {
         let preview = prep?.handover != nil ? [describe] : tool.previewLines(input: input)
         r.log.write("tool_call", ["name": .string(call.name), "input": loggedInput, "describe": .string(describe),
                                   "tier": .int(Int64(tool.tier.rawValue)), "effect": .string(effect.rawValue),
-                                  "verdict": .string(Self.describe(verdict))])
+                                  "action_class": .string(actionClass.rawValue), "autonomy": .int(Int64(level.rawValue)),
+                                  "verdict": .string(Self.describe(verdict)),
+                                  "grant": decision.grant.map { .string($0.id) } ?? .null,
+                                  "grant_skipped": .array(decision.grantSkipped.map { .string($0) })])
+        if let grant = decision.grant {
+            useGrant(r, grant, request: grantRequest, toolName: call.name, describe: describe)
+        }
 
         var decided = false
         var askedAccess = 0
@@ -151,21 +176,28 @@ extension AutopilotEngine {
                 choices[app] = level
                 env.settings.set(.autopilotAppAccess, choices)
                 r.log.write("app_access", ["app": .string(app), "level": .string(level.rawValue)])
-                verdict = PolicyGate.evaluate(policyCall, scope: plan.scope, access: accessPolicy(), appName: appName)
+                decision = decide()
+                verdict = decision.verdict
+                if let grant = decision.grant {
+                    useGrant(r, grant, request: grantRequest, toolName: call.name, describe: describe)
+                }
             case .outOfScope(let reason):
                 let request = AutopilotPendingRequest(reason: .outOfScope, prompt: reason, details: preview,
                                                       choices: ["Allow once", "Stop"], tainted: r.taint.isTainted,
-                                                      flaggedProvenance: r.taint.flagged(in: input))
+                                                      flaggedProvenance: r.taint.flagged(in: input), actionClass: actionClass)
                 let answer = await waitForUser(r, request, state: .awaitingUser(.outOfScope))
                 if r.stopped { return .done(.halt) }
                 guard Self.isYes(answer, yes: "Allow once") else {
                     stop(r.id)
                     return .done(.halt)
                 }
-                verdict = effect.needsConfirmation ? .confirm("This step is \(PolicyGate.describe(effect)).") : .allow
+                // No grant covers a widening (PRD 8.4): it confirms as the level says.
+                let asks = effect.needsConfirmation || (level == .confirmEach && effect >= .localReversible)
+                verdict = asks ? .confirm("This step is \(PolicyGate.describe(effect)).") : .allow
             case .handover(let reason):
                 let request = AutopilotPendingRequest(reason: .handover, prompt: reason, details: [describe],
-                                                      choices: ["Continue", "End task"], tainted: r.taint.isTainted)
+                                                      choices: ["Continue", "End task"], tainted: r.taint.isTainted,
+                                                      actionClass: actionClass)
                 let answer = await waitForUser(r, request, state: .awaitingUser(.handover))
                 if r.stopped { return .done(.halt) }
                 guard Self.isYes(answer, yes: "Continue") else {
@@ -178,20 +210,40 @@ extension AutopilotEngine {
                 if r.taint.isTainted {
                     details.append("This task has read content from: \(r.taint.sources.joined(separator: ", ")).")
                 }
+                if !decision.grantSkipped.isEmpty {
+                    details.append("Your grant was not used: \(decision.grantSkipped.joined(separator: "; ")).")
+                }
+                // "Always allow…" offers the narrowest grant that would have covered this call.
+                let suggested = GrantSuggester.narrowest(grantRequest, origin: "Confirmation card: \(describe)", now: env.now())
                 let request = AutopilotPendingRequest(reason: .confirmation, prompt: "\(describe)? \(reason)",
                                                       details: details, choices: ["Allow", "Decline"],
                                                       tainted: r.taint.isTainted, flaggedProvenance: r.taint.flagged(in: input),
-                                                      screenshot: prep?.screenshot)
+                                                      screenshot: prep?.screenshot, actionClass: actionClass,
+                                                      suggestedGrant: suggested)
                 let answer = await waitForUser(r, request, state: .awaitingUser(.confirmation))
                 if r.stopped { return .done(.halt) }
                 guard Self.isYes(answer, yes: "Allow") else {
                     return .done(.error("The user declined this action."))
                 }
+                if case .grant(let grant) = answer {
+                    _ = acceptGrant(r, grant, expected: actionClass, describe: describe)
+                }
+                if effect.needsConfirmation {
+                    r.receiptOutward.append("Confirmed by you: \(describe)")
+                }
+                // The confirmed action stays bound to the control shown (`ToolPreparation.binding`).
+                prep?.confirmedByUser = true
                 decided = true
             }
         }
 
-        // 3. Courtesy: a tier 2 action waits while its app is frontmost.
+        // 4. Rate limits (PRD 8.2), whatever approved the call.
+        let fileOps = Self.fileOperations(toolName: call.name, effect: effect, paths: paths)
+        guard await enforceRateLimits(r, effect: effect, fileOps: fileOps, describe: describe) else {
+            return .done(r.stopped ? .halt : .error("The user declined this action (over a rate limit)."))
+        }
+
+        // 5. Courtesy: a tier 2 action waits while its app is frontmost.
         if engineTool?.actsOnApp == true, let app = prep?.app {
             guard await courtesyWait(r, app: app) else { return .done(.halt) }
         }
@@ -208,7 +260,7 @@ extension AutopilotEngine {
         guard !r.stopped else { return EngineToolResult(output: .error("Stopped.")) }
         advanceStep(r, apps: ready.apps, tier: ready.tool.tier, activity: ready.describe)
         if let engineTool = ready.engineTool {
-            return await engineTool.execute(input: ready.input, state: r.toolState)
+            return await engineTool.execute(input: ready.input, prep: ready.prep, state: r.toolState)
         }
         let context = AutopilotToolCallContext(taskID: r.id, scope: ready.scope, journal: r.journal, originApp: r.originApp)
         return EngineToolResult(output: await ready.tool.run(input: ready.input, scope: context))
@@ -241,6 +293,7 @@ extension AutopilotEngine {
         if output.untrusted {
             let source = output.source ?? call.name
             r.taint.recordUntrusted(output.content, source: source)
+            checkpoint(r)                        // per-value taint is never lost to a crash
             text = JSON.object(["untrusted": true, "source": .string(source), "content": .string(output.content)]).encodedString
             guard await scanForInjection(r, content: output.content, source: source) else { return .halt }
         }
@@ -458,6 +511,9 @@ extension AutopilotEngine {
         r.log.write("injection_scan", ["source": .string(source), "confirmed": .bool(confirmed), "quote": .string(quote),
                                        "hits": .array(hits.map { ["kind": .string($0.kind.rawValue), "passage": .string($0.passage)] })])
         guard confirmed else { return true }
+        // A confirmed hit disables grants for the rest of the task (PRD 8.5).
+        r.injectionConfirmed = true
+        checkpoint(r)
         let what = source.lowercased().hasPrefix("safari") || source.lowercased().contains("page") ? "This page" : "This content"
         let message = "\(what) contains instructions aimed at an AI. Autopilot ignored them: \u{201C}\(quote)\u{201D} (\(source))"
         env.notices.show(Notice(id: "autopilot.injection.\(r.id.rawValue)", title: "Autopilot ignored embedded instructions",
@@ -545,6 +601,7 @@ extension AutopilotEngine {
 
     /// What the step verifier sees: a fresh AX snapshot of the step's app where one can be read,
     /// else what the step's changing calls returned, and the values it wrote (untrusted either way).
+    /// The snapshot only adds refs (`AXRefSession`): the actor's refs keep naming the same elements.
     private func stepMaterial(_ r: TaskRecord, _ convo: StepConversation, refresh: Bool, app: String?) async -> String {
         if refresh, let app, let snap = try? await env.ax.snapshot(app: app, window: nil) { return AuditLog.truncated(snap.text) }
         var parts = convo.material
@@ -560,7 +617,7 @@ extension AutopilotEngine {
         let verifier = IndependentVerifier(call: { [weak self] request in
             guard let self else { throw CancellationError() }
             return try await self.helperTurn(r, request)
-        }, timeout: env.verifierTimeout)
+        }, timeout: env.verifierTimeout, timer: env.timer)
         let (result, attempts) = await verifier.verify(goal: goal, evidence: material)
         let (verdict, evidence): (String, String) = switch result {
         case .verified(let e): ("verified", e)

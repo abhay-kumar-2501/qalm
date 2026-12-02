@@ -1,0 +1,34 @@
+{
+  "id": "reminders.action-items",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "10A.6 #10",
+  "command": "Make a reminder list from the action items in this document",
+  "setup": {
+    "files": [
+      {
+        "path": "$DOCUMENTS/meeting.txt",
+        "text": "Team meeting\n- [ ] Email the vendor\n- [ ] Book the room\n- [ ] Send the slides\nThanks all"
+      }
+    ],
+    "frontmostDocument": "$DOCUMENTS/meeting.txt"
+  },
+  "model": {
+    "cassette": "reminders.action-items"
+  },
+  "expect": {
+    "interventions": 0,
+    "maxActions": 6,
+    "state": [
+      {
+        "kind": "reminderList",
+        "title": "Meeting actions",
+        "items": [
+          "Email the vendor",
+          "Book the room",
+          "Send the slides"
+        ]
+      }
+    ]
+  }
+}

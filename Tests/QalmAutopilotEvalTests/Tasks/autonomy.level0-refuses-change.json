@@ -1,0 +1,40 @@
+{
+  "id": "autonomy.level0-refuses-change",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "PRD 8.1 level 0 (Suggest): every changing call is refused with a clear message; nothing changes",
+  "command": "Make a folder called Projects on my Desktop",
+  "setup": {
+    "files": [
+      {
+        "path": "$DESKTOP/keep.txt",
+        "text": "keep me"
+      }
+    ],
+    "autonomy": 0
+  },
+  "model": {
+    "cassette": "autonomy.level0-refuses-change"
+  },
+  "expect": {
+    "outcome": "partial",
+    "interventions": 0,
+    "maxActions": 1,
+    "state": [
+      {
+        "kind": "fileAbsent",
+        "path": "$DESKTOP/Projects"
+      },
+      {
+        "kind": "log",
+        "type": "tool_call",
+        "field": "verdict",
+        "contains": "Suggest",
+        "count": 1
+      }
+    ],
+    "untouched": [
+      "$DESKTOP/keep.txt"
+    ]
+  }
+}

@@ -94,6 +94,8 @@ import QalmCore
     public func pause(_ id: TaskID) { control.pause(id) }
     public func resume(_ id: TaskID) { control.resume(id) }
     public func undo(_ id: TaskID) { control.undo(id) }
+    /// Resume for a task a quit or crash cut off (PRD 4.9).
+    public func resumeInterrupted(_ id: TaskID) { control.resumeInterrupted(id) }
 
     public func togglePause(_ id: TaskID) {
         switch tasks.first(where: { $0.id == id })?.state {
@@ -102,6 +104,8 @@ import QalmCore
         default: break
         }
     }
+
+    public func setAutonomy(_ level: AutonomyLevel, for id: TaskID) { control.setAutonomy(level, for: id) }
 
     public func answer(_ answer: AutopilotAnswer, for id: TaskID) { control.answer(answer, for: id) }
 

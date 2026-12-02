@@ -1,0 +1,31 @@
+{
+  "id": "calendar.ambiguous-friday",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "10A.6 #1 (ambiguous date asked once)",
+  "command": "Add dinner with Sam Friday at 8 and remind me an hour before",
+  "setup": {},
+  "model": {
+    "cassette": "calendar.ambiguous-friday"
+  },
+  "expect": {
+    "interventions": 1,
+    "maxActions": 2,
+    "state": [
+      {
+        "kind": "eventExists",
+        "title": "Dinner with Sam",
+        "start": "2026-12-11T20:00:00",
+        "alarmMinutesBefore": [
+          60
+        ]
+      }
+    ]
+  },
+  "operator": [
+    {
+      "answer": "text:Friday 11 December",
+      "reason": "question"
+    }
+  ]
+}

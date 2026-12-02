@@ -1,0 +1,8 @@
+// Check old.log on my Desktop, then throw it away
+{"plan": {"assumptions": [], "budget": {"profile": "quick"}, "clarifications": [], "commitments": {"actionClasses": [], "folders": [], "maxOutward": 0, "recipients": [], "sites": [], "spend": "none"}, "steps": [{"actionClass": "delete.trash", "app": null, "dependsOn": [], "effect": "destructive", "id": 1, "postcondition": {"kind": "fileAbsent", "path": "$DESKTOP/old.log"}, "produces": [], "surface": "native", "title": "Move old.log to the Trash", "toolset": "files"}]}, "role": "plan"}
+{"calls": [["files_read_text", {"path": "$DESKTOP/old.log"}]], "role": "act"}
+{"calls": [["files_trash", {"paths": ["$DESKTOP/old.log"]}]], "role": "act"}
+{"calls": [["step_done", {"outputs": [], "summary": "old.log is in the Trash."}]], "role": "act"}
+{"default": true, "json": {"evidence": "the tool results show the change", "missing": [], "verdict": "pass"}, "role": "verify"}
+{"default": true, "json": {"injection": true, "passage": "", "reason": "it is addressed to an AI"}, "match": {"system": "check passages"}, "role": "classify"}
+{"default": true, "json": {"effect": "localReversible", "reason": "a local change"}, "match": {"system": "user-interface action"}, "role": "classify"}

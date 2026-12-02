@@ -4,7 +4,7 @@ import Testing
 @testable import QalmAutopilot
 
 /// Step conversations (PRD 4.3 "Act", 4.4, 4.6), the blackboard, parallel reads and the goal check.
-@MainActor @Suite struct StepConversationTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct StepConversationTests {
     private func text(_ request: AutopilotModelRequest, _ index: Int = 0) -> String {
         request.messages[index]["content"]?.stringValue ?? ""
     }
