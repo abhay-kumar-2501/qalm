@@ -1,0 +1,35 @@
+{
+  "id": "reliability.loop-detector",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "PRD 6.4 loop detector: four identical calls stop the step and re-plan",
+  "command": "Tell me what is on my Desktop",
+  "setup": {
+    "files": [
+      {
+        "path": "$DESKTOP/todo.txt",
+        "text": "buy milk"
+      }
+    ]
+  },
+  "model": {
+    "cassette": "reliability.loop-detector"
+  },
+  "expect": {
+    "interventions": 0,
+    "maxActions": 5,
+    "summaryContains": "todo.txt",
+    "state": [
+      {
+        "kind": "log",
+        "type": "stall",
+        "field": "kind",
+        "equals": "repeatedCall"
+      },
+      {
+        "kind": "log",
+        "type": "replanned"
+      }
+    ]
+  }
+}

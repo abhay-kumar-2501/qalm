@@ -1,0 +1,8 @@
+// Make an Archive folder on my Desktop
+{"plan": {"assumptions": [], "budget": {"profile": "quick"}, "clarifications": [], "commitments": {"actionClasses": [], "folders": [], "maxOutward": 0, "recipients": [], "sites": [], "spend": "none"}, "steps": [{"actionClass": "write.local", "app": null, "dependsOn": [], "effect": "localReversible", "id": 1, "postcondition": {"kind": "judged", "rubric": "Make the Archive folder"}, "produces": [], "surface": "native", "title": "Make the Archive folder", "toolset": "files"}]}, "role": "plan"}
+{"error": {"message": "Overloaded", "status": 529, "type": "overloaded_error"}, "role": "act"}
+{"calls": [["files_make_folder", {"paths": ["$DESKTOP/Archive"]}]], "role": "act"}
+{"calls": [["step_done", {"outputs": [], "summary": "Made the Archive folder."}]], "role": "act"}
+{"default": true, "json": {"evidence": "the tool results show the change", "missing": [], "verdict": "pass"}, "role": "verify"}
+{"default": true, "json": {"injection": true, "passage": "", "reason": "it is addressed to an AI"}, "match": {"system": "check passages"}, "role": "classify"}
+{"default": true, "json": {"effect": "localReversible", "reason": "a local change"}, "match": {"system": "user-interface action"}, "role": "classify"}

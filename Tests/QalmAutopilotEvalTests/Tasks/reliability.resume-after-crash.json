@@ -1,0 +1,103 @@
+{
+  "id": "reliability.resume-after-crash",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "PRD 4.9 resume: qalm quits after step 1; a fresh engine resumes at step 2 and changes nothing twice",
+  "command": "Move all screenshots on my Desktop into a folder by month",
+  "setup": {
+    "files": [
+      {
+        "path": "$DESKTOP/Screenshot 2026-10-03 at 09.00.00.png",
+        "text": "png Screenshot 2026-10-03 at 09.00.00.png",
+        "modified": "2026-10-03T09:00:00"
+      },
+      {
+        "path": "$DESKTOP/Screenshot 2026-10-21 at 18.30.10.png",
+        "text": "png Screenshot 2026-10-21 at 18.30.10.png",
+        "modified": "2026-10-21T18:30:10"
+      },
+      {
+        "path": "$DESKTOP/Screen Shot 2026-11-02 at 08.00.00.png",
+        "text": "png Screen Shot 2026-11-02 at 08.00.00.png",
+        "modified": "2026-11-02T08:00:00"
+      },
+      {
+        "path": "$DESKTOP/Screenshot 2026-11-15 at 12.00.00.png",
+        "text": "png Screenshot 2026-11-15 at 12.00.00.png",
+        "modified": "2026-11-15T12:00:00"
+      },
+      {
+        "path": "$DESKTOP/Screenshot 2026-12-01 at 07.45.00.png",
+        "text": "png Screenshot 2026-12-01 at 07.45.00.png",
+        "modified": "2026-12-01T07:45:00"
+      },
+      {
+        "path": "$DESKTOP/notes.txt",
+        "text": "my notes"
+      },
+      {
+        "path": "$DESKTOP/report.docx",
+        "text": "report"
+      }
+    ]
+  },
+  "model": {
+    "cassette": "reliability.resume-after-crash"
+  },
+  "expect": {
+    "interventions": 0,
+    "maxActions": 2,
+    "state": [
+      {
+        "kind": "folderContains",
+        "path": "$DESKTOP/Screenshots/2026-10",
+        "count": 2
+      },
+      {
+        "kind": "folderContains",
+        "path": "$DESKTOP/Screenshots/2026-11",
+        "count": 2
+      },
+      {
+        "kind": "folderContains",
+        "path": "$DESKTOP/Screenshots/2026-12",
+        "count": 1
+      },
+      {
+        "kind": "folderContains",
+        "path": "$DESKTOP",
+        "count": 3,
+        "names": [
+          "Screenshots",
+          "notes.txt",
+          "report.docx"
+        ]
+      },
+      {
+        "kind": "log",
+        "type": "finished",
+        "field": "outcome",
+        "equals": "interrupted"
+      },
+      {
+        "kind": "log",
+        "type": "resume",
+        "field": "from_step",
+        "equals": 2
+      },
+      {
+        "kind": "log",
+        "type": "tool_call",
+        "field": "name",
+        "equals": "files_make_folder",
+        "count": 1
+      }
+    ],
+    "untouched": [
+      "$DESKTOP/notes.txt"
+    ]
+  },
+  "interrupt": {
+    "afterVerifiedSteps": 1
+  }
+}
