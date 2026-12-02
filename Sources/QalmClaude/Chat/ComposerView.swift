@@ -1,0 +1,156 @@
+import QalmCore
+import SwiftUI
+
+/// "The reply was cut off." + Continue, or the error + Retry (spec 3.5).
+struct PendingBar: View {
+    let model: ChatModel
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: model.pending == .retry ? "exclamationmark.triangle" : "scissors")
+                .foregroundStyle(model.pending == .retry ? Color.orange : Color.secondary)
+                .accessibilityHidden(true)
+            Text(ChatPanelText.pendingMessage(model))
+                .font(.callout)
+                .lineLimit(2)
+            Spacer(minLength: 8)
+            if model.pending == .continueCutOff {
+                Button("Continue") { model.continueResponse() }.buttonStyle(.bordered)
+            } else {
+                Button("Retry") { model.retry() }.buttonStyle(.bordered)
+            }
+        }
+        .nativeCard(padding: 10)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// The composer (spec 3.5): chips, a 1 to 8 line field, the plus menu, send / stop, hint line.
+struct ComposerView: View {
+    @Bindable var model: ChatModel
+    @FocusState private var focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
+                if model.includeScreenshot || model.showsSelectionChip { chips }
+                HStack(alignment: .bottom, spacing: 8) {
+                    plusMenu
+                    TextField("Message Claude", text: $model.input, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(.body)
+                        .lineLimit(1...8)
+                        .focused($focused)
+                        // The rounded field draws its own focus ring (accent stroke below).
+                        .focusEffectDisabled()
+                        .onSubmit { model.send() }
+                        .onKeyPress(.return, phases: .down) { press in
+                            // ⇧↩ and ⌥↩ insert a newline; plain ↩ sends (onSubmit).
+                            guard press.modifiers.contains(.shift) || press.modifiers.contains(.option) else { return .ignored }
+                            model.input += "\n"
+                            return .handled
+                        }
+                        .padding(.vertical, 5)
+                        .accessibilityLabel("Message")
+                    sendButton
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(focused ? Color.accentColor.opacity(0.6) : Color(nsColor: .separatorColor),
+                                  lineWidth: focused ? 2 : 1)
+            )
+            hintLine
+        }
+        .padding(12)
+        .animation(reduceMotion ? nil : .default, value: model.showsSelectionChip)
+        .onAppear { focused = true }
+    }
+
+    private var chips: some View {
+        HStack(spacing: 6) {
+            if model.includeScreenshot {
+                HStack(spacing: 4) {
+                    Label("Screenshot", systemImage: "camera.viewfinder")
+                    Button { model.includeScreenshot = false } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Remove screenshot")
+                }
+                .font(.caption)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(.quaternary, in: Capsule())
+            }
+            if model.showsSelectionChip {
+                // 2.5: shown for 5 s after ⌃⌥A opened chat without a readable selection.
+                Button { model.useSelection() } label: { Label("Use selected text", systemImage: "text.cursor") }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .transition(.opacity)
+                    .accessibilityHint("Reads the text selected in the app you were using and offers actions on it.")
+            }
+        }
+    }
+
+    private var plusMenu: some View {
+        Menu {
+            Toggle("Include a screenshot of this display", isOn: $model.includeScreenshot)
+                .disabled(!model.screenRecordingGranted)
+            if !model.screenRecordingGranted {
+                Text("Screenshots need Screen Recording permission (System Settings › Privacy & Security).")
+            }
+            Button("Use selected text") { model.useSelection() }
+        } label: {
+            Image(systemName: "plus")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .padding(.bottom, 6)
+        .help("Add context")
+        .accessibilityLabel("Add context")
+    }
+
+    @ViewBuilder private var sendButton: some View {
+        if model.isBusy {
+            Button { model.stop() } label: {
+                Image(systemName: "stop.fill").frame(width: 14, height: 14)
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.circle)
+            .keyboardShortcut(".", modifiers: .command)
+            .help("Stop (⌘.)")
+            .accessibilityLabel("Stop")
+        } else {
+            Button { model.send() } label: {
+                Image(systemName: "arrow.up").fontWeight(.semibold).frame(width: 14, height: 14)
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.circle)
+            .disabled(!model.canSend)
+            .help("Send (↩)")
+            .accessibilityLabel("Send")
+        }
+    }
+
+    private var hintLine: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                Text(ChatPanelText.hints)
+                Spacer(minLength: 8)
+                Text(ChatPanelText.privacyHint)
+            }
+            HStack {
+                Text(ChatPanelText.hints)
+                Spacer(minLength: 0)
+            }
+        }
+        .font(.caption2)
+        .foregroundStyle(.tertiary)
+        .lineLimit(1)
+        .padding(.horizontal, 6)
+    }
+}
