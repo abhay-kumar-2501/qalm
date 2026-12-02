@@ -212,17 +212,23 @@ import QalmCore
                       isSecure: json["secure"]?.boolValue ?? false, isDefaultButton: json["default"]?.boolValue ?? false)
     }
 
-    /// A one-page PDF with `text` on it and `title` in its metadata (none when nil).
+    /// A one-page PDF with `text` on it and `title` in its metadata (none when nil). Drawn with
+    /// Core Graphics and Core Text only: AppKit's focus stack (`NSImage.lockFocus`) is shared
+    /// process state, and tools read documents through AppKit on other threads while trials run.
     static func pdf(title: String?, text: String) -> Data {
-        let image = NSImage(size: NSSize(width: 200, height: 100))
-        image.lockFocus()
-        NSColor.white.setFill()
-        NSRect(x: 0, y: 0, width: 200, height: 100).fill()
-        (text as NSString).draw(at: NSPoint(x: 10, y: 50), withAttributes: [.font: NSFont.systemFont(ofSize: 12)])
-        image.unlockFocus()
-        let document = PDFDocument()
-        if let page = PDFPage(image: image) { document.insert(page, at: 0) }
-        if let title { document.documentAttributes = [PDFDocumentAttribute.titleAttribute: title] }
-        return document.dataRepresentation() ?? Data("%PDF-1.4\n".utf8)
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 200, height: 100)
+        var info: [CFString: Any] = [:]
+        if let title { info[kCGPDFContextTitle] = title }
+        guard let consumer = CGDataConsumer(data: data as CFMutableData),
+              let context = CGContext(consumer: consumer, mediaBox: &box, info as CFDictionary) else { return Data("%PDF-1.4\n".utf8) }
+        context.beginPDFPage(nil)
+        let font = CTFontCreateWithName("Helvetica" as CFString, 12, nil)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+        context.textPosition = CGPoint(x: 10, y: 50)
+        CTLineDraw(line, context)
+        context.endPDFPage()
+        context.closePDF()
+        return data as Data
     }
 }
