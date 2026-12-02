@@ -38,7 +38,9 @@ public extension PowerStateProviding {
     private var sessionInactive = false
     private let observers = ObserverList<() -> Void>()
     private var tokens: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
-    private var runLoopSource: CFRunLoopSource?
+    /// Released with `self`, which removes the IOPS run loop source (see `PowerSourceNotification`).
+    private var powerSourceNotification: PowerSourceNotification?
+    var powerSourceRunLoopSourceForTesting: CFRunLoopSource? { powerSourceNotification?.source }
 
     public init() {
         source = Self.readPowerSource()
@@ -85,16 +87,7 @@ public extension PowerStateProviding {
 
     private func installObservers() {
         // Power source (IOKit).
-        let context = Unmanaged.passUnretained(self).toOpaque()
-        if let rls = IOPSNotificationCreateRunLoopSource({ context in
-            guard let context else { return }
-            MainActor.assumeIsolated {
-                Unmanaged<PowerState>.fromOpaque(context).takeUnretainedValue().powerSourceChanged()
-            }
-        }, context)?.takeRetainedValue() {
-            CFRunLoopAddSource(CFRunLoopGetMain(), rls, .commonModes)
-            runLoopSource = rls
-        }
+        powerSourceNotification = PowerSourceNotification { [weak self] in self?.powerSourceChanged() }
 
         // Low Power Mode.
         add(NotificationCenter.default, Notification.Name.NSProcessInfoPowerStateDidChange) { me in
