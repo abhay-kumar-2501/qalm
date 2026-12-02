@@ -19,6 +19,21 @@ struct ToolPreparation: Sendable {
     var secondOpinion: AXTargetInfo?
     /// The bundle ID this call acts on, resolved.
     var app: String?
+    /// The control this call was classified (and, if asked, confirmed) against. At execute the
+    /// element is re-read; if it is gone or no longer matches, nothing is done.
+    var binding: AXControlFingerprint?
+    /// For `ax_press_at`: the ref of the element found at the point, so execute presses that
+    /// same element (refs follow element identity), not whatever is at the point by then.
+    var boundNode: Int?
+    /// Set by the engine once the user allowed the call on a confirmation card.
+    var confirmedByUser = false
+}
+
+/// The tool error for a call whose control changed between prepare and execute.
+func controlChangedMessage(_ prep: ToolPreparation?, nothing verb: String) -> String {
+    prep?.confirmedByUser == true
+        ? "The control changed after you confirmed; nothing was \(verb). Take a new ax_snapshot before trying again."
+        : "The control changed before it could be used; nothing was \(verb). Take a new ax_snapshot before trying again."
 }
 
 struct EngineToolResult: Sendable {
@@ -56,7 +71,8 @@ protocol EngineTool: AutopilotTool {
     /// True for tier 2 tools that change something: they wait while their app is frontmost.
     var actsOnApp: Bool { get }
     func prepare(input: JSON, state: EngineToolState) async -> ToolPreparation
-    func execute(input: JSON, state: EngineToolState) async -> EngineToolResult
+    /// Runs the call `prep` (from `prepare`) was made for; bound actions re-check their target.
+    func execute(input: JSON, prep: ToolPreparation?, state: EngineToolState) async -> EngineToolResult
 }
 
 extension EngineTool {
@@ -108,7 +124,7 @@ struct AXSnapshotTool: EngineTool {
         ToolPreparation(effect: .read, app: input["app"]?.stringValue.map { resolveApp($0) ?? $0 })
     }
 
-    func execute(input: JSON, state: EngineToolState) async -> EngineToolResult {
+    func execute(input: JSON, prep: ToolPreparation?, state: EngineToolState) async -> EngineToolResult {
         guard let raw = input["app"]?.stringValue else { return EngineToolResult(output: .error("Missing app.")) }
         let app = resolveApp(raw) ?? raw
         do {
@@ -124,7 +140,8 @@ struct AXSnapshotTool: EngineTool {
 }
 
 /// Shared confirmation details for AX actions: app, window, element, the window's field texts
-/// and a crop with the element outlined (10A.5).
+/// and a crop with the element outlined (10A.5). The field texts come from a walk that only adds
+/// refs (`AXRefSession`): it never renumbers or replaces the ref the call was prepared against.
 private func confirmationDetails(_ details: AXTargetDetails, ax: any AXDriving, capture: (any WindowCapturing)?,
                                  action: String) async -> ([String], Data?) {
     var lines = ["App: \(details.info.appBundleID)",
@@ -181,6 +198,7 @@ struct AXPressTool: EngineTool {
     func classified(_ details: AXTargetDetails, app: String) async -> ToolPreparation {
         let c = AXClassifier.classify(details.info)
         var prep = ToolPreparation(effect: max(effect, c.effect), refusal: c.refusal, app: app)
+        prep.binding = details.control
         if c.effect.needsConfirmation {
             (prep.details, prep.screenshot) = await confirmationDetails(details, ax: ax, capture: capture, action: "Press")
             prep.details.append("Why it asks: \(c.reason)")
@@ -189,13 +207,15 @@ struct AXPressTool: EngineTool {
         return prep
     }
 
-    func execute(input: JSON, state: EngineToolState) async -> EngineToolResult {
+    func execute(input: JSON, prep: ToolPreparation?, state: EngineToolState) async -> EngineToolResult {
         guard let raw = input["app"]?.stringValue, let node = input["node"]?.intValue else {
             return EngineToolResult(output: .error("Missing app or node."))
         }
         do {
-            try await ax.press(app: resolveApp(raw) ?? raw, node: node)
+            try await ax.press(app: resolveApp(raw) ?? raw, node: node, expecting: prep?.binding)
             return EngineToolResult(output: AutopilotToolOutput(content: "Pressed node \(node)."))
+        } catch AXDriverError.targetChanged {
+            return EngineToolResult(output: .error(controlChangedMessage(prep, nothing: "pressed")))
         } catch let e as AXDriverError {
             return EngineToolResult(output: .error(e.message))
         } catch {
@@ -246,6 +266,7 @@ struct AXSetValueTool: EngineTool {
                                        app: app)
             }
             var prep = ToolPreparation(effect: effect, app: app)
+            prep.binding = d.control
             // Replacing a document's content is destructive (10A.5); a short field is not.
             if d.node.role == "AXTextArea", let current = d.node.value, !current.isEmpty, !text.hasPrefix(current) {
                 prep.effect = .destructive
@@ -260,12 +281,14 @@ struct AXSetValueTool: EngineTool {
         }
     }
 
-    func execute(input: JSON, state: EngineToolState) async -> EngineToolResult {
+    func execute(input: JSON, prep: ToolPreparation?, state: EngineToolState) async -> EngineToolResult {
         guard let raw = input["app"]?.stringValue, let node = input["node"]?.intValue,
               let text = input["text"]?.stringValue else { return EngineToolResult(output: .error("Missing app, node or text.")) }
         do {
-            try await ax.setValue(app: resolveApp(raw) ?? raw, node: node, text: text)
+            try await ax.setValue(app: resolveApp(raw) ?? raw, node: node, text: text, expecting: prep?.binding)
             return EngineToolResult(output: AutopilotToolOutput(content: "Set the text of node \(node)."))
+        } catch AXDriverError.targetChanged {
+            return EngineToolResult(output: .error(controlChangedMessage(prep, nothing: "typed")))
         } catch let e as AXDriverError {
             return EngineToolResult(output: .error(e.message))
         } catch {
@@ -317,7 +340,7 @@ struct AXMenuTool: EngineTool {
         }
     }
 
-    func execute(input: JSON, state: EngineToolState) async -> EngineToolResult {
+    func execute(input: JSON, prep: ToolPreparation?, state: EngineToolState) async -> EngineToolResult {
         guard let raw = input["app"]?.stringValue,
               let path = input["path"]?.arrayValue?.compactMap(\.stringValue) else {
             return EngineToolResult(output: .error("Missing app or menu path."))
@@ -360,7 +383,7 @@ struct WindowScreenshotTool: EngineTool {
         return ToolPreparation(effect: .read, app: app)
     }
 
-    func execute(input: JSON, state: EngineToolState) async -> EngineToolResult {
+    func execute(input: JSON, prep: ToolPreparation?, state: EngineToolState) async -> EngineToolResult {
         guard let raw = input["app"]?.stringValue else { return EngineToolResult(output: .error("Missing app.")) }
         guard state.reserveScreenshot() else {
             return EngineToolResult(output: .error("This task has used its \(EngineToolState.maxScreenshots) screenshots."))
@@ -413,7 +436,9 @@ struct AXPressAtTool: EngineTool {
         do {
             let d = try await ax.element(app: app, at: shot.screenPoint(forPixel: CGPoint(x: x, y: y)))
             let press = AXPressTool(ax: ax, capture: capture, resolveApp: resolveApp)
-            return await press.classified(d, app: app)
+            var prep = await press.classified(d, app: app)
+            prep.boundNode = d.node.id
+            return prep
         } catch let e as AXDriverError {
             return ToolPreparation(effect: effect, refusal: e.message, app: app)
         } catch {
@@ -421,7 +446,7 @@ struct AXPressAtTool: EngineTool {
         }
     }
 
-    func execute(input: JSON, state: EngineToolState) async -> EngineToolResult {
+    func execute(input: JSON, prep: ToolPreparation?, state: EngineToolState) async -> EngineToolResult {
         guard let raw = input["app"]?.stringValue, let x = input["x"]?.intValue, let y = input["y"]?.intValue else {
             return EngineToolResult(output: .error("Missing app, x or y."))
         }
@@ -430,9 +455,16 @@ struct AXPressAtTool: EngineTool {
             return EngineToolResult(output: .error("Take a window_screenshot of this app first."))
         }
         do {
+            // The element at the point now must be the one classified (and confirmed) at prepare.
             let d = try await ax.element(app: app, at: shot.screenPoint(forPixel: CGPoint(x: x, y: y)))
-            try await ax.press(app: app, node: d.node.id)
+            if let bound = prep?.boundNode, d.node.id != bound { throw AXDriverError.targetChanged(bound) }
+            if let binding = prep?.binding, d.control != binding { throw AXDriverError.targetChanged(d.node.id) }
+            try await ax.press(app: app, node: d.node.id, expecting: prep?.binding)
             return EngineToolResult(output: AutopilotToolOutput(content: "Pressed \u{201C}\(d.info.label)\u{201D}."))
+        } catch AXDriverError.targetChanged {
+            return EngineToolResult(output: .error(controlChangedMessage(prep, nothing: "pressed")))
+        } catch AXDriverError.nothingPressable where prep?.binding != nil {
+            return EngineToolResult(output: .error(controlChangedMessage(prep, nothing: "pressed")))
         } catch let e as AXDriverError {
             return EngineToolResult(output: .error(e.message))
         } catch {
