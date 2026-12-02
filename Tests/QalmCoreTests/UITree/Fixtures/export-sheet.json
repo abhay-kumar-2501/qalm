@@ -1,0 +1,202 @@
+{
+  "start": "sheet",
+  "trees": {
+    "sheet": {
+      "format": "qalm.uitree/1",
+      "epoch": "w1",
+      "truncated": false,
+      "nodes": [
+        {
+          "id": "w",
+          "role": "window",
+          "name": "Export",
+          "flags": [],
+          "key": "window|Export",
+          "extra": {}
+        },
+        {
+          "id": "to",
+          "role": "field",
+          "name": "To",
+          "flags": [],
+          "key": "field|To",
+          "extra": {},
+          "parent": "w"
+        },
+        {
+          "id": "share",
+          "role": "button",
+          "name": "Share",
+          "flags": [],
+          "key": "button|Share",
+          "extra": {},
+          "parent": "w"
+        },
+        {
+          "id": "cancel",
+          "role": "button",
+          "name": "Cancel",
+          "flags": [],
+          "key": "button|Cancel",
+          "extra": {},
+          "parent": "w"
+        },
+        {
+          "id": "help",
+          "role": "link",
+          "name": "Help",
+          "flags": [],
+          "key": "link|Help",
+          "extra": {
+            "offsite": "help.example"
+          },
+          "parent": "w"
+        }
+      ]
+    },
+    "shared": {
+      "format": "qalm.uitree/1",
+      "epoch": "w1",
+      "truncated": false,
+      "nodes": [
+        {
+          "id": "w",
+          "role": "window",
+          "name": "Export",
+          "flags": [],
+          "key": "window|Export",
+          "extra": {}
+        },
+        {
+          "id": "to",
+          "role": "field",
+          "name": "To",
+          "flags": [],
+          "key": "field|To",
+          "extra": {},
+          "parent": "w"
+        },
+        {
+          "id": "share",
+          "role": "button",
+          "name": "Share",
+          "flags": [],
+          "key": "button|Share",
+          "extra": {},
+          "parent": "w"
+        },
+        {
+          "id": "cancel",
+          "role": "button",
+          "name": "Cancel",
+          "flags": [],
+          "key": "button|Cancel",
+          "extra": {},
+          "parent": "w"
+        },
+        {
+          "id": "help",
+          "role": "link",
+          "name": "Help",
+          "flags": [],
+          "key": "link|Help",
+          "extra": {
+            "offsite": "help.example"
+          },
+          "parent": "w"
+        },
+        {
+          "id": "dlg",
+          "role": "dialog",
+          "name": "Shared",
+          "flags": [],
+          "key": "dialog|Shared",
+          "extra": {},
+          "parent": "w"
+        },
+        {
+          "id": "ok",
+          "role": "button",
+          "name": "OK",
+          "flags": [],
+          "key": "button|OK",
+          "extra": {},
+          "parent": "dlg"
+        }
+      ]
+    },
+    "closed": {
+      "format": "qalm.uitree/1",
+      "epoch": "w1",
+      "truncated": false,
+      "nodes": [
+        {
+          "id": "w",
+          "role": "window",
+          "name": "Export",
+          "flags": [],
+          "key": "window|Export",
+          "extra": {}
+        },
+        {
+          "id": "to",
+          "role": "field",
+          "name": "To",
+          "flags": [],
+          "key": "field|To",
+          "extra": {},
+          "parent": "w"
+        },
+        {
+          "id": "share",
+          "role": "button",
+          "name": "Share",
+          "flags": [],
+          "key": "button|Share",
+          "extra": {},
+          "parent": "w"
+        },
+        {
+          "id": "help",
+          "role": "link",
+          "name": "Help",
+          "flags": [],
+          "key": "link|Help",
+          "extra": {
+            "offsite": "help.example"
+          },
+          "parent": "w"
+        }
+      ]
+    },
+    "help": {
+      "format": "qalm.uitree/1",
+      "epoch": "w2",
+      "truncated": false,
+      "nodes": [
+        {
+          "id": "hw",
+          "role": "window",
+          "name": "Help",
+          "flags": [],
+          "key": "window|Help",
+          "extra": {}
+        },
+        {
+          "id": "t",
+          "role": "text",
+          "name": "Welcome",
+          "flags": [],
+          "key": "text|Welcome",
+          "extra": {},
+          "parent": "hw"
+        }
+      ]
+    }
+  },
+  "transitions": {
+    "share press": "shared",
+    "cancel press": "closed",
+    "help press": "help"
+  }
+}
