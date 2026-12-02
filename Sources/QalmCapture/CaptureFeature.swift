@@ -178,9 +178,7 @@ import SwiftUI
     @discardableResult
     func insert(_ snippet: Snippet, target: NSRunningApplication?, paste: Bool) async -> String {
         let text = SnippetExpander.expand(snippet.text, sources: sources)
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        context.pasteboardGuard.markOwnWrite(changeCount: pasteboard.changeCount)
+        context.pasteboardGuard.markOwnWrite(changeCount: LocalPasteboard.write(string: text, to: pasteboard, options: .userCopy))
         guard paste else { return text }
         guard context.permissions.status(.accessibility) == .granted else {
             context.notices.show(Notice(
