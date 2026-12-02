@@ -193,6 +193,7 @@ import SwiftUI
                 guard let model else { return }
                 model.hideSelectionChip()
                 model.telemetryLive.setPanelVisible(false)
+                MarkdownRenderCache.shared.removeAll()
                 self?.island.panelClosed(isBusy: model.isBusy)
             }
             chatModel = model
