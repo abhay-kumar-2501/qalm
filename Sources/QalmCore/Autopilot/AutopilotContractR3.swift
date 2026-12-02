@@ -123,6 +123,35 @@ public protocol PostconditionEvaluating: Sendable {
     func evaluate(_ condition: Postcondition) async -> PostconditionResult
 }
 
+/// The user's contacts as a trusted store (PRD 8.4, 8.5). An address in it is not tainted even
+/// when Autopilot also read it in an email; a name the user typed resolves to its addresses.
+/// Returns nothing when contacts access is off. Never throws.
+public protocol TrustedDirectory: Sendable {
+    /// Addresses of the contacts whose name matches `name` (every word of it), lowercased.
+    func addresses(named name: String) async -> [String]
+    /// True when `address` belongs to a contact.
+    func isContact(_ address: String) async -> Bool
+}
+
+/// What a hand-off asks the user to do themselves (PRD 5.2 `handoff`, 8.6).
+public enum HandoffKind: String, Sendable, Codable, CaseIterable {
+    case signIn, twoFactor, captcha, payment, systemDialog, terms, manual
+
+    /// The card's prompt. `target` names the app or site.
+    public func prompt(target: String?) -> String {
+        let t = (target?.isEmpty == false) ? target! : nil
+        switch self {
+        case .signIn: return "Sign in to \(t ?? "the app") yourself, then press Continue. Autopilot never types passwords."
+        case .twoFactor: return "Enter the verification code in \(t ?? "the app") yourself, then press Continue. Autopilot never reads or types codes."
+        case .captcha: return "\(t ?? "The page") is checking for a person. Answer the challenge yourself, then press Continue."
+        case .payment: return "Payment is yours to do: enter the details or press the final button in \(t ?? "the app") yourself, then press Continue."
+        case .systemDialog: return "macOS is asking for permission. That is yours to answer. Press Continue when it is done."
+        case .terms: return "Accepting terms is yours to decide in \(t ?? "the app"). Press Continue when it is done."
+        case .manual: return "This step needs you\(t.map { " in \($0)" } ?? ""). Do it yourself, then press Continue."
+        }
+    }
+}
+
 /// One provenance label on a value (PRD 8.5).
 public struct TaintLabel: Hashable, Codable, Sendable {
     public enum Kind: String, Codable, Sendable { case user, trusted, privateData, untrusted }
