@@ -43,7 +43,7 @@ extension MailCreateDraftTool {
 extension MailCreateReplyDraftTool {
     func previewLines(input: JSON) -> [String] {
         let args = ToolArgs(input)
-        return ["Reply draft to message \(args.string("message_id") ?? "?") in Mail, addressed to its sender (saved, not sent)",
+        return ["Reply draft to message \(args.string("message_id") ?? "?") in Mail, addressed to the sender's own address (checked in Mail; a different Reply-To is refused; saved, not sent)",
                 "Body: " + (args.rawString("body") ?? "")]
             + PreviewText.attachments(args.strings("attachments"))
     }

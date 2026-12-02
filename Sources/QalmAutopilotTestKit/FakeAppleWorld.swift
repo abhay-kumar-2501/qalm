@@ -15,8 +15,10 @@ public final class FakeAppleWorld: AppleEventRunning {
         public var subject: String
         public var date: String
         public var body: String
-        public init(id: Int, sender: String, subject: String, date: String, body: String) {
-            self.id = id; self.sender = sender; self.subject = subject; self.date = date; self.body = body
+        /// A Reply-To header different from the sender; Mail's `reply` addresses it.
+        public var replyTo: String?
+        public init(id: Int, sender: String, subject: String, date: String, body: String, replyTo: String? = nil) {
+            self.id = id; self.sender = sender; self.subject = subject; self.date = date; self.body = body; self.replyTo = replyTo
         }
     }
 
@@ -110,9 +112,15 @@ public final class FakeAppleWorld: AppleEventRunning {
                 ?? original.sender
             let expected = Self.literal(after: "if senderAddress is not ", in: script) ?? ""
             if address.lowercased() != expected.lowercased() { return "MISMATCH" + Self.us + address }
+            // Mail's reply addresses Reply-To when there is one. A script that reads the reply's
+            // recipients back before sending refuses it; one that does not would send it there.
+            let replyAddress = original.replyTo ?? address
+            if code.contains("repeat with x in to recipients of r"), replyAddress.lowercased() != expected.lowercased() {
+                return "MISMATCH" + Self.us + replyAddress
+            }
             let subject = original.subject.lowercased().hasPrefix("re:") ? original.subject : "Re: " + original.subject
             state.withLock { s in
-                s.sent.append(Draft(id: "SENT-\(s.sent.count + 1)", to: [address]
+                s.sent.append(Draft(id: "SENT-\(s.sent.count + 1)", to: [replyAddress]
                                         + Self.literals(after: "make new cc recipient at end of cc recipients with properties {address:", in: script),
                                     subject: subject, body: Self.literal(after: "set content of r to ", in: script) ?? "",
                                     attachments: [], inReplyTo: id))
@@ -152,7 +160,12 @@ public final class FakeAppleWorld: AppleEventRunning {
             }
             let address = original.sender.range(of: #"[^<\s]+@[^>\s]+"#, options: .regularExpression).map { String(original.sender[$0]) }
                 ?? original.sender
-            let draft = Draft(id: "", to: [address], subject: "Re: " + original.subject,
+            // Mail's reply addresses Reply-To; the tool reads it back and refuses a mismatch.
+            let replyAddress = original.replyTo ?? address
+            if code.contains("repeat with x in to recipients of r"), replyAddress.lowercased() != address.lowercased() {
+                return "MISMATCH" + Self.us + replyAddress + Self.us + address
+            }
+            let draft = Draft(id: "", to: [replyAddress], subject: "Re: " + original.subject,
                               body: Self.literal(after: "set content of r to ", in: script) ?? "",
                               attachments: Self.literals(after: "POSIX file ", in: script), inReplyTo: id)
             return add(draft)

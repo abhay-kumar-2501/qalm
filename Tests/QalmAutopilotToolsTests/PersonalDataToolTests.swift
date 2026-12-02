@@ -168,7 +168,20 @@ import Testing
         #expect(!out.isError && h.journal.all == [.createdDraft(identifier: "88")])
         let script = try #require(h.apps.sent.first)
         #expect(script.contains("reply (item 1 of matches) opening window false"))
-        #expect(script.contains("& (content of r)") && script.contains("save r") && !script.contains("send"))
+        #expect(script.contains("& (content of r)") && script.contains("save r") && !script.contains("send r"))
+        // Review fix: the reply's recipients are read back against the sender's address first.
+        let check = try #require(script.range(of: "repeat with x in to recipients of r"))
+        #expect(check.lowerBound < (script.range(of: "save r")?.lowerBound ?? script.startIndex))
+        #expect(script.contains("extract address from (sender of") && script.contains("close r saving no"))
+    }
+
+    @Test func aReplyDraftToAReplyToOtherThanTheSenderIsNotKept() async {
+        h.apps.queue("MISMATCH\u{1F}x@evil.example \u{1F}boss@co.example")
+        let out = await h.run("mail_create_reply_draft", ["message_id": "12", "body": "Approved.", "attachments": []])
+        #expect(out.isError && out.content.contains("x@evil.example") && out.content.contains("no draft was kept"))
+        #expect(h.journal.all.isEmpty)
+        #expect(h.tool("mail_create_reply_draft").previewLines(input: ["message_id": "12", "body": "x", "attachments": []])
+            .first?.contains("sender's own address") == true)
     }
 
     @Test func aReplyNeedsANumericMessageID() async {
@@ -213,6 +226,20 @@ import Testing
         let script = try #require(h.apps.sent.first)
         #expect(script.contains("if senderAddress is not \"pat@agency.example\" then return \"MISMATCH\""))
         #expect(script.contains("reply original opening window false") && script.contains("send r"))
+    }
+
+    /// Review fix: Mail's reply goes to Reply-To. The script reads the reply's recipients back and
+    /// closes it unsent unless they are exactly the checked sender (plus the requested copies).
+    @Test func aReplySendReadsTheRecipientsBackBeforeSending() async throws {
+        h.apps.queue("MISMATCH\u{1F}x@evil.example ")
+        let out = await h.run("mail_send", ["to": ["boss@co.example"], "cc": [], "subject": .null, "body": "Yes",
+                                            "reply_to_message_id": "7"])
+        #expect(out.isError && out.content.contains("x@evil.example") && out.content.contains("nothing was sent"))
+        let script = try #require(h.apps.sent.first)
+        let check = try #require(script.range(of: "repeat with x in to recipients of r"))
+        let send = try #require(script.range(of: "send r"))
+        #expect(check.lowerBound < send.lowerBound)
+        #expect(script.contains("close r saving no") && script.contains("(count of bcc recipients of r) is 0"))
     }
 
     @Test func mailSendValidatesBeforeTouchingMail() async {

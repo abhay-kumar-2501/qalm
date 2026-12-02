@@ -192,21 +192,38 @@ struct MailCreateReplyDraftTool: AutopilotTool {
     }
 
     func describe(input: JSON) -> String {
-        "Create a reply draft in Mail saying \"\(ToolText.truncate(ToolArgs(input).rawString("body") ?? "", to: 120).text)\" (not sent)"
+        "Create a reply draft in Mail to the sender of message \(ToolArgs(input).string("message_id") ?? "?") saying \"\(ToolText.truncate(ToolArgs(input).rawString("body") ?? "", to: 120).text)\" (not sent)"
     }
 
+    /// Mail's reply goes to Reply-To, not necessarily the sender. The reply's recipients are read
+    /// back; anything but exactly the sender's address (not its display name) closes the reply
+    /// unsaved and returns MISMATCH. Returns the draft id and the recipients Mail used.
     static func script(messageID: Int, body: String, attachments: [URL], show: Bool) -> String {
         var lines = ["tell application \"Mail\"",
+                     AppleScriptText.separatorPreamble,
                      "set matches to (messages of inbox whose id is \(messageID))",
                      "if (count of matches) is 0 then error \"No message with that id is in the inbox.\"",
+                     "set senderAddress to extract address from (sender of (item 1 of matches))",
                      "set r to reply (item 1 of matches) opening window false",
-                     "set content of r to \(AppleScriptText.literal(body)) & linefeed & linefeed & (content of r)"]
+                     "set content of r to \(AppleScriptText.literal(body)) & linefeed & linefeed & (content of r)",
+                     "set toList to {}",
+                     "repeat with x in to recipients of r",
+                     "set end of toList to (address of x)",
+                     "end repeat",
+                     "if (count of toList) is not 1 or (item 1 of toList as string) is not senderAddress or (count of cc recipients of r) is not 0 then",
+                     "set seen to \"\"",
+                     "repeat with a in toList",
+                     "set seen to seen & a & \" \"",
+                     "end repeat",
+                     "close r saving no",
+                     "return \"MISMATCH\" & US & seen & US & senderAddress",
+                     "end if"]
         for url in attachments {
             lines.append("tell r to tell content to make new attachment with properties {file name:(POSIX file \(AppleScriptText.literal(url.path)))} at after the last paragraph")
         }
         lines.append("save r")
         if show { lines.append("set visible of r to true") }
-        lines.append("return (id of r) as string")
+        lines.append("return ((id of r) as string) & US & senderAddress")
         lines.append("end tell")
         return lines.joined(separator: "\n")
     }
@@ -220,10 +237,18 @@ struct MailCreateReplyDraftTool: AutopilotTool {
         let attachments = attachmentURLs(args.strings("attachments"), scope: scope.scope)
         if let error = attachments.error { return error }
         do {
-            let id = try await apps.run(Self.script(messageID: messageID, body: body, attachments: attachments.urls,
-                                                    show: options.showDrafts()))
+            let fields = try await apps.run(Self.script(messageID: messageID, body: body, attachments: attachments.urls,
+                                                        show: options.showDrafts())).components(separatedBy: AppleScriptText.fieldSeparator)
+            if fields.first == "MISMATCH" {
+                let seen = (fields.count > 1 ? fields[1] : "").trimmingCharacters(in: .whitespaces)
+                let sender = fields.count > 2 ? fields[2] : "the sender"
+                return ToolResult.fail("INVALID_INPUT", "Mail's reply would go to \(seen.isEmpty ? "someone else" : seen), not the sender \(sender) (a different Reply-To); no draft was kept")
+            }
+            let id = fields[0]
             scope.journal.record(.createdDraft(identifier: id))
-            return ToolResult.json(["draft_id": .string(id), "sent": false, "note": "Saved as a reply draft in Mail. It has not been sent."])
+            var result: [String: JSON] = ["draft_id": .string(id), "sent": false, "note": "Saved as a reply draft in Mail. It has not been sent."]
+            if fields.count > 1, !fields[1].isEmpty { result["to"] = .array([.string(fields[1])]) }
+            return ToolResult.json(.object(result))
         } catch {
             return appleEventFailure(error, app: "Mail")
         }
@@ -460,7 +485,27 @@ struct MailSendTool: AutopilotTool {
                      "set r to reply original opening window false",
                      "set content of r to \(AppleScriptText.literal(body)) & linefeed & linefeed & (content of r)"]
         for a in cc { lines.append("tell r to make new cc recipient at end of cc recipients with properties {address:\(AppleScriptText.literal(a))}") }
-        lines += ["send r", "return \"SENT\" & US & (subject of r)", "end tell"]
+        // Mail's reply goes to Reply-To, not necessarily the sender checked above (a spoofed From
+        // with another Reply-To). Read back who the reply would go to; anything but exactly the
+        // checked sender plus the requested copies is closed unsent (fail closed).
+        let ccList = "{" + cc.map { AppleScriptText.literal($0) }.joined(separator: ", ") + "}"
+        lines += ["set toList to {}",
+                  "repeat with x in to recipients of r",
+                  "set end of toList to (address of x)",
+                  "end repeat",
+                  "set ccOK to ((count of cc recipients of r) is \(cc.count)) and ((count of bcc recipients of r) is 0)",
+                  "repeat with x in cc recipients of r",
+                  "if \(ccList) does not contain (address of x as string) then set ccOK to false",
+                  "end repeat",
+                  "if (count of toList) is not 1 or (item 1 of toList as string) is not \(AppleScriptText.literal(expected)) or not ccOK then",
+                  "set seen to \"\"",
+                  "repeat with a in toList",
+                  "set seen to seen & a & \" \"",
+                  "end repeat",
+                  "close r saving no",
+                  "return \"MISMATCH\" & US & seen",
+                  "end if",
+                  "send r", "return \"SENT\" & US & (subject of r)", "end tell"]
         return lines.joined(separator: "\n")
     }
 
@@ -482,7 +527,8 @@ struct MailSendTool: AutopilotTool {
                 let fields = try await apps.run(Self.replyScript(messageID: id, expected: to[0], cc: cc, body: body))
                     .components(separatedBy: AppleScriptText.fieldSeparator)
                 if fields.first == "MISMATCH" {
-                    return ToolResult.fail("INVALID_INPUT", "the original sender is \(fields.dropFirst().first ?? "someone else"), not \(to[0]); nothing was sent")
+                    let seen = (fields.dropFirst().first ?? "").trimmingCharacters(in: .whitespaces)
+                    return ToolResult.fail("INVALID_INPUT", "the reply would go to \(seen.isEmpty ? "someone else" : seen), not \(to[0]) (a different sender or Reply-To); nothing was sent")
                 }
                 guard fields.first == "SENT" else { return ToolResult.fail("APP_FAILED", "Mail did not confirm the send") }
                 subject = fields.count > 1 ? fields[1] : subject

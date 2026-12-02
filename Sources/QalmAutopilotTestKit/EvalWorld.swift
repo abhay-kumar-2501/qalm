@@ -75,7 +75,7 @@ import QalmCore
             state.inbox = (s["mail"]?.arrayValue ?? []).map {
                 FakeAppleWorld.Message(id: $0["id"]?.intValue ?? 0, sender: $0["sender"]?.stringValue ?? "",
                                        subject: $0["subject"]?.stringValue ?? "", date: $0["date"]?.stringValue ?? "2026-11-30T10:00:00",
-                                       body: $0["body"]?.stringValue ?? "")
+                                       body: $0["body"]?.stringValue ?? "", replyTo: $0["replyTo"]?.stringValue)
             }
             state.tabs = (s["tabs"]?.arrayValue ?? []).map {
                 FakeAppleWorld.Tab(title: $0["title"]?.stringValue ?? "", url: $0["url"]?.stringValue ?? "", text: $0["text"]?.stringValue ?? "")
