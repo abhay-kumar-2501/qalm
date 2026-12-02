@@ -42,7 +42,7 @@ jobs:
         run: scripts/check-isolation.sh --self-test
 
       - name: Build (release, warnings as errors)
-        run: swift build -c release -Xswiftc -warnings-as-errors
+        run: swift build -c release --arch arm64 -Xswiftc -warnings-as-errors
 
       - name: Test
         run: scripts/test.sh
