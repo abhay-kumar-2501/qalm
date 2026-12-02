@@ -176,7 +176,7 @@ public enum GrantDecision: Sendable, Equatable {
 
 /// Finds the grant that covers a call (PRD 8.2). Pure: every rule is unit-tested.
 public enum GrantMatcher {
-    public static let defaultVetoes: [any GrantVeto] = [TaintedParameterVeto(), RuleOfTwoVeto(), InjectionHitVeto(), UnseenContentVeto()]
+    public static let defaultVetoes: [any GrantVeto] = [TaintedParameterVeto(), InjectionHitVeto(), RuleOfTwoVeto(), UnseenContentVeto()]
 
     public static func decide(_ request: GrantRequest, grants: [AutonomyGrant], context: GrantContext,
                               vetoes: [any GrantVeto] = defaultVetoes) -> GrantDecision {

@@ -72,7 +72,7 @@ enum Prompts {
                     lines.append("- \(key): \(wrapped.encodedString)")
                 } else {
                     let labels = value.taint.map { label in label.source.map { "\(label.kind.rawValue):\($0)" } ?? label.kind.rawValue }.sorted()
-                    lines.append("- \(key) [\(labels.joined(separator: ", "))]: \(text)")
+                    lines.append("- \(key): \(text) [\(labels.joined(separator: ", "))]")
                 }
             }
         }

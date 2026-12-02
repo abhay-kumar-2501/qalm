@@ -151,8 +151,9 @@ extension AutopilotEngine {
     /// terms), with a clear card and an urgent notice; resumes on Continue. An unattended run
     /// parks instead and never guesses.
     func handOff(_ r: TaskRecord, kind: HandoffKind, target: String?, reason: String?, details: [String],
-                 actionClass: ActionClass? = nil) async -> CallOutcome {
-        let prompt = kind.prompt(target: target)
+                 actionClass: ActionClass? = nil, prompt engineText: String? = nil) async -> CallOutcome {
+        // The engine's own words when it has them (a secure field, an error); else the table's.
+        let prompt = engineText ?? kind.prompt(target: target)
         r.log.write("handoff", ["kind": .string(kind.rawValue), "target": target.map { .string($0) } ?? .null,
                                 "reason": reason.map { .string(AuditLog.truncated($0, limit: 300)) } ?? .null])
         env.notices.show(Notice(id: "autopilot.needsYou.\(r.id.rawValue)", title: "Autopilot needs you",
@@ -162,7 +163,8 @@ extension AutopilotEngine {
             return .halt
         }
         var lines = details
-        if let reason, !reason.isEmpty, !lines.contains(reason) { lines.insert(reason, at: 0) }
+        if let reason, !reason.isEmpty, reason != prompt, !lines.contains(reason) { lines.insert(reason, at: 0) }
+        if engineText != nil { lines.append(kind.prompt(target: target)) }
         let request = AutopilotPendingRequest(reason: .handover, prompt: prompt, details: lines, choices: ["Continue", "End task"],
                                               tainted: r.taint.isTainted, actionClass: actionClass,
                                               requestKind: .handoff(kind: kind.rawValue))
@@ -173,7 +175,7 @@ extension AutopilotEngine {
             return .halt
         }
         r.log.write("handoff_done", ["kind": .string(kind.rawValue)])
-        return .ok("The user did this step themselves (\(kind.rawValue)). Re-observe the current state, then continue with the rest of the step; do not try it again.")
+        return .ok("The user did this part themselves (\(kind.rawValue)). Re-observe the current state, then continue with the rest of the step; do not try it again.")
     }
 
     /// The `handoff(kind, target)` control tool.

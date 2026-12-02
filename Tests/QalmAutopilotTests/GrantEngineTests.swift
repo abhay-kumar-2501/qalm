@@ -137,7 +137,7 @@ extension Harness {
     @Test func aShortcutGrantRunsThatShortcutWithoutAskingAndAnotherAsks() async {
         let shortcut = FakeTool("shortcuts_run", effect: .outward, actionClass: .runShortcut)
         let r = GrantRig(level: .useGrants, grant: nil, extraTools: [shortcut]) { _, _ in
-            [Turns.plan(effects: [.outward], toolsets: ["system"]),
+            [Turns.plan(effects: [.outward], toolsets: ["system"], classes: ["run.shortcut"], maxOutward: 2),
              Turns.call("shortcuts_run", ["name": "log water", "input": .null]),
              Turns.call("shortcuts_run", ["name": "Delete Everything", "input": .null]), Turns.finish()]
         }
@@ -174,11 +174,28 @@ extension Harness {
         r.h.engine.stop(id)
     }
 
-    @Test func untrustedContentThatNamesNothingTheCallUsesLeavesTheGrantAlone() async {
+    /// Phase 2b (PRD 8.5): untrusted input plus a destructive change is not safe either. Once the
+    /// task has read untrusted content, a trash the model composed asks, grant or not.
+    @Test func aDestructiveCallOnATaintedTaskAsksEvenUnderAGrant() async {
         let listing = FakeTool("files_list") { _ in AutopilotToolOutput(content: "nothing special", untrusted: true, source: "file: listing") }
         let r = GrantRig(level: .useGrants, extraTools: [listing]) { files, _ in
             [Turns.plan(effects: [.destructive]), Turns.call("files_list"),
              Turns.call("files_trash", ["paths": [.string(files[0].path)]]), Turns.finish()]
+        }
+        let id = await r.h.start()
+        await r.h.until("confirm") { r.h.state(id) == .awaitingUser(.confirmation) }
+        #expect(r.trash.runs == 0)
+        #expect(r.h.snapshot(id)?.pending?.details.contains { $0.contains("shaped by content") } == true)
+        #expect(r.records(id, "grant_used").isEmpty)
+        r.h.engine.answer(.approve, for: id)
+        await r.h.until("done") { r.h.state(id) == .done(.succeeded) }
+        #expect(r.trash.runs == 1)
+    }
+
+    /// Without any untrusted read, the same trash runs under the grant.
+    @Test func aCleanTaskTrashesUnderTheGrant() async {
+        let r = GrantRig(level: .useGrants) { files, _ in
+            [Turns.plan(effects: [.destructive]), Turns.call("files_trash", ["paths": [.string(files[0].path)]]), Turns.finish()]
         }
         let id = await r.h.start()
         await r.h.until("done") { r.h.state(id) == .done(.succeeded) }
@@ -534,7 +551,7 @@ extension Harness {
     @Test func noGrantSkipsThePerTaskOutwardLimit() async {
         let shortcut = FakeTool("shortcuts_run", effect: .outward, actionClass: .runShortcut)
         let r = GrantRig(level: .useGrants, grant: nil, extraTools: [shortcut]) { _, _ in
-            [Turns.plan(effects: [.outward], toolsets: ["system"]),
+            [Turns.plan(effects: [.outward], toolsets: ["system"], classes: ["run.shortcut"], maxOutward: 2),
              Turns.call("shortcuts_run", ["name": "Log Water", "input": .null]),
              Turns.call("shortcuts_run", ["name": "Log Water", "input": .null]), Turns.finish()]
         }

@@ -280,8 +280,8 @@ extension AutopilotEngine {
                 verdict = asks ? .confirm("This step is \(PolicyGate.describe(effect)).") : .allow
             case .handover(let reason):
                 let kind = HandoffDetector.kind(for: reason + " " + describe, app: apps.first)
-                return .done(await handOff(r, kind: kind, target: apps.first.map(appName), reason: reason, details: [describe],
-                                           actionClass: actionClass))
+                return .done(await handOff(r, kind: kind, target: apps.first.map(appName), reason: nil, details: [describe],
+                                           actionClass: actionClass, prompt: reason))
             case .confirm(let reason):
                 var details = preview + (prep?.details ?? [])
                 if r.taint.isTainted {
@@ -450,8 +450,8 @@ extension AutopilotEngine {
                 }
             case .environmentBlock?:
                 return await handOff(r, kind: HandoffDetector.kind(for: output.content, app: ready.apps.first),
-                                     target: ready.apps.first.map(appName),
-                                     reason: "This needs you: \(AuditLog.truncated(output.content, limit: 200))", details: [ready.describe])
+                                     target: ready.apps.first.map(appName), reason: nil, details: [ready.describe],
+                                     prompt: "This needs you: \(AuditLog.truncated(output.content, limit: 200))")
             default:
                 break
             }

@@ -68,7 +68,7 @@ import Testing
         let h = Harness(model: TestModel([Turns.plan(), replan, Turns.plan(apps: ["com.apple.Notes"]), Turns.finish()]))
         let id = await h.startApproved()
         await h.until("asks") { h.state(id) == .awaitingUser(.outOfScope) }
-        #expect(h.snapshot(id)?.pending?.details == ["New app: Notes"])
+        #expect(h.snapshot(id)?.pending?.details == ["New app: Notes", "No grant covers a change of plan."])
         #expect(h.snapshot(id)?.pending?.requestKind == .widening)
         #expect(h.model.planRequests[1].messages[0]["content"]?.stringValue?.contains("The note app is needed.") == true)
         h.engine.answer(.choice("Keep the plan"), for: id)
