@@ -192,6 +192,43 @@ import Testing
         #expect(c.reason.contains("default button"))
     }
 
+    func saveSheet(_ label: String = "Save", app: String = "com.apple.Preview", sheet: AXContainer? = AXContainer(role: "AXSheet", label: "Export"),
+                   isDefault: Bool = true) -> AXTargetInfo {
+        AXTargetInfo(appBundleID: app, role: "AXButton", label: label, windowTitle: "W", isDefaultButton: isDefault, container: sheet)
+    }
+
+    @Test(arguments: ["Save", "Save…", "Export", "Speichern", "Enregistrer", "Guardar", "Save As"])
+    func theDefaultSaveButtonOfASaveSheetIsALocalSave(label: String) {
+        let c = AXClassifier.classify(saveSheet(label))
+        #expect(c.effect == .localReversible, "\(label)")
+        #expect(c.matchedRule)
+        #expect(c.actionClass == .writeOverwrite)
+        #expect(c.reason.contains("save sheet"))
+    }
+
+    @Test func aSaveButtonOutsideASheetStillAsks() {
+        #expect(AXClassifier.classify(saveSheet(sheet: nil)).effect == .outward)
+        #expect(AXClassifier.classify(saveSheet(sheet: AXContainer(role: "AXDialog", label: "Export"))).effect == .outward)
+        // Not the default button: nothing special, no rule matched.
+        #expect(!AXClassifier.classify(saveSheet(isDefault: false)).matchedRule)
+    }
+
+    @Test func theLexiconStillWinsInASheet() {
+        #expect(AXClassifier.classify(saveSheet("Replace")).effect == .destructive)
+        #expect(AXClassifier.classify(saveSheet("Send")).effect == .outward)
+        #expect(AXClassifier.classify(saveSheet("Continue")).effect == .outward)
+        #expect(AXClassifier.classify(saveSheet("Save")).actionClass == .writeOverwrite)
+        #expect(AXClassifier.classify(saveSheet("Replace")).actionClass == nil)
+    }
+
+    @Test func mailAndMessagesKeepTheirSendRefusal() {
+        let mail = AXClassifier.classify(saveSheet("Send", app: "com.apple.mail"))
+        #expect(mail.effect == .blocked && mail.refusal != nil)
+        #expect(AXClassifier.classify(saveSheet("Send", app: "com.apple.MobileSMS")).refusal != nil)
+        // A Save sheet in Mail is not trusted by the new rule.
+        #expect(AXClassifier.classify(saveSheet("Save", app: "com.apple.mail")).effect == .outward)
+    }
+
     @Test func plainControlsGoToTheSecondOpinion() {
         let c = AXClassifier.classify(target("Bold"))
         #expect(c.effect == .localReversible)

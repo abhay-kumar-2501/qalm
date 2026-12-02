@@ -1,6 +1,17 @@
 import Foundation
 import QalmCore
 
+/// The sheet or dialog an element sits inside: its AX role (`AXSheet`, `AXDialog`) and label.
+public struct AXContainer: Sendable, Equatable {
+    public var role: String
+    public var label: String
+
+    public init(role: String, label: String = "") {
+        self.role = role
+        self.label = label
+    }
+}
+
 /// What the engine knows about an AX target before acting on it.
 public struct AXTargetInfo: Sendable, Equatable {
     public var appBundleID: String
@@ -14,9 +25,12 @@ public struct AXTargetInfo: Sendable, Equatable {
     public var isDefaultButton: Bool
     /// For `ax_menu`: the path, top-level menu first ("File", "Export…").
     public var menuPath: [String]?
+    /// The nearest enclosing sheet or dialog, when there is one.
+    public var container: AXContainer?
 
     public init(appBundleID: String, role: String, subrole: String? = nil, label: String, identifier: String? = nil,
-                windowTitle: String? = nil, isDefaultButton: Bool = false, menuPath: [String]? = nil) {
+                windowTitle: String? = nil, isDefaultButton: Bool = false, menuPath: [String]? = nil,
+                container: AXContainer? = nil) {
         self.appBundleID = appBundleID
         self.role = role
         self.subrole = subrole
@@ -25,6 +39,7 @@ public struct AXTargetInfo: Sendable, Equatable {
         self.windowTitle = windowTitle
         self.isDefaultButton = isDefaultButton
         self.menuPath = menuPath
+        self.container = container
     }
 }
 
@@ -38,6 +53,17 @@ public struct AXClassification: Sendable, Equatable {
     /// True when a lexicon word, the default-button rule or the menu rule matched. When false the
     /// Haiku classifier gives a second opinion (10A.5).
     public var matchedRule: Bool
+    /// The action class this press belongs to when it is more specific than its effect (a save
+    /// is a `writeOverwrite`). The engine does not read it yet.
+    public var actionClass: ActionClass?
+
+    public init(effect: ToolEffect, reason: String, refusal: String? = nil, matchedRule: Bool, actionClass: ActionClass? = nil) {
+        self.effect = effect
+        self.reason = reason
+        self.refusal = refusal
+        self.matchedRule = matchedRule
+        self.actionClass = actionClass
+    }
 }
 
 /// Lexicon classifier for `ax_press`, `ax_press_at` and `ax_menu` (10A.5 "Classifying AX
@@ -111,6 +137,12 @@ public enum AXClassifier {
             return AXClassification(effect: .destructive, reason: "the control says \u{201C}\(word)\u{201D}",
                                     refusal: nil, matchedRule: true)
         }
+        if target.isDefaultButton, let sheet = target.container, sheet.role == "AXSheet",
+           !noSendApps.contains(target.appBundleID), isSaveLabel(target.label), looksLikeSavePanel(sheet) {
+            return AXClassification(effect: .localReversible,
+                                    reason: "the default Save button of a save sheet (a local save of a document)",
+                                    refusal: nil, matchedRule: true, actionClass: .writeOverwrite)
+        }
         if target.isDefaultButton {
             return AXClassification(effect: .outward, reason: "it is the window's default button",
                                     refusal: nil, matchedRule: true)
@@ -119,6 +151,24 @@ public enum AXClassifier {
             return AXClassification(effect: .settings, reason: "it changes a preference", refusal: nil, matchedRule: true)
         }
         return AXClassification(effect: .localReversible, reason: "no commit word", refusal: nil, matchedRule: false)
+    }
+
+    static let saveWords: Set<String> = [
+        "save", "save as", "export", "sichern", "speichern", "enregistrer", "guardar",
+    ]
+    static let savePanelWords = ["save", "export", "speichern", "sichern", "enregistrer", "guardar"]
+
+    /// A button that saves or exports ("Save", "Export…", "Speichern").
+    static func isSaveLabel(_ label: String) -> Bool {
+        saveWords.contains(normalise(stripEllipsis(label)))
+    }
+
+    /// A sheet is a save or export panel when its label names saving, or has no label of its own
+    /// to say otherwise (the Save button alone is then the evidence).
+    static func looksLikeSavePanel(_ sheet: AXContainer) -> Bool {
+        let label = normalise(sheet.label)
+        return label.trimmingCharacters(in: .whitespaces).isEmpty || firstMatch(in: label, of: savePanelWords) != nil
+            || isSaveLabel(label)
     }
 
     static func classifyMenu(_ path: [String], target: AXTargetInfo) -> AXClassification {

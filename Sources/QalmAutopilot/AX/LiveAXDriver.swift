@@ -175,9 +175,27 @@ public actor LiveAXDriver: AXDriving {
                           isDefaultButton: defaultButton.map { CFEqual($0, element) } ?? false)
         let info = AXTargetInfo(appBundleID: app, role: node.role, subrole: node.subrole, label: node.label,
                                 identifier: node.identifier, windowTitle: window.flatMap { string($0, kAXTitleAttribute) },
-                                isDefaultButton: node.isDefaultButton)
+                                isDefaultButton: node.isDefaultButton, container: enclosingSheet(of: element))
         let windowFrame = window.flatMap(frame)
         return AXTargetDetails(info: info, node: node, windowFrame: windowFrame)
+    }
+
+    /// The nearest sheet or dialog above `element` (at most 12 parents up).
+    private func enclosingSheet(of element: AXUIElement) -> AXContainer? {
+        var current = element
+        for _ in 0..<12 {
+            guard let parent = self.element(current, kAXParentAttribute) else { return nil }
+            let role = string(parent, kAXRoleAttribute) ?? ""
+            let subrole = string(parent, kAXSubroleAttribute) ?? ""
+            let isDialog = role == (kAXWindowRole as String) && (subrole == "AXDialog" || subrole == "AXSystemDialog")
+            if role == (kAXSheetRole as String) || isDialog {
+                let label = string(parent, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : $0 }
+                    ?? string(parent, kAXDescriptionAttribute) ?? ""
+                return AXContainer(role: role == (kAXSheetRole as String) ? "AXSheet" : "AXDialog", label: label)
+            }
+            current = parent
+        }
+        return nil
     }
 
     private func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
