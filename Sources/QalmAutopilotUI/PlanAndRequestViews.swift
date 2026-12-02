@@ -244,6 +244,15 @@ struct PendingRequestView: View {
         return grant
     }
 
+    /// Sends `.grant(edited)` only when the engine would accept it; otherwise returns why not
+    /// and answers nothing, so the sheet stays open.
+    static func answerGrant(_ edited: AutonomyGrant, for request: AutopilotPendingRequest,
+                            onAnswer: (AutopilotAnswer) -> Void) -> String? {
+        if let why = GrantForm.refusal(of: edited, expected: request.actionClass) { return why }
+        onAnswer(.grant(edited))
+        return nil
+    }
+
     private var presentation: PendingPresentation { PendingPresentation.make(for: request) }
 
     var body: some View {
@@ -340,8 +349,8 @@ struct PendingRequestView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Autopilot needs you: \(request.prompt)")
         .sheet(item: $alwaysAllow) { grant in
-            GrantSheet(grant: grant, title: "Always allow", onSave: { edited in
-                onAnswer(.grant(edited))
+            GrantSheet(grant: grant, title: "Always allow", expectedClass: request.actionClass, onSave: { edited in
+                if let why = Self.answerGrant(edited, for: request, onAnswer: onAnswer) { return why }
                 alwaysAllow = nil
                 return nil
             }, onCancel: { alwaysAllow = nil })

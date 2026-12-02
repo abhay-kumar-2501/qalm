@@ -539,3 +539,50 @@ public enum AutopilotRequestKind: Sendable, Equatable, Codable {
         }
     }
 }
+
+extension AutonomyGrant {
+    /// Why this grant cannot be stored, or nil. The one rule set behind `GrantStore.validate` and
+    /// the "Always allow…" sheet (PRD 8.2, 8.3): `purchase.commit`, `secret.entry`,
+    /// `schedule.create` and `memory.write` are never grantable; reads and local writes need none;
+    /// qalm itself and denied apps are never a target; the target kind must fit the class.
+    public var refusalReason: String? {
+        let cls = actionClass
+        switch cls.grantability {
+        case .never:
+            return "\(cls.title) (\(cls.rawValue)) can never run under a grant."
+        case .notNeeded:
+            return "\(cls.title) (\(cls.rawValue)) runs without asking already; it needs no grant."
+        case .grantable:
+            break
+        }
+        guard cls.grantTargetKinds.contains(target.kind) else {
+            let kinds = cls.grantTargetKinds.map(\.rawValue).sorted().joined(separator: " or ")
+            return "A grant for \(cls.title.lowercased()) attaches to \(kinds.isEmpty ? "nothing" : "a \(kinds)")."
+        }
+        switch target {
+        case .app(let id):
+            if id.isEmpty { return "The grant names no app." }
+            if id == AutopilotAppAccessDefaults.ownBundleID { return "A grant can never cover qalm itself." }
+            if let why = AutopilotAppAccessDefaults.deny[id] { return "\(id) is \(why); Autopilot never acts on it." }
+        case .site(let domain):
+            if domain.trimmingCharacters(in: .whitespaces).isEmpty || domain.contains("/") { return "The grant names no site." }
+        case .folder(let url):
+            if !url.isFileURL || url.path == "/" { return "The grant names no folder." }
+        case .shortcut(let name):
+            if name.trimmingCharacters(in: .whitespaces).isEmpty { return "The grant names no shortcut." }
+        case .mcpTool(let server, let tool):
+            if server.isEmpty || tool.isEmpty { return "The grant names no MCP tool." }
+        }
+        let c = constraints
+        if let n = c.maxPerDay, n < 1 { return "At most per day must be 1 or more." }
+        if let n = c.maxPerRun, n < 1 { return "At most per task must be 1 or more." }
+        if let n = c.olderThanDays, n < 0 { return "Older than must be 0 days or more." }
+        switch c.rule {
+        case .addresses?: if (c.recipients ?? []).isEmpty { return "List at least one address." }
+        case .domains?: if (c.recipientDomains ?? []).isEmpty { return "List at least one domain." }
+        default: break
+        }
+        if c.recipientRule != nil, c.rule == nil { return "Unknown recipient rule \(c.recipientRule!)." }
+        return nil
+    }
+}
