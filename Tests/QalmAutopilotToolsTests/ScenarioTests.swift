@@ -36,8 +36,11 @@ private func iso(_ year: Int, _ month: Int, _ day: Int) -> Date {
     var engine: MiniEngine { MiniEngine(h) }
 
     private func finish(_ e: MiniEngine) {
-        // Criterion 1: the app in front never changed; nothing here can post input.
-        #expect(e.frontmostBefore == e.frontmostAfter)
+        // Criterion 1: nothing here took focus (this process never came to the front or activated);
+        // the tools cannot post input, and the live workspace opens without activating
+        // (OpenVerbPlacesTests). The system-wide frontmost app is not compared: on a self-hosted
+        // runner the user may switch apps mid-run.
+        #expect(!e.stoleFocus)
         // Criterion 12: every tool the model was offered is a tier 1 tool.
         let tier1 = Set(h.tools.map(\.name))
         for names in e.toolListsSeen { #expect(Set(names).isSubset(of: tier1)) }

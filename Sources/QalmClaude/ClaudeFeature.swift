@@ -30,6 +30,13 @@ import SwiftUI
     private lazy var askProvider = AskClaudeProvider(hasKey: { [weak self] in self?.hasKey() ?? false },
                                                      ask: { [weak self] query in self?.openChat(sending: query) })
     private var isRunning = false
+    /// Chat panel size (spec 3.1): 480 x 640, resizable down to 400 x 420.
+    static let chatSize = NSSize(width: 480, height: 640)
+    static let chatMinSize = NSSize(width: 400, height: 420)
+    private lazy var island = ClaudeIslandActivity(
+        activities: context.activities,
+        open: { [weak self] in self?.openChat() },
+        stop: { [weak self] in self?.chatModel?.stop() })
 
     private var chatPanel: FloatingPanel?
     private var chatModel: ChatModel?
@@ -85,6 +92,8 @@ import SwiftUI
         selectionTask?.cancel()
         selectionTask = nil
         chatModel?.newChat()
+        chatModel?.telemetryLive.cancel()
+        island.tearDown()
         chatPanel?.close()
         chatPanel?.setContent(nil as EmptyView?)
         chatPanel = nil
@@ -175,17 +184,25 @@ import SwiftUI
             model = ChatModel(engine: ChatEngine(client: client, toolBox: ToolBox(context: context)),
                               context: context, model: defaultModel, scheduler: scheduler)
             model.onUseSelection = { [weak self] in self?.useSelectedTextFromChat() }
-            panel = FloatingPanel(size: NSSize(width: 460, height: 580), resizable: true, titled: false)
+            model.onRunEnded = { [weak self] end in self?.island.runEnded(end) }
+            panel = FloatingPanel(size: Self.chatSize, resizable: true, titled: false)
             panel.closesOnResignKey = false
-            panel.minSize = NSSize(width: 360, height: 320)
+            panel.minSize = Self.chatMinSize
             panel.setContent(ChatView(model: model, close: { [weak panel] in panel?.close() }))
-            panel.onClose = { [weak model] in model?.hideSelectionChip() }
+            panel.onClose = { [weak self, weak model] in
+                guard let model else { return }
+                model.hideSelectionChip()
+                model.telemetryLive.setPanelVisible(false)
+                self?.island.panelClosed(isBusy: model.isBusy)
+            }
             chatModel = model
             chatPanel = panel
             panel.show(.centeredOnMouseScreen)
         }
         model.refreshState()
         if !panel.isVisible { panel.show(.current) } else { panel.makeKeyAndOrderFront(nil) }
+        island.panelShown()
+        model.telemetryLive.setPanelVisible(true)
         if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if model.isBusy { model.stop() }
             model.send(text: query)
@@ -228,8 +245,9 @@ import SwiftUI
             panel = p
         } else {
             model = SelectionModel(client: client, context: context, defaultModel: { [weak self] in self?.defaultModel ?? .opus })
-            panel = FloatingPanel(size: NSSize(width: 420, height: 200))
+            panel = FloatingPanel(size: NSSize(width: SelectionPanelText.width, height: SelectionPanelText.minHeight))
             panel.setContent(SelectionView(model: model))
+            model.onPhaseChange = { [weak self] phase in self?.fitSelectionPanel(to: phase) }
             panel.onClose = { [weak model] in model?.cancelAll() }
             model.closePanel = { [weak panel] in panel?.close() }
             model.openInChat = { [weak self] text in self?.openChatQuoting(text) }
@@ -237,7 +255,22 @@ import SwiftUI
             selectionPanel = panel
         }
         model.load(captured, hasKey: hasKey())
+        fitSelectionPanel(to: model.phase)
         panel.show(.nearMouse)
+    }
+
+    /// Sets the popover's frame once per phase change, keeping its top edge; the content inside
+    /// animates on its own (spec 3.6). Runs after SwiftUI has laid out the new phase.
+    private func fitSelectionPanel(to phase: SelectionModel.Phase) {
+        Task { @MainActor [weak self] in
+            guard let panel = self?.selectionPanel, let host = panel.hostingView else { return }
+            let height = SelectionPanelText.height(for: phase, fitting: host.fittingSize.height)
+            guard abs(panel.frame.height - height) > 0.5 else { return }
+            var frame = panel.frame
+            frame.origin.y = frame.maxY - height
+            frame.size = NSSize(width: SelectionPanelText.width, height: height)
+            panel.setFrame(frame, display: true, animate: false)
+        }
     }
 
     // MARK: Verbs (3.7, 10B.3)

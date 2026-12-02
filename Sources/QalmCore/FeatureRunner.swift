@@ -15,7 +15,7 @@ import Foundation
     /// panels, samplers and rule engines hold on to the hub they were started with). The shell
     /// restarts the running ones when it swaps the hub (`feature.sensors.enabled` changed), so
     /// their windows close and nothing keeps reading a hub that was shut down.
-    public static let sensorConsumers: Set<FeatureID> = [.island, .telemetry, .scale, .automations]
+    public static let sensorConsumers: Set<FeatureID> = [.island, .telemetry, .scale, .automations, .control]
 
     public init(modules: [any FeatureModule], commandBar: any CommandBarHosting) {
         self.modules = modules

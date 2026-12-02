@@ -61,7 +61,7 @@ extension Prompts {
             case .textDelta(let delta): answer += delta
             // Text before a tool round is narration ("Opening it."); the answer is what follows the last one.
             case .toolFinished: answer = ""
-            case .toolStarted, .requestStarted: break
+            case .toolStarted, .requestStarted, .usage: break
             }
         }
         let outcome = await engine.send(userContent: [["type": "text", "text": .string(text)]], model: model)

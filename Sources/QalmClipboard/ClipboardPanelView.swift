@@ -1,93 +1,24 @@
 import AppKit
-import ImageIO
 import QalmCore
-import Observation
 import SwiftUI
 
-enum PanelKey { case up, down, paste, pastePlain, copyOnly, togglePin, delete }
-
 /// The panel window. Keys that need modifiers are handled here, before the search field sees them.
-/// This sees only keys sent to this panel while it is key; it is not a global monitor.
+/// This sees only keys sent to this panel while it is key; it is not a global monitor. ⌘ held
+/// (for the ⌘1…⌘9 badges) is read from this panel's own `flagsChanged` events.
 @MainActor final class ClipboardPanel: FloatingPanel {
     var onKey: ((PanelKey) -> Void)?
+    var onFlags: ((NSEvent.ModifierFlags) -> Void)?
+    var keyContext: () -> ClipboardKeyContext = { ClipboardKeyContext() }
 
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .flagsChanged { onFlags?(event.modifierFlags) }
         if event.type == .keyDown, !((firstResponder as? NSTextView)?.hasMarkedText() ?? false),
-           let key = Self.key(for: event) {
+           let key = ClipboardKeyMap.key(keyCode: event.keyCode, flags: event.modifierFlags,
+                                         characters: event.characters, context: keyContext()) {
             onKey?(key)
             return
         }
         super.sendEvent(event)
-    }
-
-    private static func key(for event: NSEvent) -> PanelKey? {
-        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        switch event.keyCode {
-        case UInt16(KeyCode.upArrow) where flags.isEmpty: return .up
-        case UInt16(KeyCode.downArrow) where flags.isEmpty: return .down
-        case UInt16(KeyCode.returnKey), 76:
-            if flags == .command { return .copyOnly }
-            if flags == .shift { return .pastePlain }
-            return flags.isEmpty ? .paste : nil
-        case UInt16(KeyCode.p) where flags == .command: return .togglePin
-        case UInt16(KeyCode.delete) where flags == .command: return .delete
-        default: return nil
-        }
-    }
-}
-
-@MainActor @Observable final class ClipboardPanelModel {
-    let store: ClipboardStore
-    var query = "" { didSet { if query != oldValue { refresh() } } }
-    private(set) var rows: [ClipboardItem] = []
-    var selectedID: UUID?
-    var status: String?
-
-    @ObservationIgnored var onChoose: ((ClipboardItem, PanelKey) -> Void)?
-
-    init(store: ClipboardStore) {
-        self.store = store
-        refresh()
-    }
-
-    func refresh() {
-        rows = ClipboardSearch.rank(store.items, query: query)
-        if let selectedID, rows.contains(where: { $0.id == selectedID }) { return }
-        selectedID = rows.first?.id
-    }
-
-    var selectedItem: ClipboardItem? { rows.first { $0.id == selectedID } }
-
-    func move(_ delta: Int) {
-        guard !rows.isEmpty else { return }
-        let current = rows.firstIndex { $0.id == selectedID } ?? 0
-        selectedID = rows[min(max(current + delta, 0), rows.count - 1)].id
-    }
-
-    func handle(_ key: PanelKey) {
-        switch key {
-        case .up: move(-1)
-        case .down: move(1)
-        case .paste, .pastePlain, .copyOnly:
-            if let item = selectedItem { onChoose?(item, key) }
-        case .togglePin:
-            guard let item = selectedItem else { return }
-            if !store.setPinned(id: item.id, !item.isPinned) {
-                status = "You can pin up to \(store.limits.maxPinned) items."
-            }
-            refresh()
-        case .delete:
-            guard let item = selectedItem else { return }
-            let index = rows.firstIndex { $0.id == item.id } ?? 0
-            store.delete(id: item.id)
-            refresh()
-            if !rows.isEmpty { selectedID = rows[min(index, rows.count - 1)].id }
-        }
-    }
-
-    func clearHistory() {
-        store.clearUnpinned()
-        refresh()
     }
 }
 
@@ -101,6 +32,17 @@ enum ClipboardPanelText {
         KeyHint(keys: ["⌘", "⌫"], action: "Delete"),
     ]
 
+    /// Hints between `Paste ↩` and `Actions ⌘K` in the action bar.
+    static let actionBarHints: [KeyHint] = [
+        KeyHint(keys: ["⇧", "↩"], action: "Plain"),
+        KeyHint(keys: ["⌘", "↩"], action: "Copy"),
+    ]
+
+    static let editingHints: [KeyHint] = [
+        KeyHint(keys: ["⌘", "↩"], action: "Paste edited"),
+        KeyHint(keys: ["esc"], action: "Done"),
+    ]
+
     static func caption(items: Int) -> String { items == 1 ? "1 item" : "\(items) items" }
 
     /// The footer's left side: a status message wins over the counts.
@@ -108,177 +50,286 @@ enum ClipboardPanelText {
         if let status { return status }
         return "\(items) kept · \(pinned) pinned"
     }
-}
 
-/// The history panel: a `NativePanel` with a search field, selectable rows and the key hints in
-/// the footer.
-struct ClipboardPanelView: View {
-    @Bindable var model: ClipboardPanelModel
-    @FocusState private var searchFocused: Bool
+    static let appNames: [String: String] = [
+        "com.apple.Passwords": "Passwords",
+        "com.apple.keychainaccess": "Keychain Access",
+        "com.1password.1password": "1Password",
+        "com.bitwarden.desktop": "Bitwarden",
+    ]
 
-    var body: some View {
-        NativePanel(title: "Clipboard", captions: [ClipboardPanelText.caption(items: model.store.items.count)],
-                    footer: PanelFooter(context: ClipboardPanelText.context(status: model.status,
-                                                                            items: model.store.items.count,
-                                                                            pinned: model.store.pinnedCount),
-                                        keyHints: ClipboardPanelText.keyHints)) {
-            VStack(spacing: 0) {
-                searchBar
-                list
+    /// "Never recorded from Passwords, 1Password… Edit" (design spec 6.3).
+    static func privacyFootnote(excluded: [String]) -> String {
+        let priority = ["Passwords", "1Password", "Bitwarden", "Keychain Access"]
+        let names = excluded.map { appNames[$0] ?? $0.split(separator: ".").last.map(String.init) ?? $0 }
+            .enumerated()
+            .sorted { a, b in
+                let pa = priority.firstIndex(of: a.element) ?? priority.count
+                let pb = priority.firstIndex(of: b.element) ?? priority.count
+                return pa != pb ? pa < pb : a.offset < b.offset
             }
+            .map(\.element)
+        guard !names.isEmpty else { return "Concealed items are never recorded. Edit" }
+        let shown = Array(names.prefix(2))
+        return "Never recorded from \(shown.joined(separator: ", "))\(names.count > 2 ? "…" : "") Edit"
+    }
+
+    /// Characters, words, lines of a text preview.
+    static func stats(_ text: String) -> (characters: Int, words: Int, lines: Int) {
+        var words = 0, lines = text.isEmpty ? 0 : 1, inWord = false
+        for ch in text {
+            if ch.isNewline { lines += 1 }
+            if ch.isWhitespace || ch.isNewline { inWord = false } else if !inWord { inWord = true; words += 1 }
         }
-        .frame(width: 580, height: 440)
-        .onAppear { searchFocused = true }
+        return (text.count, words, lines)
     }
 
-    private var searchBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            TextField("Search clipboard history", text: $model.query)
-                .textFieldStyle(.roundedBorder)
-                .focused($searchFocused)
-            if model.store.unpinnedCount > 0 {
-                Button("Clear history") { model.clearHistory() }
-                    .buttonStyle(.bordered)
-            }
-        }
-        .padding(.horizontal, NativeMetrics.padding)
-        .padding(.vertical, 8)
-    }
-
-    private var list: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, item in
-                        if let title = sectionTitle(at: index) {
-                            Text(title)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 12)
-                                .padding(.top, 8)
-                                .padding(.bottom, 2)
-                                .accessibilityAddTraits(.isHeader)
-                        }
-                        ClipboardRow(item: item, store: model.store, selected: item.id == model.selectedID)
-                            .id(item.id)
-                            .onTapGesture {
-                                model.selectedID = item.id
-                                model.onChoose?(item, .paste)
-                            }
-                    }
-                    if model.rows.isEmpty {
-                        Text(model.query.isEmpty ? "Nothing copied yet." : "No matches.")
-                            .font(.body)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 60)
-                    }
-                }
-                .padding(.vertical, 4)
-            }
-            .onChange(of: model.selectedID) { _, id in
-                if let id { proxy.scrollTo(id) }
-            }
-        }
-    }
-
-    private func sectionTitle(at index: Int) -> String? {
-        let rows = model.rows
-        let pinned = rows[index].isPinned
-        if index == 0 { return pinned ? "Pinned" : nil }
-        let previous = rows[index - 1].isPinned
-        return (previous && !pinned) ? "Recent" : nil
-    }
-}
-
-private struct ClipboardRow: View {
-    let item: ClipboardItem
-    let store: ClipboardStore
-    let selected: Bool
-    @State private var thumbnail: NSImage?
-
-    private static let formatter: RelativeDateTimeFormatter = {
-        let f = RelativeDateTimeFormatter()
-        f.unitsStyle = .abbreviated
-        return f
-    }()
-
-    var body: some View {
-        HStack(spacing: 10) {
-            leading
-                .frame(width: 28, height: 28)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(titleText)
-                    .lineLimit(2)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                Text(subtitleText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            if item.isPinned { TagLabel("Pinned", tint: .caution) }
-        }
-        .nativeRow(selected: selected)
-        .contentShape(Rectangle())
-        .onAppear { loadThumbnail() }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(titleText), \(subtitleText)\(item.isPinned ? ", pinned" : "")")
-    }
-
-    @ViewBuilder private var leading: some View {
-        if item.kind == .image, let thumbnail {
-            Image(nsImage: thumbnail).resizable().scaledToFit()
-        } else if let icon = sourceIcon {
-            Image(nsImage: icon).resizable().scaledToFit()
-        } else {
-            Image(systemName: symbol).foregroundStyle(.secondary).font(.body)
-        }
-    }
-
-    private var symbol: String {
-        switch item.kind {
-        case .text, .richText: "doc.text"
-        case .image: "photo"
-        case .files: "doc"
-        }
-    }
-
-    private var titleText: String {
-        item.kind == .image ? "Image \(item.detail ?? "")" : (item.preview.isEmpty ? "(empty)" : item.preview)
-    }
-
-    private var subtitleText: String {
+    /// "Safari · 1.2 KB": the row's meta line.
+    static func meta(for item: ClipboardItem) -> String {
         var parts: [String] = []
         if let name = item.sourceName { parts.append(name) }
-        if item.kind == .files, let detail = item.detail { parts.append(detail) }
-        parts.append(Self.formatter.localizedString(for: item.date, relativeTo: Date()))
+        switch item.kind {
+        case .files: if let detail = item.detail { parts.append(detail) }
+        default: parts.append(ByteCountFormatter.string(fromByteCount: Int64(item.byteSize), countStyle: .file))
+        }
         return parts.joined(separator: " · ")
     }
 
-    private var sourceIcon: NSImage? {
-        guard let bundleID = item.sourceBundleID,
-              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
-        return IconCache.shared.icon(forFile: url)
+    /// The row's title line.
+    static func title(for item: ClipboardItem) -> String {
+        switch item.kind {
+        case .image:
+            if let w = item.pixelWidth, let h = item.pixelHeight { return "Image \(w) × \(h)" }
+            return "Image \(item.detail?.replacingOccurrences(of: "×", with: " × ") ?? "")".trimmingCharacters(in: .whitespaces)
+        default:
+            return item.preview.isEmpty ? "(empty)" : item.preview
+        }
     }
 
-    // Image rows decode a small thumbnail on demand.
-    private func loadThumbnail() {
-        guard item.kind == .image, thumbnail == nil, let data = store.data(for: item),
-              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 64,
-        ]
-        if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
-            thumbnail = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    static func usedText(_ count: Int?) -> String {
+        switch count ?? 0 {
+        case 0: "Not yet"
+        case 1: "Once"
+        case let n: "\(n) times"
         }
+    }
+
+    /// The metadata grid under the preview (design spec 6.1), as label–value pairs.
+    static func metadata(for item: ClipboardItem, detail: ClipboardDetail?, now: Date,
+                         calendar: Calendar, locale: Locale = .current) -> [(String, String)] {
+        var rows: [(String, String)] = []
+        rows.append(("Source", item.sourceName ?? "Unknown"))
+        rows.append(("Copied", ClipboardSections.timeLabel(for: item.date, now: now, calendar: calendar, locale: locale)))
+        var type = item.resolvedFlavor.title
+        if item.resolvedFlavor == .code, let language = item.language, language != "code" {
+            type = "Code · \(languageName(language))"
+        }
+        if item.kind == .image { type = "PNG image" }
+        rows.append(("Type", type))
+        rows.append(("Size", ByteCountFormatter.string(fromByteCount: Int64(item.byteSize), countStyle: .file)))
+        rows.append(("Used", usedText(item.useCount)))
+        if let w = item.pixelWidth, let h = item.pixelHeight { rows.append(("Pixels", "\(w) × \(h)")) }
+        if item.kind == .files { rows.append(("Files", item.detail ?? "")) }
+        if let text = detail?.text, [.text, .richText, .code].contains(item.resolvedFlavor) {
+            let s = stats(text)
+            rows.append(("Characters", s.characters.formatted()))
+            rows.append(("Words", s.words.formatted()))
+            rows.append(("Lines", s.lines.formatted()))
+        }
+        return rows
+    }
+
+    static func languageName(_ language: String) -> String {
+        switch language {
+        case "json": "JSON"
+        case "html": "HTML"
+        case "sql": "SQL"
+        case "javascript": "JavaScript"
+        case "c": "C"
+        default: language.prefix(1).uppercased() + language.dropFirst()
+        }
+    }
+}
+
+/// Offscreen renders swap AppKit-backed controls (field, segmented picker, text editor) for
+/// drawn look-alikes, since `ImageRenderer` cannot draw AppKit views.
+struct ClipboardOffscreenKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var clipboardOffscreen: Bool {
+        get { self[ClipboardOffscreenKey.self] }
+        set { self[ClipboardOffscreenKey.self] = newValue }
+    }
+}
+
+/// The history panel (design spec 6.1): search zone, list beside a type-aware detail pane,
+/// action bar; ⌘K actions overlay bottom-trailing; ⌘Y image zoom over everything.
+struct ClipboardPanelView: View {
+    @Bindable var model: ClipboardPanelModel
+    @FocusState private var searchFocused: Bool
+    @Environment(\.clipboardOffscreen) private var offscreen
+
+    static let defaultSize = CGSize(width: 860, height: 540)
+    static let minimumSize = CGSize(width: 640, height: 400)
+    /// Below this width the detail pane hides.
+    static let detailThreshold: CGFloat = 720
+    static let listWidth: CGFloat = 340
+    static let searchHeight: CGFloat = 52
+
+    static func showsDetail(width: CGFloat) -> Bool { width >= detailThreshold }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let showsDetail = Self.showsDetail(width: geometry.size.width)
+            VStack(spacing: 0) {
+                searchZone
+                Divider()
+                HStack(spacing: 0) {
+                    ClipboardListView(model: model)
+                        .frame(width: showsDetail ? Self.listWidth : nil)
+                        .frame(maxWidth: showsDetail ? nil : .infinity)
+                    if showsDetail {
+                        Divider()
+                        ClipboardDetailView(model: model)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .frame(minHeight: 0, maxHeight: .infinity)
+                .clipped()
+                actionBar
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if model.actions.isOpen {
+                    ActionPanelView(model: model.actions)
+                        .padding(.trailing, 10)
+                        .padding(.bottom, NativeKitMetrics.actionBarHeight + 6)
+                        .transition(.opacity)
+                }
+            }
+            .overlay {
+                if model.isZoomed, let image = model.detail?.image {
+                    ImageZoomView(image: image, title: model.selectedItem.map(ClipboardPanelText.title(for:)) ?? "")
+                        .transition(.opacity)
+                }
+            }
+        }
+        .frame(minWidth: Self.minimumSize.width, minHeight: Self.minimumSize.height)
+        .nativeAnimation(NativeMotion.fade, value: model.actions.isOpen)
+        .nativeAnimation(NativeMotion.fade, value: model.isZoomed)
+        .onAppear { searchFocused = true }
+    }
+
+    private var searchZone: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            if offscreen {
+                Text(model.query.isEmpty ? "Search clipboard history" : model.query)
+                    .font(NativeType.panelField)
+                    .foregroundStyle(model.query.isEmpty ? .tertiary : .primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                TextField("Search clipboard history", text: $model.query)
+                    .textFieldStyle(.plain)
+                    .font(NativeType.panelField)
+                    .focused($searchFocused)
+                    .frame(maxWidth: .infinity)
+            }
+            chips
+        }
+        .padding(.horizontal, 16)
+        .frame(height: Self.searchHeight)
+    }
+
+    @ViewBuilder private var chips: some View {
+        if offscreen {
+            HStack(spacing: 0) {
+                ForEach(ClipboardChip.allCases) { chip in
+                    Text(chip.title)
+                        .font(.caption)
+                        .padding(.horizontal, 8)
+                        .frame(height: 20)
+                        .background {
+                            if chip == model.chip {
+                                RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color(nsColor: .controlColor))
+                                    .shadow(color: .black.opacity(0.15), radius: 0.5, y: 0.5)
+                            }
+                        }
+                }
+            }
+            .padding(2)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.quaternary.opacity(0.7)))
+        } else {
+            Picker("Type", selection: $model.chip) {
+                ForEach(ClipboardChip.allCases) { chip in
+                    Text(chip.title).tag(chip)
+                }
+            }
+            .pickerStyle(.segmented)
+            .controlSize(.small)
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityLabel("Type")
+        }
+    }
+
+    private var actionBar: some View {
+        let editing = model.isEditing
+        return ActionBar(status: ActionBarStatus(model.footerText),
+                         primary: editing ? nil : "Paste",
+                         hints: editing ? ClipboardPanelText.editingHints : ClipboardPanelText.actionBarHints,
+                         showsActions: !editing)
+    }
+}
+
+/// ⌘Y: the image fills the whole panel; Esc or ⌘Y again leaves.
+struct ImageZoomView: View {
+    let image: CGImage
+    let title: String
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.regularMaterial)
+            Checkerboard().opacity(0.5)
+            Image(decorative: image, scale: 1)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .padding(16)
+        }
+        .overlay(alignment: .topLeading) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(10)
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Zoomed image, \(title)")
+        .accessibilityHint("Press Escape to close")
+    }
+}
+
+/// The transparency checkerboard behind images and translucent colours.
+struct Checkerboard: View {
+    var cell: CGFloat = 8
+
+    var body: some View {
+        Canvas { context, size in
+            let light = Color(white: 0.92), dark = Color(white: 0.78)
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(light))
+            var path = Path()
+            let cols = Int(ceil(size.width / cell)), rows = Int(ceil(size.height / cell))
+            for row in 0..<rows {
+                for col in 0..<cols where (row + col) % 2 == 1 {
+                    path.addRect(CGRect(x: CGFloat(col) * cell, y: CGFloat(row) * cell, width: cell, height: cell))
+                }
+            }
+            context.fill(path, with: .color(dark))
+        }
+        .accessibilityHidden(true)
     }
 }

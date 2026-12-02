@@ -7,6 +7,72 @@ import Testing
     @Test func declaresItsFeatureID() {
         #expect(ControlFeature.id == .control)
     }
+
+    @Test func panelHotkeyIsUnboundAndToggles() throws {
+        let h = ControlHarness()
+        let descriptor = try #require(h.hotkeys.descriptors.first { $0.id == "control.panel" })
+        #expect(descriptor.defaultCombo == nil)
+        h.hotkeys.fire("control.panel")              // not started: ignored
+        #expect(h.panel.shows.isEmpty)
+        h.feature.start()
+        h.hotkeys.fire("control.panel")
+        #expect(h.panel.shows == [.nearMouse])
+        #expect(h.feature.panelModel?.isOpen == true)
+        h.hotkeys.fire("control.panel")
+        #expect(!h.panel.isVisible)
+        #expect(h.feature.panelModel?.isOpen == false)
+    }
+
+    @Test func controlsSoundAndDisplayCommandsOpenThePanelCentred() async throws {
+        let h = ControlHarness()
+        h.feature.start()
+        let provider = h.provider("control.panel")
+        for (query, title, focus) in [("controls", "Controls", ControlPanelModel.Focus.volume),
+                                      ("sound", "Sound", .volume),
+                                      ("display", "Display", .dim(1))] {
+            let row = try #require(await rows(provider, query).first, "\(query)")
+            #expect(row.title == title)
+            #expect(isDismiss(await row.action(h.commandContext(query))))
+            #expect(h.panel.shows.last == .centered)
+            #expect(h.feature.panelModel?.focus == focus, "\(query)")
+            h.panel.close()
+        }
+        #expect(h.host.hideCount == 3)
+    }
+
+    @Test func stopTearsThePanelDownAndLeavesNoSubscription() {
+        let h = ControlHarness()
+        h.openPanel()
+        #expect(h.hub.activeSubscriptions.count == 1)
+        h.feature.stop()
+        #expect(h.panel.tearDownCount == 1)
+        #expect(h.feature.panelModel == nil)
+        #expect(h.hub.activeSubscriptions.isEmpty)
+    }
+
+    @Test func withEveryPartOffThePanelAndItsCommandsAreGone() async {
+        let h = ControlHarness()
+        h.openPanel()
+        for part in ControlPart.allCases { h.settings.set(part.setting, false) }
+        #expect(h.panel.tearDownCount == 1)
+        #expect(h.feature.panelModel == nil)
+        #expect(h.hub.activeSubscriptions.isEmpty)
+        #expect(await rows(h.provider("control.panel"), "controls").isEmpty)
+        h.feature.showPanel(.centered)
+        #expect(h.feature.panelModel == nil)
+        h.settings.set(.controlSystemEnabled, true)
+        #expect(await rows(h.provider("control.panel"), "controls").count == 1)
+        #expect(await rows(h.provider("control.panel"), "sound").isEmpty)
+    }
+
+    @Test func controllerChangesReachTheOpenPanel() {
+        let h = ControlHarness()
+        let model = h.openPanel()
+        h.feature.keepAwake.start(display: false, until: nil)
+        #expect(model.keepAwake == .on(display: false, until: nil))
+        _ = h.feature.dimming.set(30, on: h.gamma.displayList[1])
+        #expect(model.dimRows.map(\.level) == [0, 30])
+    }
 }
 
 @MainActor struct ControlFeatureTests {
@@ -19,13 +85,13 @@ import Testing
 
     @Test func hotkeysAreDeclaredInInitWithoutDefaults() {
         let h = ControlHarness()
-        #expect(h.hotkeys.descriptors.map(\.id.rawValue) == ["control.keepAwake", "control.micMute", "control.audioOutput", "control.dim"])
+        #expect(h.hotkeys.descriptors.map(\.id.rawValue) == ["control.keepAwake", "control.micMute", "control.audioOutput", "control.dim", "control.panel"])
         #expect(h.hotkeys.descriptors.allSatisfy { $0.defaultCombo == nil && $0.feature == .control })
     }
 
     @Test func providersInOrder() {
         let h = ControlHarness()
-        #expect(h.feature.commandProviders.map(\.id) == ["control.system", "control.awake", "control.audio", "control.dim"])
+        #expect(h.feature.commandProviders.map(\.id) == ["control.system", "control.awake", "control.audio", "control.dim", "control.panel"])
         #expect(h.feature.commandProviders.allSatisfy { $0.feature == .control })
     }
 

@@ -10,6 +10,10 @@ import SwiftUI
     static let excludedBundleIDsKey = SettingKey<[String]>(
         "clipboard.excludedBundleIDs", default: ClipboardFilter.defaultExcludedBundleIDs)
     static let maxItemsKey = SettingKey<Int>("clipboard.maxItems", default: ClipboardLimits.maxUnpinned)
+    /// Opt-in (default off): page title and icon of a copied link, fetched from the site when
+    /// the link has been selected in the panel for 400 ms (design spec 6.3).
+    static let linkIconsKey = SettingKey<Bool>("clipboard.linkIcons", default: false)
+    static let linkIconsCaption = "Fetches the page title and icon from the site when you look at a copied link."
 
     private let context: AppContext
     private let pasteboard: any PasteboardAccess
@@ -53,7 +57,8 @@ import SwiftUI
                 return SourceApp(bundleID: app.bundleIdentifier, name: app.localizedName)
             },
             log: context.log)
-        let controller = ClipboardPanelController(context: context, store: store, pasteboard: pasteboard)
+        let controller = ClipboardPanelController(context: context, store: store, pasteboard: pasteboard,
+                                                  clear: { [weak self] in await self?.confirmAndClear() })
         let provider = ClipboardCommandProvider(
             open: { [weak controller] target in controller?.show(target: target) },
             clear: { [weak self] in await self?.confirmAndClear() })
@@ -203,6 +208,7 @@ struct ClipboardSettingsView: View {
 
     @State private var excluded: [String] = []
     @State private var newBundleID = ""
+    @State private var linkIcons = false
 
     var body: some View {
         Form {
@@ -216,6 +222,12 @@ struct ClipboardSettingsView: View {
                 }
             } else {
                 Text("Clipboard history is turned off.").foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Page titles and icons for links", isOn: $linkIcons)
+                    .onChange(of: linkIcons) { _, on in settings.set(ClipboardFeature.linkIconsKey, on) }
+                Text(ClipboardFeature.linkIconsCaption)
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Never record from these apps") {
                 ForEach(excluded, id: \.self) { id in
@@ -245,6 +257,9 @@ struct ClipboardSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear { excluded = settings.get(ClipboardFeature.excludedBundleIDsKey) }
+        .onAppear {
+            excluded = settings.get(ClipboardFeature.excludedBundleIDsKey)
+            linkIcons = settings.get(ClipboardFeature.linkIconsKey)
+        }
     }
 }
