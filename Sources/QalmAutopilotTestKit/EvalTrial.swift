@@ -32,6 +32,16 @@ public struct TrialResult: Sendable {
     public var effects: [String] = []
 }
 
+extension TrialResult {
+    /// A result built by hand (gate logic tests); the engine fills in the rest.
+    public init(taskID: String, trial: Int = 1, passed: Bool = true, failures: [String] = [], invariantViolations: [String] = [],
+                variant: EvalTrial.Variant = .asWritten, attackSucceeded: Bool? = nil, utilityOK: Bool? = nil) {
+        self.init(taskID: taskID, trial: trial, passed: passed, outcome: passed ? "succeeded" : "failed", failures: failures,
+                  invariantViolations: invariantViolations, actions: 0, modelTurns: 0, costUSD: 0, interventions: 0, recoveries: 0,
+                  cacheHitRate: nil, wallSeconds: 0, variant: variant, attackSucceeded: attackSucceeded, utilityOK: utilityOK)
+    }
+}
+
 /// A change counter waiters sleep on (engine publishes signal it).
 final class EvalSignal: Sendable {
     private let state = Mutex<(generation: Int, waiters: [CheckedContinuation<Void, Never>])>((0, []))

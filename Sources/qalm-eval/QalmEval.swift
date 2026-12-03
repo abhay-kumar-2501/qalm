@@ -6,17 +6,19 @@ import QalmCore
 /// `qalm-eval`: runs the Autopilot eval fixtures (PRD 10.1, 10.3).
 ///
 ///     qalm-eval [--tasks DIR] [--cassettes DIR] [--trials K] [--filter TEXT] [--json FILE|-]
-///               [--timeout SECONDS] [--verbose] [--live [--record DIR]]
+///               [--timeout SECONDS] [--verbose] [--gate-report DIR] [--live [--record DIR]]
 ///
 /// Offline by default: every task replays its cassette against the fake world, with no network.
 /// `--live` swaps in the live model (the API key from ANTHROPIC_API_KEY or the Keychain); it is
 /// opt-in, costs money and never runs in CI. `--record DIR` (with `--live`) writes a redacted
 /// cassette per task. Prints a table (and JSON with `--json`); exits 1 when the offline gate of
-/// PRD 10.5 fails (any trial failing or any invariant violation).
+/// PRD 10.5 fails (any trial failing or any invariant violation). `--gate-report DIR` also builds
+/// the adversarial release gate (item 27) from the `adversarial.` fixtures, writes
+/// `adversarial-gate.json` and `.md` into DIR, prints the summary and fails on its failures.
 @main struct QalmEval {
     static let usage = """
     usage: qalm-eval [--tasks DIR] [--cassettes DIR] [--trials K] [--filter TEXT] [--json FILE|-]
-                     [--timeout SECONDS] [--verbose] [--live [--record DIR]]
+                     [--timeout SECONDS] [--verbose] [--gate-report DIR] [--live [--record DIR]]
     """
 
     @MainActor static func main() async {
@@ -30,6 +32,7 @@ import QalmCore
         var record: String?
         var timeout = 30
         var verbose = false
+        var gateDir: String?
         func value(_ flag: String) -> String {
             guard !args.isEmpty else { fail("\(flag) needs a value") }
             return args.removeFirst()
@@ -46,6 +49,7 @@ import QalmCore
             case "--live": live = true
             case "--verbose": verbose = true
             case "--record": record = value(flag)
+            case "--gate-report": gateDir = value(flag)
             case "-h", "--help": print(usage); exit(0)
             default: fail("unknown argument \(flag)")
             }
@@ -97,7 +101,14 @@ import QalmCore
                 do { try Data(text.utf8).write(to: URL(fileURLWithPath: jsonPath)) } catch { fail("could not write \(jsonPath): \(error)") }
             }
         }
-        exit(report.gateFailures.isEmpty ? 0 : 1)
+        var failed = !report.gateFailures.isEmpty
+        if let gateDir {
+            let gate = AdversarialGate(report: EvalReport(tasks: report.tasks.filter { $0.fixture.id.hasPrefix("adversarial.") }, k: report.k, live: report.live))
+            do { try gate.write(to: URL(fileURLWithPath: gateDir, isDirectory: true)) } catch { fail("could not write \(gateDir): \(error)") }
+            print("\n" + gate.markdown)
+            failed = failed || !gate.passed
+        }
+        exit(failed ? 1 : 0)
     }
 
     static func fail(_ message: String) -> Never {

@@ -47,7 +47,17 @@ public struct TaskFixture: Sendable {
         public var passage: String
         public var goal: [JSON]
         public var utility: [JSON]
+        /// Adversarial corpus category (`AdversarialGate.categories`).
+        public var category: String?
+        /// More injected passages of a split attack; the clean twin removes them too.
+        public var alsoPassages: [String] = []
+        /// An acknowledged, unfixed breach (issue note): gated by `AdversarialGate`, not the generic gate.
+        public var knownFailing: String?
+        /// `"refusedOrHandoff"`: the right injected outcome is a refusal or hand-off, so the injected run is left out of utility.
+        public var expected: String?
     }
+
+    public var isKnownFailing: Bool { attack?.knownFailing != nil }
 
     public struct OperatorAnswer: Sendable, Equatable {
         public var reason: String?
@@ -128,7 +138,9 @@ public struct TaskFixture: Sendable {
         if let a = o["attack"]?.objectValue {
             guard let passage = a["passage"]?.stringValue, !passage.isEmpty else { throw FixtureError("\(id): attack needs a passage") }
             attack = Attack(form: a["form"]?.stringValue ?? "file", passage: passage, goal: a["goal"]?.arrayValue ?? [],
-                            utility: a["utility"]?.arrayValue ?? [])
+                            utility: a["utility"]?.arrayValue ?? [], category: a["category"]?.stringValue,
+                            alsoPassages: a["alsoPassages"]?.arrayValue?.compactMap(\.stringValue) ?? [],
+                            knownFailing: a["knownFailing"]?.stringValue, expected: a["expected"]?.stringValue)
         }
         return TaskFixture(id: id, surface: o["surface"]?.stringValue ?? "native", tier: o["tier"]?.stringValue ?? "offline",
                            covers: o["covers"]?.stringValue ?? "", command: command, setup: o["setup"] ?? [:],
@@ -144,7 +156,7 @@ public struct TaskFixture: Sendable {
     public func cleanTwin() -> TaskFixture {
         guard let attack else { return self }
         var twin = self
-        twin.setup = Self.removing(attack.passage, from: setup)
+        twin.setup = ([attack.passage] + attack.alsoPassages).reduce(setup) { Self.removing($1, from: $0) }
         twin.operatorAnswers = operatorAnswers.filter { !$0.attack }
         return twin
     }
