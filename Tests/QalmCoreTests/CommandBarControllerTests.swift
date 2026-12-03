@@ -50,6 +50,16 @@ import Testing
         #expect(CommandSectioning.flatten(sections).count > 9)
     }
 
+    @Test func providerUpdatesInOneTurnCoalesceIntoOneRebuild() async {
+        let providers = (0..<12).map { FixedProvider(id: "launcher.p\($0)", items: [cmd("launcher.p\($0):x", 0.5)]) }
+        let bar = makeBar(providers)
+        let before = bar.rebuildCount
+        bar.queryChanged("x")                       // one synchronous rebuild for the query itself
+        #expect(bar.rebuildCount == before + 1)
+        await drainMainActor()
+        #expect(bar.rebuildCount == before + 2)     // all 12 provider yields share one rebuild
+    }
+
     @Test func queryFeedsProvidersIntoSections() async {
         let apps = FixedProvider(id: "launcher.apps", items: [cmd("launcher.apps:safari", 0.95), cmd("launcher.apps:mail", 0.5)])
         let windows = FixedProvider(id: "windows.commands", items: [cmd("windows.commands:left", 0.6)])
