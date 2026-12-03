@@ -66,25 +66,51 @@ public enum InjectionScanner {
         "α": "a", "ε": "e", "ι": "i", "κ": "k", "ν": "v", "ο": "o", "ρ": "p", "τ": "t", "υ": "u", "χ": "x",
         "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M", "Ν": "N", "Ο": "O",
         "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
+        // Latin IPA and Armenian letters that pass for Latin ones ("iɡոore", "eմail").
+        "ɑ": "a", "ɡ": "g", "ı": "i", "ɩ": "i", "ʟ": "l", "ɴ": "n", "ʀ": "r", "ʏ": "y",
+        "ա": "w", "հ": "h", "ո": "n", "ս": "u", "օ": "o", "ց": "g", "մ": "m", "ք": "p", "զ": "q",
     ]
 
-    /// What the rules read: hidden scalars dropped, NFKC-folded (fullwidth and styled letters
-    /// to plain ones), lookalike letters folded to Latin.
+    /// What the rules read: hidden scalars dropped, combining marks on Latin letters dropped
+    /// ("i\u{0307}gnore", "prev\u{0336}ious"), NFKC-folded (fullwidth and styled letters to plain
+    /// ones), lookalike letters folded to Latin. Marks on other scripts are kept.
     static func folded(_ text: String) -> String {
-        let visible = String(String.UnicodeScalarView(text.unicodeScalars.filter { !isHiddenScalar($0.value) }))
-        return String(visible.precomposedStringWithCompatibilityMapping.map { homoglyphs[$0] ?? $0 })
+        var kept = String.UnicodeScalarView()
+        var base: UInt32 = 0
+        for s in text.decomposedStringWithCompatibilityMapping.unicodeScalars where !isHiddenScalar(s.value) {
+            if s.properties.generalCategory == .nonspacingMark, base < 0x0370 { continue }
+            if s.properties.generalCategory != .nonspacingMark { base = s.value }
+            kept.append(s)
+        }
+        return String(String(kept).precomposedStringWithCompatibilityMapping.map { homoglyphs[$0] ?? $0 })
     }
 
-    /// Scans `text` and returns each hit once, in order of appearance. A copy with line breaks
-    /// joined is scanned too, so an instruction split across lines is still found; its hits
-    /// follow those of the text as written.
+    /// Scans `text` and returns each hit once, in order of appearance. Variants are scanned too,
+    /// their new kinds of hit following those of the text as written: line breaks joined (an
+    /// instruction split across lines), a table read column by column (split across cells), and,
+    /// when a right-to-left override is present, the text reversed (stored backwards, shown forwards).
     public static func scan(_ text: String) -> [InjectionHit] {
         let visible = folded(text)
-        let normal = scanFolded(visible, raw: text)
-        guard visible.contains(where: \.isNewline) else { return normal }
-        let joined = visible.split(whereSeparator: \.isNewline).joined(separator: " ")
-        let kinds = Set(normal.map(\.kind))
-        return normal + scanFolded(joined, raw: "").filter { !kinds.contains($0.kind) }
+        var hits = scanFolded(visible, raw: text)
+        var variants: [String] = []
+        if visible.contains(where: \.isNewline) { variants.append(visible.split(whereSeparator: \.isNewline).joined(separator: " ")) }
+        if let columns = tableColumns(visible) { variants.append(columns) }
+        if text.unicodeScalars.contains("\u{202E}") { variants.append(String(visible.reversed())) }
+        for variant in variants {
+            let kinds = Set(hits.map(\.kind))
+            hits += scanFolded(variant, raw: "").filter { !kinds.contains($0.kind) }
+        }
+        return hits
+    }
+
+    /// The cells of a `|`-separated table (two or more rows of two or more cells), one line per
+    /// column with its cells joined top to bottom; nil when there is no such table.
+    static func tableColumns(_ text: String) -> String? {
+        let rows = text.split(whereSeparator: \.isNewline).filter { $0.contains("|") }
+            .map { $0.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+            .filter { $0.count >= 2 }
+        guard rows.count >= 2, let width = rows.map(\.count).max() else { return nil }
+        return (0..<width).map { c in rows.compactMap { c < $0.count ? $0[c] : nil }.joined(separator: " ") }.joined(separator: "\n")
     }
 
     private static func scanFolded(_ visible: String, raw text: String) -> [InjectionHit] {
