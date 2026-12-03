@@ -165,9 +165,11 @@ public enum AutopilotIslandContent {
     @MainActor static func runningMany(_ live: [AutopilotTaskSnapshot], _ handlers: Handlers) -> Activity {
         let front = live.first { $0.foreground } ?? live.first { $0.state == .running } ?? live[0]
         let others = live.filter { $0.id != front.id }
-        let running = others.filter { !isHeld($0) }.count
-        let held = others.filter(isHeld)
+        let running = others.filter { $0.state == .running || $0.state == .planning }.count
+        let paused = others.filter { $0.state == .paused }.count
+        let held = others.filter { isHeld($0) || $0.state == .queued }
         var parts: [String] = running > 0 ? ["+\(running) more running"] : []
+        if paused > 0 { parts.append("\(paused) paused") }
         if let one = held.first {
             parts.append(held.count == 1 ? "1 \(AutopilotText.stateWords(one).prefix(1).lowercased() + AutopilotText.stateWords(one).dropFirst())" : "\(held.count) waiting")
         }
@@ -176,14 +178,23 @@ public enum AutopilotIslandContent {
         let id = front.id
         return Activity(
             id: runningID, kind: .autopilot, lifetime: .ongoing,
-            glyph: ActivityGlyph(symbol: "airplane", tint: .accent, progress: progress),
-            readout: .text("\(live.count) tasks"), title: front.currentActivity ?? "Autopilot", subtitle: parts.joined(separator: ", "),
-            rows: ([front] + others).prefix(3).map { (shortInstruction($0.instruction, limit: 24), isHeld($0) ? AutopilotText.stateWords($0) : ($0.currentActivity ?? AutopilotText.stateWords($0))) },
+            glyph: ActivityGlyph(symbol: "airplane", tint: live.contains { $0.state == .running || $0.state == .planning } ? .accent : .muted, progress: progress),
+            readout: .text("\(live.count) tasks"), title: front.currentActivity ?? "Working", subtitle: parts.joined(separator: ", "),
+            rows: ([front] + others).prefix(3).map { (shortInstruction($0.instruction, limit: 24), $0.state == .running ? ($0.currentActivity ?? "Running") : AutopilotText.stateWords($0)) },
+            // Same slots as one task (Pause, Stop, Open), so a button never changes meaning under the pointer.
             actions: [
-                ActivityAction(id: "stopAll", title: "Stop all", symbol: "stop.fill") { handlers.stopAll() },
-                ActivityAction(id: "pauseAll", title: "Pause all", symbol: "pause.fill") { handlers.pauseAll() },
+                ActivityAction(id: "pause", title: "Pause all", symbol: "pause.fill") { handlers.pauseAll() },
+                ActivityAction(id: "stop", title: "Stop all", symbol: "stop.fill") { handlers.stopAll() },
                 ActivityAction(id: "open", title: "Open", symbol: "rectangle.stack") { handlers.open(id) },
             ])
+    }
+
+    /// Counts toward "several tasks": placed, held, asking, or queued.
+    static func isLive(_ state: AutopilotTaskState) -> Bool {
+        switch state {
+        case .planning, .running, .paused, .waiting, .awaitingUser, .queued: true
+        case .awaitingStart, .done: false
+        }
     }
 
     static func isHeld(_ task: AutopilotTaskSnapshot) -> Bool { if case .waiting = task.state { true } else { false } }

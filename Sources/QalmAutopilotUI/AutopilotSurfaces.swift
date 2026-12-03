@@ -32,6 +32,8 @@ import QalmCore
     /// Tasks this session started: their first snapshot may already be `done` (Autopilot off).
     private var submitted: Set<TaskID> = []
     private var posted: Set<String> = []
+    /// Finished tasks the user has not seen yet; the notice counts them all. Reset when the panel opens.
+    private var undelivered = 0
 
     init(activities: any ActivityPosting, actions: Actions, handlers: AutopilotIslandContent.Handlers,
          skipPlanCard: @escaping () -> Bool, showDoneCard: @escaping () -> Bool, taskPanelIsOpen: @escaping () -> Bool,
@@ -49,6 +51,12 @@ import QalmCore
 
     func didSubmit(_ id: TaskID) { submitted.insert(id) }
 
+    /// The task panel opened: what it shows no longer needs a notice.
+    func panelOpened() {
+        undelivered = 0
+        notifier?.clear(AutopilotNotice.allCases)
+    }
+
     func sync(_ tasks: [AutopilotTaskSnapshot]) {
         let before = requestQueue
         Self.fifo(&requestQueue, tasks.compactMap { if case .awaitingUser = $0.state { $0.pending?.id } else { nil } })
@@ -56,6 +64,7 @@ import QalmCore
         syncIsland(tasks)
         syncSheets(tasks)
         syncDone(tasks)
+        if !before.isEmpty && requestQueue.isEmpty { notifier?.clear([.needsYou]) }
         notify(tasks, newRequests: requestQueue.contains { !before.contains($0) })
         lastStates = Dictionary(tasks.map { ($0.id, $0.state) }, uniquingKeysWith: { _, last in last })
         let ids = Set(tasks.map(\.id))
@@ -81,7 +90,7 @@ import QalmCore
     }
 
     private func head(_ tasks: [AutopilotTaskSnapshot], planFor: Bool) -> AutopilotTaskSnapshot? {
-        planFor ? planQueue.first.flatMap { key in tasks.first { $0.id.rawValue == key } }
+        planFor ? planQueue.compactMap { key in tasks.first { $0.id.rawValue == key } }.first { !willAutoApprove($0) }
                 : requestQueue.first.flatMap { key in tasks.first { $0.pending?.id == key } }
     }
 
@@ -94,7 +103,8 @@ import QalmCore
             guard case .done(let outcome) = $0.state, outcome != .stopped else { return false }
             return lastStates[$0.id].map { !$0.isFinished } ?? false
         }.count
-        if finished > 0 { notifier.post(.finished, count: finished) }
+        undelivered += finished
+        if finished > 0 { notifier.post(.finished, count: undelivered) }
     }
 
     // MARK: Island
@@ -113,13 +123,14 @@ import QalmCore
         let waiting = head(tasks, planFor: false)
         let planReady = head(tasks, planFor: true)
         let running = tasks.first { $0.state == .planning || $0.state == .running || $0.state == .paused }
-        let live = tasks.filter { $0.state == .planning || $0.state == .running || $0.state == .paused || AutopilotIslandContent.isHeld($0) }
+        // Every task that holds or waits for a place, so a question being asked or answered never flips the payload.
+        let live = tasks.filter { AutopilotIslandContent.isLive($0.state) }
         if let waiting, let pending = waiting.pending {
             put(AutopilotIslandContent.needsYou(waiting, pending, handlers, more: requestQueue.count - 1))
         } else {
             drop(AutopilotIslandContent.needsYouID)
         }
-        if let planReady, !willAutoApprove(planReady) {
+        if let planReady {
             put(AutopilotIslandContent.planReady(planReady, handlers))
         } else {
             drop(AutopilotIslandContent.planID)
@@ -153,11 +164,11 @@ import QalmCore
     }
 
     private func syncSheets(_ tasks: [AutopilotTaskSnapshot]) {
+        for task in tasks where task.state == .awaitingStart && willAutoApprove(task) {
+            if autoApproved.insert(task.id).inserted { actions.approvePlan(task.id) }
+        }
         if let task = head(tasks, planFor: true) {
-            if willAutoApprove(task) {
-                actions.hidePlanCard()
-                if autoApproved.insert(task.id).inserted { actions.approvePlan(task.id) }
-            } else if taskPanelIsOpen() {
+            if taskPanelIsOpen() {
                 actions.hidePlanCard()      // the panel shows the plan itself
             } else {
                 actions.showPlanCard(task.id)
