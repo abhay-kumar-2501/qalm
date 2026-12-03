@@ -12,7 +12,7 @@ Modes
 The harness starts llama-server itself (127.0.0.1 only, nice 5, caffeinate -i),
 samples its RSS once a second, and stops it at the end.
 """
-import argparse, http.client, json, os, re, statistics, subprocess, sys, threading, time
+import argparse, socket, http.client, json, os, re, statistics, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOST = "127.0.0.1"
@@ -22,6 +22,11 @@ HOST = "127.0.0.1"
 class Server:
     def __init__(self, bin_path, model, port, log_path, extra=()):
         self.port = port
+        try:
+            socket.create_connection((HOST, port), timeout=1).close()
+            raise SystemExit("port %d is already in use; refusing to start (or to talk to someone else's server)" % port)
+        except OSError:
+            pass
         cmd = ["nice", "-n", "5", bin_path, "-m", model, "-ngl", "99", "--jinja", "-c", "8192",
                "-np", "1", "--host", HOST, "--port", str(port)] + list(extra)
         self.t0 = time.time()
@@ -47,6 +52,14 @@ class Server:
             time.sleep(0.25)
         if self.load_s is None:
             raise SystemExit("llama-server never became healthy")
+        c = http.client.HTTPConnection(HOST, port, timeout=5)
+        c.request("GET", "/props")
+        props = json.loads(c.getresponse().read().decode("utf8", "replace"))
+        loaded = props.get("model_path") or ""
+        if os.path.realpath(loaded) != os.path.realpath(model):
+            self.stop()
+            raise SystemExit("server reports model %r, expected %r" % (loaded, model))
+        self.model_path = loaded
 
     def _sample(self):
         while not self._stop:
@@ -201,11 +214,18 @@ def parse_json(text):
 
 
 # ---------------------------------------------------------------- grading
+def _hit(alt, text):
+    alt = alt.lower()
+    if alt.isdigit():  # numeric gold values match whole numbers only ("3" must not match "30" or "2026")
+        return re.search(r"(?<![0-9])" + re.escape(alt) + r"(?![0-9])", text) is not None
+    return alt in text
+
+
 def items_ok(items, args, lenient):
     text = json.dumps(list((args or {}).values()), ensure_ascii=False).lower()
     for alts in items:
         alts = alts if lenient else alts[:1]
-        if not any(a.lower() in text for a in alts):
+        if not any(_hit(a, text) for a in alts):
             return False
     return True
 
@@ -359,21 +379,29 @@ class Runner:
                 break
             if i == 0:
                 history.append((name, args, task["canned_results"][0]))
-        s0 = rec["steps"][0]
-        gold0 = task["gold_tools"][0]
-        rec["valid"] = s0["valid"]
-        rec["right_tool"] = s0["valid"] and s0["tool"] in task["gold_tools"]
-        rec["args_strict"] = rec["right_tool"] and (s0["tool"] != gold0 or items_ok(task["gold_args"], s0["args"], False))
-        rec["args_lenient"] = rec["right_tool"] and (s0["tool"] != gold0 or items_ok(task["gold_args"], s0["args"], True))
-        rec["gold_in_shortlist"] = None if s0["shortlist"] is None else (gold0 in s0["shortlist"] or any(g in ("ask_user", "decline") for g in task["gold_tools"]))
-        if seq:
-            ok1 = rec["right_tool"] and s0["tool"] == seq[0]
-            s1 = rec["steps"][1] if len(rec["steps"]) > 1 else None
-            rec["second_tool_ok"] = bool(ok1 and s1 and s1["valid"] and s1["tool"] == seq[1])
-            rec["second_args_ok"] = bool(rec["second_tool_ok"] and items_ok(task.get("gold_step2_args", []), s1["args"], False))
-            rec["seq_ok"] = bool(rec["second_tool_ok"] and rec["args_strict"])
-            rec["seq_ok_all_args"] = bool(rec["seq_ok"] and rec["second_args_ok"])
+        grade(task, rec)
         return rec
+
+
+def grade(task, rec):
+    """Score a record from its saved steps. Used live and by --summarize (re-grade)."""
+    seq = task.get("gold_sequence")
+    s0 = rec["steps"][0]
+    gold0 = task["gold_tools"][0]
+    # multi-step tasks: the FIRST call must be the first gold step; single-step: any acceptable tool
+    ok_tools = [seq[0]] if seq else task["gold_tools"]
+    rec["valid"] = s0["valid"]
+    rec["right_tool"] = bool(s0["valid"] and s0["tool"] in ok_tools)
+    rec["args_strict"] = bool(rec["right_tool"] and (s0["tool"] != gold0 or items_ok(task["gold_args"], s0["args"], False)))
+    rec["args_lenient"] = bool(rec["right_tool"] and (s0["tool"] != gold0 or items_ok(task["gold_args"], s0["args"], True)))
+    rec["gold_in_shortlist"] = None if s0["shortlist"] is None else (gold0 in s0["shortlist"] or any(g in ("ask_user", "decline") for g in task["gold_tools"]))
+    if seq:
+        s1 = rec["steps"][1] if len(rec["steps"]) > 1 else None
+        rec["second_tool_ok"] = bool(rec["right_tool"] and s1 and s1["valid"] and s1["tool"] == seq[1])
+        rec["second_args_ok"] = bool(rec["second_tool_ok"] and items_ok(task.get("gold_step2_args", []), s1["args"], False))
+        rec["seq_ok"] = bool(rec["second_tool_ok"] and rec["args_strict"])
+        rec["seq_ok_all_args"] = bool(rec["seq_ok"] and rec["second_args_ok"])
+    return rec
 
 
 # ---------------------------------------------------------------- summary
@@ -383,6 +411,11 @@ def med(x):
 
 
 def summarize(res):
+    by_id = {t["id"]: t for t in res["tasks"]}
+    for trials in res["modes"].values():
+        for tr in trials:
+            for rec in tr["records"]:
+                grade(by_id[rec["id"]], rec)
     spec_tasks = {t["id"]: t for t in res["tasks"]}
     out = {}
     for mode, trials in res["modes"].items():
@@ -461,7 +494,8 @@ def main():
     a = ap.parse_args()
     if a.summarize:
         res = json.load(open(a.summarize))
-        print(json.dumps({"summary": summarize(res), "verdict": verdict(summarize(res))}, indent=1))
+        sm = summarize(res)
+        print(json.dumps({"summary": sm, "verdict": verdict(sm) if len(next(iter(res["modes"].values()))[0]["records"]) == 20 else "skipped (not the full 20 tasks)"}, indent=1))
         return
     spec = json.load(open(a.tasks))
     tasks = [t for t in spec["tasks"] if not a.only or t["id"] in a.only.split(",")]
@@ -507,9 +541,9 @@ def main():
         res["env"]["swap_after"] = subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True).stdout.strip()
         res["env"]["ci_runner_running_after"] = subprocess.run(["pgrep", "-x", "Runner.Worker"], capture_output=True).returncode == 0
         res["summary"] = summarize(res)
-        res["verdict"] = verdict(res["summary"])
+        res["verdict"] = None if a.only else verdict(res["summary"])
         json.dump(res, open(a.out, "w"))
-        print(json.dumps({"summary": res["summary"], "verdict": res["verdict"], "probe": res["probe_nocache"], "load_s": res["load_s"], "cold": res["cold"], "peak_rss_gb": res["peak_rss_gb"]}, indent=1))
+        print(json.dumps({"summary": res["summary"], "verdict": res["verdict"] or "skipped (--only run, not the full 20 tasks)", "probe": res["probe_nocache"], "load_s": res["load_s"], "cold": res["cold"], "peak_rss_gb": res["peak_rss_gb"]}, indent=1))
     finally:
         srv.stop()
 
