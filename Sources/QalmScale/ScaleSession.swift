@@ -179,7 +179,16 @@ public enum ScaleMode: Sendable, Equatable {
 
     private func startStream() {
         guard mode == .contactForce, token == nil else { return }
-        token = force.start { [weak self] frame in self?.handle(frame) }
+        let started = force.start { [weak self] frame in self?.handle(frame) }
+        // A start that failed (no device, a missing symbol, MTDeviceStart refused) turns the path
+        // unavailable. Say so instead of waiting forever on a stream that never delivers.
+        guard force.isAvailable else {
+            started.cancel()
+            mode = .pressureEvent
+            configureProcessor()
+            return
+        }
+        token = started
     }
 
     private func stopStream() {
@@ -522,7 +531,7 @@ public enum ScaleMode: Sendable, Equatable {
         if let held { return held }
         switch reading.phase {
         case .noContact, .overRange: return nil
-        case .settling: return reading.filtered
+        case .settling: return awaitingTare ? nil : reading.filtered
         case .tared: return 0
         case .weighing, .stable: return max(0, reading.net)
         }
@@ -547,4 +556,47 @@ public enum ScaleMode: Sendable, Equatable {
     }
 
     public var limitsNote: String { ScaleLimits.summary }
+
+    // MARK: Guidance (what to do when there is no reading)
+
+    /// The finger left the pad after contact: there is no reading and the old zero is gone. Shown
+    /// as "Lift-off detected", never as 0 g.
+    public var liftOffDetected: Bool {
+        isOpen && !isPaused && mode == .contactForce && reading.phase == .noContact && processor.needsTare
+    }
+
+    /// The finger is back after a lift-off: the item may already be on the pad, so the zero waits
+    /// for Tare instead of silently swallowing the item.
+    public var awaitingTare: Bool {
+        isOpen && !isPaused && mode == .contactForce && reading.phase == .settling && processor.needsTare
+    }
+
+    public static let restGuidance =
+        "Rest one finger on the trackpad, press Tare, then place the item while keeping your finger on it."
+    public static let liftOffGuidance =
+        "The trackpad only weighs while a finger touches it. Put one finger back, press Tare, then place the item while keeping your finger on it."
+    public static let tareGuidance =
+        "Press Tare (Space) with only your finger on the trackpad, then place the item while keeping your finger on it."
+
+    /// Why weighing is impossible right now, in plain words; nil while the force stream is in use.
+    public var unavailableMessage: String? {
+        guard mode == .pressureEvent else { return nil }
+        return settings.get(.sensorsUndocumented)
+            ? "Weighing isn't available: qalm can't read the trackpad's force sensor on this Mac right now. Clicks on the pad drawing show relative pressure only, not weight."
+            : "Weighing needs undocumented sensors. Turn them on in Settings > Sensors, then open the scale again."
+    }
+
+    /// A short title and a sentence for the hero and the tape whenever there is no number to show;
+    /// nil while a reading (or the relative meter) is shown.
+    public var guidance: (title: String, text: String)? {
+        guard isOpen, !isPaused else { return nil }
+        if let message = unavailableMessage {
+            return reading.phase == .noContact ? ("Weighing unavailable", message) : nil
+        }
+        if reading.phase == .overRange { return ("Over range", "Too heavy for the trackpad. Remove some weight.") }
+        if liftOffDetected { return ("Lift-off detected", Self.liftOffGuidance) }
+        if awaitingTare { return ("Press Tare", Self.tareGuidance) }
+        if reading.phase == .noContact { return ("No finger on the trackpad", Self.restGuidance) }
+        return nil
+    }
 }

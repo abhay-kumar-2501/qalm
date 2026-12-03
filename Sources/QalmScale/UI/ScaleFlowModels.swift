@@ -131,7 +131,7 @@ enum MassInput {
     /// What the right column says on each step.
     var prompt: String {
         switch flow.step {
-        case .tare: return "Rest one fingertip on a corner. Wait for Ready."
+        case .tare: return "Rest one fingertip on a corner. Wait for Ready, or press Tare (Space)."
         case .placeMass:
             return flow.points.isEmpty
                 ? "Choose the mass, place it in the middle and keep your finger still."

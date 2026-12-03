@@ -81,6 +81,10 @@ public struct ScaleProcessor: Sendable {
     public private(set) var phase: ScalePhase = .noContact
     public private(set) var tare: Double?
     public private(set) var last: ScaleReading = .empty
+    /// The finger left the pad after contact, so the old zero is gone and the next zero must come
+    /// from an explicit `retare()`. Without this, the finger coming back with the item already on
+    /// the pad was auto-zeroed together with the item and the scale read 0 g for good.
+    public private(set) var needsTare = false
 
     private var recent: [Double] = []
     private var average: Double?
@@ -95,8 +99,13 @@ public struct ScaleProcessor: Sendable {
     public mutating func setGain(_ gain: Double) { config.gain = gain }
     public mutating func setMaxRaw(_ maxRaw: Double) { config.maxRaw = maxRaw }
 
-    /// Forgets the filters and the tare (contact lost, panel reopened).
+    /// Forgets the filters, the tare and any pending lift-off (panel reopened, calibration changed).
     public mutating func reset() {
+        resetSignal()
+        needsTare = false
+    }
+
+    private mutating func resetSignal() {
         recent.removeAll(keepingCapacity: true)
         average = nil
         window.removeAll(keepingCapacity: true)
@@ -112,6 +121,7 @@ public struct ScaleProcessor: Sendable {
         guard let average, phase != .noContact, phase != .overRange else { return }
         tare = average
         phase = .tared
+        needsTare = false
         window.removeAll(keepingCapacity: true)
         settledSince = nil
         last = ScaleReading(time: last.time, phase: .tared, filtered: average, tare: average, net: 0,
@@ -124,7 +134,9 @@ public struct ScaleProcessor: Sendable {
         lastTime = sample.time
 
         guard sample.contacts > 0 else {
-            reset()
+            // A lift-off after contact: the zero is lost and must be taken again by hand.
+            if phase != .noContact { needsTare = true }
+            resetSignal()
             lastTime = sample.time
             last = ScaleReading(time: sample.time, phase: .noContact, filtered: 0, tare: nil, net: 0,
                                 contacts: 0, isStable: false)
@@ -161,7 +173,9 @@ public struct ScaleProcessor: Sendable {
             if isStable(reading: filtered) {
                 let since = settledSince ?? sample.time
                 settledSince = since
-                if sample.time - since >= config.settleHold {
+                // After a lift-off the pad may already carry the item, so only an explicit
+                // `retare()` sets the zero; the first touch after opening still zeroes by itself.
+                if !needsTare, sample.time - since >= config.settleHold {
                     tare = filtered
                     phase = .tared
                     settledSince = nil
@@ -215,7 +229,7 @@ public struct ScaleProcessor: Sendable {
     private func settleProgress(at time: TimeInterval) -> Double {
         switch phase {
         case .settling:
-            guard let since = settledSince, config.settleHold > 0 else { return 0 }
+            guard !needsTare, let since = settledSince, config.settleHold > 0 else { return 0 }
             return min(max((time - since) / config.settleHold, 0), 1)
         case .weighing:
             guard let first = window.first, let lastPoint = window.last, config.stableWindow > 0 else { return 0 }

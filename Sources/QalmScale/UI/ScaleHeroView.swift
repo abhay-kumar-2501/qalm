@@ -3,14 +3,15 @@ import SwiftUI
 
 /// The hero (design spec 1.3, 440 × 92): the reading in 64 pt digits with the last digit dimmed
 /// while settling, the unit, trend and Hold tag; then the ± and the two other units with the
-/// last-stable chip. Replaced by a prompt with no contact, Resume while paused, "Over range",
+/// last-stable chip. Replaced by plain guidance whenever there is no number to show (no finger,
+/// "Lift-off detected", "Press Tare", weighing unavailable), Resume while paused, "Over range",
 /// and the relative level in relative mode. One accessibility element.
 struct ScaleHeroView: View {
     @Bindable var session: ScaleSession
     var log: () -> Void
 
     static let size = CGSize(width: 440, height: 92)
-    static let noContactPrompt = "Rest one fingertip lightly on a corner of the trackpad."
+    static let noContactPrompt = ScaleSession.restGuidance
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -40,10 +41,19 @@ struct ScaleHeroView: View {
         } else if let grams = session.heroGrams {
             reading(grams)
         } else {
-            Text(Self.noContactPrompt)
-                .font(.title3)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            let guidance = session.guidance ?? ("No finger on the trackpad", Self.noContactPrompt)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(guidance.title)
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(session.liftOffDetected || session.unavailableMessage != nil
+                                     ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
+                Text(guidance.text)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
         }
     }
 

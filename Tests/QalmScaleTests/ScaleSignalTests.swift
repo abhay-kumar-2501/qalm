@@ -36,13 +36,75 @@ import Testing
     }
 
     @Test func contactLossReturnsToNoContactAndForgetsTheTare() throws {
-        let readings = try Frames.replay("contactloss.csv")
-        #expect(readings.phaseSequence == [.settling, .tared, .weighing, .stable, .noContact, .settling, .tared])
+        var processor = ScaleProcessor()
+        let readings = try Frames.load("contactloss.csv").map { processor.ingest($0.sample) }
+        // After a lift-off the finger coming back is not zeroed by itself: the item may still be
+        // on the pad, and zeroing it away is what made the scale read 0 g for good.
+        #expect(readings.phaseSequence == [.settling, .tared, .weighing, .stable, .noContact, .settling])
         let lost = try #require(readings.first { $0.phase == .noContact })
         #expect(lost.tare == nil)
         #expect(lost.net == 0)
-        // After the finger returns, the new finger force is the new zero.
-        #expect(abs((readings.last?.tare ?? 0) - 30) < 1.0)
+        #expect(processor.needsTare)
+        #expect(readings.last?.tare == nil)
+        // Tare with the finger alone makes the new finger force the new zero.
+        processor.retare()
+        #expect(!processor.needsTare)
+        #expect(abs((processor.tare ?? 0) - 30) < 1.0)
+    }
+
+    /// The user's bug: the finger rests (auto-zero), lifts to place the item, comes back. Before
+    /// the fix the processor zeroed finger + item and read 0 g; now it waits for Tare.
+    @Test func fingerReturningWithTheItemOnThePadIsNeverZeroedAway() {
+        var p = ScaleProcessor()
+        for sample in syntheticTrace(finger: 35, step: 0, duration: 2) { p.ingest(sample) }
+        #expect(p.phase == .tared)
+        p.ingest(ScaleSample(time: 2.0, raw: 0, contacts: 0))          // lift-off
+        #expect(p.phase == .noContact && p.needsTare)
+        // Finger back with a 20 g item already on the pad, steady for 3 s.
+        for sample in syntheticTrace(finger: 55, step: 0, duration: 3) {
+            p.ingest(ScaleSample(time: 2.1 + sample.time, raw: sample.raw, contacts: 1))
+        }
+        #expect(p.phase == .settling)
+        #expect(p.tare == nil)
+        #expect(p.last.settleProgress == 0)
+    }
+
+    @Test func tareAfterLiftOffThenItemReadsItsWeight() {
+        var p = ScaleProcessor()
+        for sample in syntheticTrace(finger: 35, step: 0, duration: 2) { p.ingest(sample) }
+        p.ingest(ScaleSample(time: 2.0, raw: 0, contacts: 0))
+        for sample in syntheticTrace(finger: 38, step: 0, duration: 1) {
+            p.ingest(ScaleSample(time: 2.1 + sample.time, raw: sample.raw, contacts: 1))
+        }
+        p.retare()
+        #expect(p.phase == .tared)
+        for sample in syntheticTrace(finger: 38, step: 20, stepAt: 0.2, duration: 3) {
+            p.ingest(ScaleSample(time: 3.2 + sample.time, raw: sample.raw, contacts: 1))
+        }
+        #expect(p.phase == .stable)
+        #expect(abs(p.last.net - 20) < 0.6)
+    }
+
+    @Test func aContactlessFrameBeforeAnyTouchNeedsNoTare() {
+        var p = ScaleProcessor()
+        p.ingest(ScaleSample(time: 0, raw: 0, contacts: 0))
+        #expect(!p.needsTare)
+        for sample in syntheticTrace(finger: 35, step: 0, duration: 2) { p.ingest(sample) }
+        #expect(p.phase == .tared)
+    }
+
+    /// Live grams within about 100 ms: at the trackpad's 125 Hz, an instant 20 g step shows at
+    /// least three quarters of its weight 100 ms later.
+    @Test func aStepShowsWithinAHundredMilliseconds() {
+        var p = ScaleProcessor()
+        let hz = 125.0
+        var t = 0.0
+        while t < 2 { p.ingest(ScaleSample(time: t, raw: 35, contacts: 1)); t += 1 / hz }
+        #expect(p.phase == .tared)
+        let stepAt = t
+        var reading = p.last
+        while t <= stepAt + 0.1 + 1e-9 { reading = p.ingest(ScaleSample(time: t, raw: 55, contacts: 1)); t += 1 / hz }
+        #expect(reading.net >= 15, "net \(reading.net) g 100 ms after a 20 g step")
     }
 
     @Test func saturationShowsOverRangeWithNoNumberAndRecovers() throws {

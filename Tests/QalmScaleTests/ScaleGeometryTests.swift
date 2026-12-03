@@ -182,6 +182,10 @@ import Testing
             #expect(ScaleBadge.make(phase: phase, paused: false) == ScaleBadge(text: text, state: state, symbol: symbol))
         }
         #expect(ScaleBadge.make(phase: .stable, paused: true) == ScaleBadge(text: "Paused", state: .caution, symbol: "pause.circle"))
+        #expect(ScaleBadge.make(phase: .noContact, paused: false, liftedOff: true)
+                == ScaleBadge(text: "Lift-off", state: .caution, symbol: "hand.raised"))
+        #expect(ScaleBadge.make(phase: .settling, paused: false, needsTare: true)
+                == ScaleBadge(text: "Press Tare", state: .caution, symbol: "scope"))
     }
 
     @Test func traceSegmentsSplitAtGapsAndRangeIgnoresThem() {

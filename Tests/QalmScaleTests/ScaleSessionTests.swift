@@ -297,6 +297,137 @@ import Testing
     }
 }
 
+/// The user's bug (P1): the window opened but the weight stayed at 0 g. The force stream itself
+/// works on the target Mac; what read 0 g was the lift-off path (the finger left, came back with
+/// the item on the pad, and the auto-zero swallowed the item) and the "no finger" state, which
+/// drew a 0 g tape. These pin the fix with a mocked force source.
+@MainActor @Suite struct ScaleLiftOffAndAvailabilityTests {
+    /// Frames from the mocked source turn into grams after an explicit Tare.
+    @Test func framesTurnIntoGramsAfterTare() {
+        let rig = SessionRig()
+        rig.session.open()
+        rig.feed(syntheticTrace(finger: 35, step: 0, duration: 1.2))
+        rig.session.tare()
+        #expect(rig.session.reading.phase == .tared)
+        #expect(rig.session.heroGrams == 0)
+        rig.feed(syntheticTrace(finger: 35, step: 20, stepAt: 0.2, duration: 3).map {
+            ScaleSample(time: 1.2 + $0.time, raw: $0.raw, contacts: 1)
+        })
+        #expect(abs((rig.session.heroGrams ?? 0) - 20) < 0.6)
+        #expect(rig.session.guidance == nil)
+    }
+
+    @Test func liftOffShowsLiftOffDetectedInsteadOfZero() {
+        let rig = SessionRig()
+        rig.session.open()
+        rig.feed(syntheticTrace(finger: 35, step: 20, stepAt: 2, duration: 5))
+        #expect((rig.session.heroGrams ?? 0) > 15)
+        rig.clock.advance(by: 0.01)
+        rig.force.emit(ForceFrame(grams: 0, normalized: 0, contacts: 0, timestamp: 5.01))
+        #expect(rig.session.liftOffDetected)
+        #expect(rig.session.heroGrams == nil)
+        #expect(rig.session.copyText == nil)
+        #expect(rig.session.guidance?.title == "Lift-off detected")
+    }
+
+    @Test func framesStoppingAlsoReadsAsLiftOff() {
+        let rig = SessionRig()
+        rig.session.open()
+        rig.feed(syntheticTrace(finger: 35, step: 0, duration: 2))
+        rig.clock.advance(by: 1)                        // no frames: the watchdog lifts
+        #expect(rig.session.liftOffDetected)
+        #expect(rig.session.heroGrams == nil)
+    }
+
+    /// Before the fix this read "0.0 g, Ready" for good.
+    @Test func fingerBackWithTheItemAlreadyOnThePadAsksForTareNotZero() {
+        let rig = SessionRig()
+        rig.session.open()
+        rig.feed(syntheticTrace(finger: 35, step: 0, duration: 2))
+        #expect(rig.session.reading.phase == .tared)
+        rig.clock.advance(by: 0.01)
+        rig.force.emit(ForceFrame(grams: 0, normalized: 0, contacts: 0, timestamp: 2.01))
+        rig.feed(syntheticTrace(finger: 55, step: 0, duration: 3).map {
+            ScaleSample(time: 2.5 + $0.time, raw: $0.raw, contacts: 1)
+        })
+        #expect(rig.session.reading.phase != .tared)
+        #expect(rig.session.heroGrams == nil)
+        #expect(rig.session.awaitingTare)
+        #expect(rig.session.guidance?.title == "Press Tare")
+    }
+
+    @Test func theFirstPromptSaysToKeepTheFingerOnTheItem() {
+        let rig = SessionRig()
+        rig.session.open()
+        #expect(!rig.session.liftOffDetected)
+        #expect(rig.session.heroGrams == nil)
+        #expect(rig.session.guidance?.text == ScaleSession.restGuidance)
+        #expect(ScaleSession.restGuidance.contains("press Tare"))
+        #expect(ScaleSession.restGuidance.contains("keeping your finger on it"))
+    }
+
+    /// A start that fails says so plainly instead of waiting on a stream that never delivers.
+    @Test func aFailedStartSaysWeighingIsUnavailable() {
+        let force = FailingForce()
+        let settings = FakeSettings()
+        let clock = ManualClock()
+        let session = ScaleSession(force: force, settings: settings, scheduler: clock, uptime: { clock.now })
+        session.open()
+        #expect(force.startCalls == 1)
+        #expect(session.mode == .pressureEvent)
+        #expect(session.subscriptionCount == 0)
+        #expect(session.guidance?.title == "Weighing unavailable")
+        #expect(session.unavailableMessage?.contains("can't read the trackpad's force sensor") == true)
+        #expect(session.heroGrams == nil)
+    }
+
+    @Test func undocumentedSensorsOffSaysWhichSettingToTurnOn() {
+        let rig = SessionRig(available: false)
+        rig.settings.set(SettingKey<Bool>.sensorsUndocumented, false)
+        rig.session.open()
+        #expect(rig.session.guidance?.text.contains("Settings > Sensors") == true)
+    }
+
+    /// The force path can turn available after the panel was first opened (the hub is installed
+    /// or "Undocumented sensors" is switched on): every open checks again and subscribes.
+    @Test func availabilityIsCheckedOnEveryOpen() {
+        let rig = SessionRig(available: false)
+        rig.session.open()
+        #expect(rig.force.subscriberCount == 0)
+        rig.session.close()
+        rig.force.isAvailable = true
+        rig.session.open()
+        #expect(rig.session.mode == .contactForce)
+        #expect(rig.force.subscriberCount == 1)
+        rig.feed(syntheticTrace(finger: 35, step: 12, stepAt: 2, duration: 5))
+        #expect(abs((rig.session.heroGrams ?? 0) - 12) < 0.6)
+    }
+
+    /// Closing the window stops the stream (the device stops with its last subscriber) and
+    /// leaves no timer behind; nothing polls while it is closed.
+    @Test func closeStopsTheStreamAndLeavesNoTimer() {
+        let rig = SessionRig()
+        rig.session.open()
+        rig.feed(syntheticTrace(finger: 35, step: 0, duration: 1))
+        rig.session.close()
+        #expect(rig.force.subscriberCount == 0)
+        #expect(rig.clock.pendingCount == 0)
+        #expect(rig.session.guidance == nil)
+    }
+}
+
+/// A force path that looks available until `start` fails, as `LiveTrackpadForce` does when the
+/// device cannot be started.
+@MainActor private final class FailingForce: TrackpadForceProviding {
+    private(set) var isAvailable = true
+    private(set) var startCalls = 0
+    func start(_ onFrame: @escaping @MainActor (ForceFrame) -> Void) -> ObservationToken {
+        startCalls += 1
+        isAvailable = false
+        return ObservationToken {}
+    }
+}
+
 /// Spec 9.4: "a unit test and a grep enforce it". Nothing but QalmScale starts the force stream,
 /// and QalmScale does so in exactly one place.
 @Suite struct ForceStreamOwnershipTests {

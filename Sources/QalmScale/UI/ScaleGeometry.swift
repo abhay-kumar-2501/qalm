@@ -15,8 +15,10 @@ struct ScaleBadge: Equatable {
     var state: MetricState
     var symbol: String
 
-    static func make(phase: ScalePhase, paused: Bool) -> ScaleBadge {
+    static func make(phase: ScalePhase, paused: Bool, liftedOff: Bool = false, needsTare: Bool = false) -> ScaleBadge {
         if paused { return ScaleBadge(text: "Paused", state: .caution, symbol: "pause.circle") }
+        if liftedOff { return ScaleBadge(text: "Lift-off", state: .caution, symbol: "hand.raised") }
+        if needsTare { return ScaleBadge(text: "Press Tare", state: .caution, symbol: "scope") }
         switch phase {
         case .noContact: return ScaleBadge(text: "No contact", state: .caution, symbol: "hand.point.up.left")
         case .settling: return ScaleBadge(text: "Zeroing", state: .caution, symbol: "circle.dotted")

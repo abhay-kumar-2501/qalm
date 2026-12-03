@@ -91,7 +91,8 @@ struct ScalePanelView: View {
     // MARK: Header
 
     private var header: some View {
-        let badge = ScaleBadge.make(phase: session.reading.phase, paused: session.isPaused)
+        let badge = ScaleBadge.make(phase: session.reading.phase, paused: session.isPaused,
+                                    liftedOff: session.liftOffDetected, needsTare: session.awaitingTare)
         return HStack(spacing: 8) {
             Text("Scale").font(.headline)
             HStack(spacing: 4) {
@@ -179,6 +180,17 @@ struct ScalePanelView: View {
             .frame(maxWidth: .infinity)
             .scaleCard(padding: 0)
             .accessibilityHidden(true)
+        } else if session.heroGrams == nil, let guidance = session.guidance {
+            // No number to show: say why instead of drawing a tape that reads 0 g.
+            Label(guidance.title, systemImage: session.liftOffDetected ? "hand.raised" : "hand.point.up.left")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .frame(height: ConfidenceTapeGeometry.size.height)
+                .frame(maxWidth: .infinity)
+                .scaleCard(padding: 0)
+                .accessibilityHidden(true)
         } else {
             ConfidenceTape(grams: session.heroGrams ?? 0, plusMinus: session.plusMinus,
                            noise: session.reading.noise, lockGrams: session.lastStable?.grams,
@@ -237,6 +249,7 @@ struct ScalePanelView: View {
     private var actionBar: some View {
         HStack(spacing: 8) {
             Button { session.tare() } label: { Label("Tare", systemImage: "scope") }
+                .help("Tare (Space): zero with only your finger on the trackpad")
                 .disabled(!dialActive)
             Button { session.toggleHold() } label: {
                 Label(session.held == nil ? "Hold" : "Release", systemImage: "pause.rectangle")
@@ -287,7 +300,7 @@ struct ScalePanelView: View {
     }
 
     private var keyHints: [KeyHint] {
-        [KeyHint(keys: ["T"], action: "Tare"), KeyHint(keys: ["H"], action: "Hold"),
+        [KeyHint(keys: ["Space"], action: "Tare"), KeyHint(keys: ["H"], action: "Hold"),
          KeyHint(keys: ["L"], action: "Log"), KeyHint(keys: ["U"], action: "Unit"),
          KeyHint(keys: ["C"], action: "Calibrate"), KeyHint(keys: ["⎋"], action: mode == nil ? "Close" : "Back")]
     }
