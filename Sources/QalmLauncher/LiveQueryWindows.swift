@@ -46,8 +46,8 @@ import SwiftUI
             }
             model?.isGathering = false
         }
-        let panel = FloatingPanel(size: NSSize(width: 520, height: 420), resizable: true, titled: true)
-        panel.title = query.name
+        let panel = FloatingPanel(size: NSSize(width: 520, height: 420), resizable: true, titled: true,
+                                  title: query.name)
         panel.closesOnResignKey = false
         panel.setContent(LiveResultsView(model: model))
         let id = query.id

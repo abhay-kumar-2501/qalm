@@ -18,7 +18,7 @@ struct TimePanelView: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .transition(.opacity)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: model.tab)
+                .animation(reduceMotion ? nil : NativeMotion.fade, value: model.tab)
             PanelFooter(context: model.footerContext, keyHints: keyHints)
         }
         .environment(\.windowActivity, model.isActive)
@@ -52,6 +52,7 @@ struct TimePanelView: View {
             .buttonStyle(.borderless)
             .help("Time settings")
             .accessibilityLabel("Time settings")
+            PanelCloseButton { model.close() }
         }
         .padding(.horizontal, NativeMetrics.padding + 4)
         .frame(height: 52)
