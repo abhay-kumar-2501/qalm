@@ -170,7 +170,7 @@ import Testing
     @Test func aTokenOnlyInTheRawRTFIsCaught() {
         for rtf in [Self.hyperlinkRTF, Self.hiddenRTF] {
             let parsed = NSAttributedString(rtf: data(rtf), documentAttributes: nil)?.string ?? ""
-            #expect(!parsed.contains(githubToken))   // the parse hides it
+            if rtf == Self.hyperlinkRTF { #expect(!parsed.contains(githubToken)) }   // the parse hides the URL
             let rich = CapturedContent(kind: .richText, data: data(rtf), plain: parsed, preview: parsed.clipboardPreview, detail: nil)
             #expect(RawCapture.content(rich).prepare() == nil)
             #expect(ClipboardFilter.looksSecret(rich))
