@@ -129,8 +129,8 @@ import Testing
         let before = window.current
         // ⌃⌥← / ⌃⌥C / ⌃⌥Return belong to the switcher now: nothing snaps behind the open list.
         harness.hotkeys.fire("windows.leftHalf")
-        harness.hotkeys.fire("windows.maximize")
         harness.hotkeys.fire("windows.restore")
+        #expect(presenter.hideCount == 0)               // still open
         #expect(window.calls.isEmpty)
         #expect(window.current == before)
         #expect(beeps.count == 0)
@@ -603,6 +603,9 @@ import Testing
         harness.hotkeys.fire("windows.picker")
         #expect(picker.shown.isEmpty)
         #expect(harness.navigator.onboardingRequests == [.accessibility])
+        harness.hotkeys.fire("windows.picker")
+        #expect(beeps.count == 0)                       // the second press shows the notice
+        #expect(harness.notices.shown.count == 1)
         harness.hotkeys.fire("windows.picker")
         #expect(beeps.count == 1)
         #expect(picker.shown.isEmpty)

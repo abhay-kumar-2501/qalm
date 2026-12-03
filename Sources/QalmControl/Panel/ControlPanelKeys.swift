@@ -39,7 +39,7 @@ enum ControlPanelKeyMap {
         default: break
         }
         guard input.characters.count == 1, let scalar = input.characters.unicodeScalars.first else { return nil }
-        guard CharacterSet.letters.contains(scalar) else { return nil }
+        guard CharacterSet.letters.contains(scalar) || CharacterSet.decimalDigits.contains(scalar) else { return nil }
         return .handOff(input.characters)
     }
 }
