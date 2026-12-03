@@ -38,14 +38,19 @@ enum IslandDisplaySelection {
 enum IslandMode: Sendable, Equatable {
     /// Exactly the notch: nothing visible.
     case closed
-    /// Equal wings either side of the notch, each `wing` points of content, plus `strip` points
+    /// Wings either side of the notch (equal or not, see `IslandWings`), plus `strip` points
     /// under the notch row (the level bar of a volume or brightness readout).
-    case wings(wing: CGFloat, strip: CGFloat)
+    case wings(IslandWings)
     /// The wings had no room: the content sits in a strip under the notch; `ear` is the top
     /// radius the menu bar beside the notch can take.
     case below(ear: CGFloat)
     /// Opened by hover or click.
     case expanded(height: CGFloat)
+
+    /// Equal wings of `wing` points each, the symbol left and the value right.
+    static func wings(wing: CGFloat, strip: CGFloat) -> IslandMode {
+        .wings(IslandWings(left: wing, right: wing, strip: strip))
+    }
 
     var isExpanded: Bool { if case .expanded = self { true } else { false } }
     var isClosed: Bool { self == .closed }
@@ -75,6 +80,11 @@ struct IslandShapeSpec: Sendable, Equatable {
     /// True on a notched display: the top corners flare outward into the menu bar.
     var concaveTop: Bool
     var shadow: Bool
+    /// The shape's center less the notch's center: non-zero for unequal wings.
+    var centerOffset: CGFloat = 0
+    /// Width and height of the part inside the menu bar band when the shape is wider below it
+    /// (the expanded Island keeps to the notch inside the band, B6). Nil: one width throughout.
+    var neck: CGSize?
 }
 
 /// Pure geometry of one display's Island: one continuous black shape whose top edge is the top of
@@ -143,8 +153,10 @@ struct IslandGeometry: Sendable, Equatable {
         switch mode {
         case .closed:
             return notch
-        case .wings(let wing, let strip):
-            return around(side: wing + IslandConstants.peekTopRadius, height: notch.height + strip)
+        case .wings(let wings):
+            let ear = IslandConstants.peekTopRadius
+            return CGRect(x: notch.minX - wings.left - ear, y: top - notch.height - wings.strip,
+                          width: notch.width + wings.left + wings.right + 2 * ear, height: notch.height + wings.strip)
         case .below(let ear):
             return around(side: ear, height: notch.height + IslandConstants.belowStrip)
         case .expanded(let height):
@@ -171,15 +183,38 @@ struct IslandGeometry: Sendable, Equatable {
             return IslandShapeSpec(size: size, topRadius: IslandConstants.closedTopRadius,
                                    bottomRadius: IslandConstants.closedBottomRadius, concaveTop: true, shadow: false)
         case .wings:
+            let bounds = self.rect(for: mode)
             return IslandShapeSpec(size: size, topRadius: IslandConstants.peekTopRadius,
-                                   bottomRadius: IslandConstants.peekBottomRadius, concaveTop: true, shadow: false)
+                                   bottomRadius: IslandConstants.peekBottomRadius, concaveTop: true, shadow: false,
+                                   centerOffset: bounds.midX - (notch?.midX ?? bounds.midX))
         case .below(let ear):
             return IslandShapeSpec(size: size, topRadius: ear, bottomRadius: IslandConstants.peekBottomRadius,
                                    concaveTop: true, shadow: false)
         case .expanded:
             return IslandShapeSpec(size: size, topRadius: IslandConstants.openTopRadius,
-                                   bottomRadius: IslandConstants.openBottomRadius, concaveTop: true, shadow: true)
+                                   bottomRadius: IslandConstants.openBottomRadius, concaveTop: true, shadow: true,
+                                   neck: expandedNeck(height: size.height))
         }
+    }
+
+    /// Inside the menu bar band the expanded shape keeps to the notch (plus its ears), so menus
+    /// and status icons beside it stay uncovered; it widens only below the band (B6).
+    func expandedNeck(height: CGFloat) -> CGSize? {
+        guard let notch else { return nil }
+        let neckHeight = max(bandHeight, notch.height)
+        guard height > neckHeight + IslandConstants.openTopRadius else { return nil }
+        return CGSize(width: notch.width + 2 * IslandConstants.openTopRadius, height: neckHeight)
+    }
+
+    /// What the visible shape covers in `mode` (global AppKit): the bounding rectangle, or the
+    /// neck and the body below it for the expanded shape. The pointer's tracking areas follow it.
+    func visibleRects(for mode: IslandMode) -> [CGRect] {
+        let rect = self.rect(for: mode)
+        guard case .expanded = mode, let notch, let neck = expandedNeck(height: rect.height) else { return [rect] }
+        let neckRect = CGRect(x: notch.midX - neck.width / 2, y: rect.maxY - neck.height, width: neck.width,
+                              height: neck.height)
+        let body = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height - neck.height)
+        return [neckRect, body]
     }
 
     /// The panel frame for `mode`: the shape's bounding rectangle, plus room for the shadow
@@ -213,14 +248,20 @@ struct IslandGeometry: Sendable, Equatable {
 
     /// Height of the expanded shape for what it shows, `expandedMinHeight` to `expandedMaxHeight`.
     /// `subtitleLines`: lines a wrapped notice message takes (1 for a plain subtitle).
+    /// `trayRows`: other running activities listed under the primary (B8), at most three.
+    /// `readoutLine`: the idle menu bar readout or pinned metric, one line.
     static func expandedHeight(notchHeight: CGFloat, subtitle: Bool, bar: Bool, actions: Bool,
-                               extraLine: Bool = false, subtitleLines: Int = 1) -> CGFloat {
+                               extraLine: Bool = false, subtitleLines: Int = 1, trayRows: Int = 0,
+                               readoutLine: Bool = false) -> CGFloat {
         typealias C = IslandConstants
         var height = notchHeight + C.expandedGap + C.expandedHeaderHeight
         if subtitle { height += C.expandedSubtitleHeight * CGFloat(min(max(subtitleLines, 1), C.maxMessageLines)) }
         if extraLine { height += C.expandedGap + C.expandedSubtitleHeight }
+        if readoutLine { height += C.expandedGap + C.expandedSubtitleHeight }
         if bar { height += C.expandedGap + C.expandedBarHeight }
         if actions { height += C.expandedGap + C.expandedActionsHeight }
+        let rows = min(max(trayRows, 0), C.maxTrayRows)
+        if rows > 0 { height += C.expandedGap + CGFloat(rows) * C.trayRowHeight }
         height += C.expandedPadding
         return min(max(height.rounded(.up), C.expandedMinHeight), C.expandedMaxHeight)
     }

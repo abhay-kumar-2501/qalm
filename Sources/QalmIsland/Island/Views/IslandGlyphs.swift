@@ -19,9 +19,9 @@ enum IslandStyle {
         }
     }
 
-    /// The wing face: SF Pro semibold, monospaced digits (what `IslandText` measures).
+    /// The wing face: SF Pro medium, monospaced digits (what `IslandText` measures).
     static func valueFont(_ size: CGFloat = IslandConstants.wingFontSize) -> Font {
-        .system(size: size, weight: .semibold).monospacedDigit()
+        .system(size: size, weight: .medium).monospacedDigit()
     }
 }
 

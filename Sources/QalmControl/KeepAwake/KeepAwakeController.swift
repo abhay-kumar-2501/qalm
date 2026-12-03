@@ -139,7 +139,7 @@ import QalmCore
         let activity = Activity(
             id: Self.activityID, kind: .keepAwake, lifetime: .ongoing,
             glyph: ActivityGlyph(symbol: display ? "sun.max" : "cup.and.saucer", tint: .accent),
-            readout: until.map { .countdown(until: $0) } ?? .text("AWAKE"),
+            readout: until.map { .countdown(until: $0) } ?? .text("Awake"),
             title: "Keeping awake",
             subtitle: subtitle,
             actions: [ActivityAction(id: "control.keepAwake.off", title: "Stop", symbol: "xmark") { [weak self] in

@@ -52,7 +52,7 @@ import Testing
         let controller = h.makeController()
         controller.start()
         surface.events.entered()
-        h.scheduler.advance(by: 0.1)
+        h.scheduler.advance(by: 0.25)
         let state = try #require(surface.last)
         #expect(state.mode.isExpanded)
         let frame = try #require(surface.panelFrame)
@@ -62,6 +62,15 @@ import Testing
         #expect(shape.width == 419)
         #expect(shape.height >= IslandConstants.expandedMinHeight && shape.height <= IslandConstants.expandedMaxHeight)
         #expect(frame.contains(shape))
+        // B6: inside the menu bar band only the notch and its ears; wider only below the band.
+        let neck = try #require(surface.display.geometry.shape(for: state.mode).neck)
+        #expect(neck.width == notch.width + 2 * IslandConstants.openTopRadius)
+        #expect(neck.height == 33)
+        let visible = surface.display.geometry.visibleRects(for: state.mode)
+        let band = surface.display.geometry.band
+        for rect in visible where rect.intersects(band) {
+            #expect(rect.minX >= notch.minX - IslandConstants.openTopRadius && rect.maxX <= notch.maxX + IslandConstants.openTopRadius)
+        }
         surface.events.exited()
         h.scheduler.advance(by: 0.4)
         #expect(surface.last?.mode == .closed)
@@ -76,14 +85,14 @@ import Testing
         controller.start()
         h.activities.post(islandActivity("audio.volume", .audio, .transient(seconds: 1.5), readout: .level(0.5)))
         #expect(controller.content.presentation.primary?.id == "audio.volume")
-        guard case .wings(let wing, let strip) = surface.display.mode else {
+        guard case .wings(let wings) = surface.display.mode else {
             Issue.record("expected wings, got \(surface.display.mode)")
             return
         }
-        #expect(strip == IslandConstants.barStrip)               // the level bar under the notch
+        #expect(wings.strip == IslandConstants.barStrip)         // the level bar under the notch
         let rect = surface.display.geometry.rect(for: surface.display.mode)
-        #expect(notch.minX - rect.minX == rect.maxX - notch.maxX)   // equal wings
-        #expect(wing >= IslandConstants.minimumWing)
+        #expect(notch.minX - rect.minX == rect.maxX - notch.maxX)   // equal wings while both sides have room
+        #expect(wings.left >= IslandConstants.minimumWing)
         h.scheduler.advance(by: 1.5)
         #expect(controller.content.presentation.isIdle)
         #expect(surface.display.mode == .closed)
@@ -159,7 +168,7 @@ import Testing
 
     // MARK: Occupancy
 
-    @Test func wingsFollowTheStatusItemsAndMoveUnderTheNotchWhenThereIsNoRoom() {
+    @Test func wingsFollowTheStatusItemsAndMoveToTheSideWithRoom() throws {
         h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
         h.system.addStatusItem(x: 1001)
         let controller = h.makeController()
@@ -172,6 +181,18 @@ import Testing
         h.system.windows.removeAll()
         h.system.addStatusItem(x: 850)                   // 25 pt free: 17 pt after the margin
         h.system.send(.appsChanged)
+        // Round 2 H: no strip under the notch; symbol and value share the left wing, clear of the item.
+        guard case .wings(let wings) = surface.display.mode else {
+            Issue.record("expected wings on the left, got \(surface.display.mode)")
+            return
+        }
+        #expect(wings.layout == .left)
+        let rect = surface.display.geometry.rect(for: surface.display.mode)
+        #expect(rect.maxX - notch.maxX <= 17)
+        #expect(rect.height == notch.height)
+        // Not even the symbol fits on either side: only then the strip under the notch.
+        h.system.menuEdge = IslandMenuEdge(maxX: 620, cgY: 0)
+        h.system.send(.appActivated)
         #expect(surface.display.mode == .below(ear: 7))
         controller.stop()
     }
@@ -183,31 +204,85 @@ import Testing
         controller.start()
         #expect(h.system.menuReads == 1)
         h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
-        #expect(surface.display.mode == .below(ear: 7))
+        // 18 pt: room for the left ear only, so symbol and value share the right wing.
+        guard case .wings(let narrow) = surface.display.mode else {
+            Issue.record("expected wings, got \(surface.display.mode)")
+            return
+        }
+        #expect(narrow.layout == .right)
+        #expect(notch.minX - surface.display.geometry.rect(for: surface.display.mode).minX <= 18)
         h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
         h.system.send(.appActivated)
         #expect(h.system.menuReads == 2)
-        if case .wings = surface.display.mode {} else { Issue.record("expected wings, got \(surface.display.mode)") }
+        guard case .wings(let wide) = surface.display.mode else {
+            Issue.record("expected wings, got \(surface.display.mode)")
+            return
+        }
+        #expect(wide.layout == .split)
         controller.stop()
     }
 
     // MARK: Full screen, lock, displays
 
-    @Test func fullScreenGameHidesTheIslandAndUrgentBecomesANotification() {
+    @Test func fullScreenGameShowsOnlyLiveActivitiesAndNeverOpensByItself() {
         let controller = h.makeController()
         controller.start()
+        h.activities.post(islandActivity("claude.streaming", .claude, .ongoing))
         h.system.windows.append(IslandWindowInfo(number: 9, layer: 0, bounds: CGRect(x: 0, y: 0, width: 1470, height: 956),
                                                  ownerPID: 77, ownerName: "Game"))
         h.system.send(.spaceChanged)
-        #expect(surface.last?.visible == false)
+        #expect(surface.last?.visible == false)                  // an ongoing, non-timer activity: hidden
         #expect(controller.diagnostics.windowsOnScreen == 0)
+        // An urgent one is live: it shows on the Island, so no notification is needed.
         h.activities.post(islandActivity("timer.finished.tea", .timer, .transient(seconds: 60), urgency: .urgent))
-        #expect(h.notifier.sent.count == 1)
-        h.activities.post(islandActivity("timer.finished.tea", .timer, .transient(seconds: 60), urgency: .urgent))
-        #expect(h.notifier.sent.count == 1)                     // a re-post is not a second notification
+        #expect(surface.last?.visible == true)
+        #expect(controller.isShowing)
+        #expect(h.notifier.sent.isEmpty)
+        // A notice never opens the Island by itself there.
+        h.activities.post(islandActivity("notice.readout.full", .notice, .ongoing))
+        #expect(surface.last?.mode.isExpanded == false)
         h.system.windows.removeAll()
         h.system.send(.appActivated)
         #expect(surface.last?.visible == true)
+        controller.stop()
+    }
+
+    /// Round 2 A4, A5: a native full-screen Space on the notch display never matches the old
+    /// "window equals the display" test; the shared signal (no menu bar on screen) does. Idle faces
+    /// hide with the menu bar; a timer still shows.
+    @Test func fullScreenSpaceHidesIdleFacesButKeepsTimers() {
+        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.addStatusItem(x: 1150)
+        let controller = h.makeController()
+        controller.start()
+        controller.fallbackText = "21.6W 41°C 82%"
+        #expect(surface.last?.visible == true)
+        // Keynote playing full screen: the app's window under the notch, no menu bar, no status items.
+        h.system.windows = [IslandWindowInfo(number: 30, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 923),
+                                             ownerPID: 77, ownerName: "Keynote")]
+        h.system.send(.spaceChanged)
+        #expect(surface.last?.visible == false)                  // the idle readout hides with the bar
+        h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
+        #expect(surface.last?.visible == true)                   // a timer is live: it shows
+        h.activities.end(id: "timer.running.tea")
+        #expect(surface.last?.visible == false)
+        h.system.windows = []
+        h.system.addStatusItem(x: 1150)
+        h.system.send(.spaceChanged)
+        #expect(surface.last?.visible == true)
+        controller.stop()
+    }
+
+    @Test func anIdleFaceWithoutRoomStaysClosedAndShowsWhenExpanded() {
+        h.system.menuEdge = IslandMenuEdge(maxX: 640, cgY: 0)   // a menu title right at the notch
+        h.system.addStatusItem(x: 850)                            // 17 pt of room on the right
+        let controller = h.makeController()
+        controller.start()
+        controller.fallbackText = "21.6W 41°C 82%"
+        #expect(surface.display.mode == .closed)                  // never a black tab under the notch
+        surface.events.clicked()
+        #expect(surface.last?.mode.isExpanded == true)
+        #expect(controller.content.idleReadout == "21.6W 41°C 82%")
         controller.stop()
     }
 
@@ -339,7 +414,87 @@ import Testing
         controller.start()
         surface.events.clicked()
         #expect(controller.content.quickActions.map(\.id) == ["time.startTimer", "island.settings"])
+        #expect(controller.content.quickActions.first?.title == "5-min timer")   // says what it starts
         #expect(controller.content.actions.count <= IslandConstants.maxActions)
+        controller.stop()
+    }
+
+    /// B9: keep awake is a toggle that shows its state, and any action closes the Island.
+    @Test func keepAwakeIsAToggleAndAnActionClosesTheIsland() throws {
+        func verb(_ id: String) -> Verb {
+            Verb(id: id, title: id, feature: .control, effect: .benign, describe: { _ in "" }, run: { _, _ in .done(nil) })
+        }
+        h.verbs.register(verb("control.keepAwake"))
+        h.verbs.register(verb("control.keepAwakeOff"))
+        let controller = h.makeController()
+        controller.start()
+        surface.events.clicked()
+        let off = try #require(controller.content.quickActions.first { $0.id == "control.keepAwake" })
+        #expect(off.title == "Keep awake: Off")
+        h.activities.post(islandActivity("control.keepAwake", .keepAwake, .ongoing, readout: .text("Awake")))
+        let on = try #require(controller.content.quickActions.first { $0.id == "control.keepAwake" })
+        #expect(on.title == "Keep awake: On")
+        // Running a quick action collapses the Island.
+        #expect(surface.last?.mode.isExpanded == true)
+        let action = try #require(controller.content.actions.first ?? controller.content.quickActions.first)
+        action.run()
+        #expect(surface.last?.mode.isExpanded == false)
+        controller.stop()
+    }
+
+    /// C12 (view side): a notice without actions never shows the quick actions under it.
+    @Test func noQuickActionsUnderANotice() {
+        h.verbs.register(Verb(id: "time.startTimer", title: "Timer", feature: .time,
+                              parameters: [VerbParameter(name: "duration", title: "Duration", kind: .duration)],
+                              effect: .benign, describe: { _ in "" }, run: { _, _ in .done(nil) }))
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(islandActivity("notice.readout.full", .notice, .ongoing))
+        #expect(surface.last?.mode.isExpanded == true)
+        #expect(!controller.content.quickActions.isEmpty)
+        #expect(controller.content.actions.isEmpty)
+        controller.stop()
+    }
+
+    /// B8: other running activities show as rows in the expanded Island, with their actions.
+    @Test func trayRowsListOtherRunningActivities() {
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
+        h.activities.post(Activity(id: "control.keepAwake", kind: .keepAwake, lifetime: .ongoing,
+                                   glyph: ActivityGlyph(symbol: "cup.and.saucer"), readout: .text("Awake"),
+                                   title: "Keeping awake",
+                                   actions: [ActivityAction(id: "stop", title: "Stop", symbol: "xmark") {}]))
+        h.activities.post(islandActivity("claude.streaming", .claude, .ongoing))
+        surface.events.clicked()
+        let rows = controller.content.trayRows
+        #expect(rows.count == 2)
+        #expect(rows.count <= IslandConstants.maxTrayRows)
+        #expect(!rows.contains { $0.id == controller.content.presentation.primary?.id })
+        #expect(rows.first { $0.id == "control.keepAwake" }?.actions.map(\.title) == ["Stop"])
+        guard case .expanded(let height) = surface.last?.mode ?? .closed else {
+            Issue.record("expected expanded")
+            return
+        }
+        let without = IslandGeometry.expandedHeight(notchHeight: 33, subtitle: true, bar: false, actions: true)
+        #expect(height > without)                                 // room for the rows
+        controller.stop()
+    }
+
+    /// B20: with no notched display the pill follows the main display when it changes.
+    @Test func thePillFollowsTheMainDisplay() {
+        let a = plainScreen(CGRect(x: 0, y: 0, width: 1920, height: 1080), id: 7, isMain: true)
+        var b = plainScreen(CGRect(x: 1920, y: 0, width: 1920, height: 1080), id: 8, isMain: false)
+        h.system.screens = [a, b]
+        let controller = h.makeController()
+        controller.start()
+        #expect(controller.displayModels.map(\.screen.id) == [7])
+        var a2 = a
+        a2.isMain = false
+        b.isMain = true
+        h.system.screens = [a2, b]
+        h.system.send(.appActivated)
+        #expect(controller.displayModels.map(\.screen.id) == [8])
         controller.stop()
     }
 

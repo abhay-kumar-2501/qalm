@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// Behaviour and geometry constants of the Island. The Island draws its own small visual language
+/// Behavior and geometry constants of the Island. The Island draws its own small visual language
 /// (pure black, SF Pro, SF Symbols, white text) locally, so it does not depend on the HUD tokens.
 enum IslandConstants {
     // MARK: Shape radii (top = the concave ears flaring into the menu bar, bottom = convex)
@@ -27,14 +27,20 @@ enum IslandConstants {
     static let belowStrip: CGFloat = 22
     /// Kept clear between a wing and the nearest menu title or status item.
     static let occupancyMargin: CGFloat = 8
-    /// A free span that cannot be read counts as this wide.
+    /// A left span that cannot be read (no Accessibility) counts as this wide: room for a symbol
+    /// beside the notch, never for text. An unread right span means no status item is there.
     static let unknownSpan: CGFloat = 44
+    /// Gap between the symbol and the value when both share one wing.
+    static let symbolGap: CGFloat = 5
+    /// Longest text a wing shows (round 2 E#9): longer values are cut at the source, a multi-field
+    /// readout keeps its first fields.
+    static let maxWingCharacters = 8
     /// The smallest text the Island draws.
     static let minimumFontSize: CGFloat = 11
     /// Width of the battery glyph (body and terminal nub) in a wing.
     static let batteryGlyphWidth: CGFloat = 26
-    /// Text size of the collapsed readouts.
-    static let wingFontSize: CGFloat = 12
+    /// Text size of the collapsed readouts (13 pt medium, like the menu bar; round 2 E#14).
+    static let wingFontSize: CGFloat = 13
     /// Width reserved for an SF Symbol in a wing.
     static let symbolWidth: CGFloat = 16
 
@@ -43,13 +49,16 @@ enum IslandConstants {
     /// Wanted expanded width; the real one keeps the panel centred on whole points.
     static let expandedWidth: CGFloat = 420
     static let expandedMinHeight: CGFloat = 130
-    static let expandedMaxHeight: CGFloat = 170
+    /// Room for the primary, its actions and three tray rows (B8).
+    static let expandedMaxHeight: CGFloat = 240
     static let expandedPadding: CGFloat = 14
     static let expandedHeaderHeight: CGFloat = 34
     static let expandedSubtitleHeight: CGFloat = 15
     static let expandedBarHeight: CGFloat = 10
     static let expandedActionsHeight: CGFloat = 26
     static let expandedGap: CGFloat = 6
+    /// One row of another running activity under the primary (B8).
+    static let trayRowHeight: CGFloat = 24
     /// A notice's message wraps to at most this many lines in the expanded Island.
     static let maxMessageLines = 3
     /// Text size of a subtitle or notice message in the expanded Island.
@@ -74,12 +83,14 @@ enum IslandConstants {
 
     // MARK: Pointer
 
-    /// Hover intent before the Island opens.
-    static let hoverDwell: Double = 0.1
-    /// The Island starts closing this soon after the pointer leaves its shape: a tiny grace so a
-    /// pointer grazing the edge does not flicker it, otherwise real time.
-    static let collapseDelay: Double = 0.07
-    static let pinTimeout: Double = 20
+    /// Hover intent before the Island opens: long enough that a pointer passing over the wings on
+    /// its way to a menu or status icon does not open it (B6).
+    static let hoverDwell: Double = 0.25
+    /// The Island starts closing this long after the pointer leaves its shape, so a pointer
+    /// grazing the edge does not make it twitch (B11).
+    static let collapseDelay: Double = 0.35
+    /// A clicked-open Island closes this long after the pointer leaves it (B10).
+    static let pinTimeout: Double = 3
 
     // MARK: Motion
 

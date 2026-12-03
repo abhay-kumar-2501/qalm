@@ -103,7 +103,7 @@ struct DurationParserTests {
         #expect(activity?.id == "control.keepAwake")
         #expect(activity?.kind == .keepAwake)
         #expect(activity?.lifetime == .ongoing)
-        #expect(activity?.readout == .text("AWAKE"))
+        #expect(activity?.readout == .text("Awake"))   // sentence case, not capitals (round 2 H)
 
         rig.clock.advance(by: 86_400)
         #expect(rig.controller.isOn)

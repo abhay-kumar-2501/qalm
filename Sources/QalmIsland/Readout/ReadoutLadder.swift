@@ -2,18 +2,32 @@ import CoreGraphics
 import Foundation
 import QalmCore
 
-/// Whether macOS hid the readout's status item (spec 8.2). Pure; the controller reads the three
-/// inputs from the item's button window.
+/// Whether macOS crowded the readout's status item out (spec 8.2, round 2 A1). Pure; the
+/// controller reads the inputs from the item's button window and the shared menu bar signal.
 ///
 /// Day-1 finding on macOS 26.5 (open point 2): a status item that fits has `occlusionState`
-/// containing `.visible` and a frame right of the notch; one that does not fit has an
-/// `occlusionState` without `.visible` and a frame far left (minX -715). Both signals work, so
-/// both are kept. The item's window number does not fit `CGWindowID`, so `CGWindowList` is not used.
+/// containing `.visible` and a frame right of the notch; one that does not fit has a frame far left
+/// (minX -715) and is occluded. A hidden menu bar (a full-screen Space, an auto-hidden bar) also
+/// occludes every status item, but leaves its frame in place: that is not crowding. Only a
+/// displaced frame (left of the notch, or off the display) is. The item's window number does not
+/// fit `CGWindowID`, so `CGWindowList` is not used for the item itself.
 enum ReadoutVisibility {
-    static func isHidden(windowExists: Bool, occlusionVisible: Bool, frame: CGRect, notch: NotchInfo?) -> Bool {
-        guard windowExists, occlusionVisible else { return true }
-        if let notch, frame.minX < notch.rect.maxX { return true }
-        return false
+    enum State: Equatable {
+        /// On screen where it belongs.
+        case visible
+        /// macOS moved it out of the menu bar: it does not fit.
+        case crowded
+        /// The menu bar is hidden; the item is in place. The ladder holds still.
+        case barHidden
+    }
+
+    static func state(windowExists: Bool, occlusionVisible: Bool, frame: CGRect, notch: NotchInfo?,
+                      screenFrame: CGRect? = nil, menuBarHidden: Bool = false) -> State {
+        if menuBarHidden { return .barHidden }
+        guard windowExists else { return .crowded }
+        if let notch, frame.minX < notch.rect.maxX { return .crowded }
+        if let screenFrame, frame.minX < screenFrame.minX - 0.5 || frame.maxX > screenFrame.maxX + 0.5 { return .crowded }
+        return occlusionVisible ? .visible : .barHidden
     }
 }
 
@@ -27,6 +41,9 @@ enum ReadoutVisibility {
 /// - "Visible" observed: once `hold` seconds have passed since the last hidden observation or
 ///   the last step (whichever is later), step up one level. Every step up restarts the hold, so
 ///   the ladder cannot oscillate faster than once per `hold`.
+/// - Menu bar hidden (round 2 A1, A2): the ladder freezes. Steps taken in the `hold` before the
+///   bar hid were the bar hiding, not crowding: freezing restores the level from before them at
+///   once, and the level stays put until the bar shows again (no climbing back one step per hold).
 struct ReadoutLadder: Equatable {
     enum Level: Equatable {
         case full
@@ -44,6 +61,14 @@ struct ReadoutLadder: Equatable {
     /// When the hold started: the last hidden observation or the last level change.
     private(set) var holdStart: Date?
     let hold: TimeInterval
+    /// True while the menu bar is hidden: observations are ignored.
+    private(set) var isFrozen = false
+    /// The level before the latest run of steps down, and when its last step was.
+    private var dropStart: Drop?
+    private struct Drop: Equatable {
+        var index: Int
+        var time: Date
+    }
 
     init(fieldCount: Int, hold: TimeInterval = ReadoutLadder.defaultHold) {
         self.fieldCount = max(0, fieldCount)
@@ -77,9 +102,16 @@ struct ReadoutLadder: Equatable {
     /// Feeds one observation. Returns true when the level changed.
     @discardableResult
     mutating func observe(hidden: Bool, now: Date) -> Bool {
+        guard !isFrozen else { return false }
         if hidden {
             holdStart = now
             guard !isAtBottom else { return false }
+            // A run of steps down: the level before its first step, and the time of its last.
+            if let drop = dropStart, now.timeIntervalSince(drop.time) <= hold {
+                dropStart?.time = now
+            } else {
+                dropStart = Drop(index: index, time: now)
+            }
             index += 1
             return true
         }
@@ -95,10 +127,37 @@ struct ReadoutLadder: Equatable {
         return true
     }
 
+    /// The menu bar was found hidden. Returns true when the level changed (steps down taken in
+    /// the last `hold` are undone at once).
+    @discardableResult
+    mutating func freeze(now: Date) -> Bool {
+        guard !isFrozen else { return false }
+        isFrozen = true
+        holdStart = nil
+        guard let drop = dropStart, now.timeIntervalSince(drop.time) <= hold, drop.index < index else {
+            dropStart = nil
+            return false
+        }
+        index = drop.index
+        dropStart = nil
+        return true
+    }
+
+    /// The menu bar shows again: the level is the one from before it hid; a step up waits a full
+    /// hold from now, as after any change.
+    mutating func thaw(now: Date) {
+        guard isFrozen else { return }
+        isFrozen = false
+        holdStart = now
+        dropStart = nil
+    }
+
     /// The field list changed: start again from `full`.
     mutating func reset(fieldCount: Int) {
         self.fieldCount = max(0, fieldCount)
         index = 0
         holdStart = nil
+        isFrozen = false
+        dropStart = nil
     }
 }

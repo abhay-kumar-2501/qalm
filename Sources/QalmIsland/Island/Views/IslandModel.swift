@@ -60,6 +60,9 @@ struct IslandFace: Sendable, Equatable {
     var sparks = false
     /// Drawn as this app's icon instead of the SF Symbol (the app playing audio).
     var appBundleID: String?
+    /// The value before it was shortened for a wing (`IslandText.wingText`): the pill, which has
+    /// room, shows this one.
+    var fullValue: String?
     /// A notice: the title is the primary line and the subtitle a message that wraps (up to
     /// `IslandConstants.maxMessageLines` lines) instead of a value.
     var isNotice = false
@@ -136,6 +139,36 @@ struct IslandFace: Sendable, Equatable {
 
     /// "62%": no space, as macOS writes a level.
     static func percent(_ fraction: Double) -> String { "\(Int((fraction * 100).rounded()))%" }
+
+    /// This face as a wing shows it: a text value cut to a few characters, in sentence case.
+    func compactForWings() -> IslandFace {
+        guard case .text(let text) = value else { return self }
+        let short = IslandText.wingText(text)
+        guard short != text else { return self }
+        var face = self
+        face.fullValue = text
+        face.value = .text(short)
+        return face
+    }
+
+    /// The text the pill draws as its value: the full one when there is room.
+    var pillValue: Value { fullValue.map { .text($0) } ?? value }
+
+    /// The pill's label beside the value, only when it says something the value does not (B7).
+    var pillTitle: String? {
+        let shown: String? = {
+            if case .text(let text) = pillValue { return text }
+            return nil
+        }()
+        return title.isEmpty || title == shown ? nil : title
+    }
+}
+
+/// Another running activity, listed under the primary in the expanded Island (B8).
+struct IslandTrayRow: Identifiable {
+    let id: String
+    let face: IslandFace
+    let actions: [IslandQuickAction]
 }
 
 /// What every Island on every display shows. Views observe it; the controller writes it.
@@ -149,10 +182,26 @@ struct IslandFace: Sendable, Equatable {
     var battery = IslandBatteryState()
     var quickActions: [IslandQuickAction] = []
     var rendering: HUDRendering = .standard
+    /// Runs after any action in the expanded Island: the controller collapses it (B9).
+    @ObservationIgnored var onActionRun: (@MainActor () -> Void)?
+
+    /// The face the closed Island shows beside the notch: `wingFace`, its text cut short for a wing.
+    var collapsedFace: IslandFace? { wingFace?.compactForWings() }
+
+    /// True when the collapsed face is an idle one (the menu bar readout or a pinned metric), which
+    /// never takes the strip under the notch and hides with the menu bar (round 2 A4).
+    var collapsedFaceIsIdle: Bool {
+        guard let primary = presentation.primary else { return wingFace != nil }
+        return primary.rank.isNotice && primary.rank.badgeOnly && fallbackText != nil
+    }
+
+    /// The idle readout (menu bar readout text, else the pinned metric), shown as a line in the
+    /// expanded Island so it is reachable when the wings had no room for it.
+    var idleReadout: String? { fallbackText ?? pinnedMetric?.text }
 
     /// The face of the primary, or of the idle readout (fallback text, pinned metric); nil while
-    /// nothing is happening.
-    var collapsedFace: IslandFace? {
+    /// nothing is happening. Full length (the wings use `collapsedFace`).
+    private var wingFace: IslandFace? {
         // A notice that is only a badge (after its peek) never hides the readout that moved to the
         // Island: the readout reads in the wings like any ongoing item. Keep awake still shows.
         if let primary = presentation.primary, !(primary.rank.isNotice && primary.rank.badgeOnly && fallbackText != nil) {
@@ -163,7 +212,8 @@ struct IslandFace: Sendable, Equatable {
             return IslandFace(primary.activity)
         }
         if let text = fallbackText {
-            return IslandFace(symbol: "gauge.with.dots.needle.50percent", tone: .plain, value: .text(text), title: text)
+            return IslandFace(symbol: "gauge.with.dots.needle.50percent", tone: .plain, value: .text(text),
+                              title: text)
         }
         if let metric = pinnedMetric {
             return IslandFace(symbol: "pin.fill", tone: metric.state == .normal ? .plain : .caution,
@@ -191,13 +241,37 @@ struct IslandFace: Sendable, Equatable {
         Array(presentation.badges.filter(\.rank.isPrivacy).prefix(IslandConstants.maxBadges))
     }
 
-    /// The expanded actions: the primary's own, else the quick actions; three at most.
+    /// The expanded actions: the primary's own, else the quick actions; three at most. Never the
+    /// quick actions under a notice (C12): a notice without actions gets its own Dismiss from the
+    /// notice center. Every action collapses the Island after it runs (B9).
     var actions: [IslandQuickAction] {
-        let own = (presentation.primary?.activity.actions ?? []).map { action in
-            IslandQuickAction(id: action.id, title: action.title, symbol: action.symbol.isEmpty ? "circle" : action.symbol,
-                              run: action.run)
+        let primary = presentation.primary
+        let own = (primary?.activity.actions ?? []).map(wrap)
+        if !own.isEmpty { return Array(own.prefix(IslandConstants.maxActions)) }
+        if let primary, primary.rank.isNotice || primary.activity.kind == .notice { return [] }
+        return Array(quickActions.prefix(IslandConstants.maxActions)).map { action in
+            IslandQuickAction(id: action.id, title: action.title, symbol: action.symbol) { [weak self] in
+                action.run()
+                self?.onActionRun?()
+            }
         }
-        return Array((own.isEmpty ? quickActions : own).prefix(IslandConstants.maxActions))
+    }
+
+    /// Other running activities under the primary, at most three, each with up to two of its
+    /// actions (B8).
+    var trayRows: [IslandTrayRow] {
+        presentation.trayRows.prefix(IslandConstants.maxTrayRows).map { entry in
+            IslandTrayRow(id: entry.id, face: IslandFace(entry.activity),
+                          actions: Array(entry.activity.actions.prefix(2)).map(wrap))
+        }
+    }
+
+    private func wrap(_ action: ActivityAction) -> IslandQuickAction {
+        IslandQuickAction(id: action.id, title: action.title, symbol: action.symbol.isEmpty ? "circle" : action.symbol) {
+            [weak self] in
+            action.run()
+            self?.onActionRun?()
+        }
     }
 }
 

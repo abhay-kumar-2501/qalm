@@ -47,6 +47,9 @@ struct IslandSurfaceEvents {
     private(set) var shown: Bool
     /// Bumped on every present; keys the cross-fade under Reduce Motion.
     private(set) var revision = 0
+    /// The panel's center less the notch's center, set (without animation) whenever the panel
+    /// moves, so a shape with unequal wings stays put on screen while the panel resizes.
+    private(set) var panelOffset: CGFloat = 0
     @ObservationIgnored var onTap: (@MainActor () -> Void)?
 
     init(mode: IslandMode, shape: IslandShapeSpec, shown: Bool) {
@@ -66,6 +69,13 @@ struct IslandSurfaceEvents {
             return .spring(response: C.closeResponse, dampingFraction: C.closeDamping).delay(C.contentFadeOut / 2)
         }
         return .spring(response: C.peekResponse, dampingFraction: C.peekDamping)
+    }
+
+    func setPanelOffset(_ offset: CGFloat) {
+        guard offset != panelOffset else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { panelOffset = offset }
     }
 
     func present(mode: IslandMode, shape: IslandShapeSpec, shown: Bool, animation: Animation?) {
@@ -117,18 +127,37 @@ final class IslandPanel: NSPanel {
 final class IslandRootView: NSView {
     var onEnter: (@MainActor () -> Void)?
     var onExit: (@MainActor () -> Void)?
-    private var area: NSTrackingArea?
+    private var areas: [NSTrackingArea] = []
     private var pointerInside = false
 
-    /// The size of the shape the panel shows, laid out from its top centre (as SwiftUI draws it).
+    /// The size of the shape the panel shows, laid out from its top center (as SwiftUI draws it).
     var shapeSize: CGSize = .zero {
         didSet { if shapeSize != oldValue { updateTrackingAreas() } }
+    }
+    /// How far the shape sits right of the panel's center (unequal wings).
+    var shapeOffset: CGFloat = 0 {
+        didSet { if shapeOffset != oldValue { updateTrackingAreas() } }
+    }
+    /// The expanded shape's part inside the menu bar band (B6): only it and the body below the
+    /// band track the pointer, so the band beside the notch is outside the Island.
+    var neck: CGSize? {
+        didSet { if neck != oldValue { updateTrackingAreas() } }
     }
 
     /// The shape's rectangle in this view's coordinates (origin bottom-left).
     var shapeRect: CGRect {
-        CGRect(x: ((bounds.width - shapeSize.width) / 2).rounded(), y: bounds.height - shapeSize.height,
+        CGRect(x: ((bounds.width - shapeSize.width) / 2).rounded() + shapeOffset, y: bounds.height - shapeSize.height,
                width: shapeSize.width, height: shapeSize.height)
+    }
+
+    /// The rectangles the shape covers: the whole one, or the neck and the body under it.
+    var trackedRects: [CGRect] {
+        let rect = shapeRect
+        guard rect.width > 0, rect.height > 0 else { return [] }
+        guard let neck, neck.width < rect.width, neck.height < rect.height else { return [rect] }
+        let neckRect = CGRect(x: rect.midX - neck.width / 2, y: rect.maxY - neck.height, width: neck.width, height: neck.height)
+        let body = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height - neck.height)
+        return [neckRect, body]
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -138,22 +167,24 @@ final class IslandRootView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let area { removeTrackingArea(area) }
-        let rect = shapeRect
-        guard rect.width > 0, rect.height > 0 else {
-            area = nil
+        for old in areas { removeTrackingArea(old) }
+        areas = trackedRects.map { rect in
+            NSTrackingArea(rect: rect, options: [.mouseEnteredAndExited, .activeAlways], owner: self, userInfo: nil)
+        }
+        for new in areas { addTrackingArea(new) }
+        guard !areas.isEmpty else {
             setInside(false)
             return
         }
-        let tracking = NSTrackingArea(rect: rect, options: [.mouseEnteredAndExited, .activeAlways],
-                                      owner: self, userInfo: nil)
-        addTrackingArea(tracking)
-        area = tracking
         // A new area sends no event for where the pointer already is: settle it from the
         // pointer's position in this window (our own window; no global monitor).
-        if let window {
-            setInside(rect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)))
-        }
+        if let window { settle(at: convert(window.mouseLocationOutsideOfEventStream, from: nil)) }
+    }
+
+    /// Inside when the point is in any tracked rectangle (moving from the neck to the body is
+    /// not an exit).
+    private func settle(at point: CGPoint) {
+        setInside(trackedRects.contains { $0.contains(point) })
     }
 
     private func setInside(_ inside: Bool) {
@@ -164,7 +195,7 @@ final class IslandRootView: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseEntered(with event: NSEvent) { setInside(true) }
-    override func mouseExited(with event: NSEvent) { setInside(false) }
+    override func mouseExited(with event: NSEvent) { settle(at: convert(event.locationInWindow, from: nil)) }
 }
 
 /// A hosting view whose buttons work on the first click in a non-activating panel, and which never
@@ -270,10 +301,15 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
     private func present(mode: IslandMode, shape: IslandShapeSpec, shown: Bool, animation: Animation?) {
         stage.present(mode: mode, shape: shape, shown: shown, animation: animation)
         root.shapeSize = shown && last?.visible != false ? shape.size : .zero
+        root.neck = shape.neck
+        root.shapeOffset = shape.centerOffset - stage.panelOffset
     }
 
     private func place(_ frame: CGRect) {
         if panel.frame != frame { panel.setFrame(frame, display: true) }
+        let notchMidX = display.geometry.notch?.midX ?? frame.midX
+        stage.setPanelOffset(frame.midX - notchMidX)
+        root.shapeOffset = stage.shape.centerOffset - stage.panelOffset
     }
 
     /// Runs `body` on the next runloop turn unless another state arrived first.

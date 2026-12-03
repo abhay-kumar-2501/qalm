@@ -105,6 +105,36 @@ let everyMode: [IslandMode] = [
         #expect(CGRect(x: 0, y: 0, width: 179, height: 32).contains(closed.boundingRect))
     }
 
+    /// Round 2 H: unequal wings. One side may be only the ear; the shape still hangs from the top
+    /// edge, contains the notch, and says how far it is off the notch's center.
+    @Test func unequalWingsKeepToTheSideWithRoom() throws {
+        let geometry = IslandGeometry(screen: defaultBuiltIn)
+        let right = IslandMode.wings(IslandWings(left: 0, right: 63, strip: 0, layout: .right))
+        #expect(geometry.rect(for: right) == CGRect(x: 639, y: 924, width: 256, height: 32))
+        #expect(geometry.shape(for: right).centerOffset == 31.5)
+        #expect(geometry.panelFrame(for: right) == geometry.rect(for: right))
+        let left = IslandMode.wings(IslandWings(left: 63, right: 0, strip: 0, layout: .left))
+        #expect(geometry.rect(for: left) == CGRect(x: 576, y: 924, width: 256, height: 32))
+        #expect(geometry.shape(for: left).centerOffset == -31.5)
+        #expect(geometry.shape(for: .wings(wing: 40, strip: 0)).centerOffset == 0)
+    }
+
+    /// B6: the expanded outline keeps to the notch inside the band and widens below it.
+    @Test func expandedOutlineIsNarrowInTheBand() {
+        let rect = CGRect(x: 0, y: 0, width: 419, height: 160)
+        let path = IslandShape(topRadius: 12, bottomRadius: 22, concaveTop: true, neckWidth: 203, neckHeight: 33)
+            .path(in: rect)
+        #expect(path.contains(CGPoint(x: 209, y: 5)))          // the neck, under the notch
+        #expect(!path.contains(CGPoint(x: 30, y: 10)))         // the band beside the notch stays clear
+        #expect(!path.contains(CGPoint(x: 390, y: 10)))
+        #expect(path.contains(CGPoint(x: 30, y: 100)))         // the body below the band is full width
+        #expect(path.contains(CGPoint(x: 390, y: 100)))
+        // A neck as wide as the shape is the plain outline.
+        let plain = IslandShape(topRadius: 12, bottomRadius: 22, concaveTop: true, neckWidth: 419, neckHeight: 160)
+            .path(in: rect)
+        #expect(plain.contains(CGPoint(x: 30, y: 20)))
+    }
+
     /// For every point of a 1 pt grid across the menu bar band, `acceptsMouse` is true only inside
     /// the Island's visible shape: exactly the notch while closed.
     @Test(arguments: [defaultBuiltIn, moreSpace, largerText])
