@@ -223,7 +223,7 @@ public struct PasteboardSnapshot: Sendable, Equatable {
     /// The snapshot a pending restore will put back, and the change count of qalm's write.
     private var pending: (saved: Saved, written: Int)?
 
-    public init(pasteboard: NSPasteboard = .general, keystrokes: any KeystrokePosting,
+    public convenience init(pasteboard: NSPasteboard = .general, keystrokes: any KeystrokePosting,
                 pasteboardGuard: PasteboardGuard?, notices: (any NoticePresenting)?,
                 isTrusted: @escaping @MainActor () -> Bool = { AXIsProcessTrusted() },
                 openAccessibilitySettings: @escaping @MainActor @Sendable () -> Void = {},
