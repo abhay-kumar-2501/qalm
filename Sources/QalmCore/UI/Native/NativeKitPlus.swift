@@ -19,21 +19,8 @@ public enum NativeType {
     public static let code = Font.system(size: 12, design: .monospaced)
 }
 
-/// Spacing and sizes shared by the five panels.
-public enum NativeKitMetrics {
-    /// Command bar glass radius.
-    public static let commandBarCornerRadius: CGFloat = 24
-    /// Selected row and well radius inside lists.
-    public static let listRowCornerRadius: CGFloat = 10
-    /// Inset of lists from the panel edge (concentric with the panel radius).
-    public static let listInset: CGFloat = 6
-    public static let tileCornerRadius: CGFloat = 8
-    /// Action bar height (same as `PanelFooter`).
-    public static let actionBarHeight: CGFloat = 36
-    public static let sectionHeaderHeight: CGFloat = 24
-    /// Smallest hit target.
-    public static let minHitTarget: CGFloat = 28
-}
+/// The command bar and list metrics now live in `NativeMetrics`; this name stays as an alias.
+public typealias NativeKitMetrics = NativeMetrics
 
 /// The selection fill (spec 2.2): primary at 9 % (light) or 14 % (dark); under Increase
 /// Contrast the system selected-content colour with white text.

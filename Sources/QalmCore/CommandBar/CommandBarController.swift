@@ -32,7 +32,6 @@ import SwiftUI
     private var dwellTask: Task<Void, Never>?
     private var resizeTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
-    private var isFadingOut = false
     private var storedDetailMode: CommandDetailPaneMode = .auto
 
     public override init() {
@@ -108,11 +107,8 @@ import SwiftUI
             if let settings { storedDetailMode = settings.get(.launcherDetailPane) }
         }
         let panel = makePanelIfNeeded()
-        if isFadingOut {
-            // Invoked again during the Esc fade: stay.
-            isFadingOut = false
-            panel.alphaValue = 1
-        }
+        // Invoked again during the Esc fade: stay.
+        panel.cancelDismiss()
         let text = prefill ?? (opening ? "" : field?.stringValue ?? "")
         field?.stringValue = text
         if opening {
@@ -256,7 +252,6 @@ import SwiftUI
         model.actionPanel.close()
         model.targetAppIcon = nil
         topEdge = nil
-        isFadingOut = false
         ThumbnailLoader.shared.removeAll()
         model.forgetPreviews()
         sequence += 1
@@ -699,34 +694,20 @@ import SwiftUI
 
     /// Panel in (spec 2.4): alpha 0 → 1 in 0.12 s; content scale 0.985 → 1 from the top. The
     /// frame itself is not animated.
+    /// The fade is the shared `FloatingPanel` one; the scale is the command bar's own.
     private func animateIn(_ panel: CommandBarPanel) {
-        panel.alphaValue = 0
         model.entering = !reduceMotion
-        panel.makeKeyAndOrderFront(nil)
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = NativeMotion.panelInDuration
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            panel.animator().alphaValue = 1
-        }
+        panel.orderFrontFading()
         Task { [weak self] in
             guard let self else { return }
             withAnimation(.easeOut(duration: NativeMotion.panelInDuration)) { self.model.entering = false }
         }
     }
 
-    /// Panel out on Esc: alpha → 0 in 0.08 s, then `orderOut`.
+    /// Panel out on Esc: the shared `FloatingPanel` fade (0.08 s), then `close()` → `didClose()`.
     private func fadeOut() {
-        guard let panel, isVisible, !isFadingOut else { return }
-        isFadingOut = true
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = NativeMotion.panelOutDuration
-            panel.animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.isFadingOut else { return }
-                self.hide()
-            }
-        })
+        guard isVisible else { return }
+        panel?.dismiss()
     }
 
     enum ResizeStep: Equatable {
@@ -740,7 +721,7 @@ import SwiftUI
     }
 
     private func resizePanel() {
-        guard let panel, isVisible, !isFadingOut else { return }
+        guard let panel, isVisible, !panel.isDismissing else { return }
         resizeTask?.cancel()
         resizeTask = nil
         switch Self.resizeStep(current: panel.frame.height, target: targetHeight) {
