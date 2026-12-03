@@ -17,7 +17,7 @@ let package = Package(
         // Objective-C shim: catches the NSException that NSPredicate(fromMetadataQueryString:)
         // raises on a syntax error, which Swift cannot catch.
         .target(name: "QalmCoreObjC"),
-        .target(name: "QalmCore", dependencies: ["QalmCoreObjC"]),
+        .target(name: "QalmCore", dependencies: ["QalmCoreObjC", "QalmInferenceProtocol"]),
         .target(name: "QalmLauncher",  dependencies: ["QalmCore"]),
         .target(name: "QalmClaude",    dependencies: ["QalmCore"]),
         .target(name: "QalmWindows",   dependencies: ["QalmCore"]),
@@ -25,7 +25,7 @@ let package = Package(
         .executableTarget(name: "qalm", dependencies:
             ["QalmCore", "QalmLauncher", "QalmClaude", "QalmWindows", "QalmClipboard"]
             + v2Targets.map { .target(name: $0) }),
-        .testTarget(name: "QalmCoreTests",      dependencies: ["QalmCore"]),
+        .testTarget(name: "QalmCoreTests",      dependencies: ["QalmCore", "QalmInferenceProtocol"]),
         .testTarget(name: "QalmLauncherTests",  dependencies: ["QalmLauncher"]),
         .testTarget(name: "QalmClaudeTests",    dependencies: ["QalmClaude"]),
         .testTarget(name: "QalmWindowsTests",   dependencies: ["QalmWindows"]),
@@ -36,6 +36,17 @@ let package = Package(
         .executableTarget(name: "qalm-eval", dependencies: ["QalmCore", "QalmAutopilot", "QalmAutopilotTestKit"]),
         .testTarget(name: "QalmAutopilotEvalTests", dependencies: ["QalmCore", "QalmAutopilotTestKit"],
                     exclude: ["Tasks", "Fixtures"]),
+        // On-device inference (ONDEVICE-AGENT-PRD 4.9, OD3). llama.cpp is pinned by URL and checksum
+        // and is linked ONLY by the sandboxed XPC service `qalm-inference`; build-app.sh fails the
+        // build if the qalm app binary links it. QalmInferenceProtocol has no dependencies: the XPC
+        // protocol, the Codable messages, the request caps and the engine-agnostic request handler.
+        .binaryTarget(
+            name: "llama",
+            url: "https://github.com/ggml-org/llama.cpp/releases/download/b12939/llama-b12939-xcframework.zip",
+            checksum: "1c4054d74c44ab9749efe86671a3b61c8cf15507ea21a3c57071fd97e8b106f5"),
+        .target(name: "QalmInferenceProtocol"),
+        .executableTarget(name: "qalm-inference", dependencies: ["llama", "QalmInferenceProtocol"],
+                          linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@loader_path/../Frameworks"])]),
     ]
     + v2Targets.map { .target(name: $0, dependencies: ["QalmCore"]) }
     + v2Targets.map { .testTarget(name: "\($0)Tests", dependencies: [.target(name: $0)]) },

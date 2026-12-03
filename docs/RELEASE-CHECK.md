@@ -1,5 +1,21 @@
 # qalm release check
 
+## Inference service: signing and checks (OD3)
+
+`qalm.app/Contents/XPCServices/QalmInference.xpc` is the sandboxed on-device inference service (ONDEVICE-AGENT-PRD 4.9), with `llama.framework` (llama.cpp b12939, pinned by URL and SHA-256 in `Package.swift`) in its own `Contents/Frameworks`. The qalm binary never links llama. `scripts/build-app.sh` signs inside-out (framework, service, app) and fails the build unless:
+
+- the service's entitlements are exactly `{com.apple.security.app-sandbox: true}` (`scripts/qalm-inference.entitlements`): no network, file, Apple-event, `get-task-allow` or `cs.*` key;
+- `otool -L` on the qalm binary shows no llama;
+- `nm -u` on the service binary and on `llama.framework` shows no `_socket`, `_connect` or `_getaddrinfo`, and neither links CFNetwork, Network.framework or libcurl.
+
+Check by hand: `codesign -d --entitlements - build/qalm.app/Contents/XPCServices/QalmInference.xpc` must print only `com.apple.security.app-sandbox` = true, and `codesign --verify --deep --strict build/qalm.app` must pass.
+
+**Hardened runtime.** Ad-hoc (CI) and self-signed ("qalm Local Signing") identities have no Team ID. Under the hardened runtime, library validation makes dyld refuse a framework whose Team ID differs from the process's, so the service would die at launch (OD0 spike, G1). For those identities the service and `llama.framework` are signed **without** the hardened runtime; the App Sandbox, which is what confines the service, does not need it. The app itself always has the hardened runtime.
+
+**Developer ID path** (for notarised releases; not yet verified, as there is no Developer ID certificate): set `QALM_SIGN_IDENTITY` to the "Developer ID Application: … (TEAMID)" identity. `build-app.sh` sees the Team ID and signs framework, service and app all with `--options runtime`, a secure timestamp and the same Team ID, so library validation passes, then checks that the service carries the runtime flag. Notarise the whole `qalm.app`. Never add `cs.disable-library-validation`, `cs.allow-jit` or `cs.allow-unsigned-executable-memory` (PRD 7.3).
+
+**Sandbox container.** The service's first launch creates `~/Library/Containers/dev.qalm.qalm.inference` (about 12 s once; later launches take about 0.3 s). macOS protects the folder; remove it in Finder (see [Uninstall](#uninstall)).
+
 ## v2 release check (2026-12-01)
 
 Coexistence check ("does qalm play nicely with macOS") before the v2 release. Target Mac: MacBook Air M4, macOS 26.5.2 (25F84), Swift 6.2.3, Command Line Tools only, on AC power (battery 100%, charged). The app had never been installed on this Mac: no `~/Library/Application Support/qalm`, no Keychain item, no `dev.qalm.qalm` preferences before the run.
@@ -31,6 +47,7 @@ Code: PR #17 (`feat/v2-integration-followups`). The full run was on `06c0ad6`. A
 5. Move `~/Library/Application Support/qalm` to the Trash. It holds settings, clipboard history, sensor quarantine, snippets, layouts, automations, scripts and Autopilot logs.
 6. `defaults delete dev.qalm.qalm`. qalm writes no `UserDefaults`, so this normally reports that the domain does not exist. It is harmless and covers any future build.
 7. `tccutil reset All dev.qalm.qalm` removes qalm's privacy-list entries (see note A). They grant nothing once the app is gone.
+   If the on-device inference service ever ran, also move `~/Library/Containers/dev.qalm.qalm.inference` to the Trash in Finder (macOS refuses `rm` on container folders).
 8. Check: `security find-generic-password -s dev.qalm.qalm` reports not found, `pgrep -x qalm` prints nothing, and `find ~/Library -maxdepth 3 -iname '*qalm*' -not -path '*/Claude/*'` prints nothing.
 
 ## v1 integration run (2026-11-30)

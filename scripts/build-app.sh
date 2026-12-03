@@ -1,7 +1,9 @@
 #!/bin/sh
 # Builds build/qalm.app from the SwiftPM executable (spec section 8).
 #
-#   scripts/build-app.sh              build and sign build/qalm.app (hardened runtime, scripts/qalm.entitlements)
+#   scripts/build-app.sh              build and sign build/qalm.app (hardened runtime, scripts/qalm.entitlements),
+#                                     with the sandboxed inference service embedded at
+#                                     Contents/XPCServices/QalmInference.xpc (scripts/qalm-inference.entitlements)
 #   scripts/build-app.sh --install    also copy it to /Applications (quits a running copy first)
 #
 # Environment:
@@ -20,7 +22,7 @@ INSTALL=0
 for arg in "$@"; do
   case "$arg" in
     --install) INSTALL=1 ;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) echo "Unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
@@ -37,8 +39,13 @@ FLAGS="${QALM_SWIFT_FLAGS--Xswiftc -warnings-as-errors}"
 # shellcheck disable=SC2086
 swift build -c release --arch arm64 $FLAGS
 # shellcheck disable=SC2086
-BIN="$(swift build -c release --arch arm64 $FLAGS --show-bin-path)/qalm"
+BIN_DIR="$(swift build -c release --arch arm64 $FLAGS --show-bin-path)"
+BIN="$BIN_DIR/qalm"
 [ -x "$BIN" ] || { echo "Build product not found: $BIN" >&2; exit 1; }
+SVC_BIN="$BIN_DIR/qalm-inference"
+LLAMA_SRC="$BIN_DIR/llama.framework"
+[ -x "$SVC_BIN" ] || { echo "Build product not found: $SVC_BIN" >&2; exit 1; }
+[ -d "$LLAMA_SRC" ] || { echo "llama.framework not found next to the build products: $LLAMA_SRC" >&2; exit 1; }
 
 echo "Assembling $APP"
 rm -rf "$APP"
@@ -81,6 +88,44 @@ cat > "$APP/Contents/Info.plist" <<EOF
 EOF
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
+# On-device inference service (ONDEVICE-AGENT-PRD 4.9). llama.framework lives inside the service
+# only: the qalm binary never links llama (checked after signing).
+XPC="$APP/Contents/XPCServices/QalmInference.xpc"
+LLAMA_FW="$XPC/Contents/Frameworks/llama.framework"
+echo "Embedding the inference service: $XPC"
+mkdir -p "$XPC/Contents/MacOS" "$XPC/Contents/Frameworks"
+cp "$SVC_BIN" "$XPC/Contents/MacOS/qalm-inference"
+strip -x "$XPC/Contents/MacOS/qalm-inference"
+ditto "$LLAMA_SRC" "$LLAMA_FW"
+# arm64 only and no local symbols (28 MB -> about 13 MB); headers and module map are build-time only.
+LLAMA_BIN="$LLAMA_FW/Versions/A/llama"
+[ -f "$LLAMA_BIN" ] || { echo "Unexpected llama.framework layout (no Versions/A/llama)" >&2; exit 1; }
+if [ "$(lipo -archs "$LLAMA_BIN")" != "arm64" ]; then
+  lipo "$LLAMA_BIN" -thin arm64 -output "$LLAMA_BIN.arm64"
+  mv "$LLAMA_BIN.arm64" "$LLAMA_BIN"
+fi
+strip -x "$LLAMA_BIN"
+rm -rf "$LLAMA_FW/Headers" "$LLAMA_FW/Modules" "$LLAMA_FW/Versions/A/Headers" "$LLAMA_FW/Versions/A/Modules"
+
+cat > "$XPC/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>dev.qalm.qalm.inference</string>
+  <key>CFBundleName</key><string>QalmInference</string>
+  <key>CFBundleExecutable</key><string>qalm-inference</string>
+  <key>CFBundlePackageType</key><string>XPC!</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$BUILD</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>XPCService</key><dict><key>ServiceType</key><string>Application</string></dict>
+</dict>
+</plist>
+EOF
+plutil -lint "$XPC/Contents/Info.plist" >/dev/null
+
 LOCAL_IDENTITY_NAME="qalm Local Signing"
 if [ -n "${QALM_SIGN_IDENTITY:-}" ]; then
   IDENTITY="$QALM_SIGN_IDENTITY"; IDENTITY_SOURCE="QALM_SIGN_IDENTITY"
@@ -109,6 +154,34 @@ case "$IDENTITY" in
   *) security find-identity -p codesigning 2>/dev/null | grep -F "$IDENTITY" \
        | grep -q '"Developer ID Application' && TIMESTAMP="--timestamp" ;;
 esac
+
+# Sign inside-out: llama.framework, then the service, then the app (whose seal covers both).
+#
+# Hardened runtime on the service and its framework (OD0 spike, gotcha G1): under the hardened
+# runtime, library validation makes dyld refuse a framework whose Team ID differs from the
+# process's. Ad-hoc and self-signed ("qalm Local Signing") signatures have no Team ID, so the
+# service would die at launch. Without a Team ID both are therefore signed WITHOUT the runtime. The
+# App Sandbox, which is what confines the service (no network, no files beyond the passed handle),
+# does not need it. Developer ID path: the identity carries a Team ID, so framework, service and
+# app all get --options runtime and the same Team ID, library validation passes, and notarization
+# accepts the bundle (docs/RELEASE-CHECK.md). Never cs.disable-library-validation (PRD 7.3).
+SVC_ENTITLEMENTS="$ROOT/scripts/qalm-inference.entitlements"
+plutil -lint "$SVC_ENTITLEMENTS" >/dev/null
+SVC_RUNTIME=""
+SVC_RUNTIME_NOTE="no hardened runtime: the identity has no Team ID"
+case "$IDENTITY" in
+  -) ;;
+  *) if security find-identity -p codesigning 2>/dev/null | grep -F "$IDENTITY" | grep -Eq '\([A-Z0-9]{10}\)"'; then
+       SVC_RUNTIME="--options runtime"; SVC_RUNTIME_NOTE="hardened runtime: Team ID identity"
+     fi ;;
+esac
+echo "Signing the inference service ($SVC_RUNTIME_NOTE)"
+# shellcheck disable=SC2086
+codesign --force --sign "$IDENTITY" $SVC_RUNTIME "$TIMESTAMP" "$LLAMA_FW"
+# shellcheck disable=SC2086
+codesign --force --sign "$IDENTITY" --identifier dev.qalm.qalm.inference $SVC_RUNTIME \
+  --entitlements "$SVC_ENTITLEMENTS" "$TIMESTAMP" "$XPC"
+
 echo "Signing (identity: $IDENTITY [$IDENTITY_SOURCE], hardened runtime)"
 codesign --force --sign "$IDENTITY" --identifier dev.qalm.qalm \
   --options runtime --entitlements "$ENTITLEMENTS" "$TIMESTAMP" "$APP"
@@ -129,6 +202,31 @@ for forbidden in com.apple.security.get-task-allow \
 done
 echo "$SIGNED_ENTITLEMENTS" | grep -q com.apple.security.automation.apple-events \
   || { echo "Signature is missing the entitlements from $ENTITLEMENTS" >&2; exit 1; }
+
+# The inference service (PRD 4.9, 4.10). Its entitlements must be EXACTLY {app-sandbox: true}: no
+# network, file, Apple-event, get-task-allow or cs.* key. Compared as normalised JSON.
+SVC_ENT_FILE="$(mktemp)"
+codesign -d --entitlements - --xml "$XPC" > "$SVC_ENT_FILE" 2>/dev/null || true
+SVC_ENT_JSON="$(plutil -convert json -o - "$SVC_ENT_FILE" 2>/dev/null || echo unreadable)"
+rm -f "$SVC_ENT_FILE"
+[ "$SVC_ENT_JSON" = '{"com.apple.security.app-sandbox":true}' ] \
+  || { echo "Inference service entitlements must be exactly {app-sandbox: true}, got: $SVC_ENT_JSON" >&2; exit 1; }
+if [ -n "$SVC_RUNTIME" ]; then
+  codesign -dv "$XPC" 2>&1 | grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' \
+    || { echo "Inference service lacks the hardened runtime under a Team ID identity" >&2; exit 1; }
+fi
+# The app never links llama.
+if otool -L "$APP/Contents/MacOS/qalm" | grep -qi llama; then
+  echo "The qalm app binary links llama; only the inference service may" >&2; exit 1
+fi
+# No socket or resolver symbols, and no networking library, in the service or llama.framework.
+for bin in "$XPC/Contents/MacOS/qalm-inference" "$LLAMA_BIN"; do
+  NET_SYMBOLS="$(nm -u "$bin" | grep -Ex '_(socket|connect|getaddrinfo)' || true)"
+  [ -z "$NET_SYMBOLS" ] || { echo "$bin imports network symbols:" >&2; echo "$NET_SYMBOLS" >&2; exit 1; }
+  if otool -L "$bin" | grep -Eq 'CFNetwork\.framework|/Network\.framework|libcurl'; then
+    echo "$bin links a networking library:" >&2; otool -L "$bin" >&2; exit 1
+  fi
+done
 
 echo "Checking isolation rules..."
 "$ROOT/scripts/check-isolation.sh"

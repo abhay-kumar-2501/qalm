@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements for qalm.app/Contents/XPCServices/QalmInference.xpc, the on-device inference service
+  (ONDEVICE-AGENT-PRD 4.9). App Sandbox and NOTHING else: no network.client/server, no files.*, no
+  automation, no personal-information keys, no get-task-allow, no cs.* exceptions. The model weights
+  arrive as a file handle the app opened. scripts/build-app.sh fails the build unless the signed
+  service carries exactly this one key.
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.app-sandbox</key><true/>
+</dict>
+</plist>
