@@ -13,19 +13,37 @@ import Carbon
 /// Carbon `RegisterEventHotKey` on the application event target with `kEventHotKeyExclusive`,
 /// and one `InstallEventHandler` for `kEventClassKeyboard / kEventHotKeyPressed`.
 /// No event taps, no global monitors.
+///
+/// The handler's userData is a retained box (holding only a weak reference back to the registrar),
+/// kept alive for exactly as long as the handler is installed. `teardown()` and `deinit` remove the
+/// handler and every hotkey, then release the box, so Carbon can never call into a freed registrar.
 @MainActor public final class CarbonHotkeyRegistrar: HotkeyRegistrar {
+    private final class Box: @unchecked Sendable {
+        weak var registrar: CarbonHotkeyRegistrar?
+        init(_ registrar: CarbonHotkeyRegistrar) { self.registrar = registrar }
+    }
+
     public var onPressed: (@MainActor (UInt32) -> Void)?
     private var refs: [UInt32: EventHotKeyRef] = [:]
     private var handlerRef: EventHandlerRef?
+    private var box: Unmanaged<Box>?
     /// 'QALM'
     private nonisolated static let signature: OSType = 0x5141_4C4D
 
+    /// Internal for tests: whether the Carbon event handler is currently installed.
+    var hasHandler: Bool { handlerRef != nil }
+    /// Internal for tests: how many hotkeys are registered.
+    var registeredCount: Int { refs.count }
+
     public init() {}
+
+    isolated deinit { teardown() }
 
     private func installHandlerIfNeeded() {
         guard handlerRef == nil else { return }
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let context = Unmanaged.passUnretained(self).toOpaque()
+        let box = Unmanaged.passRetained(Box(self))
+        var ref: EventHandlerRef?
         let status = InstallEventHandler(GetApplicationEventTarget(), { _, event, userData -> OSStatus in
             guard let event, let userData else { return OSStatus(eventNotHandledErr) }
             var hotKeyID = EventHotKeyID()
@@ -38,12 +56,27 @@ import Carbon
             let id = hotKeyID.id
             // Carbon delivers application-target events on the main thread.
             MainActor.assumeIsolated {
-                let registrar = Unmanaged<CarbonHotkeyRegistrar>.fromOpaque(userData).takeUnretainedValue()
-                registrar.onPressed?(id)
+                Unmanaged<Box>.fromOpaque(userData).takeUnretainedValue().registrar?.onPressed?(id)
             }
             return noErr
-        }, 1, &spec, context, &handlerRef)
-        if status != noErr { handlerRef = nil }
+        }, 1, &spec, box.toOpaque(), &ref)
+        if status == noErr, let ref {
+            handlerRef = ref
+            self.box = box
+        } else {
+            box.release()
+        }
+    }
+
+    /// Removes every hotkey and the event handler, then releases the handler's context.
+    /// Safe to call repeatedly; the next `register` installs a fresh handler.
+    func teardown() {
+        for ref in refs.values { UnregisterEventHotKey(ref) }
+        refs.removeAll()
+        if let handlerRef { RemoveEventHandler(handlerRef) }
+        handlerRef = nil
+        box?.release()
+        box = nil
     }
 
     public func register(_ combo: KeyCombo, id: UInt32) -> Int32 {
