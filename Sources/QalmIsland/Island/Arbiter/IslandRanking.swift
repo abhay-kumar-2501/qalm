@@ -63,9 +63,8 @@ enum IslandRanking {
         Row("audio.micMute", 2),
         Row("privacy.mic", 3),
         Row("privacy.camera", 3),
-        // Rank 4 is `media.nowPlaying`, cut from v2.0 (open point 4): nothing posts it and the
-        // Island has no Apple-event code. The slot stays so the numbers match the spec.
-        Row("media.nowPlaying", 4),
+        // Rank 4 (`media.nowPlaying` in the spec) is left empty: the media player playing sound
+        // ranks below timers and Claude/tasks, at 9 (row below).
         Row("timer.running", 5),
         Row("stopwatch.running", 5),
         Row("autopilot.running", 6),
@@ -76,6 +75,10 @@ enum IslandRanking {
         Row("clipboard.captured", 7),
         Row("windows.snapped", 8),
         Row("bluetooth.connected", 9),
+        // `media.nowPlaying.<bundle id>` (IslandMediaSource; no track names, no Apple events or
+        // MediaRemote, open point 4): ongoing, below timers (5) and Claude/tasks (6), above
+        // calendar and Focus, and never quieted in Focus (ranks 7 and 8 are).
+        Row("media.nowPlaying", 9),
         Row("calendar.next", 10),
         Row("calendar.soon", 10),
         Row("focus.active", 11),
@@ -102,7 +105,7 @@ enum IslandRanking {
         case .power: 1
         case .audio, .brightness: 2
         case .privacy: 3
-        case .nowPlaying: 4
+        case .nowPlaying: 9
         case .timer: 5
         case .claude, .autopilot, .automation: 6
         case .clipboard, .capture: 7

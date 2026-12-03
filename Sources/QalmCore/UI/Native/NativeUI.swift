@@ -7,6 +7,7 @@ import SwiftUI
 // light, dark, Increase Contrast and the accent colour setting all follow the system.
 
 /// Shared numbers for native surfaces. Standard values only; no custom palette.
+/// (`NativeKitMetrics` is an alias of this enum.)
 public enum NativeMetrics {
     /// Corner radius of floating panels and the command bar (Liquid Glass on macOS 26).
     public static let panelCornerRadius: CGFloat = 16
@@ -18,6 +19,20 @@ public enum NativeMetrics {
     public static let padding: CGFloat = 12
     /// Gap between cards.
     public static let spacing: CGFloat = 10
+
+    // Command bar and lists (design spec 2.1–2.3).
+    /// Command bar glass radius.
+    public static let commandBarCornerRadius: CGFloat = 24
+    /// Selected row and well radius inside lists.
+    public static let listRowCornerRadius: CGFloat = 10
+    /// Inset of lists from the panel edge (concentric with the panel radius).
+    public static let listInset: CGFloat = 6
+    public static let tileCornerRadius: CGFloat = 8
+    /// Action bar height (same as `PanelFooter`).
+    public static let actionBarHeight: CGFloat = 36
+    public static let sectionHeaderHeight: CGFloat = 24
+    /// Smallest hit target.
+    public static let minHitTarget: CGFloat = 28
 }
 
 // MARK: - Colours by role
@@ -224,46 +239,117 @@ public struct PanelFooter: View {
     }
 }
 
+/// The standard close control for a panel header: a small secondary ✕ that highlights on
+/// hover, with a 28 pt hit target. Esc and ⌘W do the same. Without an `action` it closes the
+/// window it is in the way the user closes it (`performClose`, which fades a `FloatingPanel` out
+/// and hands focus back).
+public struct PanelCloseButton: View {
+    private let action: (() -> Void)?
+    @State private var hovering = false
+    @State private var host = HostWindow()
+
+    public init(action: (() -> Void)? = nil) {
+        self.action = action
+    }
+
+    public var body: some View {
+        Button {
+            if let action { action() } else { host.window?.performClose(nil) }
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(hovering ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                .frame(width: 22, height: 22)
+                .background(hovering ? AnyShapeStyle(.quaternary) : AnyShapeStyle(Color.clear), in: Circle())
+                .frame(width: NativeMetrics.minHitTarget, height: NativeMetrics.minHitTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .background(HostWindowReader(host: host))
+        .help("Close (Esc)")
+        .accessibilityLabel("Close")
+    }
+}
+
+/// The window a SwiftUI view is in (weak), for controls that act on their own window.
+@MainActor final class HostWindow {
+    weak var window: NSWindow?
+}
+
+private struct HostWindowReader: NSViewRepresentable {
+    let host: HostWindow
+
+    func makeNSView(context: Context) -> ReaderView {
+        let view = ReaderView()
+        view.host = host
+        return view
+    }
+
+    func updateNSView(_ view: ReaderView, context: Context) {
+        view.host = host
+        host.window = view.window
+    }
+
+    final class ReaderView: NSView {
+        var host: HostWindow?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            host?.window = window
+        }
+    }
+}
+
 /// The root of a floating panel: an optional header (title in `.headline`, a status badge,
-/// trailing captions), the content and an optional footer. The window draws the glass.
+/// trailing captions, and a close button when `onClose` is set), the content and an optional
+/// footer. The window draws the glass.
 public struct NativePanel<Content: View>: View {
     public var title: String?
     public var badge: PanelBadge?
     public var captions: [String]
     public var footer: PanelFooter?
+    /// Shows a ✕ at the trailing end of the header that calls this.
+    public var onClose: (() -> Void)?
     private let content: Content
 
     public init(title: String? = nil, badge: PanelBadge? = nil, captions: [String] = [],
-                footer: PanelFooter? = nil, @ViewBuilder content: () -> Content) {
+                footer: PanelFooter? = nil, onClose: (() -> Void)? = nil,
+                @ViewBuilder content: () -> Content) {
         self.title = title
         self.badge = badge
         self.captions = captions
         self.footer = footer
+        self.onClose = onClose
         self.content = content()
     }
 
     public var body: some View {
         VStack(spacing: 0) {
-            if let title {
+            if title != nil || onClose != nil {
                 HStack(spacing: 8) {
-                    Text(title)
-                        .font(.headline)
-                        .lineLimit(1)
-                    if let badge { StatusBadge(badge.text, state: badge.state) }
-                    Spacer(minLength: 8)
-                    ForEach(Array(captions.enumerated()), id: \.offset) { _, caption in
-                        Text(caption)
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    HStack(spacing: 8) {
+                        if let title {
+                            Text(title)
+                                .font(.headline)
+                                .lineLimit(1)
+                        }
+                        if let badge { StatusBadge(badge.text, state: badge.state) }
+                        Spacer(minLength: 8)
+                        ForEach(Array(captions.enumerated()), id: \.offset) { _, caption in
+                            Text(caption)
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isHeader)
+                    if let onClose { PanelCloseButton(action: onClose) }
                 }
                 .padding(.horizontal, NativeMetrics.padding + 4)
                 .padding(.top, NativeMetrics.padding)
                 .padding(.bottom, 8)
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isHeader)
             }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -282,15 +368,13 @@ public extension View {
                         in: RoundedRectangle(cornerRadius: NativeMetrics.cardCornerRadius, style: .continuous))
     }
 
-    /// Row treatment for custom lists in panels: padding, and the accent-tinted selection
-    /// background at the row radius.
+    /// Row treatment for custom lists in panels: padding, and the shared selection fill
+    /// (`nativeSelection`), so every list in qalm selects the same way.
     func nativeRow(selected: Bool) -> some View {
         self.padding(.horizontal, 10)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? AnyShapeStyle(Color.accentColor.opacity(0.2)) : AnyShapeStyle(Color.clear),
-                        in: RoundedRectangle(cornerRadius: NativeMetrics.rowCornerRadius, style: .continuous))
-            .accessibilityAddTraits(selected ? .isSelected : [])
+            .nativeSelection(selected)
     }
 
     /// Liquid Glass on macOS 26 at the given radius; the regular material before.

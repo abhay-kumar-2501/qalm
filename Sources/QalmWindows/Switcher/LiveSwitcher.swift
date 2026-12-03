@@ -48,6 +48,7 @@ import ApplicationServices
         var order: Int
         var isOnScreen: Bool
         var windowNumber: UInt32?
+        var isAppHidden = false
     }
 
     func enumerate() -> [(row: SwitcherRow, window: any SwitchableWindow)] {
@@ -59,7 +60,8 @@ import ApplicationServices
                                   appName: record.appName, isMinimized: record.isMinimized,
                                   isOnScreen: item.isOnScreen, frame: record.frame,
                                   screenIndex: record.frame.flatMap { MiniScreenBuilder.screenIndex(for: $0, screens: screens) },
-                                  windowNumber: item.windowNumber, bundlePath: item.bundlePath)
+                                  windowNumber: item.windowNumber, bundlePath: item.bundlePath,
+                                  isAppHidden: item.isAppHidden)
             return (row, item.handle)
         }
     }
@@ -69,7 +71,8 @@ import ApplicationServices
         collect().compactMap { item in
             guard let bundleID = item.bundleID else { return nil }
             let info = LayoutWindowInfo(bundleID: bundleID, order: item.order, frame: item.record.frame,
-                                        isOnScreen: item.isOnScreen, isMinimized: item.record.isMinimized)
+                                        isOnScreen: item.isOnScreen, isMinimized: item.record.isMinimized,
+                                        title: item.record.title, windowNumber: item.windowNumber.map(Int.init))
             let window = AXWindow(element: item.handle.element, pid: item.handle.pid, app: item.handle.app)
             return (info, window)
         }
@@ -98,7 +101,7 @@ import ApplicationServices
                 collected.append(Collected(record: record,
                                            handle: AXSwitchableWindow(element: window, pid: pid, app: app),
                                            bundleID: running.bundleIdentifier, bundlePath: running.bundleURL?.path,
-                                           order: order, isOnScreen: false))
+                                           order: order, isOnScreen: false, isAppHidden: running.isHidden))
                 order += 1
             }
         }

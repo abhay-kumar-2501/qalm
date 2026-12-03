@@ -212,15 +212,22 @@ struct IslandGeometry: Sendable, Equatable {
     }
 
     /// Height of the expanded shape for what it shows, `expandedMinHeight` to `expandedMaxHeight`.
+    /// `subtitleLines`: lines a wrapped notice message takes (1 for a plain subtitle).
     static func expandedHeight(notchHeight: CGFloat, subtitle: Bool, bar: Bool, actions: Bool,
-                               extraLine: Bool = false) -> CGFloat {
+                               extraLine: Bool = false, subtitleLines: Int = 1) -> CGFloat {
         typealias C = IslandConstants
         var height = notchHeight + C.expandedGap + C.expandedHeaderHeight
-        if subtitle { height += C.expandedSubtitleHeight }
+        if subtitle { height += C.expandedSubtitleHeight * CGFloat(min(max(subtitleLines, 1), C.maxMessageLines)) }
         if extraLine { height += C.expandedGap + C.expandedSubtitleHeight }
         if bar { height += C.expandedGap + C.expandedBarHeight }
         if actions { height += C.expandedGap + C.expandedActionsHeight }
         height += C.expandedPadding
         return min(max(height.rounded(.up), C.expandedMinHeight), C.expandedMaxHeight)
+    }
+
+    /// Width a notice's message wraps in: the expanded shape less its insets, the symbol and gaps.
+    static func messageWidth(shapeWidth: CGFloat) -> CGFloat {
+        typealias C = IslandConstants
+        return max(80, shapeWidth - 2 * (C.openTopRadius + C.expandedPadding) - 32 - 10)
     }
 }

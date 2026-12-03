@@ -154,6 +154,32 @@ struct ScenarioChangeTool: AutopilotTool {
     }
 }
 
+/// `files_append`: appends a line to `path` (the effect, counted on disk). Declared idempotent, so a
+/// transient failure is retried. With a gate, its first run waits for it, then lands its line but
+/// reports a timeout.
+struct FlakyAppendTool: AutopilotTool {
+    let name = "files_append"
+    let description = "Append a line."
+    let inputSchema: JSON = ["type": "object", "properties": [:], "required": [], "additionalProperties": false]
+    let tier = AutopilotTier.directAPI
+    let effect = ToolEffect.localReversible
+    let idempotency = ToolIdempotency.idempotent
+    let gate: Latch?
+    let runs = MoveCounter()
+    let changes = Listeners()
+
+    func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput {
+        guard let path = input["path"]?.stringValue else { return .error("no path") }
+        runs.add("run")
+        changes.signal()
+        let flaky = gate != nil && runs.counts["run"] == 1
+        if flaky { await gate?.wait() }
+        let text = ((try? String(contentsOfFile: path, encoding: .utf8)) ?? "") + "line\n"
+        try? text.write(toFile: path, atomically: true, encoding: .utf8)
+        return flaky ? .error("The disk timed out.") : AutopilotToolOutput(content: "appended")
+    }
+}
+
 /// A model that re-observes the disk like a real actor: the planner returns the scenario's plan;
 /// each step's first turn makes the call for whatever is still left, the next turn ends the step.
 final class ScenarioModel: AutopilotModel {
@@ -635,6 +661,59 @@ func makeScenarioHarness(_ scenario: ResumeScenario, dir: TempDir, probe: (@Send
         let brief = model.actRequests.first { ScenarioModel.stepID($0) == 2 }?.messages.first?["content"]?.stringValue ?? ""
         #expect(brief.contains("was run again"))
         #expect(maker.made.counts.count == 3 && maker.made.counts.values.allSatisfy { $0 == 1 })
+    }
+
+    /// The retry's not-run exit: the first attempt landed its line but reported a timeout, and
+    /// during the back-off another task took the call's folder, so the retry did not run. The call
+    /// did run: its intent is settled with its result, and a crash right after that exit (the disk
+    /// copied when the result reaches the actor, before the step's next checkpoint) followed by a
+    /// resume runs the effect exactly once.
+    @Test func aCrashAfterTheRetrysNotRunExitRunsTheEffectOnce() async throws {
+        let dir = TempDir()
+        let root = dir.folder("Root"), tasks = dir.folder("tasks")
+        let recorder = CrashRecorder(base: dir.url.appendingPathComponent("crashes"), sources: [tasks, root])
+        let target = root.appendingPathComponent("log.txt")
+        func make(_ gate: Latch?) -> (Harness, FlakyAppendTool) {
+            let tool = FlakyAppendTool(gate: gate)
+            let model = ScenarioModel(plan: Turns.planTurn(folders: [root.path]),
+                                      call: { _ in
+                                          FileManager.default.fileExists(atPath: target.path) ? nil : ("files_append", ["path": .string(target.path)])
+                                      },
+                                      outputs: { _, text in
+                                          if text.contains("Not run") { recorder.probe("retry.notRun") }
+                                          return [:]
+                                      })
+            let h = Harness(model: TestModel([]), tools: [tool], dir: dir, models: model)
+            tool.changes.add(h.changes)
+            return (h, tool)
+        }
+
+        let gate = Latch()
+        let (h1, first) = make(gate)
+        let id = await h1.startApproved("log a line")
+        await h1.until("first attempt running") { first.runs.counts["run"] == 1 }
+        // Another task asks for the folder; it gets it when the call's leases go back for the back-off.
+        let other = TaskID(), wants: [ResourceKey: LeaseMode] = [.folder(target.path): .exclusive]
+        let taken = h1.engine.locks.tryAcquire(wants, for: other)
+        #expect(taken == .busy(.folder(target.path)), "the call holds its folder while it runs")
+        h1.engine.locks.enqueue(wants, for: other)
+        gate.open()
+        await h1.until("the retry waits for the folder") { h1.state(id) == .waiting(.resourceBusy) }
+        for waiter in h1.engine.locks.release(other) { h1.engine.parked.removeValue(forKey: waiter)?.resume(returning: true) }
+        await drive(h1, id, "first run finished")
+        #expect(h1.logTypes(id).contains("late_lease") && first.runs.counts["run"] == 1, "the retry was not run")
+
+        let crash = try #require(recorder.snapshots.first)
+        try recorder.restore(crash.dir)
+        #expect(AuditStore(root: tasks).loadIntent(id) == nil, "the intent records that the call ran")
+        #expect(try String(contentsOf: target, encoding: .utf8) == "line\n")
+        let (h, again) = make(nil)
+        #expect(await h.engine.restoreInterrupted() == [id])
+        h.engine.resumeInterrupted(id)
+        await drive(h, id, "resumed and finished")
+        #expect(h.state(id) == .done(.succeeded), "\(h.snapshot(id)?.summary ?? "")")
+        #expect(!h.logTypes(id).contains("resume_rerun") && again.runs.counts.isEmpty, "the call that ran is not run again")
+        #expect(try String(contentsOf: target, encoding: .utf8) == "line\n", "the effect landed exactly once")
     }
 
     @Test func interactiveTasksNeverResumeByThemselvesAndAQuitOffersResume() async {

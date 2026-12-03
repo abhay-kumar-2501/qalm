@@ -46,6 +46,18 @@ enum SnapRefusal: Equatable, Sendable {
     case singleDisplay
     /// `windows.restore` on a window qalm has not snapped, or whose restore frame was used.
     case noRestoreFrame
+
+    /// What to tell the user: a plain sentence and, where there is one, the next step.
+    var message: String {
+        switch self {
+        case .noFocusedWindow: "There is no window to move. Click a window first."
+        case .fullScreen: "Full-screen windows can't be moved. Leave full screen first."
+        case .notSettable: "This window can't be resized."
+        case .noScreen: "qalm can't tell which display this window is on."
+        case .singleDisplay: "There is only one display to move this window to."
+        case .noRestoreFrame: "qalm hasn't moved this window, so there is nothing to restore."
+        }
+    }
 }
 
 enum SnapOutcome: Equatable, Sendable {

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import QalmCore
@@ -32,6 +33,7 @@ import QalmCore
     private(set) var rows: [Row] = []
     private var tokens: [ObservationToken] = []
     private var catalogToken: ObservationToken?
+    private var activeToken: ObservationToken?
     @ObservationIgnored private weak var observedHub: LiveSensorHub?
 
     init(settings: any SettingsStoring, permissions: (any PermissionChecking)?,
@@ -42,6 +44,10 @@ import QalmCore
         for key in [SettingKey<Bool>.featureEnabled(.sensors), SettingKey<Bool>.sensorsUndocumented,
                     SettingKey<Bool>.sensorsShowWiFiName, SettingKey<Bool>.sensorsAllBluetoothDevices] {
             tokens.append(settings.observe(key) { [weak self] _ in self?.refresh() })
+        }
+        // A grant made in System Settings shows up when the user comes back; no polling.
+        activeToken = NotificationObserving.onMain(NSApplication.didBecomeActiveNotification) { [weak self] in
+            self?.refresh()
         }
         refresh()
     }
@@ -79,12 +85,15 @@ import QalmCore
         }
     }
 
-    var locationGranted: Bool { permissions?.status(.location) == .granted }
+    // Location status as of the last `refresh` (so SwiftUI tracks it); refreshed when the user comes
+    // back from System Settings.
+    private(set) var locationStatusMirror: PermissionStatus = .notDetermined
 
-    /// "All Bluetooth devices" needs `NSBluetoothAlwaysUsageDescription` in the bundle: without it
-    /// macOS kills the process on the first IOBluetooth call (SENSORS.md 9). The IOBluetooth path is
-    /// not shipped in v2.0 (open point 7), so the switch is shown but cannot be turned on yet.
-    var bluetoothPathAvailable: Bool { false }
+    var locationGranted: Bool { locationStatusMirror == .granted }
+    /// macOS will not ask again: the only way to allow it is System Settings.
+    var locationDenied: Bool { locationStatusMirror == .denied }
+
+    func openLocationSettings() { permissions?.openSystemSettings(for: .location) }
 
     // MARK: Rows
 
@@ -92,6 +101,7 @@ import QalmCore
         sensorsOnMirror = settings.get(.featureEnabled(.sensors))
         undocumentedMirror = settings.get(SettingKey<Bool>.sensorsUndocumented)
         wifiNameMirror = settings.get(SettingKey<Bool>.sensorsShowWiFiName)
+        locationStatusMirror = permissions?.status(.location) ?? .notDetermined
         let hub = hubProvider()
         if hub !== observedHub {
             observedHub = hub

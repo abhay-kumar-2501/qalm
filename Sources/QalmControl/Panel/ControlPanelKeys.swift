@@ -9,11 +9,9 @@ enum ControlPanelKey: Equatable, Sendable {
     case adjust(Int)
     /// Space or Return: toggle or press the focused control.
     case activate
-    /// 1…9: pick the nth output device (0-based).
-    case pickOutput(Int)
-    case mute, micMute, keepAwake, darkMode, lock
     case close
-    /// Any other letter: close and open the command bar with it.
+    /// Any letter: close and open the command bar with it (letters only ever search; an action
+    /// needs ↩ or Space on a focused row).
     case handOff(String)
 }
 
@@ -41,15 +39,7 @@ enum ControlPanelKeyMap {
         default: break
         }
         guard input.characters.count == 1, let scalar = input.characters.unicodeScalars.first else { return nil }
-        if !input.shift, let digit = Int(input.characters), (1...9).contains(digit) { return .pickOutput(digit - 1) }
-        guard CharacterSet.letters.contains(scalar) else { return nil }
-        let lower = input.characters.lowercased()
-        switch lower {
-        case "m": return input.shift ? .micMute : .mute
-        case "a" where !input.shift: return .keepAwake
-        case "d" where !input.shift: return .darkMode
-        case "l" where !input.shift: return .lock
-        default: return .handOff(input.characters)
-        }
+        guard CharacterSet.letters.contains(scalar) || CharacterSet.decimalDigits.contains(scalar) else { return nil }
+        return .handOff(input.characters)
     }
 }
