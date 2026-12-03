@@ -1,0 +1,9 @@
+# UI-PRD 8.1 B3: known endless animation and indeterminate spinners in files this branch does
+# not rewrite yet. Format: path | snippet of the offending line | reason (who removes it).
+# The list only shrinks: MotionContractTests fails on an entry that no longer matches. Empty by P10.
+Sources/QalmTelemetry/Views/PanelCards.swift | ProgressView() | network test spinner; Telemetry page not in this branch (P7)
+Sources/QalmClaude/Chat/ChatHeader.swift | ProgressView() | P4b removes (Claude chat)
+Sources/QalmClaude/Chat/ChatHeader.swift | .symbolEffect(.variableColor.iterative, isActive: | P4b removes (Claude chat)
+Sources/QalmClaude/Chat/MessageViews.swift | ProgressView() | P4b removes (Claude chat)
+Sources/QalmClaude/Chat/ToolCardView.swift | ProgressView() | P4b removes (Claude chat)
+Sources/QalmClipboard/Previews/ImagePreview.swift | ProgressView() | P4e removes (clipboard image preview)

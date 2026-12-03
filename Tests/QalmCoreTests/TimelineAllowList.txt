@@ -1,0 +1,6 @@
+# UI-PRD 8.1 B4: every periodic view driver in Sources/. Only `.periodic` at 1 s or slower and
+# `.everyMinute`, behind `qSurfaceVisible`. Format: path | interval | reason.
+Sources/QalmTime/UI/StopwatchFace.swift | .everyMinute | stopwatch minute hand, only while running
+Sources/QalmTime/UI/ScheduleTab.swift | .everyMinute | schedule "now" line
+Sources/qalm/Diagnostics.swift | .periodic 1 | DEBUG window; exempt from the visibility gate
+Sources/QalmAutopilotUI/TaskPanelView.swift | .periodic 1 | elapsed clock while a task runs (Autopilot, other owner)
