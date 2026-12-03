@@ -1,5 +1,6 @@
 import Foundation
 import QalmCore
+import UniformTypeIdentifiers
 
 /// Decides whether a pasteboard change must not be recorded.
 enum ClipboardFilter {
@@ -49,15 +50,36 @@ enum ClipboardFilter {
 
     /// Text that must not go into the history: it looks like a credential. The item is skipped
     /// outright (no blob, no preview, no index entry), which is safer than a redacted copy.
+    /// Every text representation counts: the primary text and each text-like extra type, so a
+    /// token hidden in the HTML or RTF of a copy is caught even when the plain text is clean.
     static func looksSecret(_ content: CapturedContent) -> Bool {
+        let primary: Bool
         switch content.kind {
         case .text:
-            return SecretDetector.looksSecret(String(decoding: content.data, as: UTF8.self))
+            primary = SecretDetector.looksSecret(String(decoding: content.data, as: UTF8.self))
         case .richText:
-            return SecretDetector.looksSecret(content.plain ?? "")
+            primary = SecretDetector.looksSecret(content.plain ?? "")
                 || SecretDetector.looksSecret(content.preview)
+                || SecretDetector.looksSecret(String(decoding: content.data, as: UTF8.self))
         case .image, .files:
-            return false
+            primary = false
         }
+        return primary || content.extras.contains { extra in
+            text(of: extra).map(SecretDetector.looksSecret) ?? false
+        }
+    }
+
+    /// The text of a text-like pasteboard type (plain, HTML, RTF, XML, JSON, URL, RTFD), or nil
+    /// for binary types such as images and PDF.
+    static func text(of extra: PasteboardRepresentation) -> String? {
+        let type = UTType(extra.type)
+        let isText = type?.conforms(to: .text) == true || type?.conforms(to: .url) == true
+            || type?.conforms(to: .rtfd) == true || type?.conforms(to: .flatRTFD) == true
+            || extra.type == "com.apple.webarchive"
+        guard isText else { return nil }
+        if type?.conforms(to: .utf16PlainText) == true || type?.conforms(to: .utf16ExternalPlainText) == true {
+            return String(data: extra.data, encoding: .utf16) ?? String(decoding: extra.data, as: UTF8.self)
+        }
+        return String(decoding: extra.data, as: UTF8.self)
     }
 }

@@ -12,11 +12,18 @@ import SwiftUI
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .flagsChanged { onFlags?(event.modifierFlags) }
-        if event.type == .keyDown, !((firstResponder as? NSTextView)?.hasMarkedText() ?? false),
-           let key = ClipboardKeyMap.key(keyCode: event.keyCode, flags: event.modifierFlags,
-                                         characters: event.characters, context: keyContext()) {
-            onKey?(key)
-            return
+        if event.type == .keyDown, !((firstResponder as? NSTextView)?.hasMarkedText() ?? false) {
+            if let key = ClipboardKeyMap.key(keyCode: event.keyCode, flags: event.modifierFlags,
+                                             characters: event.characters, context: keyContext()) {
+                onKey?(key)
+                return
+            }
+            // Undo and redo of typing in the field (there is no Edit menu to send them).
+            if let field = firstResponder as? NSTextView,
+               let action = ClipboardKeyMap.fieldEditAction(keyCode: event.keyCode, flags: event.modifierFlags),
+               field.tryToPerform(action, with: self) {
+                return
+            }
         }
         super.sendEvent(event)
     }
@@ -42,6 +49,13 @@ enum ClipboardPanelText {
         KeyHint(keys: ["⌘", "↩"], action: "Paste edited"),
         KeyHint(keys: ["esc"], action: "Done"),
     ]
+
+    /// The footer while recording is paused.
+    static let pausedText = "History paused. New copies are not saved."
+
+    static func pauseHelp(paused: Bool) -> String {
+        paused ? "Resume clipboard history" : "Pause clipboard history"
+    }
 
     static func caption(items: Int) -> String { items == 1 ? "1 item" : "\(items) items" }
 
@@ -133,11 +147,13 @@ enum ClipboardPanelText {
         rows.append(("Used", usedText(item.useCount)))
         if let w = item.pixelWidth, let h = item.pixelHeight { rows.append(("Pixels", "\(w) × \(h)")) }
         if item.kind == .files { rows.append(("Files", item.detail ?? "")) }
-        if let text = detail?.text, [.text, .richText, .code].contains(item.resolvedFlavor) {
-            let s = stats(text)
-            rows.append(("Characters", s.characters.formatted()))
-            rows.append(("Words", s.words.formatted()))
-            rows.append(("Lines", s.lines.formatted()))
+        if let detail, let text = detail.text, [.text, .richText, .code].contains(item.resolvedFlavor) {
+            // Counted once by the detail loader, off the main actor; counted here only for a
+            // detail built some other way (tests).
+            let s = detail.stats.map { ($0.characters, $0.words, $0.lines) } ?? stats(text)
+            rows.append(("Characters", s.0.formatted()))
+            rows.append(("Words", s.1.formatted()))
+            rows.append(("Lines", s.2.formatted()))
         }
         return rows
     }
@@ -243,9 +259,25 @@ struct ClipboardPanelView: View {
                     .frame(maxWidth: .infinity)
             }
             chips
+            pauseButton
         }
         .padding(.horizontal, 16)
         .frame(height: Self.searchHeight)
+    }
+
+    /// Pause or resume recording. Shown filled while paused so the state is visible at a glance.
+    private var pauseButton: some View {
+        Button {
+            model.togglePause()
+        } label: {
+            Image(systemName: model.isPaused ? "pause.circle.fill" : "pause.circle")
+                .font(.title3)
+                .foregroundStyle(model.isPaused ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+        }
+        .buttonStyle(.borderless)
+        .focusable(false)
+        .help(ClipboardPanelText.pauseHelp(paused: model.isPaused))
+        .accessibilityLabel(ClipboardPanelText.pauseHelp(paused: model.isPaused))
     }
 
     @ViewBuilder private var chips: some View {

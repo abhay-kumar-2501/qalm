@@ -17,6 +17,9 @@ import SwiftUI
     /// the link has been selected in the panel for 400 ms (design spec 6.3).
     static let linkIconsKey = SettingKey<Bool>("clipboard.linkIcons", default: false)
     static let linkIconsCaption = "Fetches the page title and icon from the site when you look at a copied link."
+    /// "Pause Clipboard History": nothing is recorded until resumed. Kept across launches, and
+    /// shown in the menu and the panel, so a pause is never forgotten silently.
+    static let pausedKey = SettingKey<Bool>("clipboard.paused", default: false)
 
     private let context: AppContext
     private let pasteboard: any PasteboardAccess
@@ -65,11 +68,15 @@ import SwiftUI
                 guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
                 return SourceApp(bundleID: app.bundleIdentifier, name: app.localizedName)
             },
+            observeActivations: Self.observeAppActivations,
             idleSeconds: { Self.systemIdleSeconds() },
             pipeline: BackgroundCapturePipeline(),
             log: context.log)
         let controller = ClipboardPanelController(context: context, store: store, pasteboard: pasteboard,
                                                   clear: { [weak self] in await self?.confirmAndClear() })
+        controller.isPaused = { settings.get(Self.pausedKey) }
+        controller.setPaused = { [weak self] paused in self?.setPaused(paused) }
+        monitor.setPaused(settings.get(Self.pausedKey))
         let provider = ClipboardCommandProvider(
             open: { [weak controller, weak monitor, weak store] target in
                 monitor?.tick()
@@ -114,10 +121,38 @@ import SwiftUI
             self?.store?.pruneExpired()
             self?.controller?.show()
         }
+        let paused = isPaused
+        let pause = ActionMenuItem(title: paused ? "Resume Clipboard History" : "Pause Clipboard History") { [weak self] in
+            self?.setPaused(!paused)
+        }
         let clear = ActionMenuItem(title: "Clear Clipboard History…") { [weak self] in
             Task { @MainActor in await self?.confirmAndClear() }
         }
-        return [open, clear]
+        return [open, pause, clear]
+    }
+
+    // MARK: Pause
+
+    var isPaused: Bool { context.settings.get(Self.pausedKey) }
+
+    /// From the menu or the panel button: stores the choice, stops or restarts the monitor, and
+    /// updates an open panel.
+    func setPaused(_ paused: Bool) {
+        context.settings.set(Self.pausedKey, paused)
+        monitor?.setPaused(paused)
+        controller?.model?.isPaused = paused
+    }
+
+    /// App activations from `NSWorkspace`, for source attribution at copy time.
+    static func observeAppActivations(_ handler: @escaping @MainActor (SourceApp?) -> Void) -> ObservationToken {
+        let center = NSWorkspace.shared.notificationCenter
+        nonisolated(unsafe) let observer = center.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                          object: nil, queue: .main) { note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let source = app.map { SourceApp(bundleID: $0.bundleIdentifier, name: $0.localizedName) }
+            MainActor.assumeIsolated { handler(source) }
+        }
+        return ObservationToken { center.removeObserver(observer) }
     }
 
     // MARK: Verbs (3.7, 10B.3)

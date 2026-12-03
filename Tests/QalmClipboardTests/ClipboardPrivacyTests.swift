@@ -78,7 +78,7 @@ private enum Secrets {
         let rig = Rig()
         defer { rig.cleanUp() }
         rig.excluded.value = []
-        rig.frontmost.value = SourceApp(bundleID: "org.keepassxc.keepassxc", name: "KeePassXC")
+        rig.activate(SourceApp(bundleID: "org.keepassxc.keepassxc", name: "KeePassXC"))
         rig.pasteboard.copyText("hunter2")
         rig.monitor.tick()
         #expect(rig.store.items.isEmpty)

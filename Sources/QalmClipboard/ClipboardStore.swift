@@ -20,16 +20,26 @@ struct ClipboardStoreLimits: Equatable, Sendable {
 /// none older than `limits.maxAge` (by last use). Pinned items are exempt from the count and
 /// age caps because the user chose to keep them. Nothing that looks like a secret is ever kept,
 /// pinned or not: `add` refuses it and `load` purges any left by an older version.
+///
+/// Copying something already in the history moves that item to the top instead of adding a
+/// second copy. Search looks at the first `ClipboardLimits.searchPrefixBytes` of long text items
+/// through an in-memory index capped at `ClipboardLimits.searchIndexBudget`.
 @MainActor @Observable final class ClipboardStore {
     private struct IndexFile: Codable {
         /// 2: written by the version that skips secrets. A version-1 index gets a one-time scan.
-        static let currentVersion = 2
+        /// 3: items may carry `extrasBlob` (the other pasteboard types). Older items load as they
+        /// are and paste back their primary type only.
+        static let currentVersion = 3
+        /// The first version whose payloads were all screened for secrets.
+        static let screenedVersion = 2
         var version = IndexFile.currentVersion
         var items: [ClipboardItem]
     }
 
     /// Newest first.
     private(set) var items: [ClipboardItem] = []
+    /// Bumped when search prefixes of stored items finish loading, so an open panel re-ranks.
+    private(set) var searchRevision = 0
 
     @ObservationIgnored let directory: URL
     @ObservationIgnored var limits: ClipboardStoreLimits
@@ -45,6 +55,13 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     @ObservationIgnored private var indexWriteScheduled = false
     /// Index rewrites since launch (the disk budget test reads it).
     @ObservationIgnored private(set) var indexWriteCount = 0
+    /// Lowercased UTF-8 prefixes of long text items, for search. Memory only, never on disk.
+    @ObservationIgnored private var searchPrefixes: [UUID: ContiguousArray<UInt8>] = [:]
+    /// Bytes held by `searchPrefixes`; at most `searchIndexBudget`.
+    @ObservationIgnored private(set) var searchIndexBytes = 0
+    @ObservationIgnored var searchIndexBudget = ClipboardLimits.searchIndexBudget
+    /// Reads the prefixes of items loaded from disk, off the main actor.
+    @ObservationIgnored private(set) var searchIndexLoad: Task<Void, Never>?
 
     init(directory: URL, limits: ClipboardStoreLimits = ClipboardStoreLimits(), log: Log = Log(),
          indexWriteDelay: TimeInterval = 0) {
@@ -71,18 +88,23 @@ struct ClipboardStoreLimits: Equatable, Sendable {
             return
         }
         items = file.items.filter { item in
-            fileManager.fileExists(atPath: blobURL(item.blob).path)
-                && (item.plainBlob.map { fileManager.fileExists(atPath: blobURL($0).path) } ?? true)
+            blobNames(of: item).allSatisfy { fileManager.fileExists(atPath: blobURL($0).path) }
         }
         // Secrets stored by a version before the detector: previews every launch (cheap), and
         // the payloads once, when the index predates it.
-        let fullScan = file.version < IndexFile.currentVersion
+        let fullScan = file.version < IndexFile.screenedVersion
         items.removeAll { item in
             SecretDetector.looksSecret(item.preview) || (fullScan && storedPayloadLooksSecret(item))
         }
-        removeOrphans(keeping: Set(items.flatMap { [$0.blob] + ($0.plainBlob.map { [$0] } ?? []) }))
+        removeOrphans(keeping: Set(items.flatMap(blobNames(of:))))
         let expired = removeExpired(now: Date())
-        if items.count != file.items.count || fullScan || expired > 0 { writeIndex() }
+        if items.count != file.items.count || file.version < IndexFile.currentVersion || expired > 0 { writeIndex() }
+        loadSearchPrefixes()
+    }
+
+    /// Every file an item owns.
+    private func blobNames(of item: ClipboardItem) -> [String] {
+        [item.blob] + [item.plainBlob, item.extrasBlob].compactMap { $0 }
     }
 
     /// Reads at most `SecretDetector.scanLimit` bytes of a text item's payload.
@@ -101,7 +123,8 @@ struct ClipboardStoreLimits: Equatable, Sendable {
 
     // MARK: Adding
 
-    /// Records captured content. An identical consecutive item only refreshes the timestamp.
+    /// Records captured content. Content already in the history (same hash, anywhere in the
+    /// list) moves that item to the top with a fresh timestamp instead of adding a duplicate.
     /// `hash` is `Self.hash(of: content)` when the caller already computed it off the main actor.
     /// Content that looks like a secret is refused: nothing is written, not even a preview.
     /// This overload always scans; the capture path uses `add(_ prepared:)`, whose type proves
@@ -125,12 +148,14 @@ struct ClipboardStoreLimits: Equatable, Sendable {
                         hash precomputed: String?) -> ClipboardItem? {
         ensureDirectory()
         let hash = precomputed ?? Self.hash(of: content)
-        if let index = items.indices.first, items[index].hash == hash {
-            items[index].date = now
-            items[index].sourceName = source?.name ?? items[index].sourceName
-            items[index].sourceBundleID = source?.bundleID ?? items[index].sourceBundleID
+        if let index = items.firstIndex(where: { $0.hash == hash }) {
+            var item = items.remove(at: index)
+            item.date = now
+            item.sourceName = source?.name ?? item.sourceName
+            item.sourceBundleID = source?.bundleID ?? item.sourceBundleID
+            items.insert(item, at: 0)
             scheduleIndexWrite()
-            return items[index]
+            return item
         }
 
         let id = UUID()
@@ -148,10 +173,23 @@ struct ClipboardStoreLimits: Equatable, Sendable {
             plainName = name
             size += plainData.count
         }
+        var extrasName: String?
+        if !content.extras.isEmpty {
+            let name = id.uuidString + ".types"
+            guard let extrasData = try? Self.extrasEncoder.encode(content.extras),
+                  writeBlob(extrasData, named: name) else {
+                removeBlob(blobName)
+                if let plainName { removeBlob(plainName) }
+                return nil
+            }
+            extrasName = name
+            size += extrasData.count
+        }
         var item = ClipboardItem(
             id: id, kind: content.kind, date: now, preview: content.preview, detail: content.detail,
             sourceName: source?.name, sourceBundleID: source?.bundleID, hash: hash,
             blob: blobName, plainBlob: plainName, byteSize: size, isPinned: false)
+        item.extrasBlob = extrasName
         let plain = content.kind == .text ? String(data: content.data, encoding: .utf8) : content.plain
         let result = ClipboardClassifier.classify(kind: content.kind, preview: content.preview, plain: plain,
                                                   fileExists: fileExists)
@@ -163,6 +201,7 @@ struct ClipboardStoreLimits: Equatable, Sendable {
             item.pixelHeight = size.height
         }
         items.insert(item, at: 0)
+        if let plain { setSearchPrefix(Data(plain.utf8.prefix(ClipboardLimits.searchPrefixBytes)), for: id) }
         evict()
         removeExpired(now: now)
         scheduleIndexWrite()
@@ -202,8 +241,21 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         return text.split(separator: "\n").compactMap { URL(string: String($0)) }
     }
 
-    /// The pasteboard payload for an item, or nil if its blob is unreadable.
+    /// The other pasteboard types stored with an item (empty for older items).
+    func extras(for item: ClipboardItem) -> [PasteboardRepresentation] {
+        guard let name = item.extrasBlob, let data = try? Data(contentsOf: blobURL(name)) else { return [] }
+        return (try? PropertyListDecoder().decode([PasteboardRepresentation].self, from: data)) ?? []
+    }
+
+    /// The pasteboard payload for an item, or nil if its blob is unreadable: the primary content
+    /// plus every other type copied with it.
     func pasteContent(for item: ClipboardItem) -> PasteContent? {
+        guard let primary = primaryPasteContent(for: item) else { return nil }
+        let extras = extras(for: item)
+        return extras.isEmpty ? primary : .withExtras(primary, extras)
+    }
+
+    private func primaryPasteContent(for item: ClipboardItem) -> PasteContent? {
         switch item.kind {
         case .text:
             return plainText(for: item).map(PasteContent.text)
@@ -363,8 +415,66 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     }
 
     private func remove(_ item: ClipboardItem) {
-        removeBlob(item.blob)
-        if let plain = item.plainBlob { removeBlob(plain) }
+        for name in blobNames(of: item) { removeBlob(name) }
+        removeSearchPrefix(for: item.id)
+    }
+
+    // MARK: Search index (memory only)
+
+    /// The lowercased first `searchPrefixBytes` of a long text item, or nil (short items are
+    /// covered by their preview; items over the memory budget fall back to it too).
+    func searchPrefix(for id: UUID) -> ContiguousArray<UInt8>? { searchPrefixes[id] }
+
+    /// Indexes text longer than the preview. Over the budget, the oldest items' prefixes go.
+    private func setSearchPrefix(_ data: Data, for id: UUID) {
+        guard data.count > ClipboardLimits.previewLength else { return }
+        let lowered = ContiguousArray(String(decoding: data, as: UTF8.self).lowercased().utf8
+            .prefix(ClipboardLimits.searchPrefixBytes))
+        removeSearchPrefix(for: id)
+        guard lowered.count <= searchIndexBudget else { return }
+        searchPrefixes[id] = lowered
+        searchIndexBytes += lowered.count
+        while searchIndexBytes > searchIndexBudget {
+            // Entries of items no longer listed (a delete waiting for undo) go first, then the oldest.
+            let victim = searchPrefixes.keys.first { key in key != id && !items.contains { $0.id == key } }
+                ?? items.last(where: { $0.id != id && searchPrefixes[$0.id] != nil })?.id
+            guard let victim else { break }
+            removeSearchPrefix(for: victim)
+        }
+    }
+
+    private func removeSearchPrefix(for id: UUID) {
+        guard let old = searchPrefixes.removeValue(forKey: id) else { return }
+        searchIndexBytes -= old.count
+    }
+
+    /// Reads the first bytes of each long text item off the main actor after `load()`.
+    private func loadSearchPrefixes() {
+        let requests: [(UUID, URL)] = items.compactMap { item in
+            guard item.byteSize > ClipboardLimits.previewLength else { return nil }
+            switch item.kind {
+            case .text: return (item.id, blobURL(item.blob))
+            case .richText: return item.plainBlob.map { (item.id, blobURL($0)) }
+            case .image, .files: return nil
+            }
+        }
+        guard !requests.isEmpty else { return }
+        searchIndexLoad = Task { @MainActor [weak self] in
+            let loaded = await Task.detached(priority: .utility) { () -> [(UUID, Data)] in
+                requests.compactMap { id, url in
+                    guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+                    defer { try? handle.close() }
+                    return (try? handle.read(upToCount: ClipboardLimits.searchPrefixBytes)).flatMap { $0 }.map { (id, $0) }
+                }
+            }.value
+            guard let self else { return }
+            let present = Set(self.items.map(\.id))
+            // Newest last, so the budget keeps the newest items when it is tight.
+            for (id, data) in loaded.reversed() where present.contains(id) && self.searchPrefixes[id] == nil {
+                self.setSearchPrefix(data, for: id)
+            }
+            self.searchRevision += 1
+        }
     }
 
     private func blobURL(_ name: String) -> URL { directory.appendingPathComponent(name) }
@@ -427,7 +537,17 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         hasher.update(data: Data(content.kind.rawValue.utf8))
         hasher.update(data: content.data)
         if let plain = content.plain { hasher.update(data: Data(plain.utf8)) }
+        for extra in content.extras {
+            hasher.update(data: Data(extra.type.utf8))
+            hasher.update(data: extra.data)
+        }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    nonisolated static var extrasEncoder: PropertyListEncoder {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return encoder
     }
 }
 
