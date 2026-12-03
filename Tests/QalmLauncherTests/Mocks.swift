@@ -103,8 +103,10 @@ final class FakeScriptRunner: ScriptProcessRunning, @unchecked Sendable {
 
 @MainActor final class FakeOutputPresenter: ScriptOutputPresenting {
     var shown: [ScriptRunModel] = []
+    var shownInBackground: [ScriptRunModel] = []
     var closed = 0
     func show(_ model: ScriptRunModel) { shown.append(model) }
+    func showInBackground(_ model: ScriptRunModel) { shownInBackground.append(model) }
     func closeAll() { closed += 1 }
 }
 
@@ -343,9 +345,11 @@ func hit(_ path: String, name: String? = nil, type: String? = nil, modified: Dat
 /// The target app is always in front at once.
 @MainActor final class FakeFrontmost: FrontmostAppWatching {
     var frontmostPID: pid_t? = 1
+    var frontmostBundleID: String? = "com.example.editor"
     var comesForward = true
     func activate(pid: pid_t) { if comesForward { frontmostPID = pid } }
     func waitUntilFrontmost(pid: pid_t?, timeout: Duration) async -> Bool { comesForward }
+    func waitUntilNoOwnKeyWindow(timeout: Duration) async {}
 }
 
 /// A `PasteBack` on a private pasteboard that never touches the real frontmost app; the

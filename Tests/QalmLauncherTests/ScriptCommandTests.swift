@@ -17,14 +17,15 @@ import Testing
     let catalog: ScriptCatalog
     let controller: ScriptsController
 
-    init(using custom: (any ScriptProcessRunning)? = nil, inlineRevealDelay: Duration = .milliseconds(600)) throws {
+    init(using custom: (any ScriptProcessRunning)? = nil, inlineRevealDelay: Duration = .milliseconds(600),
+         islandIsListening: Bool = true) throws {
         dir = try makeTempDirectory()
         let dir = dir
         catalog = ScriptCatalog(folders: { [dir] })
         controller = ScriptsController(catalog: catalog, runner: custom ?? runner, settings: settings, confirm: confirm,
                                        activities: activities, presenter: presenter, pasteboardGuard: pasteboardGuard,
                                        pasteboardName: pasteboardName, environment: ["PATH": "/usr/bin:/bin"],
-                                       inlineRevealDelay: inlineRevealDelay)
+                                       inlineRevealDelay: inlineRevealDelay, islandIsListening: { islandIsListening })
     }
 
     func cleanUp() {
@@ -261,25 +262,47 @@ import Testing
         #expect(activity.readout == .text("exit 0"))
     }
 
-    @Test func aSlowInlineScriptShowsARunningPanelThatStopEnds() async throws {
+    @Test func aSlowInlineScriptShowsRunningOnTheIslandWithStop() async throws {
         let rig = try ScriptRig(using: BlockingScriptRunner(), inlineRevealDelay: .milliseconds(20))
         defer { rig.cleanUp() }
         let url = try writeScript("#!/bin/sh\n# @qalm.mode inline\nsleep 30\n", named: "slow.sh", in: rig.dir)
         try rig.trust(url)
         let entry = try rig.entry("slow")
         let run = Task { @MainActor in await rig.controller.runFromUser(entry, arguments: []) }
-        await rig.presenter.waitForShown(1)
-        let model = try #require(rig.presenter.shown.first)
-        #expect(model.isRunning)
-        #expect(model.statusCaption == "Running…")
-        model.onStop()
-        #expect(model.isStopping)
-        #expect(model.statusCaption == "Stopping…")
+        let runningID = ScriptsController.runningActivityID(entry)
+        for _ in 0..<2000 where !rig.activities.posted.contains(where: { $0.id == runningID }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let running = try #require(rig.activities.posted.first { $0.id == runningID })
+        #expect(running.lifetime == .ongoing)
+        #expect(running.actions.map(\.title) == ["Stop", "Show output"])
+        #expect(rig.presenter.shown.isEmpty)                  // no panel takes focus
+        // The command bar row of the running script stops it too.
+        let row = try #require(await collect(ScriptsProvider(controller: rig.controller), "slow").first?.first)
+        #expect(row.subtitle == "Running… · Return stops it")
+        running.actions[0].run()                              // Stop on the Island
         let result = try #require(await run.value)
         #expect(result.stopped)
-        #expect(!model.isRunning)
-        #expect(model.statusCaption.hasPrefix("stopped"))
+        #expect(rig.activities.ended.contains(runningID))
         #expect(rig.controller.inlineResults[url.path] == "stopped")
+    }
+
+    @Test func withTheIslandOffTheSlowScriptPanelDoesNotTakeFocus() async throws {
+        let rig = try ScriptRig(using: BlockingScriptRunner(), inlineRevealDelay: .milliseconds(20), islandIsListening: false)
+        defer { rig.cleanUp() }
+        let url = try writeScript("#!/bin/sh\n# @qalm.mode inline\nsleep 30\n", named: "slow.sh", in: rig.dir)
+        try rig.trust(url)
+        let entry = try rig.entry("slow")
+        let run = Task { @MainActor in await rig.controller.runFromUser(entry, arguments: []) }
+        for _ in 0..<2000 where rig.presenter.shownInBackground.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let model = try #require(rig.presenter.shownInBackground.first)
+        #expect(rig.presenter.shown.isEmpty)
+        #expect(model.statusCaption == "Running…")
+        let row = try #require(await collect(ScriptsProvider(controller: rig.controller), "slow").first?.first)
+        _ = await row.action(command("slow"))                  // Return on the row stops it
+        #expect(model.isStopping)
+        let result = try #require(await run.value)
+        #expect(result.stopped)
     }
 
     @Test func aQuickInlineScriptNeverShowsThePanel() async throws {
@@ -305,6 +328,9 @@ import Testing
         try await Task.sleep(for: .milliseconds(50))
         #expect(model.isRunning)                       // closing did not kill it
         #expect(runner.cancelled == 0)
+        // The Island can still stop it.
+        let running = try #require(rig.activities.posted.first { $0.id == ScriptsController.runningActivityID(entry) })
+        #expect(running.actions.first?.title == "Stop")
         runner.finish(output: "done\n")
         let result = try #require(await run.value)
         #expect(result.succeeded)

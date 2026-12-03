@@ -20,6 +20,8 @@ import SwiftUI
     /// run them, and they are dropped after `staleGrace`.
     private var staleProviderIDs: Set<String> = []
     private var staleTask: Task<Void, Never>?
+    /// Return (or a click) on a row from the previous query: run once fresh rows are in.
+    private var queuedRun: (row: Int, secondary: Int?)?
     /// How long rows from the previous query may stay on screen (async providers: files).
     static let staleGrace: Duration = .milliseconds(150)
     private var sequence: UInt64 = 0
@@ -167,6 +169,7 @@ import SwiftUI
         model.actionPanel.close()
         model.footerKeys = model.queryIsEmpty ? emptyQueryKeys() : []
         suggestions = model.queryIsEmpty ? makeSuggestions() : []
+        queuedRun = nil
         markSnapshotsStale()
         rebuild()
         for provider in providers { start(provider, for: currentQuery) }
@@ -275,6 +278,12 @@ import SwiftUI
         }
         if model.selectedItem?.id != previousID { selectionDidChange() } else { updateDetail() }
         resizePanel()
+        // A Return pressed on a stale row runs now that every provider has answered (or the
+        // grace period dropped the ones that did not).
+        if let queued = queuedRun, staleProviderIDs.isEmpty {
+            queuedRun = nil
+            run(row: queued.row, secondary: queued.secondary)
+        }
     }
 
     private func didClose() {
@@ -284,6 +293,7 @@ import SwiftUI
         staleTask?.cancel()
         staleTask = nil
         staleProviderIDs = []
+        queuedRun = nil
         [dwellTask, resizeTask, toastTask].forEach { $0?.cancel() }
         dwellTask = nil
         resizeTask = nil
@@ -454,8 +464,11 @@ import SwiftUI
         guard model.rows.indices.contains(row) else { NSSound.beep(); return }
         let item = model.rows[row]
         // A row left from the previous query is not what the user asked for: never run it.
-        // Fresh results replace it within `staleGrace`.
-        guard !isStale(item) else { return }
+        // The press is queued and runs on the fresh rows, within `staleGrace` at most.
+        guard !isStale(item) else {
+            queuedRun = (row, secondary)
+            return
+        }
         let action: CommandAction
         if let secondary {
             guard item.secondary.indices.contains(secondary) else { NSSound.beep(); return }
@@ -650,6 +663,19 @@ import SwiftUI
         return handle(action)
     }
 
+    /// A ⌘-key offered before the main menu: handled only when the key map names a concrete
+    /// action, so menu items (⌘Q, ⌘W, ⌘,) and text editing are never swallowed.
+    func handleKeyEquivalent(_ event: NSEvent) -> Bool {
+        let action = CommandBarKeyMap.action(keyCode: event.keyCode, modifiers: event.modifierFlags,
+                                             characters: event.characters, state: keyState)
+        guard Self.claimsKeyEquivalent(action) else { return false }
+        return handle(action)
+    }
+
+    static func claimsKeyEquivalent(_ action: CommandBarKeyAction) -> Bool {
+        action != .passThrough && action != .consume
+    }
+
     /// Performs a key action; false when the field should get the key.
     @discardableResult func handle(_ action: CommandBarKeyAction) -> Bool {
         switch action {
@@ -705,6 +731,7 @@ import SwiftUI
         if let panel { return panel }
         let panel = CommandBarPanel()
         panel.keyHandler = { [weak self] event in self?.handleKey(event) ?? false }
+        panel.keyEquivalentHandler = { [weak self] event in self?.handleKeyEquivalent(event) ?? false }
         panel.flagsHandler = { [weak self] flags in self?.flagsChanged(flags) }
         panel.closesOnEscape = false   // the Esc ladder is ours
         panel.onClose = { [weak self] in self?.didClose() }

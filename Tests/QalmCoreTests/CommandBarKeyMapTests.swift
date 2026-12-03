@@ -22,35 +22,37 @@ import Testing
         #expect(key(KeyCode.returnKey, CommandBarKeyState(fieldEmpty: false)) == .runPrimary)
     }
 
-    @Test func theBarsCommandKeysAreHandledByThePanelBeforeTheMenu() throws {
+    @Test func onlyConcreteBarActionsAreClaimedBeforeTheMenu() {
+        func claims(_ code: UInt32, _ state: CommandBarKeyState = CommandBarKeyState(fieldEmpty: false)) -> Bool {
+            CommandBarController.claimsKeyEquivalent(key(code, .command, state))
+        }
+        #expect(claims(KeyCode.k))
+        #expect(claims(UInt32(CommandBarKeyMap.digitKeyCodes[0])))
+        #expect(claims(KeyCode.y))
+        #expect(claims(KeyCode.returnKey))
+        #expect(claims(KeyCode.c))                                   // nothing selected: copy the row
+        // Text editing and the app menu (#69: ⌘Q, ⌘W, ⌘,) stay with the menu and the field editor.
+        #expect(!claims(KeyCode.c, CommandBarKeyState(fieldEmpty: false, fieldHasSelection: true)))
+        for code in [KeyCode.v, KeyCode.x, KeyCode.a, KeyCode.z, KeyCode.q, KeyCode.w, 43 /* , */] {
+            #expect(!claims(code), "key \(code)")
+        }
+        // Not even while the ⌘K panel or a slider has focus.
+        for state in [CommandBarKeyState(actionPanelOpen: true, fieldEmpty: false),
+                      CommandBarKeyState(controlFocused: true, fieldEmpty: false, selectedHasControl: true)] {
+            for code in [KeyCode.q, KeyCode.w, KeyCode.v, 43] { #expect(!claims(code, state), "key \(code)") }
+        }
+    }
+
+    @Test func aPanelThatIsNotKeyClaimsNothing() throws {
         let panel = CommandBarPanel()
-        var handled: [CommandBarKeyAction] = []
-        let state = CommandBarKeyState(fieldEmpty: false)
-        panel.keyHandler = { event in
-            let action = CommandBarKeyMap.action(keyCode: event.keyCode, modifiers: event.modifierFlags,
-                                                 characters: event.characters, state: state)
-            guard action != .passThrough else { return false }
-            handled.append(action)
-            return true
-        }
-        func press(_ code: UInt32, _ chars: String) throws -> Bool {
-            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
-                                                      timestamp: 0, windowNumber: panel.windowNumber, context: nil,
-                                                      characters: chars, charactersIgnoringModifiers: chars,
-                                                      isARepeat: false, keyCode: UInt16(code)))
-            return panel.performKeyEquivalent(with: event)
-        }
-        #expect(try press(KeyCode.k, "k"))
-        #expect(try press(UInt32(CommandBarKeyMap.digitKeyCodes[0]), "1"))
-        #expect(try press(KeyCode.y, "y"))
-        #expect(try press(KeyCode.returnKey, "\r"))
-        #expect(try press(KeyCode.c, "c"))          // nothing selected: copy the selected row
-        #expect(handled == [.toggleActionPanel, .runVisible(0), .toggleDetail, .runSecondary, .copySelection])
-        // Text editing is left to the menu and the field editor.
-        #expect(try !press(KeyCode.v, "v"))
-        #expect(try !press(KeyCode.a, "a"))
-        #expect(try !press(KeyCode.z, "z"))
-        #expect(handled.count == 5)
+        var calls = 0
+        panel.keyEquivalentHandler = { _ in calls += 1; return true }
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                                  windowNumber: 0, context: nil, characters: "k",
+                                                  charactersIgnoringModifiers: "k", isARepeat: false, keyCode: UInt16(KeyCode.k)))
+        #expect(!panel.isKeyWindow)
+        #expect(!panel.performKeyEquivalent(with: event))
+        #expect(calls == 0)
         panel.close()
     }
 

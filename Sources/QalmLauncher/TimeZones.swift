@@ -271,7 +271,7 @@ enum TimeZoneParser {
 
 enum TimeZoneAnswers {
     /// Cards for a parsed query: one per place combination, at most three.
-    static func answers(for query: TimeZoneQuery, now: Date, local: TimeZone, locale: Locale = .current) -> [TimeZoneAnswer] {
+    static func answers(for query: TimeZoneQuery, now: Date, local: TimeZone, locale: Locale = .autoupdatingCurrent) -> [TimeZoneAnswer] {
         let localPlace = TimePlace(name: localName(local), identifier: local.identifier)
         let froms = query.from ?? [localPlace]
         let tos = query.to ?? [localPlace]
@@ -285,7 +285,7 @@ enum TimeZoneAnswers {
     }
 
     static func answer(time: TimeZoneQuery.Time, from: TimePlace, to: TimePlace, now: Date,
-                       locale: Locale = .current) -> TimeZoneAnswer {
+                       locale: Locale = .autoupdatingCurrent) -> TimeZoneAnswer {
         let fromZone = from.zone, toZone = to.zone
         let instant = self.instant(time, in: fromZone, now: now)
         let left = clock(instant, in: fromZone, locale: locale), right = clock(instant, in: toZone, locale: locale)
@@ -467,7 +467,7 @@ enum TimeZoneAnswers {
     init(pasteboardGuard: PasteboardGuard, pasteboardName: NSPasteboard.Name = .general, paster: ResultPaster? = nil,
          now: @escaping @MainActor () -> Date = { Date() },
          localZone: @escaping @MainActor () -> TimeZone = { TimeZone.current },
-         index: TimePlaceIndex? = nil, locale: Locale = .current) {
+         index: TimePlaceIndex? = nil, locale: Locale = .autoupdatingCurrent) {
         self.pasteboardGuard = pasteboardGuard
         self.pasteboardName = pasteboardName
         self.paster = paster

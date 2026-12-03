@@ -79,7 +79,7 @@ enum SelectionFailure: Error, Equatable {
                 return .replacedInPlace
             }
         }
-        let paster = pasteBack ?? PasteBack(context: context)
+        let paster = pasteBack ?? context.pasteBack
         switch await paster.paste(.text(text), into: selection.targetApp?.processIdentifier, what: "The result") {
         case .pasted: return .pasted
         case .needsAccessibility: return .failed("The result is on the clipboard. Grant Accessibility to paste it automatically.")

@@ -8,6 +8,8 @@ import AppKit
 @MainActor public final class CommandBarPanel: FloatingPanel {
     /// Gets every keyDown before normal dispatch; return true to consume it.
     var keyHandler: ((NSEvent) -> Bool)?
+    /// Gets ⌘-key equivalents before the main menu; true only for a concrete bar action.
+    var keyEquivalentHandler: ((NSEvent) -> Bool)?
     /// Gets the modifier flags whenever they change while the panel is key.
     var flagsHandler: ((NSEvent.ModifierFlags) -> Void)?
 
@@ -33,12 +35,13 @@ import AppKit
     }
 
     /// AppKit offers ⌘-keys to the main menu (Edit, Window…) before `sendEvent` sees them as a
-    /// keyDown. The bar's own ⌘-keys (⌘1…⌘9, ⌘K, ⌘Y, ⌘↩, ⌘⌫, ⌘C with nothing selected) go
-    /// through its key map first; text editing (⌘C with a selection, ⌘V, ⌘X, ⌘A, ⌘Z) is not
-    /// claimed by the key map and falls through to the menu and the field editor as usual.
+    /// keyDown. While the bar is key, its own ⌘-keys (⌘1…⌘9, ⌘K, ⌘Y, ⌘↩, ⌘⌫, ⌘C with nothing
+    /// selected) go to `keyEquivalentHandler` first, which claims only concrete actions. Everything
+    /// else (⌘Q, ⌘W, ⌘, and text editing: ⌘C with a selection, ⌘V, ⌘X, ⌘A, ⌘Z) falls through
+    /// to the menu and the field editor as usual, even while the ⌘K panel or a control has focus.
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.type == .keyDown, event.modifierFlags.contains(.command), let keyHandler,
-           !Self.isComposing(firstResponder), keyHandler(event) {
+        if isKeyWindow, event.type == .keyDown, event.modifierFlags.contains(.command),
+           !Self.isComposing(firstResponder), let keyEquivalentHandler, keyEquivalentHandler(event) {
             return true
         }
         return super.performKeyEquivalent(with: event)

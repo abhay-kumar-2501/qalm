@@ -1,14 +1,20 @@
 import AppKit
 import ApplicationServices
 
-/// Every pasteboard item and type, captured so it can be put back. Capped: a clipboard larger
-/// than `maxBytes`, or one holding file promises (which cannot be copied), is not captured.
+/// The common pasteboard types, captured so they can be put back. Only an allow-list is read:
+/// asking for an app's private or lazily provided types can block for a long time. Capped: a
+/// clipboard larger than `maxBytes`, or one holding file promises, is not captured.
 public struct PasteboardSnapshot: Sendable, Equatable {
     public static let maxBytes = 20 * 1024 * 1024
     public static let promiseTypes: Set<String> = [
         "com.apple.NSFilePromiseItemMetaData", "com.apple.pasteboard.promised-file-url",
         "com.apple.pasteboard.promised-file-content-type", "NSPromiseContentsPboardType",
     ]
+    /// The types read and restored: plain and rich text, HTML, links, file URLs, images.
+    public static let restorableTypes: [NSPasteboard.PasteboardType] = [
+        .string, .rtf, .rtfd, .html, .URL, .fileURL, .png, .tiff,
+    ]
+    public static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
 
     public enum Failure: Error, Equatable, Sendable { case tooLarge, filePromise }
 
@@ -18,24 +24,39 @@ public struct PasteboardSnapshot: Sendable, Equatable {
     }
 
     public let items: [[Entry]]
+    /// The clipboard was marked Concealed (a password manager) or Transient. Such content is
+    /// left to the app that put it there.
+    public let isPrivate: Bool
+    /// The clipboard held something, but none of the restorable types.
+    public let hadOtherContent: Bool
 
-    public init(items: [[Entry]]) { self.items = items }
+    public init(items: [[Entry]], isPrivate: Bool = false, hadOtherContent: Bool = false) {
+        self.items = items
+        self.isPrivate = isPrivate
+        self.hadOtherContent = hadOtherContent
+    }
 
     public static func capture(_ pasteboard: NSPasteboard, maxBytes: Int = maxBytes) -> Result<PasteboardSnapshot, Failure> {
         var total = 0
         var items: [[Entry]] = []
+        var isPrivate = false
+        var other = false
+        let allowed = Set(restorableTypes)
         for item in pasteboard.pasteboardItems ?? [] {
             var entries: [Entry] = []
-            for type in item.types {
-                if promiseTypes.contains(type.rawValue) { return .failure(.filePromise) }
+            let types = item.types
+            if types.contains(where: { promiseTypes.contains($0.rawValue) }) { return .failure(.filePromise) }
+            if types.contains(concealedType) || types.contains(LocalPasteboard.transientType) { isPrivate = true }
+            for type in types {
+                guard allowed.contains(type) else { other = true; continue }
                 guard let data = item.data(forType: type) else { continue }
                 total += data.count
                 if total > maxBytes { return .failure(.tooLarge) }
                 entries.append(Entry(type: type.rawValue, data: data))
             }
-            items.append(entries)
+            if !entries.isEmpty { items.append(entries) }
         }
-        return .success(PasteboardSnapshot(items: items))
+        return .success(PasteboardSnapshot(items: items, isPrivate: isPrivate, hadOtherContent: other && items.isEmpty))
     }
 
     /// Puts the snapshot back, marked as qalm's own write. The user's earlier content is
@@ -55,10 +76,15 @@ public struct PasteboardSnapshot: Sendable, Equatable {
 /// Which app is in front, and a bounded wait for a given one to come forward.
 @MainActor public protocol FrontmostAppWatching: AnyObject {
     var frontmostPID: pid_t? { get }
+    /// The bundle identifier of the frontmost app (VM and remote-desktop apps skip the restore).
+    var frontmostBundleID: String? { get }
     /// Activates the app when it is not in front.
     func activate(pid: pid_t)
     /// True as soon as `pid` is frontmost (or, for nil, as soon as qalm is not), false after `timeout`.
     func waitUntilFrontmost(pid: pid_t?, timeout: Duration) async -> Bool
+    /// Returns once qalm has no key window, or after `timeout` (the ⌘V must reach the target
+    /// app's key window, not a qalm panel that is still closing).
+    func waitUntilNoOwnKeyWindow(timeout: Duration) async
 }
 
 /// The live watcher: event-driven on `didActivateApplicationNotification`, never polled.
@@ -66,6 +92,12 @@ public struct PasteboardSnapshot: Sendable, Equatable {
     public init() {}
 
     public var frontmostPID: pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+    public var frontmostBundleID: String? { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
+
+    public func waitUntilNoOwnKeyWindow(timeout: Duration) async {
+        guard NSApp?.keyWindow != nil else { return }
+        try? await Task.sleep(for: timeout)
+    }
 
     public func activate(pid: pid_t) {
         NSRunningApplication(processIdentifier: pid)?.activate()
@@ -118,14 +150,20 @@ public struct PasteboardSnapshot: Sendable, Equatable {
 }
 
 /// The one paste-back path (copy, bring the target app forward, ⌘V, put the clipboard back).
+/// There is one per app, `AppContext.pasteBack`, shared by every feature, so a second paste
+/// soon after the first still puts back what the user had copied.
 ///
-/// 1. Snapshots the clipboard (every item and type, capped).
+/// 1. Snapshots the clipboard (common types only, capped). If the previous paste's restore is
+///    still pending and nothing else was copied since, that earlier snapshot is kept.
 /// 2. Writes the content local-only and transient, marked as qalm's own write.
 /// 3. Waits (bounded, 500 ms) until the target app is frontmost; with no target, until qalm
 ///    is not. If it never comes forward, nothing is pasted and the content stays copied.
-/// 4. Posts ⌘V.
-/// 5. Restores the original clipboard after a short delay, unless something else wrote to the
-///    clipboard in the meantime.
+/// 4. Waits until qalm has no key window (at most 50 ms), checks that the clipboard still holds
+///    the content, and posts ⌘V.
+/// 5. Restores the original clipboard after `restoreDelay`, unless something else was copied
+///    in the meantime, the original was Concealed or Transient (password managers keep
+///    control), or the target is a virtual machine or remote desktop (they read the clipboard
+///    late and over the network).
 ///
 /// Without Accessibility the content stays on the clipboard (so ⌘V works by hand) and a plain
 /// notice offers "Open Accessibility Settings". Callers hide their own key panels first.
@@ -138,6 +176,8 @@ public struct PasteboardSnapshot: Sendable, Equatable {
         case targetNotFrontmost
         /// Copied, not pasted: the keystroke could not be posted.
         case keystrokeFailed
+        /// Not pasted: something else was copied before ⌘V could be posted.
+        case clipboardChanged
 
         public var didPaste: Bool { self == .pasted }
     }
@@ -148,20 +188,40 @@ public struct PasteboardSnapshot: Sendable, Equatable {
         case items(@MainActor @Sendable () -> [NSPasteboardItem])
     }
 
+    /// Why the user's earlier clipboard is not put back.
+    enum NoRestore: Equatable { case tooLarge, filePromise, unsupported, isPrivate, remoteTarget }
+
     public static let frontmostTimeout: Duration = .milliseconds(500)
-    /// Long enough for the target app to read the pasteboard after ⌘V.
-    public static let restoreDelay: Duration = .milliseconds(600)
+    public static let keyWindowTimeout: Duration = .milliseconds(50)
+    /// Long enough for a slow app to read the pasteboard after ⌘V.
+    public static let restoreDelay: Duration = .milliseconds(1500)
     static let noticeID = "pasteBack.notPasted"
+    static let noRestoreNoticeID = "pasteBack.noRestore"
+
+    /// Virtual machines and remote desktops forward the clipboard late, over the network:
+    /// restoring would race their read, so their pastes leave the content on the clipboard.
+    public static let remoteTargets: Set<String> = [
+        "com.parallels.desktop.console", "com.parallels.desktop", "com.vmware.fusion", "com.utmapp.UTM",
+        "com.apple.ScreenSharing", "com.citrix.receiver.icaviewer.mac", "com.citrix.XenAppViewer",
+        "com.microsoft.rdc.macos", "com.microsoft.rdc.mac", "com.p5sys.jump.mac.viewer", "com.p5sys.jump.mac.viewer.web",
+    ]
+
+    private enum Saved {
+        case snapshot(PasteboardSnapshot)
+        case none(NoRestore)
+    }
 
     private let pasteboard: NSPasteboard
     private let keystrokes: any KeystrokePosting
     private let pasteboardGuard: PasteboardGuard?
-    private let notices: (any NoticePresenting)?
+    private let notices: @MainActor () -> (any NoticePresenting)?
     private let isTrusted: @MainActor () -> Bool
     private let openAccessibilitySettings: @MainActor @Sendable () -> Void
     private let frontmost: any FrontmostAppWatching
     private let sleep: @Sendable (Duration) async -> Void
     private var restoreTask: Task<Void, Never>?
+    /// The snapshot a pending restore will put back, and the change count of qalm's write.
+    private var pending: (saved: Saved, written: Int)?
 
     public init(pasteboard: NSPasteboard = .general, keystrokes: any KeystrokePosting,
                 pasteboardGuard: PasteboardGuard?, notices: (any NoticePresenting)?,
@@ -169,34 +229,41 @@ public struct PasteboardSnapshot: Sendable, Equatable {
                 openAccessibilitySettings: @escaping @MainActor @Sendable () -> Void = {},
                 frontmost: (any FrontmostAppWatching)? = nil,
                 sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+        self.init(pasteboard: pasteboard, keystrokes: keystrokes, pasteboardGuard: pasteboardGuard,
+                  noticesProvider: { notices }, isTrusted: isTrusted, openAccessibilitySettings: openAccessibilitySettings,
+                  frontmost: frontmost, sleep: sleep)
+    }
+
+    init(pasteboard: NSPasteboard, keystrokes: any KeystrokePosting, pasteboardGuard: PasteboardGuard?,
+         noticesProvider: @escaping @MainActor () -> (any NoticePresenting)?,
+         isTrusted: @escaping @MainActor () -> Bool, openAccessibilitySettings: @escaping @MainActor @Sendable () -> Void,
+         frontmost: (any FrontmostAppWatching)?, sleep: @escaping @Sendable (Duration) async -> Void) {
         self.pasteboard = pasteboard
         self.keystrokes = keystrokes
         self.pasteboardGuard = pasteboardGuard
-        self.notices = notices
+        self.notices = noticesProvider
         self.isTrusted = isTrusted
         self.openAccessibilitySettings = openAccessibilitySettings
         self.frontmost = frontmost ?? WorkspaceFrontmostWatcher()
         self.sleep = sleep
     }
 
-    /// The app's paste path, built from the shared context.
-    public convenience init(context: AppContext, pasteboard: NSPasteboard = .general) {
+    /// The app's paste path, built from the shared context (use `context.pasteBack`).
+    convenience init(context: AppContext) {
         let permissions = context.permissions
-        self.init(pasteboard: pasteboard, keystrokes: context.keystrokes, pasteboardGuard: context.pasteboardGuard,
-                  notices: context.notices,
+        self.init(pasteboard: .general, keystrokes: context.keystrokes, pasteboardGuard: context.pasteboardGuard,
+                  noticesProvider: { [weak context] in context?.notices },
                   isTrusted: { [weak permissions] in permissions?.status(.accessibility) == .granted },
-                  openAccessibilitySettings: { [weak permissions] in permissions?.openSystemSettings(for: .accessibility) })
+                  openAccessibilitySettings: { [weak permissions] in permissions?.openSystemSettings(for: .accessibility) },
+                  frontmost: nil, sleep: { try? await Task.sleep(for: $0) })
     }
 
     /// Pastes `content` into `target` (nil: whichever app is in front once qalm steps aside).
-    /// `what` names the content in the notice ("The emoji", "The answer").
+    /// `what` names the content in notices ("The emoji", "The answer").
     @discardableResult
     public func paste(_ content: Content, into target: pid_t?, what: String = "The text") async -> Outcome {
-        // A restore still pending from an earlier paste would overwrite this content.
-        restoreTask?.cancel()
-        restoreTask = nil
-
         guard isTrusted() else {
+            settlePending()
             write(content)
             notify(title: "Copied, not pasted",
                    message: "\(what) is on the clipboard. Press ⌘V to paste it. To paste for you, qalm needs Accessibility.",
@@ -204,7 +271,18 @@ public struct PasteboardSnapshot: Sendable, Equatable {
             return .needsAccessibility
         }
 
-        let snapshot = try? PasteboardSnapshot.capture(pasteboard).get()
+        // A restore still pending from an earlier paste: if nothing else was copied since, its
+        // snapshot is the user's real clipboard, so it is kept instead of re-capturing ours.
+        let saved: Saved
+        if let pending, pasteboard.changeCount == pending.written {
+            saved = pending.saved
+        } else {
+            saved = capture()
+        }
+        restoreTask?.cancel()
+        restoreTask = nil
+        pending = nil
+
         let written = write(content)
 
         if let target, frontmost.frontmostPID != target { frontmost.activate(pid: target) }
@@ -213,6 +291,13 @@ public struct PasteboardSnapshot: Sendable, Equatable {
                    message: "\(what) is on the clipboard. The app did not come to the front in time; press ⌘V to paste it.",
                    offersSettings: false)
             return .targetNotFrontmost
+        }
+        await frontmost.waitUntilNoOwnKeyWindow(timeout: Self.keyWindowTimeout)
+        guard pasteboard.changeCount == written else {
+            notify(title: "Not pasted",
+                   message: "Something else was copied before qalm could paste \(what.lowercased()), so nothing was pasted.",
+                   offersSettings: false)
+            return .clipboardChanged
         }
 
         do {
@@ -228,12 +313,42 @@ public struct PasteboardSnapshot: Sendable, Equatable {
             return .keystrokeFailed
         }
 
-        if let snapshot { scheduleRestore(snapshot, ifStill: written) }
+        var plan = saved
+        if case .snapshot = plan, let bundle = frontmost.frontmostBundleID, Self.remoteTargets.contains(bundle) {
+            plan = .none(.remoteTarget)
+        }
+        switch plan {
+        case .snapshot(let snapshot):
+            scheduleRestore(snapshot, ifStill: written)
+        case .none(let reason):
+            // Remembered so a quick second paste does not mistake qalm's own write for the user's.
+            pending = (.none(reason), written)
+            tellNotRestored(reason, what: what)
+        }
         return .pasted
     }
 
     /// Waits for any pending restore (tests).
     func settle() async { await restoreTask?.value }
+
+    /// A paste without Accessibility replaces the clipboard for good: a pending restore must
+    /// not take it away again.
+    private func settlePending() {
+        restoreTask?.cancel()
+        restoreTask = nil
+        pending = nil
+    }
+
+    private func capture() -> Saved {
+        switch PasteboardSnapshot.capture(pasteboard) {
+        case .failure(.tooLarge): return .none(.tooLarge)
+        case .failure(.filePromise): return .none(.filePromise)
+        case .success(let snapshot):
+            if snapshot.isPrivate { return .none(.isPrivate) }
+            if snapshot.hadOtherContent { return .none(.unsupported) }
+            return .snapshot(snapshot)
+        }
+    }
 
     @discardableResult
     private func write(_ content: Content) -> Int {
@@ -249,21 +364,36 @@ public struct PasteboardSnapshot: Sendable, Equatable {
     }
 
     private func scheduleRestore(_ snapshot: PasteboardSnapshot, ifStill changeCount: Int) {
+        pending = (.snapshot(snapshot), changeCount)
         let pasteboard = self.pasteboard
         let guardian = pasteboardGuard
         let sleep = self.sleep
-        restoreTask = Task { @MainActor in
+        restoreTask = Task { @MainActor [weak self] in
             await sleep(Self.restoreDelay)
             guard !Task.isCancelled else { return }
+            self?.pending = nil
             // The user (or the app) copied something since: theirs wins.
             guard pasteboard.changeCount == changeCount else { return }
             snapshot.restore(to: pasteboard, guard: guardian)
         }
     }
 
+    private func tellNotRestored(_ reason: NoRestore, what: String) {
+        let why: String
+        switch reason {
+        case .tooLarge: why = "What you had copied before was too large to keep."
+        case .filePromise: why = "What you had copied before (files from another app) cannot be put back."
+        case .unsupported: why = "What you had copied before is a kind qalm cannot put back."
+        case .isPrivate: why = "What you had copied before was private, so it was left alone."
+        case .remoteTarget: why = "Pastes into a virtual machine or remote desktop keep it there."
+        }
+        notices()?.show(Notice(id: Self.noRestoreNoticeID, title: "Pasted",
+                               message: "\(what) is now on your clipboard. \(why)", symbol: "doc.on.clipboard"))
+    }
+
     private func notify(title: String, message: String, offersSettings: Bool) {
         let open = openAccessibilitySettings
-        notices?.show(Notice(
+        notices()?.show(Notice(
             id: Self.noticeID, title: title, message: message, symbol: "doc.on.clipboard",
             actions: offersSettings ? [Notice.Action(id: "openAccessibility", title: "Open Accessibility Settings",
                                                      role: .primary, run: open)] : []))

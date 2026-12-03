@@ -175,8 +175,12 @@ final class IDSequence: @unchecked Sendable {
 
 @MainActor @Suite struct SnippetInserterTests {
     private func inserter(_ rig: Rig, slept: SleepLog = SleepLog()) -> SnippetInserter {
-        SnippetInserter(context: rig.context, pasteboard: rig.pasteboard, sleep: { slept.record($0) },
-                        frontmost: SnippetFrontmost(), sources: SnippetExpander.Sources(clipboard: { [pasteboard = rig.pasteboard] in pasteboard.string(forType: .string) }))
+        let permissions = rig.permissions
+        let pasteBack = PasteBack(pasteboard: rig.pasteboard, keystrokes: rig.keystrokes, pasteboardGuard: rig.pasteboardGuard,
+                                  notices: rig.notices, isTrusted: { permissions.status(.accessibility) == .granted },
+                                  openAccessibilitySettings: { permissions.openSystemSettings(for: .accessibility) },
+                                  frontmost: SnippetFrontmost(), sleep: { slept.record($0) })
+        return SnippetInserter(context: rig.context, pasteboard: rig.pasteboard, pasteBack: pasteBack, sources: SnippetExpander.Sources(clipboard: { [pasteboard = rig.pasteboard] in pasteboard.string(forType: .string) }))
     }
 
     @Test func copyOnlyWritesTheExpandedTextAndMarksItOwn() async {
@@ -240,8 +244,10 @@ final class IDSequence: @unchecked Sendable {
 
 @MainActor final class SnippetFrontmost: FrontmostAppWatching {
     var frontmostPID: pid_t? = 1
+    var frontmostBundleID: String? = "com.example.editor"
     func activate(pid: pid_t) { frontmostPID = pid }
     func waitUntilFrontmost(pid: pid_t?, timeout: Duration) async -> Bool { true }
+    func waitUntilNoOwnKeyWindow(timeout: Duration) async {}
 }
 
 final class SleepLog: @unchecked Sendable {

@@ -11,7 +11,7 @@ enum AnswerCards {
     // MARK: Calculator
 
     /// `2^10 + sqrt(16)` → `1028`. `ans` is the value `ans` stood for when the expression used it.
-    static func calculator(expression: String, value: Double, ans: Double?, locale: Locale = .current) -> AnswerCard {
+    static func calculator(expression: String, value: Double, ans: Double?, locale: Locale = .autoupdatingCurrent) -> AnswerCard {
         let result = Calculator.format(value)
         var footnotes: [String] = []
         if let ans, usesAns(expression) { footnotes.append("ans = \(Calculator.format(ans))") }
@@ -26,7 +26,7 @@ enum AnswerCards {
     }
 
     /// Hex and binary (exact integers only), scientific, spelled out, with thousands separators.
-    static func calculatorAlternates(_ value: Double, locale: Locale = .current) -> [CommandFact] {
+    static func calculatorAlternates(_ value: Double, locale: Locale = .autoupdatingCurrent) -> [CommandFact] {
         guard value.isFinite else { return [] }
         var facts: [CommandFact] = []
         if value == value.rounded(), abs(value) <= exactIntegerLimit {
@@ -77,7 +77,7 @@ enum AnswerCards {
 
     /// `12 km` → `7.456 mi`, long unit names as captions, the inverse rate as the footnote and
     /// up to six other units of the same category as alternates.
-    static func units(_ conversion: UnitConverter.Conversion, locale: Locale = .current) -> AnswerCard {
+    static func units(_ conversion: UnitConverter.Conversion, locale: Locale = .autoupdatingCurrent) -> AnswerCard {
         let from = definition(symbol: conversion.fromSymbol, category: conversion.category)
         let to = definition(symbol: conversion.toSymbol, category: conversion.category)
         var footnotes: [String] = []
@@ -112,7 +112,7 @@ enum AnswerCards {
 
     /// "Kilometers", "Degrees Celsius". `MeasurementFormatter` long style; units it only knows
     /// by symbol (the custom day, week, watt hour, …) fall back to the longest alias.
-    static func longName(_ def: UnitConverter.UnitDef, locale: Locale = .current) -> String {
+    static func longName(_ def: UnitConverter.UnitDef, locale: Locale = .autoupdatingCurrent) -> String {
         let formatter = MeasurementFormatter()
         formatter.locale = locale
         formatter.unitStyle = .long

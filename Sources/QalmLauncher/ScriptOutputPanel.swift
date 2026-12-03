@@ -15,12 +15,15 @@ import SwiftUI
     /// Stop was pressed and the process is being ended.
     private(set) var isStopping = false
     /// The panel was closed. A running script is not killed by that; it finishes in the background.
-    var panelClosed = false
+    var panelClosed = false {
+        didSet { if panelClosed, !oldValue { onPanelClosed() } }
+    }
 
     @ObservationIgnored var task: Task<ScriptRunResult, Never>?
     @ObservationIgnored var onCopy: () -> Void = {}
     @ObservationIgnored var onRerun: () -> Void = {}
     @ObservationIgnored var onStop: () -> Void = {}
+    @ObservationIgnored var onPanelClosed: () -> Void = {}
 
     init(entry: ScriptEntry, arguments: [String]) {
         self.entry = entry
@@ -73,6 +76,14 @@ import SwiftUI
     init(hud: HUDEnvironment) {}
 
     func show(_ model: ScriptRunModel) {
+        show(model, makeKey: true)
+    }
+
+    private func show(_ model: ScriptRunModel, makeKey: Bool) {
+        if let existing = panels[ObjectIdentifier(model)] {
+            if makeKey { existing.makeKeyAndOrderFront(nil) } else { existing.orderFrontRegardless() }
+            return
+        }
         let panel = FloatingPanel(size: NSSize(width: 560, height: 380), resizable: true)
         panel.closesOnResignKey = false
         let key = ObjectIdentifier(model)
@@ -85,7 +96,21 @@ import SwiftUI
         }
         panel.setContent(ScriptOutputView(model: model, close: { [weak panel] in panel?.close() }))
         panels[key] = panel
-        panel.show(.centeredOnMouseScreen)
+        if makeKey {
+            panel.show(.centeredOnMouseScreen)
+        } else {
+            panel.becomesKeyOnlyIfNeeded = true
+            let mouse = NSEvent.mouseLocation
+            if let visible = (NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main)?.visibleFrame {
+                panel.setFrameOrigin(NSPoint(x: visible.midX - panel.frame.width / 2, y: visible.midY - panel.frame.height / 2))
+            }
+            panel.orderFrontRegardless()   // never key: focus stays where it was
+        }
+    }
+
+    /// Shows the panel without making it key: the user's app (or the command bar) keeps focus.
+    func showInBackground(_ model: ScriptRunModel) {
+        show(model, makeKey: false)
     }
 
     func closeAll() {

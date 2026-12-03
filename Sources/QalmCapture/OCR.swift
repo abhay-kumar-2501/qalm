@@ -87,14 +87,24 @@ public enum OCRText {
                 title: title, subtitle: message))
         } else {
             let notices = context.notices
-            notices.show(Notice(id: id, title: title, message: message, symbol: symbol))
+            // Each result gets its own notice id, so the timer of an earlier result never
+            // dismisses a later one early. The previous result's notice is replaced.
+            let slot = "\(ObjectIdentifier(notices))|\(id)"
+            if let previous = shown[slot] { notices.dismiss(id: previous) }
+            let unique = "\(id).\(UUID().uuidString)"
+            shown[slot] = unique
+            notices.show(Notice(id: unique, title: title, message: message, symbol: symbol))
             // A result is not worth keeping on screen: one timer, no polling.
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(noticeSeconds))
-                notices.dismiss(id: id)
+                notices.dismiss(id: unique)
+                if shown[slot] == unique { shown[slot] = nil }
             }
         }
     }
+
+    /// The notice id currently on screen for each kind of result, per notice presenter.
+    private static var shown: [String: String] = [:]
 }
 
 // MARK: Seams

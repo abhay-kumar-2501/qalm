@@ -74,7 +74,7 @@ import Testing
         let sampler = FakeSampler()
         sampler.next = NSColor(srgbRed: 0.2, green: 0.4, blue: 0.6, alpha: 1)
         ColorPickerService(context: rig.context, sampler: sampler, pasteboard: rig.pasteboard).pick()
-        let notice = rig.notices.shown.first { $0.id == "capture.color" }
+        let notice = rig.notices.shown.first { $0.id.hasPrefix("capture.color.") }
         #expect(notice?.title == "Colour copied")
         #expect(notice?.message == "#336699")
     }
@@ -273,7 +273,7 @@ import Testing
         defer { rig.tearDown() }
         _ = await service(rig, grabber: grabber, selector: selector, recognizer: recognizer).run()
         // Nothing observes the activity bus, so the result must reach the user as a notice.
-        let notice = rig.notices.shown.first { $0.id == "capture.ocr" }
+        let notice = rig.notices.shown.first { $0.id.hasPrefix("capture.ocr.") }
         #expect(notice?.title == "No text found")
         #expect(notice?.message == "Nothing was copied.")
         #expect(notice?.message.contains("Copied") == false)
@@ -296,9 +296,22 @@ import Testing
         defer { rig.tearDown() }
         recognizer.lines = [OCRText.Line(text: "Hello world", box: CGRect(x: 0.1, y: 0.5, width: 0.3, height: 0.05))]
         _ = await service(rig, grabber: grabber, selector: selector, recognizer: recognizer).run()
-        let notice = rig.notices.shown.first { $0.id == "capture.ocr" }
+        let notice = rig.notices.shown.first { $0.id.hasPrefix("capture.ocr.") }
         #expect(notice?.title == "OCR 11 ch")
         #expect(notice?.message == "Copied to the clipboard.")
+    }
+
+    @Test func eachResultHasItsOwnNoticeSoAnOldTimerCannotDismissANewOne() async {
+        let (rig, grabber, selector, recognizer) = readyRig()
+        defer { rig.tearDown() }
+        let ocr = service(rig, grabber: grabber, selector: selector, recognizer: recognizer)
+        _ = await ocr.run()
+        _ = await ocr.run()
+        let ids = rig.notices.shown.map(\.id).filter { $0.hasPrefix("capture.ocr.") }
+        #expect(ids.count == 2)
+        #expect(Set(ids).count == 2)                         // distinct ids
+        #expect(rig.notices.dismissed.contains(ids[0]))      // the first is replaced by the second
+        #expect(!rig.notices.dismissed.contains(ids[1]))
     }
 
     @Test func aCaptureFailureIsReported() async {

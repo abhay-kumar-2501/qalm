@@ -165,19 +165,12 @@ import SwiftUI
     private let pasteBack: PasteBack
     private let sources: SnippetExpander.Sources
 
-    init(context: AppContext, pasteboard: NSPasteboard = .general,
-         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
-         frontmost: (any FrontmostAppWatching)? = nil,
+    /// `pasteBack` defaults to the app's shared one; tests pass one on a private pasteboard.
+    init(context: AppContext, pasteboard: NSPasteboard = .general, pasteBack: PasteBack? = nil,
          sources: SnippetExpander.Sources? = nil) {
         self.context = context
         self.pasteboard = pasteboard
-        let permissions = context.permissions
-        self.pasteBack = PasteBack(
-            pasteboard: pasteboard, keystrokes: context.keystrokes, pasteboardGuard: context.pasteboardGuard,
-            notices: context.notices,
-            isTrusted: { [weak permissions] in permissions?.status(.accessibility) == .granted },
-            openAccessibilitySettings: { [weak permissions] in permissions?.openSystemSettings(for: .accessibility) },
-            frontmost: frontmost, sleep: sleep)
+        self.pasteBack = pasteBack ?? context.pasteBack
         // `{clipboard}` reads the pasteboard it is about to replace: read first, write after.
         self.sources = sources ?? SnippetExpander.Sources(clipboard: { [pasteboard] in pasteboard.string(forType: .string) })
     }

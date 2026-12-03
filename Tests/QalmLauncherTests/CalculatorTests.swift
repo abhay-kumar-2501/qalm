@@ -80,8 +80,16 @@ struct CalculatorTests {
         #expect(Calculator.formatted("1,5 * 3", locale: de) == "4,5")
     }
 
+    @Test func indianGroupingIsRead() {
+        let india = Locale(identifier: "en_IN")
+        #expect(Calculator.evaluate("1,00,000 + 1", locale: india) == 100_001)
+        #expect(Calculator.evaluate("12,34,567.5 * 2", locale: india) == 2_469_135)
+        #expect(Calculator.evaluate("1,00,000 + 1", locale: Locale(identifier: "en_US")) == 100_001)
+        #expect(Calculator.evaluate("1,00 + 1", locale: india) == nil)        // not a grouping
+    }
+
     @Test(arguments: [
-        "2024-12-03", "2024/12/03", "2024.12.03", "03.12.2024", "03/12/2024", "12-03-2024", " 2024-12-03 ",
+        "2024-12-03", "2024.12.03", "03.12.2024", "3.12.2024", "12-03-2024", " 2024-12-03 ",
         "555-123-4567", "+1-555-123-4567", "1-800-555-0199", "+1 555 123 4567", "(555) 123-4567", "020 7946 0958",
         "555.123.4567",
     ])
@@ -91,7 +99,8 @@ struct CalculatorTests {
     }
 
     @Test(arguments: [("2024-12", 2012.0), ("10-3", 7.0), ("10-3-2", 5.0), ("2024 - 12 - 3", 2009.0), ("1/2/4", 0.125),
-                      ("555-1234", -679.0)])
+                      ("555-1234", -679.0), ("5000-1200-800", 3000.0), ("1000/10/10", 10.0), ("2024/12/03", 2024.0 / 12.0 / 3.0),
+                      ("2024-13-40", 1971.0), ("1000-200-30", 770.0)])
     func shortSubtractionsStaySums(text: String, expected: Double) throws {
         let value = try #require(Calculator.evaluate(text, locale: Locale(identifier: "en_US")), "\(text)")
         #expect(abs(value - expected) < 1e-9, "\(text)")

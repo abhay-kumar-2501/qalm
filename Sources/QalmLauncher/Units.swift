@@ -21,7 +21,7 @@ enum UnitConverter {
         let output: Double
         let category: Category
         /// Reads and writes the numbers ("1,5 kg" is 1.5 kg in Germany).
-        var locale: Locale = .current
+        var locale: Locale = .autoupdatingCurrent
 
         /// "7.456 mi"
         var resultText: String { "\(UnitConverter.format(output, locale: locale)) \(toSymbol)" }
@@ -31,7 +31,7 @@ enum UnitConverter {
 
     /// Parses and converts. nil when the text is not a conversion, a unit is unknown, or the
     /// two units measure different things.
-    static func convert(_ text: String, locale: Locale = .current) -> Conversion? {
+    static func convert(_ text: String, locale: Locale = .autoupdatingCurrent) -> Conversion? {
         guard text.utf8.count <= 120 else { return nil }
         guard let (value, rest) = leadingNumber(text, locale: locale) else { return nil }
         let tokens = rest.split(whereSeparator: { $0.isWhitespace }).map { String($0) }
@@ -58,7 +58,7 @@ enum UnitConverter {
     /// Four significant figures for small values, whole numbers for large ones, trailing zeros trimmed:
     /// 7.45645 -> "7.456", 21.111 -> "21.11", 1234567.8 -> "1234568".
     /// The decimal separator follows `locale`.
-    static func format(_ value: Double, locale: Locale = .current) -> String {
+    static func format(_ value: Double, locale: Locale = .autoupdatingCurrent) -> String {
         if value == 0 { return "0" }
         let magnitude = abs(value)
         if magnitude >= 1e15 || magnitude < 1e-9 { return LocaleNumber.localize(String(format: "%.4g", value), locale: locale) }
@@ -73,7 +73,7 @@ enum UnitConverter {
 
     /// A leading decimal number (optional sign, digits with the locale's grouping and decimal
     /// separators, optional exponent when digits follow, so "2e" stays a unit) and the remaining text.
-    static func leadingNumber(_ text: String, locale: Locale = .current) -> (Double, String)? {
+    static func leadingNumber(_ text: String, locale: Locale = .autoupdatingCurrent) -> (Double, String)? {
         let chars = Array(text.trimmingCharacters(in: .whitespaces))
         var i = 0
         var sign = 1.0

@@ -375,10 +375,22 @@ struct CommandInlineControlView: View {
 @MainActor enum CommandBarClick {
     enum Effect: Equatable { case select, open }
 
-    static func effect(clickCount: Int) -> Effect { clickCount >= 2 ? .open : .select }
+    static func effect(clickCount: Int) -> Effect { clickCount == 2 ? .open : .select }
+
+    /// The click count of the current event, read only from a mouse event (`clickCount` raises
+    /// an exception on any other kind).
+    static func currentClickCount() -> Int {
+        guard let event = NSApp?.currentEvent else { return 1 }
+        switch event.type {
+        case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp:
+            return event.clickCount
+        default:
+            return 1
+        }
+    }
 
     static func handle(_ index: Int, model: CommandBarModel, clickCount: Int? = nil) {
-        switch effect(clickCount: clickCount ?? NSApp.currentEvent?.clickCount ?? 1) {
+        switch effect(clickCount: clickCount ?? currentClickCount()) {
         case .select: model.onSelect?(index)
         case .open:
             model.onSelect?(index)

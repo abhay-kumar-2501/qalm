@@ -72,6 +72,8 @@ import Observation
     /// The text of the message the current run sent (nil for Continue and Retry runs). When
     /// that run fails before Claude replied, the message goes back into the composer.
     @ObservationIgnored private var sentText: String?
+    /// Whether that message carried a screenshot (restored with it).
+    @ObservationIgnored private var sentWithScreenshot = false
     /// Retry sends the composer again: the failed message was rolled back into it.
     @ObservationIgnored private var retrySendsComposer = false
     @ObservationIgnored private let scheduler: any OneShotScheduling
@@ -114,7 +116,8 @@ import Observation
 
     /// The stored key changed (saved here, in Settings, or removed): a rejected key is no longer
     /// the one stored, so the key screen re-checks instead of staying up.
-    func keyDidChange() {
+    func keyDidChange(account: String? = KeychainStore.anthropicAPIKeyAccount) {
+        guard account == KeychainStore.anthropicAPIKeyAccount else { return }   // another secret
         let hasKey = context.secrets.exists(account: KeychainStore.anthropicAPIKeyAccount)
         keyState = hasKey ? .present : .missing
         if hasKey { keyError = nil }
@@ -135,6 +138,7 @@ import Observation
         let withScreenshot = includeScreenshot && screenRecordingGranted
         input = ""
         sentText = text
+        sentWithScreenshot = withScreenshot
         retrySendsComposer = false
         includeScreenshot = false   // per message
         pending = .none
@@ -438,16 +442,20 @@ import Observation
         }
     }
 
-    /// When the run failed before Claude replied (no text, no tool ran), the message comes out
-    /// of the transcript and the history and goes back into the composer, so nothing typed is
-    /// lost and sending it again does not send it twice. Returns whether it did.
+    /// When the run failed before Claude replied (no text, no tool ran) and the composer is
+    /// empty, the message comes out of the transcript and the history and goes back into the
+    /// composer (with its screenshot choice), so nothing typed is lost and sending it again does
+    /// not send it twice. If the user already typed something new, the failed message stays in
+    /// the transcript and Retry re-sends it. Returns whether it moved the message.
     private func restoreUnansweredMessage() -> Bool {
-        guard let text = sentText, replyStartIndex == entries.count, replyStartIndex > 0,
+        guard let text = sentText, input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              replyStartIndex == entries.count, replyStartIndex > 0,
               entries[replyStartIndex - 1].role == .user, entries[replyStartIndex - 1].text == text else { return false }
         entries.remove(at: replyStartIndex - 1)
         replyStartIndex -= 1
         engine.rollBackLastMessage()
-        if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { input = text }
+        input = text
+        includeScreenshot = sentWithScreenshot && screenRecordingGranted
         return true
     }
 

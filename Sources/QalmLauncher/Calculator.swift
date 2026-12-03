@@ -31,18 +31,18 @@ enum Calculator {
     /// The value when the whole input parses, is finite and is a real computation.
     /// Anything else, including malformed text, returns nil.
     /// Dates and phone numbers are not computations, though their dashes read as minus signs.
-    static func evaluate(_ text: String, ans: Double? = nil, locale: Locale = .current) -> Double? {
+    static func evaluate(_ text: String, ans: Double? = nil, locale: Locale = .autoupdatingCurrent) -> Double? {
         guard !looksLikeDateOrPhone(text), let result = parse(text, ans: ans, locale: locale),
               result.isComputation else { return nil }
         return result.value
     }
 
     /// Display text for a result, or nil when the input is not a computation.
-    static func formatted(_ text: String, ans: Double? = nil, locale: Locale = .current) -> String? {
+    static func formatted(_ text: String, ans: Double? = nil, locale: Locale = .autoupdatingCurrent) -> String? {
         evaluate(text, ans: ans, locale: locale).map { format($0, locale: locale) }
     }
 
-    static func parse(_ text: String, ans: Double? = nil, locale: Locale = .current) -> Result? {
+    static func parse(_ text: String, ans: Double? = nil, locale: Locale = .autoupdatingCurrent) -> Result? {
         guard text.utf8.count <= maxInputLength, let tokens = tokenize(text, locale: locale), !tokens.isEmpty else { return nil }
         var parser = Parser(tokens: tokens, ans: ans.flatMap { $0.isFinite ? $0 : nil })
         guard let value = parser.parseExpression(depth: 0), parser.atEnd, value.isFinite else { return nil }
@@ -51,7 +51,7 @@ enum Calculator {
 
     /// Up to 10 decimals, trailing zeros trimmed; scientific notation for very large or small values.
     /// The decimal separator follows `locale` ("2,5" in Germany).
-    static func format(_ value: Double, locale: Locale = .current) -> String {
+    static func format(_ value: Double, locale: Locale = .autoupdatingCurrent) -> String {
         if value == 0 { return "0" }
         let magnitude = abs(value)
         if magnitude >= 1e15 || magnitude < 1e-9 {
@@ -63,23 +63,35 @@ enum Calculator {
         return text == "-0" ? "0" : LocaleNumber.localize(text, locale: locale)
     }
 
-    /// "2024-12-03", "2024/12/03", "03.12.2024", "12/03/2024" (a four-digit year at one end), or a
-    /// phone number written with dashes: "555-123-4567", "+1-555-123-4567" (three or more digit
-    /// groups, seven or more digits). "2024-12" and "10-3-2" stay sums. Phone numbers with spaces
-    /// or brackets never parse as sums, so they need no rule here.
+    /// A date written with "-" or "." and a plausible month and day ("2024-12-03", "03.12.2024",
+    /// "12-03-2024"), or a phone-shaped number: a leading "+" with seven or more digits
+    /// ("+1-555-123-4567"), or digit groups of exactly 3-3-4 or 1-3-3-4 joined by "-" or "."
+    /// ("555-123-4567", "1-800-555-0199"). Everything else stays a sum: "2024-12", "10-3-2",
+    /// "5000-1200-800", "1000/10/10". Phone numbers with spaces or brackets never parse as sums.
     static func looksLikeDateOrPhone(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         func isDigits(_ part: Substring) -> Bool { !part.isEmpty && part.allSatisfy { $0.isASCII && $0.isNumber } }
-        for separator in ["-", "/", "."] as [Character] {
+        func number(_ part: Substring) -> Int { Int(part) ?? 0 }
+        func isMonth(_ part: Substring) -> Bool { part.count <= 2 && (1...12).contains(number(part)) }
+        func isDay(_ part: Substring) -> Bool { part.count <= 2 && (1...31).contains(number(part)) }
+        for separator in ["-", "."] as [Character] {
             let parts = trimmed.split(separator: separator, omittingEmptySubsequences: false)
             guard parts.count == 3, parts.allSatisfy(isDigits) else { continue }
-            let lengths = parts.map(\.count)
-            if lengths[0] == 4 && lengths[1] <= 2 && lengths[2] <= 2 { return true }
-            if lengths[0] <= 2 && lengths[1] <= 2 && lengths[2] == 4 { return true }
+            let (first, middle, last) = (parts[0], parts[1], parts[2])
+            if first.count == 4, isMonth(middle), isDay(last) { return true }              // 2024-12-03
+            if last.count == 4, (isDay(first) && isMonth(middle)) || (isMonth(first) && isDay(middle)) {
+                return true                                                                 // 03.12.2024, 12-03-2024
+            }
         }
-        let body = trimmed.hasPrefix("+") ? trimmed.dropFirst() : Substring(trimmed)
-        let groups = body.split(separator: "-", omittingEmptySubsequences: false)
-        return groups.count >= 3 && groups.allSatisfy(isDigits) && groups.reduce(0) { $0 + $1.count } >= 7
+        if trimmed.hasPrefix("+") {
+            let groups = trimmed.dropFirst().split(whereSeparator: { $0 == "-" || $0 == " " || $0 == "." })
+            if groups.count >= 2, groups.allSatisfy(isDigits), groups.reduce(0, { $0 + $1.count }) >= 7 { return true }
+        }
+        for separator in ["-", "."] as [Character] {
+            let lengths = trimmed.split(separator: separator, omittingEmptySubsequences: false).map { isDigits($0) ? $0.count : -1 }
+            if lengths == [3, 3, 4] || lengths == [1, 3, 3, 4] { return true }
+        }
+        return false
     }
 
     // MARK: Tokens
@@ -91,7 +103,7 @@ enum Calculator {
         case open, close
     }
 
-    static func tokenize(_ text: String, locale: Locale = .current) -> [Token]? {
+    static func tokenize(_ text: String, locale: Locale = .autoupdatingCurrent) -> [Token]? {
         var tokens: [Token] = []
         let chars = Array(text)
         let decimal = LocaleNumber.separators(locale).decimal
@@ -281,7 +293,8 @@ enum LocaleNumber {
     }
 
     /// An unsigned number starting at `start`: digits, group separators each followed by exactly
-    /// three digits ("1,000" in the US, "1.000" in Germany), one decimal separator, and an exponent
+    /// three digits ("1,000" in the US, "1.000" in Germany) or by two digits and another group
+    /// separator (Indian grouping, "1,00,000"), one decimal separator, and an exponent
     /// when digits follow the "e". nil when no digit is there or the number is malformed ("1..2").
     static func scan(_ chars: [Character], from start: Int, locale: Locale) -> (value: Double, end: Int)? {
         let (decimal, group) = separators(locale)
@@ -293,7 +306,9 @@ enum LocaleNumber {
             let ch = chars[i]
             if isDigit(i) {
                 text.append(ch); sawDigit = true; i += 1
-            } else if ch == group, sawDigit, !sawDecimal, isDigit(i + 1), isDigit(i + 2), isDigit(i + 3), !isDigit(i + 4) {
+            } else if ch == group, sawDigit, !sawDecimal, isDigit(i + 1), isDigit(i + 2),
+                      (isDigit(i + 3) && !isDigit(i + 4))                      // 1,000
+                        || (!isDigit(i + 3) && i + 3 < chars.count && chars[i + 3] == group) {   // 1,00,000 (Indian)
                 i += 1
             } else if ch == decimal || ch == "." {
                 if sawDecimal { return nil }

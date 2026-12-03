@@ -263,6 +263,22 @@ enum SnapshotFixture {
         #expect(last.count == 1)
     }
 
+    @Test func aFailureKeepsTheMessageWhenSomethingNewIsTyped() async {
+        let (model, script) = chat([apiError(500, "api_error", "Internal server error"), streamResponse(Transcripts.plainText(["Hi"]))])
+        model.input = "First question"
+        model.send()
+        model.input = "A second thought"                 // typed while the first was sending
+        await waitUntil { !model.isBusy }
+        #expect(model.input == "A second thought")       // not overwritten
+        #expect(model.entries.first { $0.role == .user }?.text == "First question")
+        #expect(model.pending == .retry)
+        model.retry()                                    // re-sends the kept message
+        await waitUntil { !model.isBusy && model.entries.contains { $0.role == .assistant } }
+        #expect(model.input == "A second thought")
+        let sent = script.bodyJSON.last?["messages"]?.arrayValue ?? []
+        #expect(sent.count == 1)
+    }
+
     @Test func aTooLongChatOffersANewChatAndKeepsTheMessage() async {
         let (model, _) = chat([apiError(400, "invalid_request_error", "prompt is too long: 210000 tokens > 200000 maximum")])
         model.input = "One more question"
@@ -313,6 +329,8 @@ enum SnapshotFixture {
         model.refreshState()
         #expect(model.keyState == .rejected)          // reopening alone does not hide the problem
         secrets.key.withLock { $0 = "sk-good" }
+        model.keyDidChange(account: "some.other.secret")
+        #expect(model.keyState == .rejected)          // another secret changed: not ours
         model.keyDidChange()                          // the Keychain reported a change
         #expect(model.keyState == .present)
         #expect(model.canSend)
@@ -334,14 +352,6 @@ enum SnapshotFixture {
         let selected = TextSelection(range: text.index(text.startIndex, offsetBy: 5)..<text.endIndex)
         #expect(ComposerEditing.insertingNewline(into: text, at: selected).text == "Hello\n")
         #expect(ComposerEditing.insertingNewline(into: text, at: nil).text == "Hello world\n")
-    }
-}
-
-@Suite struct AppleScriptLaneTests {
-    @Test func scriptsRunOffTheMainThreadAndReportErrors() async {
-        #expect(await AppleScriptLane.runsOnMainThread() == false)
-        #expect(await AppleScriptLane.run("return 1") == .succeeded)
-        #expect(await AppleScriptLane.run("error number -1743") == .failed(-1743))
     }
 }
 

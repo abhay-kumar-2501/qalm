@@ -20,7 +20,11 @@ import Testing
 /// A frontmost app that comes forward on `activate` (or never, when `stuck`).
 @MainActor private final class Front: FrontmostAppWatching {
     var frontmostPID: pid_t?
+    var frontmostBundleID: String? = "com.example.editor"
     var stuck = false
+    /// Runs while qalm's key window is being waited out (a copy can land in that gap).
+    var duringKeyWindowWait: (@MainActor () -> Void)?
+    var keyWindowWaits = 0
     var activated: [pid_t] = []
     var waitedFor: [pid_t?] = []
     init(_ pid: pid_t?) { frontmostPID = pid }
@@ -31,6 +35,10 @@ import Testing
     func waitUntilFrontmost(pid: pid_t?, timeout: Duration) async -> Bool {
         waitedFor.append(pid)
         return pid == nil ? frontmostPID != nil : frontmostPID == pid
+    }
+    func waitUntilNoOwnKeyWindow(timeout: Duration) async {
+        keyWindowWaits += 1
+        duringKeyWindowWait?()
     }
 }
 
@@ -178,14 +186,133 @@ private final class Gate: @unchecked Sendable {
         #expect(pasteboard.string(forType: .string) == "x")
     }
 
+    @Test func twoQuickPastesStillRestoreTheUsersClipboard() async {
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString("mine", forType: .string)
+        let gate = Gate()
+        let (paster, keys) = make(gate: gate)
+        #expect(await paster.paste(.text("first"), into: 42) == .pasted)
+        #expect(await paster.paste(.text("second"), into: 42) == .pasted)   // within the restore delay
+        #expect(keys.clipboardAtPost == ["first", "second"])
+        await waitForRestoreSleep(gate)
+        gate.open()
+        await paster.settle()
+        #expect(pasteboard.string(forType: .string) == "mine")              // not "first"
+    }
+
+    @Test func oneSharedPathAcrossFeatures() {
+        let settings = SettingsStore(fileURL: makeTempDirectory().appendingPathComponent("settings.json"))
+        let context = AppContext(hotkeys: HotkeyCenter(settings: settings, systemShortcuts: FakeSystemShortcuts(),
+                                                       registrar: FakeRegistrar(), observeWorkspace: false),
+                                 settings: settings, secrets: PasteBackNoSecrets(), permissions: PermissionCenter(),
+                                 commandBar: CommandBarController(), confirm: ConfirmationPresenter(),
+                                 keystrokes: KeystrokePoster(), pasteboardGuard: PasteboardGuard(),
+                                 fileSearch: FileSearch(), power: PowerState(), log: Log())
+        // Emoji, answers, snippets and Replace all reach for this one instance.
+        #expect(context.pasteBack === context.pasteBack)
+    }
+
+    @Test func aConcealedClipboardIsLeftToItsOwner() async {
+        defer { pasteboard.releaseGlobally() }
+        let item = NSPasteboardItem()
+        item.setString("hunter2", forType: .string)
+        item.setData(Data(), forType: PasteboardSnapshot.concealedType)
+        pasteboard.clearContents()
+        pasteboard.writeObjects([item])
+        let gate = Gate()
+        let notices = RecordingNoticePresenter()
+        let (paster, _) = make(gate: gate, notices: notices)
+        #expect(await paster.paste(.text("answer"), into: 42) == .pasted)
+        #expect(gate.waiting == 0)                                          // no restore scheduled
+        #expect(pasteboard.string(forType: .string) == "answer")
+        #expect(notices.shown.first?.id == PasteBack.noRestoreNoticeID)
+        #expect(notices.shown.first?.message.contains("now on your clipboard") == true)
+    }
+
+    @Test func remoteDesktopsAndVirtualMachinesKeepThePastedContent() async {
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString("mine", forType: .string)
+        let front = Front(7)
+        front.frontmostBundleID = "com.microsoft.rdc.macos"
+        let gate = Gate()
+        let (paster, keys) = make(front: front, gate: gate)
+        #expect(await paster.paste(.text("answer"), into: 42) == .pasted)
+        #expect(keys.posted == [.paste])
+        #expect(gate.waiting == 0)
+        #expect(pasteboard.string(forType: .string) == "answer")
+        #expect(PasteBack.remoteTargets.isSuperset(of: ["com.parallels.desktop.console", "com.vmware.fusion", "com.utmapp.UTM",
+                                                         "com.apple.ScreenSharing", "com.p5sys.jump.mac.viewer"]))
+    }
+
+    @Test func aCopyJustBeforeTheKeystrokeAbortsThePaste() async {
+        defer { pasteboard.releaseGlobally() }
+        let front = Front(7)
+        let board = pasteboard
+        front.duringKeyWindowWait = {
+            board.clearContents()
+            board.setString("copied by the user", forType: .string)
+        }
+        let notices = RecordingNoticePresenter()
+        let (paster, keys) = make(front: front, notices: notices)
+        #expect(await paster.paste(.text("answer"), into: 42) == .clipboardChanged)
+        #expect(front.keyWindowWaits == 1)
+        #expect(keys.posted.isEmpty)
+        #expect(pasteboard.string(forType: .string) == "copied by the user")
+        #expect(notices.shown.first?.title == "Not pasted")
+    }
+
+    @Test func theRestoreWaitsLongEnoughForSlowApps() {
+        #expect(PasteBack.restoreDelay >= .milliseconds(1500))
+    }
+
+    @Test func onlyCommonTypesAreRead() {
+        defer { pasteboard.releaseGlobally() }
+        let item = NSPasteboardItem()
+        item.setString("text", forType: .string)
+        item.setData(Data("private".utf8), forType: NSPasteboard.PasteboardType("com.example.private-format"))
+        pasteboard.clearContents()
+        pasteboard.writeObjects([item])
+        let snapshot = try? PasteboardSnapshot.capture(pasteboard).get()
+        #expect(snapshot?.items.first?.map(\.type) == [NSPasteboard.PasteboardType.string.rawValue])
+        pasteboard.clearContents()
+        pasteboard.setData(Data("x".utf8), forType: NSPasteboard.PasteboardType("com.example.private-format"))
+        #expect((try? PasteboardSnapshot.capture(pasteboard).get())?.hadOtherContent == true)
+    }
+
     @Test func snapshotsAreCappedAndSkipFilePromises() {
         defer { pasteboard.releaseGlobally() }
         pasteboard.clearContents()
-        pasteboard.setData(Data(count: 2048), forType: NSPasteboard.PasteboardType("dev.qalm.tests.blob"))
+        pasteboard.setData(Data(count: 2048), forType: .png)
         #expect(PasteboardSnapshot.capture(pasteboard, maxBytes: 1024) == .failure(.tooLarge))
         #expect((try? PasteboardSnapshot.capture(pasteboard).get())?.items.first?.first?.data.count == 2048)
         pasteboard.clearContents()
         pasteboard.setData(Data(), forType: NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-url"))
         #expect(PasteboardSnapshot.capture(pasteboard) == .failure(.filePromise))
+    }
+}
+
+private struct PasteBackNoSecrets: SecretStoring {
+    func read(account: String) throws -> String? { nil }
+    func write(_ value: String, account: String) throws {}
+    func delete(account: String) throws {}
+}
+
+@Suite(.serialized) struct AppleScriptLaneTests {
+    @Test func scriptsRunOffTheMainThreadWithATimeoutAndReportErrors() async {
+        #expect(await AppleScriptLane.runsOnMainThread() == false)
+        #expect(await AppleScriptLane.run("return 1") == .succeeded("1"))
+        #expect(await AppleScriptLane.run("error number -1743") == .failed(-1743))
+        #expect(AppleScriptLane.wrapped("beep", timeout: 5) == "with timeout of 5 seconds\nbeep\nend timeout")
+    }
+
+    @Test func stoppingTheCallerReturnsAtOnce() async {
+        let task = Task { await AppleScriptLane.run("delay 1\nreturn 1") }
+        try? await Task.sleep(for: .milliseconds(100))
+        let start = ContinuousClock.now
+        task.cancel()
+        #expect(await task.value == .cancelled)
+        #expect(ContinuousClock.now - start < .milliseconds(500))
     }
 }

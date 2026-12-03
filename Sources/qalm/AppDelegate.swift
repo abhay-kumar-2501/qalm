@@ -85,7 +85,7 @@ import UserNotifications
             bar.usage = SettingsCommandUsageStore(settings: context.settings)
             bar.pasteboardGuard = context.pasteboardGuard
             // ⇧↩ on an answer (spec 3.6): same path as emoji paste.
-            let pasteBack = PasteBack(context: context)
+            let pasteBack = context.pasteBack
             bar.pasteText = { [weak bar] text in
                 let target = bar?.targetApplication?.processIdentifier
                 bar?.hide()

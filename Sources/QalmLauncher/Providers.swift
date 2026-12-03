@@ -165,7 +165,7 @@ import QalmCore
     private let locale: Locale
 
     init(pasteboardGuard: PasteboardGuard, history: CalcHistoryStore, pasteboardName: NSPasteboard.Name = .general,
-         paster: ResultPaster? = nil, locale: Locale = .current) {
+         paster: ResultPaster? = nil, locale: Locale = .autoupdatingCurrent) {
         self.pasteboardGuard = pasteboardGuard
         self.history = history
         self.pasteboardName = pasteboardName
@@ -250,7 +250,7 @@ import QalmCore
     private let locale: Locale
 
     init(pasteboardGuard: PasteboardGuard, history: CalcHistoryStore, pasteboardName: NSPasteboard.Name = .general,
-         paster: ResultPaster? = nil, locale: Locale = .current) {
+         paster: ResultPaster? = nil, locale: Locale = .autoupdatingCurrent) {
         self.pasteboardGuard = pasteboardGuard
         self.history = history
         self.pasteboardName = pasteboardName

@@ -46,7 +46,7 @@ import SwiftUI
                                         confirm: context.confirm, activities: context.activities,
                                         presenter: outputPresenter, pasteboardGuard: context.pasteboardGuard)
         let quicklinks = QuicklinksProvider(settings: settings, workspace: workspace)
-        let pasteBack = PasteBack(context: context)
+        let pasteBack = context.pasteBack
         let emoji = EmojiProvider(store: emojiStore, settings: settings, pasteBack: pasteBack,
                                   pasteboardGuard: context.pasteboardGuard, log: context.log)
         self.appIndex = appIndex

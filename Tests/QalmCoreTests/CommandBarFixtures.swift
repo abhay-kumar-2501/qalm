@@ -28,6 +28,12 @@ let kmCard = AnswerCard(leftValue: "12 km", leftCaption: "Kilometres", rightValu
     /// file search).
     var pending: Set<String> = []
     private var held: [AsyncStream<[CommandItem]>.Continuation] = []
+
+    /// A pending query finally answers.
+    func answer(_ items: [CommandItem]) {
+        held.forEach { $0.yield(items); $0.finish() }
+        held = []
+    }
     private(set) var queries: [String] = []
 
     init(id: String, items: [CommandItem] = []) {
