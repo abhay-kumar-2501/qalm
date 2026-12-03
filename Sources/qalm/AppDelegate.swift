@@ -320,8 +320,8 @@ import UserNotifications
     }
 
     @objc private func openCommandBar() { context?.commandBar.show(prefill: nil) }
-    @objc private func openCheatSheet() { cheatSheetController?.show() }
-    @objc private func openSettings() { settingsController?.show(tab: .general) }
+    @objc func openCheatSheet() { cheatSheetController?.show() }
+    @objc func openSettings() { settingsController?.show(tab: .general) }
     @objc private func openShortcuts() { settingsController?.show(tab: .shortcuts) }
     @objc private func openOnboarding() { onboardingController?.show(step: .accessibility) }
     #if DEBUG

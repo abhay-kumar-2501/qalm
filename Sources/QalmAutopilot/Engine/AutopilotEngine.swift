@@ -4,10 +4,10 @@ import QalmCore
 /// The Autopilot engine (spec 10A.4, 10A.5): queue, loop and states, planner, per-step
 /// verification, budgets, the policy gate, taint and injection handling, undo and audit.
 ///
-/// One task runs at a time; others queue (up to 5). The engine is idle-free: with no task it
-/// holds no timer, no observer and no connection (10A.7 item 2).
+/// Up to `autopilot.parallel.maxTasks` tasks run at once (Orchestrator/); others queue (up to 10).
+/// The engine is idle-free: with no task it holds no timer, no observer and no connection (10A.7 item 2).
 @MainActor public final class AutopilotEngine: AutopilotControlling {
-    public static let maxQueued = 5
+    public static let maxQueued = 10
     public static let maxFinished = 50
     static let maxPauseTurnContinuations = 5
 
@@ -25,6 +25,15 @@ import QalmCore
     public internal(set) var lastRestore: Task<[TaskID], Never>?
     /// Outward actions in the last day across tasks (PRD 8.2 rate limits).
     var rateLimiter = RateLimiter()
+    // Phase 4a (AutopilotEngine+Parallel.swift): leases, tasks holding a slot, parked waits.
+    var locks = ResourceLocks()
+    var slotted: Set<TaskID> = []
+    var parked: [TaskID: CheckedContinuation<Bool, Never>] = [:]
+    var foremost: TaskID?
+    var publishHeld = false
+    var pendingStops: [(TaskRecord, Double)] = []
+    /// Set on sleep or lock: nothing starts, plans or gets a slot until the user resumes a task or submits one.
+    var suspendedForLock = false
 
     public init(environment: AutopilotEnvironment) {
         env = environment
@@ -43,6 +52,7 @@ import QalmCore
 
     /// Queues a structured submission; it is kept in the task's `task.json` (PRD 4.9).
     public func submit(_ submission: AutopilotSubmission) -> TaskID {
+        suspendedForLock = false
         let id = TaskID()
         let instruction = submission.instruction
         let originApp = submission.originApp
@@ -80,6 +90,7 @@ import QalmCore
     public func pause(_ id: TaskID) {
         guard let r = record(id), !r.state.isFinished, r.state != .queued, !r.pauseRequested else { return }
         r.pauseRequested = true
+        unpark(r)
         if r.state == .running || r.state == .planning {
             stopActiveClock(r)
             setState(r, .paused)
@@ -90,6 +101,8 @@ import QalmCore
     public func resume(_ id: TaskID) {
         guard let r = record(id), r.pauseRequested else { return }
         r.pauseRequested = false
+        suspendedForLock = false
+        defer { pump() }
         r.log.write("resumed")
         if r.state == .paused {
             startActiveClock(r)
@@ -107,7 +120,7 @@ import QalmCore
     public func stop(_ id: TaskID) {
         guard let r = record(id), !r.state.isFinished else { return }
         let started = env.now()
-        r.stopped = true
+        r.stopped = true; suspendedForLock = false  // the user is back
         r.runner?.cancel()
         finalize(r, .stopped, summary: "Stopped by you.")
         r.log.write("stop_latency", ["ms": .double(env.now().timeIntervalSince(started) * 1000)])
@@ -148,7 +161,7 @@ import QalmCore
         let active = records.filter(\.isActive).map(\.snapshot)
         let queued = records.filter { $0.state == .queued }.prefix(Self.maxQueued).map(\.snapshot)
         let finished = records.filter { $0.state.isFinished }.suffix(Self.maxFinished).reversed().map(\.snapshot)
-        return active + queued + finished
+        return decorate(active + queued + finished)
     }
 
     public func observe(_ onChange: @escaping @MainActor ([AutopilotTaskSnapshot]) -> Void) -> ObservationToken {
@@ -167,6 +180,7 @@ import QalmCore
     /// A task with an approved plan and work left offers Resume at the next launch (PRD 4.9);
     /// nothing resumes by itself.
     public func interruptAll() {
+        drainStops()
         for r in records where !r.state.isFinished {
             r.stopped = true
             r.runner?.cancel()
@@ -213,6 +227,7 @@ import QalmCore
             let drop = Set(finished.prefix(finished.count - Self.maxFinished).map(\.id))
             records.removeAll { drop.contains($0.id) }
         }
+        guard !publishHeld else { return }
         let snapshot = tasks
         for id in observers.keys.sorted() { observers[id]?(snapshot) }
     }
@@ -250,8 +265,10 @@ import QalmCore
         r.snapshot.elapsed = r.activeAccumulated
     }
 
-    func finalize(_ r: TaskRecord, _ outcome: AutopilotOutcome, summary: String, links: [String] = [], pumpNext: Bool = true) {
-        guard !r.state.isFinished else { return }
+    /// `flipped`: Stop all already set the state; this writes the rest.
+    func finalize(_ r: TaskRecord, _ outcome: AutopilotOutcome, summary: String, links: [String] = [], pumpNext: Bool = true,
+                  flipped: Bool = false) {
+        guard flipped || !r.state.isFinished else { return }
         stopActiveClock(r)
         r.snapshot.pending = nil
         r.snapshot.summary = summary
@@ -272,6 +289,7 @@ import QalmCore
         r.snapshot.receipt = makeReceipt(r, outcome: outcome)
         if outcome != .interrupted { r.snapshot.canResume = false }
         liveTasks.remove(r.id)
+        leave(r)
         r.log.write("finished", ["outcome": .string(outcome.rawValue), "summary": .string(summary),
                                  "cost_usd": .double(r.snapshot.costUSD), "rounds": .int(Int64(r.snapshot.toolRounds)),
                                  "elapsed_s": .double(r.snapshot.elapsed)])
@@ -285,30 +303,23 @@ import QalmCore
         }
     }
 
-    /// Starts the oldest queued task when none is active.
-    func pump() {
-        guard !records.contains(where: \.isActive) else { return }
-        guard let next = records.first(where: { $0.state == .queued }) else {
-            uninstallLifecycle()
-            return
-        }
-        installLifecycle()
-        start(next)
-    }
-
-    private func installLifecycle() {
-        guard !lifecycleInstalled, let lifecycle = env.lifecycle else { return }
+    /// The lifecycle observer and the governor, only while a task is queued or running.
+    func installLifecycle() {
+        guard !lifecycleInstalled else { return }
         lifecycleInstalled = true
-        lifecycle.start { [weak self] in
+        env.governor?.start { [weak self] in self?.pump() }
+        env.lifecycle?.start { [weak self] in
             guard let self else { return }
+            self.suspendedForLock = true
             for r in self.records where r.isActive { self.pause(r.id) }
         }
     }
 
-    private func uninstallLifecycle() {
+    func uninstallLifecycle() {
         guard lifecycleInstalled else { return }
         lifecycleInstalled = false
         env.lifecycle?.stop()
+        env.governor?.stop()
     }
 
     func resumeWaiter(_ r: TaskRecord, with answer: AutopilotAnswer) {
@@ -329,17 +340,34 @@ import QalmCore
                                 "flagged": .array(request.flaggedProvenance.map { .string($0) })])
         }
         setState(r, state)
+        armLeaseYield(r)
         let answer = await withCheckedContinuation { (c: CheckedContinuation<AutopilotAnswer, Never>) in
             if r.stopped { c.resume(returning: .decline) } else { r.waiter = c }
         }
+        r.askTimer?.cancel()
+        if let mark = r.yieldMark { r.yieldMark = nil; r.handedBack = await retakeLeases(r, since: mark) || r.handedBack }
         r.snapshot.pending = nil
         r.log.write("answer", ["answer": .string(Self.describe(answer)), "stopped": .bool(r.stopped)])
         if !r.stopped { setActive(r) }
         return answer
     }
 
-    /// Holds while a pause is requested.
-    func holdIfPaused(_ r: TaskRecord) async {
+    /// A question open 120 s gives the step's leases back (Phase 4a); the answer takes them again.
+    func armLeaseYield(_ r: TaskRecord) {
+        guard locks.held[r.id] != nil else { return }
+        let timer = env.timer
+        r.askTimer = Task { @MainActor [weak self] in
+            guard (try? await timer(.seconds(120))) != nil, let self, r.waiter != nil else { return }
+            r.yieldMark = self.yieldLeases(r)
+        }
+    }
+
+    /// Holds while paused, without leases or slot (Phase 4a); true if another task used them meanwhile.
+    @discardableResult func holdIfPaused(_ r: TaskRecord) async -> Bool {
+        guard r.pauseRequested && !r.stopped else { return false }
+        let mark = yieldLeases(r)
+        let hadSlot = slotted.remove(r.id) != nil
+        if hadSlot { pump() }
         while r.pauseRequested && !r.stopped {
             stopActiveClock(r)
             if r.state != .paused { setState(r, .paused) }
@@ -347,11 +375,15 @@ import QalmCore
                 if !r.pauseRequested || r.stopped { c.resume() } else { r.pauseWaiter = c }
             }
         }
+        if hadSlot, !(await takeSlot(r)) { return false }
+        guard let mark else { return false }
+        return await retakeLeases(r, since: mark)
     }
 
     // MARK: - Running a task
 
-    private func start(_ r: TaskRecord) {
+    func start(_ r: TaskRecord) {
+        foremost = r.id
         r.userApp = env.frontmostApp()
         let roots = AutopilotRoots.resolved(env.settings.get(.autopilotAllowedRoots))
         r.actSystem = Prompts.actSystem(roots: roots)
@@ -392,6 +424,7 @@ import QalmCore
             } else {
                 guard try await planPhase(r) else { return }
             }
+            guard await takeSlot(r) else { return }
             var index = 0
             while index < r.planned.count {
                 if r.stopped || r.state.isFinished { return }
@@ -400,7 +433,9 @@ import QalmCore
                     index += 1
                     continue
                 }
+                guard await enterStep(r, index) else { return }
                 let end: StepConversation.End
+                defer { releaseLeases(r) }
                 if let point = r.resume, point.index == index {
                     r.resume = nil
                     end = try await resumeStep(r, index, point)

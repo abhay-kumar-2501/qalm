@@ -45,6 +45,8 @@ enum TimePanelTab: String, CaseIterable, Identifiable, Sendable {
     @ObservationIgnored var copy: (String) -> Void = { _ in }
     /// Opens Settings › Time.
     @ObservationIgnored var openSettings: () -> Void = {}
+    /// Closes the panel (the header's ✕).
+    @ObservationIgnored var close: () -> Void = {}
 
     private(set) var book = TimerBook()
     private(set) var finished: [FinishedTimer] = []

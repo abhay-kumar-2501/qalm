@@ -203,7 +203,8 @@ struct FakeSecrets: SecretStoring {
         permission == .accessibility ? accessibility : (permission == .screenRecording ? screenRecording : .granted)
     }
     func request(_ permission: Permission) { requests.append(permission) }
-    func openSystemSettings(for permission: Permission) {}
+    private(set) var settingsOpened: [Permission] = []
+    func openSystemSettings(for permission: Permission) { settingsOpened.append(permission) }
     func observe(_ onChange: @escaping @MainActor (Permission, PermissionStatus) -> Void) -> ObservationToken {
         ObservationToken {}
     }
@@ -267,6 +268,7 @@ struct FakeSecrets: SecretStoring {
     let confirm = FakeConfirm()
     let navigator = NoAppNavigation()
     let activities = FakeActivities()
+    let notices = RecordingNoticePresenter()
     let context: AppContext
 
     init() {
@@ -274,7 +276,7 @@ struct FakeSecrets: SecretStoring {
                              permissions: permissions, commandBar: FakeCommandBar(), confirm: confirm,
                              keystrokes: FakeKeystrokes(), pasteboardGuard: PasteboardGuard(),
                              fileSearch: FakeFileSearch(), power: FakePower(), log: Log(),
-                             navigator: navigator, activities: activities)
+                             navigator: navigator, activities: activities, notices: notices)
     }
 }
 
@@ -291,10 +293,10 @@ func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
     }
     @discardableResult
     func add(_ bundleID: String, order: Int = 0, _ frame: CGRect, onScreen: Bool = true,
-             minimized: Bool = false) -> FakeWindow {
+             minimized: Bool = false, title: String = "", number: Int? = nil) -> FakeWindow {
         let window = FakeWindow(frame)
         entries.append((LayoutWindowInfo(bundleID: bundleID, order: order, frame: frame, isOnScreen: onScreen,
-                                         isMinimized: minimized), window))
+                                         isMinimized: minimized, title: title, windowNumber: number), window))
         return window
     }
 }

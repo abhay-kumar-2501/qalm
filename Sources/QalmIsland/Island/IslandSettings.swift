@@ -68,12 +68,12 @@ extension SettingKey where Value == IslandDisplayMode {
     static var islandDisplay: SettingKey<IslandDisplayMode> { SettingKey("island.display", default: .notch) }
 }
 
-/// The activity kinds that get a switch in Settings, in the order shown. Now Playing (open
-/// point 4) is cut from v2.0; notices always show (they are Core's route for one-time messages);
+/// The activity kinds that get a switch in Settings, in the order shown. "Music and audio
+/// playing" is the app playing sound (no track names, open point 4); notices always show (they are Core's route for one-time messages);
 /// Focus is listed only when `system.focus` exists.
 enum IslandKinds {
     static func switchable(focusAvailable: Bool) -> [ActivityKind] {
-        var kinds: [ActivityKind] = [.power, .audio, .brightness, .privacy, .timer, .claude, .autopilot, .automation,
+        var kinds: [ActivityKind] = [.power, .audio, .brightness, .privacy, .nowPlaying, .timer, .claude, .autopilot, .automation,
                                      .clipboard, .capture, .windowSnap, .bluetooth, .calendar, .keepAwake, .network]
         if focusAvailable { kinds.append(.focus) }
         return kinds
@@ -85,7 +85,7 @@ enum IslandKinds {
         case .audio: "Volume, output and microphone"
         case .brightness: "Brightness"
         case .privacy: "Microphone and camera"
-        case .nowPlaying: "Now Playing"
+        case .nowPlaying: "Music and audio playing"
         case .timer: "Timers and stopwatch"
         case .claude: "Claude"
         case .autopilot: "Autopilot"

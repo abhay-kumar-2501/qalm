@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import QalmTime
 
@@ -21,6 +22,23 @@ import Testing
     ])
     func parsesDurations(text: String, seconds: Double) {
         #expect(spec(text)?.seconds == seconds)
+    }
+
+    @Test func colonPairIsMinutesAndSecondsLikeClockAndSiri() {
+        #expect(spec("1:30")?.seconds == 90)
+        #expect(spec("0:45")?.seconds == 45)
+        #expect(spec("1:30:00")?.seconds == 5400)
+        #expect(DurationError.unrecognised.message.contains("1:30 (min:sec)"))
+    }
+
+    @Test func commaAndLocaleDecimals() {
+        #expect(spec("1,5h")?.seconds == 5400)
+        #expect(spec("1.5h")?.seconds == 5400)
+        #expect(spec("0,5m tea")?.seconds == 30)
+        #expect(spec("0,5m tea")?.name == "tea")
+        if let mark = Locale.current.decimalSeparator {
+            #expect(spec("2\(mark)5m")?.seconds == 150)
+        }
     }
 
     @Test func extractsNames() {
