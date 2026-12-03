@@ -13,7 +13,7 @@ struct ResourceLocks {
     func grantedToOthers(overlapping keys: some Collection<ResourceKey>, since mark: Int, except task: TaskID) -> Bool {
         lastGrant.contains { k, g in g.seq > mark && g.task != task && keys.contains { $0.overlaps(k) } }
     }
-    /// Busy when another task holds a conflicting key or any waiter wants one (no queue jumping).
+    /// Busy if another holder or any waiter conflicts; cancel/release return the waiters they grant.
     mutating func tryAcquire(_ wants: [ResourceKey: LeaseMode], for task: TaskID) -> Result {
         if let key = blocked(wants, task, before: queue.count) { return .busy(key) }
         grant(wants, to: task)
@@ -23,7 +23,6 @@ struct ResourceLocks {
         queue.removeAll { $0.task == task }
         queue.append((task, wants))
     }
-    /// Both return the waiters granted as a result, in FIFO order.
     mutating func cancel(_ task: TaskID) -> [TaskID] {
         queue.removeAll { $0.task == task }
         return grantWaiters()

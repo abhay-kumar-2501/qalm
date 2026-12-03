@@ -1062,3 +1062,178 @@ final class GatedPlanModel: AutopilotModel {
         await h.until("done") { h.state(id) == .done(.succeeded) }
     }
 }
+
+/// Every tool result a model was sent, in any message (a note may follow the results).
+func allResults(_ model: TestModel) -> [String] {
+    model.stepRequests.flatMap(\.messages).compactMap { $0["content"]?.arrayValue }.flatMap { $0 }
+        .compactMap(\.objectValue).filter { $0["type"]?.stringValue == "tool_result" }.map(resultText)
+}
+
+/// An AX driver without Accessibility permission: every call throws `notTrusted`.
+struct DeniedAX: AXDriving {
+    func snapshot(app: String, window: String?) async throws -> AXSnapshot { throw AXDriverError.notTrusted }
+    func details(app: String, node: Int) async throws -> AXTargetDetails { throw AXDriverError.notTrusted }
+    func press(app: String, node: Int, expecting: AXControlFingerprint?) async throws { throw AXDriverError.notTrusted }
+    func setValue(app: String, node: Int, text: String, expecting: AXControlFingerprint?) async throws { throw AXDriverError.notTrusted }
+    func menuDetails(app: String, path: [String]) async throws -> AXTargetDetails { throw AXDriverError.notTrusted }
+    func pressMenu(app: String, path: [String]) async throws { throw AXDriverError.notTrusted }
+    func element(app: String, at point: CGPoint) async throws -> AXTargetDetails { throw AXDriverError.notTrusted }
+}
+
+@MainActor @Suite(.timeLimit(.minutes(5))) struct EdgeCaseTests {
+    /// Lock with 3 running and 2 waiting for a slot: nothing starts or plans while locked; after
+    /// the user resumes, every task runs its tool exactly once.
+    @Test func lockStartsNothingUntilResume() async {
+        let gates = (Latch(), Latch(), Latch())
+        let tools = [FakeTool("files_list", gate: gates.0), FakeTool("files_stat", gate: gates.1), FakeTool("files_search", gate: gates.2),
+                     FakeTool("files_four"), FakeTool("files_five"), FakeTool("files_six")]
+        let names = ["files_list", "files_stat", "files_search", "files_four", "files_five", "files_six"]
+        let routes = names.enumerated().map { i, tool in
+            ("t\(i)x", TestModel([Turns.plan(effects: [.read]), Turns.call(tool), Turns.finish()]))
+        }
+        let h = Harness.parallel(routes, tools: tools)
+        var ids: [TaskID] = []
+        for i in 0..<5 {
+            let id = h.engine.submit(instruction: "t\(i)x task")
+            await h.approve(id)
+            ids.append(id)
+            if i == 2 { await h.until("three running") { tools.prefix(3).allSatisfy { $0.runs == 1 } } }
+        }
+        await h.until("two wait for a slot") { ids.suffix(2).allSatisfy { h.state($0) == .waiting(.resourceBusy) } }
+        h.lifecycle.fire?()
+        let queued = h.engine.submit(instruction: "t5x task")  // a submit clears the hold: it plans
+        h.lifecycle.fire?()                                     // locked again before it gets far
+        gates.0.open(); gates.1.open(); gates.2.open()
+        await h.until("the three hold without slots") { ids.prefix(3).allSatisfy { h.state($0) == .paused && !h.engine.slotted.contains($0) } }
+        #expect(h.engine.slotted.isEmpty, "no slot granted while locked")
+        #expect(tools[3].runs == 0 && tools[4].runs == 0 && tools[5].runs == 0)
+        for id in ids { h.engine.resume(id) }
+        h.engine.resume(queued)
+        await h.until("plan card") { h.state(queued) == .awaitingStart || h.state(queued)?.isFinished == true }
+        if h.state(queued) == .awaitingStart { h.engine.approvePlan(queued) }
+        await h.until("all done") { (ids + [queued]).allSatisfy { h.state($0) == .done(.succeeded) } }
+        #expect(tools.allSatisfy { $0.runs == 1 }, "each task ran exactly once")
+    }
+
+    /// Lock with one task running and two queued, then stop the paused one instead of resuming: the queued tasks start.
+    @Test func stopAfterLockFreesTheQueue() async {
+        let gate = Latch()
+        let tools = [FakeTool("files_list", gate: gate), FakeTool("files_stat"), FakeTool("files_search")]
+        let routes = ["files_list", "files_stat", "files_search"].enumerated().map { i, tool in
+            ("s\(i)x", TestModel([Turns.plan(effects: [.read]), Turns.call(tool), Turns.finish()]))
+        }
+        let h = Harness.parallel(routes, tools: tools, maxTasks: 1)
+        let first = h.engine.submit(instruction: "s0x task")
+        await h.approve(first)
+        await h.until("running") { tools[0].runs == 1 }
+        let later = [h.engine.submit(instruction: "s1x task"), h.engine.submit(instruction: "s2x task")]
+        h.lifecycle.fire?()
+        gate.open()
+        await h.until("paused") { h.state(first) == .paused }
+        h.engine.stop(first)
+        for id in later { await h.approve(id) }
+        await h.until("queued tasks done") { later.allSatisfy { h.state($0) == .done(.succeeded) } }
+        #expect(tools[1].runs == 1 && tools[2].runs == 1)
+    }
+
+    /// Stop all ten times in a row, the later ones while the drain is pending: one finish, one latency line.
+    @Test func repeatedStopAllFinalizesOnce() async {
+        let tools = [FakeTool("files_list", hangs: true), FakeTool("files_stat", hangs: true)]
+        let routes = [("alpha", TestModel([Turns.plan(effects: [.read]), Turns.call("files_list")])),
+                      ("beta", TestModel([Turns.plan(effects: [.read]), Turns.call("files_stat")]))]
+        let h = Harness.parallel(routes, tools: tools)
+        let a = h.engine.submit(instruction: "alpha")
+        await h.approve(a)
+        let b = h.engine.submit(instruction: "beta")
+        await h.approve(b)
+        await h.until("both mid tool") { tools.allSatisfy { $0.runs == 1 } }
+        for _ in 0..<10 { h.engine.stopAll() }
+        await h.until("drained") { [a, b].allSatisfy { h.logTypes($0).contains("stop_latency") } }
+        h.engine.stopAll()
+        await Task.yield()
+        for id in [a, b] {
+            #expect(h.logTypes(id).count(where: { $0 == "finished" }) == 1)
+            #expect(h.logTypes(id).count(where: { $0 == "stop_latency" }) == 1)
+        }
+    }
+
+    /// Stop while "Start this as a new task instead?" is open: stopped, no new task.
+    @Test func stopDuringTheNewTaskCard() async {
+        let gate = Latch()
+        let list = FakeTool("files_list", gate: gate)
+        let model = TestModel([Turns.call("files_list"), Turns.finish()], plans: [Turns.plan(effects: [.read]), .hang])
+        let h = Harness(model: model, tools: [list], maxTasks: 3)
+        let id = await h.startApproved("organise downloads")
+        await h.until("mid tool") { list.runs == 1 }
+        h.engine.record(id)?.replans = TaskRecord.maxReplans
+        h.engine.steer(id, text: "also empty the Trash")
+        gate.open()
+        await h.until("asks") { h.snapshot(id)?.pending?.prompt == "Start this as a new task instead?" }
+        h.engine.stop(id)
+        #expect(h.state(id) == .done(.stopped))
+        await h.until("the card closed") { h.logTypes(id).contains("answer") }
+        #expect(h.engine.tasks.count == 1, "no new task")
+    }
+
+    /// A task submitted right after Stop all runs to the end; the drain leaves it alone.
+    @Test func submitRightAfterStopAll() async {
+        let routes = [("alpha", TestModel([Turns.plan(effects: [.read]), Turns.call("files_list")])),
+                      ("beta", TestModel([Turns.plan(effects: [.read]), Turns.call("files_stat"), Turns.finish()]))]
+        let h = Harness.parallel(routes, tools: [FakeTool("files_list", hangs: true), FakeTool("files_stat")])
+        let a = h.engine.submit(instruction: "alpha")
+        await h.approve(a)
+        h.engine.stopAll()
+        let b = h.engine.submit(instruction: "beta")
+        await h.approve(b)
+        await h.until("B done") { h.state(b) == .done(.succeeded) }
+        #expect(h.state(a) == .done(.stopped))
+        #expect(!h.logTypes(b).contains("stop_latency"))
+    }
+
+    /// Critical, clear, critical, clear inside 30 s: one pending one-shot at most, and the hold
+    /// lifts 30 s after the last clear.
+    @Test func hysteresisRestartsOnEachClear() async {
+        let power = FakePower()
+        power.thermalState = .critical
+        let clock = TestClock()
+        let g = Governor(power: power, batteryPercent: { nil }, wake: { try await clock.timer(for: $0) })
+        g.start {}
+        func settle() async { for _ in 0..<1_000 where clock.pendingTimers == 0 { await Task.yield() } }
+        power.thermalState = .nominal
+        power.fire()
+        await settle()
+        #expect(clock.pendingTimers == 1)
+        clock.advance(by: 20)
+        power.thermalState = .critical
+        power.fire()
+        #expect(g.limit?.slots == 0)
+        power.thermalState = .nominal
+        power.fire()
+        await settle()
+        #expect(clock.pendingTimers == 1, "the first one-shot was cancelled")
+        clock.advance(by: 20)
+        #expect(g.limit?.slots == 0, "40 s after the first clear, 20 s after the last: still held")
+        clock.advance(by: 10)
+        for _ in 0..<1_000 where g.limit != nil { await Task.yield() }
+        #expect(g.limit == nil)
+        g.stop()
+    }
+
+    /// No Accessibility permission: two AX tasks both get the error, nothing is pressed, no `ax` lease stays held.
+    @Test func axWithoutPermission() async {
+        let apps = ["com.apple.Preview", "com.apple.Notes"]
+        let routes = apps.enumerated().map { i, app in
+            ("ax\(i)task", TestModel([Turns.plan(apps: [app], tiers: [2]), Turns.call("ax_snapshot", ["app": .string(app)]),
+                                      Turns.finish("Could not.", outcome: "partial")]))
+        }
+        let h = Harness(model: routes[0].1, models: RoutedModel(routes.map { ($0.0, $0.1 as any AutopilotModel) }),
+                        axDriver: DeniedAX(), maxTasks: 3)
+        routes[1].1.changes.add(h.changes)
+        let ids = [h.engine.submit(instruction: "ax0task press"), h.engine.submit(instruction: "ax1task press")]
+        for id in ids { await h.approve(id) }
+        await h.until("both told") { routes.allSatisfy { allResults($0.1).contains { $0.contains("Accessibility permission") } } }
+        #expect(!h.engine.locks.held.values.contains { $0[.ax] != nil })
+        await h.until("both ended") { ids.allSatisfy { h.state($0)?.isFinished == true || h.snapshot($0)?.pending != nil } }
+        h.engine.stopAll()
+    }
+}

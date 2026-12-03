@@ -42,7 +42,6 @@ import QalmCore
     public var verifierTimeout: Duration
     /// The standing grants (PRD 8.2). In memory unless the feature passes the `grants.json` store.
     public var grants: GrantStore
-    /// Fewer slots on low battery, heat or memory pressure (Phase 4a); nil never limits.
     public var governor: (any GovernorSensing)?
 
     public init(model: any AutopilotModel, tools: any AutopilotToolRegistering, settings: any SettingsStoring,

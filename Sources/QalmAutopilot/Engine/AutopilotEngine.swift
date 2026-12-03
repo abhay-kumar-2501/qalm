@@ -32,6 +32,8 @@ import QalmCore
     var foremost: TaskID?
     var publishHeld = false
     var pendingStops: [(TaskRecord, Double)] = []
+    /// Set on sleep or lock: nothing starts, plans or gets a slot until the user resumes a task or submits one.
+    var suspendedForLock = false
 
     public init(environment: AutopilotEnvironment) {
         env = environment
@@ -50,6 +52,7 @@ import QalmCore
 
     /// Queues a structured submission; it is kept in the task's `task.json` (PRD 4.9).
     public func submit(_ submission: AutopilotSubmission) -> TaskID {
+        suspendedForLock = false
         let id = TaskID()
         let instruction = submission.instruction
         let originApp = submission.originApp
@@ -98,6 +101,8 @@ import QalmCore
     public func resume(_ id: TaskID) {
         guard let r = record(id), r.pauseRequested else { return }
         r.pauseRequested = false
+        suspendedForLock = false
+        defer { pump() }
         r.log.write("resumed")
         if r.state == .paused {
             startActiveClock(r)
@@ -115,7 +120,7 @@ import QalmCore
     public func stop(_ id: TaskID) {
         guard let r = record(id), !r.state.isFinished else { return }
         let started = env.now()
-        r.stopped = true
+        r.stopped = true; suspendedForLock = false  // the user is back
         r.runner?.cancel()
         finalize(r, .stopped, summary: "Stopped by you.")
         r.log.write("stop_latency", ["ms": .double(env.now().timeIntervalSince(started) * 1000)])
@@ -305,6 +310,7 @@ import QalmCore
         env.governor?.start { [weak self] in self?.pump() }
         env.lifecycle?.start { [weak self] in
             guard let self else { return }
+            self.suspendedForLock = true
             for r in self.records where r.isActive { self.pause(r.id) }
         }
     }

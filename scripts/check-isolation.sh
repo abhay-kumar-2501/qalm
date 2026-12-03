@@ -131,8 +131,7 @@ run_checks() {
   check "I7 login or launch item outside the existing login-item code" \
     'SMAppService|LaunchAgents|LaunchDaemons|launchctl' anywhere
   EXCL=""; EXRE=""
-  # I9b (§8.3): the orchestrator acts on events, never a timer or polling (`env.timer` included); the
-  # governor's 30 s hysteresis one-shot gets its `wake` from AutopilotFeature.
+  # I9b (§8.3): the orchestrator acts on events, never timers or polling (`env.timer` included).
   check "I9b timer or sleep in Sources/QalmAutopilot/Orchestrator" \
     'Task\.sleep|scheduledTimer|asyncAfter|DispatchSourceTimer|\.timer\(' inside Sources/QalmAutopilot/Orchestrator
 

@@ -10,6 +10,7 @@ extension AutopilotEngine {
     func pump() {
         guard records.contains(where: { !$0.state.isFinished }) else { return uninstallLifecycle() }
         installLifecycle()
+        guard !suspendedForLock else { return }
         while let next = records.first(where: { $0.state == .queued }),
               maxSlots > 1 ? records.count(where: { $0.isActive && !$0.approved }) < 3 : !records.contains(where: \.isActive) {
             start(next)
@@ -75,7 +76,6 @@ extension AutopilotEngine {
         urls.flatMap { u in [u.path] + (structural && u.deletingLastPathComponent().path.count > home.count ? [u.deletingLastPathComponent().path] : []) }
             .filter { !home.hasPrefix($0) }
     }
-    /// Takes `wants` all at once, waiting (holding nothing) while busy.
     func acquire(_ r: TaskRecord, _ wants: [ResourceKey: LeaseMode]) async -> Bool {
         while !r.stopped {
             await holdIfPaused(r)
@@ -208,7 +208,7 @@ extension AutopilotEngine {
     public func stopAll() {
         let started = env.now()
         let live = records.filter { !$0.state.isFinished }
-        locks.releaseAll()
+        locks.releaseAll(); suspendedForLock = false  // the user is back
         for r in live {
             r.stopped = true
             r.runner?.cancel()
@@ -220,8 +220,7 @@ extension AutopilotEngine {
             if let w = r.waiter { r.waiter = nil; w.resume(returning: .decline) }
             if let w = r.pauseWaiter { r.pauseWaiter = nil; w.resume() }
         }
-        publish()
-        pump()
+        publish(); pump()
         let ms = env.now().timeIntervalSince(started) * 1000
         pendingStops += live.map { ($0, ms) }
         Task { @MainActor in drainStops() }

@@ -11,6 +11,5 @@ public enum ResourceKey: Hashable, Sendable, Codable, Comparable {
         return x.hasPrefix(y) || y.hasPrefix(x)
     }
 }
-
 /// Readers share; one writer.
 public enum LeaseMode: Sendable, Equatable { case shared, exclusive }

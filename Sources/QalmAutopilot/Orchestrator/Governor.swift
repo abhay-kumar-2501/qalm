@@ -2,12 +2,11 @@ import Foundation
 import IOKit.ps
 import QalmCore
 
-/// Fewer task slots while the Mac is short of power, cool or memory (§4.4), the reason in words.
+/// Fewer slots when short of power, cool or memory (§4.4); observes only from `start` to `stop`.
 public struct GovernorLimit: Sendable, Equatable {
     public var slots: Int, reason: AutopilotHoldReason, detail: String
 }
 
-/// Observes only between `start` and `stop` (first live task to last), so idle has no observer.
 @MainActor public protocol GovernorSensing: AnyObject {
     var limit: GovernorLimit? { get }
     func start(onChange: @escaping @MainActor () -> Void)
@@ -46,13 +45,11 @@ public struct GovernorLimit: Sendable, Equatable {
     private func changed() {
         if let now = current, now.slots == 0 {
             critical = now
-            clearing?.cancel()
-            clearing = nil
+            clearing?.cancel(); clearing = nil
         } else if critical != nil, clearing == nil {
             clearing = Task { [weak self, wake] in
                 guard (try? await wake(.seconds(30))) != nil, let self, !Task.isCancelled else { return }
-                self.critical = nil
-                self.clearing = nil
+                self.critical = nil; self.clearing = nil
                 self.onChange?()
             }
         }
