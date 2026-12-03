@@ -22,7 +22,7 @@ struct PowerFlowData: Equatable {
 
     /// Spoken summary built from the parts present (spec 4.1 accessibility).
     var spokenSummary: String {
-        func w(_ v: Double, _ digits: Int = 1) -> String { HUDFormat.value(v, unit: .none, fractionDigits: digits) }
+        func w(_ v: Double, _ digits: Int = 1) -> String { TelemetryFormat.value(v, unit: .none, fractionDigits: digits) }
         var parts: [String] = []
         if onAC, let input = readings.systemIn { parts.append("Adapter \(w(input)) watts in.") }
         else if !onAC { parts.append("Adapter not connected.") }
@@ -256,8 +256,8 @@ struct PowerFlowDiagram: View {
         return ForEach(0..<count, id: \.self) { k in
             let distance = CGFloat(k) * Self.chevronPitch + phase
             Image(systemName: "chevron.compact.right")
-                .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.7))
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
                 .rotationEffect(.degrees(angle))
                 .position(x: start.x + dx * distance, y: start.y + dy * distance)
         }
@@ -267,7 +267,7 @@ struct PowerFlowDiagram: View {
 
     private func watts(_ v: Double?, digits: Int = 1, signed: Bool = false) -> String {
         guard let v else { return "--" }
-        return HUDFormat.value(v, unit: .watts, fractionDigits: digits, signed: signed)
+        return TelemetryFormat.value(v, unit: .watts, fractionDigits: digits, signed: signed)
     }
 
     @ViewBuilder
@@ -328,7 +328,7 @@ struct PowerFlowDiagram: View {
                 Text(word).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             if let t = data.timeRemaining, t > 0 {
-                Text(Self.duration(t)).font(.caption2).monospacedDigit().foregroundStyle(.tertiary)
+                Text(Self.duration(t)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
         }
         .frame(width: layout.battery.width - 6)
@@ -369,7 +369,7 @@ struct PowerFlowDiagram: View {
             .position(x: rect.midX, y: rect.midY + (row.derived ? 4 : 0))
         }
         // Scale.
-        Text("Scale \(Int(data.ceiling)) W").font(.caption2).foregroundStyle(.tertiary).fixedSize()
+        Text("Scale \(Int(data.ceiling)) W").font(.caption).foregroundStyle(.secondary).fixedSize()
             .position(x: 34, y: PowerFlowGeometry.height - 6)
     }
 

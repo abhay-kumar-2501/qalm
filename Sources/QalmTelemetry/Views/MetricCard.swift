@@ -68,8 +68,8 @@ enum TileLayout {
     static func minMax(_ samples: [MetricSample], _ d: MetricDescriptor) -> String? {
         guard samples.count > 1, let stats = SeriesStats(samples) else { return nil }
         let signed = MetricPresentation.isSigned(d)
-        return HUDFormat.value(stats.min, unit: .none, fractionDigits: d.fractionDigits, signed: signed) + " – "
-            + HUDFormat.value(stats.max, unit: d.unit, fractionDigits: d.fractionDigits, signed: signed)
+        return TelemetryFormat.value(stats.min, unit: .none, fractionDigits: d.fractionDigits, signed: signed) + " – "
+            + TelemetryFormat.value(stats.max, unit: d.unit, fractionDigits: d.fractionDigits, signed: signed)
     }
 }
 
@@ -115,8 +115,8 @@ struct MetricCard: View {
                     VectorBars(values: values, range: d.range, color: metricColor(model.state))
                         .frame(maxHeight: .infinity)
                     if let lo = values.filter(\.isFinite).min(), let hi = values.filter(\.isFinite).max() {
-                        caption(HUDFormat.value(lo, unit: .none, fractionDigits: d.fractionDigits) + " – "
-                                + HUDFormat.value(hi, unit: d.unit, fractionDigits: d.fractionDigits))
+                        caption(TelemetryFormat.value(lo, unit: .none, fractionDigits: d.fractionDigits) + " – "
+                                + TelemetryFormat.value(hi, unit: d.unit, fractionDigits: d.fractionDigits))
                     }
                 case .flag(let on)?:
                     labelText(d.title)
@@ -152,7 +152,7 @@ struct MetricCard: View {
             HStack(spacing: 3) {
                 if !fresh {
                     Text(MetricPresentation.ageLabel(Date().timeIntervalSince(reading.date)))
-                        .font(.caption2).monospacedDigit().foregroundStyle(.tertiary)
+                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 }
                 Circle()
                     .strokeBorder(Color.secondary, lineWidth: 1)
@@ -164,7 +164,7 @@ struct MetricCard: View {
     }
 
     private func caption(_ text: String) -> some View {
-        Text(text).font(.caption2).monospacedDigit().foregroundStyle(.tertiary).lineLimit(1)
+        Text(text).font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
     }
 
     private func labelText(_ text: String) -> some View {
@@ -177,7 +177,7 @@ struct MetricCard: View {
         let value: String
         let unit: String
         if case .number(let v) = reading.value {
-            value = HUDFormat.value(v, unit: .none, fractionDigits: model.descriptor.fractionDigits,
+            value = TelemetryFormat.value(v, unit: .none, fractionDigits: model.descriptor.fractionDigits,
                                     signed: MetricPresentation.isSigned(model.descriptor))
             unit = HUDAccessibilityText.spokenUnit(model.descriptor.unit)
         } else {

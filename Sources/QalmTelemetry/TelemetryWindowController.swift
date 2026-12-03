@@ -3,8 +3,8 @@ import QalmCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// `telemetry.level` (spec 7.1): `floating` stays above other windows, `normal` behaves like an
-/// ordinary window that others can cover.
+/// `telemetry.level` (spec 7.1): `normal` (the default) behaves like an ordinary window that others
+/// can cover; `floating` stays above other windows.
 public enum TelemetryWindowLevel: String, Codable, Sendable, CaseIterable, Equatable {
     case floating, normal
 
@@ -12,7 +12,7 @@ public enum TelemetryWindowLevel: String, Codable, Sendable, CaseIterable, Equat
 }
 
 public extension SettingKey where Value == TelemetryWindowLevel {
-    static var telemetryLevel: SettingKey<TelemetryWindowLevel> { SettingKey<TelemetryWindowLevel>("telemetry.level", default: .floating) }
+    static var telemetryLevel: SettingKey<TelemetryWindowLevel> { SettingKey<TelemetryWindowLevel>("telemetry.level", default: .normal) }
 }
 
 public extension SettingKey where Value == [Double] {
@@ -22,6 +22,32 @@ public extension SettingKey where Value == [Double] {
 
 /// Owns the dashboard panel (spec 7.1): 960 × 620 pt, resizable down to 760 × 480, non-activating,
 /// stays up while the user works. Closing cancels every subscription and releases the SwiftUI tree.
+/// The dashboard panel: a titled `FloatingPanel` whose Esc goes to `onEscape` (export sheet, then
+/// filter, then close) whenever the panel is key, whatever view has focus.
+@MainActor final class TelemetryPanel: FloatingPanel {
+    var onEscape: (() -> Void)?
+
+    override func cancelOperation(_ sender: Any?) {
+        if let onEscape { onEscape() } else { super.cancelOperation(sender) }
+    }
+}
+
+/// Where the dashboard may sit: fully inside one screen's visible frame.
+enum TelemetryFrame {
+    /// `frame` moved (and shrunk, if need be, but never below `minimum`) so that it lies fully inside
+    /// the visible frame of the screen it overlaps most. Nil when it overlaps no screen.
+    static func clamped(_ frame: NSRect, in screens: [NSRect], minimum: NSSize) -> NSRect? {
+        func overlap(_ s: NSRect) -> CGFloat { let i = s.intersection(frame); return i.isNull ? 0 : i.width * i.height }
+        guard let visible = screens.max(by: { overlap($0) < overlap($1) }), overlap(visible) > 0 else { return nil }
+        var out = frame
+        out.size.width = min(max(frame.width, minimum.width), visible.width)
+        out.size.height = min(max(frame.height, minimum.height), visible.height)
+        out.origin.x = min(max(out.minX, visible.minX), visible.maxX - out.width)
+        out.origin.y = min(max(out.minY, visible.minY), visible.maxY - out.height)
+        return out
+    }
+}
+
 @MainActor final class TelemetryWindowController {
     static let defaultSize = NSSize(width: 1040, height: 680)
     static let minimumSize = NSSize(width: 760, height: 480)
@@ -30,7 +56,7 @@ public extension SettingKey where Value == [Double] {
 
     private let context: AppContext
     private let makeModel: () -> TelemetryModel
-    private var panel: FloatingPanel?
+    private var panel: TelemetryPanel?
     private var model: TelemetryModel?
     private var observers: [any NSObjectProtocol] = []
     private var coveredTask: Task<Void, Never>?
@@ -56,10 +82,13 @@ public extension SettingKey where Value == [Double] {
         model.save = { [weak self] text, name in self?.save(text: text, suggestedName: name) }
         self.model = model
 
-        let panel = FloatingPanel(size: Self.defaultSize, resizable: true)
+        let panel = TelemetryPanel(size: Self.defaultSize, resizable: true, titled: true)
         panel.minSize = Self.minimumSize
         panel.closesOnResignKey = false
-        panel.closesOnEscape = false   // the view handles Esc: export sheet, then filter, then close
+        panel.closesOnEscape = false   // Esc goes through the model: export sheet, then filter, then close
+        panel.onEscape = { [weak model] in model?.escape() }
+        // An ordinary window: it stays on the Space it was opened on instead of following the user everywhere.
+        panel.collectionBehavior = [.fullScreenAuxiliary]
         panel.level = context.settings.get(.telemetryLevel).windowLevel
         panel.setContent(TelemetryRootView(model: model))
         restoreFrame(panel)
@@ -101,8 +130,8 @@ public extension SettingKey where Value == [Double] {
         if stored.count == 4 {
             let frame = NSRect(x: stored[0], y: stored[1], width: max(stored[2], Self.minimumSize.width),
                                height: max(stored[3], Self.minimumSize.height))
-            if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
-                panel.setFrame(frame, display: false)
+            if let fitted = TelemetryFrame.clamped(frame, in: NSScreen.screens.map(\.visibleFrame), minimum: Self.minimumSize) {
+                panel.setFrame(fitted, display: false)
                 return
             }
         }

@@ -44,7 +44,7 @@ enum InspectorContent {
             let label = perCore ? (labels[index] ?? "Core \(index)") : isCell ? "Cell \(index + 1)" : "\(index + 1)"
             let fraction = MetricPresentation.fraction(value, range: descriptor.range)
                 ?? (peak > 0 && value.isFinite ? min(abs(value) / peak, 1) : 0)
-            let text = HUDFormat.value(value, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits)
+            let text = TelemetryFormat.value(value, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits)
             return Element(id: index, label: label, text: text, fraction: fraction)
         }
     }
@@ -124,7 +124,7 @@ enum InspectorContent {
 
     /// "Caution ≥ 40 °C · Warning ≥ 45 °C"; nil without thresholds.
     static func limitsText(_ d: MetricDescriptor) -> String? {
-        func f(_ v: Double) -> String { HUDFormat.value(v, unit: d.unit, fractionDigits: d.fractionDigits) }
+        func f(_ v: Double) -> String { TelemetryFormat.value(v, unit: d.unit, fractionDigits: d.fractionDigits) }
         var parts: [String] = []
         if let v = d.warnAbove { parts.append("Caution ≥ \(f(v))") }
         if let v = d.criticalAbove { parts.append("Warning ≥ \(f(v))") }
@@ -151,7 +151,7 @@ enum InspectorContent {
     static func statistics(_ stats: SeriesStats, now: Double?, descriptor d: MetricDescriptor) -> [(label: String, value: String)] {
         let signed = MetricPresentation.isSigned(d)
         func f(_ v: Double, signed: Bool = signed) -> String {
-            HUDFormat.value(v, unit: d.unit, fractionDigits: d.fractionDigits, signed: signed)
+            TelemetryFormat.value(v, unit: d.unit, fractionDigits: d.fractionDigits, signed: signed)
         }
         let delta = stats.slope.map { "\(f($0, signed: true))/min" } ?? "--"
         return [

@@ -33,7 +33,7 @@ public enum MetricPresentation {
         switch reading.value {
         case .vector(let values):
             return values.map {
-                HUDFormat.value($0, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits,
+                TelemetryFormat.value($0, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits,
                                 signed: isSigned(descriptor))
             }.joined(separator: ", ")
         default:
@@ -46,9 +46,9 @@ public enum MetricPresentation {
         let digits = min(descriptor.fractionDigits + 2, 6)
         switch reading.value {
         case .number(let v):
-            return HUDFormat.value(v, unit: descriptor.unit, fractionDigits: digits, signed: isSigned(descriptor))
+            return TelemetryFormat.value(v, unit: descriptor.unit, fractionDigits: digits, signed: isSigned(descriptor))
         case .vector(let values):
-            return values.map { HUDFormat.value($0, unit: descriptor.unit, fractionDigits: digits) }.joined(separator: ", ")
+            return values.map { TelemetryFormat.value($0, unit: descriptor.unit, fractionDigits: digits) }.joined(separator: ", ")
         default:
             return copyText(reading, descriptor: descriptor)
         }
@@ -229,7 +229,7 @@ public struct SeriesStats: Sendable, Equatable {
 extension MetricPresentation {
     /// `WARN ≥ 80 · CRIT ≥ 95 · WARN ≤ 20`: the thresholds a descriptor defines; nil when it has none.
     static func thresholdText(_ d: MetricDescriptor) -> String? {
-        func f(_ v: Double) -> String { HUDFormat.value(v, unit: d.unit, fractionDigits: d.fractionDigits) }
+        func f(_ v: Double) -> String { TelemetryFormat.value(v, unit: d.unit, fractionDigits: d.fractionDigits) }
         var parts: [String] = []
         if let v = d.warnAbove { parts.append("WARN ≥ \(f(v))") }
         if let v = d.criticalAbove { parts.append("CRIT ≥ \(f(v))") }

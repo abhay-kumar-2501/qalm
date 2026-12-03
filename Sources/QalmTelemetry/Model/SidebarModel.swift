@@ -14,7 +14,7 @@ public struct SidebarGlance: Equatable, Sendable {
     public static func make(descriptor: MetricDescriptor?, reading: MetricReading?, samples: [MetricSample], now: Date) -> SidebarGlance? {
         guard let descriptor, let number = reading?.value.number else { return nil }
         let digits = descriptor.unit == .percent || descriptor.unit == .celsius ? 0 : descriptor.fractionDigits
-        let text = HUDFormat.value(number, unit: descriptor.unit, fractionDigits: digits)
+        let text = TelemetryFormat.value(number, unit: descriptor.unit, fractionDigits: digits)
         let cutoff = now.addingTimeInterval(-trendWindow)
         return SidebarGlance(text: text, state: descriptor.state(for: number), samples: samples.filter { $0.date >= cutoff })
     }

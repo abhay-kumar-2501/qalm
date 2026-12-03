@@ -71,19 +71,29 @@ struct TelemetryRootView: View {
         .accessibilityLabel("Telemetry dashboard")
     }
 
+    /// ⌘W closes the dashboard.
+    static let closeKey: KeyEquivalent = "w"
+
+    /// Width of the window's traffic-light buttons plus a margin.
+    static let trafficLightInset: CGFloat = 56
+
     static let keyHints = [
         KeyHint(keys: ["⌘", "1-9"], action: "Page"),
         KeyHint(keys: ["↩"], action: "Detail"),
         KeyHint(keys: ["⌘", "C"], action: "Copy"),
         KeyHint(keys: ["⌘", "E"], action: "Export"),
+        KeyHint(keys: ["⌘", "W"], action: "Close"),
     ]
 
     /// The 44 pt toolbar row (spec 3.1): title and system badge, then the view-mode
     /// picker, the filter, freeze and export controls.
     private var toolbar: some View {
         HStack(spacing: 8) {
-            Text("Telemetry").font(.headline).lineLimit(1)
+            // Clear of the window's own close / minimise / zoom buttons at the top left.
+            Color.clear.frame(width: Self.trafficLightInset, height: 1)
+            Text(KitText.sentenceCase(model.page.title)).font(.headline).lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
+            Text("Telemetry").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             let badge = PanelBadge.system(model.systemState)
             StatusBadge(badge.text, state: badge.state)
             Spacer(minLength: 8)
@@ -112,6 +122,11 @@ struct TelemetryRootView: View {
             }
             .help("Export snapshot (⌘E)")
             .accessibilityLabel("Export snapshot")
+            Button { model.close() } label: {
+                Image(systemName: "xmark")
+            }
+            .help("Close telemetry (⌘W)")
+            .accessibilityLabel("Close telemetry")
         }
         .controlSize(.small)
         .padding(.horizontal, NativeMetrics.padding)
@@ -133,9 +148,9 @@ struct TelemetryRootView: View {
 
     /// Esc: closes the export sheet first, then clears the filter, then closes the panel.
     private func escape() {
-        if model.exportPresented { model.exportPresented = false }
-        else if model.isFiltering { model.setFilter(""); rootFocused = true }
-        else { model.close() }
+        let wasFiltering = model.isFiltering && !model.exportPresented
+        model.escape()
+        if wasFiltering { rootFocused = true }
     }
 
     /// Hidden buttons carry the ⌘ shortcuts (spec 7.4).
@@ -153,6 +168,7 @@ struct TelemetryRootView: View {
             Button("Export") { model.exportPresented = true }.keyboardShortcut("e", modifiers: .command)
             Button("Inspector") { model.toggleInspector() }.keyboardShortcut("i", modifiers: .command)
             Button("Table") { model.toggleViewMode() }.keyboardShortcut("t", modifiers: .command)
+            Button("Close") { model.close() }.keyboardShortcut(Self.closeKey, modifiers: .command)
         }
         .opacity(0)
         .frame(width: 0, height: 0)
@@ -209,7 +225,7 @@ struct RailView: View {
                                 .font(.title3)
                                 .frame(height: 22)
                             Text(Self.shortTitle(page))
-                                .font(.caption2)
+                                .font(.caption)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
                         }

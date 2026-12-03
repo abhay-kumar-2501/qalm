@@ -44,8 +44,8 @@ struct ComplicationReading {
         var text = KitText.spoken(value, descriptor) + ", " + state.rawValue + "."
         if let w = witness {
             let unit = HUDAccessibilityText.spokenUnit(descriptor.unit)
-            let lo = HUDFormat.value(w.lowerBound, unit: .none, fractionDigits: descriptor.fractionDigits)
-            let hi = HUDFormat.value(w.upperBound, unit: .none, fractionDigits: descriptor.fractionDigits)
+            let lo = TelemetryFormat.value(w.lowerBound, unit: .none, fractionDigits: descriptor.fractionDigits)
+            let hi = TelemetryFormat.value(w.upperBound, unit: .none, fractionDigits: descriptor.fractionDigits)
             text += " Last 10 minutes \(lo) to \(hi)\(unit.isEmpty ? "" : " " + unit)."
         }
         return text

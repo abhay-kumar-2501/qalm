@@ -81,7 +81,7 @@ public enum SnapshotBuilder {
     static func valueText(_ reading: MetricReading, descriptor: MetricDescriptor) -> String {
         switch reading.value {
         case .number(let v):
-            let full = HUDFormat.value(v, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits,
+            let full = TelemetryFormat.value(v, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits,
                                        signed: MetricPresentation.isSigned(descriptor))
             return full.components(separatedBy: HUDFormat.thinSpace).first ?? full
         case .vector(let values):
