@@ -38,8 +38,15 @@ public struct NativeSelectionBackground: ViewModifier {
     public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let high = contrast == .increased
-        content
-            .foregroundStyle(selected && high ? AnyShapeStyle(Color.white) : AnyShapeStyle(.primary))
+        // Only a selected row under Increase Contrast changes the text color; other rows keep
+        // whatever styles their content set (secondary captions stay secondary).
+        Group {
+            if selected && high {
+                content.foregroundStyle(Color.white)
+            } else {
+                content
+            }
+        }
             .background {
                 if selected {
                     shape.fill(high ? Color(nsColor: .selectedContentBackgroundColor)

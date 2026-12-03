@@ -240,28 +240,63 @@ public struct PanelFooter: View {
 }
 
 /// The standard close control for a panel header: a small secondary ✕ that highlights on
-/// hover. Esc and ⌘W do the same.
+/// hover, with a 28 pt hit target. Esc and ⌘W do the same. Without an `action` it closes the
+/// window it is in the way the user closes it (`performClose`, which fades a `FloatingPanel` out
+/// and hands focus back).
 public struct PanelCloseButton: View {
-    private let action: () -> Void
+    private let action: (() -> Void)?
     @State private var hovering = false
+    @State private var host = HostWindow()
 
-    public init(action: @escaping () -> Void) {
+    public init(action: (() -> Void)? = nil) {
         self.action = action
     }
 
     public var body: some View {
-        Button(action: action) {
+        Button {
+            if let action { action() } else { host.window?.performClose(nil) }
+        } label: {
             Image(systemName: "xmark")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(hovering ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                 .frame(width: 22, height: 22)
                 .background(hovering ? AnyShapeStyle(.quaternary) : AnyShapeStyle(Color.clear), in: Circle())
-                .contentShape(Circle())
+                .frame(width: NativeMetrics.minHitTarget, height: NativeMetrics.minHitTarget)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .background(HostWindowReader(host: host))
         .help("Close (Esc)")
         .accessibilityLabel("Close")
+    }
+}
+
+/// The window a SwiftUI view is in (weak), for controls that act on their own window.
+@MainActor final class HostWindow {
+    weak var window: NSWindow?
+}
+
+private struct HostWindowReader: NSViewRepresentable {
+    let host: HostWindow
+
+    func makeNSView(context: Context) -> ReaderView {
+        let view = ReaderView()
+        view.host = host
+        return view
+    }
+
+    func updateNSView(_ view: ReaderView, context: Context) {
+        view.host = host
+        host.window = view.window
+    }
+
+    final class ReaderView: NSView {
+        var host: HostWindow?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            host?.window = window
+        }
     }
 }
 

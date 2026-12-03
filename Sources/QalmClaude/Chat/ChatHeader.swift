@@ -28,7 +28,7 @@ struct ChatHeader: View {
                 .help("New chat (⌘N)")
                 .accessibilityLabel("New chat")
             moreMenu
-            PanelCloseButton(action: close)
+            PanelCloseButton()   // closes its window like Esc: fade out, focus back to the user's app
         }
         .padding(.horizontal, 16)
         .frame(height: 44)

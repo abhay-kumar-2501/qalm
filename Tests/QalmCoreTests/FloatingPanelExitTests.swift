@@ -7,13 +7,10 @@ import Testing
 @MainActor @Suite(.serialized) struct FloatingPanelExitTests {
     // MARK: Fakes
 
-    final class FakeApp: PanelFocusApp {
+    @MainActor final class FakeApp: PanelFocusApp {
         var isTerminated = false
         var activations = 0
-        func activate() -> Bool {
-            activations += 1
-            return true
-        }
+        func activate() { activations += 1 }
     }
 
     @MainActor final class FakeHost: PanelFocusHost {
@@ -27,7 +24,11 @@ import Testing
     /// A panel whose key status the test decides (a test process cannot reliably own the keys).
     final class KeyPanel: FloatingPanel {
         var fakeKey = false
+        var fakeOnActiveSpace = true
+        var fakeOcclusionVisible = true
         override var isKeyWindow: Bool { fakeKey }
+        override var isOnActiveSpace: Bool { fakeOnActiveSpace }
+        override var occlusionState: NSWindow.OcclusionState { fakeOcclusionVisible ? .visible : [] }
     }
 
     final class EscapeHookPanel: FloatingPanel {
@@ -35,7 +36,7 @@ import Testing
         override func handleEscape() { escapes += 1 }
     }
 
-    private func panel(_ make: () -> FloatingPanel = { FloatingPanel(size: NSSize(width: 200, height: 100)) })
+    private func makePanel(_ make: () -> FloatingPanel = { FloatingPanel(size: NSSize(width: 200, height: 100)) })
         -> (FloatingPanel, () -> Int) {
         _ = NSApplication.shared
         let panel = make()
@@ -59,15 +60,51 @@ import Testing
     // MARK: Esc, ⌘W, Close
 
     @Test func escClosesABasePanelWhateverHasFocus() async throws {
-        let (panel, closes) = panel()
+        let (panel, closes) = makePanel()
         panel.sendEvent(try key(53, "\u{1b}", window: panel))
         await afterFade()
         #expect(!panel.isVisible)
         #expect(closes() == 1)
     }
 
+    @Test func escClosesEvenWhileATextFieldHasFocusButNotWhileComposing() async throws {
+        let (panel, closes) = makePanel()
+        let field = NSTextField(frame: NSRect(x: 10, y: 10, width: 120, height: 22))
+        panel.contentView?.addSubview(field)
+        #expect(panel.makeFirstResponder(field))
+        let editor = try #require(panel.firstResponder as? NSTextView)   // the field editor has focus
+        editor.setMarkedText("k", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(editor.hasMarkedText())
+        panel.sendEvent(try key(53, "\u{1b}", window: panel))
+        await afterFade()
+        #expect(panel.isVisible)            // Esc cancels the composition first
+        editor.unmarkText()
+        panel.sendEvent(try key(53, "\u{1b}", window: panel))
+        await afterFade()
+        #expect(!panel.isVisible)
+        #expect(closes() == 1)
+    }
+
+    @Test func onEscapeGetsEscFirstAndCanLetThePanelClose() async throws {
+        let (panel, closes) = makePanel()
+        var handled = true
+        var asked = 0
+        panel.onEscape = { asked += 1; return handled }
+        panel.sendEvent(try key(53, "\u{1b}", window: panel))
+        await afterFade()
+        #expect(asked == 1)
+        #expect(panel.isVisible)            // content went Back
+        handled = false
+        panel.sendEvent(try key(53, "\u{1b}", window: panel))
+        await afterFade()
+        #expect(asked == 2)
+        #expect(!panel.isVisible)
+        #expect(closes() == 1)
+    }
+
     @Test func escIsLeftAloneWhenThePanelHandlesItItself() async throws {
-        let (panel, closes) = panel()
+        let (panel, closes) = makePanel()
         panel.closesOnEscape = false
         panel.sendEvent(try key(53, "\u{1b}", window: panel))
         await afterFade()
@@ -77,7 +114,7 @@ import Testing
     }
 
     @Test func aSubclassEscapeHookReplacesTheClose() async throws {
-        let (panel, closes) = panel { EscapeHookPanel(size: NSSize(width: 200, height: 100)) }
+        let (panel, closes) = makePanel { EscapeHookPanel(size: NSSize(width: 200, height: 100)) }
         let hooked = try #require(panel as? EscapeHookPanel)
         panel.sendEvent(try key(53, "\u{1b}", window: panel))
         panel.cancelOperation(nil)
@@ -89,36 +126,52 @@ import Testing
     }
 
     @Test func commandWClosesThroughKeyEquivalentAndSendEvent() async throws {
-        let (a, closesA) = panel()
+        let (a, closesA) = makePanel()
         #expect(a.performKeyEquivalent(with: try key(13, "w", .command, window: a)))
         await afterFade()
         #expect(!a.isVisible && closesA() == 1)
 
-        let (b, closesB) = panel()
+        let (b, closesB) = makePanel()
         b.sendEvent(try key(13, "w", .command, window: b))
         await afterFade()
         #expect(!b.isVisible && closesB() == 1)
 
         // ⌥⌘W and plain W are not Close.
-        let (c, _) = panel()
+        let (c, _) = makePanel()
         #expect(!c.performKeyEquivalent(with: try key(13, "w", [.command, .option], window: c)))
         #expect(!FloatingPanel.isCloseShortcut(try key(13, "w", window: c)))
         c.close()
     }
 
     @Test func performCloseClosesABorderlessPanelAndTheMenuItemIsEnabled() async throws {
-        let (panel, closes) = panel()
+        let (panel, closes) = makePanel()
         #expect(!panel.styleMask.contains(.closable))
         let item = NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        #expect(panel.validateMenuItem(item))
         #expect(panel.validateUserInterfaceItem(item))
         panel.performClose(nil)
         await afterFade()
         #expect(!panel.isVisible)
         #expect(closes() == 1)
+        #expect(!panel.validateMenuItem(item))   // nothing to close once hidden
+    }
+
+    @Test func anUnansweredCardIgnoresCommandWAndClose() async throws {
+        let (panel, closes) = makePanel()
+        panel.canDismissUnanswered = false
+        let item = NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        #expect(!panel.validateMenuItem(item))
+        panel.performClose(nil)
+        #expect(panel.performKeyEquivalent(with: try key(13, "w", .command, window: panel)))
+        await afterFade()
+        #expect(panel.isVisible)
+        #expect(closes() == 0)
+        panel.close()                        // code can still close it
+        #expect(!panel.isVisible)
     }
 
     @Test func dismissFadesThenClosesOnceAndCanBeCancelled() async {
-        let (panel, closes) = panel()
+        let (panel, closes) = makePanel()
         panel.dismiss()
         panel.dismiss()
         #expect(panel.isDismissing)
@@ -129,7 +182,7 @@ import Testing
         #expect(closes() == 1)
         #expect(panel.alphaValue == 1)      // ready for the next show
 
-        let (other, otherCloses) = panel()
+        let (other, otherCloses) = makePanel()
         other.dismiss()
         other.cancelDismiss()
         await afterFade()
@@ -139,17 +192,45 @@ import Testing
         other.close()
     }
 
+    @Test func reopeningDuringTheFadeKeepsThePanel() async {
+        for reopen in [{ (p: FloatingPanel) in p.makeKeyAndOrderFront(nil) },
+                       { (p: FloatingPanel) in p.orderFront(nil) },
+                       { (p: FloatingPanel) in p.orderFrontRegardless() },
+                       { (p: FloatingPanel) in p.orderFrontFading() }] {
+            let (panel, closes) = makePanel()
+            panel.dismiss()
+            reopen(panel)
+            #expect(!panel.isDismissing)
+            await afterFade()
+            #expect(panel.isVisible)
+            #expect(panel.alphaValue == 1)
+            #expect(closes() == 0)
+            panel.close()
+        }
+    }
+
     // MARK: Spaces
 
     @Test func persistentPanelsStayOnTheirSpaceTransientOnesJoinAll() {
         let panel = FloatingPanel(size: NSSize(width: 200, height: 100))
+        #expect(panel.followsSpaces)
         #expect(panel.collectionBehavior.contains(.canJoinAllSpaces))
         #expect(panel.collectionBehavior.contains(.transient))
         panel.closesOnResignKey = false
+        #expect(!panel.followsSpaces)
         #expect(panel.collectionBehavior == [.moveToActiveSpace, .fullScreenAuxiliary])
-        #expect(!panel.collectionBehavior.contains(.canJoinAllSpaces))
         panel.closesOnResignKey = true
         #expect(panel.collectionBehavior == [.canJoinAllSpaces, .fullScreenAuxiliary, .transient])
+    }
+
+    @Test func toastsAndQuietCardsCanFollowTheUserWhilePersistent() {
+        let panel = FloatingPanel(size: NSSize(width: 200, height: 100))
+        panel.followsSpaces = true
+        panel.closesOnResignKey = false      // an explicit choice wins over the default
+        #expect(panel.followsSpaces)
+        #expect(panel.collectionBehavior.contains(.canJoinAllSpaces))
+        panel.followsSpaces = false
+        #expect(panel.collectionBehavior == [.moveToActiveSpace, .fullScreenAuxiliary])
     }
 
     // MARK: Placement
@@ -188,6 +269,13 @@ import Testing
         #expect(near.size == NSSize(width: 300, height: 200))
     }
 
+    @Test func onlyAPanelWhoseDisplayIsGoneIsStranded() {
+        #expect(FloatingPanel.isStranded(NSRect(x: 5000, y: 3000, width: 400, height: 300), visibleFrames: [main]))
+        #expect(!FloatingPanel.isStranded(NSRect(x: 1300, y: 100, width: 400, height: 300), visibleFrames: [main]))
+        #expect(!FloatingPanel.isStranded(NSRect(x: 2000, y: 100, width: 400, height: 300), visibleFrames: [main, side]))
+        #expect(FloatingPanel.isStranded(NSRect(x: 2000, y: 100, width: 400, height: 300), visibleFrames: [main]))
+    }
+
     @Test func aFrameAlreadyInsideIsUntouched() {
         let frame = NSRect(x: 100, y: 100, width: 400, height: 300)
         #expect(FloatingPanel.fitted(frame, visibleFrames: [main, side], fallback: side) == frame)
@@ -196,13 +284,13 @@ import Testing
     // MARK: Losing key
 
     @Test func resignKeyClosesTransientPanelsOnly() async {
-        let (transient, closes) = panel()
+        let (transient, closes) = makePanel()
         transient.resignKey()
         await afterFade()
         #expect(!transient.isVisible)
         #expect(closes() == 1)
 
-        let (persistent, persistentCloses) = panel()
+        let (persistent, persistentCloses) = makePanel()
         persistent.closesOnResignKey = false
         persistent.resignKey()
         await afterFade()
@@ -211,31 +299,47 @@ import Testing
         persistent.close()
     }
 
-    @Test func aReleasedPanelGoesAway() {
+    @Test func noResignObserverIsLeftAndAShownPanelIsReleased() {
+        _ = NSApplication.shared
         weak var weakPanel: FloatingPanel?
         autoreleasepool {
             let panel = FloatingPanel(size: NSSize(width: 200, height: 100))
             weakPanel = panel
-            panel.closesOnResignKey = true
+            panel.orderFrontRegardless()
+            // The old per-panel block observer closed on this notification and was never removed.
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
+            #expect(panel.isVisible)
+            panel.close()
         }
         #expect(weakPanel == nil)
     }
 
     // MARK: Toggle
 
-    @Test func toggleClosesOnlyAKeyPanel() {
-        #expect(FloatingPanel.toggleAction(isVisible: false, isKey: false) == .show)
-        #expect(FloatingPanel.toggleAction(isVisible: true, isKey: false) == .focus)
-        #expect(FloatingPanel.toggleAction(isVisible: true, isKey: true) == .close)
+    @Test func toggleClosesOnlyAPanelTheUserIsLookingAt() async throws {
+        let action = FloatingPanel.toggleAction
+        #expect(action(false, false, false, false) == .show)
+        #expect(action(true, true, true, true) == .close)
+        #expect(action(true, false, true, true) == .focus, "not key")
+        #expect(action(true, true, false, true) == .focus, "on another Space")
+        #expect(action(true, true, true, false) == .focus, "covered")
 
-        let (raw, closes) = panel { KeyPanel(size: NSSize(width: 200, height: 100)) }
-        let panel = raw as! KeyPanel
+        let (raw, closes) = makePanel { KeyPanel(size: NSSize(width: 200, height: 100)) }
+        let panel = try #require(raw as? KeyPanel)
+        panel.fakeKey = true
+        panel.fakeOnActiveSpace = false
+        panel.toggle()
+        await afterFade()
+        #expect(panel.isVisible)            // on another Space: brought back, not closed
+        panel.fakeOnActiveSpace = true
         panel.fakeKey = false
         panel.toggle()
+        await afterFade()
         #expect(panel.isVisible)            // behind another window: brought back, not closed
         #expect(closes() == 0)
         panel.fakeKey = true
         panel.toggle()
+        await afterFade()
         #expect(!panel.isVisible)
         #expect(closes() == 1)
     }
@@ -251,59 +355,91 @@ import Testing
         return panel
     }
 
-    @Test func closingAKeyPanelHandsFocusBackToThePreviousApp() {
+    @Test func closingAKeyPanelHandsFocusBackToThePreviousApp() async {
         let host = FakeHost()
         let app = FakeApp()
         host.front = app
         let panel = focusPanel(host: host)
         panel.fakeKey = true
-        panel.close()
+        panel.dismiss()                     // Esc, ⌘W, Close or ✕
+        await afterFade()
+        #expect(!panel.isVisible)
         #expect(app.activations == 1)
         panel.close()                       // a second close does nothing more
         #expect(app.activations == 1)
     }
 
-    @Test func focusIsNotTakenBackAfterAClickElsewhere() {
+    @Test func closingFromCodeLeavesFocusToTheCaller() {
+        let host = FakeHost()
+        let app = FakeApp()
+        host.front = app
+        let panel = focusPanel(host: host)
+        panel.fakeKey = true
+        panel.close()                       // e.g. the switcher bringing another app forward
+        #expect(app.activations == 0)
+    }
+
+    @Test func focusIsNotTakenBackAfterAClickElsewhere() async {
         let host = FakeHost()
         let app = FakeApp()
         host.front = app
         let panel = focusPanel(host: host)
         panel.fakeKey = false               // another window already has the keys
-        panel.close()
+        panel.dismiss()
+        await afterFade()
         #expect(app.activations == 0)
     }
 
-    @Test func focusStaysInQalmWhenAnotherQalmWindowIsOpen() {
+    @Test func focusStaysInQalmWhenAnotherQalmWindowIsOpen() async {
         let host = FakeHost()
         let app = FakeApp()
         host.front = app
         host.otherVisible = true
         let panel = focusPanel(host: host)
         panel.fakeKey = true
-        panel.close()
+        panel.dismiss()
+        await afterFade()
         #expect(app.activations == 0)
     }
 
-    @Test func nothingIsRememberedWhenQalmWasActive() {
+    @Test func nothingIsRememberedWhenQalmWasActive() async {
         let host = FakeHost()
         let app = FakeApp()
         host.front = app
         host.isQalmActive = true
         let panel = focusPanel(host: host)
         panel.fakeKey = true
-        panel.close()
+        panel.dismiss()
+        await afterFade()
         #expect(app.activations == 0)
     }
 
-    @Test func aQuitAppIsNotActivated() {
+    @Test func aQuitAppIsNotActivated() async {
         let host = FakeHost()
         let app = FakeApp()
         host.front = app
         let panel = focusPanel(host: host)
         app.isTerminated = true
         panel.fakeKey = true
-        panel.close()
+        panel.dismiss()
+        await afterFade()
         #expect(app.activations == 0)
+    }
+
+    @Test func theRealHostCountsOnlyWindowsThatKeepTheKeyboard() {
+        _ = NSApplication.shared
+        let closing = FloatingPanel(size: NSSize(width: 200, height: 100))
+        let other = FloatingPanel(size: NSSize(width: 200, height: 100))
+        let toast = FloatingPanel(size: NSSize(width: 200, height: 100))
+        toast.becomesKeyOnlyIfNeeded = true
+        closing.orderFrontRegardless()
+        toast.orderFrontRegardless()
+        #expect(!SystemPanelFocusHost.takesFocus(among: [closing, toast, other], excluding: closing),
+                "a toast and a hidden panel do not keep focus in qalm")
+        other.orderFrontRegardless()
+        #expect(SystemPanelFocusHost.takesFocus(among: [closing, toast, other], excluding: closing))
+        #expect(SystemPanelFocusHost().hasOtherVisibleWindow(excluding: closing))
+        [closing, toast, other].forEach { $0.close() }
     }
 
     // MARK: Title

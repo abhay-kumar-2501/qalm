@@ -5,14 +5,17 @@ import SwiftUI
 /// clipboard history). It can become key (so text fields work) without activating qalm, so the
 /// user's app stays frontmost. It behaves like a native window:
 /// - Esc closes it whatever view has focus (unless text is being composed), and so do ⌘W and
-///   the main menu's Close item, borderless or not. Subclasses can reroute Esc with `handleEscape()`.
+///   the main menu's Close item, borderless or not. Content that needs Esc first (a Back step,
+///   a sheet) sets `onEscape`; a subclass can override `handleEscape()`.
 /// - It optionally closes when it loses key status (`closesOnResignKey`, transient pickers).
-/// - Persistent panels (`closesOnResignKey == false`) stay on the Space they were opened on;
-///   transient ones join every Space.
-/// - It is always shown fully inside a screen's visible frame, also after displays change.
-/// - Closing it while it has keyboard focus hands focus back to the app the user was in.
-/// - `show()` fades it in and the user's ways out (`dismiss()`) fade it out, like the command bar:
-///   a short dissolve, which is also what Reduce Motion asks for. `close()` is instant.
+/// - Panels that follow the user (`followsSpaces`, by default the transient ones) join every
+///   Space; the others stay on the Space they were opened on.
+/// - It is always shown fully inside a screen's visible frame, and comes back on screen when its
+///   display goes away.
+/// - When the user closes it (`dismiss()`: Esc, ⌘W, Close, ✕) while it has keyboard focus, focus
+///   goes back to the app the user was in. `close()` from code never moves focus.
+/// - `show()` fades it in and `dismiss()` fades it out, like the command bar: a short dissolve,
+///   which is also what Reduce Motion asks for. `close()` is instant.
 ///
 /// Usage:
 /// ```swift
@@ -25,7 +28,7 @@ import SwiftUI
 /// or drop the panel to free the SwiftUI tree when it will not be shown again soon.
 @MainActor open class FloatingPanel: NSPanel {
     public enum Placement {
-        /// Centred on the screen that contains the mouse, a little above the middle.
+        /// Centered on the screen that contains the mouse, a little above the middle.
         case centeredOnMouseScreen
         /// Top-left corner just below and right of the mouse, kept on screen.
         case nearMouse
@@ -37,36 +40,59 @@ import SwiftUI
     public enum ToggleAction: Equatable, Sendable {
         /// Hidden: position and show it.
         case show
-        /// On screen but another window has the keys: bring it forward and make it key.
+        /// On screen but not in front of the user (another window has the keys, it is on another
+        /// Space, or covered): bring it forward and make it key.
         case focus
-        /// On screen and key: close it.
+        /// In front of the user and key: close it.
         case close
     }
 
     static let escapeKeyCode: UInt16 = 53
+    /// How long display changes must settle before an off-screen panel is moved back (a wake or
+    /// a dock reconnect sends several in a row).
+    static let screenChangeSettle: Duration = .seconds(1)
 
     /// Called after the panel hides, whatever the reason (Esc, ⌘W, resign key, `close()`).
     public var onClose: (() -> Void)?
-    /// Close when another window becomes key (default true). Transient panels (true) join every
-    /// Space; persistent ones (false) stay on the Space they were opened on.
+    /// Close when another window becomes key (default true).
     public var closesOnResignKey = true {
         didSet {
-            guard oldValue != closesOnResignKey else { return }
-            collectionBehavior = Self.collectionBehavior(persistent: !closesOnResignKey)
+            guard oldValue != closesOnResignKey, followsSpacesOverride == nil else { return }
+            applySpaces()
         }
     }
+    /// Join every Space and follow the user (true), or stay on the Space it was opened on
+    /// (false). Defaults to `closesOnResignKey`: transient pickers follow, persistent panels stay.
+    /// Toasts and quiet cards that must be seen wherever the user is set it to true.
+    public var followsSpaces: Bool {
+        get { followsSpacesOverride ?? closesOnResignKey }
+        set {
+            followsSpacesOverride = newValue
+            applySpaces()
+        }
+    }
+    private var followsSpacesOverride: Bool?
     /// Close on Esc (default true). Set false if the content handles Esc itself.
     public var closesOnEscape = true
+    /// Asked first when Esc reaches the panel (with `closesOnEscape` true). Return true when the
+    /// content handled it (went Back, closed a sheet); false lets the panel close.
+    public var onEscape: (() -> Bool)?
+    /// False for a card that must be answered (an approval): ⌘W and the Close menu item then
+    /// leave it on screen. Code can still `close()` it.
+    public var canDismissUnanswered = true
     /// Where focus goes back to on close. A seam for tests; the default asks AppKit.
     public var focusHost: any PanelFocusHost = SystemPanelFocusHost()
 
     /// The app that was frontmost when the panel last became key while qalm was not active.
     private(set) var previousApp: (any PanelFocusApp)?
     private var isClosing = false
+    /// Set by `dismiss()` so the close that ends the fade hands focus back.
+    private var userDismissed = false
     /// True while `dismiss()` fades the panel out; it is still on screen until the fade ends.
     public private(set) var isDismissing = false
-    private var dismissTask: Task<Void, Never>?
-    private var fadeInTask: Task<Void, Never>?
+    /// Bumped by every fade and cancel, so a stale completion handler does nothing.
+    private var fadeGeneration = 0
+    private var screenChangeTask: Task<Void, Never>?
 
     public init(size: NSSize, resizable: Bool = false, titled: Bool = false, title: String = "") {
         var style: NSWindow.StyleMask = [.nonactivatingPanel, .fullSizeContentView]
@@ -75,7 +101,7 @@ import SwiftUI
         super.init(contentRect: NSRect(origin: .zero, size: size), styleMask: style,
                    backing: .buffered, defer: true)
         level = .floating
-        collectionBehavior = Self.collectionBehavior(persistent: false)
+        applySpaces()
         isFloatingPanel = true
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
@@ -94,11 +120,15 @@ import SwiftUI
                                                object: nil)
     }
 
-    /// Persistent panels stay on their Space (and may sit beside a full-screen app); transient
-    /// pickers follow the user to every Space.
-    nonisolated static func collectionBehavior(persistent: Bool) -> NSWindow.CollectionBehavior {
-        persistent ? [.moveToActiveSpace, .fullScreenAuxiliary]
-                   : [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+    private func applySpaces() {
+        collectionBehavior = Self.collectionBehavior(followsSpaces: followsSpaces)
+    }
+
+    /// Following panels join every Space; the others stay on their Space (and may sit beside a
+    /// full-screen app).
+    nonisolated static func collectionBehavior(followsSpaces: Bool) -> NSWindow.CollectionBehavior {
+        followsSpaces ? [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+                      : [.moveToActiveSpace, .fullScreenAuxiliary]
     }
 
     open override var canBecomeKey: Bool { true }
@@ -144,69 +174,89 @@ import SwiftUI
     /// Makes the panel key and fades it in (alpha 0 → 1 in `NativeMotion.panelInDuration`) when
     /// it was hidden; a panel already on screen (or fading out) just comes forward at full alpha.
     public func orderFrontFading() {
-        let wasHidden = !isVisible
-        cancelDismiss()
-        guard wasHidden else {
-            makeKeyAndOrderFront(nil)
+        guard !isVisible else {
+            makeKeyAndOrderFront(nil)   // also cancels a fade-out
             return
         }
-        alphaValue = 0
+        setAlphaNow(0)
         makeKeyAndOrderFront(nil)
-        let duration = NativeMotion.panelInDuration
+        fadeGeneration += 1
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = duration
+            context.duration = NativeMotion.panelInDuration
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             animator().alphaValue = 1
         }
-        // Make sure it ends opaque even if the animation was cut short.
-        fadeInTask?.cancel()
-        fadeInTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(duration))
-            guard let self, !Task.isCancelled, !self.isDismissing, self.isVisible else { return }
-            self.alphaValue = 1
-        }
     }
 
-    /// Closes the way a user closes it (Esc, ⌘W, ✕, a click elsewhere): fades out in
-    /// `NativeMotion.panelOutDuration`, then `close()`. Calling it again during the fade does nothing.
+    // Any way of bringing the panel forward stops a fade-out, so a reopen during the 0.08 s
+    // fade never ends with the panel closed or see-through.
+    open override func makeKeyAndOrderFront(_ sender: Any?) {
+        cancelDismiss()
+        super.makeKeyAndOrderFront(sender)
+    }
+
+    open override func orderFront(_ sender: Any?) {
+        cancelDismiss()
+        super.orderFront(sender)
+    }
+
+    open override func orderFrontRegardless() {
+        cancelDismiss()
+        super.orderFrontRegardless()
+    }
+
+    /// Closes the way a user closes it (Esc, ⌘W, Close, ✕, a click elsewhere): fades out in
+    /// `NativeMotion.panelOutDuration`, then `close()`, handing focus back to the user's app if the
+    /// panel had it. Calling it again during the fade does nothing.
     public func dismiss() {
         guard isVisible, !isDismissing else { return }
         isDismissing = true
-        fadeInTask?.cancel()
-        let duration = NativeMotion.panelOutDuration
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = duration
+        fadeGeneration += 1
+        let generation = fadeGeneration
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = NativeMotion.panelOutDuration
             animator().alphaValue = 0
-        }
-        dismissTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(duration))
-            guard let self, !Task.isCancelled, self.isDismissing else { return }
-            self.close()
-        }
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.isDismissing, self.fadeGeneration == generation else { return }
+                self.userDismissed = true
+                self.close()
+            }
+        })
     }
 
     /// Stops a fade-out in progress and keeps the panel on screen at full alpha.
     public func cancelDismiss() {
         guard isDismissing else { return }
         isDismissing = false
-        dismissTask?.cancel()
-        dismissTask = nil
-        alphaValue = 1
+        fadeGeneration += 1
+        setAlphaNow(1)
     }
 
-    /// The hotkey behaviour: closes the panel only when it is on screen *and* key; a panel that
-    /// is on screen behind another window is brought back instead of closed.
+    /// Sets alpha at once, replacing any running alpha animation.
+    private func setAlphaNow(_ alpha: CGFloat) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            animator().alphaValue = alpha
+        }
+        alphaValue = alpha
+    }
+
+    /// The hotkey behavior: closes the panel only when the user is looking at it (key, on the
+    /// active Space, not covered); otherwise it is brought back instead of closed.
     public func toggle(_ placement: Placement = .centeredOnMouseScreen) {
-        switch Self.toggleAction(isVisible: isVisible, isKey: isKeyWindow) {
+        switch Self.toggleAction(isVisible: isVisible, isKey: isKeyWindow, onActiveSpace: isOnActiveSpace,
+                                 occlusionVisible: occlusionState.contains(.visible)) {
         case .show: show(placement)
         case .focus: orderFrontFading()
-        case .close: close()
+        case .close: dismiss()
         }
     }
 
-    nonisolated static func toggleAction(isVisible: Bool, isKey: Bool) -> ToggleAction {
+    nonisolated static func toggleAction(isVisible: Bool, isKey: Bool, onActiveSpace: Bool,
+                                         occlusionVisible: Bool) -> ToggleAction {
         guard isVisible else { return .show }
-        return isKey ? .close : .focus
+        return isKey && onActiveSpace && occlusionVisible ? .close : .focus
     }
 
     public func position(_ placement: Placement) {
@@ -243,14 +293,10 @@ import SwiftUI
     /// unplugged, or the saved frame is from another setup) it goes to `fallback`, the screen
     /// with the mouse, instead.
     nonisolated static func fitted(_ frame: NSRect, visibleFrames: [NSRect], fallback: NSRect?) -> NSRect {
-        func overlap(_ s: NSRect) -> CGFloat {
-            let i = s.intersection(frame)
-            return i.isNull ? 0 : i.width * i.height
-        }
         let area = frame.width * frame.height
-        let best = visibleFrames.max { overlap($0) < overlap($1) }
+        let best = visibleFrames.max { overlap(frame, $0) < overlap(frame, $1) }
         let target: NSRect
-        if let best, area > 0, overlap(best) >= area / 2 {
+        if let best, area > 0, overlap(frame, best) >= area / 2 {
             target = best
         } else if let fallback {
             target = fallback
@@ -264,11 +310,25 @@ import SwiftUI
         return fit(out, in: target)
     }
 
+    /// True when less than half of `frame` is on any screen: its display is gone (or moved), so
+    /// the panel must come back. A panel that is merely near an edge stays where the user put it.
+    nonisolated static func isStranded(_ frame: NSRect, visibleFrames: [NSRect]) -> Bool {
+        let area = frame.width * frame.height
+        guard area > 0 else { return false }
+        let best = visibleFrames.map { overlap(frame, $0) }.max() ?? 0
+        return best < area / 2
+    }
+
+    nonisolated static func overlap(_ a: NSRect, _ b: NSRect) -> CGFloat {
+        let i = a.intersection(b)
+        return i.isNull ? 0 : i.width * i.height
+    }
+
     nonisolated static func shrunk(_ size: NSSize, to visible: NSRect) -> NSSize {
         NSSize(width: min(size.width, visible.width), height: min(size.height, visible.height))
     }
 
-    /// `rect` moved inside `visible` (it must already fit).
+    /// `rect` moved inside `visible`, shrunk first if it is larger.
     nonisolated static func fit(_ rect: NSRect, in visible: NSRect) -> NSRect {
         var out = rect
         out.size = shrunk(rect.size, to: visible)
@@ -277,17 +337,31 @@ import SwiftUI
         return out
     }
 
+    /// Display changes arrive in bursts (wake, lid, dock): wait for them to settle, then move the
+    /// panel only if its display is really gone.
     @objc private func screenParametersChanged(_ note: Notification) {
         guard isVisible else { return }
+        screenChangeTask?.cancel()
+        screenChangeTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.screenChangeSettle)
+            guard let self, !Task.isCancelled else { return }
+            self.screenChangeTask = nil
+            self.refitIfStranded()
+        }
+    }
+
+    func refitIfStranded() {
+        guard isVisible, Self.isStranded(frame, visibleFrames: NSScreen.screens.map(\.visibleFrame)) else { return }
         position(.current)
     }
 
     // MARK: - Ways out: Esc, ⌘W, Close, losing key
 
-    /// What Esc does. The default dismisses the panel; a subclass can route Esc elsewhere (a
-    /// sheet, a filter, a model) and call `super.handleEscape()` when it wants to close.
-    /// Called only when `closesOnEscape` is true.
+    /// What Esc does: asks `onEscape` first, then dismisses the panel. A subclass can route Esc
+    /// elsewhere and call `super.handleEscape()` when it wants the default. Called only when
+    /// `closesOnEscape` is true.
     open func handleEscape() {
+        if let onEscape, onEscape() { return }
         dismiss()
     }
 
@@ -321,13 +395,25 @@ import SwiftUI
     /// The main menu's Close item and ⌘W. Borderless panels have no `.closable` style, so
     /// `NSWindow.performClose` would only beep; this asks the delegate and dismisses.
     open override func performClose(_ sender: Any?) {
+        guard canDismissUnanswered else {
+            NSSound.beep()
+            return
+        }
         if let delegate, delegate.windowShouldClose?(self) == false { return }
         dismiss()
     }
 
+    private func validatesClose(_ action: Selector?) -> Bool? {
+        guard action == #selector(performClose(_:)) else { return nil }
+        return isVisible && canDismissUnanswered
+    }
+
+    open override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        validatesClose(menuItem.action) ?? super.validateMenuItem(menuItem)
+    }
+
     open override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
-        if item.action == #selector(performClose(_:)) { return isVisible }
-        return super.validateUserInterfaceItem(item)
+        validatesClose(item.action) ?? super.validateUserInterfaceItem(item)
     }
 
     open override func becomeKey() {
@@ -345,24 +431,26 @@ import SwiftUI
     open override func close() {
         guard !isClosing else { return }
         isClosing = true
+        let byUser = userDismissed
+        userDismissed = false
         defer { isClosing = false }
+        screenChangeTask?.cancel()
+        screenChangeTask = nil
         isDismissing = false
-        dismissTask?.cancel()
-        dismissTask = nil
-        fadeInTask?.cancel()
-        fadeInTask = nil
+        fadeGeneration += 1
         let wasVisible = isVisible
         let wasKey = isKeyWindow
         let returnTo = previousApp
         previousApp = nil
         orderOut(nil)
-        alphaValue = 1
+        setAlphaNow(1)
         if wasVisible { onClose?() }
-        // Only when the user closed it from inside (Esc, ⌘W, ✕): after a click elsewhere the
-        // keys are already where the user wants them, and taking them back would steal focus.
-        if wasVisible, wasKey, let returnTo, !returnTo.isTerminated,
+        // Only when the user closed it from inside (Esc, ⌘W, ✕): after a click elsewhere the keys
+        // are already where the user wants them, and code that closes a panel (to open or switch
+        // to another app) decides focus itself.
+        if byUser, wasVisible, wasKey, let returnTo, !returnTo.isTerminated,
            !focusHost.hasOtherVisibleWindow(excluding: self) {
-            _ = returnTo.activate()
+            returnTo.activate()
         }
     }
 
@@ -386,13 +474,19 @@ import SwiftUI
 
 // MARK: - Returning focus
 
-/// An app focus can be handed back to; `NSRunningApplication` in the app, a fake in tests.
-public protocol PanelFocusApp: AnyObject {
+/// An app focus can be handed back to: `RunningApp` in the app, a fake in tests.
+@MainActor public protocol PanelFocusApp: AnyObject {
     var isTerminated: Bool { get }
-    @discardableResult func activate() -> Bool
+    func activate()
 }
 
-extension NSRunningApplication: PanelFocusApp {}
+/// `NSRunningApplication` as a `PanelFocusApp`.
+@MainActor public final class RunningApp: PanelFocusApp {
+    public let app: NSRunningApplication
+    public init(_ app: NSRunningApplication) { self.app = app }
+    public var isTerminated: Bool { app.isTerminated }
+    public func activate() { _ = app.activate(options: []) }
+}
 
 /// What a panel needs to know to hand focus back when it closes.
 @MainActor public protocol PanelFocusHost {
@@ -400,7 +494,7 @@ extension NSRunningApplication: PanelFocusApp {}
     var isQalmActive: Bool { get }
     /// The frontmost app when it is not qalm.
     func frontmostOtherApp() -> (any PanelFocusApp)?
-    /// True when another qalm window that takes the keyboard is still on screen.
+    /// True when another qalm window that takes the keyboard is on screen in front of the user.
     func hasOtherVisibleWindow(excluding window: NSWindow) -> Bool
 }
 
@@ -412,11 +506,22 @@ extension NSRunningApplication: PanelFocusApp {}
 
     public func frontmostOtherApp() -> (any PanelFocusApp)? {
         guard let app = NSWorkspace.shared.frontmostApplication, app != NSRunningApplication.current else { return nil }
-        return app
+        return RunningApp(app)
     }
 
     public func hasOtherVisibleWindow(excluding window: NSWindow) -> Bool {
-        (NSApp?.windows ?? []).contains { $0 !== window && $0.isVisible && $0.canBecomeKey && !$0.isMiniaturized }
+        Self.takesFocus(among: NSApp?.windows ?? [], excluding: window)
+    }
+
+    /// Windows that would keep the keyboard in qalm: on screen, on the active Space, able to
+    /// become key, and not toasts that become key only when clicked (`becomesKeyOnlyIfNeeded`).
+    static func takesFocus(among windows: [NSWindow], excluding window: NSWindow) -> Bool {
+        windows.contains { other in
+            guard other !== window, other.isVisible, other.isOnActiveSpace, other.canBecomeKey,
+                  !other.isMiniaturized else { return false }
+            if let panel = other as? NSPanel, panel.becomesKeyOnlyIfNeeded { return false }
+            return true
+        }
     }
 }
 
