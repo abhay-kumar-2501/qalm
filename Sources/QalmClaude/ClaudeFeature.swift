@@ -28,7 +28,8 @@ import SwiftUI
     private let reader: any FocusedElementReading
     private let scheduler: any OneShotScheduling
     private lazy var askProvider = AskClaudeProvider(hasKey: { [weak self] in self?.hasKey() ?? false },
-                                                     ask: { [weak self] query in self?.openChat(sending: query) })
+                                                     ask: { [weak self] query in self?.openChat(sending: query) },
+                                                     openChat: { [weak self] in self?.openChat() })
     private var isRunning = false
     /// Chat panel size (spec 3.1): 480 x 640, resizable down to 400 x 420.
     static let chatSize = NSSize(width: 480, height: 640)
@@ -118,6 +119,7 @@ import SwiftUI
         item.target = chat
         item.representedObject = chat
         item.image = NSImage(systemSymbolName: "sparkle", accessibilityDescription: nil)
+        MenuShortcut.decorate(item, hotkeys: [Self.chatHotkey, Self.invokeHotkey], registry: context.hotkeys)
         return [item]
     }
 
@@ -314,13 +316,36 @@ import SwiftUI
     private let hasKey: () -> Bool
     private let ask: (String) -> Void
 
-    init(hasKey: @escaping () -> Bool, ask: @escaping (String) -> Void) {
+    private let openChat: () -> Void
+    /// Typed words that find the chat row.
+    static let chatWords = ["claude", "chat", "claude chat", "ask"]
+
+    init(hasKey: @escaping () -> Bool, ask: @escaping (String) -> Void, openChat: @escaping () -> Void = {}) {
         self.hasKey = hasKey
         self.ask = ask
+        self.openChat = openChat
+    }
+
+    /// "Claude Chat" for "claude", "chat" or "ask" (two letters or more).
+    func chatItems(for text: String) -> [CommandItem] {
+        let word = text.lowercased()
+        guard word.count >= 2, Self.chatWords.contains(where: { $0.hasPrefix(word) }) else { return [] }
+        let open = openChat
+        return [CommandItem(id: "\(id):chat", title: "Claude Chat", subtitle: "Open a chat with Claude",
+                            icon: .symbol("sparkle"), score: 0.9,
+                            action: { context in
+                                context.host.hide()
+                                open()
+                                return .dismiss
+                            })]
     }
 
     func items(for query: CommandQuery) -> [CommandItem] {
         let text = query.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return chatItems(for: text) + askItems(text)
+    }
+
+    private func askItems(_ text: String) -> [CommandItem] {
         // `hasKey` is cheap: the feature caches it and refreshes it when the key changes.
         guard !text.isEmpty, hasKey() else { return [] }
         let ask = self.ask

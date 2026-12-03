@@ -24,6 +24,36 @@ import Testing
         #expect(rig.hotkeys.declared.allSatisfy { $0.defaultCombo == nil && $0.feature == .capture })
     }
 
+    @Test func menuHasEveryCaptureToolAndAConflictedOneStillWorks() throws {
+        let rig = Rig()
+        defer { rig.tearDown() }
+        let (feature, dir) = try makeFeature(rig)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        rig.hotkeys.states["capture.colorPicker"] = .conflict(KeyCombo(keyCode: 8, modifiers: [.control]),
+                                                              .registrationFailed(osStatus: -9878))
+        let items = feature.menuItems()
+        #expect(items.map(\.title) == ["Text from Screen", "Colour Picker", "Snippets"])
+        #expect(items.allSatisfy { $0.isEnabled && $0.action != nil && $0.target != nil })
+        #expect(items[1].subtitle == MenuShortcut.conflictNote)
+        #expect(items[0].subtitle == nil)
+        // Snippets opens the command bar on the snippet prefix.
+        _ = items[2].target?.perform(items[2].action!)
+        #expect(rig.commandBar.prefills == [";"])
+    }
+
+    @Test func commandBarFindsSnippetsByName() throws {
+        let rig = Rig()
+        defer { rig.tearDown() }
+        let (feature, dir) = try makeFeature(rig)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        feature.start()
+        defer { feature.stop() }
+        let provider = try #require(feature.commandProviders.first as? CaptureCommandProvider)
+        #expect(provider.items(for: "snippets").contains { $0.id == "capture:snippets" })
+        #expect(provider.items(for: "colour").contains { $0.id == "capture:color" })
+        #expect(provider.items(for: "ocr").contains { $0.id == "capture:ocr" })
+    }
+
     @Test func verbsExistWhileRunningAndVanishOnStop() throws {
         let rig = Rig()
         defer { rig.tearDown() }

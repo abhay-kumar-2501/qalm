@@ -614,6 +614,16 @@ import QalmCore
         #expect(ClaudeFeature.copyFallbackKey.defaultValue == false)
     }
 
+    @MainActor @Test func chatIsFoundByNameEvenWithoutAKey() {
+        var opened = 0
+        let provider = AskClaudeProvider(hasKey: { false }, ask: { _ in }, openChat: { opened += 1 })
+        for word in ["claude", "chat", "cl", "ask"] {
+            #expect(provider.items(for: CommandQuery(text: word, sequence: 1)).map(\.title) == ["Claude Chat"], "\(word)")
+        }
+        #expect(provider.items(for: CommandQuery(text: "weather", sequence: 2)).isEmpty)
+        #expect(provider.items(for: CommandQuery(text: "c", sequence: 3)).isEmpty)
+    }
+
     @MainActor @Test func askProviderOnlyWithKey() {
         var hasKey = false
         var asked: [String] = []

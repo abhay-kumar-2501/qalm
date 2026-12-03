@@ -44,6 +44,35 @@ public struct CheatSheet: Equatable, Sendable {
             if case .conflict = status { return true }
             return false
         }
+
+        /// How to open it without a key: the menu bar menu item, or what to type in the command bar.
+        public var howToOpen: String { CheatSheet.howToOpen(id: id, title: title) }
+    }
+
+    /// Hotkeys that ship without a key, and the word to type in the command bar for each.
+    /// Anything not listed falls back to its own title.
+    static let commandBarWords: [String: String] = [
+        "time.panel": "plan",
+        "capture.ocr": "ocr",
+        "capture.colorPicker": "colour",
+        "capture.snippets": "snippets",
+        "control.keepAwake": "keep awake",
+        "control.micMute": "mute mic",
+        "control.audioOutput": "audio",
+        "control.dim": "dim",
+        "control.panel": "control",
+        "claude.chat": "claude",
+        "windows.restore": "restore",
+        "windows.picker": "arrange",
+        "telemetry.networkTest": "network test",
+        "telemetry.specCard": "spec card",
+        "shell.cheatSheet": "keys",
+        "scale.toggle": "scale",
+    ]
+
+    /// "Command Bar → type 'colour'". The menu bar menu has the same items.
+    public static func howToOpen(id: HotkeyID, title: String) -> String {
+        "Command Bar → type '\(commandBarWords[id.rawValue] ?? title.lowercased())'"
     }
 
     /// Every hotkey with a combo, in declaration order.

@@ -126,8 +126,21 @@ import Testing
         #expect(feature.commandProviders.count == 1)
         #expect(feature.commandProviders.first?.id == "windows.commands")
         #expect(feature.commandProviders.first?.feature == .windows)
-        #expect(feature.menuItems().isEmpty)
+        #expect(feature.menuItems().isEmpty)   // nothing until it runs
         #expect(feature.makeSettingsView() != nil)
+    }
+
+    @Test func menuOffersArrangeAndRestoreWhileRunning() {
+        let feature = makeFeature()
+        feature.start()
+        harness.hotkeys.states[WindowsFeature.pickerID] = .conflict(KeyCombo(keyCode: 0, modifiers: [.control]), .registrationFailed(osStatus: -9878))
+        let items = feature.menuItems()
+        #expect(items.map(\.title).first == "Arrange Window…")
+        #expect(items.contains { $0.title.hasPrefix("Restore Window") })
+        // The conflicted one still works and says why it has no shortcut.
+        #expect(items[0].subtitle == MenuShortcut.conflictNote)
+        #expect(items[0].isEnabled && items[0].action != nil && items[0].target != nil)
+        feature.stop()
     }
 
     // MARK: - Acceptance 2.9 item 6, through the hotkeys

@@ -60,6 +60,7 @@ import SwiftUI
         open.target = action
         open.representedObject = action
         open.image = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
+        MenuShortcut.decorate(open, hotkey: Self.panelHotkeyID, registry: context.hotkeys)
         let lines = controller.menuLines().map { line in
             let item = NSMenuItem(title: line, action: nil, keyEquivalent: "")
             item.isEnabled = false

@@ -70,12 +70,19 @@ import SwiftUI
     public func menuItems() -> [NSMenuItem] {
         let ocrAction = CaptureMenuAction { [weak self] in self?.runOCR() }
         let colorAction = CaptureMenuAction { [weak self] in self?.pickColor() }
-        menuTargets = [ocrAction, colorAction]
-        return [(ocrAction, "Text from Screen", "text.viewfinder"), (colorAction, "Pick Color", "eyedropper")].map { action, title, symbol in
+        let snippetsAction = CaptureMenuAction { [weak self] in self?.showSnippets() }
+        menuTargets = [ocrAction, colorAction, snippetsAction]
+        let rows: [(CaptureMenuAction, String, String, HotkeyID)] = [
+            (ocrAction, "Text from Screen", "text.viewfinder", "capture.ocr"),
+            (colorAction, "Colour Picker", "eyedropper", "capture.colorPicker"),
+            (snippetsAction, "Snippets", "text.append", "capture.snippets"),
+        ]
+        return rows.map { action, title, symbol, hotkey in
             let item = NSMenuItem(title: title, action: #selector(CaptureMenuAction.run), keyEquivalent: "")
             item.target = action
             item.representedObject = action
             item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            MenuShortcut.decorate(item, hotkey: hotkey, registry: context.hotkeys)
             return item
         }
     }
@@ -246,6 +253,13 @@ import SwiftUI
                     runOCR()
                     return .dismiss
                 }))
+        }
+        let snippetWords = ["snippets", "snippet", "text snippets", "expand text"]
+        if let best = snippetWords.compactMap({ FuzzyMatcher.score(query: query, candidate: $0)?.score }).max() {
+            items.append(CommandItem(
+                id: "capture:snippets", title: "Snippets", subtitle: "Type ; and a name to insert saved text",
+                icon: .symbol("text.append"), score: min(0.9, best),
+                action: { _ in .replaceQuery(";") }))
         }
         let colorTitles = ["Pick Color", "colour picker", "color", "eyedropper"]
         if let best = colorTitles.compactMap({ FuzzyMatcher.score(query: query, candidate: $0)?.score }).max() {

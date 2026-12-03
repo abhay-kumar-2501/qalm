@@ -189,7 +189,7 @@ private struct CheatSheetUnboundList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
-            Text("No shortcut · find in the command bar")
+            Text("No shortcut yet · open from the menu bar or the command bar")
                 .font(.headline)
             if showsPrevious {
                 ForEach(rows) { row in
@@ -203,10 +203,16 @@ private struct CheatSheetUnboundList: View {
                     }
                 }
             } else {
-                Text(rows.map(\.title).joined(separator: " · "))
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(rows) { row in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(row.title).font(.body)
+                        Spacer(minLength: 8)
+                        Text(row.howToOpen)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
             }
         }
     }
