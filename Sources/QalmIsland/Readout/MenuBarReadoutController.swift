@@ -275,8 +275,8 @@ import SwiftUI
         guard !context.settings.get(.readoutFullNoticeShown) else { return }
         context.settings.set(.readoutFullNoticeShown, true)
         context.notices.show(Notice(
-            id: "readout.full", title: "Menu bar full",
-            message: "The menu bar is full, so the readout moved to the Island. Remove a menu bar item or pick fewer fields."))
+            id: "readout.full", title: "Readout moved to the Island",
+            message: "Your menu bar is too full to show it. Hide an icon or choose fewer readings in Settings."))
     }
 
     // MARK: Visibility

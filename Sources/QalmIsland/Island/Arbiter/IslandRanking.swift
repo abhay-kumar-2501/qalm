@@ -63,8 +63,8 @@ enum IslandRanking {
         Row("audio.micMute", 2),
         Row("privacy.mic", 3),
         Row("privacy.camera", 3),
-        // Rank 4 is `media.nowPlaying`, cut from v2.0 (open point 4): nothing posts it and the
-        // Island has no Apple-event code. The slot stays so the numbers match the spec.
+        // Rank 4: `media.nowPlaying.<bundle id>`, the app playing sound (IslandMediaSource; no
+        // track names, no Apple events or MediaRemote, open point 4).
         Row("media.nowPlaying", 4),
         Row("timer.running", 5),
         Row("stopwatch.running", 5),
