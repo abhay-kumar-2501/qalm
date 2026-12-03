@@ -464,6 +464,7 @@ public enum AutopilotWaitReason: String, Sendable, Equatable, CaseIterable {
 /// into `paused`, which the UI could not explain.
 public enum AutopilotHoldReason: String, Sendable, Equatable, Codable, CaseIterable {
     case courtesy, locked, thermal, battery, offline, resourceBusy, rateLimited
+    case critical
 }
 
 /// How a finished task ended.
@@ -584,6 +585,10 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
     /// The autonomy level this task runs at (PRD 8.1): the plan card's override, else the global
     /// setting. Nil until the engine sets it.
     public var autonomy: AutonomyLevel?
+    // Phase 4a: a `waiting` task's reason in words ("Mail"), its 1-based queue place, shown first.
+    public var holdDetail: String? = nil
+    public var queuePosition: Int? = nil
+    public var foreground: Bool = false
 
     public init(id: TaskID, instruction: String, state: AutopilotTaskState = .queued, plan: AutopilotPlan? = nil,
                 currentStep: Int? = nil, currentActivity: String? = nil, tier: AutopilotTier? = nil, app: String? = nil,
@@ -679,6 +684,8 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
     func revokeGrant(id: String)
     /// Overrides the autonomy level of one task (the plan card). Default: no-op.
     func setAutonomy(_ level: AutonomyLevel, for id: TaskID)
+    /// Phase 4a: the user's new words for one task, re-planned at the next action boundary. Default: no-op.
+    func steer(_ id: TaskID, text: String)
 }
 
 public extension AutopilotControlling {
@@ -695,6 +702,7 @@ public extension AutopilotControlling {
     @discardableResult func saveGrant(_ grant: AutonomyGrant) -> String? { "Autopilot is off." }
     func revokeGrant(id: String) {}
     func setAutonomy(_ level: AutonomyLevel, for id: TaskID) {}
+    func steer(_ id: TaskID, text: String) {}
 }
 
 /// Default while Autopilot is off or not installed: submitting yields a task that ends at once

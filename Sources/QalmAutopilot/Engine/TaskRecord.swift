@@ -96,6 +96,13 @@ import QalmCore
     /// The app the task was typed in front of (from `submit(instruction:originApp:)`).
     var originApp: AutopilotTaskOrigin?
     var reactivatedOnce = false
+    // Phase 4a (AutopilotEngine+Parallel.swift): leases, slot wait, steer, question yield, hand-back.
+    var stepKeys: [ResourceKey: LeaseMode] = [:]
+    var slotSince: Date?
+    var steerText: String?
+    var askTimer: Task<Void, Never>?
+    var yieldMark: Int?
+    var handedBack = false
 
     init(id: TaskID, instruction: String, journal: UndoJournal, log: AuditLog,
          maxRounds: Int, maxActiveSeconds: Double, maxUSD: Double) {

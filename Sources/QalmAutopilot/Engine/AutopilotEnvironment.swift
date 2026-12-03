@@ -44,6 +44,7 @@ import QalmCore
     public var grants: GrantStore
     /// Finds the real Trash for an item; Undo exempts only that folder from the scope (L11).
     public var trashRoot: UndoJournal.TrashRootResolver
+    public var governor: (any GovernorSensing)?
 
     public init(model: any AutopilotModel, tools: any AutopilotToolRegistering, settings: any SettingsStoring,
                 notices: any NoticePresenting, ax: any AXDriving, capture: any WindowCapturing,
@@ -57,8 +58,10 @@ import QalmCore
                 timer: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 courtesyTimeout: TimeInterval = 60, lifecycle: (any LifecycleObserving)? = nil, log: Log = Log(),
                 verifierTimeout: Duration = .seconds(30), grants: GrantStore? = nil,
-                trashRoot: @escaping UndoJournal.TrashRootResolver = UndoJournal.liveTrashRoot) {
+                trashRoot: @escaping UndoJournal.TrashRootResolver = UndoJournal.liveTrashRoot,
+                governor: (any GovernorSensing)? = nil) {
         self.trashRoot = trashRoot
+        self.governor = governor
         self.grants = grants ?? GrantStore(now: now)
         self.model = model
         self.tools = tools
