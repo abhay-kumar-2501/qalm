@@ -2,7 +2,7 @@ import QalmCore
 import SwiftUI
 
 /// The chat header (spec 3.3, 44 pt): sparkle, "Claude", the conversation title; the model
-/// picker, the cost pill, New and the More menu.
+/// picker, the cost pill, New, the More menu and Close.
 struct ChatHeader: View {
     @Bindable var model: ChatModel
     var close: () -> Void
@@ -28,6 +28,7 @@ struct ChatHeader: View {
                 .help("New chat (⌘N)")
                 .accessibilityLabel("New chat")
             moreMenu
+            PanelCloseButton()   // closes its window like Esc: fade out, focus back to the user's app
         }
         .padding(.horizontal, 16)
         .frame(height: 44)
@@ -93,7 +94,6 @@ struct ChatHeader: View {
                 .disabled(model.entries.isEmpty)
             Divider()
             Button("Settings…") { model.openSettings() }
-            Button("Close") { close() }
         } label: {
             Image(systemName: "ellipsis.circle")
         }
