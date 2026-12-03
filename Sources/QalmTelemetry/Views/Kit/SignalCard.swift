@@ -200,12 +200,12 @@ struct SignalCard: View {
         HStack(alignment: .firstTextBaseline, spacing: 16) {
             if let rssi {
                 let state = Self.state(rssi: rssi)
-                part("wifi.rssi", label: "Signal", value: HUDFormat.value(rssi, unit: .dBm, fractionDigits: 0),
+                part("wifi.rssi", label: "Signal", value: TelemetryFormat.value(rssi, unit: .dBm, fractionDigits: 0),
                      spoken: "Signal strength, \(Int(rssi.rounded())) decibel milliwatts, \(state.rawValue)",
                      state: state, emphasis: true)
             }
             if let noise {
-                part("wifi.noise", label: "Noise", value: HUDFormat.value(noise, unit: .dBm, fractionDigits: 0),
+                part("wifi.noise", label: "Noise", value: TelemetryFormat.value(noise, unit: .dBm, fractionDigits: 0),
                      spoken: "Noise floor, \(Int(noise.rounded())) decibel milliwatts")
             }
             if let text = Self.snrText(snr: snr, rssi: rssi, noise: noise) {

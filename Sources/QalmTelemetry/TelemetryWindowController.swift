@@ -3,8 +3,8 @@ import QalmCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// `telemetry.level` (spec 7.1): `floating` stays above other windows, `normal` behaves like an
-/// ordinary window that others can cover.
+/// `telemetry.level` (spec 7.1): `normal` (the default) behaves like an ordinary window that others
+/// can cover; `floating` stays above other windows.
 public enum TelemetryWindowLevel: String, Codable, Sendable, CaseIterable, Equatable {
     case floating, normal
 
@@ -12,7 +12,7 @@ public enum TelemetryWindowLevel: String, Codable, Sendable, CaseIterable, Equat
 }
 
 public extension SettingKey where Value == TelemetryWindowLevel {
-    static var telemetryLevel: SettingKey<TelemetryWindowLevel> { SettingKey<TelemetryWindowLevel>("telemetry.level", default: .floating) }
+    static var telemetryLevel: SettingKey<TelemetryWindowLevel> { SettingKey<TelemetryWindowLevel>("telemetry.level", default: .normal) }
 }
 
 public extension SettingKey where Value == [Double] {
@@ -22,6 +22,33 @@ public extension SettingKey where Value == [Double] {
 
 /// Owns the dashboard panel (spec 7.1): 960 × 620 pt, resizable down to 760 × 480, non-activating,
 /// stays up while the user works. Closing cancels every subscription and releases the SwiftUI tree.
+/// The dashboard panel: a titled `FloatingPanel` whose Esc goes to `onEscape` (export sheet, then
+/// filter, then close) whenever the panel is key, whatever view has focus.
+@MainActor final class TelemetryPanel: FloatingPanel {
+    var onEscape: (() -> Void)?
+
+    override func cancelOperation(_ sender: Any?) {
+        if let onEscape { onEscape() } else { super.cancelOperation(sender) }
+    }
+}
+
+/// Where the dashboard may sit: fully inside one screen's visible frame.
+enum TelemetryFrame {
+    /// `frame` moved, and shrunk if need be, so that it lies fully inside the visible frame of the
+    /// screen it overlaps most. It never shrinks below `minimum` unless the screen itself is smaller
+    /// (then the screen wins). Nil when it overlaps no screen.
+    static func clamped(_ frame: NSRect, in screens: [NSRect], minimum: NSSize) -> NSRect? {
+        func overlap(_ s: NSRect) -> CGFloat { let i = s.intersection(frame); return i.isNull ? 0 : i.width * i.height }
+        guard let visible = screens.max(by: { overlap($0) < overlap($1) }), overlap(visible) > 0 else { return nil }
+        var out = frame
+        out.size.width = min(max(frame.width, minimum.width), visible.width)
+        out.size.height = min(max(frame.height, minimum.height), visible.height)
+        out.origin.x = min(max(out.minX, visible.minX), visible.maxX - out.width)
+        out.origin.y = min(max(out.minY, visible.minY), visible.maxY - out.height)
+        return out
+    }
+}
+
 @MainActor final class TelemetryWindowController {
     static let defaultSize = NSSize(width: 1040, height: 680)
     static let minimumSize = NSSize(width: 760, height: 480)
@@ -30,10 +57,11 @@ public extension SettingKey where Value == [Double] {
 
     private let context: AppContext
     private let makeModel: () -> TelemetryModel
-    private var panel: FloatingPanel?
+    private var panel: TelemetryPanel?
     private var model: TelemetryModel?
     private var observers: [any NSObjectProtocol] = []
     private var coveredTask: Task<Void, Never>?
+    private var levelToken: ObservationToken?
 
     init(context: AppContext, makeModel: @escaping () -> TelemetryModel) {
         self.context = context
@@ -42,13 +70,32 @@ public extension SettingKey where Value == [Double] {
 
     var isVisible: Bool { panel?.isVisible ?? false }
 
+    /// The hotkey hides the dashboard only when the user is looking at it; buried under other
+    /// windows, on another Space or not key, it is brought forward instead.
+    static func shouldHide(isKey: Bool, onActiveSpace: Bool, occlusionVisible: Bool) -> Bool {
+        isKey && onActiveSpace && occlusionVisible
+    }
+
     func toggle() {
-        if isVisible { hide() } else { show() }
+        guard let panel, panel.isVisible else { show(); return }
+        if Self.shouldHide(isKey: panel.isKeyWindow, onActiveSpace: panel.isOnActiveSpace,
+                           occlusionVisible: panel.occlusionState.contains(.visible)) {
+            hide()
+        } else {
+            show()
+        }
     }
 
     func show() {
         if let panel, panel.isVisible {
-            panel.makeKeyAndOrderFront(nil)
+            if !panel.isOnActiveSpace {
+                // Come to this Space first, so the panel never takes key on one the user cannot see.
+                panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+                panel.makeKeyAndOrderFront(nil)
+                DispatchQueue.main.async { [weak panel] in panel?.collectionBehavior = [.fullScreenAuxiliary] }
+            } else {
+                panel.makeKeyAndOrderFront(nil)
+            }
             return
         }
         let model = makeModel()
@@ -56,18 +103,40 @@ public extension SettingKey where Value == [Double] {
         model.save = { [weak self] text, name in self?.save(text: text, suggestedName: name) }
         self.model = model
 
-        let panel = FloatingPanel(size: Self.defaultSize, resizable: true)
+        let panel = TelemetryPanel(size: Self.defaultSize, resizable: true, titled: true)
         panel.minSize = Self.minimumSize
         panel.closesOnResignKey = false
-        panel.closesOnEscape = false   // the view handles Esc: export sheet, then filter, then close
+        panel.closesOnEscape = false   // Esc goes through the model: export sheet, then filter, then close
+        panel.onEscape = { [weak model] in model?.escape() }
+        // An ordinary window: it stays on the Space it was opened on instead of following the user everywhere.
+        panel.collectionBehavior = [.fullScreenAuxiliary]
         panel.level = context.settings.get(.telemetryLevel).windowLevel
-        panel.setContent(TelemetryRootView(model: model))
+        let inset = Self.trafficLightInset(of: panel) ?? TelemetryRootView.trafficLightInset
+        panel.setContent(TelemetryRootView(model: model, leadingInset: inset))
         restoreFrame(panel)
+        Self.alignTrafficLights(panel)
         panel.onClose = { [weak self] in self?.didClose() }
+        levelToken = context.settings.observe(.telemetryLevel) { [weak self] level in self?.panel?.level = level.windowLevel }
         self.panel = panel
         observe(panel)
         model.open()
         panel.makeKeyAndOrderFront(nil)
+    }
+
+    /// Right edge of the zoom button plus a margin, so the toolbar starts clear of the three buttons.
+    static func trafficLightInset(of panel: NSWindow) -> CGFloat? {
+        guard let zoom = panel.standardWindowButton(.zoomButton), zoom.frame.maxX > 0 else { return nil }
+        return zoom.frame.maxX + 12
+    }
+
+    /// Centres the buttons on the 44 pt toolbar row (the system puts them in a shorter title bar).
+    static func alignTrafficLights(_ panel: NSWindow) {
+        let height = panel.frame.height
+        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            guard let button = panel.standardWindowButton(kind), let parent = button.superview else { continue }
+            let target = parent.convert(NSPoint(x: 0, y: height - 22), from: nil).y
+            button.setFrameOrigin(NSPoint(x: button.frame.minX, y: target - button.frame.height / 2))
+        }
     }
 
     func hide() {
@@ -85,6 +154,8 @@ public extension SettingKey where Value == [Double] {
         saveFrame(panel)
         coveredTask?.cancel()
         coveredTask = nil
+        levelToken?.cancel()
+        levelToken = nil
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers = []
         model?.shutDown()
@@ -101,8 +172,8 @@ public extension SettingKey where Value == [Double] {
         if stored.count == 4 {
             let frame = NSRect(x: stored[0], y: stored[1], width: max(stored[2], Self.minimumSize.width),
                                height: max(stored[3], Self.minimumSize.height))
-            if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
-                panel.setFrame(frame, display: false)
+            if let fitted = TelemetryFrame.clamped(frame, in: NSScreen.screens.map(\.visibleFrame), minimum: Self.minimumSize) {
+                panel.setFrame(fitted, display: false)
                 return
             }
         }
@@ -122,6 +193,11 @@ public extension SettingKey where Value == [Double] {
             MainActor.assumeIsolated {
                 guard let self, let panel = self.panel else { return }
                 self.occlusionChanged(visible: panel.occlusionState.contains(.visible))
+            }
+        })
+        observers.append(center.addObserver(forName: NSWindow.didResizeNotification, object: panel, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if let panel = self?.panel { Self.alignTrafficLights(panel) }
             }
         })
         observers.append(center.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: panel, queue: .main) { [weak self] _ in

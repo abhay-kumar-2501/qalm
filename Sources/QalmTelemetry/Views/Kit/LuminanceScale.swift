@@ -149,7 +149,7 @@ struct LuminanceScale: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Image(systemName: "sun.max").font(.subheadline).foregroundStyle(.secondary).accessibilityHidden(true)
-                        Text("\(HUDFormat.value(lux, unit: .none, fractionDigits: 0)) lx")
+                        Text("\(TelemetryFormat.value(lux, unit: .none, fractionDigits: 0)) lx")
                             .font(.body.weight(.semibold)).monospacedDigit().lineLimit(1)
                     }
                     luxCells(LuxLevel.filled(lux))

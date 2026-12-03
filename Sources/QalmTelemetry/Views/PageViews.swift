@@ -238,7 +238,7 @@ struct BalanceCard: View {
         let d = model.descriptor
         let value = model.reading?.value.number ?? 0
         CardChrome(selected: selected, spoken: HUDAccessibilityText.phrase(
-            label: "Battery power", value: HUDFormat.value(value, unit: .none, fractionDigits: d.fractionDigits, signed: true),
+            label: "Battery power", value: TelemetryFormat.value(value, unit: .none, fractionDigits: d.fractionDigits, signed: true),
             unit: HUDAccessibilityText.spokenUnit(d.unit), state: nil) + (value >= 0 ? ", charging" : ", discharging"),
                    onSelect: onSelect) {
             VStack(alignment: .leading, spacing: 10) {

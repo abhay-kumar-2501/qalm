@@ -48,7 +48,7 @@ enum HeroFormat {
             let digits = index == 0 ? d.fractionDigits : abs(scaled) >= 100 ? 0 : abs(scaled) >= 10 ? 1 : 2
             return (String(format: "%.\(digits)f", scaled), prefixes[index] + unit)
         default:
-            return (HUDFormat.value(number, unit: .none, fractionDigits: d.fractionDigits,
+            return (TelemetryFormat.value(number, unit: .none, fractionDigits: d.fractionDigits,
                                     signed: MetricPresentation.isSigned(d)), unit)
         }
     }
@@ -167,7 +167,7 @@ enum SecurityPosture {
         switch value {
         case .flag(let on)?: on ? "On" : "Off"
         case .text(let s)?: s.trimmingCharacters(in: .whitespaces)
-        case .number(let n)?: HUDFormat.value(n, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits)
+        case .number(let n)?: TelemetryFormat.value(n, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits)
         default: "Unknown"
         }
     }
@@ -430,7 +430,7 @@ struct MemoryPageHero: View {
                             ForEach(marks, id: \.value) { mark in
                                 HStack(spacing: 4) {
                                     Image(systemName: mark.state.symbolName).foregroundStyle(mark.state.color)
-                                    Text("\(mark.state.title) from \(HUDFormat.value(mark.value, unit: .percent))")
+                                    Text("\(mark.state.title) from \(TelemetryFormat.value(mark.value, unit: .percent))")
                                 }
                                 .font(.caption).foregroundStyle(.secondary)
                             }
@@ -534,7 +534,7 @@ struct StoragePageHero: View {
                         if state != .normal {
                             Image(systemName: state.symbolName).foregroundStyle(state.color)
                         }
-                        Text("\(HUDFormat.value(used, unit: .bytes)) used, \(Int((share * 100).rounded()))%")
+                        Text("\(TelemetryFormat.value(used, unit: .bytes)) used, \(Int((share * 100).rounded()))%")
                             .font(.caption).monospacedDigit().foregroundStyle(state == .normal ? Color.secondary : state.color)
                     }
                     .accessibilityElement(children: .combine)
