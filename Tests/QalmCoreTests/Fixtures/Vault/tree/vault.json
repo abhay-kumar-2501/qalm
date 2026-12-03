@@ -1,0 +1,36 @@
+{
+  "current" : {
+    "check" : "DFRCrxkt1tMUXhf10ABjXsjOSozsdrHO+Rmyqg==",
+    "epochs" : {
+      "config" : 1,
+      "ledger" : 1,
+      "tasks" : 1
+    },
+    "kekID" : "golden-1",
+    "root" : "test",
+    "salt" : "pl5wi\/MZBlpuPiY1quAllg==",
+    "seBlob" : "e5Q4qnfUHlwqD5p2wrO7O0tcPwF4a\/10yBMnc46TUcw=",
+    "slots" : {
+      "config" : [
+        {
+          "epoch" : 1,
+          "wrapped" : "9LtlzmcSQzJb4XJaMouiMo1XZeLR0I\/bY4lKz0F8eXQAsLIy9MDMusZOg6+z0L9havmMsDktvs8GBIc6"
+        }
+      ],
+      "ledger" : [
+        {
+          "epoch" : 1,
+          "wrapped" : "5COX1MfJRisDxMFEStpURGfnRxCrforjRfWRPgwRTCR43AyDtHttFiOQ2x2OnTVu+gwtcZSGLN80bKm9"
+        }
+      ],
+      "tasks" : [
+        {
+          "epoch" : 1,
+          "wrapped" : "JF5xjBk\/\/LyvXRM5iPg7AauUKnjZDy\/7EMSqB2buzTWqkYy8yDEUUI2awt9fYFytbX7peQ86o2iXWzZu"
+        }
+      ]
+    }
+  },
+  "format" : "qalm.vault\/1",
+  "version" : 1
+}
