@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import QalmCore
+import SwiftUI
 
 /// Grams or ounces (`scale.unit`).
 public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
@@ -25,13 +26,16 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
 /// - The stream starts in `open()` and stops in `close()`; a closed panel holds no subscription.
 /// - 3 minutes without contact pauses the stream; Tare, Calibrate or a click resumes it.
 /// - Frames are reduced to one reading each and never stored; the panel redraws at most 30 Hz.
+/// - A calibration saved or reset anywhere (Settings, the sheet) reaches an open session at once.
+/// - Each lock gives one haptic and one VoiceOver announcement.
 @MainActor @Observable public final class ScaleSession {
     /// Why there is no number at all.
     public enum Availability: Sendable, Equatable {
         case ok
         /// Sensors or undocumented sensors are switched off in Settings.
         case sensorsOff
-        /// No force device, a failed start, or a path that reports no grams.
+        /// No force device, a failed start, or a path that reports no grams. The next `open()`
+        /// tries again (the force path itself backs off for a moment after a failure).
         case unavailable
     }
 
@@ -57,11 +61,13 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
     @ObservationIgnored private let scheduler: any OneShotScheduling
     @ObservationIgnored private let uptime: @MainActor () -> TimeInterval
     @ObservationIgnored private let haptic: @MainActor () -> Void
+    @ObservationIgnored private let announce: @MainActor (String) -> Void
     @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored let store: CalibrationStore
     @ObservationIgnored private var engine = ScaleEngine()
     @ObservationIgnored private var token: ObservationToken?
     @ObservationIgnored private var timer: ObservationToken?
+    @ObservationIgnored private var calibrationWatch: ObservationToken?
     @ObservationIgnored private var timerDue: TimeInterval?
     @ObservationIgnored private var openedAt: TimeInterval = 0
     @ObservationIgnored private var sawFrame = false
@@ -78,6 +84,7 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
                 scheduler: any OneShotScheduling = RunLoopScheduler(),
                 uptime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
                 haptic: @escaping @MainActor () -> Void = {},
+                announce: @escaping @MainActor (String) -> Void = { AccessibilityNotification.Announcement($0).post() },
                 now: @escaping @MainActor () -> Date = { Date() },
                 model: String = CalibrationStore.hardwareModel()) {
         self.force = force
@@ -85,9 +92,11 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
         self.scheduler = scheduler
         self.uptime = uptime
         self.haptic = haptic
+        self.announce = announce
         self.now = now
         self.store = CalibrationStore(settings: settings, force: force, model: model)
         self.unit = settings.get(ScaleSettings.unit)
+        ScaleSettings.removeRetiredKeys(from: settings)
     }
 
     // MARK: Lifecycle
@@ -109,6 +118,7 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
             startStream()
         }
         loadCalibration()
+        calibrationWatch = settings.observe(ScaleSettings.calibrations) { [weak self] _ in self?.loadCalibration() }
         armTimer()
     }
 
@@ -119,6 +129,8 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
         isPaused = false
         stopStream()
         cancelTimer()
+        calibrationWatch?.cancel()
+        calibrationWatch = nil
         engine.reset()
         reading = .idle
         calibration = nil
@@ -142,7 +154,8 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
         lastArrival = start
         lastContactArrival = start
         token = force.start { [weak self] frame in self?.handle(frame) }
-        // A start that failed to resolve a device reports itself unavailable.
+        // A failed start reports itself unavailable: for the session when the path is unsupported,
+        // for a moment when there was no device or the start failed (the next open retries).
         if !force.isAvailable {
             stopStream()
             availability = .unavailable
@@ -154,6 +167,7 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
         token = nil
     }
 
+    /// The stored record, if its gain is usable; the engine's gain follows it live.
     private func loadCalibration() {
         record = store.record
         engine.gain = record?.gain ?? 1
@@ -189,6 +203,7 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
         let changed = engine.state.kind != before.kind
         if engine.lockCount != before.locks {
             haptic()
+            if case .locked(let grams) = engine.state { announce("\(unit.format(max(0, grams))), stable") }
             if let raw = engine.lockedRaw, calibration != nil {
                 calibration?.captured(rawStep: raw)
                 saveCalibrationIfAccepted()

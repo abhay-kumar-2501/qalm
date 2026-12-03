@@ -41,6 +41,8 @@ import Testing
             ("settling", rig(trace(item: 50, itemAt: 2, duration: 2.3)), .settling),
             ("too heavy", rig(trace(item: 600, itemAt: 2, duration: 3)), .tooHeavy),
             ("lifted early", rig(trace(item: 50, itemAt: 2, duration: 2.3), lift: 2.3), .lifted(last: nil)),
+            ("two fingers", rig(trace(duration: 1).map { Frame(time: $0.time, raw: $0.raw, contacts: 2) }), .tooManyContacts),
+            ("too light", rig(trace(finger: 3, jitter: 0, duration: 1)), .zeroing(tooHard: false, tooLight: true)),
         ]
         for (name, rig, state) in cases {
             if let state { #expect(rig.session.reading.state == state, "\(name)") }
@@ -106,7 +108,9 @@ import Testing
         #expect(ScaleCopy.status(.lifted(last: nil)) == "Lifted too soon. Keep your finger down until it says Stable.")
         #expect(ScaleCopy.footer(calibrated: false).hasSuffix("· Not calibrated"))
         #expect(!ScaleCopy.footer(calibrated: true).contains("Not calibrated"))
-        #expect(ScaleCopy.accuracy.contains("near the edges"))
+        #expect(ScaleCopy.accuracy == "Roughly ±5 g, best between 20 and 300 g. Less accurate near the edges. Not for postage, medicine or trade.")
+        #expect(ScaleCopy.status(.tooManyContacts) == "Use one finger only. Metal items can count as a touch — set them on a sheet of paper.")
+        #expect(ScaleCopy.status(.zeroing(tooHard: false, tooLight: true)) == "Press a little more firmly.")
         #expect(!ScaleLimits.points.isEmpty && !ScaleLimits.title.isEmpty)
     }
 }

@@ -2,12 +2,24 @@ import Foundation
 import QalmCore
 import Synchronization
 
+/// How a device start went. Only `unsupported` is permanent for the session; the others may
+/// work on a later try (a device that appears, a start that succeeds after wake).
+enum ForceStartResult: Sendable, Equatable {
+    case started
+    /// A MultitouchSupport symbol is missing, or this macOS has no known contact layout.
+    case unsupported
+    /// No built-in, force-capable device in the list (or no list at all).
+    case noDevice
+    /// The device was found but `MTDeviceStart` failed.
+    case startFailed
+}
+
 /// The device half of the force stream, so `LiveTrackpadForce` can be tested without the
 /// framework. Main-actor confined; `onFrame` is called on whatever thread the device uses.
 @MainActor protocol ForceDeviceBackend: AnyObject {
-    /// Finds the device, registers for frames and starts it. false when anything is missing or
-    /// the start fails; nothing keeps running then.
-    func start(_ onFrame: @escaping @Sendable (ForceFrame) -> Void) -> Bool
+    /// Finds the device, registers for frames and starts it, and says why when it could not;
+    /// nothing keeps running then.
+    func start(_ onFrame: @escaping @Sendable (ForceFrame) -> Void) -> ForceStartResult
     /// Stops the device and unregisters. Afterwards `onFrame` is never called again.
     func stop()
     /// The device's family ID and surface, once `start` has found it (nil before, or unknown).
@@ -46,6 +58,8 @@ enum ContactFrameRegistry {
     }
 
     static var count: Int { entries.withLock { $0.count } }
+
+    static func contains(_ device: UInt) -> Bool { entries.withLock { $0[device] != nil } }
 
     /// Runs on MultitouchSupport's thread. The touch buffer is valid only during the call, so it
     /// is parsed into a value here.
@@ -127,11 +141,13 @@ let contactFrameCallback: MTContactFrameCallback = { device, touches, count, tim
     /// Loads the symbols (once) and enumerates the devices afresh, picking the first built-in one
     /// that supports force. The first call is a MultitouchSupport call (quarantine inflight
     /// before it). Nothing is cached on failure. Does nothing while the device runs.
-    func resolve() -> Bool {
-        if isRunning { return true }
-        guard let layout = ContactLayout.forOS(major: osMajor), let symbols = loadSymbols() else { return false }
+    func resolve() -> Bool { resolveDevice() == .started }
+
+    private func resolveDevice() -> ForceStartResult {
+        if isRunning { return .started }
+        guard let layout = ContactLayout.forOS(major: osMajor), let symbols = loadSymbols() else { return .unsupported }
         releaseDevice()
-        guard let list = symbols.createList()?.takeRetainedValue() else { return false }
+        guard let list = symbols.createList()?.takeRetainedValue() else { return .noDevice }
         var chosen: UnsafeMutableRawPointer?
         var found = 0
         for index in 0..<CFArrayGetCount(list) {
@@ -143,7 +159,7 @@ let contactFrameCallback: MTContactFrameCallback = { device, touches, count, tim
             }
         }
         forceDeviceCount = found
-        guard let chosen else { return false }
+        guard let chosen else { return .noDevice }
         let fw = PrivateSymbol.multitouchSupport
         deviceFamilyID = nil
         if let familyFn = PrivateSymbol.load(framework: fw, symbol: "MTDeviceGetFamilyID", as: MTDeviceIntFn.self) {
@@ -160,19 +176,24 @@ let contactFrameCallback: MTContactFrameCallback = { device, touches, count, tim
         self.layout = layout
         deviceList = list
         device = chosen
-        return true
+        return .started
     }
 
-    /// Drops the device pointer and the list that keeps it valid. `deviceFamilyID` and `surface`
-    /// stay readable until the next `start`.
+    /// Drops the device pointer and the list that keeps it valid. The registration record goes
+    /// too once the callback is unregistered; without the unregister symbol it stays, so the same
+    /// pointer is never registered twice (that would double every frame). `deviceFamilyID` and
+    /// `surface` stay readable until the next `start`.
     private func releaseDevice() {
+        unregisterIfPossible()
         device = nil
         deviceList = nil
     }
 
-    func start(_ onFrame: @escaping @Sendable (ForceFrame) -> Void) -> Bool {
-        guard !isRunning else { return true }
-        guard resolve(), let symbols, let device, let layout else { return false }
+    func start(_ onFrame: @escaping @Sendable (ForceFrame) -> Void) -> ForceStartResult {
+        guard !isRunning else { return .started }
+        let resolved = resolveDevice()
+        guard resolved == .started else { return resolved }
+        guard let symbols, let device, let layout else { return .unsupported }
         let key = UInt(bitPattern: device)
         ContactFrameRegistry.set(key, .init(layout: layout, onFrame: onFrame))
         // Without the unregister symbol a second registration on the same device would double
@@ -183,12 +204,11 @@ let contactFrameCallback: MTContactFrameCallback = { device, touches, count, tim
         }
         guard symbols.start(device, 0) == 0 else {
             ContactFrameRegistry.set(key, nil)
-            unregisterIfPossible()
             releaseDevice()
-            return false
+            return .startFailed
         }
         isRunning = true
-        return true
+        return .started
     }
 
     func stop() {
@@ -200,6 +220,8 @@ let contactFrameCallback: MTContactFrameCallback = { device, touches, count, tim
         releaseDevice()
     }
 
+    /// Unregisters the callback from the current device when the symbol exists, and only then
+    /// forgets the registration.
     private func unregisterIfPossible() {
         guard let registeredDevice, let unregister = symbols?.unregister, let device,
               UInt(bitPattern: device) == registeredDevice else { return }

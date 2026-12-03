@@ -55,9 +55,22 @@ struct SplitMix {
 
 @MainActor final class FakeSettings: SettingsStoring {
     var values: [String: Any] = [:]
+    private var observers: [String: [Int: () -> Void]] = [:]
+    private var nextObserver = 0
+
     func get<V>(_ key: SettingKey<V>) -> V { values[key.name] as? V ?? key.defaultValue }
-    func set<V>(_ key: SettingKey<V>, _ value: V) { values[key.name] = value }
-    func observe<V>(_ key: SettingKey<V>, _ onChange: @escaping @MainActor (V) -> Void) -> ObservationToken { ObservationToken {} }
+    func set<V>(_ key: SettingKey<V>, _ value: V) {
+        values[key.name] = value
+        observers[key.name]?.values.forEach { $0() }
+    }
+    func observe<V>(_ key: SettingKey<V>, _ onChange: @escaping @MainActor (V) -> Void) -> ObservationToken {
+        nextObserver += 1
+        let id = nextObserver
+        observers[key.name, default: [:]][id] = { [unowned self] in onChange(self.get(key)) }
+        return ObservationToken { [weak self] in
+            MainActor.assumeIsolated { _ = self?.observers[key.name]?.removeValue(forKey: id) }
+        }
+    }
 }
 
 /// A scheduler on virtual time: nothing fires until the test advances the clock.
@@ -90,6 +103,7 @@ struct SplitMix {
 }
 
 @MainActor final class HapticCounter { var count = 0 }
+@MainActor final class Announcements { var texts: [String] = [] }
 
 @MainActor struct SessionRig {
     static let model = "Mac16,12"
@@ -100,6 +114,7 @@ struct SplitMix {
     let clock = ManualClock()
     let session: ScaleSession
     let haptics = HapticCounter()
+    let announcements = Announcements()
 
     init(available: Bool = true, settings: FakeSettings = FakeSettings(), model: String = SessionRig.model,
          prepare: (FakeSettings) -> Void = { _ in }) {
@@ -108,8 +123,9 @@ struct SplitMix {
         prepare(settings)
         let clock = self.clock
         let counter = haptics
+        let spoken = announcements
         session = ScaleSession(force: force, settings: settings, scheduler: clock, uptime: { clock.now },
-                               haptic: { counter.count += 1 }, now: { Date(timeIntervalSince1970: 1_800_000_000) },
+                               haptic: { counter.count += 1 }, announce: { spoken.texts.append($0) }, now: { Date(timeIntervalSince1970: 1_800_000_000) },
                                model: model)
     }
 

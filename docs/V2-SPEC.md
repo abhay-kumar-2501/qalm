@@ -124,8 +124,8 @@ Rules:
 
 | Sub-branch | Leaves | Status | Notes | Views that reference them |
 |---|---|---|---|---|
-| Trackpad | `trackpad.info`, `trackpad.pressureEvents` | V | `pressureEvents` = the public `NSEvent` pressure API | scale (fallback engine) |
-| Trackpad | `trackpad.force` | U | device start verified; contact pressure values not | scale (primary engine) |
+| Trackpad | `trackpad.info`, `trackpad.pressureEvents` | V | `pressureEvents` = the public `NSEvent` pressure API; it cannot give grams | - (the scale no longer uses it) |
+| Trackpad | `trackpad.force` | U | 125 Hz frames and integer contact pressure verified; grams accuracy not | scale (the only engine) |
 | Keyboard | `keyboard.backlight`, `keyboard.backlightAuto`, `input.source` | V | - | shortcut watcher (2.3) |
 | Lid | `lid.closed` | V | - | Island placement, triggers |
 | Lid | `lid.angle` | U | not probed | - |
@@ -1564,15 +1564,17 @@ One flow only: **a fingertip rests on the empty pad, the item is set down beside
 | State | Enter | Leave | Number | Status |
 |---|---|---|---|---|
 | Idle | no contact, or no frame for 0.3 s | contact → Zeroing | — | Rest one fingertip on the empty trackpad. |
-| Zeroing | finger down | steady 0.4 s and raw 5–150 → baseline = filtered → Ready | — | Hold still… / Touch more lightly. (raw > 150) |
-| Ready | baseline set | net > 3 g → Settling | 0 g | Ready. Set the item down near the middle of the trackpad, next to your finger. |
-| Settling | item arriving | steady 0.5 s → Locked; net < 2 g → Ready | live, dimmed | Settling… |
-| Locked | median of the steady window, light haptic | net change > max(3 g, 10 %) → Settling; net < 2 g → Ready | **123 g** | Stable |
+| Zeroing | one finger down | steady 0.4 s (raw spread within max(3, 5 % of raw)) and raw 5–150 → baseline = filtered → Ready | — | Hold still… / Touch more lightly. (raw > 150) / Press a little more firmly. (raw < 5 for over 0.5 s) |
+| Ready | baseline set | net > 3 g **and** a fast step (the filtered value rose ≥ 3 g within 0.25 s) → Settling | 0 g | Ready. Set the item down near the middle of the trackpad, next to your finger. |
+| Settling | item arriving | steady 0.5 s → Locked; net < 2 g for 0.15 s → Ready | live, dimmed | Settling… |
+| Locked | median of the steady window, light haptic, one VoiceOver announcement | net change > max(3 g, 10 %) for 0.15 s → Settling; net < 2 g for 0.15 s → Ready | **123 g** | Stable |
 | TooHeavy | filtered raw > 500 | raw < 475 | — | Too heavy. Take it off (limit 500 g). |
+| TooManyContacts | more than one contact, at any time in a touch | back to one contact → Zeroing (fresh baseline, nothing kept) | — | Use one finger only. Metal items can count as a touch — set them on a sheet of paper. |
 | Lifted | contact lost | new touch → Zeroing | last lock, dimmed, or — | Finger lifted. Last reading kept. Rest a finger on the empty pad to weigh again. / Lifted too soon. Keep your finger down until it says Stable. |
 
 - The baseline is **per touch** and discarded on every lift: it is the finger's own force, which differs each time (about 20–60 g).
-- A lift from an empty Ready (nothing locked in that touch) goes to Idle; from Settling or TooHeavy to Lifted without a value.
+- A lift ramps the pressure down over a few frames, then sends a few frames with a breaking contact but no force, then no contact (or frames just stop). Frames with contacts but no force are not weighed: the display holds. The lifted state is read from the state 0.15 s before the last weighed frame, so a fast fall right before the lift cannot turn Locked into Ready: Locked → Lifted with its value; Settling or TooHeavy → Lifted without a value ("Lifted too soon"); Ready or Zeroing → the value locked earlier in that touch if any, else Idle.
+- The zero is taken only while exactly one contact is down. A second finger, a palm or a metal item read as a touch shows TooManyContacts and drops the baseline and any lock.
 - **Tare** (button, T or Space): baseline = filtered now, during contact only. For containers; the normal flow does not need it.
 
 ### 9.3 Signal path (`ScaleEngine`, a pure value type, unit-tested)
@@ -1580,7 +1582,7 @@ One flow only: **a fingertip rests on the empty pad, the item is set down beside
 1. Median of 5 frames, then a time-based exponential average, τ = 80 ms.
 2. Steady: over the window, `max − min` of the filtered value (× gain) ≤ `max(2 g, 3 % of |net|)`.
 3. `net = (filtered − baseline) × gain`; shown clamped at ≥ 0, 1 g resolution (or 0.1 oz).
-4. Drift: in Ready only, the baseline follows the filtered value (τ = 2 s) while |net| < 1.5 g; a steady net < −2 g re-zeroes.
+4. Drift: in Ready only, the baseline follows the filtered value (τ = 2 s) unless a fast step is under way, so a finger slowly pressing harder (a ramp of a few g/s) is followed, never weighed; a steady net < −2 g re-zeroes. The zero's band compares raw to raw; only net bands use the gain.
 
 ### 9.4 Lifecycle and limits on resources
 
@@ -1595,17 +1597,18 @@ One flow only: **a fingertip rests on the empty pad, the item is set down beside
 - Default gain 1.0 (raw ≈ grams), labelled "Not calibrated" in the footer. No offset: the reading is differential. **[verify linearity]**
 - Step 1, pick a reference: 10 US nickels (50.0 g), 8 US quarters (45.36 g), 5 × €2 (42.5 g), 5 × €1 (37.5 g), 2 AA alkaline (≈ 46 g), or Custom (20–400 g). Heavy, because the gain error is about the finger's wobble divided by the mass.
 - Step 2, weigh it twice near the middle: each lock gives a raw step Δ; the item must come off (Ready or a lift) between the two. Accept if both Δ ≥ 10 and `|Δ₁ − Δ₂| / max ≤ 15 %`; `gain = m / mean(Δ)`, rejected outside 0.5…2.0. Accepted results are saved at once: "Saved for this Mac."
-- Stored as `scale.calibration.v2`: `{ "<deviceFamilyID or -1>-<hw.model>": { gain, reference, date } }`. The old `scale.calibration` shape is ignored. Settings > Scale shows it and resets it. Cancel or Esc leaves at any step without changing it.
+- Stored as `scale.calibration.v2`: `{ "<deviceFamilyID or -1>-<hw.model>": { gain, reference, date } }`, decoded entry by entry so one unreadable record does not cost the others. A record whose gain is not finite or outside 0.5…2.0 counts as not calibrated and is dropped. Settings > Scale shows it and resets it; a save or reset reaches an open panel at once. Cancel or Esc leaves at any step without changing it.
+- The pre-rebuild keys `scale.calibration`, `scale.maxRaw` and `scale.history` (up to 200 typed item names) are removed when the scale starts.
 
 ### 9.6 Fallbacks and honest limits
 
 No number, one plain reason:
 
 - Sensors or undocumented sensors off: "Weighing needs trackpad force sensing. Turn on Undocumented sensors in Settings > Sensors." [Open Settings]
-- No force device, a quarantined probe, a failed start or a path without grams: "This Mac's trackpad isn't reporting force right now."
+- No force device, a quarantined probe, a failed start or a path without grams: "This Mac's built-in Force Touch trackpad isn't reporting force right now." An unsupported path (missing symbol, unknown layout) stays off until Undocumented sensors is switched off and on; no device or a failed start is retried on the next opening, at most once every 2 s.
 - No frame within 10 s (hint only): "No touch seen yet. Use the built-in trackpad with a bare fingertip."
 
-Footer: "Rough estimate, about ±5 g between 5 and 300 g. Less accurate near the edges. Not for postage, medicine or trade." plus " · Not calibrated" at the default gain. **[verify the band]** `ScaleLimits` (Settings and onboarding) says the same: not for anything where a wrong number matters, nothing over 500 g or wet, sharp or hot, never press to test, and an OS update can break the undocumented interface.
+Footer: "Roughly ±5 g, best between 20 and 300 g. Less accurate near the edges. Not for postage, medicine or trade." plus " · Not calibrated" at the default gain. **[verify the band]** `ScaleLimits` (Settings and onboarding) says the same: not for anything where a wrong number matters, nothing over 500 g or wet, sharp or hot, never press to test, and an OS update can break the undocumented interface.
 
 ### 9.7 Acceptance
 

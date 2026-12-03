@@ -14,11 +14,13 @@ enum ScaleCopy {
     static func status(_ state: ScaleState) -> String {
         switch state {
         case .idle: "Rest one fingertip on the empty trackpad."
-        case .zeroing(let tooHard): tooHard ? "Touch more lightly." : "Hold still…"
+        case .zeroing(let tooHard, let tooLight):
+            tooHard ? "Touch more lightly." : (tooLight ? "Press a little more firmly." : "Hold still…")
         case .ready: "Ready. Set the item down near the middle of the trackpad, next to your finger."
         case .settling: "Settling…"
         case .locked: "Stable"
         case .tooHeavy: "Too heavy. Take it off (limit 500 g)."
+        case .tooManyContacts: tooManyContacts
         case .lifted(let last):
             last == nil
                 ? "Lifted too soon. Keep your finger down until it says Stable."
@@ -26,11 +28,14 @@ enum ScaleCopy {
         }
     }
 
+    static let tooManyContacts = "Use one finger only. Metal items can count as a touch — set them on a sheet of paper."
     static let paused = "Paused to save power. Click to resume."
     static let sensorsOff = "Weighing needs trackpad force sensing. Turn on Undocumented sensors in Settings > Sensors."
-    static let unavailable = "This Mac's trackpad isn't reporting force right now."
+    /// One message for every "no force" cause: the session cannot tell a missing device from a
+    /// failed start through `TrackpadForceProviding`.
+    static let unavailable = "This Mac's built-in Force Touch trackpad isn't reporting force right now."
     static let noTouchHint = "No touch seen yet. Use the built-in trackpad with a bare fingertip."
-    static let accuracy = "Rough estimate, about ±5 g between 5 and 300 g. Less accurate near the edges. Not for postage, medicine or trade."
+    static let accuracy = "Roughly ±5 g, best between 20 and 300 g. Less accurate near the edges. Not for postage, medicine or trade."
     static let notCalibrated = " · Not calibrated"
 
     static func footer(calibrated: Bool) -> String { accuracy + (calibrated ? "" : notCalibrated) }

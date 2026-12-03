@@ -199,4 +199,145 @@ import Testing
         engine.tare()
         #expect(engine.state == .idle)
     }
+
+    // MARK: A firming finger (no phantom weight)
+
+    /// A finger slowly pressing harder on an empty pad outruns a slow follower; it must never
+    /// leave Ready or lock, because only a fast step counts as an item. An item afterwards still
+    /// weighs.
+    @Test(arguments: [1.0, 2.5])
+    func aFingerSlowlyPressingHarderNeverLocksAPhantomWeight(rate: Double) throws {
+        var engine = ScaleEngine()
+        engine.feed(trace(finger: 40, duration: 2))
+        #expect(engine.state == .ready)
+        var generator = SplitMix(seed: 5)
+        var leftReady: Double?
+        for i in 0..<(10 * 125) {
+            let t = 2 + Double(i) / 125
+            let raw = (40 + rate * Double(i) / 125).rounded() + Double(generator.int(in: -2...2))
+            engine.ingest(raw: raw, contacts: 1, time: t)
+            if leftReady == nil, engine.state != .ready { leftReady = t }
+        }
+        #expect(leftReady == nil, "left ready at \(String(describing: leftReady))")
+        #expect(engine.lockCount == 0)
+        let finger = 40 + rate * 10
+        engine.feed(trace(finger: finger, item: 30, itemAt: 2, from: 12, duration: 5, seed: 6))
+        let grams = try #require(lockedGrams(engine))
+        #expect(abs(grams - 30) <= 4)
+    }
+
+    // MARK: One finger only
+
+    private func twoContacts(_ frames: [Frame]) -> [Frame] {
+        frames.map { Frame(time: $0.time, raw: $0.raw, contacts: 2) }
+    }
+
+    @Test func aThumbLandingWhileReadyShowsNoNumberUntilOneFingerZeroesAgain() {
+        var engine = ScaleEngine()
+        engine.feed(trace(finger: 40, duration: 2))
+        #expect(engine.state == .ready)
+        engine.feed(twoContacts(trace(finger: 90, from: 2, duration: 1.5)))
+        #expect(engine.state == .tooManyContacts)
+        #expect(engine.reading.grams == nil)
+        #expect(engine.lockCount == 0)
+        engine.feed(trace(finger: 40, from: 3.5, duration: 0.2))
+        #expect(engine.state == .zeroing(tooHard: false))
+        engine.feed(trace(finger: 40, from: 3.7, duration: 1.5))
+        #expect(engine.state == .ready)
+        #expect(engine.reading.grams == 0)
+    }
+
+    @Test func aSecondContactDuringZeroingBlocksTheZero() {
+        var engine = ScaleEngine()
+        engine.feed(trace(finger: 40, duration: 0.2))
+        engine.feed(twoContacts(trace(finger: 60, from: 0.2, duration: 2)))
+        #expect(engine.state == .tooManyContacts)
+        #expect(engine.net == nil)
+        #expect(engine.reading.grams == nil)
+    }
+
+    @Test func aSecondContactAfterALockKeepsNothing() throws {
+        var engine = ScaleEngine()
+        engine.feed(trace(finger: 40, item: 50, itemAt: 2, duration: 5))
+        _ = try #require(lockedGrams(engine))
+        engine.feed(twoContacts(trace(finger: 130, from: 5, duration: 0.5)))
+        #expect(engine.state == .tooManyContacts)
+        engine.ingest(raw: 0, contacts: 0, time: 5.5)
+        #expect(engine.state == .idle)
+        #expect(engine.reading.grams == nil)
+    }
+
+    // MARK: Realistic lift-off
+
+    /// A real lift: the touching pressure ramps to 0 over `ramp` frames (4 is typical, 12 a slow
+    /// lift of about 0.1 s), 3 frames have a breaking contact but no force, then no contact.
+    private func realisticLift(from raw: Double, at start: Double, ramp: Int = 4) -> [Frame] {
+        let down = (1...ramp).map { i in
+            Frame(time: start + Double(i - 1) / 125, raw: (raw * Double(ramp - i) / Double(ramp)).rounded(), contacts: 1)
+        }
+        let breaking = (ramp..<(ramp + 3)).map { i in Frame(time: start + Double(i) / 125, raw: 0, contacts: 1) }
+        return down + breaking + [Frame(time: start + Double(ramp + 3) / 125, raw: 0, contacts: 0)]
+    }
+
+    @Test(arguments: [4, 12])
+    func aRealisticLiftKeepsTheLockedValueWithoutAZeroFlash(ramp: Int) throws {
+        var engine = ScaleEngine()
+        let frames = trace(finger: 40, item: 50, itemAt: 2, duration: 5)
+        engine.feed(frames)
+        let locked = try #require(lockedGrams(engine))
+        var shown: [Double?] = []
+        for frame in realisticLift(from: frames.last!.raw, at: 5, ramp: ramp) {
+            engine.ingest(raw: frame.raw, contacts: frame.contacts, time: frame.time)
+            shown.append(engine.reading.grams)
+        }
+        #expect(engine.state == .lifted(last: locked))
+        #expect(shown.allSatisfy { ($0 ?? 0) > 1 }, "shown: \(shown)")
+    }
+
+    @Test(arguments: [4, 12])
+    func aRealisticLiftWhileSettlingIsLiftedTooSoon(ramp: Int) {
+        var engine = ScaleEngine()
+        let frames = trace(finger: 40, item: 50, itemAt: 2, duration: 2.3)
+        engine.feed(frames)
+        #expect(engine.state == .settling)
+        var states: [ScaleState] = []
+        for frame in realisticLift(from: frames.last!.raw, at: 2.3, ramp: ramp) {
+            engine.ingest(raw: frame.raw, contacts: frame.contacts, time: frame.time)
+            states.append(engine.state)
+        }
+        #expect(engine.state == .lifted(last: nil))
+        #expect(!states.contains(.ready) && !states.contains(.idle), "states: \(states)")
+    }
+
+    @Test func aContactWithoutForceIsNotATouch() {
+        var engine = ScaleEngine()
+        engine.ingest(raw: 0, contacts: 1, time: 0)
+        #expect(engine.state == .idle)
+        #expect(engine.reading.grams == nil)
+    }
+
+    // MARK: Zeroing details
+
+    /// The zero's steadiness band is in raw units, so a calibration gain neither loosens nor
+    /// tightens it: a gain of 2 still zeroes as fast as the default.
+    @Test(arguments: [1, 2, 3, 4, 5, 6, 7, 8] as [UInt64])
+    func theZeroBandIgnoresTheGain(seed: UInt64) {
+        var engine = ScaleEngine(gain: 2)
+        var readyAt: Double?
+        for frame in trace(finger: 40, jitter: 4, duration: 2, seed: seed) {
+            engine.ingest(raw: frame.raw, contacts: 1, time: frame.time)
+            if readyAt == nil, engine.state == .ready { readyAt = frame.time }
+        }
+        #expect(readyAt != nil && readyAt! < 1.0, "ready at \(String(describing: readyAt))")
+    }
+
+    @Test func aFingerTooLightToRegisterIsAskedToPressMore() {
+        var engine = ScaleEngine()
+        engine.feed(trace(finger: 3, jitter: 0, duration: 0.4))
+        #expect(engine.state == .zeroing(tooHard: false))
+        engine.feed(trace(finger: 3, jitter: 0, from: 0.4, duration: 0.4))
+        #expect(engine.state == .zeroing(tooHard: false, tooLight: true))
+        engine.feed(trace(finger: 30, from: 0.8, duration: 1.5))
+        #expect(engine.state == .ready)
+    }
 }

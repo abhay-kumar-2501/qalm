@@ -123,6 +123,85 @@ import Testing
         #expect(abs(grams - 50) <= 4)
     }
 
+    @Test(arguments: [0, .nan, 5, -1, .infinity] as [Double])
+    func anUnusableStoredGainCountsAsNotCalibrated(gain: Double) throws {
+        let bad = CalibrationRecord(gain: gain, reference: "8 US quarters", date: Date(timeIntervalSince1970: 0))
+        let other = CalibrationRecord(gain: 1.1, reference: "10 US nickels", date: Date(timeIntervalSince1970: 0))
+        let rig = SessionRig { $0.set(ScaleSettings.calibrations, ["110-Mac16,12": bad, "110-Mac15,3": other]) }
+        rig.session.open()
+        #expect(rig.session.record == nil)
+        #expect(!rig.session.isCalibrated)
+        // The bad record is dropped; the other Mac's record stays.
+        #expect(rig.settings.get(ScaleSettings.calibrations)["110-Mac16,12"] == nil)
+        #expect(rig.settings.get(ScaleSettings.calibrations)["110-Mac15,3"] == other)
+        // And the scale weighs with the default gain.
+        rig.feed(trace(finger: 40, item: 50, itemAt: 2, duration: 5))
+        let grams = try #require(rig.session.reading.grams)
+        #expect(abs(grams - 50) <= 3)
+    }
+
+    /// Saved or reset in Settings while the panel is open: the open session follows at once.
+    @Test func aCalibrationChangeReachesAnOpenSession() throws {
+        let rig = SessionRig()
+        rig.session.open()
+        let settingsPane = CalibrationStore(settings: rig.settings, force: rig.force, model: SessionRig.model)
+        let record = CalibrationRecord(gain: 1.2, reference: "10 US nickels", date: Date(timeIntervalSince1970: 0))
+        settingsPane.save(record)
+        #expect(rig.session.record == record)
+        rig.feed(trace(finger: 40, item: 50, itemAt: 2, duration: 5))
+        let grams = try #require(rig.session.reading.grams)
+        #expect(abs(grams - 60) <= 4)
+        settingsPane.reset()
+        #expect(rig.session.record == nil)
+        rig.session.close()
+        settingsPane.save(record)
+        #expect(rig.session.record == nil)                 // a closed session no longer listens
+    }
+
+    private func temporaryStore(json: String? = nil) throws -> (SettingsStore, URL) {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("scale-settings-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("settings.json")
+        if let json { try Data(json.utf8).write(to: file) }
+        return (SettingsStore(fileURL: file, debounce: .seconds(3600)), file)
+    }
+
+    /// One unreadable record must not cost the others.
+    @Test func aCorruptRecordDropsOnlyItself() throws {
+        let (settings, _) = try temporaryStore(json: """
+            {"scale.calibration.v2": {
+                "110-Mac16,12": {"gain": 1.1, "reference": "10 US nickels", "date": 0},
+                "7-Mac15,3": {"gain": "oops"},
+                "8-Mac14,2": 42
+            }}
+            """)
+        let table = settings.get(ScaleSettings.calibrations)
+        #expect(table.records.count == 1)
+        let record = try #require(table["110-Mac16,12"])
+        #expect(record.gain == 1.1 && record.reference == "10 US nickels")
+        let store = CalibrationStore(settings: settings, force: FakeTrackpadForce(deviceFamilyID: 110), model: "Mac16,12")
+        #expect(store.record == record)
+    }
+
+    @Test func retiredKeysAreRemovedAndTheNewOnesKept() throws {
+        let (settings, file) = try temporaryStore()
+        let record = CalibrationRecord(gain: 1.1, reference: "10 US nickels", date: Date(timeIntervalSince1970: 0))
+        settings.set(SettingKey<[String: Double]>("scale.calibration", default: [:]), ["gain": 1.3])
+        settings.set(SettingKey<Double>("scale.maxRaw", default: 0), 420)
+        settings.set(SettingKey<[String]>("scale.history", default: []), ["Letter", "Ring"])
+        settings.set(ScaleSettings.calibrations, ["110-Mac16,12": record])
+        settings.set(ScaleSettings.unit, .ounces)
+        _ = ScaleSession(force: FakeTrackpadForce(), settings: settings)
+        settings.flush()
+        let saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(saved["scale.calibration"] == nil)
+        #expect(saved["scale.maxRaw"] == nil)
+        #expect(saved["scale.history"] == nil)
+        #expect(saved["scale.calibration.v2"] != nil)
+        #expect(settings.get(ScaleSettings.calibrations)["110-Mac16,12"] == record)
+        #expect(settings.get(ScaleSettings.unit) == .ounces)
+    }
+
     @Test func cancelLeavesTheSavedCalibrationAlone() {
         let record = CalibrationRecord(gain: 1.05, reference: "8 US quarters", date: Date(timeIntervalSince1970: 0))
         let rig = SessionRig { $0.set(ScaleSettings.calibrations, ["110-Mac16,12": record]) }

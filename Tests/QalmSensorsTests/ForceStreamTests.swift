@@ -222,25 +222,27 @@ struct ForceParserTests {
 @MainActor private final class FakeForceBackend: ForceDeviceBackend {
     var starts = 0
     var stops = 0
-    var startResult = true
+    var startResult: ForceStartResult = .started
     var running = false
     var onFrame: (@Sendable (ForceFrame) -> Void)?
-    /// Mirrors the real backend's registry: set on a successful start, cleared on stop.
-    var registry = false
+    /// Uses the real `ContactFrameRegistry` like the real backend: an entry under this key from a
+    /// successful start until the stop. A key no real device pointer can have.
+    let registryKey = UInt.max - UInt.random(in: 0..<1_000_000)
+    var registry: Bool { ContactFrameRegistry.contains(registryKey) }
 
-    func start(_ onFrame: @escaping @Sendable (ForceFrame) -> Void) -> Bool {
+    func start(_ onFrame: @escaping @Sendable (ForceFrame) -> Void) -> ForceStartResult {
         starts += 1
-        guard startResult else { return false }
+        guard startResult == .started else { return startResult }
         running = true
-        registry = true
+        ContactFrameRegistry.set(registryKey, .init(layout: .mtTouch96, onFrame: onFrame))
         self.onFrame = onFrame
-        return true
+        return .started
     }
 
     func stop() {
         stops += 1
         running = false
-        registry = false
+        ContactFrameRegistry.set(registryKey, nil)
     }
 
     /// Delivers a frame from a background thread, like MultitouchSupport, then lets main run.
@@ -407,28 +409,61 @@ private func tempQuarantine(build: String = "TEST1") -> Quarantine {
         #expect(force.isAvailable)
     }
 
-    @Test func failedStartMakesItUnavailable() {
+    @Test func unsupportedStartMakesItUnavailableForTheSession() {
         let backend = FakeForceBackend()
-        backend.startResult = false
+        backend.startResult = .unsupported
+        let clock = TestClock()
         let quarantine = tempQuarantine()
-        let force = LiveTrackpadForce(enabled: true, quarantine: { quarantine }, backend: backend)
+        let force = LiveTrackpadForce(enabled: true, quarantine: { quarantine }, backend: backend, clock: { clock.now })
         #expect(force.isAvailable)                // optimistic until the first start
         let token = force.start { _ in }
         #expect(!force.isAvailable)
         #expect(force.subscriberCount == 0)
         #expect(quarantine.state(LiveTrackpadForce.probeID) == nil)   // graceful failure clears inflight
+        clock.now += 60
+        #expect(!force.isAvailable)
         _ = force.start { _ in }
         #expect(backend.starts == 1)              // no retry this session
         token.cancel()
     }
 
-    @Test func failedStartIsRetriedAfterReEnabling() {
+    /// No device, or a start error, may pass (wake, a device that appears): the next start after
+    /// a short back-off retries, with no setting toggled.
+    @Test(arguments: [ForceStartResult.noDevice, .startFailed])
+    func aTransientFailureIsRetriedAfterTheBackoff(failure: ForceStartResult) {
         let backend = FakeForceBackend()
-        backend.startResult = false
+        backend.startResult = failure
+        let clock = TestClock()
+        let quarantine = tempQuarantine()
+        let force = LiveTrackpadForce(enabled: true, quarantine: { quarantine }, backend: backend, clock: { clock.now })
+        _ = force.start { _ in }
+        #expect(backend.starts == 1 && force.subscriberCount == 0)
+        #expect(!force.isAvailable)               // the caller sees this failure
+        #expect(quarantine.state(LiveTrackpadForce.probeID) == nil)
+        // Within the back-off nothing touches the device.
+        clock.now += LiveTrackpadForce.retryDelay - 0.5
+        _ = force.start { _ in }
+        #expect(backend.starts == 1)
+        // After it, a start retries; still failing, it backs off again.
+        clock.now += 0.5
+        #expect(force.isAvailable)
+        _ = force.start { _ in }
+        #expect(backend.starts == 2 && !force.isAvailable)
+        // And once the device works, the stream runs.
+        clock.now += LiveTrackpadForce.retryDelay
+        backend.startResult = .started
+        let token = force.start { _ in }
+        #expect(backend.starts == 3 && force.isRunning && force.subscriberCount == 1 && force.isAvailable)
+        token.cancel()
+    }
+
+    @Test func unsupportedStartIsRetriedAfterReEnabling() {
+        let backend = FakeForceBackend()
+        backend.startResult = .unsupported
         let force = LiveTrackpadForce(enabled: true, quarantine: { nil }, backend: backend)
         _ = force.start { _ in }
         #expect(!force.isAvailable && backend.starts == 1)
-        backend.startResult = true
+        backend.startResult = .started
         force.setEnabled(false)
         force.setEnabled(true)
         #expect(force.isAvailable)
@@ -437,13 +472,17 @@ private func tempQuarantine(build: String = "TEST1") -> Quarantine {
         token.cancel()
     }
 
+    /// The real `ContactFrameRegistry` holds the entry while running and drops it on the stop.
+    /// Checked by key, because other tests may register entries at the same time.
     @Test func stopClearsTheRegistry() {
         let backend = FakeForceBackend()
         let force = LiveTrackpadForce(enabled: true, quarantine: { nil }, backend: backend)
-        _ = force.start { _ in }
-        #expect(backend.registry)
+        #expect(!ContactFrameRegistry.contains(backend.registryKey))
+        let token = force.start { _ in }
+        #expect(ContactFrameRegistry.contains(backend.registryKey))
         force.stopAll()
-        #expect(!backend.registry && !backend.running)
+        #expect(!ContactFrameRegistry.contains(backend.registryKey) && !backend.running)
+        token.cancel()
     }
 
     // MARK: Quarantine
@@ -522,6 +561,8 @@ private func tempQuarantine(build: String = "TEST1") -> Quarantine {
         #expect(asked.value == 1)
     }
 }
+
+@MainActor private final class TestClock { var now: TimeInterval = 1000 }
 
 private final class QuarantineCounter: @unchecked Sendable {
     private let lock = NSLock()

@@ -63,9 +63,12 @@ struct CalibrationSheet: View {
                  : "Got it. Lift the reference off, then set it down again near the middle, next to your finger.")
                 .fixedSize(horizontal: false, vertical: true)
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(reading.grams.map { session.unit.format($0) } ?? "—")
+                let number = reading.grams.map { session.unit.format($0) }
+                Text(number ?? "—")
                     .font(.title.monospacedDigit())
                     .opacity(reading.isDimmed ? 0.6 : 1)
+                    .accessibilityLabel("Reference reading")
+                    .accessibilityValue(number ?? "none")
                 Text(ScaleCopy.status(reading.state))
                     .font(.callout)
                     .foregroundStyle(.secondary)

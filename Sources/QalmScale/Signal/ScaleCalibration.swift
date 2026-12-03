@@ -67,13 +67,59 @@ public struct CalibrationRecord: Codable, Sendable, Equatable {
         self.reference = reference
         self.date = date
     }
+
+    /// A finite gain inside `ScaleCalibrationMath.gainRange`; anything else counts as not calibrated.
+    public var isUsable: Bool { gain.isFinite && ScaleCalibrationMath.gainRange.contains(gain) }
+}
+
+/// The calibrations by device key, stored as a plain JSON object. Decoded entry by entry, so one
+/// unreadable record is dropped without losing the others.
+struct CalibrationTable: Codable, Sendable, Equatable, ExpressibleByDictionaryLiteral {
+    var records: [String: CalibrationRecord]
+
+    init(_ records: [String: CalibrationRecord] = [:]) { self.records = records }
+    init(dictionaryLiteral elements: (String, CalibrationRecord)...) {
+        records = Dictionary(elements, uniquingKeysWith: { _, last in last })
+    }
+
+    subscript(key: String) -> CalibrationRecord? {
+        get { records[key] }
+        set { records[key] = newValue }
+    }
+
+    var isEmpty: Bool { records.isEmpty }
+
+    private struct Lenient: Decodable {
+        let record: CalibrationRecord?
+        init(from decoder: any Decoder) throws { record = try? CalibrationRecord(from: decoder) }
+    }
+
+    init(from decoder: any Decoder) throws {
+        let entries = try decoder.singleValueContainer().decode([String: Lenient].self)
+        records = entries.compactMapValues(\.record)
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(records)
+    }
 }
 
 enum ScaleSettings {
-    /// Calibrations by device key (`"<deviceFamilyID or -1>-<hw.model>"`). The pre-rebuild
-    /// `scale.calibration` shape is ignored.
-    static let calibrations = SettingKey<[String: CalibrationRecord]>("scale.calibration.v2", default: [:])
+    /// Calibrations by device key (`"<deviceFamilyID or -1>-<hw.model>"`).
+    static let calibrations = SettingKey<CalibrationTable>("scale.calibration.v2", default: [:])
     static let unit = SettingKey<ScaleUnit>("scale.unit", default: .grams)
+
+    /// Keys of the pre-rebuild scale: its calibration, its raw ceiling and its history of up to
+    /// 200 typed item names.
+    static let retiredKeys = ["scale.calibration", "scale.maxRaw", "scale.history"]
+
+    /// Removes `retiredKeys`. Safe on every start: it does nothing once they are gone. Only the
+    /// real store can remove a key; other `SettingsStoring`s (test fakes) have nothing to clean.
+    @MainActor static func removeRetiredKeys(from settings: any SettingsStoring) {
+        guard let store = settings as? SettingsStore else { return }
+        for name in retiredKeys { store.reset(SettingKey<Bool>(name, default: false)) }
+    }
 }
 
 /// Reads and writes the calibration of this Mac's trackpad.
@@ -85,26 +131,35 @@ enum ScaleSettings {
 
     static func key(familyID: Int?, model: String) -> String { "\(familyID ?? -1)-\(model)" }
 
+    /// The usable records. Records with an unusable gain are dropped from the store here.
+    private var table: CalibrationTable {
+        let stored = settings.get(ScaleSettings.calibrations)
+        let usable = CalibrationTable(stored.records.filter { $0.value.isUsable })
+        if usable != stored { settings.set(ScaleSettings.calibrations, usable) }
+        return usable
+    }
+
     /// This Mac's record. Before the force device has been resolved (no family ID yet), any
     /// record for this model counts.
     var record: CalibrationRecord? {
-        let all = settings.get(ScaleSettings.calibrations)
+        let all = table.records
         if let familyID = force.deviceFamilyID { return all[Self.key(familyID: familyID, model: model)] }
         return all.first { $0.key.hasSuffix("-\(model)") }?.value
     }
 
     func save(_ record: CalibrationRecord) {
-        var all = settings.get(ScaleSettings.calibrations)
+        guard record.isUsable else { return }
+        var all = table
         all[Self.key(familyID: force.deviceFamilyID, model: model)] = record
         settings.set(ScaleSettings.calibrations, all)
     }
 
     func reset() {
-        var all = settings.get(ScaleSettings.calibrations)
+        var all = table
         if let familyID = force.deviceFamilyID {
             all[Self.key(familyID: familyID, model: model)] = nil
         } else {
-            all = all.filter { !$0.key.hasSuffix("-\(model)") }
+            all.records = all.records.filter { !$0.key.hasSuffix("-\(model)") }
         }
         settings.set(ScaleSettings.calibrations, all)
     }

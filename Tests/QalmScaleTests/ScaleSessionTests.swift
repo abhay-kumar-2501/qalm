@@ -28,6 +28,7 @@ import Testing
         let grams = try #require(rig.session.reading.grams)
         #expect(abs(grams - 50) <= 3)
         #expect(rig.haptics.count == 1)
+        #expect(rig.announcements.texts == ["\(Int(grams.rounded())) g, stable"])   // VoiceOver, once per lock
         #expect(rig.session.copyText == "\(Int(grams.rounded())) g")
     }
 
@@ -79,6 +80,31 @@ import Testing
         #expect(rig.force.subscriberCount == 0)
         rig.session.beginCalibration()
         #expect(rig.session.calibration == nil)
+    }
+
+    /// A failed start shows the reason for that opening only; the next opening tries again
+    /// without touching any setting.
+    @Test func anUnavailableOpenRetriesOnTheNextOpen() {
+        let rig = SessionRig(available: false)
+        rig.session.open()
+        #expect(rig.session.availability == .unavailable)
+        #expect(ScaleCopy.unavailable == "This Mac's built-in Force Touch trackpad isn't reporting force right now.")
+        rig.force.isAvailable = true
+        rig.session.close()
+        rig.session.open()
+        #expect(rig.session.availability == .ok)
+        #expect(rig.force.subscriberCount == 1)
+    }
+
+    @Test func aSecondFingerShowsNoNumberAndSaysWhy() {
+        let rig = SessionRig()
+        rig.session.open()
+        rig.feed(trace(finger: 40, duration: 2))
+        rig.feed(trace(finger: 90, from: 2, duration: 1).map { Frame(time: $0.time, raw: $0.raw, contacts: 2) })
+        #expect(rig.session.reading.state == .tooManyContacts)
+        #expect(rig.session.reading.grams == nil)
+        #expect(ScaleCopy.status(.tooManyContacts).hasPrefix("Use one finger only."))
+        #expect(rig.haptics.count == 0)
     }
 
     @Test func aPathWithoutGramsCannotWeigh() {
