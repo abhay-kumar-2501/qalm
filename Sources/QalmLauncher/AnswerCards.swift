@@ -125,30 +125,22 @@ enum AnswerCards {
     }
 }
 
-/// ⇧Return on an answer: copy, hide the bar, bring back the target app and post ⌘V (the same
-/// path as emoji paste). Without Accessibility the text stays copied and a notice says so.
+/// ⇧Return on an answer: hide the bar and paste through `PasteBack` (the same path as emoji
+/// paste; the user's clipboard comes back afterwards). Without Accessibility the text stays
+/// copied and a notice says so.
 @MainActor final class ResultPaster {
-    private let keystrokes: any KeystrokePosting
-    private let pasteboardGuard: PasteboardGuard
-    private let pasteboardName: NSPasteboard.Name
-    private let activities: (any ActivityPosting)?
+    private let pasteBack: PasteBack
     private let log: Log
-    private let delay: Duration
 
-    init(keystrokes: any KeystrokePosting, pasteboardGuard: PasteboardGuard, pasteboardName: NSPasteboard.Name = .general,
-         activities: (any ActivityPosting)? = nil, log: Log = Log(), delay: Duration = .milliseconds(80)) {
-        self.keystrokes = keystrokes
-        self.pasteboardGuard = pasteboardGuard
-        self.pasteboardName = pasteboardName
-        self.activities = activities
+    init(pasteBack: PasteBack, log: Log = Log()) {
+        self.pasteBack = pasteBack
         self.log = log
-        self.delay = delay
     }
 
     /// The ⇧↩ action info the bar looks for.
     static let info = CommandActionInfo(symbol: "doc.on.clipboard", shortcut: ["⇧", "↩"])
 
-    /// A "Paste" secondary for `text`; `then` runs after the copy (history recording).
+    /// A "Paste" secondary for `text`; `then` runs after the paste (history recording).
     func secondary(_ text: String, then: (@MainActor () -> Void)? = nil) -> (title: String, action: CommandAction) {
         ("Paste", { [weak self] context in
             await self?.paste(text, context: context)
@@ -158,21 +150,8 @@ enum AnswerCards {
     }
 
     func paste(_ text: String, context: CommandContext) async {
-        Actions.copy(text, guard: pasteboardGuard, to: pasteboardName)
         context.host.hide()
-        if let target = context.targetApp, !target.isActive { target.activate() }
-        try? await Task.sleep(for: delay)
-        do {
-            try keystrokes.post(.paste)
-        } catch {
-            log.error("Could not post the paste keystroke for an answer", category: "launcher")
-            NSSound.beep()
-            activities?.post(Activity(
-                id: "launcher.paste", kind: .notice, lifetime: .transient(seconds: 4),
-                glyph: ActivityGlyph(symbol: "doc.on.clipboard", tint: .warning),
-                readout: .text("Copied"),
-                title: "Copied, not pasted",
-                subtitle: "Pasting needs Accessibility access"))
-        }
+        let outcome = await pasteBack.paste(.text(text), into: context.targetApp?.processIdentifier, what: "The answer")
+        if !outcome.didPaste { log.info("Answer copied, not pasted (\(outcome))", category: "launcher") }
     }
 }

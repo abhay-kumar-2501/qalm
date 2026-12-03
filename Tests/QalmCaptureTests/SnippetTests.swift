@@ -176,7 +176,7 @@ final class IDSequence: @unchecked Sendable {
 @MainActor @Suite struct SnippetInserterTests {
     private func inserter(_ rig: Rig, slept: SleepLog = SleepLog()) -> SnippetInserter {
         SnippetInserter(context: rig.context, pasteboard: rig.pasteboard, sleep: { slept.record($0) },
-                        sources: SnippetExpander.Sources(clipboard: { [pasteboard = rig.pasteboard] in pasteboard.string(forType: .string) }))
+                        frontmost: SnippetFrontmost(), sources: SnippetExpander.Sources(clipboard: { [pasteboard = rig.pasteboard] in pasteboard.string(forType: .string) }))
     }
 
     @Test func copyOnlyWritesTheExpandedTextAndMarksItOwn() async {
@@ -198,8 +198,23 @@ final class IDSequence: @unchecked Sendable {
         await inserter(rig, slept: slept).insert(Snippet(name: "n", keyword: "k", text: "hello"), target: nil, paste: true)
         #expect(rig.keystrokes.posted.count == 1)
         #expect(rig.keystrokes.posted.first == .paste)
-        #expect(slept.durations == [.milliseconds(80)])
         #expect(rig.notices.shown.isEmpty)
+    }
+
+    @Test func pastingPutsTheUsersClipboardBack() async {
+        let rig = Rig()
+        defer { rig.tearDown() }
+        rig.permissions.statuses[.accessibility] = .granted
+        rig.pasteboard.setString("the user's own text", forType: .string)
+        let slept = SleepLog()
+        let inserter = inserter(rig, slept: slept)
+        await inserter.insert(Snippet(name: "n", keyword: "k", text: "hello"), target: nil, paste: true)
+        #expect(rig.keystrokes.posted == [.paste])
+        // The injected sleep returns at once, so the restore has run (or is about to).
+        for _ in 0..<20 where rig.pasteboard.string(forType: .string) != "the user's own text" { await Task.yield() }
+        #expect(rig.pasteboard.string(forType: .string) == "the user's own text")
+        #expect(slept.durations == [PasteBack.restoreDelay])
+        #expect(rig.pasteboardGuard.isOwnWrite(changeCount: rig.pasteboard.changeCount))
     }
 
     @Test func pasteWithoutAccessibilityCopiesAndSaysSo() async {
@@ -210,6 +225,7 @@ final class IDSequence: @unchecked Sendable {
         #expect(rig.pasteboard.string(forType: .string) == "hello")
         #expect(rig.notices.shown.count == 1)
         #expect(rig.notices.shown.first?.message.contains("Accessibility") == true)
+        #expect(rig.notices.shown.first?.actions.map(\.title) == ["Open Accessibility Settings"])
     }
 
     @Test func aFailedKeystrokeDoesNotThrow() async {
@@ -220,6 +236,12 @@ final class IDSequence: @unchecked Sendable {
         await inserter(rig).insert(Snippet(name: "n", keyword: "k", text: "hello"), target: nil, paste: true)
         #expect(rig.pasteboard.string(forType: .string) == "hello")
     }
+}
+
+@MainActor final class SnippetFrontmost: FrontmostAppWatching {
+    var frontmostPID: pid_t? = 1
+    func activate(pid: pid_t) { frontmostPID = pid }
+    func waitUntilFrontmost(pid: pid_t?, timeout: Duration) async -> Bool { true }
 }
 
 final class SleepLog: @unchecked Sendable {

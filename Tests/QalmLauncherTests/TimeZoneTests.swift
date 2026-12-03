@@ -204,7 +204,7 @@ struct TimeZoneAnswerTests {
         let name = privatePasteboardName()
         defer { NSPasteboard(name: name).releaseGlobally() }
         let keys = MockKeystrokes()
-        let paster = ResultPaster(keystrokes: keys, pasteboardGuard: PasteboardGuard(), pasteboardName: name, delay: .milliseconds(1))
+        let paster = ResultPaster(pasteBack: testPasteBack(keys: keys, name: name))
         let item = try #require(await collect(provider(name: name, paster: paster), "time in tokyo").first?.first)
         #expect(item.secondaryInfo == [ResultPaster.info])
         let host = MockHost()

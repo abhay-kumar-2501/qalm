@@ -156,20 +156,28 @@ import SwiftUI
     @objc func run() { handler() }
 }
 
-/// Puts a snippet's expanded text on the pasteboard (marked as qalm's own write) and, when asked,
-/// pastes it into the app that was in front. This is the v1 clipboard-history paste path.
+/// Puts a snippet's expanded text on the pasteboard (marked as qalm's own write) or, when asked,
+/// pastes it into the app that was in front through `PasteBack`, which puts the user's
+/// clipboard back afterwards.
 @MainActor final class SnippetInserter {
     private let context: AppContext
     private let pasteboard: NSPasteboard
-    private let sleep: @Sendable (Duration) async -> Void
+    private let pasteBack: PasteBack
     private let sources: SnippetExpander.Sources
 
     init(context: AppContext, pasteboard: NSPasteboard = .general,
          sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+         frontmost: (any FrontmostAppWatching)? = nil,
          sources: SnippetExpander.Sources? = nil) {
         self.context = context
         self.pasteboard = pasteboard
-        self.sleep = sleep
+        let permissions = context.permissions
+        self.pasteBack = PasteBack(
+            pasteboard: pasteboard, keystrokes: context.keystrokes, pasteboardGuard: context.pasteboardGuard,
+            notices: context.notices,
+            isTrusted: { [weak permissions] in permissions?.status(.accessibility) == .granted },
+            openAccessibilitySettings: { [weak permissions] in permissions?.openSystemSettings(for: .accessibility) },
+            frontmost: frontmost, sleep: sleep)
         // `{clipboard}` reads the pasteboard it is about to replace: read first, write after.
         self.sources = sources ?? SnippetExpander.Sources(clipboard: { [pasteboard] in pasteboard.string(forType: .string) })
     }
@@ -178,21 +186,12 @@ import SwiftUI
     @discardableResult
     func insert(_ snippet: Snippet, target: NSRunningApplication?, paste: Bool) async -> String {
         let text = SnippetExpander.expand(snippet.text, sources: sources)
-        context.pasteboardGuard.markOwnWrite(changeCount: LocalPasteboard.write(string: text, to: pasteboard, options: .userCopy))
-        guard paste else { return text }
-        guard context.permissions.status(.accessibility) == .granted else {
-            context.notices.show(Notice(
-                id: "capture.snippet.copied", title: "Snippet copied",
-                message: "Press ⌘V to paste it. Pasting for you needs Accessibility.", symbol: "doc.on.clipboard"))
+        guard paste else {
+            context.pasteboardGuard.markOwnWrite(changeCount: LocalPasteboard.write(string: text, to: pasteboard, options: .userCopy))
             return text
         }
-        if let target, !target.isActive { target.activate() }
-        await sleep(.milliseconds(80))      // let the previous window become key again
-        do {
-            try context.keystrokes.post(.paste)
-        } catch {
-            context.log.error("Could not post the paste keystroke", category: "capture")
-        }
+        let outcome = await pasteBack.paste(.text(text), into: target?.processIdentifier, what: "The snippet")
+        if !outcome.didPaste { context.log.info("Snippet copied, not pasted (\(outcome))", category: "capture") }
         return text
     }
 }
