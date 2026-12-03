@@ -83,7 +83,7 @@ private struct StubEvaluator: PostconditionEvaluating {
 
     @Test func holdReasonsAreAllThereAndCodable() throws {
         #expect(Set(AutopilotHoldReason.allCases.map(\.rawValue))
-            == ["courtesy", "locked", "thermal", "battery", "offline", "resourceBusy", "rateLimited"])
+            == ["courtesy", "locked", "thermal", "battery", "offline", "resourceBusy", "rateLimited", "critical"])
         for reason in AutopilotHoldReason.allCases { try roundTrip(reason) }
         #expect(AutopilotTaskState.waiting(.thermal) != .waiting(.battery))
         #expect(!AutopilotTaskState.waiting(.offline).isFinished)
