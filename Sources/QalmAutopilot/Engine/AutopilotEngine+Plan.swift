@@ -58,7 +58,7 @@ extension AutopilotEngine {
                 await pinCommitments(r, &plan)
                 if r.stopped { return false }
                 install(r, plan, planned)
-                let skip = env.settings.get(.autopilotSkipPlanCard)
+                let skip = env.settings.get(.autopilotSkipPlanCard) && r.steerText == nil
                     && plan.steps.allSatisfy { $0.tier == .directAPI && !$0.asksConfirmation }
                 if skip {
                     r.approved = true
@@ -66,7 +66,10 @@ extension AutopilotEngine {
                     setActive(r)
                     return true
                 }
-                let answer = await waitForUser(r, nil, state: .awaitingStart)
+                // A steer typed while it planned revises the plan before the card is shown.
+                var answer = AutopilotAnswer.text(r.snapshot.instruction + "\n" + (r.steerText ?? ""))
+                if r.steerText == nil { answer = await waitForUser(r, nil, state: .awaitingStart) }
+                r.steerText = nil
                 if r.stopped { return false }
                 switch answer {
                 case .approve, .rememberAndApprove, .grant, .choice:

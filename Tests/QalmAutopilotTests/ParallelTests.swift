@@ -500,7 +500,7 @@ let mailApp = "com.apple.mail", notesApp = "com.apple.Notes", calendarApp = "com
             #expect(elapsed < .milliseconds(500), "\(elapsed)")
             #expect(h.engine.locks.held.isEmpty && h.engine.locks.queue.isEmpty && h.engine.parked.isEmpty && h.engine.slotted.isEmpty)
             await h.until("tool cancelled") { tool.sawCancellation }
-            #expect(ids.allSatisfy { h.logTypes($0).contains("stop_latency") })
+            await h.until("logs written after the flip") { ids.allSatisfy { h.logTypes($0).contains("stop_latency") } }
         }
     }
 }
@@ -576,5 +576,217 @@ let mailApp = "com.apple.mail", notesApp = "com.apple.Notes", calendarApp = "com
         #expect(p99 <= .milliseconds(4), "p99 \(p99)")
         gates.0.open(); gates.1.open(); gates.2.open()
         await h.until("all done") { ids.allSatisfy { h.state($0) == .done(.succeeded) } }
+    }
+}
+
+// MARK: - Review follow-ups
+
+@Suite struct LockInterleavingTests {
+    /// Every waiter is blocked by a holder or an earlier waiter: none that could run is left waiting.
+    static func noRunnableWaiter(_ locks: ResourceLocks, seed: Int) {
+        func conflicts(_ a: [ResourceKey: LeaseMode], _ b: [ResourceKey: LeaseMode]) -> Bool {
+            a.contains { k, m in b.contains { $0.key.overlaps(k) && ($0.value == .exclusive || m == .exclusive) } }
+        }
+        for (i, w) in locks.queue.enumerated() {
+            let blocked = locks.held.contains { $0.key != w.task && conflicts($0.value, w.wants) }
+                || locks.queue.prefix(i).contains { $0.task != w.task && conflicts($0.wants, w.wants) }
+            #expect(blocked, "waiter \(i) could run, seed \(seed)")
+        }
+    }
+
+    /// Acquire, release, partial release(keys:), cancel and the late-union path, 10,000 operations.
+    @Test func everyPathLeavesNoRunnableWaiter() {
+        for seed in 0..<200 {
+            var rng = SeededRandom(state: UInt64(seed) &* 104_729)
+            var locks = ResourceLocks()
+            let tasks = (0..<5).map { _ in TaskID() }
+            var waiting: Set<TaskID> = []
+            func wants() -> [ResourceKey: LeaseMode] {
+                var w: [ResourceKey: LeaseMode] = [:]
+                for _ in 0..<Int.random(in: 1...3, using: &rng) {
+                    w[LockOrderTests.universe.randomElement(using: &rng)!] = Bool.random(using: &rng) ? .shared : .exclusive
+                }
+                return w
+            }
+            func granted(_ ids: [TaskID]) { ids.forEach { waiting.remove($0) } }
+            for _ in 0..<50 {
+                let t = tasks.randomElement(using: &rng)!
+                let holds = locks.held[t] != nil
+                switch Int.random(in: 0..<5, using: &rng) {
+                case 0 where !holds && !waiting.contains(t):
+                    let w = wants()
+                    if locks.tryAcquire(w, for: t) != .granted { locks.enqueue(w, for: t); waiting.insert(t) }
+                case 1 where holds: granted(locks.release(t))
+                case 2 where holds: granted(locks.release(t, keys: Set(locks.held[t]!.keys.prefix(1))))
+                case 3 where waiting.contains(t): waiting.remove(t); granted(locks.cancel(t))
+                case 4 where holds:
+                    let extra = wants()
+                    if locks.tryAcquire(extra, for: t) != .granted {
+                        let union = locks.held[t]!.merging(extra) { $1 }
+                        granted(locks.release(t))
+                        if locks.tryAcquire(union, for: t) != .granted { locks.enqueue(union, for: t); waiting.insert(t) }
+                    }
+                default: break
+                }
+                LockOrderTests.checkInvariants(locks, seed: seed)
+                Self.noRunnableWaiter(locks, seed: seed)
+                #expect(Set(locks.queue.map(\.task)) == waiting, "seed \(seed)")
+            }
+            var rounds = 0
+            while let t = locks.held.keys.first, rounds < 200 { granted(locks.release(t)); rounds += 1 }
+            #expect(waiting.isEmpty && locks.queue.isEmpty, "seed \(seed)")
+        }
+    }
+
+    /// The hand-back note's test: only an overlapping key granted to another task counts.
+    @Test func handBackOnlyForOverlappingKeysOfOthers() {
+        var locks = ResourceLocks()
+        let (me, other) = (TaskID(), TaskID())
+        let mark = locks.grants
+        _ = locks.tryAcquire([.ax: .exclusive], for: other)
+        _ = locks.tryAcquire([.app("b"): .exclusive], for: other)
+        _ = locks.tryAcquire([.app("a"): .exclusive], for: me)
+        #expect(!locks.grantedToOthers(overlapping: [.app("a")], since: mark, except: me))
+        _ = locks.release(me)
+        _ = locks.tryAcquire([.folder("/x/y"): .exclusive], for: other)
+        #expect(locks.grantedToOthers(overlapping: [.folder("/x")], since: mark, except: me))
+        #expect(!locks.grantedToOthers(overlapping: [.folder("/x")], since: locks.grants, except: me))
+    }
+}
+
+/// A model whose first plan request waits for a latch (a planner call in flight).
+final class GatedPlanModel: AutopilotModel {
+    let inner: TestModel, gate: Latch
+    private let first = Mutex(true)
+    init(_ inner: TestModel, gate: Latch) { self.inner = inner; self.gate = gate }
+    func turn(_ request: AutopilotModelRequest) async throws -> AutopilotModelTurn {
+        if request.purpose == .plan, first.withLock({ f in defer { f = false }; return f }) { await gate.wait() }
+        return try await inner.turn(request)
+    }
+}
+
+@MainActor @Suite(.timeLimit(.minutes(5))) struct ParallelReviewTests {
+    /// Two AX tasks at once wait for the `ax` lease in turn; no call is refused and re-read.
+    @Test func twoAXTasksRunWithoutPingPong() async {
+        let apps = ["com.apple.Preview", "com.apple.Notes"]
+        let ax = { (app: String) in
+            TestModel([Turns.plan(apps: [app], tiers: [2]), Turns.call("ax_press", ["app": .string(app), "node": 1]),
+                       Turns.call("ax_press", ["app": .string(app), "node": 1]), Turns.call("ax_press", ["app": .string(app), "node": 1]),
+                       Turns.finish()])
+        }
+        let routes = [("alpha", ax(apps[0])), ("beta", ax(apps[1]))]
+        let h = Harness.parallel(routes, tools: [])
+        for app in apps { h.ax.add(app: app, nodes: [AXNode(id: 1, role: "AXButton", label: "Go", actions: ["AXPress"])]) }
+        let a = h.engine.submit(instruction: "alpha press")
+        let b = h.engine.submit(instruction: "beta press")
+        await h.approve(a)
+        await h.approve(b)
+        await h.until("both done") { h.state(a)?.isFinished == true && h.state(b)?.isFinished == true }
+        #expect(h.state(a) == .done(.succeeded) && h.state(b) == .done(.succeeded))
+        #expect(h.ax.presses.count == 6)
+        let texts = routes.flatMap { $0.1.stepRequests.flatMap { toolResults($0) }.map(resultText) }
+        #expect(!texts.contains { $0.contains("Not run") })
+    }
+
+    /// Pause while waiting for a lease: woken, holds nothing, not queued; Resume waits again.
+    @Test func pauseWhileWaitingForALease() async {
+        let gate = Latch()
+        let draft = FakeTool("mail_draft", effect: .localReversible, gate: gate)
+        let save = FakeTool("mail_save", effect: .localReversible)
+        let routes = [("alpha", TestModel([Turns.plan(apps: [mailApp]), Turns.call("mail_draft"), Turns.finish()])),
+                      ("beta", TestModel([Turns.plan(apps: [mailApp]), Turns.call("mail_save"), Turns.finish()]))]
+        let h = Harness.parallel(routes, tools: [draft, save])
+        let a = h.engine.submit(instruction: "alpha")
+        await h.approve(a)
+        await h.until("A writing") { draft.runs == 1 }
+        let b = h.engine.submit(instruction: "beta")
+        await h.approve(b)
+        await h.until("B waits") { h.state(b) == .waiting(.resourceBusy) }
+        h.engine.pause(b)
+        await h.until("B paused") { h.state(b) == .paused }
+        #expect(h.engine.locks.held[b] == nil && !h.engine.locks.queue.contains { $0.task == b } && h.engine.parked[b] == nil)
+        h.engine.resume(b)
+        await h.until("B waits again") { h.state(b) == .waiting(.resourceBusy) }
+        gate.open()
+        await h.until("both done") { h.state(a) == .done(.succeeded) && h.state(b) == .done(.succeeded) }
+        #expect(save.runs == 1)
+    }
+
+    /// One slot and a governor at critical: the single task still runs (never 0 slots).
+    @Test func criticalNeverHoldsTheOnlyTask() async {
+        let governor = FakeGovernor()
+        governor.limit = GovernorLimit(slots: 0, reason: .thermal, detail: "Mac is very hot")
+        let list = FakeTool("files_list")
+        let h = Harness(model: TestModel([Turns.plan(effects: [.read]), Turns.call("files_list"), Turns.finish()]), tools: [list],
+                        maxTasks: 1, governor: governor)
+        let id = await h.startApproved()
+        await h.until("done") { h.state(id) == .done(.succeeded) }
+        #expect(list.runs == 1)
+    }
+
+    /// Stop all over every state: queued, planning, slot-waiting, paused and mid-tool; 20 of 20 under 500 ms.
+    @Test func stopAllOverEveryState() async {
+        for _ in 0..<20 {
+            let tools = [FakeTool("files_list", hangs: true), FakeTool("files_stat", hangs: true), FakeTool("files_search")]
+            let run = { (tool: String) in TestModel([Turns.plan(effects: [.read]), Turns.call(tool), Turns.finish()]) }
+            let routes = [("t1", run("files_list")), ("t2", run("files_stat")), ("t3", run("files_search")),
+                          ("t4", TestModel([.hang])), ("t5", TestModel([.hang])), ("t6", TestModel([.hang])), ("t7", TestModel([.hang]))]
+            let h = Harness.parallel(routes, tools: tools, maxTasks: 2)
+            let t1 = h.engine.submit(instruction: "t1 task")
+            await h.approve(t1)
+            let t2 = h.engine.submit(instruction: "t2 task")
+            await h.approve(t2)
+            await h.until("two mid tool") { tools[0].runs == 1 && tools[1].runs == 1 }
+            h.engine.pause(t2)
+            let t3 = h.engine.submit(instruction: "t3 task")
+            await h.approve(t3)
+            await h.until("t3 waits for a slot") { h.state(t3) == .waiting(.resourceBusy) }
+            let planning = ["t4", "t5", "t6"].map { h.engine.submit(instruction: "\($0) task") }
+            let t7 = h.engine.submit(instruction: "t7 task")
+            #expect(h.state(t7) == .queued && h.state(t2) == .paused && planning.allSatisfy { h.state($0) == .planning })
+            let ids = [t1, t2, t3, t7] + planning
+            let start = ContinuousClock.now
+            h.engine.stopAll()
+            let elapsed = ContinuousClock.now - start
+            #expect(ids.allSatisfy { h.state($0) == .done(.stopped) })
+            #expect(elapsed < .milliseconds(500), "\(elapsed)")
+            #expect(h.engine.locks.held.isEmpty && h.engine.parked.isEmpty && h.engine.slotted.isEmpty)
+            await h.until("logs written") { ids.allSatisfy { h.logTypes($0).contains("stop_latency") } }
+        }
+    }
+
+    /// A steer and a pause together: the task holds, then re-plans with the steer after Resume.
+    @Test func steerRacingWithPause() async {
+        let gate = Latch()
+        let list = FakeTool("files_list", gate: gate)
+        let model = TestModel([Turns.call("files_list"), Turns.call("files_list"), Turns.finish()],
+                              plans: [Turns.plan(effects: [.read]), Turns.plan(effects: [.read])])
+        let h = Harness(model: model, tools: [list], maxTasks: 3)
+        let id = await h.startApproved("organise downloads")
+        await h.until("mid tool") { list.runs == 1 }
+        h.engine.steer(id, text: "use Archive instead")
+        h.engine.pause(id)
+        gate.open()
+        await h.until("paused") { h.state(id) == .paused }
+        #expect(model.planRequests.count == 1)
+        h.engine.resume(id)
+        await h.until("done") { h.state(id) == .done(.succeeded) }
+        #expect(model.planRequests.count == 2)
+        #expect(model.planRequests.last?.messages.first?["content"]?.stringValue?.contains("use Archive instead") == true)
+    }
+
+    /// A steer typed while the planner call is in flight revises the plan before the card shows.
+    @Test func steerDuringPlanningIsKept() async {
+        let gate = Latch()
+        let model = TestModel([], plans: [Turns.plan(effects: [.read]), Turns.plan(effects: [.read])])
+        let h = Harness(model: model, models: GatedPlanModel(model, gate: gate), maxTasks: 3)
+        let id = h.engine.submit(instruction: "tidy my desktop")
+        #expect(h.state(id) == .planning)
+        h.engine.steer(id, text: "only screenshots")
+        gate.open()
+        await h.until("plan card") { h.state(id) == .awaitingStart }
+        #expect(model.planRequests.count == 2)
+        #expect(model.planRequests.last?.messages.first?["content"]?.stringValue?.contains("only screenshots") == true)
+        h.engine.stop(id)
     }
 }

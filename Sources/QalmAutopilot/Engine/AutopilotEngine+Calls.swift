@@ -84,6 +84,7 @@ extension AutopilotEngine {
     }
 
     func prepareCall(_ call: AutopilotToolCall, _ input: JSON, _ r: TaskRecord) async -> Prepared {
+        r.handedBack = false
         guard r.approved, let plan = r.plan else {
             return .done(.error("No plan is approved yet; no tool runs before the user approves a plan."))
         }
@@ -339,7 +340,10 @@ extension AutopilotEngine {
         if engineTool?.actsOnApp == true, let app = prep?.app {
             guard await courtesyWait(r, app: app) else { return .done(.halt) }
         }
-        if await holdIfPaused(r) { return .done(r.stopped ? .halt : .error("Not run: the task was paused. Re-read before acting, then call again.")) }
+        if await holdIfPaused(r) || r.handedBack {
+            r.handedBack = false
+            return .done(r.stopped ? .halt : .error(Self.pausedNotRun))
+        }
         if r.stopped { return .done(.halt) }
 
         let note: String? = decision.grant.map { "under your grant \u{2018}\($0.summary(appName: appName))\u{2019}" }

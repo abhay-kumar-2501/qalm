@@ -9,8 +9,13 @@ struct ResourceLocks {
 
     private(set) var held: [TaskID: [ResourceKey: LeaseMode]] = [:]
     private(set) var queue: [(task: TaskID, wants: [ResourceKey: LeaseMode])] = []
-    /// Grants so far: a task that gave its leases back can tell whether anyone took one meanwhile.
+    /// Grants so far, and per key the last one: did another task take an overlapping key meanwhile?
     private(set) var grants = 0
+    private var lastGrant: [ResourceKey: (seq: Int, task: TaskID)] = [:]
+
+    func grantedToOthers(overlapping keys: some Collection<ResourceKey>, since mark: Int, except task: TaskID) -> Bool {
+        lastGrant.contains { k, g in g.seq > mark && g.task != task && keys.contains { $0.overlaps(k) } }
+    }
 
     func holders(of key: ResourceKey) -> [TaskID] { held.filter { $0.value.keys.contains { $0.overlaps(key) } }.map(\.key) }
 
@@ -22,15 +27,23 @@ struct ResourceLocks {
     }
 
     mutating func enqueue(_ wants: [ResourceKey: LeaseMode], for task: TaskID) {
-        cancel(task)
+        queue.removeAll { $0.task == task }
         queue.append((task, wants))
     }
 
-    mutating func cancel(_ task: TaskID) { queue.removeAll { $0.task == task } }
+    /// Drops the task's wait; returns the later waiters that could run once it is gone.
+    mutating func cancel(_ task: TaskID) -> [TaskID] {
+        queue.removeAll { $0.task == task }
+        return grantWaiters()
+    }
 
     /// Releases `keys` (all when nil); returns the waiters granted as a result, in FIFO order.
     mutating func release(_ task: TaskID, keys: Set<ResourceKey>? = nil) -> [TaskID] {
         held[task] = keys.flatMap { keys in held[task]?.filter { !keys.contains($0.key) } }.flatMap { $0.isEmpty ? nil : $0 }
+        return grantWaiters()
+    }
+
+    private mutating func grantWaiters() -> [TaskID] {
         var granted: [TaskID] = []
         var i = 0
         while i < queue.count {
@@ -45,6 +58,7 @@ struct ResourceLocks {
 
     private mutating func grant(_ wants: [ResourceKey: LeaseMode], to task: TaskID) {
         grants += 1
+        for key in wants.keys { lastGrant[key] = (grants, task) }
         held[task, default: [:]].merge(wants) { $0 == .exclusive || $1 == .exclusive ? .exclusive : .shared }
     }
 

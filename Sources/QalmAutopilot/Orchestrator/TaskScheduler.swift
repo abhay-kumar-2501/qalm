@@ -1,8 +1,7 @@
 import Foundation
 import QalmCore
 
-/// Which approved tasks get a slot (Phase 4 §4.3). Pure and clock-free: aging is computed from
-/// `queuedAt` at decision time, so no timer.
+/// Which approved tasks get a slot (§4.3). Pure: aging is computed from `queuedAt`, so no timer.
 struct TaskScheduler {
     enum Profile: Int { case quick, standard, deep }
 
@@ -10,8 +9,7 @@ struct TaskScheduler {
         let id: TaskID, profile: Profile, unattended: Bool, queuedAt: Date
     }
 
-    /// The queued tasks to start now, best first. With two slots or more at most `slots - 1`
-    /// running tasks are Deep, so one slot stays open for quick work (the quick lane).
+    /// The queued tasks to start now, best first; with 2+ slots at most `slots - 1` run Deep (quick lane).
     func next(queued: [Candidate], running: [Candidate], slots: Int, now: Date) -> [TaskID] {
         var free = slots - running.count
         guard free > 0, !queued.isEmpty else { return [] }
