@@ -13,6 +13,8 @@ typealias SettingsTab = SettingsPane
     var showOnboarding: (OnboardingStep) -> Void = { _ in }
     var showSettings: (SettingsTab) -> Void = { _ in }
     var showCheatSheet: () -> Void = {}
+    /// Runs during quit, after features stop and before settings are saved ("Remove All qalm Data").
+    var afterShutdown: (() -> Void)?
 
     init(context: AppContext, features: [any FeatureModule]) {
         self.context = context

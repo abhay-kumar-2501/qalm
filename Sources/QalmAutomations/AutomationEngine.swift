@@ -581,7 +581,7 @@ import QalmCore
         context.notices.show(Notice(
             id: noticeID, title: "Run \"\(rule.name)\"?",
             message: "\(TriggerCatalog.kind(rule.trigger.type)?.words(for: rule.trigger) ?? rule.trigger.type): \(summary)",
-            symbol: "bolt.badge.clock", urgency: .normal,
+            symbol: "arrow.triangle.branch", urgency: .normal,
             actions: [Notice.Action(id: "run", title: "Run", role: .primary) { waiter.resolve(.run) },
                       Notice.Action(id: "skip", title: "Skip", role: .cancel) { waiter.resolve(.skip) }]))
         waiter.expiry = scheduler.schedule(after: Self.confirmTimeout) { [weak self] in

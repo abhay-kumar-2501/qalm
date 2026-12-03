@@ -105,9 +105,11 @@ struct IslandFace: Sendable, Equatable {
     }
 
     /// The battery face: custom glyph, exact percentage, time to full or remaining, state.
-    /// `compact` (the closed Island beside the notch): one short value, "96%", and no second line.
+    /// `compact` (the default: the closed Island beside the notch) is one short value, "96%",
+    /// with no second line, so the charging peek stays as compact as a volume readout; the
+    /// expanded Island asks for the full face (`compact: false`).
     static func battery(_ state: IslandBatteryState, title: String, entrance: IslandBatteryEntrance = .none,
-                        compact: Bool = false) -> IslandFace {
+                        compact: Bool = true) -> IslandFace {
         var face = IslandFace(symbol: "battery.100percent", tone: .plain, value: .text(state.percentText ?? "--"),
                               title: title, subtitle: state.stateText)
         face.detail = compact ? nil : state.timeText
@@ -303,7 +305,9 @@ struct IslandTrayRow: Identifiable {
     /// The face of the expanded Island: the primary, or the battery while idle.
     var expandedFace: IslandFace? {
         if let primary = presentation.primary {
-            if Self.isBatteryActivity(primary.id), battery.percent != nil { return .battery(battery, title: "Battery") }
+            if Self.isBatteryActivity(primary.id), battery.percent != nil {
+                return .battery(battery, title: "Battery", compact: false)
+            }
             var face = IslandFace(primary.activity)
             if face.waveform {
                 face.subtitle = Self.waveformStatus(face.appBundleID == nil ? nil : meter?.state,
@@ -312,7 +316,7 @@ struct IslandTrayRow: Identifiable {
             }
             return face
         }
-        return battery.percent == nil ? nil : .battery(battery, title: "Battery")
+        return battery.percent == nil ? nil : .battery(battery, title: "Battery", compact: false)
     }
 
     /// The closed Island's battery face. The plug transient states its own direction (the battery

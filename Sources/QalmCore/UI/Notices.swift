@@ -169,6 +169,7 @@ public extension NoticePresenting {
         let panel = FloatingPanel(size: NSSize(width: 360, height: 140))
         panel.closesOnResignKey = false
         panel.becomesKeyOnlyIfNeeded = true
+        panel.followsSpaces = true       // a toast must be seen on whatever Space the user is on
         let id = notice.id
         panel.setContent(NoticeView(notice: notice) { [weak self] in self?.dismiss(id: id) })
         panel.onClose = { [weak self] in self?.panels.removeValue(forKey: id) }
