@@ -11,12 +11,13 @@ Requires macOS 26 or later on Apple silicon (the package manifest still declares
 ## Install
 
 ```sh
-scripts/build-app.sh            # builds and signs build/qalm.app
-scripts/build-app.sh --install  # also copies it to /Applications (quits a running copy first)
+scripts/make-signing-identity.sh  # once: creates the local "qalm Local Signing" identity (optional)
+scripts/build-app.sh              # builds and signs build/qalm.app
+scripts/build-app.sh --install    # also copies it to /Applications (quits a running copy first)
 open build/qalm.app
 ```
 
-The app is signed ad hoc by default. With ad-hoc signing, every rebuild looks like a new app to macOS, so it asks again for Accessibility and Screen Recording and the Keychain asks again for the API key. If you rebuild often, create a self-signed code-signing certificate once in Keychain Access and build with `QALM_SIGN_IDENTITY="Your Certificate Name" scripts/build-app.sh`; grants then survive rebuilds.
+The app is always signed with the hardened runtime and the entitlements in `scripts/qalm.entitlements`. `scripts/build-app.sh` signs with the "qalm Local Signing" identity when your keychain has it, and ad hoc otherwise. With ad-hoc signing, every rebuild looks like a new app to macOS, so it asks again for Accessibility, Screen Recording and Automation, and the Keychain asks again for the API key. Run `scripts/make-signing-identity.sh` once to keep permissions across rebuilds (macOS may ask for your login password). To sign with another identity, such as a Developer ID, set `QALM_SIGN_IDENTITY="Identity Name"`.
 
 On first launch an onboarding window explains the permissions, offers to save an API key and lists your shortcuts. Every step can be skipped, and you can reopen it from Settings > General > Show Setup Guide.
 
