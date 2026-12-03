@@ -45,10 +45,13 @@ final class RoutedModel: AutopilotModel {
     var isScreenAsleepOrLocked = false
     var thermalState: ProcessInfo.ThermalState = .nominal
     var observers = 0
+    var callbacks: [@MainActor () -> Void] = []
     func observe(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken {
         observers += 1
-        return ObservationToken { [weak self] in MainActor.assumeIsolated { self?.observers -= 1 } }
+        callbacks.append(onChange)
+        return ObservationToken { [weak self] in MainActor.assumeIsolated { self?.observers -= 1; self?.callbacks = [] } }
     }
+    func fire() { callbacks.forEach { $0() } }
 }
 
 /// A plan turn with the given budget profile (the default script says "quick").
@@ -208,7 +211,7 @@ let mailApp = "com.apple.mail", notesApp = "com.apple.Notes", calendarApp = "com
         locks.enqueue([.app("a"): .shared], for: r3)
         #expect(locks.release(r1) == [w])
         #expect(locks.release(w) == [r2, r3], "readers queued together are granted together")
-        #expect(Set(locks.holders(of: .app("a"))) == [r2, r3])
+        #expect(Set(locks.held.keys) == [r2, r3])
     }
 
     @Test func nestedFoldersConflict() {
@@ -250,7 +253,7 @@ let mailApp = "com.apple.mail", notesApp = "com.apple.Notes", calendarApp = "com
     @Test func limitsInWords() {
         let power = FakePower()
         var battery = 80
-        let g = Governor(power: power, batteryPercent: { battery })
+        let g = Governor(power: power, batteryPercent: { battery }, wake: { _ in })
         #expect(g.limit == nil)
         power.source = .battery
         battery = 15
@@ -268,7 +271,7 @@ let mailApp = "com.apple.mail", notesApp = "com.apple.Notes", calendarApp = "com
 
     @Test func observesOnlyWhileStarted() async {
         let power = FakePower()
-        let g = Governor(power: power, batteryPercent: { nil })
+        let g = Governor(power: power, batteryPercent: { nil }, wake: { _ in })
         g.start {}
         g.start {}
         #expect(power.observers == 1)
@@ -723,16 +726,124 @@ final class GatedPlanModel: AutopilotModel {
         #expect(save.runs == 1)
     }
 
-    /// One slot and a governor at critical: the single task still runs (never 0 slots).
-    @Test func criticalNeverHoldsTheOnlyTask() async {
+    /// Critical (0 slots): a non-API step holds as waiting(.thermal) "Mac is too hot" while an API-only
+    /// step continues; clear for under 30 s it still holds, after 30 s on the clock it resumes.
+    @Test func criticalHoldsAllButAPIStepsWithHysteresis() async {
+        let power = FakePower()
+        let wakeClock = TestClock()
+        let governor = Governor(power: power, batteryPercent: { nil }, wake: { try await wakeClock.timer(for: $0) })
+        let gates = (Latch(), Latch())
+        let tools = [FakeTool("files_list", gate: gates.0), FakeTool("files_stat", gate: gates.1), FakeTool("files_search")]
+        let preview = "com.apple.Preview"
+        let routes = [("alpha", TestModel([Turns.plan(apps: [nil, preview], effects: [.read, .localReversible], tiers: [1, 2]),
+                                           Turns.call("files_list"), Turns.done(), Turns.call("ax_press", ["app": .string(preview), "node": 1]),
+                                           Turns.finish()])),
+                      ("beta", TestModel([Turns.plan(apps: [nil, nil], effects: [.read, .read]), Turns.call("files_stat"), Turns.done(),
+                                          Turns.call("files_search"), Turns.finish()]))]
+        let h = Harness.parallel(routes, tools: tools, governor: governor)
+        h.ax.add(app: preview, nodes: [AXNode(id: 1, role: "AXButton", label: "Go", actions: ["AXPress"])])
+        let a = h.engine.submit(instruction: "alpha")
+        await h.approve(a)
+        let b = h.engine.submit(instruction: "beta")
+        await h.approve(b)
+        await h.until("both mid step 1") { tools[0].runs == 1 && tools[1].runs == 1 }
+        power.thermalState = .critical
+        power.fire()
+        gates.0.open(); gates.1.open()
+        await h.until("A holds") { h.state(a) == .waiting(.thermal) }
+        #expect(h.snapshot(a)?.holdDetail == "Mac is too hot")
+        await h.until("the API-only step continues") { h.state(b) == .done(.succeeded) }
+        power.thermalState = .nominal
+        power.fire()
+        // The 30 s one-shot is registered (deadline = clock + 30) before the clock moves.
+        var yields = 0
+        while wakeClock.pendingTimers == 0, yields < 10_000 { await Task.yield(); yields += 1 }
+        guard wakeClock.pendingTimers == 1 else { Issue.record("the 30 s one-shot was never scheduled"); return }
+        wakeClock.advance(by: 20)
+        #expect(wakeClock.pendingTimers == 1, "the one-shot has not fired")
+        #expect(h.state(a) == .waiting(.thermal), "clear for under 30 s: still held")
+        wakeClock.advance(by: 10)
+        #expect(wakeClock.pendingTimers == 0, "fired at 30 s")
+        await h.until("A resumes and finishes") { h.state(a) == .done(.succeeded) }
+        #expect(h.ax.presses.count == 1)
+    }
+
+    /// A paused task gives its slot back and is never the one shed: with A paused and the battery
+    /// low, one of B and C keeps running.
+    @Test func pausedTaskReleasesItsSlot() async {
         let governor = FakeGovernor()
-        governor.limit = GovernorLimit(slots: 0, reason: .thermal, detail: "Mac is very hot")
-        let list = FakeTool("files_list")
-        let h = Harness(model: TestModel([Turns.plan(effects: [.read]), Turns.call("files_list"), Turns.finish()]), tools: [list],
-                        maxTasks: 1, governor: governor)
-        let id = await h.startApproved()
-        await h.until("done") { h.state(id) == .done(.succeeded) }
-        #expect(list.runs == 1)
+        let gates = (Latch(), Latch(), Latch())
+        let tools = [FakeTool("files_list", gate: gates.0), FakeTool("files_stat", gate: gates.1), FakeTool("files_search", gate: gates.2)]
+        let two = { (tool: String) in
+            TestModel([Turns.plan(apps: [nil, nil], effects: [.read, .read]), Turns.call(tool), Turns.done(), Turns.call(tool), Turns.finish()])
+        }
+        let routes = [("alpha", two("files_list")), ("beta", two("files_stat")), ("gamma", two("files_search"))]
+        let h = Harness.parallel(routes, tools: tools, governor: governor)
+        var ids: [TaskID] = []
+        for (marker, _) in routes {
+            let id = h.engine.submit(instruction: "\(marker) task")
+            await h.approve(id)
+            ids.append(id)
+        }
+        await h.until("all running") { tools.allSatisfy { $0.runs == 1 } }
+        h.engine.pause(ids[0])
+        governor.set(GovernorLimit(slots: 1, reason: .battery, detail: "battery under 20%"))
+        gates.0.open(); gates.1.open(); gates.2.open()
+        await h.until("A paused without a slot") { h.state(ids[0]) == .paused && !h.engine.slotted.contains(ids[0]) }
+        await h.until("one of B and C runs on") { h.state(ids[1]) == .done(.succeeded) || h.state(ids[2]) == .done(.succeeded) }
+        governor.set(nil)
+        h.engine.resume(ids[0])
+        await h.until("all done") { ids.allSatisfy { h.state($0) == .done(.succeeded) } }
+    }
+
+    /// Two tasks moving files out of the same folder: the call leases the folder, so they serialise.
+    @Test func sameFolderMovesSerialise() async {
+        let order = Mutex<[String]>([])
+        let gate = Latch()
+        let move = { (name: String, gate: Latch?) in
+            FakeTool(name, effect: .localReversible, gate: gate) { _ in
+                order.withLock { $0.append(name) }
+                return AutopilotToolOutput(content: "moved")
+            }
+        }
+        let tools = [move("files_move", gate), move("files_rename", nil)]
+        let h0 = TempDir()
+        let src = h0.folder("Root/Inbox").path
+        let routes = [("alpha", TestModel([Turns.plan(), Turns.call("files_move", ["paths": [.string(src + "/a.txt")], "to": .string(src + "/../A")]),
+                                           Turns.finish()])),
+                      ("beta", TestModel([Turns.plan(), Turns.call("files_rename", ["path": .string(src + "/b.txt"), "to": .string(src + "/../B")]),
+                                          Turns.call("files_rename", ["path": .string(src + "/b.txt"), "to": .string(src + "/../B")]), Turns.finish()]))]
+        let h = Harness(model: routes[0].1, tools: tools, dir: h0, models: RoutedModel(routes.map { ($0.0, $0.1 as any AutopilotModel) }), maxTasks: 3)
+        routes[1].1.changes.add(h.changes)
+        let a = h.engine.submit(instruction: "alpha")
+        await h.approve(a)
+        await h.until("A moving") { tools[0].runs == 1 }
+        let b = h.engine.submit(instruction: "beta")
+        await h.approve(b)
+        await h.until("B refused or waiting") { h.state(b) == .waiting(.resourceBusy) }
+        #expect(tools[1].runs == 0)
+        gate.open()
+        await h.until("both done") { h.state(a)?.isFinished == true && h.state(b)?.isFinished == true }
+        #expect(order.withLock { $0 } == ["files_move", "files_rename"])
+    }
+
+    /// A steer that cannot be applied (no re-plan left) asks "Start this as a new task instead?";
+    /// yes submits the user's words as a new task.
+    @Test func unappliedSteerOffersANewTask() async {
+        let gate = Latch()
+        let list = FakeTool("files_list", gate: gate)
+        let model = TestModel([Turns.call("files_list"), Turns.finish()], plans: [Turns.plan(effects: [.read]), .hang])
+        let h = Harness(model: model, tools: [list], maxTasks: 3)
+        let id = await h.startApproved("organise downloads")
+        await h.until("mid tool") { list.runs == 1 }
+        h.engine.record(id)?.replans = TaskRecord.maxReplans
+        h.engine.steer(id, text: "also empty the Trash")
+        gate.open()
+        await h.until("asks") { h.snapshot(id)?.pending?.prompt == "Start this as a new task instead?" }
+        #expect(h.snapshot(id)?.pending?.choices == ["Start as a new task", "Discard"])
+        h.engine.answer(.choice("Start as a new task"), for: id)
+        await h.until("new task") { h.engine.tasks.contains { $0.instruction == "also empty the Trash" } }
+        await h.until("first done") { h.state(id) == .done(.succeeded) }
     }
 
     /// Stop all over every state: queued, planning, slot-waiting, paused and mid-tool; 20 of 20 under 500 ms.
@@ -894,5 +1005,60 @@ final class GatedPlanModel: AutopilotModel {
             #expect(h.state(id) == .done(.stopped) && h.snapshot(id)?.canResume == false)
             #expect(h.logTypes(id).contains("finished") && h.logTypes(id).contains("stop_latency"))
         }
+    }
+}
+
+@MainActor @Suite(.timeLimit(.minutes(5))) struct LeaseScopeTests {
+    /// A read under home leases only that path, so it never blocks a write elsewhere under home;
+    /// nothing leases `/` or the home folder.
+    @Test func pathKeysStayNarrow() {
+        let home = "/Users/someone"
+        let keys = { (paths: [String], structural: Bool) in
+            AutopilotEngine.pathKeys(paths.map { URL(fileURLWithPath: $0) }, structural: structural, home: home)
+        }
+        #expect(keys([home + "/x.txt"], false) == [home + "/x.txt"])
+        #expect(keys([home + "/x.txt"], true) == [home + "/x.txt"], "no parent lease on the home folder")
+        #expect(keys(["/foo"], true) == ["/foo"], "no lease on /")
+        #expect(keys([home + "/Inbox/a.txt"], true) == [home + "/Inbox/a.txt", home + "/Inbox"])
+        #expect(keys(["/", home, "/Users"], false).isEmpty)
+        var locks = ResourceLocks()
+        let (reader, writer) = (TaskID(), TaskID())
+        let read = Dictionary(uniqueKeysWithValues: keys([home + "/x.txt"], false).map { (ResourceKey.folder($0), LeaseMode.shared) })
+        let write = Dictionary(uniqueKeysWithValues: keys([home + "/Docs/y.txt"], true).map { (ResourceKey.folder($0), LeaseMode.exclusive) })
+        #expect(locks.tryAcquire(read, for: reader) == .granted)
+        #expect(locks.tryAcquire(write, for: writer) == .granted, "a read under home does not block a write elsewhere")
+    }
+
+    /// The app another task drives is never captured as the user's app for a step.
+    @Test func userAppSkipsAppsOtherTasksDrive() async {
+        let gate = Latch()
+        let draft = FakeTool("mail_draft", effect: .localReversible, gate: gate)
+        let routes = [("beta", TestModel([Turns.plan(apps: [mailApp]), Turns.call("mail_draft"), Turns.finish()])),
+                      ("alpha", TestModel([Turns.plan(effects: [.read]), Turns.call("files_list"), Turns.finish()]))]
+        let h = Harness.parallel(routes, tools: [draft, FakeTool("files_list")])
+        let b = h.engine.submit(instruction: "beta")
+        await h.approve(b)
+        await h.until("B drives Mail") { draft.runs == 1 }
+        let a = h.engine.submit(instruction: "alpha")
+        await h.until("plan card") { h.state(a) == .awaitingStart }
+        h.frontmost = mailApp
+        h.engine.approvePlan(a)
+        await h.until("A done") { h.state(a) == .done(.succeeded) }
+        #expect(h.engine.record(a)?.userApp == "com.apple.TextEdit")
+        gate.open()
+        await h.until("B done") { h.state(b) == .done(.succeeded) }
+    }
+
+    /// At 0 slots a newly approved task waits with the governor's words, not "a free slot".
+    @Test func criticalHoldSaysWhy() async {
+        let governor = FakeGovernor()
+        governor.limit = GovernorLimit(slots: 0, reason: .thermal, detail: "Mac is too hot")
+        let h = Harness(model: TestModel([Turns.plan(effects: [.read]), Turns.call("files_list"), Turns.finish()]),
+                        tools: [FakeTool("files_list")], maxTasks: 3, governor: governor)
+        let id = await h.startApproved()
+        await h.until("held") { h.state(id) == .waiting(.thermal) }
+        #expect(h.snapshot(id)?.holdDetail == "Mac is too hot")
+        governor.set(nil)
+        await h.until("done") { h.state(id) == .done(.succeeded) }
     }
 }

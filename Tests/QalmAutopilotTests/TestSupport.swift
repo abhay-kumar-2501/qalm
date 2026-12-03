@@ -440,6 +440,8 @@ final class TestClock: Sendable {
     init(_ start: Date = Date()) { state = Mutex(State(now: start)) }
 
     var now: Date { state.withLock { $0.now } }
+    /// `timer` deadlines registered and not yet fired.
+    var pendingTimers: Int { state.withLock { $0.timers.count } }
 
     /// Moves the clock on and fires every deadline it reached.
     func advance(by seconds: TimeInterval) {

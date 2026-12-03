@@ -131,9 +131,10 @@ run_checks() {
   check "I7 login or launch item outside the existing login-item code" \
     'SMAppService|LaunchAgents|LaunchDaemons|launchctl' anywhere
   EXCL=""; EXRE=""
-  # I9b (Phase 4 §8.3): the orchestrator decides on events only, never on a timer or by polling.
+  # I9b (§8.3): the orchestrator acts on events, never a timer or polling (`env.timer` included); the
+  # governor's 30 s hysteresis one-shot gets its `wake` from AutopilotFeature.
   check "I9b timer or sleep in Sources/QalmAutopilot/Orchestrator" \
-    'Task\.sleep|scheduledTimer|asyncAfter|DispatchSourceTimer' inside Sources/QalmAutopilot/Orchestrator
+    'Task\.sleep|scheduledTimer|asyncAfter|DispatchSourceTimer|\.timer\(' inside Sources/QalmAutopilot/Orchestrator
 
   # Eval targets (PRD 10.1). Sources/QalmAutopilotTestKit (fakes, cassettes, runner) and
   # Sources/qalm-eval are test and eval only: nothing else may import the kit or the tools' test
@@ -288,6 +289,7 @@ for tok in 'try await Task.sleep(for: d)' 'Timer.scheduledTimer(withTimeInterval
            'DispatchQueue.main.asyncAfter(deadline: t) {}' 'let t: DispatchSourceTimer = s'; do
   expect_fail "I9b:$tok" Sources/QalmAutopilot/Orchestrator/Planted.swift "$tok"
 done
+expect_fail "I9b env.timer" Sources/QalmAutopilot/Orchestrator/Planted.swift 'try await env.timer(.seconds(1))'
 expect_pass "I9b sleep allowed outside Orchestrator" Sources/QalmAutopilot/Planted.swift 'try await Task.sleep(for: d)'
 # Eval targets
 expect_fail "test kit imported by the app" Sources/qalm/Planted.swift 'import QalmAutopilotTestKit'

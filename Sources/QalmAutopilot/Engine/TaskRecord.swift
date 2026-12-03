@@ -96,9 +96,7 @@ import QalmCore
     /// The app the task was typed in front of (from `submit(instruction:originApp:)`).
     var originApp: AutopilotTaskOrigin?
     var reactivatedOnce = false
-
-    // Phase 4a (AutopilotEngine+Parallel.swift): the step's leases, waiting for a slot since, a steer
-    // not yet applied, the 120 s lease yield of a question, and a hand-back during a call's preparation.
+    // Phase 4a (AutopilotEngine+Parallel.swift): leases, slot wait, steer, question yield, hand-back.
     var stepKeys: [ResourceKey: LeaseMode] = [:]
     var slotSince: Date?
     var steerText: String?

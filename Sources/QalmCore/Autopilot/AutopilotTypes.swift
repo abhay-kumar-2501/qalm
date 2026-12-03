@@ -584,8 +584,7 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
     /// The autonomy level this task runs at (PRD 8.1): the plan card's override, else the global
     /// setting. Nil until the engine sets it.
     public var autonomy: AutonomyLevel?
-    // Phase 4a: why a `waiting` task holds, in words ("Mail", "battery under 20%"); its place in
-    // the queue (1-based); the one task the Island shows first.
+    // Phase 4a: a `waiting` task's reason in words ("Mail"), its 1-based queue place, shown first.
     public var holdDetail: String? = nil
     public var queuePosition: Int? = nil
     public var foreground: Bool = false
@@ -684,8 +683,7 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
     func revokeGrant(id: String)
     /// Overrides the autonomy level of one task (the plan card). Default: no-op.
     func setAutonomy(_ level: AutonomyLevel, for id: TaskID)
-    /// Phase 4a: the user's new words for one task; it re-plans from its verified steps at the next
-    /// action boundary. Default: no-op.
+    /// Phase 4a: the user's new words for one task, re-planned at the next action boundary. Default: no-op.
     func steer(_ id: TaskID, text: String)
 }
 

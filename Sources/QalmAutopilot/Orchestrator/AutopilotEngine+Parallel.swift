@@ -1,15 +1,11 @@
 import Foundation
 import QalmCore
 
-/// Several tasks at once (Phase 4 §4.1–4.7). A task waits while holding leases only for `ax` or
-/// `pasteboard` (last in key order, held for one call), so leases cannot deadlock; a parked wait
-/// resumes with true on a grant, false on Stop or Pause.
+/// Several tasks at once (§4.1–4.7); only `ax`/`pasteboard` (last in key order) are awaited while holding.
 extension AutopilotEngine {
     static let handBackNote = "Operator note: another task used %@ in the meantime; re-read before acting."
-
     var maxSlots: Int { env.settings.get(.autopilotParallelMaxTasks).clamped(to: AutopilotSettingRanges.parallelTasks) }
-    var slots: Int { min(maxSlots, max(1, env.governor?.limit?.slots ?? maxSlots)) }  // never 0: the last task runs
-
+    var slots: Int { min(maxSlots, env.governor?.limit?.slots ?? maxSlots) }
     /// Starts planning (up to 3; with one slot only when idle, as before), then grants free slots.
     func pump() {
         guard records.contains(where: { !$0.state.isFinished }) else { return uninstallLifecycle() }
@@ -30,7 +26,6 @@ extension AutopilotEngine {
             parked.removeValue(forKey: id)?.resume(returning: true)
         }
     }
-
     func takeSlot(_ r: TaskRecord, hold: AutopilotHoldReason = .resourceBusy, detail: String = "a free slot") async -> Bool {
         while !r.stopped {
             await holdIfPaused(r)
@@ -40,22 +35,24 @@ extension AutopilotEngine {
                 if r.state != .running { setActive(r) }
                 return !r.stopped
             }
-            await park(r, hold, detail)
+            let limit = slots == 0 ? env.governor?.limit : nil  // critical: say why, not "a free slot"
+            await park(r, limit?.reason ?? hold, limit?.detail ?? detail)
         }
         return false
     }
-
-    /// Before a step: over the slots, the excess (unattended, then newest) waits; then the step's leases.
+    /// Before a step: the excess (unattended, newest, never paused) waits; at 0 slots all but API steps.
     func enterStep(_ r: TaskRecord, _ index: Int) async -> Bool {
-        let newest = records.filter { slotted.contains($0.id) }.reversed()
+        let step = r.planned[index].step
+        let newest = records.filter { slotted.contains($0.id) && !$0.pauseRequested }.reversed()
         let order = newest.filter { $0.submission.entry == .job } + newest.filter { $0.submission.entry != .job }
-        if order.prefix(max(0, slotted.count - slots)).contains(where: { $0 === r }) {
+        if slots == 0 ? step.tier != .directAPI : order.prefix(max(0, order.count - slots)).contains(where: { $0 === r }) {
             let limit = env.governor?.limit
             slotted.remove(r.id)
             r.log.write("governor_hold", ["detail": .string(limit?.detail ?? "fewer slots")])
             guard await takeSlot(r, hold: limit?.reason ?? .resourceBusy, detail: limit?.detail ?? "a free slot") else { return false }
         }
-        let step = r.planned[index].step
+        if let front = env.frontmostApp(), !records.contains(where: { !$0.state.isFinished && $0.plan?.scope.apps.contains(front) == true }),
+           !locks.held.values.contains(where: { $0[.app(front)] != nil }) { r.userApp = front }  // never an app a task drives
         let mode: LeaseMode = step.effect == .read ? .shared : .exclusive
         var keys: [ResourceKey: LeaseMode] = [:]
         if let app = step.app { keys[.app(app)] = mode }
@@ -64,7 +61,6 @@ extension AutopilotEngine {
         r.stepKeys = keys
         return await acquire(r, keys)
     }
-
     /// The paths a changing step's post-condition names: the files and folders it writes.
     static func writePaths(_ condition: Postcondition?) -> [String] {
         switch condition {
@@ -74,7 +70,11 @@ extension AutopilotEngine {
         default: []
         }
     }
-
+    /// Each path (overlap covers ancestors), its parent only for create/delete/rename; never `/` or `~`.
+    static func pathKeys(_ urls: [URL], structural: Bool, home: String = NSHomeDirectory()) -> [String] {
+        urls.flatMap { u in [u.path] + (structural && u.deletingLastPathComponent().path.count > home.count ? [u.deletingLastPathComponent().path] : []) }
+            .filter { !home.hasPrefix($0) }
+    }
     /// Takes `wants` all at once, waiting (holding nothing) while busy.
     func acquire(_ r: TaskRecord, _ wants: [ResourceKey: LeaseMode]) async -> Bool {
         while !r.stopped {
@@ -110,7 +110,6 @@ extension AutopilotEngine {
         parked.removeValue(forKey: r.id)?.resume(returning: false)
         for id in locks.cancel(r.id) { parked.removeValue(forKey: id)?.resume(returning: true) }
     }
-
     /// Pause, a long question, Stop: the leases go back. Returns the grant count when it held any.
     @discardableResult func yieldLeases(_ r: TaskRecord) -> Int? {
         unpark(r)
@@ -118,7 +117,6 @@ extension AutopilotEngine {
         releaseLeases(r)
         return mark
     }
-
     /// Takes the step's leases back; true (and a re-read note) if another task took one meanwhile.
     func retakeLeases(_ r: TaskRecord, since mark: Int) async -> Bool {
         let before = locks.grantedToOthers(overlapping: r.stepKeys.keys, since: mark, except: r.id)
@@ -132,17 +130,6 @@ extension AutopilotEngine {
         }
         return true
     }
-
-    /// A question open 120 s gives the step's leases back; the answer takes them again.
-    func armLeaseYield(_ r: TaskRecord) {
-        guard locks.held[r.id] != nil else { return }
-        let timer = env.timer
-        r.askTimer = Task { @MainActor [weak self] in
-            guard (try? await timer(.seconds(120))) != nil, let self, r.waiter != nil else { return }
-            r.yieldMark = self.yieldLeases(r)
-        }
-    }
-
     func leave(_ r: TaskRecord) {
         slotted.remove(r.id)
         r.slotSince = nil
@@ -152,8 +139,7 @@ extension AutopilotEngine {
     enum CallLease { case held(Set<ResourceKey>), halt, notRun(String) }
     func stepNames(_ r: TaskRecord) -> String { r.stepKeys.keys.sorted().map(describe).joined(separator: ", ") }
     func handBackNotRun(_ r: TaskRecord) -> String { "Not run: another task used \(stepNames(r)) in the meantime. Re-read first." }
-    /// Waits for `ax`/`pasteboard` keeping the step's leases; a busy undeclared app (or a write under a
-    /// shared lease) is never awaited while holding: all goes back, the task queues, the call doesn't run.
+    /// Waits for `ax`/`pasteboard` holding the step's leases; any other busy key: all goes back, call not run.
     func takeCallLeases(_ r: TaskRecord, _ ready: ReadyCall) async -> CallLease {
         guard !ready.simulate else { return .held([]) }
         var call: [ResourceKey: LeaseMode] = [:]
@@ -166,9 +152,12 @@ extension AutopilotEngine {
         }
         if r.stopped { return .halt }
         let mode: LeaseMode = ready.effect == .read ? .shared : .exclusive
+        let structural = mode == .exclusive && ["move", "rename", "create", "trash", "delete", "copy"].contains(where: ready.call.name.contains)
+        let paths = Self.pathKeys(inspector.paths(input: ready.input), structural: structural)
         var apps: [ResourceKey: LeaseMode] = [:]
-        for app in ready.apps.map({ ResourceKey.app($0) }) where r.stepKeys[app] == nil || (mode == .exclusive && r.stepKeys[app] == .shared) {
-            apps[app] = mode
+        for key in ready.apps.map({ ResourceKey.app($0) }) + paths.map({ .folder($0) })
+        where r.stepKeys[key] == nil || (mode == .exclusive && r.stepKeys[key] == .shared) {
+            apps[key] = mode
         }
         let extra = Set(apps.keys).subtracting(r.stepKeys.keys)
         defer { for key in apps.keys where r.stepKeys[key] != nil { r.stepKeys[key] = .exclusive } }
@@ -180,7 +169,6 @@ extension AutopilotEngine {
         releaseLeases(r, keys: extra)
         return .notRun("Not run: \(names) was in use by another task. " + String(format: Self.handBackNote, names) + " Then call again.")
     }
-
     public func steer(_ id: TaskID, text: String) {
         guard let r = record(id), !r.state.isFinished, !text.isEmpty else { return }
         foremost = id
@@ -194,7 +182,6 @@ extension AutopilotEngine {
         }
         publish()
     }
-
     /// At an action boundary: re-plans from the verified steps with the user's revision (`replan`).
     func applySteer(_ r: TaskRecord, _ convo: StepConversation) async -> StepConversation.End? {
         guard let text = r.steerText else { return nil }
@@ -209,10 +196,14 @@ extension AutopilotEngine {
         case .kept, .failed:
             r.snapshot.instruction = before
             r.log.write("steer_not_applied")
-            return nil
+            let ask = AutopilotPendingRequest(reason: .question, prompt: "Start this as a new task instead?", details: [text],
+                                              choices: ["Start as a new task", "Discard"])
+            if Self.isYes(await waitForUser(r, ask, state: .awaitingUser(.question)), yes: "Start as a new task"), !r.stopped {
+                _ = submit(AutopilotSubmission(instruction: text))
+            }
+            return r.stopped ? .halt : nil
         }
     }
-
     /// One synchronous pass with no file I/O; logs and checkpoints follow in `drainStops`.
     public func stopAll() {
         let started = env.now()
@@ -235,7 +226,6 @@ extension AutopilotEngine {
         pendingStops += live.map { ($0, ms) }
         Task { @MainActor in drainStops() }
     }
-
     /// The deferred half of Stop all; also run first by `interruptAll`, so a quit cannot skip it.
     func drainStops() {
         let list = pendingStops
@@ -249,7 +239,6 @@ extension AutopilotEngine {
         publishHeld = false
         publish()
     }
-
     /// Queue positions; foreground: the one asking, else the last started or steered, else the oldest.
     func decorate(_ list: [AutopilotTaskSnapshot]) -> [AutopilotTaskSnapshot] {
         let order = records.filter { $0.state == .queued || $0.slotSince != nil }.map(\.id)

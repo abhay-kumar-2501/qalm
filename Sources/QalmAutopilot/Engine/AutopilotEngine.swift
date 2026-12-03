@@ -346,11 +346,22 @@ import QalmCore
         return answer
     }
 
-    /// Holds while a pause is requested, without leases (Phase 4a). True when another task may have
-    /// used the step's app meanwhile.
+    /// A question open 120 s gives the step's leases back (Phase 4a); the answer takes them again.
+    func armLeaseYield(_ r: TaskRecord) {
+        guard locks.held[r.id] != nil else { return }
+        let timer = env.timer
+        r.askTimer = Task { @MainActor [weak self] in
+            guard (try? await timer(.seconds(120))) != nil, let self, r.waiter != nil else { return }
+            r.yieldMark = self.yieldLeases(r)
+        }
+    }
+
+    /// Holds while paused, without leases or slot (Phase 4a); true if another task used them meanwhile.
     @discardableResult func holdIfPaused(_ r: TaskRecord) async -> Bool {
         guard r.pauseRequested && !r.stopped else { return false }
         let mark = yieldLeases(r)
+        let hadSlot = slotted.remove(r.id) != nil
+        if hadSlot { pump() }
         while r.pauseRequested && !r.stopped {
             stopActiveClock(r)
             if r.state != .paused { setState(r, .paused) }
@@ -358,6 +369,7 @@ import QalmCore
                 if !r.pauseRequested || r.stopped { c.resume() } else { r.pauseWaiter = c }
             }
         }
+        if hadSlot, !(await takeSlot(r)) { return false }
         guard let mark else { return false }
         return await retakeLeases(r, since: mark)
     }

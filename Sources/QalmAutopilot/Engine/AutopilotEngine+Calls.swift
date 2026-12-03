@@ -55,7 +55,7 @@ extension AutopilotEngine {
         case .ready(let ready):
             // PRD 4.9: the write-ahead record of the changing call in flight.
             let changing = ready.effect >= .localReversible
-            let leased: Set<ResourceKey>
+            var leased: Set<ResourceKey>
             switch await takeCallLeases(r, ready) {
             case .halt: return .halt
             case .notRun(let text): return .error(text)
@@ -70,8 +70,14 @@ extension AutopilotEngine {
                   FailureClassifier.mayRetry(ready.tool, effect: ready.effect) {
                 r.log.write("retry", ["class": .string(FailureClass.transient.rawValue), "tool": .string(call.name),
                                       "error": .string(AuditLog.truncated(result.output.content)), "attempt": .int(Int64(attempt + 1))])
+                releaseLeases(r, keys: leased)  // call leases are not held through the back-off
                 do { try await env.sleep(FailureClassifier.backoff[attempt]) } catch { return .halt }
                 if r.stopped { return .halt }
+                switch await takeCallLeases(r, ready) {
+                case .halt: return .halt
+                case .notRun(let text): return .error(text)
+                case .held(let keys): leased = keys
+                }
                 attempt += 1
                 result = await executeCall(ready, r)
             }
