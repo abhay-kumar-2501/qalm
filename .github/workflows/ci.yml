@@ -4,6 +4,12 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      clean:
+        description: Clean build with no cache (use for the final pre-merge run)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,41 +25,27 @@ jobs:
     # label list (e.g. ["self-hosted","qalm-mac"]) to use a self-hosted Mac instead.
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"macos-26"') }}
     timeout-minutes: 45
+    env:
+      # Every step builds in the workspace's .build (a real folder, or on self-hosted incremental runs a
+      # link to this branch's own cache). Never ~/Library/Caches/qalm-build*: local sessions build there.
+      QALM_SCRATCH: ${{ github.workspace }}/.build
+      # CI signs ad hoc: the local signing identity needs keychain access and would prompt or hang on the runner.
+      QALM_SIGN_IDENTITY: "-"
     steps:
       - uses: actions/checkout@v4
 
-      - name: Persistent .build (self-hosted PRs)
-        # Pull requests on the self-hosted runner build incrementally: .build is a symlink to a cache
-        # outside the workspace, so checkout's git clean removes only the link. Pushes to main and
-        # GitHub-hosted runs skip this and still do a clean full build.
-        if: runner.environment == 'self-hosted' && github.event_name == 'pull_request'
+      - name: Build folder (self-hosted)
+        # Pull requests (and manual runs on a branch other than main) build incrementally in a cache of
+        # their own branch, ~/.qalm-ci/spm/<branch-slug>; .build links to it, so checkout's git clean
+        # removes only the link. Pushes to main, manual runs on main and manual runs with clean: true
+        # do a clean full build in a fresh workspace .build. See scripts/ci-cache.sh.
+        id: cache
+        if: runner.environment == 'self-hosted'
         shell: bash
-        run: |
-          set -euo pipefail
-          cache="$HOME/.qalm-ci/spm-build"
-          stamp="$HOME/.qalm-ci/spm-build.stamp"
-          max_kb=$((8 * 1024 * 1024))
-          mkdir -p "$HOME/.qalm-ci"
-          key="$( { cat Package.swift
-                    if [ -f Package.resolved ]; then cat Package.resolved; fi
-                    swift --version 2>&1
-                    sw_vers -productVersion; } | shasum -a 256 | cut -d' ' -f1)"
-          if [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$key" ]; then
-            echo "Cache key changed or missing: wiping $cache"
-            rm -rf "$cache"
-          fi
-          if [ -d "$cache" ]; then
-            size_kb="$(du -sk "$cache" | cut -f1)"
-            if [ "$size_kb" -gt "$max_kb" ]; then
-              echo "Cache is ${size_kb} KB (over 8 GB): wiping $cache"
-              rm -rf "$cache"
-            fi
-          fi
-          mkdir -p "$cache"
-          printf '%s\n' "$key" > "$stamp"
-          rm -rf .build
-          ln -sfn "$cache" .build
-          echo "Using incremental build cache (key $key)"
+        env:
+          QALM_CI_USE_CACHE: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.clean && github.ref != 'refs/heads/main')) && 'true' || 'false' }}
+          QALM_CI_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: scripts/ci-cache.sh prepare
 
       - name: Toolchain
         run: |
@@ -62,7 +54,7 @@ jobs:
           swift --version
 
       - name: Cache .build
-        if: runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted' && !inputs.clean
         uses: actions/cache@v4
         with:
           path: .build
@@ -74,13 +66,36 @@ jobs:
       - name: Isolation rules self-test
         run: scripts/check-isolation.sh --self-test
 
+      # On a cached run a failure here is not final: the clean retry below decides.
       - name: Build (release, warnings as errors)
+        id: build
+        continue-on-error: ${{ steps.cache.outputs.mode == 'cache' }}
         run: swift build -c release --arch arm64 -Xswiftc -warnings-as-errors
 
       - name: Test
-        env:
-          QALM_SCRATCH: .build
+        id: test
+        if: steps.build.outcome == 'success'
+        continue-on-error: ${{ steps.cache.outputs.mode == 'cache' }}
         run: scripts/test.sh
+
+      - name: Clean retry (cached build or test failed)
+        # Stale incremental state must never turn a run red: wipe this branch's cache and run the build
+        # and the tests once more from nothing. Only this result counts.
+        if: ${{ !cancelled() && steps.cache.outputs.mode == 'cache' && (steps.build.outcome == 'failure' || steps.test.outcome == 'failure') }}
+        shell: bash
+        env:
+          QALM_CI_CACHE_DIR: ${{ steps.cache.outputs.dir }}
+        run: |
+          set -euo pipefail
+          msg="Build: ${{ steps.build.outcome }}, test: ${{ steps.test.outcome }} with the incremental cache. Wiped it; CLEAN RETRY (build + test from nothing)."
+          echo "::warning title=Clean retry::$msg"
+          echo "### Clean retry" >> "$GITHUB_STEP_SUMMARY"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          scripts/ci-cache.sh wipe
+          swift build -c release --arch arm64 -Xswiftc -warnings-as-errors
+          scripts/test.sh
+          echo "::notice title=Clean retry passed::The cached failure came from stale build state; the clean build and tests pass."
+          echo "Clean retry passed." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build app bundle
         run: scripts/build-app.sh
@@ -96,3 +111,13 @@ jobs:
           path: build/qalm.app.zip
           retention-days: 14
           if-no-files-found: error
+
+      - name: Release cache
+        # Clears the dirty marker set by prepare. A cancelled or timed-out run (a build killed midway can
+        # leave SwiftPM's incremental state inconsistent) skips this, so the next run on this branch
+        # starts from a clean cache. A red run that finished normally keeps its (clean-retried) cache.
+        if: ${{ !cancelled() && steps.cache.outputs.mode == 'cache' }}
+        shell: bash
+        env:
+          QALM_CI_CACHE_DIR: ${{ steps.cache.outputs.dir }}
+        run: scripts/ci-cache.sh release
