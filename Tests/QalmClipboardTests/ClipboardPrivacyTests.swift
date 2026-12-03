@@ -154,7 +154,7 @@ private enum Secrets {
         let disk = diskContents(directory)
         #expect(!disk.contains(Secrets.github) && !disk.contains(Secrets.anthropic))
         let index = try JSONDecoder().decode(LegacyIndex.self, from: Data(contentsOf: directory.appendingPathComponent("index.json")))
-        #expect(index.version == 2)
+        #expect(index.version == 3)   // rewritten in the current format (3 since extra types)
     }
 
     private struct LegacyIndex: Codable {
