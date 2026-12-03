@@ -8,7 +8,11 @@ struct SettingsRoot: View {
     let permissions: PermissionsModel
     let shortcuts: ShortcutsModel
     let loginItem: LoginItemModel
-    let featureViews: [FeatureID: AnyView]
+    let switches: FeatureSwitchWatcher
+    /// Builds each feature pane once per switch flip.
+    let paneHost: FeaturePaneHost<AnyView>
+    /// Features that have a settings pane (known when the window opens).
+    let paneFeatures: Set<FeatureID>
 
     static let size = CGSize(width: 820, height: 580)
 
@@ -26,7 +30,7 @@ struct SettingsRoot: View {
     /// (for example Island & Menu Bar, Time) appears as soon as its module returns a view.
     private var panes: [SettingsTab] {
         var list: [SettingsTab] = [.general, .shortcuts, .claude]
-        for id in Self.featureOrder where featureViews[id] != nil || id == .telemetry {
+        for id in Self.featureOrder where paneFeatures.contains(id) || id == .telemetry {
             list.append(.feature(id))
         }
         list.append(.about)
@@ -55,20 +59,142 @@ struct SettingsRoot: View {
 
     @ViewBuilder private func detail(_ pane: SettingsTab) -> some View {
         switch pane {
-        case .general: GeneralPane(env: env, permissions: permissions, loginItem: loginItem)
+        case .general: GeneralPane(env: env, permissions: permissions, loginItem: loginItem, switches: switches)
         case .shortcuts: ShortcutsPane(env: env, model: shortcuts)
-        case .claude: ClaudePane(env: env, permissions: permissions, featureView: featureViews[.claude])
-        case .about: AboutPane(dataDirectory: env.context.settingsDirectory)
-        default:
-            if let id = pane.feature, let view = featureViews[id] {
-                if Self.v1Features.contains(id) {
-                    Form { view }.formStyle(.grouped)
-                } else {
-                    view
-                }
-            } else {
-                FeaturePlaceholderPane(env: env, feature: pane.feature)
+        case .claude:
+            FeaturePaneFrame(id: .claude, env: env, switches: switches) {
+                ClaudePane(env: env, permissions: permissions, featureView: paneHost.pane(for: .claude))
             }
+        case .about: AboutPane(env: env)
+        default:
+            if let id = pane.feature {
+                FeaturePaneFrame(id: id, env: env, switches: switches) {
+                    if let view = paneHost.pane(for: id) {
+                        if Self.v1Features.contains(id) {
+                            Form { view }.formStyle(.grouped)
+                        } else {
+                            view
+                        }
+                    } else {
+                        Form { Text("This feature has no other settings yet.").foregroundStyle(.secondary) }
+                            .formStyle(.grouped)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The pane a feature builds now. Built per selection (and again after its switch flips),
+    /// never kept from an earlier moment. Several modules can share one ID (Autopilot); the last view wins.
+    static func featureView(_ id: FeatureID, env: ShellEnvironment) -> AnyView? {
+        for feature in env.features.reversed() where type(of: feature).id == id {
+            if let view = feature.makeSettingsView() { return view }
+        }
+        return nil
+    }
+}
+
+/// Every feature pane: the "Use <feature>" switch on top, then the pane, rebuilt when the switch flips.
+struct FeaturePaneFrame<Content: View>: View {
+    let id: FeatureID
+    let env: ShellEnvironment
+    let switches: FeatureSwitchWatcher
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            FeatureSwitchRow(id: id, title: "Use \(id.plainName)", env: env, switches: switches)
+                .padding(.horizontal, 20).padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Divider()
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .id(switches.revision(id))
+        }
+    }
+}
+
+/// One feature's on/off switch with a one-line description and a note on what it needs. Used in
+/// General and at the top of each pane. Switching Claude off while a chat is open asks first.
+struct FeatureSwitchRow: View {
+    let id: FeatureID
+    let title: String
+    let env: ShellEnvironment
+    let switches: FeatureSwitchWatcher
+    @State private var on: Bool
+    @State private var confirmOff = false
+
+    init(id: FeatureID, title: String, env: ShellEnvironment, switches: FeatureSwitchWatcher) {
+        self.id = id
+        self.title = title
+        self.env = env
+        self.switches = switches
+        _on = State(initialValue: env.context.settings.get(.featureEnabled(id)))
+    }
+
+    private var settings: any SettingsStoring { env.context.settings }
+
+    private var unsavedWork: String? {
+        (env.features.first { type(of: $0).id == id } as? HasUnsavedWork)?.unsavedWorkDescription
+    }
+
+    private var dependencyNote: String? {
+        if id == .sensors { return "Turning this off blanks Mac Stats, the Trackpad Scale and the Island." }
+        guard id.needsSensors else { return nil }
+        return settings.get(.featureEnabled(.sensors))
+            ? "Needs Sensors."
+            : "Needs Sensors, which is switched off, so this has nothing to show."
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle(title, isOn: Binding(get: { on }, set: { new in
+                if !new, unsavedWork != nil { confirmOff = true } else { apply(new) }
+            }))
+            Text(id.summary).font(.caption).foregroundStyle(.secondary)
+            if let dependencyNote {
+                Text(dependencyNote).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .onChange(of: switches.revision(id)) { _, _ in on = settings.get(.featureEnabled(id)) }
+        .onChange(of: switches.revision(.sensors)) { _, _ in }
+        .confirmationDialog("Switch off \(id.plainName)?", isPresented: $confirmOff) {
+            Button("Switch Off", role: .destructive) { apply(false) }
+            Button("Keep On", role: .cancel) {}
+        } message: {
+            Text(unsavedWork ?? "")
+        }
+    }
+
+    private func apply(_ value: Bool) {
+        on = value
+        settings.set(.featureEnabled(id), value)
+    }
+}
+
+extension FeatureID {
+    /// The name Settings shows (the setting keys never change); same as `displayName`.
+    var plainName: String { displayName }
+
+    /// Needs the Sensors feature to have anything to show.
+    var needsSensors: Bool { self == .island || self == .telemetry || self == .scale }
+
+    /// One plain line on what the feature does.
+    var summary: String {
+        switch self {
+        case .launcher: "A command bar to open apps and files and get quick answers."
+        case .claude: "Chat with Claude and ask it about text you select."
+        case .windows: "Snap and switch windows from the keyboard."
+        case .clipboard: "Remembers what you copy so you can find it again."
+        case .island: "Timers and now playing around the notch, and a few live values in the menu bar."
+        case .telemetry: "A live dashboard of your Mac: battery, power, temperatures, memory and more."
+        case .scale: "Weigh small things on the trackpad."
+        case .capture: "Keep snippets and read text from anywhere on the screen."
+        case .control: "Quick commands such as lock, sleep, keep awake and volume."
+        case .time: "Timers and countdowns."
+        case .autopilot: "Lets Claude carry out longer tasks on your Mac, with your approval."
+        case .automations: "Rules that do something when an event happens on your Mac."
+        case .sensors: "Reads your Mac's battery, power and temperature for the features that show them."
         }
     }
 }
@@ -82,7 +208,7 @@ extension SettingsPane {
         case .general: "General"
         case .shortcuts: "Shortcuts"
         case .about: "About"
-        default: feature?.displayName ?? rawValue.capitalized
+        default: feature?.plainName ?? rawValue.capitalized
         }
     }
 
@@ -96,28 +222,16 @@ extension SettingsPane {
     }
 }
 
-/// A feature pane whose view has not arrived yet (the feature returns no Settings view): its switch.
-struct FeaturePlaceholderPane: View {
-    let env: ShellEnvironment
-    let feature: FeatureID?
-
-    var body: some View {
-        Form {
-            if let feature {
-                Section(feature.displayName) {
-                    SettingToggle(title: "Use \(feature.displayName)", key: .featureEnabled(feature), settings: env.context.settings)
-                    Text("This feature has no other settings yet.").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-        }
-        .formStyle(.grouped)
-    }
+extension GeneralPane {
+    /// Every use, in plain words (also on the Claude pane).
+    static let screenRecordingDetail = "Used to send a screenshot to Claude, show window previews, and read text from the screen. macOS applies a new grant after qalm restarts."
 }
 
 struct GeneralPane: View {
     let env: ShellEnvironment
     let permissions: PermissionsModel
     let loginItem: LoginItemModel
+    let switches: FeatureSwitchWatcher
 
     var body: some View {
         Form {
@@ -130,7 +244,7 @@ struct GeneralPane: View {
             }
             Section("Features") {
                 ForEach(FeatureID.allCases, id: \.self) { id in
-                    SettingToggle(title: id.displayName, key: .featureEnabled(id), settings: env.context.settings)
+                    FeatureSwitchRow(id: id, title: id.plainName, env: env, switches: switches)
                 }
                 Text("Switching a feature off releases its shortcuts and stops its work straight away.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -139,15 +253,15 @@ struct GeneralPane: View {
                 PermissionRow(title: "Accessibility",
                               detail: "Needed for window snapping, the window switcher, pasting and selected-text actions.",
                               granted: permissions.accessibility,
-                              grant: { permissions.request(.accessibility) },
-                              openSettings: { permissions.openSettings(.accessibility) })
+                              grant: { permissions.request(.accessibility) })
                 PermissionRow(title: "Screen Recording",
-                              detail: "Only for sending a screenshot to Claude. macOS may ask you to reopen qalm after granting it.",
+                              detail: Self.screenRecordingDetail,
                               granted: permissions.screenRecording,
                               optional: true,
+                              needsRelaunch: permissions.screenRecordingAsked,
                               grant: { permissions.request(.screenRecording) },
-                              openSettings: { permissions.openSettings(.screenRecording) })
-                Button("Show Setup Guide…") { env.showOnboarding(.welcome) }
+                              relaunch: { permissions.quitAndReopen() })
+                Button("Show Setup Guide…") { env.showOnboarding(OnboardingProgress.resumeStep(env.context.settings)) }
             }
         }
         .formStyle(.grouped)
@@ -159,27 +273,39 @@ struct ShortcutsPane: View {
     @Bindable var model: ShortcutsModel
     @State private var pendingPreset: HotkeyPreset?
 
+    /// Only people who upgraded from an earlier version have an old set to go back to.
+    private var offersOldShortcuts: Bool { env.context.settings.get(.hotkeyBindingsV1Backup) != nil }
+
     var body: some View {
         Form {
             Section {
                 HStack {
-                    Menu("Preset") {
-                        ForEach(HotkeyPreset.allCases) { preset in
-                            Button(preset.title) { pendingPreset = preset }
+                    if offersOldShortcuts {
+                        Menu("Default shortcuts") {
+                            ForEach(HotkeyPreset.allCases) { preset in
+                                Button(preset == .v2 ? "Current defaults" : "Old shortcuts (from before)") {
+                                    pendingPreset = preset
+                                }
+                            }
                         }
+                        .fixedSize()
+                        .disabled(env.center == nil)
+                    } else {
+                        Button("Reset All to Default Shortcuts") { pendingPreset = .v2 }
+                            .disabled(env.center == nil)
                     }
-                    .fixedSize()
-                    .disabled(env.center == nil)
                     Spacer()
                     Button("Show Cheat Sheet") { env.showCheatSheet() }
                 }
-                Text("A preset replaces every shortcut you changed. \(HotkeyPreset.v2.title) puts every action on its default; \(HotkeyPreset.v1Legacy.title) brings back the v1 keys, so ⌃⌥D stays First Third and the telemetry dashboard has no shortcut.")
+                Text(offersOldShortcuts
+                     ? "This replaces every shortcut you changed. \"Current defaults\" puts every action on its standard key; \"Old shortcuts\" brings back the keys from before, so ⌃⌥D stays First Third and the Mac Stats dashboard has no shortcut."
+                     : "This puts every shortcut you changed back on its standard key.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             ForEach(FeatureID.allCases, id: \.self) { feature in
                 let rows = model.rows(for: feature)
                 if !rows.isEmpty {
-                    Section(feature.displayName) {
+                    Section(feature.plainName) {
                         ForEach(rows) { row in
                             ShortcutRow(row: row, model: model, settings: env.context.settings)
                         }
@@ -190,14 +316,14 @@ struct ShortcutsPane: View {
                 ExclusionList(settings: env.context.settings)
             }
             Section {
-                Text("Click a shortcut, then press the new combination. Delete clears it, Esc cancels. qalm refuses shortcuts macOS or another qalm shortcut already uses, and keeps the old one. \"Pass through\" releases one shortcut to the apps you pick, so their own key keeps working there; excluded apps get every shortcut back.")
+                Text("Click a shortcut, then press the new combination. Delete clears it, Esc cancels. qalm refuses shortcuts macOS or another qalm shortcut already uses, and keeps the old one. \"Let these apps keep this shortcut\" (the arrow button) releases one shortcut to the apps you pick, so their own key keeps working there; excluded apps get every shortcut back.")
                     .font(.caption).foregroundStyle(.secondary)
                 Text("In Excel, ⌃⌥Return is also a secondary key for a new line in a cell. Excel's own ⌥Return keeps doing that, so maximize is not passed through in Excel by default.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .confirmationDialog(pendingPreset.map { "Use the \($0.title) preset?" } ?? "",
+        .confirmationDialog(pendingPreset.map { $0 == .v2 ? "Reset to the default shortcuts?" : "Go back to the old shortcuts?" } ?? "",
                             isPresented: Binding(get: { pendingPreset != nil }, set: { if !$0 { pendingPreset = nil } }),
                             presenting: pendingPreset) { preset in
             Button("Replace My Shortcuts", role: .destructive) {
@@ -207,8 +333,8 @@ struct ShortcutsPane: View {
             Button("Cancel", role: .cancel) {}
         } message: { preset in
             Text(preset == .v1Legacy
-                 ? "Every shortcut you changed is replaced by the v1 layout. ⌃⌥D becomes First Third again, so the telemetry dashboard has no shortcut."
-                 : "Every shortcut you changed goes back to its qalm v2 default.")
+                 ? "Every shortcut you changed is replaced by the old set. ⌃⌥D becomes First Third again, so the Mac Stats dashboard has no shortcut."
+                 : "Every shortcut you changed goes back to its standard key.")
         }
     }
 }
@@ -218,6 +344,7 @@ struct ClaudePane: View {
     let permissions: PermissionsModel
     let featureView: AnyView?
     @State private var model: String
+    @State private var keyModel: APIKeyDraftModel
 
     /// The chat models, from `ClaudeModel.chatModels` (no model id literals here).
     private static let models: [(name: String, id: String)] = ClaudeModel.chatModels.map { ($0.settingsTitle, $0.rawValue) }
@@ -227,12 +354,27 @@ struct ClaudePane: View {
         self.permissions = permissions
         self.featureView = featureView
         _model = State(initialValue: env.context.settings.get(.claudeModel))
+        _keyModel = State(initialValue: APIKeyDraftModel(secrets: env.context.secrets))
     }
 
     var body: some View {
         Form {
             Section("API key") {
-                APIKeyField(secrets: env.context.secrets)
+                APIKeyField(model: keyModel)
+            }
+            Section("Permissions") {
+                PermissionRow(title: "Screen Recording",
+                              detail: "Lets you send a screenshot with a message. macOS applies a new grant after qalm restarts.",
+                              granted: permissions.screenRecording,
+                              optional: true,
+                              needsRelaunch: permissions.screenRecordingAsked,
+                              grant: { permissions.request(.screenRecording) },
+                              relaunch: { permissions.quitAndReopen() })
+                PermissionRow(title: "Accessibility",
+                              detail: "Lets Claude read the text you select. Chat works without it.",
+                              granted: permissions.accessibility,
+                              optional: true,
+                              grant: { permissions.request(.accessibility) })
             }
             Section("Model") {
                 Picker("Default model", selection: Binding(get: { model }, set: { newValue in
@@ -259,7 +401,11 @@ struct ClaudePane: View {
 }
 
 struct AboutPane: View {
-    let dataDirectory: URL
+    let env: ShellEnvironment
+    @State private var confirmReset = false
+    @State private var confirmRemove = false
+
+    private var dataDirectory: URL { env.context.settingsDirectory }
 
     private var version: String {
         let info = Bundle.main.infoDictionary
@@ -275,23 +421,38 @@ struct AboutPane: View {
             }
             Section("Where qalm keeps things") {
                 LabeledContent("Settings and history", value: "~/Library/Application Support/qalm/")
-                LabeledContent("API key", value: "Login Keychain, service dev.qalm.qalm")
+                LabeledContent("API key", value: "Your Mac's Keychain")
                 Button("Reveal Data Folder") { Self.revealDataFolder(dataDirectory) }
             }
-            Section("Complete removal") {
-                Text("""
-                1. Quit qalm and turn off Open at login (General tab).
-                2. Delete qalm.app.
-                3. Delete the Keychain item: security delete-generic-password -s dev.qalm.qalm
-                4. Delete the folder ~/Library/Application Support/qalm
-                5. Optional: tccutil reset All dev.qalm.qalm to clear the permission entries.
-                """)
-                .font(.callout)
-                .textSelection(.enabled)
+            Section("Start over or remove") {
+                Button("Reset All Settings…") { confirmReset = true }
+                Text("Puts options, shortcuts and switches back to their defaults. Kept: your API key, clipboard history and its privacy choices, quicklinks, calculator history, recent emoji and colours, timers, and scale calibration.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Remove All qalm Data…", role: .destructive) { confirmRemove = true }
+                Text("Deletes qalm's settings, history and saved API key from this Mac, then quits qalm. To fully uninstall, also drag qalm to the Trash.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
+        .confirmationDialog("Reset all settings?", isPresented: $confirmReset) {
+            Button("Reset All Settings", role: .destructive, action: resetAll)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Options, shortcuts and switches go back to their defaults. Your API key, clipboard history and its privacy choices, quicklinks, calculator history, recent emoji and colours, timers and scale calibration are kept.")
+        }
+        .confirmationDialog("Remove all qalm data?", isPresented: $confirmRemove) {
+            Button("Remove Data and Quit", role: .destructive, action: removeAll)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("qalm quits, then deletes everything it keeps on this Mac: settings, clipboard history, scripts, snippets, window layouts, automations, task logs, temporary files and your saved API key. It also stops qalm opening at login. This cannot be undone.")
+        }
     }
+
+    private func resetAll() {
+        (env.context.settings as? SettingsStore)?.resetAll(keeping: SettingsReset.kept)
+    }
+
+    private func removeAll() { DataRemoval.quitAndRemove(env: env) }
 
     private static func revealDataFolder(_ directory: URL) {
         let folder = directory

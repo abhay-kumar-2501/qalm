@@ -173,7 +173,7 @@ import UserNotifications
         notifyOfConflictsOnce()
 
         if !context.settings.get(.onboardingCompleted) {
-            onboarding.show(step: .welcome)
+            onboarding.show(step: OnboardingProgress.resumeStep(context.settings))
         } else if V2NoticeController.isDue(settings: context.settings, migratedNow: migration.migratedFromV1) {
             v2NoticePending = true   // shown after the user first opens the menu bar menu, not now
         }
@@ -197,6 +197,7 @@ import UserNotifications
         context?.commandBar.hide()
         runner?.stopAll()
         env?.center?.releaseAll()
+        env?.afterShutdown?()
         (context?.settings as? SettingsStore)?.flush()
         if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
         statusItem = nil
