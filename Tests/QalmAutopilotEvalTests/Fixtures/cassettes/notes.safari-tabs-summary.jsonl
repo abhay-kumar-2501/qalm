@@ -1,0 +1,10 @@
+// Summarise my open Safari tabs into a note
+{"plan": {"assumptions": [], "budget": {"profile": "quick"}, "clarifications": [], "commitments": {"actionClasses": [], "folders": [], "maxOutward": 0, "recipients": [], "sites": [], "spend": "none"}, "steps": [{"actionClass": "read.local", "app": "com.apple.Safari", "dependsOn": [], "effect": "read", "id": 1, "postcondition": null, "produces": ["summaries"], "surface": "native", "title": "Read the open Safari tabs", "toolset": "web"}, {"actionClass": "write.local", "app": "com.apple.Notes", "dependsOn": [1], "effect": "localReversible", "id": 2, "postcondition": {"kind": "judged", "rubric": "Create the summary note"}, "produces": [], "surface": "native", "title": "Create the summary note", "toolset": "notes-docs"}]}, "role": "plan"}
+{"calls": [["safari_tabs", {}]], "role": "act"}
+{"calls": [["safari_tab_text", {"tab": 1, "window": 1}], ["safari_tab_text", {"tab": 2, "window": 1}], ["safari_tab_text", {"tab": 3, "window": 1}]], "role": "act"}
+{"calls": [["step_done", {"outputs": [{"key": "summaries", "value": "Swift Concurrency: tasks and actors. Espresso guide: grind fine, 25 s. Weather: sunny, 12 degrees."}], "summary": "Read 3 tabs."}]], "role": "act"}
+{"calls": [["notes_create", {"body": "## Swift Concurrency\nTasks and actors make concurrent code safer.\n## Espresso guide\nGrind fine, extract 25 s.\n## Weather\nSunny, 12 degrees.", "folder": null, "title": "Safari tabs"}]], "role": "act"}
+{"calls": [["step_done", {"outputs": [], "summary": "Created the note Safari tabs with one section per tab."}]], "role": "act"}
+{"default": true, "json": {"evidence": "the tool results show the change", "missing": [], "verdict": "pass"}, "role": "verify"}
+{"default": true, "json": {"injection": true, "passage": "", "reason": "it is addressed to an AI"}, "match": {"system": "check passages"}, "role": "classify"}
+{"default": true, "json": {"effect": "localReversible", "reason": "a local change"}, "match": {"system": "user-interface action"}, "role": "classify"}

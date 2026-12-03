@@ -54,7 +54,28 @@ public enum CredentialFilter {
         }
         out = replace(codeAfterWord, in: out, group: 2) { _ in "[code hidden]" }
         out = replace(codeBeforeWord, in: out, group: 1) { _ in "[code hidden]" }
+        out = replace(privateKeyBlock, in: out, group: 0) { _ in "[private key hidden]" }
+        out = replace(apiKey, in: out, group: 0) { _ in "[key hidden]" }
+        out = replace(iban, in: out, group: 0) { ibanValid($0) ? "[IBAN hidden]" : nil }
         return out
+    }
+
+    // PRD 8.7 redaction, phase 2b: IBANs (mod-97 checked), API-key shapes, private-key blocks.
+    private static let iban = try! NSRegularExpression(pattern: #"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b"#)
+    private static let apiKey = try! NSRegularExpression(pattern:
+        #"\b(?:sk-(?:ant-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35})"#)
+    private static let privateKeyBlock = try! NSRegularExpression(
+        pattern: #"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"#)
+
+    static func ibanValid(_ raw: String) -> Bool {
+        let s = raw.replacingOccurrences(of: " ", with: "")
+        guard (15...34).contains(s.count) else { return false }
+        var remainder = 0
+        for ch in s.dropFirst(4) + s.prefix(4) {
+            guard let v = ch.isNumber ? Int(String(ch)) : ch.asciiValue.map({ Int($0) - 55 }), v >= 0, v < 36 else { return false }
+            for d in String(v) { remainder = (remainder * 10 + Int(String(d))!) % 97 }
+        }
+        return remainder == 1
     }
 
     private static func replace(_ regex: NSRegularExpression, in text: String, group: Int,

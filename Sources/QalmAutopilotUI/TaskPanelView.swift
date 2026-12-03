@@ -154,7 +154,8 @@ private struct TaskDetail: View {
                 Controls(model: model, task: task)
                 if task.state == .awaitingStart {
                     PlanCardView(task: task, draft: draftBinding, onStart: { model.start(task.id) },
-                                 onRevise: { model.revise(task.id, instruction: $0) }, onDiscard: { model.stop(task.id) })
+                                 onRevise: { model.revise(task.id, instruction: $0) }, onDiscard: { model.stop(task.id) },
+                                 onSetAutonomy: { model.setAutonomy($0, for: task.id) })
                         .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: NativeMetrics.cardCornerRadius, style: .continuous))
                 } else if let plan = task.plan {
                     PlanProgress(plan: plan, current: task.currentStep, finished: task.state.isFinished)
@@ -245,7 +246,14 @@ private struct Controls: View {
                 Button("Stop") { model.stop(task.id) }.buttonStyle(.bordered)
             case .planning, .queued, .awaitingUser, .waiting:
                 Button("Stop") { model.stop(task.id) }.buttonStyle(.bordered)
-            case .awaitingStart, .done:
+            case .done:
+                // An interrupted task picks up at its first unverified step (PRD 4.9).
+                if task.canResume {
+                    Button("Resume") { model.resumeInterrupted(task.id) }
+                        .buttonStyle(.borderedProminent)
+                        .help("Continue from the first step that is not verified")
+                }
+            case .awaitingStart:
                 EmptyView()
             }
             if task.canUndo {

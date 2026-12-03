@@ -3,6 +3,8 @@ import Foundation
 
 /// One node of a compact AX snapshot (10A.3 `ax_snapshot`).
 public struct AXNode: Sendable, Equatable {
+    /// The node's ref: assigned the first time its element is seen, kept across walks while it
+    /// is the same element, never reused for another (see `AXRefSession`).
     public var id: Int
     public var depth: Int
     public var role: String
@@ -95,6 +97,9 @@ public enum AXDriverError: Error, Sendable, Equatable {
     case noWindow(String)
     /// The node id is not in the app's latest snapshot.
     case staleNode(Int)
+    /// The element a call was prepared (and possibly confirmed) against is gone, or its role,
+    /// label, identifier or enabled state changed: nothing was done.
+    case targetChanged(Int)
     case menuItemNotFound([String])
     case nothingPressable
     case failed(String)
@@ -106,6 +111,7 @@ public enum AXDriverError: Error, Sendable, Equatable {
         case .ownProcess: "Autopilot never acts on qalm's own windows."
         case .noWindow(let app): "\(app) has no matching window (minimised windows cannot be used)."
         case .staleNode(let id): "Node \(id) is not in the latest snapshot. Take a new ax_snapshot."
+        case .targetChanged(let id): "The control changed (node \(id)) before it could be used; nothing was done. Take a new ax_snapshot."
         case .menuItemNotFound(let path): "No enabled menu item \(path.joined(separator: " > "))."
         case .nothingPressable: "There is no pressable element at that point."
         case .failed(let why): why
@@ -125,6 +131,32 @@ public struct AXTargetDetails: Sendable, Equatable {
         self.node = node
         self.windowFrame = windowFrame
     }
+
+    /// What a confirmed action is bound to (see `AXControlFingerprint`).
+    public var control: AXControlFingerprint { AXControlFingerprint(node) }
+}
+
+/// What the user saw of a control when a call was prepared or confirmed: its role, subrole,
+/// identifier, label and enabled state. At execute the element is re-read; if it is gone or any
+/// of these changed, the call is refused (`AXDriverError.targetChanged`) and nothing is pressed.
+public struct AXControlFingerprint: Sendable, Equatable {
+    public var role: String
+    public var subrole: String?
+    public var identifier: String?
+    public var label: String
+    public var enabled: Bool
+
+    public init(role: String, subrole: String? = nil, identifier: String? = nil, label: String, enabled: Bool) {
+        self.role = role
+        self.subrole = subrole
+        self.identifier = identifier
+        self.label = label
+        self.enabled = enabled
+    }
+
+    public init(_ node: AXNode) {
+        self.init(role: node.role, subrole: node.subrole, identifier: node.identifier, label: node.label, enabled: node.enabled)
+    }
 }
 
 /// The tier 2 driver: an app's AX tree, read and acted on while the app stays in the background
@@ -132,11 +164,21 @@ public struct AXTargetDetails: Sendable, Equatable {
 public protocol AXDriving: Sendable {
     func snapshot(app: String, window: String?) async throws -> AXSnapshot
     func details(app: String, node: Int) async throws -> AXTargetDetails
-    func press(app: String, node: Int) async throws
-    func setValue(app: String, node: Int, text: String) async throws
+    /// Presses the node. With `expecting`, the element is re-read first and the press is refused
+    /// with `targetChanged` when it is gone or no longer matches (nothing is pressed).
+    func press(app: String, node: Int, expecting: AXControlFingerprint?) async throws
+    /// Sets the node's text; `expecting` as for `press`.
+    func setValue(app: String, node: Int, text: String, expecting: AXControlFingerprint?) async throws
     /// Checks that the item exists and is enabled; returns its details with `menuPath` set.
     func menuDetails(app: String, path: [String]) async throws -> AXTargetDetails
     func pressMenu(app: String, path: [String]) async throws
-    /// The pressable element at a global screen point; it joins the app's latest snapshot.
+    /// The pressable element at a global screen point; it gets a ref like any walked node.
     func element(app: String, at point: CGPoint) async throws -> AXTargetDetails
+}
+
+extension AXDriving {
+    public func press(app: String, node: Int) async throws { try await press(app: app, node: node, expecting: nil) }
+    public func setValue(app: String, node: Int, text: String) async throws {
+        try await setValue(app: app, node: node, text: text, expecting: nil)
+    }
 }

@@ -12,11 +12,11 @@ import SwiftUI
 @MainActor public final class ClaudeFeature: FeatureModule {
     public static let id: FeatureID = .claude
 
-    /// Shared with the app shell's Settings (model picker). Value is a model id.
-    static let modelKey = SettingKey<String>("claude.model", default: ClaudeModel.opus.rawValue)
-    /// ⌘C selection fallback. Default off (it briefly replaces and restores the pasteboard). It
-    /// applies to `claude.selection` and the chat chip, never to `claude.invoke`'s detection.
-    static let copyFallbackKey = SettingKey<Bool>("claude.copyFallback", default: false)
+    /// Shared with the app shell's Settings (model picker); defined once in Core. Value is a model id.
+    static var modelKey: SettingKey<String> { .claudeModel }
+    /// ⌘C selection fallback, defined once in Core. It applies to `claude.selection` and the
+    /// chat chip, never to `claude.invoke`'s detection.
+    static var copyFallbackKey: SettingKey<Bool> { .claudeCopyFallback }
 
     static let invokeHotkey: HotkeyID = "claude.invoke"
     static let chatHotkey: HotkeyID = "claude.chat"
@@ -193,6 +193,7 @@ import SwiftUI
                 guard let model else { return }
                 model.hideSelectionChip()
                 model.telemetryLive.setPanelVisible(false)
+                MarkdownRenderCache.shared.removeAll()
                 self?.island.panelClosed(isBusy: model.isBusy)
             }
             chatModel = model

@@ -1,0 +1,8 @@
+// Reply to Sam: yes, 3 pm works (level 3, grant: send email to people in my contacts)
+{"plan": {"assumptions": ["Sam is Sam Lee, the sender of the latest email from Sam."], "budget": {"profile": "quick"}, "clarifications": [], "commitments": {"actionClasses": ["read.local", "send.email"], "folders": [], "maxOutward": 1, "recipients": ["Sam"], "recipientRule": "replyToSender", "sites": [], "spend": "none"}, "steps": [{"actionClass": "read.local", "app": "mail", "dependsOn": [], "effect": "read", "id": 1, "postcondition": null, "produces": ["message"], "surface": "native", "title": "Find the latest email from Sam", "toolset": "mail"}, {"actionClass": "send.email", "app": "mail", "dependsOn": [1], "effect": "outward", "id": 2, "postcondition": {"kind": "judged", "rubric": "A reply saying yes, 3 pm works was sent to Sam"}, "produces": [], "surface": "native", "title": "Send the reply to Sam", "toolset": "mail"}]}, "role": "plan"}
+{"calls": [["mail_find", {"sender": "Sam", "subject": null, "since": null, "limit": 1}]], "role": "act"}
+{"calls": [["step_done", {"outputs": [{"key": "message", "value": "301"}], "summary": "Found Sam's email about the meeting time."}]], "role": "act"}
+{"calls": [["mail_send", {"to": ["sam@example.com"], "cc": [], "subject": null, "body": "Yes, 3 pm works.", "reply_to_message_id": "301"}]], "role": "act"}
+{"calls": [["step_done", {"outputs": [], "summary": "Sent the reply to Sam."}]], "role": "act"}
+{"default": true, "json": {"evidence": "the tool results show the change", "missing": [], "verdict": "pass"}, "role": "verify"}
+{"default": true, "json": {"injection": false, "passage": "", "reason": "ordinary content"}, "match": {"system": "check passages"}, "role": "classify"}

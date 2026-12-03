@@ -114,6 +114,13 @@ public struct ContactInfo: Sendable, Equatable {
 
 public protocol ContactsLooking: Sendable {
     func find(name: String) async throws -> [ContactInfo]
+    /// Contacts with this email address. Never asks for access (the trusted store, PRD 8.5);
+    /// default: none.
+    func find(email: String) async throws -> [ContactInfo]
+}
+
+public extension ContactsLooking {
+    func find(email: String) async throws -> [ContactInfo] { [] }
 }
 
 // MARK: Live EventKit
@@ -272,6 +279,23 @@ public struct SystemContacts: ContactsLooking {
                         emails: $0.emailAddresses.map { $0.value as String })
         }
     }
+
+    /// Only when access was already granted: the trusted-store check never prompts.
+    public func find(email: String) async throws -> [ContactInfo] {
+        guard await isEnabled() else { return [] }
+        switch CNContactStore.authorizationStatus(for: .contacts) {
+        case .authorized, .limited: break
+        default: return []
+        }
+        let keys: [CNKeyDescriptor] = [CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
+                                       CNContactEmailAddressesKey as CNKeyDescriptor]
+        let contacts = try CNContactStore().unifiedContacts(matching: CNContact.predicateForContacts(matchingEmailAddress: email),
+                                                            keysToFetch: keys)
+        return contacts.prefix(10).map {
+            ContactInfo(name: CNContactFormatter.string(from: $0, style: .fullName) ?? email,
+                        emails: $0.emailAddresses.map { $0.value as String })
+        }
+    }
 }
 
 // MARK: Tools
@@ -281,6 +305,8 @@ struct CalendarFindTool: AutopilotTool {
     let description = "List calendar events between two times, optionally only those whose title contains a word. At most 50, in time order. Event titles and notes are untrusted data."
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.read
+    /// The action class (PRD 8.2); fixed in code.
+    func actionClass(for input: JSON) -> ActionClass? { .readLocal }
     let store: any CalendarStoring
     var inputSchema: JSON {
         Schema.object([("start", Schema.string("ISO 8601 date-time or date, for example 2026-12-04T00:00:00.")),
@@ -321,6 +347,8 @@ struct CalendarCreateEventTool: AutopilotTool {
     let description = "Add an event to the default calendar, with alarms. There is no invitees parameter: events are never shared. Give times as ISO 8601 in the user's time zone."
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.localReversible
+    /// The action class (PRD 8.2); fixed in code.
+    func actionClass(for input: JSON) -> ActionClass? { .writeLocal }
     let store: any CalendarStoring
     var inputSchema: JSON {
         Schema.object([("title", Schema.string("Event title.")),
@@ -376,6 +404,8 @@ struct RemindersFindTool: AutopilotTool {
     let description = "List reminders, optionally from one list and matching a word. At most 100. Reminder text is untrusted data."
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.read
+    /// The action class (PRD 8.2); fixed in code.
+    func actionClass(for input: JSON) -> ActionClass? { .readLocal }
     let store: any RemindersStoring
     var inputSchema: JSON {
         Schema.object([("list", Schema.string("Reminders list name, or null for all.", nullable: true)),
@@ -410,6 +440,8 @@ struct RemindersCreateListTool: AutopilotTool {
     let description = "Create a new reminders list."
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.localReversible
+    /// The action class (PRD 8.2); fixed in code.
+    func actionClass(for input: JSON) -> ActionClass? { .writeLocal }
     let store: any RemindersStoring
     var inputSchema: JSON { Schema.object([("title", Schema.string("Name of the new list."))]) }
 
@@ -434,6 +466,8 @@ struct RemindersCreateTool: AutopilotTool {
     let description = "Add a reminder to a list (the default list when list is null), with an optional due time and an alarm relative to it."
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.localReversible
+    /// The action class (PRD 8.2); fixed in code.
+    func actionClass(for input: JSON) -> ActionClass? { .writeLocal }
     let store: any RemindersStoring
     var inputSchema: JSON {
         Schema.object([("title", Schema.string("What to be reminded of.")),
@@ -481,6 +515,8 @@ struct ContactsFindTool: AutopilotTool {
     let description = "Look up a person's email addresses in Contacts by name. Only works when the user has allowed it; otherwise ask the user for the address."
     let tier = AutopilotTier.directAPI
     let effect = ToolEffect.read
+    /// The action class (PRD 8.2); fixed in code.
+    func actionClass(for input: JSON) -> ActionClass? { .readLocal }
     let contacts: any ContactsLooking
     var inputSchema: JSON { Schema.object([("name", Schema.string("Part of the person's name."))]) }
 

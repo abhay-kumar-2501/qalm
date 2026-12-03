@@ -25,6 +25,10 @@ import SwiftUI
     private var suggestions: [CommandItem] = []
     /// The user moved the selection during this query: keep it on the same row as results stream in.
     private var selectionMoved = false
+    /// A provider update asked for a rebuild that has not run yet (see `scheduleRebuild`).
+    private var rebuildPending = false
+    /// Rebuilds run so far (tests assert that provider updates coalesce).
+    private(set) var rebuildCount = 0
     private var dwellTask: Task<Void, Never>?
     private var resizeTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
@@ -167,12 +171,12 @@ import SwiftUI
                 guard let self, !Task.isCancelled, self.currentQuery.sequence == query.sequence else { break }
                 yielded = true
                 self.snapshots[id] = items
-                self.rebuild()
+                self.scheduleRebuild()
             }
             // A provider that finished without yielding has nothing for this query.
             if !yielded, !Task.isCancelled, let self, self.currentQuery.sequence == query.sequence {
                 self.snapshots[id] = []
-                self.rebuild()
+                self.scheduleRebuild()
             }
         }
     }
@@ -198,7 +202,20 @@ import SwiftUI
         return sections
     }
 
+    /// Provider updates mark the results dirty and rebuild once per main-actor turn, however many
+    /// providers yielded in that turn. A synchronous `rebuild()` in between satisfies the request.
+    private func scheduleRebuild() {
+        guard !rebuildPending else { return }
+        rebuildPending = true
+        Task { @MainActor [weak self] in
+            guard let self, self.rebuildPending else { return }
+            self.rebuild()
+        }
+    }
+
     private func rebuild() {
+        rebuildPending = false
+        rebuildCount += 1
         let keepID = selectionMoved ? model.selectedItem?.id : nil
         let previousID = model.selectedItem?.id
         model.sections = Self.sections(snapshots: providers.map { snapshots[$0.id] ?? [] },
