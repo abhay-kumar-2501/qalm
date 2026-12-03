@@ -72,4 +72,23 @@ import Testing
         for pair in ContactSheet.pairs { #expect(html.contains("<h3>\(pair.number). ")) }
         for id in SurfaceID.allCases { #expect(html.contains("<h3>\(id.rawValue) ")) }
     }
+
+    /// Needs a window server; CI runners may not have one (PRD 10.6).
+    static var hasWindowServer: Bool { ProcessInfo.processInfo.environment["CI"] == nil }
+
+    @Test(.enabled(if: RenderKitTests.hasWindowServer)) func anEmptyViewFailsTheBlankCheckOverAnyBackdrop() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("qalm-blank-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for frame in [RenderFrame.glass(cornerRadius: 16), .bare] {
+            #expect(throws: RenderError.self) {
+                try Render.write(EmptyView(), to: dir.appendingPathComponent("empty.png"), size: CGSize(width: 200, height: 120),
+                                 variant: .dark, backdrop: .busy, frame: frame, settle: 0)
+            }
+        }
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("empty.png").path))
+        let text = Text("Hello, render kit").font(.largeTitle).padding()
+        try Render.write(text, to: dir.appendingPathComponent("text.png"), size: CGSize(width: 320, height: 120),
+                         variant: .dark, settle: 0)
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("text.png").path))
+    }
 }

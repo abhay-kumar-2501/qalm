@@ -45,16 +45,15 @@ public enum RenderFrame: Sendable {
 public enum RenderError: Error, CustomStringConvertible {
     case noBitmap(String)
     case encodeFailed(String)
-    case wrongSize(String, expected: CGSize, got: CGSize)
-    case blank(String, colours: Int, minimum: Int)
+    case blank(String, changed: Int, colours: Int)
     case tooLarge(String, bytes: Int, limit: Int)
 
     public var description: String {
         switch self {
         case .noBitmap(let f): "no bitmap for \(f)"
         case .encodeFailed(let f): "PNG encoding failed for \(f)"
-        case .wrongSize(let f, let e, let g): "\(f): expected \(Int(e.width))x\(Int(e.height)) px, got \(Int(g.width))x\(Int(g.height))"
-        case .blank(let f, let c, let m): "\(f) looks blank: \(c) distinct colours, minimum \(m)"
+        case .blank(let f, let n, let c):
+            "\(f) looks blank: the view changes \(n) sampled pixels (\(c) colours) over backdrop and frame alone"
         case .tooLarge(let f, let b, let l): "\(f) is \(b / 1000) KB, limit \(l / 1000) KB"
         }
     }
@@ -112,14 +111,14 @@ public enum RenderError: Error, CustomStringConvertible {
     /// `<root>/<theme>/<id>/<id>-<state>-<variant>.png`. `themes` and `variants` default to the
     /// matrix for the surface and state (`RenderMatrix`, PRD 10.4), filtered by the environment.
     /// The canvas is `size` plus `margin` on every side (backdrop shows in the margin).
-    /// Asserts each PNG (PRD 10.5): expected pixel size, a minimum count of distinct colours,
-    /// file size; throws `RenderError` otherwise. Returns the files written.
+    /// Asserts each PNG (PRD 10.5): the view must visibly draw something (see `write`), and the
+    /// file must fit `maxBytes`; throws `RenderError` otherwise. Returns the files written.
     @discardableResult
     public static func png<V: View>(_ view: V, id: SurfaceID, state: String, size: CGSize,
                                     themes: [String]? = nil, variants: Set<Variant>? = nil,
                                     backdrop: Backdrop = .dusk, frame: RenderFrame = .glass(cornerRadius: 16),
                                     margin: CGFloat = 24, settle: TimeInterval = 0.2,
-                                    minColours: Int = 16, maxBytes: Int = Render.maxBytes) throws -> [URL] {
+                                    minColours: Int = 8, maxBytes: Int = Render.maxBytes) throws -> [URL] {
         guard let root = outputRoot, wants(id) else { return [] }
         var written: [URL] = []
         for entry in RenderMatrix.entries(id, state: state, themes: themes, variants: variants) {
@@ -138,7 +137,7 @@ public enum RenderError: Error, CustomStringConvertible {
     public static func baseline<V: View>(_ view: V, id: SurfaceID, state: String, size: CGSize,
                                          variants: Set<Variant> = [.dark, .light], backdrop: Backdrop = .dusk,
                                          frame: RenderFrame = .todayGlass(cornerRadius: 16), margin: CGFloat = 24,
-                                         settle: TimeInterval = 0.2, minColours: Int = 16,
+                                         settle: TimeInterval = 0.2, minColours: Int = 8,
                                          maxBytes: Int = Render.maxBytes) throws -> [URL] {
         guard baselineEnabled, let root = outputRoot, wants(id) else { return [] }
         let filter = list("QALM_RENDER_VARIANTS")
@@ -153,20 +152,28 @@ public enum RenderError: Error, CustomStringConvertible {
     }
 
     /// Renders and writes one PNG at an explicit URL (legacy snapshot variables use this too).
+    ///
+    /// Blank check: the same canvas is also rendered with an empty view in place of `view`
+    /// (backdrop and frame alone), and inside the view's rectangle at least 0.2% of sampled
+    /// pixels (minimum 10) must differ, in at least `minColours` distinct colours. A view that
+    /// draws nothing therefore fails however colourful the backdrop is.
     public static func write<V: View>(_ view: V, to url: URL, size: CGSize, variant: Variant,
                                       backdrop: Backdrop = .dusk, frame: RenderFrame = .glass(cornerRadius: 16),
-                                      margin: CGFloat = 24, settle: TimeInterval = 0.2, minColours: Int = 16,
+                                      margin: CGFloat = 24, settle: TimeInterval = 0.2, minColours: Int = 8,
                                       maxBytes: Int = Render.maxBytes) throws {
         let canvas = CGSize(width: size.width + 2 * margin, height: size.height + 2 * margin)
         let composed = compose(view, size: size, canvas: canvas, variant: variant, backdrop: backdrop, frame: frame,
                                margin: margin)
         let name = url.lastPathComponent
         guard let rep = bitmap(composed, size: canvas, variant: variant, settle: settle) else { throw RenderError.noBitmap(name) }
-        let expected = CGSize(width: canvas.width * scale, height: canvas.height * scale)
-        let got = CGSize(width: rep.pixelsWide, height: rep.pixelsHigh)
-        guard got == expected else { throw RenderError.wrongSize(name, expected: expected, got: got) }
-        let colours = distinctColours(rep)
-        guard colours >= minColours else { throw RenderError.blank(name, colours: colours, minimum: minColours) }
+        let empty = compose(EmptyView(), size: size, canvas: canvas, variant: variant, backdrop: backdrop, frame: frame,
+                            margin: margin)
+        guard let reference = bitmap(empty, size: canvas, variant: variant, settle: 0.05) else { throw RenderError.noBitmap(name) }
+        let rect = CGRect(x: margin, y: margin, width: size.width, height: size.height)
+        let (samples, changed, colours) = difference(rep, reference, in: rect)
+        guard changed >= max(10, samples / 500), colours >= minColours else {
+            throw RenderError.blank(name, changed: changed, colours: colours)
+        }
         guard let cg = rep.cgImage, let data = opaquePNG(cg) else { throw RenderError.encodeFailed(name) }
         guard data.count <= maxBytes else { throw RenderError.tooLarge(name, bytes: data.count, limit: maxBytes) }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -179,6 +186,7 @@ public enum RenderError: Error, CustomStringConvertible {
         let backdropImage = backdropImage(backdrop, canvas: canvas)
         let opaque = variant == .reduceTransparency || variant == .increaseContrast
         let origin = CGPoint(x: margin, y: margin)
+        let view = view.frame(width: size.width, height: size.height)
         return ZStack(alignment: .topLeading) {
             Image(decorative: backdropImage, scale: scale)
                 .resizable()
@@ -283,6 +291,31 @@ public enum RenderError: Error, CustomStringConvertible {
         host.appearance = NSAppearance(named: variant.appearance)
         let size = host.fittingSize
         return CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
+    }
+
+    /// Compares two renders of the same canvas inside `rect` (points, top-left origin) on a sparse
+    /// grid: the number of samples, how many differ by more than 6/255 in any channel, and the
+    /// distinct colours among those that differ.
+    static func difference(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep, in rect: CGRect) -> (samples: Int, changed: Int, colours: Int) {
+        guard a.pixelsWide == b.pixelsWide, a.pixelsHigh == b.pixelsHigh else { return (1, 0, 0) }
+        let px = CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale)
+            .intersection(CGRect(x: 0, y: 0, width: a.pixelsWide, height: a.pixelsHigh))
+        let step = max(2, Int(min(px.width, px.height)) / 200)
+        var samples = 0, changed = 0
+        var seen = Set<UInt32>()
+        var p = [Int](repeating: 0, count: 4), q = [Int](repeating: 0, count: 4)
+        for y in stride(from: Int(px.minY), to: Int(px.maxY), by: step) {
+            for x in stride(from: Int(px.minX), to: Int(px.maxX), by: step) {
+                samples += 1
+                a.getPixel(&p, atX: x, y: y)
+                b.getPixel(&q, atX: x, y: y)
+                if abs(p[0] - q[0]) > 6 || abs(p[1] - q[1]) > 6 || abs(p[2] - q[2]) > 6 {
+                    changed += 1
+                    seen.insert(UInt32(p[0]) << 16 | UInt32(p[1]) << 8 | UInt32(p[2]))
+                }
+            }
+        }
+        return (samples, changed, seen.count)
     }
 
     /// Distinct colours on a sparse grid: a blank or failed render has very few.
