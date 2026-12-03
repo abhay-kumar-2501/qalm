@@ -51,7 +51,6 @@ Qwen in Low Power Mode: 7–10 tok/s (a floor). LFM3 was weakest. No model compl
 
 The owner accepted all six recommendations:
 
-
 1. LFM3's licence (free only under US$10M revenue) as a default: no LFM3 as a default.
 2. Sandboxed XPC inference from the first weights phase: yes, from day one.
 3. External runtimes (Ollama, LM Studio): development only: yes.
