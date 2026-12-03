@@ -266,9 +266,17 @@ private struct QuicklinkEditor: View {
                 TextField("Keyword", text: $link.keyword).frame(maxWidth: 120)
             }
             TextField("URL template, e.g. https://example.com/search?q={query}", text: $link.urlTemplate)
-            TextField("Open with app (bundle ID, optional)", text: Binding(
-                get: { link.appBundleID ?? "" },
-                set: { link.appBundleID = $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }))
+            HStack(spacing: 8) {
+                Text("Open with").foregroundStyle(.secondary)
+                Text(link.appBundleID.map { AppNames.name(for: $0) } ?? "Your default browser")
+                Spacer()
+                Button(link.appBundleID == nil ? "Choose App…" : "Change…") {
+                    if let id = AppNames.pick(adding: [], prompt: "Choose").first { link.appBundleID = id }
+                }
+                if link.appBundleID != nil {
+                    Button("Use Default") { link.appBundleID = nil }
+                }
+            }
             if let problem { Note(text: problem, tint: .red) }
         }
         .padding(.vertical, 4)
@@ -376,9 +384,9 @@ private struct LiveQueryRow: View {
                 Button(expanded ? "Less" : "Edit") { expanded.toggle() }
             }
             if expanded {
-                TextField("Predicate", text: $predicate, axis: .vertical)
+                TextField("Search rule", text: $predicate, axis: .vertical)
                 if !predicateIsValid {
-                    Note(text: "Not a valid Spotlight predicate.", tint: .red)
+                    Note(text: "Not a valid search rule.", tint: .red)
                 }
                 TextField("Folders (comma separated, empty = home)", text: $scopes)
                 HStack(spacing: 8) {

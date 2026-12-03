@@ -8,6 +8,9 @@ import ServiceManagement
 @MainActor @Observable final class PermissionsModel {
     var accessibility: Bool
     var screenRecording: Bool
+    /// Screen Recording was asked for and still reads "not granted": macOS only applies a new
+    /// grant to a process that starts afterwards, so the row offers "Quit & Reopen qalm".
+    private(set) var screenRecordingAsked = false
     @ObservationIgnored private let checker: any PermissionChecking
     @ObservationIgnored private var token: ObservationToken?
 
@@ -23,7 +26,25 @@ import ServiceManagement
         screenRecording = checker.status(.screenRecording) == .granted
     }
 
-    func request(_ permission: Permission) { checker.request(permission) }
+    func request(_ permission: Permission) {
+        checker.request(permission)
+        if permission == .screenRecording { screenRecordingAsked = true }
+        refresh()
+    }
+
+    /// Starts a fresh copy of qalm from the same app, then quits this one. Outside an app bundle
+    /// (a development run) it only quits.
+    func quitAndReopen() {
+        let path = Bundle.main.bundlePath
+        if path.hasSuffix(".app") {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", "sleep 1; /usr/bin/open -n \"$0\"", path]
+            try? process.run()
+        }
+        NSApp.terminate(nil)
+    }
+
     func openSettings(_ permission: Permission) { checker.openSystemSettings(for: permission) }
 }
 
@@ -110,4 +131,7 @@ import ServiceManagement
 
 @MainActor @Observable final class OnboardingNav {
     var step: OnboardingStep = .welcome
+    let apiKey: APIKeyDraftModel
+
+    init(apiKey: APIKeyDraftModel) { self.apiKey = apiKey }
 }

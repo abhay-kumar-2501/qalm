@@ -51,12 +51,31 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
     private let observers = ObserverList<(Permission, PermissionStatus) -> Void>()
     private var pollTimer: Timer?
     private var lastStatus: [Permission: PermissionStatus] = [:]
+    private var activeObserver: (any NSObjectProtocol)?
+    private let notificationCenter: NotificationCenter
+    /// Tests replace the system lookups.
+    private let statusOverride: (@MainActor (Permission) -> PermissionStatus)?
+    /// Permissions whose system prompt this process has already shown once.
+    private var prompted: Set<Permission> = []
 
-    public init() {
+    public init(notificationCenter: NotificationCenter = .default,
+                statusOverride: (@MainActor (Permission) -> PermissionStatus)? = nil) {
+        self.notificationCenter = notificationCenter
+        self.statusOverride = statusOverride
         observers.onCountChange = { [weak self] count in self?.updatePolling(observerCount: count) }
     }
 
+    /// What one click on a permission's "Grant…" button does. The system prompt appears on the
+    /// first ask only; asking again while the prompt is up (or after it was answered) would show
+    /// the prompt and System Settings together, so later asks open System Settings instead.
+    public enum RequestAction: Equatable, Sendable { case showPrompt, openSettings }
+
+    public nonisolated static func requestAction(alreadyPrompted: Bool) -> RequestAction {
+        alreadyPrompted ? .openSettings : .showPrompt
+    }
+
     public func status(_ permission: Permission) -> PermissionStatus {
+        if let statusOverride { return statusOverride(permission) }
         switch permission {
         case .accessibility:
             return AXIsProcessTrusted() ? .granted : .denied
@@ -105,20 +124,35 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
     private lazy var locationManager = CLLocationManager()
     private var eventStore: EKEventStore?
     private var bluetoothManager: CBCentralManager?
+    private var bluetoothDelegate: BluetoothAuthDelegate?
+    private var locationDelegate: LocationAuthDelegate?
 
     /// Tells observers the status of `permission` after an asynchronous request finished.
     private func requestFinished(_ permission: Permission) {
         let now = status(permission)
+        lastStatus[permission] = now
         observers.all.forEach { $0(permission, now) }
     }
 
     public func request(_ permission: Permission) {
         switch permission {
         case .accessibility:
-            let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-            if !AXIsProcessTrustedWithOptions(options) { openSystemSettings(for: .accessibility) }
+            if status(.accessibility) == .granted { return }
+            if Self.requestAction(alreadyPrompted: prompted.contains(.accessibility)) == .openSettings {
+                openSystemSettings(for: .accessibility)
+            } else {
+                prompted.insert(.accessibility)
+                // The call itself shows the prompt; its answer (false while the prompt is up) is not used.
+                _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+            }
         case .screenRecording:
-            if !CGRequestScreenCaptureAccess() { openSystemSettings(for: .screenRecording) }
+            if status(.screenRecording) == .granted { return }
+            if Self.requestAction(alreadyPrompted: prompted.contains(.screenRecording)) == .openSettings {
+                openSystemSettings(for: .screenRecording)
+            } else {
+                prompted.insert(.screenRecording)
+                _ = CGRequestScreenCaptureAccess()
+            }
         case .automationSystemEvents, .automationFinder, .automationNotes:
             guard let bundleID = permission.automationTargetBundleID else { return }
             // The consent prompt blocks the calling thread until the user answers, so ask off the
@@ -149,9 +183,16 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
         case .bluetooth:
             guard status(.bluetooth) == .notDetermined else { openSystemSettings(for: .bluetooth); return }
             // Creating a central manager is what makes macOS ask. Kept until the app quits.
-            if bluetoothManager == nil { bluetoothManager = CBCentralManager(delegate: nil, queue: nil) }
+            if bluetoothManager == nil {
+                let delegate = BluetoothAuthDelegate { [weak self] in self?.requestFinished(.bluetooth) }
+                bluetoothDelegate = delegate
+                bluetoothManager = CBCentralManager(delegate: delegate, queue: nil)
+            }
         case .location:
             guard status(.location) == .notDetermined else { openSystemSettings(for: .location); return }
+            let delegate = LocationAuthDelegate { [weak self] in self?.requestFinished(.location) }
+            locationDelegate = delegate
+            locationManager.delegate = delegate
             locationManager.requestWhenInUseAuthorization()
         }
     }
@@ -181,11 +222,35 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
 
     private func updatePolling(observerCount: Int) {
         if observerCount > 0, pollTimer == nil {
-            for p in Self.polled { lastStatus[p] = status(p) }
+            for p in Self.rechecked { lastStatus[p] = status(p) }
             pollTimer = ActiveTimers.schedule(interval: 1.0, tolerance: 0.2) { [weak self] in self?.poll() }
+            // The grants that cannot be polled cheaply are re-read whenever the user comes back
+            // from System Settings (or any other app): one event, no timer.
+            activeObserver = notificationCenter.addObserver(
+                forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.recheckAll() }
+            }
         } else if observerCount == 0 {
             ActiveTimers.invalidate(pollTimer)
             pollTimer = nil
+            if let activeObserver { notificationCenter.removeObserver(activeObserver) }
+            activeObserver = nil
+        }
+    }
+
+    /// Every permission with a quick, side-effect-free status check. Automation is left out (see `polled`).
+    static let rechecked: [Permission] = [.accessibility, .screenRecording, .calendar, .reminders,
+                                          .contacts, .bluetooth, .location]
+
+    /// Re-reads every observed permission and tells observers about the ones that changed.
+    public func recheckAll() {
+        for p in Self.rechecked {
+            let now = status(p)
+            if lastStatus[p] != now {
+                lastStatus[p] = now
+                observers.all.forEach { $0(p, now) }
+            }
         }
     }
 
@@ -221,5 +286,23 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
         case OSStatus(errAEEventNotPermitted): return .denied
         default: return .notDetermined   // errAEEventWouldRequireUserConsent, procNotFound, ...
         }
+    }
+}
+
+/// Reports when macOS finishes asking for Location (the grant arrives after the prompt is answered).
+@MainActor private final class LocationAuthDelegate: NSObject, CLLocationManagerDelegate {
+    let onChange: @MainActor () -> Void
+    init(onChange: @escaping @MainActor () -> Void) { self.onChange = onChange }
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        Task { @MainActor in self.onChange() }
+    }
+}
+
+/// Reports when macOS finishes asking for Bluetooth.
+@MainActor private final class BluetoothAuthDelegate: NSObject, CBCentralManagerDelegate {
+    let onChange: @MainActor () -> Void
+    init(onChange: @escaping @MainActor () -> Void) { self.onChange = onChange }
+    nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        Task { @MainActor in self.onChange() }
     }
 }
