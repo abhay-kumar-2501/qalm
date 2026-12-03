@@ -26,8 +26,12 @@ import SwiftUI
     /// owns ⌘Z), so the panel's own shortcuts are taken here first. Keys the map leaves to the
     /// field (⌘⌫ and ⌘Z while the query has text) go on to the menu and the field.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        handlePanelKey(event) || super.performKeyEquivalent(with: event)
+        guard isKeyWindow || !shortcutsNeedKeyWindow else { return super.performKeyEquivalent(with: event) }
+        return handlePanelKey(event) || super.performKeyEquivalent(with: event)
     }
+
+    /// Shortcuts only while this panel is key; tests turn it off to drive a panel never shown.
+    var shortcutsNeedKeyWindow = true
 
     /// Maps and handles a key down for the panel; false when the field should have it.
     private func handlePanelKey(_ event: NSEvent) -> Bool {

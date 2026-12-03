@@ -18,9 +18,12 @@ enum RawCapture: Sendable, Equatable {
 struct PreparedCapture: Sendable, Equatable {
     private(set) var content: CapturedContent
     private(set) var hash: String
-    fileprivate init(content: CapturedContent, hash: String) {
+    /// `content.extras` encoded for the extras blob, nil when there are none.
+    private(set) var extrasData: Data?
+    fileprivate init(content: CapturedContent, hash: String, extrasData: Data?) {
         self.content = content
         self.hash = hash
+        self.extrasData = extrasData
     }
 }
 
@@ -52,7 +55,8 @@ extension RawCapture {
         // text form is scanned: the primary text and each text-like extra (HTML, RTF, URL…).
         // `ClipboardStore.add(_ content:)` scans any content that did not come through here.
         guard !ClipboardFilter.looksSecret(content) else { return nil }
-        return PreparedCapture(content: content, hash: ClipboardStore.hash(of: content))
+        return PreparedCapture(content: content, hash: ClipboardStore.hash(of: content),
+                               extrasData: ClipboardStore.encodeExtras(content.extras))
     }
 
     private static func imageContent(png: Data) -> CapturedContent? {

@@ -7,13 +7,13 @@ import Testing
 // P1 polish: keys with a query, multi-type capture and paste-back, full-text search, dedupe,
 // live panel, attribution at copy time, pause, render-time work moved off main.
 
-private let html = "public.html"
-private let pdf = "com.adobe.pdf"
+let html = "public.html"
+let pdf = "com.adobe.pdf"
 
-private func data(_ s: String) -> Data { Data(s.utf8) }
+func data(_ s: String) -> Data { Data(s.utf8) }
 
 /// A credential-shaped string built at run time, so nothing in the source looks like a key.
-private var githubToken: String {
+var githubToken: String {
     let chars = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
     var state: UInt64 = 7
     let body = (0..<36).map { _ -> Character in
@@ -23,7 +23,7 @@ private var githubToken: String {
     return "gh" + "p_aZ7" + String(body.dropFirst(3))
 }
 
-@MainActor private func diskText(_ directory: URL) -> String {
+@MainActor func diskText(_ directory: URL) -> String {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
     return names.compactMap { try? Data(contentsOf: directory.appendingPathComponent($0)) }
         .map { String(decoding: $0, as: UTF8.self) }.joined(separator: "\n")
@@ -104,6 +104,11 @@ struct ClipboardQueryKeyTests {
         var context = ClipboardKeyContext()
         panel.onKey = { seen.append($0) }
         panel.keyContext = { context }
+        // A panel that is not key takes no shortcuts.
+        #expect(!panel.isKeyWindow)
+        _ = panel.performKeyEquivalent(with: event(KeyCode.p, panel))
+        #expect(seen.isEmpty)
+        panel.shortcutsNeedKeyWindow = false
         let expected: [(UInt32, PanelKey)] = [
             (KeyCode.z, .undo), (KeyCode.e, .edit), (KeyCode.p, .togglePin), (KeyCode.k, .actions),
             (KeyCode.y, .zoom), (KeyCode.o, .open), (KeyCode.r, .reveal), (KeyCode.delete, .delete),
@@ -184,12 +189,13 @@ struct ClipboardQueryKeyTests {
         let rig = Rig()
         defer { rig.cleanUp() }
         let big = Data(repeating: 0x20, count: 6_000_000)
-        rig.pasteboard.copyTypes([(PasteboardTypes.string, data("cells")), (html, big), (pdf, big),
-                                  ("public.xml", data("<x/>"))])
+        rig.pasteboard.copyTypes([(PasteboardTypes.string, data("cells")), (html, big), ("com.apple.flat-rtfd", big),
+                                  ("com.apple.webarchive", data("archive")), (pdf, data("%PDF"))])
         rig.monitor.tick()
         let item = try #require(rig.store.items.first)
         let extras = rig.store.extras(for: item)
-        #expect(extras.map(\.type) == [html, "public.xml"])   // the PDF did not fit, a small type after it did
+        // The RTFD did not fit, a small type after it did; PDF is never kept.
+        #expect(extras.map(\.type) == [html, "com.apple.webarchive"])
         #expect(extras.reduce(0) { $0 + $1.data.count } <= ClipboardLimits.maxExtraBytes)
     }
 
@@ -197,6 +203,11 @@ struct ClipboardQueryKeyTests {
         #expect(ClipboardExtras.isWorthKeeping(html))
         #expect(ClipboardExtras.isWorthKeeping("public.png"))
         #expect(ClipboardExtras.isWorthKeeping("com.apple.flat-rtfd"))
+        #expect(ClipboardExtras.isWorthKeeping("com.apple.webarchive"))
+        #expect(!ClipboardExtras.isWorthKeeping(pdf))
+        #expect(!ClipboardExtras.isWorthKeeping("public.url"))
+        #expect(!ClipboardExtras.isWorthKeeping("public.jpeg"))
+        #expect(ClipboardExtras.imageType(in: ["public.tiff", "public.png"]) == "public.png")
         #expect(!ClipboardExtras.isWorthKeeping("public.utf8-plain-text"))
         #expect(!ClipboardExtras.isWorthKeeping("public.file-url"))
         #expect(!ClipboardExtras.isWorthKeeping("org.chromium.web-custom-data"))
@@ -254,7 +265,7 @@ struct ClipboardQueryKeyTests {
         let token = githubToken
         let cases: [[(String, Data)]] = [
             [(PasteboardTypes.string, data("clean words")), (html, data("<a href='x?t=\(token)'>link</a>"))],
-            [(PasteboardTypes.string, data("clean words")), ("public.url", data("https://x.test/?k=\(token)"))],
+            [(PasteboardTypes.string, data("clean words")), ("com.apple.webarchive", data("archive \(token) end"))],
             [(PasteboardTypes.string, data("clean words")), ("com.apple.flat-rtfd", data("rtfd \(token) body"))],
             [(PasteboardTypes.rtf, data("{\\rtf1 \(token)}")), (PasteboardTypes.string, data("clean words"))],
             [(PasteboardTypes.png, FakePasteboard.pngData()), (html, data("<p>\(token)</p>"))],

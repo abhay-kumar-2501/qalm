@@ -33,6 +33,9 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         /// The first version whose payloads were all screened for secrets.
         static let screenedVersion = 2
         var version = IndexFile.currentVersion
+        /// `SecretDetector.version` the stored payloads were screened with. When the rules
+        /// change, every payload (extras included) is scanned again once. Nil before version 3.
+        var detectorVersion: Int? = SecretDetector.version
         var items: [ClipboardItem]
     }
 
@@ -93,12 +96,15 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         // Secrets stored by a version before the detector: previews every launch (cheap), and
         // the payloads once, when the index predates it.
         let fullScan = file.version < IndexFile.screenedVersion
+            || (file.detectorVersion.map { $0 < SecretDetector.version } ?? false)
         items.removeAll { item in
             SecretDetector.looksSecret(item.preview) || (fullScan && storedPayloadLooksSecret(item))
         }
         removeOrphans(keeping: Set(items.flatMap(blobNames(of:))))
         let expired = removeExpired(now: Date())
-        if items.count != file.items.count || file.version < IndexFile.currentVersion || expired > 0 { writeIndex() }
+        if items.count != file.items.count || fullScan || file.version < IndexFile.currentVersion || expired > 0 {
+            writeIndex()
+        }
         loadSearchPrefixes()
     }
 
@@ -107,8 +113,10 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         [item.blob] + [item.plainBlob, item.extrasBlob].compactMap { $0 }
     }
 
-    /// Reads at most `SecretDetector.scanLimit` bytes of a text item's payload.
+    /// Reads at most `SecretDetector.scanLimit` bytes of a text item's payload, and all of its
+    /// extra types.
     private func storedPayloadLooksSecret(_ item: ClipboardItem) -> Bool {
+        if extras(for: item).contains(where: ClipboardFilter.extraLooksSecret) { return true }
         let name: String
         switch item.kind {
         case .text: name = item.blob
@@ -133,19 +141,20 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     func add(_ content: CapturedContent, source: SourceApp?, now: Date = Date(),
              hash precomputed: String? = nil) -> ClipboardItem? {
         guard !ClipboardFilter.looksSecret(content) else { return nil }
-        return insert(content, source: source, now: now, hash: precomputed)
+        return insert(content, source: source, now: now, hash: precomputed,
+                      extrasData: Self.encodeExtras(content.extras))
     }
 
     /// Records a capture that `RawCapture.prepare()` already screened, so nothing is scanned
     /// again on the main thread.
     @discardableResult
     func add(_ prepared: PreparedCapture, source: SourceApp?, now: Date = Date()) -> ClipboardItem? {
-        insert(prepared.content, source: source, now: now, hash: prepared.hash)
+        insert(prepared.content, source: source, now: now, hash: prepared.hash, extrasData: prepared.extrasData)
     }
 
     /// The only writer of new items. Callers must have screened `content`.
     private func insert(_ content: CapturedContent, source: SourceApp?, now: Date,
-                        hash precomputed: String?) -> ClipboardItem? {
+                        hash precomputed: String?, extrasData: Data?) -> ClipboardItem? {
         ensureDirectory()
         let hash = precomputed ?? Self.hash(of: content)
         if let index = items.firstIndex(where: { $0.hash == hash }) {
@@ -153,9 +162,11 @@ struct ClipboardStoreLimits: Equatable, Sendable {
             item.date = now
             item.sourceName = source?.name ?? item.sourceName
             item.sourceBundleID = source?.bundleID ?? item.sourceBundleID
+            replaceExtras(of: &item, with: extrasData)
             items.insert(item, at: 0)
+            evict()
             scheduleIndexWrite()
-            return item
+            return items.first?.id == item.id ? item : nil
         }
 
         let id = UUID()
@@ -174,10 +185,9 @@ struct ClipboardStoreLimits: Equatable, Sendable {
             size += plainData.count
         }
         var extrasName: String?
-        if !content.extras.isEmpty {
+        if let extrasData {
             let name = id.uuidString + ".types"
-            guard let extrasData = try? Self.extrasEncoder.encode(content.extras),
-                  writeBlob(extrasData, named: name) else {
+            guard writeBlob(extrasData, named: name) else {
                 removeBlob(blobName)
                 if let plainName { removeBlob(plainName) }
                 return nil
@@ -239,6 +249,22 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         guard item.kind == .files, let data = data(for: item),
               let text = String(data: data, encoding: .utf8) else { return [] }
         return text.split(separator: "\n").compactMap { URL(string: String($0)) }
+    }
+
+    /// The same content copied again: its extra types (HTML with fresh ids, say) replace the
+    /// stored ones, since the hash covers only the primary content.
+    private func replaceExtras(of item: inout ClipboardItem, with data: Data?) {
+        if let old = item.extrasBlob {
+            let oldSize = (try? fileManager.attributesOfItem(atPath: blobURL(old).path)[.size] as? Int) ?? 0
+            removeBlob(old)
+            item.byteSize -= oldSize
+            item.extrasBlob = nil
+        }
+        guard let data else { return }
+        let name = item.id.uuidString + ".types"
+        guard writeBlob(data, named: name) else { return }
+        item.extrasBlob = name
+        item.byteSize += data.count
     }
 
     /// The other pasteboard types stored with an item (empty for older items).
@@ -434,12 +460,17 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         guard lowered.count <= searchIndexBudget else { return }
         searchPrefixes[id] = lowered
         searchIndexBytes += lowered.count
-        while searchIndexBytes > searchIndexBudget {
-            // Entries of items no longer listed (a delete waiting for undo) go first, then the oldest.
-            let victim = searchPrefixes.keys.first { key in key != id && !items.contains { $0.id == key } }
-                ?? items.last(where: { $0.id != id && searchPrefixes[$0.id] != nil })?.id
-            guard let victim else { break }
-            removeSearchPrefix(for: victim)
+        guard searchIndexBytes > searchIndexBudget else { return }
+        // One pass each: entries of items no longer listed (a delete waiting for undo), then
+        // the oldest items, until the index fits.
+        let listed = Set(items.map(\.id))
+        for key in searchPrefixes.keys.filter({ $0 != id && !listed.contains($0) }) {
+            removeSearchPrefix(for: key)
+            if searchIndexBytes <= searchIndexBudget { return }
+        }
+        for item in items.reversed() where item.id != id && searchPrefixes[item.id] != nil {
+            removeSearchPrefix(for: item.id)
+            if searchIndexBytes <= searchIndexBudget { return }
         }
     }
 
@@ -537,17 +568,17 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         hasher.update(data: Data(content.kind.rawValue.utf8))
         hasher.update(data: content.data)
         if let plain = content.plain { hasher.update(data: Data(plain.utf8)) }
-        for extra in content.extras {
-            hasher.update(data: Data(extra.type.utf8))
-            hasher.update(data: extra.data)
-        }
+        // Not the extras: apps put volatile ids in their HTML, which would defeat dedupe.
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    nonisolated static var extrasEncoder: PropertyListEncoder {
+    /// The extras blob (binary property list), nil when there are none. Pure; `prepare()`
+    /// calls it off the main actor.
+    nonisolated static func encodeExtras(_ extras: [PasteboardRepresentation]) -> Data? {
+        guard !extras.isEmpty else { return nil }
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
-        return encoder
+        return try? encoder.encode(extras)
     }
 }
 

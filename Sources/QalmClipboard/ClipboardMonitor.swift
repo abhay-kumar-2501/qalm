@@ -124,8 +124,9 @@ import QalmCore
     /// Picks the interval from the power state; stops the timer while the screen is locked or asleep.
     func reschedule() {
         invalidateTimer()
-        guard isRunning, !isPaused, !power.isScreenAsleepOrLocked else { return }
-        store.pruneExpired()   // on start, wake, unlock and power changes: the periodic age check
+        guard isRunning, !power.isScreenAsleepOrLocked else { return }
+        store.pruneExpired()   // on start, wake, unlock and power changes: the periodic age check, paused or not
+        guard !isPaused else { return }
         arm(wantedInterval)
         tick()   // catches a change that happened while the timer was stopped
     }
@@ -175,45 +176,59 @@ import QalmCore
     }
 
     /// File URLs first, then text (rich, then plain), then an image: text wins over a picture
-    /// of it, as copied from Excel, Docs or a web page. Every other useful type on the pasteboard
-    /// comes along in `extras` so paste-back keeps the formatting. Images come back as raw bytes;
-    /// `RawCapture.prepare` converts and measures them off the main actor.
+    /// of it, as copied from Excel, Docs or a web page, except when the text is only the image's
+    /// URL or alt text (a browser's Copy Image). A short allow list of other types comes along in
+    /// `extras` so paste-back keeps the formatting. Images come back as raw bytes;
+    /// `RawCapture.prepare` converts, measures, scans and encodes everything off the main actor.
     func readRaw(types: [String]) -> RawCapture? {
         if types.contains(PasteboardTypes.fileURL) {
             let urls = pasteboard.fileURLs()
             if !urls.isEmpty { return .content(Self.filesContent(urls)) }
         }
-        if var text = readText(types: types) {
-            text.extras = readExtras(types: types, primary: [])
+        let text = readText(types: types)
+        let imageType = ClipboardExtras.imageType(in: types)
+        var extras = readFormatExtras(types: types)
+        let html = extras.first { $0.type == ClipboardExtras.html }?.data
+        if var text, imageType == nil || !ClipboardExtras.isImageCaption(text, html: html) {
+            if let imageType, let image = readData(imageType, budget: Self.remainingBudget(extras)) {
+                extras.append(PasteboardRepresentation(type: imageType, data: image))
+            }
+            text.extras = extras
             return .content(text)
         }
-        if types.contains(PasteboardTypes.png) || types.contains(PasteboardTypes.tiff) {
-            if let png = pasteboard.data(for: PasteboardTypes.png) {
-                if png.count <= ClipboardLimits.maxImageBytes {
-                    return .png(png, extras: readExtras(types: types, primary: [PasteboardTypes.png]))
-                }
-            } else if let tiff = pasteboard.data(for: PasteboardTypes.tiff),
-                      tiff.count <= ClipboardLimits.maxImageBytes * 4 {
-                return .tiff(tiff, fallback: nil, extras: readExtras(types: types, primary: [PasteboardTypes.tiff]))
-            }
+        // An image, with its caption kept as text for apps that only take text.
+        if let text, text.kind == .text {
+            extras.append(PasteboardRepresentation(type: PasteboardTypes.string, data: text.data))
         }
-        return nil
+        if imageType == PasteboardTypes.png, let png = pasteboard.data(for: PasteboardTypes.png),
+           png.count <= ClipboardLimits.maxImageBytes {
+            return .png(png, extras: extras)
+        }
+        if let tiff = pasteboard.data(for: PasteboardTypes.tiff), tiff.count <= ClipboardLimits.maxImageBytes * 4 {
+            return .tiff(tiff, fallback: text, extras: extras)
+        }
+        return text.map(RawCapture.content)
     }
 
-    /// The other types worth keeping, in pasteboard order, within the per-item caps. A type that
-    /// does not fit the remaining budget is skipped; smaller ones after it may still fit.
-    func readExtras(types: [String], primary: Set<String>) -> [PasteboardRepresentation] {
+    /// HTML, flat RTFD and web archive, in pasteboard order, within the per-item budget. Only
+    /// these few formats are asked for, so the source app is not made to render every format
+    /// it promised.
+    func readFormatExtras(types: [String]) -> [PasteboardRepresentation] {
         var extras: [PasteboardRepresentation] = []
-        var budget = ClipboardLimits.maxExtraBytes
-        var seen = Set<String>()
-        for type in types where !primary.contains(type) && ClipboardExtras.isWorthKeeping(type) {
-            guard seen.insert(type).inserted else { continue }
-            if extras.count >= ClipboardLimits.maxExtraTypes { break }
-            guard let data = pasteboard.data(for: type), !data.isEmpty, data.count <= budget else { continue }
+        for type in types where ClipboardExtras.formatTypes.contains(type) && !extras.contains(where: { $0.type == type }) {
+            guard let data = readData(type, budget: Self.remainingBudget(extras)) else { continue }
             extras.append(PasteboardRepresentation(type: type, data: data))
-            budget -= data.count
         }
         return extras
+    }
+
+    private func readData(_ type: String, budget: Int) -> Data? {
+        guard let data = pasteboard.data(for: type), !data.isEmpty, data.count <= budget else { return nil }
+        return data
+    }
+
+    private static func remainingBudget(_ extras: [PasteboardRepresentation]) -> Int {
+        ClipboardLimits.maxExtraBytes - extras.reduce(0) { $0 + $1.data.count }
     }
 
     /// Text-only part of `readRaw`: rich text, then plain string.
@@ -247,22 +262,37 @@ import QalmCore
     }
 }
 
-/// Which pasteboard types travel with an item besides its primary one.
+/// Which pasteboard types travel with an item besides its primary one: a short allow list.
 enum ClipboardExtras {
-    /// Non-public types that carry formatting other apps read back.
-    static let allowedPrivate: Set<String> = ["com.apple.flat-rtfd", "com.adobe.pdf", "com.apple.webarchive"]
-    /// Public types already covered by the primary content (the string and RTF are stored as the
-    /// item itself; the UTF-16 forms are the same string; file URLs make a files item).
-    static let covered: Set<String> = [
-        "public.utf8-plain-text", "public.utf16-plain-text", "public.utf16-external-plain-text",
-        "public.plain-text", "public.rtf", PasteboardTypes.fileURL,
-    ]
+    static let html = "public.html"
+    /// Formatting other apps read back. Not PDF (large, and not text the secret scan can read).
+    static let formatTypes: [String] = [html, "com.apple.flat-rtfd", "com.apple.webarchive"]
 
-    /// Public types plus a short allow list. Never a blocked privacy marker, a dynamic type or
-    /// an app's private format (those can be huge or meaningless elsewhere).
     static func isWorthKeeping(_ type: String) -> Bool {
-        if PasteboardPrivacy.blockedTypes.contains(type) || covered.contains(type) { return false }
-        if allowedPrivate.contains(type) { return true }
-        return type.hasPrefix("public.")
+        formatTypes.contains(type) || type == PasteboardTypes.png || type == PasteboardTypes.tiff
+    }
+
+    /// At most one image: PNG, else TIFF.
+    static func imageType(in types: [String]) -> String? {
+        if types.contains(PasteboardTypes.png) { return PasteboardTypes.png }
+        return types.contains(PasteboardTypes.tiff) ? PasteboardTypes.tiff : nil
+    }
+
+    /// True when plain text next to an image is only that image's URL or alt text (a browser's
+    /// Copy Image), so the image is the item. Rich text and multi-line text never are.
+    static func isImageCaption(_ text: CapturedContent, html: Data?) -> Bool {
+        guard text.kind == .text else { return false }
+        let string = String(decoding: text.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !string.isEmpty, !string.contains(where: \.isNewline) else { return false }
+        if !string.contains(where: \.isWhitespace), let scheme = URL(string: string)?.scheme?.lowercased(),
+           ["http", "https", "file", "data"].contains(scheme) {
+            return true
+        }
+        guard let html else { return false }
+        let markup = String(decoding: html, as: UTF8.self)
+        guard markup.range(of: "<img", options: .caseInsensitive) != nil else { return false }
+        let visible = markup.replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return visible.isEmpty || visible == string
     }
 }
