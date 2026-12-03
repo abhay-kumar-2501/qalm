@@ -57,10 +57,12 @@ enum ClipboardFilter {
         case .text:
             primary = bytesLookSecret(content.data)
         case .richText:
-            primary = SecretDetector.looksSecret(content.plain ?? "")
+            // The raw RTF always: a token can sit where parsing hides it (a HYPERLINK field's
+            // URL, hidden \v text). The parsed text too, for tokens split by RTF escapes.
+            primary = bytesLookSecret(content.data)
+                || bytesLookSecret(Data((content.plain ?? "").utf8))
                 || SecretDetector.looksSecret(content.preview)
-                || SecretDetector.looksSecret(NSAttributedString(rtf: content.data, documentAttributes: nil)?.string
-                                              ?? String(decoding: content.data, as: UTF8.self))
+                || bytesLookSecret(Data((NSAttributedString(rtf: content.data, documentAttributes: nil)?.string ?? "").utf8))
         case .image, .files:
             primary = false
         }
@@ -100,7 +102,7 @@ enum ClipboardFilter {
         guard data.count >= 4 else { return nil }
         let bytes = [UInt8](data.prefix(512))
         if (bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF) {
-            return String(data: data, encoding: .utf16)
+            return String(data: data, encoding: .utf16) ?? lossyUTF16(data, littleEndian: bytes[0] == 0xFF)
         }
         let pairs = bytes.count / 2
         var evenZeros = 0, oddZeros = 0
@@ -108,8 +110,25 @@ enum ClipboardFilter {
             if bytes[2 * i] == 0 { evenZeros += 1 }
             if bytes[2 * i + 1] == 0 { oddZeros += 1 }
         }
-        if oddZeros * 10 >= pairs * 6 { return String(data: data, encoding: .utf16LittleEndian) }
-        if evenZeros * 10 >= pairs * 6 { return String(data: data, encoding: .utf16BigEndian) }
+        if oddZeros * 10 >= pairs * 6 {
+            return String(data: data, encoding: .utf16LittleEndian) ?? lossyUTF16(data, littleEndian: true)
+        }
+        if evenZeros * 10 >= pairs * 6 {
+            return String(data: data, encoding: .utf16BigEndian) ?? lossyUTF16(data, littleEndian: false)
+        }
         return nil
+    }
+
+    /// UTF-16 with bad sequences replaced, so malformed text is still scanned (fail closed).
+    static func lossyUTF16(_ data: Data, littleEndian: Bool) -> String {
+        var units: [UInt16] = []
+        units.reserveCapacity(data.count / 2)
+        var index = data.startIndex
+        while index + 1 < data.endIndex {
+            let a = UInt16(data[index]), b = UInt16(data[index + 1])
+            units.append(littleEndian ? a | b << 8 : a << 8 | b)
+            index += 2
+        }
+        return String(decoding: units, as: UTF16.self)
     }
 }

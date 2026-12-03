@@ -47,8 +47,6 @@ enum ClipboardLimits {
     static let maxTotalBytes = 200 * 1024 * 1024
     /// Cap on the other pasteboard types kept with one item, all together.
     static let maxExtraBytes = 10_000_000
-    /// At most this many other types per item.
-    static let maxExtraTypes = 16
     /// Bytes of a long text item that search looks at, beyond the 200-character preview.
     static let searchPrefixBytes = 4096
     /// Memory cap of the whole search index (the prefixes of every long text item).

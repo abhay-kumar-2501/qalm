@@ -113,20 +113,19 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         [item.blob] + [item.plainBlob, item.extrasBlob].compactMap { $0 }
     }
 
-    /// Reads at most `SecretDetector.scanLimit` bytes of a text item's payload, and all of its
-    /// extra types.
+    /// The capture scanner over everything an item stored: the text blob, both blobs of a
+    /// rich-text item (raw RTF and plain text), and all of its extra types, each to the end.
     private func storedPayloadLooksSecret(_ item: ClipboardItem) -> Bool {
         if extras(for: item).contains(where: ClipboardFilter.extraLooksSecret) { return true }
-        let name: String
+        let names: [String]
         switch item.kind {
-        case .text: name = item.blob
-        case .richText: guard let plain = item.plainBlob else { return false }; name = plain
+        case .text: names = [item.blob]
+        case .richText: names = [item.blob] + (item.plainBlob.map { [$0] } ?? [])
         case .image, .files: return false
         }
-        guard let handle = try? FileHandle(forReadingFrom: blobURL(name)) else { return false }
-        defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: SecretDetector.scanLimit) else { return false }
-        return SecretDetector.looksSecret(String(decoding: data, as: UTF8.self))
+        return names.contains { name in
+            (try? Data(contentsOf: blobURL(name))).map(ClipboardFilter.bytesLookSecret) ?? false
+        }
     }
 
     // MARK: Adding
