@@ -112,17 +112,10 @@ import SwiftUI
 }
 
 
-/// The scale's window: a `FloatingPanel` whose Esc cancels calibration first, and which closes
-/// on ⌘W whatever has focus.
+/// The scale's window: a `FloatingPanel` whose Esc cancels calibration first (through the base
+/// `onEscape` hook, which returns true while calibration is up), and which closes on ⌘W whatever
+/// has focus.
 @MainActor final class ScalePanel: FloatingPanel {
-    /// Returns true when it handled Esc (calibration was up); otherwise the panel closes.
-    var onEscape: (() -> Bool)?
-
-    override func cancelOperation(_ sender: Any?) {
-        if onEscape?() == true { return }
-        super.cancelOperation(sender)
-    }
-
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {

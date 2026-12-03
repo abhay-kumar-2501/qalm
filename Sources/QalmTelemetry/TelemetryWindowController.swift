@@ -22,13 +22,12 @@ public extension SettingKey where Value == [Double] {
 
 /// Owns the dashboard panel (spec 7.1): 960 × 620 pt, resizable down to 760 × 480, non-activating,
 /// stays up while the user works. Closing cancels every subscription and releases the SwiftUI tree.
-/// The dashboard panel: a titled `FloatingPanel` whose Esc goes to `onEscape` (export sheet, then
-/// filter, then close) whenever the panel is key, whatever view has focus.
+/// The dashboard panel: a titled `FloatingPanel` whose Esc goes to the base `onEscape` hook (export
+/// sheet, then filter, then close) whenever the panel is key, whatever view has focus.
+/// `closesOnEscape` is false so SwiftUI sees Esc first; what reaches the responder chain lands here.
 @MainActor final class TelemetryPanel: FloatingPanel {
-    var onEscape: (() -> Void)?
-
     override func cancelOperation(_ sender: Any?) {
-        if let onEscape { onEscape() } else { super.cancelOperation(sender) }
+        if let onEscape { _ = onEscape() } else { super.cancelOperation(sender) }
     }
 }
 
@@ -107,7 +106,7 @@ enum TelemetryFrame {
         panel.minSize = Self.minimumSize
         panel.closesOnResignKey = false
         panel.closesOnEscape = false   // Esc goes through the model: export sheet, then filter, then close
-        panel.onEscape = { [weak model] in model?.escape() }
+        panel.onEscape = { [weak model] in model?.escape(); return true }
         // An ordinary window: it stays on the Space it was opened on instead of following the user everywhere.
         panel.collectionBehavior = [.fullScreenAuxiliary]
         panel.level = context.settings.get(.telemetryLevel).windowLevel

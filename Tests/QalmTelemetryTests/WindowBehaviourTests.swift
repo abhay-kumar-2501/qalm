@@ -77,7 +77,7 @@ import Testing
     @Test func thePanelRoutesEscToTheModelWhateverHasFocus() {
         let panel = TelemetryPanel(size: Self.minimum, resizable: true, titled: true)
         var escapes = 0
-        panel.onEscape = { escapes += 1 }
+        panel.onEscape = { escapes += 1; return true }
         panel.cancelOperation(nil)
         #expect(escapes == 1)
     }
