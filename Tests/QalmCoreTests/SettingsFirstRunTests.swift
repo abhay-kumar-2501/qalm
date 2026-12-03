@@ -118,7 +118,7 @@ private let goodKey = "sk-ant-api03-abcdef"
     }
 
     @Test func badFormatMakesNoRequest() async {
-        let box = Box()
+        let box = RequestBox()
         let probe = APIKeyChecker { _ in box.called = true; throw URLError(.cancelled) }
         let result = await probe.check("nope")
         #expect(result == .badFormat)
@@ -126,7 +126,7 @@ private let goodKey = "sk-ant-api03-abcdef"
     }
 
     @Test func requestIsAFreeModelsListWithTheRightHeadersAndNoKeyInTheURL() async {
-        let box = Box()
+        let box = RequestBox()
         let probe = APIKeyChecker { request in
             box.request = request
             return (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
@@ -143,7 +143,7 @@ private let goodKey = "sk-ant-api03-abcdef"
     }
 }
 
-private final class Box: @unchecked Sendable {
+private final class RequestBox: @unchecked Sendable {
     var called = false
     var request: URLRequest?
 }
