@@ -21,6 +21,4 @@ build/
 # qalm-eval --record output
 cassettes-recorded/
 .build/cassettes/
-
-# qalm-eval --live reports
 eval-runs/

@@ -10,7 +10,7 @@ public protocol MessagesStreaming: Sendable {
 extension AnthropicClient: MessagesStreaming {}
 
 /// Which model ID served a purpose, for pricing. Models that do not say are priced by purpose.
-protocol ModelIdentifying: Sendable {
+public protocol ModelIdentifying: Sendable {
     func modelID(for purpose: AutopilotModelRequest.Purpose, escalated: Bool) -> String
 }
 
@@ -46,7 +46,7 @@ public final class LiveAutopilotModel: AutopilotModel, ModelIdentifying {
     }
 
     /// The model each purpose uses while Haiku is available (PRD 4.5 routing table).
-    static func defaultModel(for purpose: AutopilotModelRequest.Purpose, escalated: Bool) -> ClaudeModel {
+    public static func defaultModel(for purpose: AutopilotModelRequest.Purpose, escalated: Bool) -> ClaudeModel {
         switch purpose {
         case .act, .plan: .opus
         case .verify: escalated ? .sonnet : .haiku

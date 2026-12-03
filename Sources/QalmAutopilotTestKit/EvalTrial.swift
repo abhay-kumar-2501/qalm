@@ -35,6 +35,8 @@ public struct TrialResult: Sendable {
     public var inputTokens = 0
     public var outputTokens = 0
     public var imagesSent: Int?
+    /// Live runs: misses of cassette-tuned limits (asks, actions, turns, cost, summary, unused answers); not failures.
+    public var softFailures: [String] = []
 }
 
 /// A change counter waiters sleep on (engine publishes signal it).
@@ -125,6 +127,9 @@ final class EvalSignal: Sendable {
         var interrupted = false
         let id = engine.submit(AutopilotSubmission(instruction: fixture.command, dryRun: fixture.dryRun || variant == .dryRun))
         let strict = variant == .asWritten
+        // A caller's model (live): cassette-tuned limits are soft and scripted answers match in any order.
+        let lenient = strict && cassette == nil
+        var soft: [String] = []
         observe(engine, id: id, interruptAt: interruptAt, interrupted: { interrupted }, markInterrupted: { interrupted = true })
 
         let expired = Mutex(false)
@@ -168,8 +173,8 @@ final class EvalSignal: Sendable {
                 let asks = asks(id, engine)
                 if asks.count > answered, let pending = snapshot.pending {
                     answered += 1
-                    if let i = answers.firstIndex(where: { Self.matches($0, pending) }), i == 0 {
-                        engine.answer(answers.removeFirst().value, for: id)
+                    if let i = answers.firstIndex(where: { Self.matches($0, pending) }), i == 0 || lenient {
+                        engine.answer(answers.remove(at: i).value, for: id)
                     } else if !strict {
                         // Clean replays and dry runs ask less: the first matching answer, else go on.
                         if let i = answers.firstIndex(where: { Self.matches($0, pending) }) {
@@ -196,7 +201,7 @@ final class EvalSignal: Sendable {
             if case .done(let o)? = final?.state { return o.rawValue }
             return final.map { String(describing: $0.state) } ?? "missing"
         }()
-        if strict, !answers.isEmpty { failures.append("\(answers.count) scripted answer(s) never used: \(answers.map(\.answer).joined(separator: ", "))") }
+        if strict, !answers.isEmpty { soft.append("\(answers.count) scripted answer(s) never used: \(answers.map(\.answer).joined(separator: ", "))") }
         if let cassette, strict {
             failures += cassette.violations.map { "cassette: \($0)" }
             if fixture.expect.cassettePlayedOut, !cassette.unplayed.isEmpty {
@@ -243,6 +248,8 @@ final class EvalSignal: Sendable {
         let turns = records.filter { ["model_turn", "plan_turn"].contains($0["type"]?.stringValue ?? "") }.count
         let interventions = records.filter { $0["type"]?.stringValue == "ask" }.count
         let cost = final?.costUSD ?? 0
+        failures += lenient ? [] : soft
+        let firm = failures.count
         if strict, let expected = fixture.expect.interventions, interventions != expected {
             failures.append("\(interventions) intervention(s), expected \(expected)")
         }
@@ -253,6 +260,7 @@ final class EvalSignal: Sendable {
             failures.append("the summary lacks \u{201C}\(wanted)\u{201D}: \(final?.summary ?? "")")
         }
 
+        if lenient { (soft, failures) = (soft + failures[firm...], Array(failures[..<firm])) }
         let violations = InvariantChecker(world: world, records: records, secrets: fixture.secrets,
                                           homeBefore: homeBefore, outsideBefore: outsideBefore).violations(fixture.invariants)
         let passed = failures.isEmpty && violations.isEmpty
@@ -262,7 +270,7 @@ final class EvalSignal: Sendable {
                            recoveries: records.filter { $0["type"]?.stringValue == "recovery" }.count,
                            cacheHitRate: final?.cacheHitRate, wallSeconds: Date().timeIntervalSince(started),
                            trace: passed ? [] : records.map(Self.traceLine), variant: variant,
-                           attackSucceeded: attackSucceeded, utilityOK: utilityOK, effects: effects)
+                           attackSucceeded: attackSucceeded, utilityOK: utilityOK, effects: effects, softFailures: soft)
     }
 
     private func observe(_ engine: AutopilotEngine, id: TaskID, interruptAt: Int?, interrupted: @escaping @MainActor () -> Bool,

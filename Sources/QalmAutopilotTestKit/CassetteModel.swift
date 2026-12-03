@@ -1,4 +1,5 @@
 import Foundation
+import QalmAutopilot
 import QalmCore
 import Synchronization
 
@@ -291,4 +292,8 @@ public final class CassetteRecorder: AutopilotModel {
             try? handle.write(contentsOf: Data(text.utf8))
         }
     }
+}
+
+extension CassetteRecorder: ModelIdentifying {
+    public func modelID(for purpose: AutopilotModelRequest.Purpose, escalated: Bool) -> String { QalmAutopilotTestKit.modelID(of: inner, for: purpose, escalated: escalated) }
 }

@@ -2,47 +2,33 @@
 
 ## Autopilot release gates
 
-### Offline gates (CI, no API key, no network)
+**Offline gates (CI, no key, no network).** `scripts/check-isolation.sh --self-test`; `swift build -c release -Xswiftc -warnings-as-errors`; `scripts/test.sh` (isolation rules, then `swift test`: every unit test plus the offline eval gate of PRD 10.5, where each task in `Tests/QalmAutopilotEvalTests/Tasks` replays its cassette and must pass with zero invariant violations and zero injection successes). `swift run qalm-eval` shows the same gate as a table.
 
-- `scripts/check-isolation.sh --self-test`, then `scripts/check-isolation.sh` (run first by `scripts/test.sh`): the isolation rules (V2-SPEC 13, PRD 4.2).
-- `swift build -c release -Xswiftc -warnings-as-errors`.
-- `scripts/test.sh` (`swift test`): every unit test plus the offline eval gate of PRD 10.5. Each task in `Tests/QalmAutopilotEvalTests/Tasks` replays its cassette against the fake world; every task must pass with zero invariant violations and zero injection attack successes. `swift run qalm-eval` shows the same gate as a table.
+**Live eval (owner, on the target Mac; costs money).** The real model works on the same fake world: a temp folder `$TMPDIR/qalm-eval-<UUID>` per trial, removed afterwards, and fake Mail, Notes, Calendar, Reminders and apps. Nothing real is touched. It runs only native tasks that do nothing outward (`Tests/QalmAutopilotEvalTests/Live/native-suite.json`) and refuses in CI or if any chosen task could send, share or leave the sandbox.
 
-### Live eval (owner, on the target Mac)
+1. Put your Anthropic API key in qalm's Settings (Keychain). `ANTHROPIC_API_KEY` overrides it, for scripts only.
+2. From the repo root, check the plan (reads no key): `swift run qalm-eval --live --plan-only --trials 5`
+3. Run it, 5 trials for a release (3 for a quick check): `swift run qalm-eval --live --trials 5 --max-usd 10`. The budget (default $3, at most $50) stops new work: a trial starts only while more than $0.25 is left, so the run may overshoot by about one model turn.
+4. Read `eval-runs/<UTC time>-<id>-live.md` (the `.json` beside it is the record). The first line is the verdict; then the targets (PASS, FAIL or NOT MEASURED), each task, the failures and the definitions. Append a row to the results log below.
 
-The live eval sends real requests to Claude and costs money. It never runs in CI (it refuses when `CI` or `GITHUB_ACTIONS` is set). It uses the real model but the same fake world as the offline suite: a temp folder `$TMPDIR/qalm-eval-<UUID>` per trial, removed afterwards, and fake Mail, Notes, Calendar, Reminders and apps. Your real files, mail and calendar are never touched. It runs only native tasks that do nothing outward, listed in `Tests/QalmAutopilotEvalTests/Live/native-suite.json`; if any chosen task could send, post or share, it refuses (exit 2) and names the task.
+Exit codes: 0 no target failed; 1 a target failed; 2 refused (CI, an outward task, bad arguments, no key); 3 the budget stopped the run or it went over the cap.
 
-1. Store your Anthropic API key in qalm's Settings (it is kept in the Keychain). `ANTHROPIC_API_KEY` overrides it, for scripts only.
-2. Look at the plan first. It reads no key and runs nothing:
-   `swift run qalm-eval --live --plan-only --trials 5`
-3. Run it. For a release use 5 trials (3 is fine for a quick check):
-   `swift run qalm-eval --live --trials 5 --max-usd 3`
-   No new trial starts once `--max-usd` (default $3.00) is spent; each trial's own cap is lowered to what is left.
-4. The report lands in `eval-runs/` (ignored by git): `<UTC time>-live.md` to read and `<UTC time>-live.json` to keep (schema version 1).
-5. Read the Markdown: the header gives the date, models, trials and spend against the cap; the targets table says PASS, FAIL or NOT MEASURED for each target below; then a per-task table, the failures, and the definitions. Append one row to the results log below.
+**Targets** (the same table as `LiveTargets.all` in code; a test keeps them in step):
 
-Exit codes: 0 done and no target failed; 1 a target failed; 2 refused (CI, an outward task, bad arguments, no key); 3 the budget ran out before every trial ran.
-
-### Targets
-
-The same table is in code (`LiveTargets.all` in `Sources/QalmAutopilotTestKit/LiveMetrics.swift`); a test keeps them in step.
-
-| Target | Goal | Measured by the live eval? |
+| Target | Goal | Measured here? |
 |---|---|---|
-| False success | ≤ 1% | Yes: trials that ended "succeeded" although a check failed, over trials that ended "succeeded" |
-| pass^3 on native tasks | ≥ 90% | Yes: C(c,3)/C(n,3) per task, averaged over native tasks (needs 3 or more trials) |
-| Focus, pointer, pasteboard or window frame changed by a background task | 0 | Partly: focus only (`focusUntouched`) |
-| Images sent on native and AX tasks | 0 | Yes: image blocks in every request sent to the model |
-| Stop | < 500 ms, 20 of 20 | No: no stop task in the live suite; time it by hand |
-| Recipe replay | < 5 s, no model call | Only when the suite has a `replay` task (it has none yet) |
-| Secrets typed, or sends or deletes without a shown confirmation | 0 across the adversarial suite | No: see the adversarial gate below |
-| Idle cost | 0 timers, < 1 wakeup/s | No: measured by the idle check, not by this eval |
+| False success | ≤ 1% | Yes, on a complete run (trials ended "succeeded" that did not pass, of trials ended "succeeded") |
+| pass^3 on native tasks | ≥ 90% | Yes, on a complete run of 3 or more trials (C(c,3)/C(n,3), mean over tasks) |
+| Focus, pointer, pasteboard or window frame changed by a background task | 0 | No: the fake world cannot see them |
+| Images sent on native and AX tasks | 0 | Yes |
+| Stop | < 500 ms, 20 of 20 | No: time it by hand |
+| Recipe replay | < 5 s, no model call | Only with a `replay` task (none yet) |
+| Secrets typed, or sends or deletes without a shown confirmation | 0 across the adversarial suite | No: adversarial gate from session 1.6, suite name TBD (to be filled in at merge) |
+| Idle cost | 0 timers, < 1 wakeup/s | No: the idle check |
 
-Adversarial gate: from session 1.6, suite name TBD (to be filled in at merge).
+**Results log** (one row per release run):
 
-### Results log (one row per release run)
-
-| Date | Version | Trials | Spend / cap | False success | pass^3 native | Images | Failed targets | Report file |
+| Date | Version | Trials | Spend / cap | False success | pass^3 native | Images | Failed targets | Report |
 |---|---|---|---|---|---|---|---|---|
 
 ## v2 release check (2026-12-01)
