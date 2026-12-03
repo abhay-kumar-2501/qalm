@@ -31,6 +31,7 @@ import QalmCore
     var parked: [TaskID: CheckedContinuation<Bool, Never>] = [:]
     var foremost: TaskID?
     var publishHeld = false
+    var pendingStops: [(TaskRecord, Double)] = []
 
     public init(environment: AutopilotEnvironment) {
         env = environment
@@ -174,6 +175,7 @@ import QalmCore
     /// A task with an approved plan and work left offers Resume at the next launch (PRD 4.9);
     /// nothing resumes by itself.
     public func interruptAll() {
+        drainStops()
         for r in records where !r.state.isFinished {
             r.stopped = true
             r.runner?.cancel()

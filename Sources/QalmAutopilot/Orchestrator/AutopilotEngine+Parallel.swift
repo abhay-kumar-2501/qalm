@@ -31,7 +31,6 @@ extension AutopilotEngine {
         }
     }
 
-    /// Waits for a slot. False when the task stopped.
     func takeSlot(_ r: TaskRecord, hold: AutopilotHoldReason = .resourceBusy, detail: String = "a free slot") async -> Bool {
         while !r.stopped {
             await holdIfPaused(r)
@@ -76,7 +75,7 @@ extension AutopilotEngine {
         }
     }
 
-    /// Takes `wants` all at once, waiting (holding nothing) while another task has them.
+    /// Takes `wants` all at once, waiting (holding nothing) while busy.
     func acquire(_ r: TaskRecord, _ wants: [ResourceKey: LeaseMode]) async -> Bool {
         while !r.stopped {
             await holdIfPaused(r)
@@ -120,11 +119,11 @@ extension AutopilotEngine {
         return mark
     }
 
-    /// Takes the step's leases back; true (and a re-read note) when another task took an overlapping key.
+    /// Takes the step's leases back; true (and a re-read note) if another task took one meanwhile.
     func retakeLeases(_ r: TaskRecord, since mark: Int) async -> Bool {
-        guard await acquire(r, r.stepKeys), locks.grantedToOthers(overlapping: r.stepKeys.keys, since: mark, except: r.id),
-              let convo = r.conversation else { return false }
-        let note = String(format: Self.handBackNote, r.stepKeys.keys.sorted().map(describe).joined(separator: ", "))
+        let before = locks.grantedToOthers(overlapping: r.stepKeys.keys, since: mark, except: r.id)
+        guard await acquire(r, r.stepKeys), before, let convo = r.conversation else { return false }
+        let note = String(format: Self.handBackNote, stepNames(r))
         r.log.write("hand_back_note")
         if convo.messages.last?["role"]?.stringValue == "user" {
             convo.messages.append(MessagesRequest.systemMessage(note))
@@ -144,7 +143,6 @@ extension AutopilotEngine {
         }
     }
 
-    /// Finished: the slot and the leases go back, waits end.
     func leave(_ r: TaskRecord) {
         slotted.remove(r.id)
         r.slotSince = nil
@@ -152,10 +150,10 @@ extension AutopilotEngine {
         yieldLeases(r)
     }
     enum CallLease { case held(Set<ResourceKey>), halt, notRun(String) }
-    static let pausedNotRun = "Not run: the task was paused. Re-read before acting, then call again."
-    /// Before a call: waits for `ax`/`pasteboard` keeping the step's leases. A busy undeclared app (or a
-    /// write under a shared step lease) is never awaited while holding: the task gives everything back,
-    /// queues for the union, and the call does not run.
+    func stepNames(_ r: TaskRecord) -> String { r.stepKeys.keys.sorted().map(describe).joined(separator: ", ") }
+    func handBackNotRun(_ r: TaskRecord) -> String { "Not run: another task used \(stepNames(r)) in the meantime. Re-read first." }
+    /// Waits for `ax`/`pasteboard` keeping the step's leases; a busy undeclared app (or a write under a
+    /// shared lease) is never awaited while holding: all goes back, the task queues, the call doesn't run.
     func takeCallLeases(_ r: TaskRecord, _ ready: ReadyCall) async -> CallLease {
         guard !ready.simulate else { return .held([]) }
         var call: [ResourceKey: LeaseMode] = [:]
@@ -164,7 +162,7 @@ extension AutopilotEngine {
         while !call.isEmpty, !r.stopped, case .busy(let key) = locks.tryAcquire(call, for: r.id) {
             locks.enqueue(call, for: r.id)
             if await park(r, .resourceBusy, describe(key)) { setActive(r); break }
-            if await holdIfPaused(r) { return .notRun(Self.pausedNotRun) }
+            if await holdIfPaused(r) { return .notRun(handBackNotRun(r)) }
         }
         if r.stopped { return .halt }
         let mode: LeaseMode = ready.effect == .read ? .shared : .exclusive
@@ -215,8 +213,7 @@ extension AutopilotEngine {
         }
     }
 
-    /// One synchronous pass with no file I/O (states, cancels, waits, leases, one publish); logs and
-    /// checkpoints follow on the next main-actor turn, off the measured path.
+    /// One synchronous pass with no file I/O; logs and checkpoints follow in `drainStops`.
     public func stopAll() {
         let started = env.now()
         let live = records.filter { !$0.state.isFinished }
@@ -235,15 +232,22 @@ extension AutopilotEngine {
         publish()
         pump()
         let ms = env.now().timeIntervalSince(started) * 1000
-        Task { @MainActor in
-            publishHeld = true
-            for r in live {
-                finalize(r, .stopped, summary: "Stopped by you (Stop all).", pumpNext: false, flipped: true)
-                r.log.write("stop_latency", ["ms": .double(ms), "all": true])
-            }
-            publishHeld = false
-            publish()
+        pendingStops += live.map { ($0, ms) }
+        Task { @MainActor in drainStops() }
+    }
+
+    /// The deferred half of Stop all; also run first by `interruptAll`, so a quit cannot skip it.
+    func drainStops() {
+        let list = pendingStops
+        pendingStops = []
+        guard !list.isEmpty else { return }
+        publishHeld = true
+        for (r, ms) in list {
+            finalize(r, .stopped, summary: "Stopped by you (Stop all).", pumpNext: false, flipped: true)
+            r.log.write("stop_latency", ["ms": .double(ms), "all": true])
         }
+        publishHeld = false
+        publish()
     }
 
     /// Queue positions; foreground: the one asking, else the last started or steered, else the oldest.

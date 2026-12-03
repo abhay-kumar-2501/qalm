@@ -342,7 +342,7 @@ extension AutopilotEngine {
         }
         if await holdIfPaused(r) || r.handedBack {
             r.handedBack = false
-            return .done(r.stopped ? .halt : .error(Self.pausedNotRun))
+            return .done(r.stopped ? .halt : .error(handBackNotRun(r)))
         }
         if r.stopped { return .done(.halt) }
 
