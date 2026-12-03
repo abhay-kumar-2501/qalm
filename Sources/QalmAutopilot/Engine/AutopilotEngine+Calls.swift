@@ -65,6 +65,7 @@ extension AutopilotEngine {
             let started = env.now()
             var result = await executeCall(ready, r)
             var attempt = 0
+            var notRun: String?  // the retry could not retake its leases: the last attempt ran, its result stands
             while result.output.isError, !r.stopped, attempt < FailureClassifier.backoff.count,
                   FailureClassifier.classify(toolError: result.output.content) == .transient,
                   FailureClassifier.mayRetry(ready.tool, effect: ready.effect) {
@@ -75,7 +76,7 @@ extension AutopilotEngine {
                 if r.stopped { return .halt }
                 switch await takeCallLeases(r, ready) {
                 case .halt: return .halt
-                case .notRun(let text): return .error(text)
+                case .notRun(let text): (notRun, leased, attempt) = (text, [], FailureClassifier.backoff.count); continue
                 case .held(let keys): leased = keys
                 }
                 attempt += 1
@@ -85,6 +86,7 @@ extension AutopilotEngine {
             let outcome = await completeCall(ready, result, ms: env.now().timeIntervalSince(started) * 1000, convo, r)
             // Cleared once its post-condition was checked; a halt (Stop, quit) leaves it for resume.
             if changing, case .result = outcome { clearIntent(r) }
+            if let notRun, case .result(let text, _, let image) = outcome { return .result(text + "\n(Retry) " + notRun, isError: true, image: image) }
             return outcome
         }
     }

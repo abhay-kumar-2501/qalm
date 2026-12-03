@@ -464,6 +464,7 @@ public enum AutopilotWaitReason: String, Sendable, Equatable, CaseIterable {
 /// into `paused`, which the UI could not explain.
 public enum AutopilotHoldReason: String, Sendable, Equatable, Codable, CaseIterable {
     case courtesy, locked, thermal, battery, offline, resourceBusy, rateLimited
+    case critical
 }
 
 /// How a finished task ended.

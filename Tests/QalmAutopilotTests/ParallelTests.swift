@@ -266,7 +266,7 @@ let mailApp = "com.apple.mail", notesApp = "com.apple.Notes", calendarApp = "com
         power.thermalState = .serious
         #expect(g.limit == GovernorLimit(slots: 1, reason: .thermal, detail: "Mac is hot"))
         power.thermalState = .critical
-        #expect(g.limit?.slots == 0)
+        #expect(g.limit == GovernorLimit(slots: 0, reason: .critical, detail: "Mac is too hot"))
     }
 
     @Test func observesOnlyWhileStarted() async {
@@ -726,7 +726,7 @@ final class GatedPlanModel: AutopilotModel {
         #expect(save.runs == 1)
     }
 
-    /// Critical (0 slots): a non-API step holds as waiting(.thermal) "Mac is too hot" while an API-only
+    /// Critical (0 slots): a non-API step holds as waiting(.critical) "Mac is too hot" while an API-only
     /// step continues; clear for under 30 s it still holds, after 30 s on the clock it resumes.
     @Test func criticalHoldsAllButAPIStepsWithHysteresis() async {
         let power = FakePower()
@@ -750,7 +750,7 @@ final class GatedPlanModel: AutopilotModel {
         power.thermalState = .critical
         power.fire()
         gates.0.open(); gates.1.open()
-        await h.until("A holds") { h.state(a) == .waiting(.thermal) }
+        await h.until("A holds") { h.state(a) == .waiting(.critical) }
         #expect(h.snapshot(a)?.holdDetail == "Mac is too hot")
         await h.until("the API-only step continues") { h.state(b) == .done(.succeeded) }
         power.thermalState = .nominal
@@ -761,7 +761,7 @@ final class GatedPlanModel: AutopilotModel {
         guard wakeClock.pendingTimers == 1 else { Issue.record("the 30 s one-shot was never scheduled"); return }
         wakeClock.advance(by: 20)
         #expect(wakeClock.pendingTimers == 1, "the one-shot has not fired")
-        #expect(h.state(a) == .waiting(.thermal), "clear for under 30 s: still held")
+        #expect(h.state(a) == .waiting(.critical), "clear for under 30 s: still held")
         wakeClock.advance(by: 10)
         #expect(wakeClock.pendingTimers == 0, "fired at 30 s")
         await h.until("A resumes and finishes") { h.state(a) == .done(.succeeded) }
@@ -1052,11 +1052,11 @@ final class GatedPlanModel: AutopilotModel {
     /// At 0 slots a newly approved task waits with the governor's words, not "a free slot".
     @Test func criticalHoldSaysWhy() async {
         let governor = FakeGovernor()
-        governor.limit = GovernorLimit(slots: 0, reason: .thermal, detail: "Mac is too hot")
+        governor.limit = GovernorLimit(slots: 0, reason: .critical, detail: "Mac is too hot")
         let h = Harness(model: TestModel([Turns.plan(effects: [.read]), Turns.call("files_list"), Turns.finish()]),
                         tools: [FakeTool("files_list")], maxTasks: 3, governor: governor)
         let id = await h.startApproved()
-        await h.until("held") { h.state(id) == .waiting(.thermal) }
+        await h.until("held") { h.state(id) == .waiting(.critical) }
         #expect(h.snapshot(id)?.holdDetail == "Mac is too hot")
         governor.set(nil)
         await h.until("done") { h.state(id) == .done(.succeeded) }

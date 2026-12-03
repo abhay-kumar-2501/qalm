@@ -34,8 +34,8 @@ public struct GovernorLimit: Sendable, Equatable {
     private var current: GovernorLimit? {
         let (thermal, mem) = (power.thermalState, memoryLevel)
         let hit: (Int, AutopilotHoldReason, String)? =
-            thermal == .critical ? (0, .thermal, "Mac is too hot")
-            : mem.contains(.critical) ? (0, .thermal, "memory is very low")
+            thermal == .critical ? (0, .critical, "Mac is too hot")
+            : mem.contains(.critical) ? (0, .critical, "memory is very low")
             : thermal == .serious ? (1, .thermal, "Mac is hot")
             : mem.contains(.warning) ? (1, .thermal, "memory pressure")
             : power.isLowPowerMode ? (1, .battery, "Low Power Mode")
@@ -73,13 +73,9 @@ public struct GovernorLimit: Sendable, Equatable {
     }
     public func stop() {
         token = nil
-        memory?.cancel()
-        memory = nil
-        memoryLevel = .normal
-        clearing?.cancel()
-        clearing = nil
-        critical = nil
-        onChange = nil
+        memory?.cancel(); memory = nil; memoryLevel = .normal
+        clearing?.cancel(); clearing = nil
+        critical = nil; onChange = nil
     }
     public nonisolated static func liveBatteryPercent() -> Int? {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
