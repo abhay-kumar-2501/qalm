@@ -8,6 +8,8 @@ public enum APIKeyCheckResult: Sendable, Equatable {
     case works
     /// Anthropic answered and refused the key.
     case rejected
+    /// Anthropic answered with "too many requests" or a server error. The key may be fine.
+    case busy
     /// No usable answer: offline, timed out, or Anthropic was busy. The key itself may be fine.
     case unreachable
 
@@ -17,6 +19,7 @@ public enum APIKeyCheckResult: Sendable, Equatable {
         case .badFormat: "That doesn't look like an Anthropic key. Keys start with sk-ant-."
         case .works: "Key works"
         case .rejected: "Anthropic rejected this key"
+        case .busy: "Anthropic is busy, try again later"
         case .unreachable: "Couldn't reach Anthropic — check your connection"
         }
     }
@@ -75,6 +78,7 @@ public struct APIKeyChecker: Sendable {
             switch http.statusCode {
             case 200..<300: return .works
             case 401, 403: return .rejected
+            case 429, 500..<600: return .busy
             default: return .unreachable
             }
         } catch {

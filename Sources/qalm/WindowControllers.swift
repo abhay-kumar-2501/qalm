@@ -73,11 +73,15 @@ import SwiftUI
         self.nav = nav
         // Feature panes are built when one is selected and again whenever its switch flips, so a
         // pane never keeps the store or engine from before the flip.
+        let switches = FeatureSwitchWatcher(settings: env.context.settings)
         let root = SettingsRoot(env: env, nav: nav,
                                 permissions: PermissionsModel(env.context.permissions),
                                 shortcuts: ShortcutsModel(hotkeys: env.context.hotkeys, center: env.center),
                                 loginItem: LoginItemModel(),
-                                switches: FeatureSwitchWatcher(settings: env.context.settings),
+                                switches: switches,
+                                paneHost: FeaturePaneHost(watcher: switches) { [env] id in
+                                    SettingsRoot.featureView(id, env: env)
+                                },
                                 paneFeatures: Set(env.features.compactMap { feature in
                                     feature.makeSettingsView() == nil ? nil : type(of: feature).id
                                 }))

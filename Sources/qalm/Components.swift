@@ -81,6 +81,8 @@ struct PermissionRow: View {
 /// pane, Continue in onboarding); the field never shows a saved key again.
 struct APIKeyField: View {
     @Bindable var model: APIKeyDraftModel
+    /// Settings stops a running check when the pane goes away; onboarding lets it finish.
+    var cancelCheckOnDisappear = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -103,7 +105,14 @@ struct APIKeyField: View {
         .onDisappear {
             // Leaving the pane with a typed key saves it instead of dropping it.
             model.commit()
-            model.cancelChecks()
+            if cancelCheckOnDisappear { model.cancelChecks() }
+        }
+        .onChange(of: model.status) { _, status in
+            // VoiceOver says the result; the label alone would not be announced.
+            if case .checked(let result) = status {
+                NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                     userInfo: [.announcement: result.message])
+            }
         }
     }
 

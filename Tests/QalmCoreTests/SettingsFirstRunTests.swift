@@ -67,7 +67,7 @@ private let goodKey = "sk-ant-api03-abcdef"
 
     @Test func validationStates() async {
         for (status, expected) in [(200, APIKeyCheckResult.works), (401, .rejected), (403, .rejected),
-                                   (500, .unreachable), (529, .unreachable)] {
+                                   (429, .busy), (500, .busy), (529, .busy), (404, .unreachable)] {
             let secrets = MemorySecrets()
             let model = APIKeyDraftModel(secrets: secrets, checker: checker(status: status))
             model.draft = goodKey
@@ -75,6 +75,34 @@ private let goodKey = "sk-ant-api03-abcdef"
             await model.runCheck()
             #expect(model.status == .checked(expected), "HTTP \(status)")
         }
+    }
+
+    @Test func aCheckThatIsCancelledDoesNotStayOnChecking() async {
+        let slow = APIKeyChecker { _ in try await Task.sleep(for: .seconds(60)); throw URLError(.timedOut) }
+        let secrets = MemorySecrets()
+        let model = APIKeyDraftModel(secrets: secrets, checker: slow)
+        model.draft = goodKey
+        model.commit()
+        for _ in 0..<50 where model.status != .checking { await Task.yield() }
+        #expect(model.status == .checking)
+        model.cancelChecks()                       // the pane went away
+        #expect(model.status == .idle)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(model.status == .idle)             // and the cancelled task does not bring it back
+        #expect(model.saved)
+    }
+
+    @Test func constructingTheModelDoesNotQueryTheKeychain() {
+        final class Counting: SecretStoring, @unchecked Sendable {
+            var existsCalls = 0
+            func read(account: String) throws -> String? { nil }
+            func write(_ value: String, account: String) throws {}
+            func delete(account: String) throws {}
+            func exists(account: String) -> Bool { existsCalls += 1; return false }
+        }
+        let secrets = Counting()
+        _ = APIKeyDraftModel(secrets: secrets)
+        #expect(secrets.existsCalls == 0)
     }
 
     @Test func offlineIsUnreachableNotRejected() async {
@@ -149,27 +177,71 @@ private final class Box: @unchecked Sendable {
         #expect(SettingsStore(fileURL: url).get(a) == 1)
     }
 
-    @Test func removeAllDeletesOnlyQalmsFolderAndKey() throws {
+    @Test func removeAllDeletesOnlyQalmsFolderTempFolderAndKey() throws {
         let parent = makeTempDirectory()
         let qalm = parent.appendingPathComponent("qalm")
         let other = parent.appendingPathComponent("OtherApp")
-        for d in [qalm, other] { try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+        let temp = parent.appendingPathComponent("qalm-clipboard")
+        for d in [qalm, other, temp] { try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
         try Data("x".utf8).write(to: qalm.appendingPathComponent("settings.json"))
         try Data("y".utf8).write(to: other.appendingPathComponent("keep.txt"))
         let secrets = MemorySecrets()
         try secrets.write(goodKey, account: KeychainStore.anthropicAPIKeyAccount)
-        try AppDataRemoval.removeAll(directory: qalm, secrets: secrets)
+        let outcome = AppDataRemoval.removeAll(directory: qalm, secrets: secrets, temporaryFolders: [temp])
+        #expect(outcome.isComplete)
         #expect(!FileManager.default.fileExists(atPath: qalm.path))
+        #expect(!FileManager.default.fileExists(atPath: temp.path))
         #expect(FileManager.default.fileExists(atPath: other.appendingPathComponent("keep.txt").path))
         #expect(!secrets.exists(account: KeychainStore.anthropicAPIKeyAccount))
     }
 
-    @Test func removeAllRefusesAFolderThatIsNotNamedQalm() {
-        let dir = makeTempDirectory()
-        #expect(throws: AppDataRemoval.Failure.unsafeFolder) {
-            try AppDataRemoval.removeAll(directory: dir, secrets: MemorySecrets())
+    @Test func aFailedFolderDeleteIsReportedAndSaysNotToForgetSettings() throws {
+        let parent = makeTempDirectory()
+        let qalm = parent.appendingPathComponent("qalm")
+        try FileManager.default.createDirectory(at: qalm, withIntermediateDirectories: true)
+        struct Refused: Error {}
+        let outcome = AppDataRemoval.removeAll(directory: qalm, secrets: MemorySecrets(), temporaryFolders: []) { _ in throw Refused() }
+        #expect(!outcome.folderRemoved)          // the caller must keep settings in memory and save them as usual
+        #expect(!outcome.isComplete)
+        #expect(FileManager.default.fileExists(atPath: qalm.path))
+    }
+
+    @Test func aKeyThatCannotBeRemovedIsReported() throws {
+        final class Stuck: SecretStoring, @unchecked Sendable {
+            func read(account: String) throws -> String? { "k" }
+            func write(_ value: String, account: String) throws {}
+            func delete(account: String) throws { throw MemorySecrets.Refused() }
         }
+        let parent = makeTempDirectory()
+        let outcome = AppDataRemoval.removeAll(directory: parent.appendingPathComponent("qalm"), secrets: Stuck(), temporaryFolders: [])
+        #expect(outcome.folderRemoved)           // nothing to delete counts as removed
+        #expect(outcome.keysNotRemoved == [KeychainStore.anthropicAPIKeyAccount])
+        #expect(!outcome.isComplete)
+    }
+
+    @Test func removeAllRefusesFoldersThatAreNotQalms() {
+        let dir = makeTempDirectory()
+        let outcome = AppDataRemoval.removeAll(directory: dir, secrets: MemorySecrets(),
+                                               temporaryFolders: [dir.appendingPathComponent("Documents")])
+        #expect(!outcome.folderRemoved && !outcome.temporaryRemoved)
         #expect(FileManager.default.fileExists(atPath: dir.path))
+    }
+
+    @Test func resetKeepsMigrationMarkersPrivacyChoicesAndUserContent() {
+        let store = SettingsStore(fileURL: makeTempDirectory().appendingPathComponent("settings.json"))
+        let kept = ["hotkeys.schemaVersion", "hotkeys.bindings.v1", "clipboard.excludedBundleIDs", "launcher.quicklinks",
+                    "launcher.calcHistory", "launcher.emojiRecents", "scale.calibration", "capture.recentColors",
+                    "time.recentDurations", "time.timers", "app.onboardingCompleted", "shell.v2NoticeShown"]
+        for name in kept { store.set(SettingKey<[String]>(name, default: []), ["x"]) }
+        let reset = SettingKey<[String]>("windows.switcherStyle", default: [])
+        store.set(reset, ["y"])
+        store.set(.featureEnabled(.clipboard), false)
+        store.set(.featureEnabled(.windows), false)
+        store.resetAll(keeping: SettingsReset.kept)
+        for name in kept { #expect(store.get(SettingKey<[String]>(name, default: [])) == ["x"], "\(name)") }
+        #expect(store.get(.featureEnabled(.clipboard)) == false)   // the clipboard switch is kept
+        #expect(store.get(.featureEnabled(.windows)) == true)      // other switches reset
+        #expect(store.get(reset) == [])
     }
 }
 
@@ -209,24 +281,54 @@ private final class Box: @unchecked Sendable {
     }
 
     @Test func promptOnTheFirstAskOnlyThenSettings() {
-        #expect(PermissionCenter.requestAction(alreadyPrompted: false) == .showPrompt)
-        #expect(PermissionCenter.requestAction(alreadyPrompted: true) == .openSettings)
+        var axPrompts = 0, screenPrompts = 0
+        var opened: [URL] = []
+        let permissions = PermissionCenter(
+            notificationCenter: NotificationCenter(), statusOverride: { _ in .denied },
+            actions: .init(promptAccessibility: { axPrompts += 1 }, promptScreenRecording: { screenPrompts += 1 },
+                           open: { opened.append($0) }))
+        permissions.request(.accessibility)
+        #expect(axPrompts == 1 && opened.isEmpty)          // first ask: the prompt only
+        permissions.request(.accessibility)
+        permissions.request(.accessibility)
+        #expect(axPrompts == 1 && opened.count == 2)       // later asks: Settings only
+        #expect(opened.allSatisfy { $0.absoluteString.hasSuffix("Privacy_Accessibility") })
+        permissions.request(.screenRecording)
+        #expect(screenPrompts == 1 && opened.count == 2)
+        permissions.request(.screenRecording)
+        #expect(screenPrompts == 1 && opened.count == 3)
+    }
+
+    @Test func nothingIsAskedWhenAlreadyGranted() {
+        var calls = 0
+        let permissions = PermissionCenter(
+            notificationCenter: NotificationCenter(), statusOverride: { _ in .granted },
+            actions: .init(promptAccessibility: { calls += 1 }, promptScreenRecording: { calls += 1 }, open: { _ in calls += 1 }))
+        permissions.request(.accessibility)
+        permissions.request(.screenRecording)
+        #expect(calls == 0)
     }
 }
 
 @MainActor @Suite struct PaneRebuildAndOnboardingTests {
-    @Test func aPaneKeyChangesWhenItsSwitchFlips() {
+    @Test func aPaneIsRebuiltOnlyWhenItsOwnSwitchFlips() {
         let store = SettingsStore(fileURL: makeTempDirectory().appendingPathComponent("settings.json"))
         let watcher = FeatureSwitchWatcher(settings: store)
-        let before = watcher.revision(.clipboard)
-        store.set(.featureEnabled(.clipboard), false)
-        #expect(watcher.revision(.clipboard) == before + 1)
-        #expect(watcher.revision(.windows) == 0)
-        store.set(.featureEnabled(.clipboard), false)       // same value: no rebuild
-        #expect(watcher.revision(.clipboard) == before + 1)
+        var built: [FeatureID] = []
+        let host = FeaturePaneHost<Int>(watcher: watcher) { id in built.append(id); return built.count }
+        let first = host.pane(for: .clipboard)
+        #expect(host.pane(for: .clipboard) == first)                // re-render: same pane, not rebuilt
+        #expect(built == [.clipboard])
+        store.set(.featureEnabled(.windows), false)                 // another feature's switch
+        #expect(host.pane(for: .clipboard) == first)
+        store.set(.featureEnabled(.clipboard), false)               // its own switch
+        let second = host.pane(for: .clipboard)
+        #expect(second != first && built == [.clipboard, .clipboard])
+        store.set(.featureEnabled(.clipboard), false)               // no change, no rebuild
+        #expect(host.pane(for: .clipboard) == second)
         store.set(.featureEnabled(.clipboard), true)
-        #expect(watcher.revision(.clipboard) == before + 2)
-        store.resetAll()                                     // a reset flipping it back also rebuilds
+        #expect(host.pane(for: .clipboard) != second)
+        #expect(watcher.revision(.windows) == 1)
     }
 
     @Test func onboardingResumesAtTheLastStep() {

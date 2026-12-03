@@ -11,12 +11,22 @@ struct OnboardingView: View {
     let loginItem: LoginItemModel
     let finish: () -> Void
     let later: () -> Void
+    @State private var warnedAboutDraft = false
 
     private var step: Int { nav.step.rawValue }
     private let lastStep = OnboardingStep.allCases.count - 1
 
     private func go(_ offset: Int) {
         nav.step = OnboardingStep(rawValue: min(max(step + offset, 0), lastStep)) ?? .welcome
+    }
+
+    /// Set up later: a typed key that cannot be saved is said out loud once before the guide closes.
+    private func setUpLater() {
+        if nav.step == .apiKey, nav.apiKey.hasUnsavedDraft, !nav.apiKey.commit(), !warnedAboutDraft {
+            warnedAboutDraft = true
+            return
+        }
+        later()
     }
 
     /// Continue: a key typed on the API key step is saved first, and the step does not change while it cannot be.
@@ -40,7 +50,7 @@ struct OnboardingView: View {
                 Spacer()
                 if step > 0 { Button("Back") { go(-1) } }
                 if step < lastStep {
-                    Button("Set up later", action: later)
+                    Button("Set up later", action: setUpLater)
                     Button("Continue", action: goForward).keyboardShortcut(.defaultAction)
                 } else {
                     Button("Finish", action: finish).keyboardShortcut(.defaultAction)
@@ -72,8 +82,8 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Welcome to qalm", symbol: "command.square")
             Text("qalm adds four things to your Mac: a command bar, Claude, keyboard window snapping with a window switcher, and clipboard history.")
-            SettingToggle(title: "Clipboard history is on",
-                          detail: "qalm keeps what you copy on this Mac so you can find it again. Passwords and keys are never recorded. Switch it off here or any time in Settings.",
+            SettingToggle(title: "Clipboard history",
+                          detail: "On by default: qalm keeps what you copy on this Mac so you can find it again. Passwords and keys are never recorded. Switch it off here or any time in Settings.",
                           key: .featureEnabled(.clipboard), settings: env.context.settings)
             Text("It lives in the menu bar, changes no macOS setting, and replaces nothing built in. ⌘Tab, ⌘Space, Mission Control and macOS window tiling keep working as they do now. Every feature has its own switch in Settings, and quitting qalm releases all its shortcuts.")
                 .foregroundStyle(.secondary)
@@ -109,7 +119,11 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Claude API key", symbol: "key")
             Text("Optional. Paste an Anthropic API key to use Claude chat and selection actions. It is saved in your Mac's Keychain and nowhere else. You can add it later in Settings.")
-            APIKeyField(model: nav.apiKey)
+            APIKeyField(model: nav.apiKey, cancelCheckOnDisappear: false)
+            if warnedAboutDraft, nav.apiKey.hasUnsavedDraft {
+                Text("That key was not saved. Press Set up later again to leave without it.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 

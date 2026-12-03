@@ -37,9 +37,11 @@ import ServiceManagement
     func quitAndReopen() {
         let path = Bundle.main.bundlePath
         if path.hasSuffix(".app") {
+            // Waits for this process to exit, then opens the app once (no `-n`, so never two copies).
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
-            process.arguments = ["-c", "sleep 1; /usr/bin/open -n \"$0\"", path]
+            process.arguments = ["-c", "while kill -0 $1 2>/dev/null; do sleep 0.1; done; /usr/bin/open \"$0\"",
+                                 path, String(ProcessInfo.processInfo.processIdentifier)]
             try? process.run()
         }
         NSApp.terminate(nil)
@@ -114,6 +116,9 @@ import ServiceManagement
 
     func refresh() { status = SMAppService.mainApp.status }
 
+    /// "Remove All qalm Data": qalm must not start again at login once its data is gone.
+    static func unregisterForRemoval() { try? SMAppService.mainApp.unregister() }
+
     func setEnabled(_ on: Bool) {
         do {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
@@ -134,4 +139,39 @@ import ServiceManagement
     let apiKey: APIKeyDraftModel
 
     init(apiKey: APIKeyDraftModel) { self.apiKey = apiKey }
+}
+
+/// "Remove All qalm Data". Runs inside the normal quit, after every feature has stopped and the
+/// sensor hub has shut down (so nothing is still writing or running), and before settings are saved.
+@MainActor enum DataRemoval {
+    /// Arms the removal and quits. `applicationWillTerminate` calls `env.afterShutdown`.
+    static func quitAndRemove(env: ShellEnvironment) {
+        env.afterShutdown = { perform(env: env) }
+        NSApp.terminate(nil)
+    }
+
+    static func perform(env: ShellEnvironment) {
+        LoginItemModel.unregisterForRemoval()
+        let outcome = AppDataRemoval.removeAll(directory: env.context.settingsDirectory, secrets: env.context.secrets)
+        // Only a deleted folder makes it safe to forget settings in memory (so the save-on-quit does
+        // not write the file back). Otherwise they are saved as usual and nothing is half-wiped.
+        if outcome.folderRemoved { (env.context.settings as? SettingsStore)?.discardAllWithoutSaving() }
+        if !outcome.isComplete { alert(for: outcome) }
+    }
+
+    static func alert(for outcome: AppDataRemoval.Outcome) -> Void {
+        let alert = NSAlert()
+        alert.messageText = "qalm couldn't remove everything"
+        var lines: [String] = []
+        if !outcome.folderRemoved {
+            lines.append("qalm's folder (~/Library/Application Support/qalm) could not be deleted, so your settings were kept. Delete it yourself in Finder.")
+        }
+        if !outcome.temporaryRemoved { lines.append("Some temporary files could not be deleted.") }
+        if !outcome.keysNotRemoved.isEmpty {
+            lines.append("Your API key could not be removed. Open Keychain Access, search for dev.qalm.qalm and delete it.")
+        }
+        alert.informativeText = lines.joined(separator: "\n\n") + "\n\nqalm is quitting."
+        alert.addButton(withTitle: "Quit")
+        alert.runModal()
+    }
 }

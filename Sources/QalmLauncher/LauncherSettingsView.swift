@@ -271,7 +271,7 @@ private struct QuicklinkEditor: View {
                 Text(link.appBundleID.map { AppNames.name(for: $0) } ?? "Your default browser")
                 Spacer()
                 Button(link.appBundleID == nil ? "Choose App…" : "Change…") {
-                    if let id = AppNames.pick(adding: [], prompt: "Choose").first { link.appBundleID = id }
+                    if let id = AppNames.pick(adding: [], prompt: "Choose", allowsMultiple: false).first { link.appBundleID = id }
                 }
                 if link.appBundleID != nil {
                     Button("Use Default") { link.appBundleID = nil }

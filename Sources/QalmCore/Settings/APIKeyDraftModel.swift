@@ -27,7 +27,7 @@ import Observation
     public init(secrets: any SecretStoring, checker: APIKeyChecker = APIKeyChecker()) {
         self.secrets = secrets
         self.checker = checker
-        refresh()
+        // No Keychain query here: this runs whenever a view is rebuilt. The field calls `refresh()` once, on appear.
     }
 
     public var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -83,6 +83,7 @@ import Observation
 
     public func remove() {
         checkTask?.cancel()
+        checkTask = nil
         do {
             try secrets.delete(account: KeychainStore.anthropicAPIKeyAccount)
             saved = false
@@ -92,8 +93,10 @@ import Observation
         }
     }
 
+    /// Stops a running check and leaves "Checking…" instead of stranding it on screen.
     public func cancelChecks() {
         checkTask?.cancel()
         checkTask = nil
+        if status == .checking { status = .idle }
     }
 }

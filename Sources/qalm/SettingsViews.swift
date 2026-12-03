@@ -8,7 +8,9 @@ struct SettingsRoot: View {
     let permissions: PermissionsModel
     let shortcuts: ShortcutsModel
     let loginItem: LoginItemModel
-    @Bindable var switches: FeatureSwitchWatcher
+    let switches: FeatureSwitchWatcher
+    /// Builds each feature pane once per switch flip.
+    let paneHost: FeaturePaneHost<AnyView>
     /// Features that have a settings pane (known when the window opens).
     let paneFeatures: Set<FeatureID>
 
@@ -61,13 +63,13 @@ struct SettingsRoot: View {
         case .shortcuts: ShortcutsPane(env: env, model: shortcuts)
         case .claude:
             FeaturePaneFrame(id: .claude, env: env, switches: switches) {
-                ClaudePane(env: env, permissions: permissions, featureView: Self.featureView(.claude, env: env))
+                ClaudePane(env: env, permissions: permissions, featureView: paneHost.pane(for: .claude))
             }
         case .about: AboutPane(env: env)
         default:
             if let id = pane.feature {
                 FeaturePaneFrame(id: id, env: env, switches: switches) {
-                    if let view = Self.featureView(id, env: env) {
+                    if let view = paneHost.pane(for: id) {
                         if Self.v1Features.contains(id) {
                             Form { view }.formStyle(.grouped)
                         } else {
@@ -96,7 +98,7 @@ struct SettingsRoot: View {
 struct FeaturePaneFrame<Content: View>: View {
     let id: FeatureID
     let env: ShellEnvironment
-    @Bindable var switches: FeatureSwitchWatcher
+    let switches: FeatureSwitchWatcher
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -118,7 +120,7 @@ struct FeatureSwitchRow: View {
     let id: FeatureID
     let title: String
     let env: ShellEnvironment
-    @Bindable var switches: FeatureSwitchWatcher
+    let switches: FeatureSwitchWatcher
     @State private var on: Bool
     @State private var confirmOff = false
 
@@ -171,15 +173,8 @@ struct FeatureSwitchRow: View {
 }
 
 extension FeatureID {
-    /// The name Settings shows (the setting keys never change).
-    var plainName: String {
-        switch self {
-        case .telemetry: "Mac Stats"
-        case .capture: "Snippets & Screen Text"
-        case .control: "System Commands"
-        default: displayName
-        }
-    }
+    /// The name Settings shows (the setting keys never change); same as `displayName`.
+    var plainName: String { displayName }
 
     /// Needs the Sensors feature to have anything to show.
     var needsSensors: Bool { self == .island || self == .telemetry || self == .scale }
@@ -236,7 +231,7 @@ struct GeneralPane: View {
     let env: ShellEnvironment
     let permissions: PermissionsModel
     let loginItem: LoginItemModel
-    @Bindable var switches: FeatureSwitchWatcher
+    let switches: FeatureSwitchWatcher
 
     var body: some View {
         Form {
@@ -409,7 +404,6 @@ struct AboutPane: View {
     let env: ShellEnvironment
     @State private var confirmReset = false
     @State private var confirmRemove = false
-    @State private var removalProblem: String?
 
     private var dataDirectory: URL { env.context.settingsDirectory }
 
@@ -432,16 +426,11 @@ struct AboutPane: View {
             }
             Section("Start over or remove") {
                 Button("Reset All Settings…") { confirmReset = true }
-                Text("Puts every setting and shortcut back to how it was when you installed qalm. Your clipboard history and API key stay.")
+                Text("Puts options, shortcuts and switches back to their defaults. Kept: your API key, clipboard history and its privacy choices, quicklinks, calculator history, recent emoji and colours, timers, and scale calibration.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Remove All qalm Data…", role: .destructive) { confirmRemove = true }
                 Text("Deletes qalm's settings, history and saved API key from this Mac, then quits qalm. To fully uninstall, also turn off Open at login (General) and drag qalm to the Trash.")
                     .font(.caption).foregroundStyle(.secondary)
-                if let removalProblem {
-                    Label(removalProblem, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .symbolRenderingMode(.multicolor)
-                }
             }
         }
         .formStyle(.grouped)
@@ -449,36 +438,21 @@ struct AboutPane: View {
             Button("Reset All Settings", role: .destructive, action: resetAll)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Every setting and shortcut goes back to its default. Your clipboard history and API key are not touched.")
+            Text("Options, shortcuts and switches go back to their defaults. Your API key, clipboard history and its privacy choices, quicklinks, calculator history, recent emoji and colours, timers and scale calibration are kept.")
         }
         .confirmationDialog("Remove all qalm data?", isPresented: $confirmRemove) {
             Button("Remove Data and Quit", role: .destructive, action: removeAll)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This deletes qalm's settings, clipboard history and saved API key from this Mac, and cannot be undone. qalm then quits.")
+            Text("qalm quits, then deletes everything it keeps on this Mac: settings, clipboard history, scripts, snippets, window layouts, automations, task logs, temporary files and your saved API key. It also stops qalm opening at login. This cannot be undone.")
         }
     }
 
     private func resetAll() {
-        (env.context.settings as? SettingsStore)?.resetAll(keeping: Self.keptOnReset)
+        (env.context.settings as? SettingsStore)?.resetAll(keeping: SettingsReset.kept)
     }
 
-    /// What a reset leaves alone, so qalm does not start its welcome guide or upgrade notice again.
-    static let keptOnReset: Set<String> = [
-        SettingKey<Bool>.onboardingCompleted.name,
-        SettingKey<Bool>.v2NoticeShown.name,
-    ]
-
-    private func removeAll() {
-        do {
-            (env.context.settings as? SettingsStore)?.discardAllWithoutSaving()
-            try AppDataRemoval.removeAll(directory: dataDirectory, secrets: env.context.secrets)
-            // Quit without the usual save-on-quit pass, which would write the files back.
-            exit(0)
-        } catch {
-            removalProblem = "Couldn't remove everything. Quit qalm and delete the folder shown above."
-        }
-    }
+    private func removeAll() { DataRemoval.quitAndRemove(env: env) }
 
     private static func revealDataFolder(_ directory: URL) {
         let folder = directory

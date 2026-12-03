@@ -58,10 +58,34 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
     /// Permissions whose system prompt this process has already shown once.
     private var prompted: Set<Permission> = []
 
+    /// The calls that reach the system; tests replace them to count prompts and Settings opens.
+    public struct SystemActions: Sendable {
+        public var promptAccessibility: @MainActor () -> Void
+        public var promptScreenRecording: @MainActor () -> Void
+        public var open: @MainActor (URL) -> Void
+
+        public init(promptAccessibility: @escaping @MainActor () -> Void,
+                    promptScreenRecording: @escaping @MainActor () -> Void,
+                    open: @escaping @MainActor (URL) -> Void) {
+            self.promptAccessibility = promptAccessibility
+            self.promptScreenRecording = promptScreenRecording
+            self.open = open
+        }
+
+        public static let live = SystemActions(
+            promptAccessibility: { _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary) },
+            promptScreenRecording: { _ = CGRequestScreenCaptureAccess() },
+            open: { NSWorkspace.shared.open($0) })
+    }
+
+    private let actions: SystemActions
+
     public init(notificationCenter: NotificationCenter = .default,
-                statusOverride: (@MainActor (Permission) -> PermissionStatus)? = nil) {
+                statusOverride: (@MainActor (Permission) -> PermissionStatus)? = nil,
+                actions: SystemActions = .live) {
         self.notificationCenter = notificationCenter
         self.statusOverride = statusOverride
+        self.actions = actions
         observers.onCountChange = { [weak self] count in self?.updatePolling(observerCount: count) }
     }
 
@@ -143,7 +167,7 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
             } else {
                 prompted.insert(.accessibility)
                 // The call itself shows the prompt; its answer (false while the prompt is up) is not used.
-                _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+                actions.promptAccessibility()
             }
         case .screenRecording:
             if status(.screenRecording) == .granted { return }
@@ -151,7 +175,7 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
                 openSystemSettings(for: .screenRecording)
             } else {
                 prompted.insert(.screenRecording)
-                _ = CGRequestScreenCaptureAccess()
+                actions.promptScreenRecording()
             }
         case .automationSystemEvents, .automationFinder, .automationNotes:
             guard let bundleID = permission.automationTargetBundleID else { return }
@@ -210,7 +234,7 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
         case .location: anchor = "Privacy_LocationServices"
         }
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
-            NSWorkspace.shared.open(url)
+            actions.open(url)
         }
     }
 

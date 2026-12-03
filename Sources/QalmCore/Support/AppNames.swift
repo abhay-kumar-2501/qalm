@@ -10,10 +10,10 @@ import UniformTypeIdentifiers
     }
 
     /// Asks for apps in /Applications; returns `ids` with the chosen bundle IDs appended.
-    public static func pick(adding ids: [String], prompt: String) -> [String] {
+    public static func pick(adding ids: [String], prompt: String, allowsMultiple: Bool = true) -> [String] {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.application]
-        panel.allowsMultipleSelection = true
+        panel.allowsMultipleSelection = allowsMultiple
         panel.canChooseDirectories = false
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
         panel.prompt = prompt
