@@ -176,7 +176,7 @@ public enum HUDTint: Sendable, Equatable, CaseIterable {
     private func value(_ p: HUDTheme.Palette) -> UInt32 {
         switch self {
         case .primary: p.textPrimary
-        case .accent: p.accent
+        case .accent: p.brand   // graphics accent: glyphs and tints, not text
         case .caution: p.caution
         case .muted: p.muted
         case .normal: p.normal

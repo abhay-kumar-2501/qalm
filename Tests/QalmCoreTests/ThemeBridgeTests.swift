@@ -117,7 +117,7 @@ import Testing
                 NSAppearance(named: dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance { ns = state.nsColor.qHex }
                 #expect(ns == r.hex(QColor.state(state).role))
             }
-            #expect(hex(HUDTint.accent.systemColor, dark: dark) == r.hex(.accent))
+            #expect(hex(HUDTint.accent.systemColor, dark: dark) == r.hex(.accentGraphic))
             #expect(hex(HUDTint.caution.systemColor, dark: dark) == r.hex(.caution))
         }
         // Primary and muted stay the system vibrant styles (they may sit on clear glass).
@@ -165,6 +165,15 @@ import Testing
         impostor.dark.caution = 0xFFAA00
         _ = ResolvedTheme.cached(ThemeRegistry.ion, scheme: .dark)
         #expect(ResolvedTheme.cached(impostor, scheme: .dark).hex(.caution) == 0xFFAA00)
+    }
+
+    /// Review fix 7: glyph and tint accents are the graphics accent; text keeps the text accent.
+    @Test func tintAccentIsTheGraphicsAccent() {
+        let hud = HUDTheme.current
+        #expect(HUDTint.accent.hex == hud.palette.brand && HUDTint.accent.darkHex == hud.darkPalette.brand)
+        #expect(HUDTheme.lumen(ThemeRegistry.system).darkPalette.brand
+                == ResolvedTheme(theme: ThemeRegistry.system, scheme: .dark).hex(.accentGraphic))
+        #expect(HUDHex.accent == ResolvedTheme(theme: ThemeRegistry.active, scheme: .light).hex(.accent))
     }
 
     @Test func hudFormatForwardsToQFormat() {

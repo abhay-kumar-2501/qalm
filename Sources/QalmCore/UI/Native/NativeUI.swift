@@ -45,12 +45,13 @@ public extension MetricState {
 }
 
 public extension HUDTint {
-    /// The colour for this role on native surfaces. Primary and muted stay the system vibrant
-    /// styles (they may sit on clear glass, UI-PRD 3.2.3); accent and states forward to Lumen.
+    /// The colour for this role on native surfaces (glyphs, tag fills). Primary and muted stay
+    /// the system vibrant styles (they may sit on clear glass, UI-PRD 3.2.3); accent is the
+    /// graphics accent (the user's accent in the `system` theme); states forward to Lumen.
     var systemColor: Color {
         switch self {
         case .primary: .primary
-        case .accent: LumenBridge.color(.accent)
+        case .accent: LumenBridge.color(.accentGraphic)
         case .caution: LumenBridge.color(.caution)
         case .muted: .secondary
         case .normal: LumenBridge.color(.normal)
@@ -105,7 +106,9 @@ public struct TagLabel: View {
         let neutral = tint == .primary || tint == .muted
         Text(text)
             .font(.caption)
-            .foregroundStyle(neutral ? AnyShapeStyle(.secondary) : AnyShapeStyle(tint.systemColor))
+            // Text keeps the text-safe accent; the fill carries the graphics accent.
+            .foregroundStyle(neutral ? AnyShapeStyle(.secondary)
+                             : tint == .accent ? AnyShapeStyle(LumenBridge.color(.accent)) : AnyShapeStyle(tint.systemColor))
             .padding(.horizontal, 6)
             .padding(.vertical, 1)
             .background(neutral ? AnyShapeStyle(.quaternary) : AnyShapeStyle(tint.systemColor.opacity(0.15)),
