@@ -260,7 +260,9 @@ public enum RenderError: Error, CustomStringConvertible {
     static func blurredImage(_ backdrop: Backdrop, canvas: CGSize) -> CGImage {
         let key = ImageKey(backdrop: backdrop, w: Int(canvas.width * scale), h: Int(canvas.height * scale), blurred: true)
         if let cached = images[key] { return cached }
-        let image = SimulatedGlass.blurred(backdropImage(backdrop, canvas: canvas), scale: scale)
+        let source = backdropImage(backdrop, canvas: canvas)
+        if images.count > 32 { images.removeAll() }
+        let image = SimulatedGlass.blurred(source, scale: scale)
         images[key] = image
         return image
     }
