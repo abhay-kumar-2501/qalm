@@ -50,9 +50,20 @@ public enum ModelSchemaSupport: String, Sendable, Codable, CaseIterable {
     case promptOnly
 }
 
+/// A stage of the two-stage constrained tool call (PRD 4.4), so routing can send each stage to a
+/// different tier (OD2: choose on Apple's model, fill on the main model).
+public enum ModelCallStage: String, Sendable, Codable, CaseIterable {
+    /// Pick the tool from the shortlist (an enum with `none`). Writes nothing.
+    case choose
+    /// Fill the chosen tool's arguments under its grammar. Produces the write.
+    case fill
+    /// One pass: choose and fill together (not staged).
+    case single
+}
+
 /// What a provider can do, read at run time (PRD 4.2). A value: the router decides from it
 /// without calling the provider.
-public struct ModelCapabilities: Sendable, Equatable, Codable {
+public struct ModelCapabilities: Sendable, Equatable {
     public var tier: ModelTier
     /// Context window in tokens, as read from the runtime (never hardcoded by callers).
     public var contextTokens: Int
@@ -72,10 +83,22 @@ public struct ModelCapabilities: Sendable, Equatable, Codable {
     /// Memory the model holds inside qalm's own processes while loaded (0 when OS-managed or
     /// another process holds it). Checked against the 4 GB loaded-model budget (PRD 8.1).
     public var residentBytes: Int64
+    /// The purposes this provider may serve. Data, not a fixed rule per tier, so a measured gate
+    /// can widen it (OD3: main-tier `plan` once K13a passes; an external runtime as measured).
+    /// The policy still never lets the small tier plan (PRD 4.3).
+    public var servedPurposes: Set<AutopilotModelRequest.Purpose>
+    /// The tool-call stages it may serve when the engine names one (PRD 4.4).
+    public var callStages: Set<ModelCallStage>
+    /// `act` (other than the `choose` stage) only when the engine shows a confirm line before any
+    /// write (PRD 4.3 rung 2: the small tier).
+    public var actRequiresConfirm: Bool
 
+    /// `servedPurposes`, `callStages` and `actRequiresConfirm` default to the tier's
+    /// (`defaultPurposes(for:)`, `defaultCallStages(for:)`, true only for `small`).
     public init(tier: ModelTier, contextTokens: Int, maxOutputTokens: Int, schemaSupport: ModelSchemaSupport,
                 singlePassToolCalls: Bool, runtimeEnums: Bool, acceptsImages: Bool, reusesPrefix: Bool,
-                offline: Bool, residentBytes: Int64) {
+                offline: Bool, residentBytes: Int64, servedPurposes: Set<AutopilotModelRequest.Purpose>? = nil,
+                callStages: Set<ModelCallStage>? = nil, actRequiresConfirm: Bool? = nil) {
         self.tier = tier
         self.contextTokens = contextTokens
         self.maxOutputTokens = maxOutputTokens
@@ -86,6 +109,27 @@ public struct ModelCapabilities: Sendable, Equatable, Codable {
         self.reusesPrefix = reusesPrefix
         self.offline = offline
         self.residentBytes = residentBytes
+        self.servedPurposes = servedPurposes ?? Self.defaultPurposes(for: tier)
+        self.callStages = callStages ?? Self.defaultCallStages(for: tier)
+        self.actRequiresConfirm = actRequiresConfirm ?? (tier == .small)
+    }
+
+    /// What each tier serves by default (PRD 4.2 table, 4.3 rungs 0 to 3). Rungs 0 and 1
+    /// (`bind`, `classify`) are "Apple or main", so every local tier serves them and an
+    /// escalated `verify` can stay on this Mac. `plan` starts at `large` (main only behind the
+    /// OD3 gate); `induce` stays in the cloud.
+    public static func defaultPurposes(for tier: ModelTier) -> Set<AutopilotModelRequest.Purpose> {
+        switch tier {
+        case .small: return [.classify, .bind, .read, .verify, .act]
+        case .main: return [.classify, .bind, .read, .verify, .act]
+        case .large: return [.classify, .bind, .read, .verify, .act, .plan]
+        case .frontier: return Set(AutopilotModelRequest.Purpose.allCases)
+        }
+    }
+
+    /// The small tier chooses and (with a confirm line) fills; larger tiers also do one pass.
+    public static func defaultCallStages(for tier: ModelTier) -> Set<ModelCallStage> {
+        tier == .small ? [.choose, .fill] : Set(ModelCallStage.allCases)
     }
 
     /// The loaded-model budget inside qalm (owner decision, PRD 8.1): 4 GB.
@@ -120,7 +164,9 @@ public enum ModelAvailability: Sendable, Equatable {
 
 /// A provider's stable id (PRD 4.2 table): `anthropic`, `apple.system`, `llama.<model>`,
 /// `external.<runtime>`. Local ids double as the model id pricing sees, which charges $0 for
-/// them (`AutopilotPriceTable.chargedCost(of:model:)`).
+/// them (`AutopilotPriceTable.chargedCost(of:model:)`). An `external.` runtime runs on this Mac
+/// but in someone else's process, so the router never takes its word that it is offline and
+/// uses it only behind the development flag (owner decision, PRD 7.6).
 public struct ModelProviderID: RawRepresentable, Hashable, Codable, Sendable, ExpressibleByStringLiteral,
     CustomStringConvertible {
     public let rawValue: String
@@ -145,14 +191,20 @@ public struct ModelProviderID: RawRepresentable, Hashable, Codable, Sendable, Ex
 
     /// Namespaces that run on this Mac. An id is local only as `<namespace>.<name>` with a
     /// non-empty name, so "llama" alone or "claude-opus-5-5" is never local (and never free).
-    public static let localNamespaces: Set<String> = ["apple", "llama", "external"]
+    public static let localNamespaces: Set<String> = ["apple", "llama", Self.externalNamespace]
+    /// External runtimes (Ollama, LM Studio, `llama-server` over loopback): development only.
+    public static let externalNamespace = "external"
 
-    /// Whether this id names a model that runs on this Mac.
-    public var isLocal: Bool {
-        guard let dot = rawValue.firstIndex(of: ".") else { return false }
-        let namespace = String(rawValue[..<dot])
-        let name = rawValue[rawValue.index(after: dot)...]
-        return Self.localNamespaces.contains(namespace) && !name.isEmpty
+    /// Whether this id names a model that runs on this Mac (and so costs nothing).
+    public var isLocal: Bool { namespace.map { Self.localNamespaces.contains($0) } ?? false }
+
+    /// Whether this id names an external runtime. Never treated as offline.
+    public var isExternal: Bool { namespace == Self.externalNamespace }
+
+    /// The part before the first dot, when a non-empty name follows it.
+    private var namespace: String? {
+        guard let dot = rawValue.firstIndex(of: "."), rawValue.index(after: dot) < rawValue.endIndex else { return nil }
+        return String(rawValue[..<dot])
     }
 }
 
@@ -166,10 +218,14 @@ public struct AutopilotModelHints: Sendable, Equatable {
     public var argumentEnums: [String: [String: [String]]]
     /// The lowest tier allowed to answer (a climb the engine already knows it needs).
     public var minimumTier: ModelTier?
+    /// Which tool-call stage an `act` request is, when the engine splits it (PRD 4.4).
+    public var stage: ModelCallStage?
 
-    public init(argumentEnums: [String: [String: [String]]] = [:], minimumTier: ModelTier? = nil) {
+    public init(argumentEnums: [String: [String: [String]]] = [:], minimumTier: ModelTier? = nil,
+                stage: ModelCallStage? = nil) {
         self.argumentEnums = argumentEnums
         self.minimumTier = minimumTier
+        self.stage = stage
     }
 }
 
@@ -206,14 +262,9 @@ public protocol AutopilotModelProvider: AutopilotModel {
     /// rather than truncates.
     func tokenCount(_ request: AutopilotModelRequest) async -> Int
     /// One turn with run-time hints. Throws `AutopilotProviderError.needsLargerModel` to climb.
+    /// A requirement with no default, so a local provider cannot drop the hints by accident;
+    /// the cloud provider ignores them explicitly.
     func turn(_ request: AutopilotModelRequest, hints: AutopilotModelHints?) async throws -> AutopilotModelTurn
-}
-
-public extension AutopilotModelProvider {
-    /// Providers that cannot use hints (the cloud) answer the plain request.
-    func turn(_ request: AutopilotModelRequest, hints: AutopilotModelHints?) async throws -> AutopilotModelTurn {
-        try await turn(request)
-    }
 }
 
 /// A tokenizer-free estimate for providers without one (the cloud, until counting is wired).

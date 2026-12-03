@@ -24,6 +24,9 @@ private final class LocalStub: AutopilotModelProvider {
     func availability() async -> ModelAvailability { .ready }
     func tokenCount(_ request: AutopilotModelRequest) async -> Int { ModelTokenEstimate.conservative(request) }
     func turn(_ request: AutopilotModelRequest) async throws -> AutopilotModelTurn {
+        try await turn(request, hints: nil)
+    }
+    func turn(_ request: AutopilotModelRequest, hints: AutopilotModelHints?) async throws -> AutopilotModelTurn {
         calls.withLock { $0 += 1 }
         return AutopilotModelTurn(text: "local", usage: Usage(inputTokens: 500, outputTokens: 50))
     }
@@ -94,29 +97,42 @@ private final class LocalStub: AutopilotModelProvider {
         }
     }
 
-    @Test func pricingFollowsWhoServed() async throws {
-        let streamer = FakeStreamer([.events([Self.end]), .events([Self.end])])
+    @Test func pricingFollowsWhoServedEachTurn() async throws {
+        let streamer = FakeStreamer([.events([Self.end]), .events([Self.end]), .events([Self.end])])
         let live = LiveAutopilotModel(client: streamer)
         let apple = LocalStub(.appleSystem, tier: .small)
         let routed = RoutedAutopilotModel(cloud: live, locals: [apple],
                                           context: { ModelRoutingContext(setting: .onThisMacOfferClaude, cloudConsent: true) })
-        let identifying: any ModelIdentifying = routed
-        // Before any turn: the cloud's ids, as today.
-        #expect(identifying.modelID(for: .act, escalated: false) == "claude-opus-5-5")
-
-        _ = try await routed.turn(AutopilotModelRequest(purpose: .classify, system: "c", messages: []))
-        #expect(apple.callCount == 1)
-        #expect(identifying.modelID(for: .classify, escalated: false) == "apple.system")
         let table = AutopilotPriceTable.defaults
         let usage = Usage(inputTokens: 500, outputTokens: 50)
-        #expect(table.chargedCost(of: usage, model: identifying.modelID(for: .classify, escalated: false)) == 0)
 
-        _ = try await routed.turn(AutopilotModelRequest(purpose: .plan, system: "p", messages: []))
-        #expect(streamer.requests.map(\.model) == [.opus])
-        #expect(identifying.modelID(for: .plan, escalated: false) == "claude-opus-5-5")
+        let local = try await routed.routedTurn(AutopilotModelRequest(purpose: .classify, system: "c", messages: []), hints: nil)
+        #expect(apple.callCount == 1)
+        #expect(routed.modelID(of: local) == "apple.system")
+        #expect(table.chargedCost(of: usage, model: routed.modelID(of: local)) == 0)
+
+        let cloud = try await routed.routedTurn(AutopilotModelRequest(purpose: .plan, system: "p", messages: []), hints: nil)
+        #expect(streamer.requests.map(\.model) == [.opus])  // the classify turn stayed local
+        #expect(routed.modelID(of: cloud) == "claude-opus-5-5")
+        #expect(table.chargedCost(of: usage, model: routed.modelID(of: cloud)) == table.cost(of: usage, model: "claude-opus-5-5"))
+
+        let escalated = try await routed.routedTurn(
+            AutopilotModelRequest(purpose: .verify, system: "v", messages: [], escalated: true), hints: nil)
+        #expect(escalated.provider == .anthropic)
+        #expect(routed.modelID(of: escalated) == "claude-sonnet-5-5")
+    }
+
+    /// Per-purpose pricing (the engine's `ModelIdentifying` path) never reports a local id, so a
+    /// cloud turn can never be priced at $0 by a local turn of the same purpose.
+    @Test func perPurposePricingNeverReportsALocalID() async throws {
+        let live = LiveAutopilotModel(client: FakeStreamer([]))
+        let apple = LocalStub(.appleSystem, tier: .small)
+        let routed = RoutedAutopilotModel(cloud: live, locals: [apple], context: { ModelRoutingContext(setting: .onThisMac) })
+        _ = try await routed.turn(AutopilotModelRequest(purpose: .classify, system: "c", messages: []))
+        #expect(apple.callCount == 1)
+        let identifying: any ModelIdentifying = routed
+        #expect(identifying.modelID(for: .classify, escalated: false) == "claude-haiku-5-5")
         #expect(identifying.modelID(for: .verify, escalated: true) == "claude-sonnet-5-5")
-        #expect(table.chargedCost(of: usage, model: identifying.modelID(for: .plan, escalated: false))
-            == table.cost(of: usage, model: "claude-opus-5-5"))
     }
 
     @Test func routedWithoutCloudIdentifyingFallsBackToDefaults() {
