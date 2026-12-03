@@ -98,13 +98,28 @@ import Testing
 }
 
 @MainActor @Suite struct IconCacheTests {
-    @Test func evictsBeyondCapacity() {
+    @Test func hitReturnsTheSameImage() {
+        let cache = IconCache(capacity: 4)
+        let url = URL(fileURLWithPath: "/System")
+        #expect(cache.cachedIcon(forFile: url) == nil)
+        let a = cache.icon(forFile: url)
+        #expect(cache.icon(forFile: url) === a)
+        #expect(cache.cachedIcon(forFile: url) === a)
+    }
+
+    @Test func boundedByCapacity() {
         let cache = IconCache(capacity: 2)
-        let a = cache.icon(forFile: URL(fileURLWithPath: "/System"))
-        _ = cache.icon(forFile: URL(fileURLWithPath: "/Applications"))
-        _ = cache.icon(forFile: URL(fileURLWithPath: "/Users"))
-        let a2 = cache.icon(forFile: URL(fileURLWithPath: "/System"))
-        #expect(a !== a2)   // evicted and reloaded
+        let urls = ["/System", "/Applications", "/Users", "/Library", "/private"].map { URL(fileURLWithPath: $0) }
+        for url in urls { _ = cache.icon(forFile: url) }
+        #expect(urls.filter { cache.cachedIcon(forFile: $0) != nil }.count <= 2)
+    }
+
+    @Test func removeAllEmpties() {
+        let cache = IconCache()
+        let url = URL(fileURLWithPath: "/System")
+        _ = cache.icon(forFile: url)
+        cache.removeAll()
+        #expect(cache.cachedIcon(forFile: url) == nil)
     }
 }
 
