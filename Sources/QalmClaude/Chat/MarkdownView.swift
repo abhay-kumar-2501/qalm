@@ -58,23 +58,21 @@ import SwiftUI
         return value
     }
 
-    static func tinted(_ text: String, language: CodeTint.Language?) -> AttributedString {
-        guard let language else { return AttributedString(text) }
-        var out = AttributedString()
-        var cursor = text.startIndex
-        for span in CodeTint.spans(in: text, language: language) {
-            if cursor < span.range.lowerBound { out += AttributedString(String(text[cursor..<span.range.lowerBound])) }
-            var piece = AttributedString(String(text[span.range]))
-            switch span.token {
-            case .keyword: piece.foregroundColor = .indigo
-            case .string: piece.foregroundColor = .teal
-            case .comment: piece.foregroundColor = .secondary
-            case .number: piece.inlinePresentationIntent = .stronglyEmphasized
+    /// Core's `CodeTint` tokens in the chat's palette. Past `CodeTint.maxLines` / `maxBytes`
+    /// Core returns no tokens and the block stays plain.
+    static func tinted(_ text: String, language: String?) -> AttributedString {
+        var out = AttributedString(text)
+        guard let language else { return out }
+        for token in CodeTint.tokens(text, language: language) {
+            guard let range = Range(token.range, in: text), let target = Range(range, in: out) else { continue }
+            switch token.kind {
+            case .keyword: out[target].foregroundColor = .indigo
+            case .string: out[target].foregroundColor = .teal
+            case .comment: out[target].foregroundColor = .secondary
+            case .number: out[target].inlinePresentationIntent = .stronglyEmphasized
+            case .type, .plain: break
             }
-            out += piece
-            cursor = span.range.upperBound
         }
-        if cursor < text.endIndex { out += AttributedString(String(text[cursor...])) }
         return out
     }
 }

@@ -18,6 +18,16 @@ public extension SettingKey where Value == Bool {
     /// `island.readout.enabled`, default on (spec 8, 11.1, 11.2): the menu bar readout. Written by
     /// onboarding step 6 and Settings > Island & Menu Bar; read by the readout.
     static var islandReadoutEnabled: SettingKey<Bool> { SettingKey("island.readout.enabled", default: true) }
+    /// `claude.copyFallback`, default off (spec 5.2: it briefly replaces and restores the
+    /// pasteboard). Written by Settings > Claude; read by QalmClaude for `claude.selection` and
+    /// the chat chip.
+    static var claudeCopyFallback: SettingKey<Bool> { SettingKey("claude.copyFallback", default: false) }
+}
+
+public extension SettingKey where Value == String {
+    /// `claude.model`: the default chat model, a `ClaudeModel` raw value. Written by Settings >
+    /// Claude; read by QalmClaude.
+    static var claudeModel: SettingKey<String> { SettingKey("claude.model", default: ClaudeModel.opus.rawValue) }
 }
 
 /// One field of the menu bar readout (spec 8.1): the readout's own field type, also written by

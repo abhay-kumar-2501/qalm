@@ -4,16 +4,9 @@ import QalmCore
 extension SettingKey where Value == Bool {
     /// Set once the first-run onboarding has been finished or skipped.
     static var onboardingCompleted: SettingKey<Bool> { SettingKey<Bool>("app.onboardingCompleted", default: false) }
-    /// `claude.copyFallback` (spec 5.2): off by default because it touches the pasteboard.
-    static var claudeCopyFallback: SettingKey<Bool> { SettingKey<Bool>("claude.copyFallback", default: false) }
     /// `shell.v2NoticeShown` (v2 spec 2.8 step 5): the "what changed" notice for users coming from
     /// v1 has been shown. Set when it opens, so it appears once.
     static var v2NoticeShown: SettingKey<Bool> { SettingKey<Bool>("shell.v2NoticeShown", default: false) }
-}
-
-extension SettingKey where Value == String {
-    /// `claude.model`: the default Claude model ID. Read by QalmClaude.
-    static var claudeModel: SettingKey<String> { SettingKey<String>("claude.model", default: "claude-opus-5-5") }
 }
 
 extension FeatureID {
