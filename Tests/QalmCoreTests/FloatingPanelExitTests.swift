@@ -40,6 +40,9 @@ import Testing
         -> (FloatingPanel, () -> Int) {
         _ = NSApplication.shared
         let panel = make()
+        // Other suites show and focus windows in parallel; a panel that loses key in the middle
+        // of an Esc or ⌘W test must not close for that reason. Resign-key has its own test.
+        panel.closesOnResignKey = false
         var closes = 0
         panel.onClose = { closes += 1 }
         panel.orderFrontRegardless()
@@ -172,6 +175,7 @@ import Testing
 
     @Test func dismissFadesThenClosesOnceAndCanBeCancelled() async {
         let (panel, closes) = makePanel()
+        panel.animatesFades = true
         panel.dismiss()
         panel.dismiss()
         #expect(panel.isDismissing)
@@ -183,6 +187,7 @@ import Testing
         #expect(panel.alphaValue == 1)      // ready for the next show
 
         let (other, otherCloses) = makePanel()
+        other.animatesFades = true
         other.dismiss()
         other.cancelDismiss()
         await afterFade()
@@ -198,7 +203,9 @@ import Testing
                        { (p: FloatingPanel) in p.orderFrontRegardless() },
                        { (p: FloatingPanel) in p.orderFrontFading() }] {
             let (panel, closes) = makePanel()
+            panel.animatesFades = true
             panel.dismiss()
+            #expect(panel.isDismissing)
             reopen(panel)
             #expect(!panel.isDismissing)
             await afterFade()
@@ -269,8 +276,19 @@ import Testing
         #expect(near.size == NSSize(width: 300, height: 200))
     }
 
+    @Test func withoutARunningEventLoopDismissClosesAtOnce() {
+        let (panel, closes) = makePanel()
+        panel.animatesFades = false
+        panel.dismiss()
+        #expect(!panel.isVisible)
+        #expect(closes() == 1)
+    }
+
     @Test func onlyAPanelWhoseDisplayIsGoneIsStranded() {
+        // Only 40 pt left on screen: too thin to grab, so it comes back.
+        #expect(FloatingPanel.isStranded(NSRect(x: 1400, y: 100, width: 400, height: 300), visibleFrames: [main]))
         #expect(FloatingPanel.isStranded(NSRect(x: 5000, y: 3000, width: 400, height: 300), visibleFrames: [main]))
+        // Pushed partly past the right edge: 140 pt still on screen, so it stays where the user put it.
         #expect(!FloatingPanel.isStranded(NSRect(x: 1300, y: 100, width: 400, height: 300), visibleFrames: [main]))
         #expect(!FloatingPanel.isStranded(NSRect(x: 2000, y: 100, width: 400, height: 300), visibleFrames: [main, side]))
         #expect(FloatingPanel.isStranded(NSRect(x: 2000, y: 100, width: 400, height: 300), visibleFrames: [main]))
@@ -285,6 +303,7 @@ import Testing
 
     @Test func resignKeyClosesTransientPanelsOnly() async {
         let (transient, closes) = makePanel()
+        transient.closesOnResignKey = true
         transient.resignKey()
         await afterFade()
         #expect(!transient.isVisible)
@@ -299,19 +318,36 @@ import Testing
         persistent.close()
     }
 
-    @Test func noResignObserverIsLeftAndAShownPanelIsReleased() {
+    @Test func noResignObserverIsLeftOnAShownPanel() {
         _ = NSApplication.shared
+        let panel = FloatingPanel(size: NSSize(width: 200, height: 100))
+        panel.orderFrontRegardless()
+        #expect(panel.closesOnResignKey)
+        // The old per-panel block observer closed on this notification and was never removed;
+        // now only a real `resignKey()` closes the panel.
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
+        #expect(panel.isVisible)
+        panel.close()
+    }
+
+    @Test func aReleasedPanelGoesAway() {
         weak var weakPanel: FloatingPanel?
         autoreleasepool {
             let panel = FloatingPanel(size: NSSize(width: 200, height: 100))
             weakPanel = panel
-            panel.orderFrontRegardless()
-            // The old per-panel block observer closed on this notification and was never removed.
-            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
-            #expect(panel.isVisible)
-            panel.close()
+            panel.closesOnResignKey = false
+            panel.onEscape = { false }
         }
-        #expect(weakPanel == nil)
+        #expect(weakPanel == nil)   // the screen observer and the Esc hook hold no strong reference
+    }
+
+    @Test func nsPanelsOwnEscCloseIsNotUsedWhenThePanelHandlesEsc() {
+        let (panel, closes) = makePanel()
+        panel.closesOnEscape = false
+        panel.cancelOperation(nil)          // NSPanel's version would performClose
+        #expect(panel.isVisible)
+        #expect(closes() == 0)
+        panel.close()
     }
 
     // MARK: Toggle

@@ -92,6 +92,11 @@ import SwiftUI
     public private(set) var isDismissing = false
     /// Bumped by every fade and cancel, so a stale completion handler does nothing.
     private var fadeGeneration = 0
+    /// Whether show and dismiss animate. Nil means "when the app's event loop runs": without it
+    /// (unit tests, early launch) animations never complete, so fades are skipped and `dismiss()`
+    /// closes at once. Tests of the fade set it to true.
+    var animatesFades: Bool?
+    private var fades: Bool { animatesFades ?? (NSApp?.isRunning ?? false) }
     private var screenChangeTask: Task<Void, Never>?
 
     public init(size: NSSize, resizable: Bool = false, titled: Bool = false, title: String = "") {
@@ -178,6 +183,11 @@ import SwiftUI
             makeKeyAndOrderFront(nil)   // also cancels a fade-out
             return
         }
+        guard fades else {
+            setAlphaNow(1)
+            makeKeyAndOrderFront(nil)
+            return
+        }
         setAlphaNow(0)
         makeKeyAndOrderFront(nil)
         fadeGeneration += 1
@@ -210,19 +220,33 @@ import SwiftUI
     /// panel had it. Calling it again during the fade does nothing.
     public func dismiss() {
         guard isVisible, !isDismissing else { return }
+        guard fades else {
+            userDismissed = true
+            close()
+            return
+        }
         isDismissing = true
         fadeGeneration += 1
         let generation = fadeGeneration
+        let duration = NativeMotion.panelOutDuration
         NSAnimationContext.runAnimationGroup({ context in
-            context.duration = NativeMotion.panelOutDuration
+            context.duration = duration
             animator().alphaValue = 0
         }, completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.isDismissing, self.fadeGeneration == generation else { return }
-                self.userDismissed = true
-                self.close()
-            }
+            MainActor.assumeIsolated { self?.finishDismiss(generation) }
         })
+        // If the completion handler is late or never comes (the animation was dropped), close
+        // anyway shortly after the fade would have ended. Whichever runs first wins.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(duration) + .milliseconds(60))
+            self?.finishDismiss(generation)
+        }
+    }
+
+    private func finishDismiss(_ generation: Int) {
+        guard isDismissing, fadeGeneration == generation else { return }
+        userDismissed = true
+        close()
     }
 
     /// Stops a fade-out in progress and keeps the panel on screen at full alpha.
@@ -235,9 +259,11 @@ import SwiftUI
 
     /// Sets alpha at once, replacing any running alpha animation.
     private func setAlphaNow(_ alpha: CGFloat) {
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0
-            animator().alphaValue = alpha
+        if fades {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                animator().alphaValue = alpha
+            }
         }
         alphaValue = alpha
     }
@@ -310,13 +336,20 @@ import SwiftUI
         return fit(out, in: target)
     }
 
-    /// True when less than half of `frame` is on any screen: its display is gone (or moved), so
-    /// the panel must come back. A panel that is merely near an edge stays where the user put it.
+    /// The piece of a panel that must stay on some screen for the user to grab it back.
+    nonisolated static let reachablePiece = NSSize(width: 100, height: 40)
+
+    /// True when no screen shows a grabbable piece of `frame` (`reachablePiece`, or the whole
+    /// panel if smaller): its display is gone, so the panel must come back. A panel the user
+    /// pushed partly past an edge stays where they put it.
     nonisolated static func isStranded(_ frame: NSRect, visibleFrames: [NSRect]) -> Bool {
-        let area = frame.width * frame.height
-        guard area > 0 else { return false }
-        let best = visibleFrames.map { overlap(frame, $0) }.max() ?? 0
-        return best < area / 2
+        guard frame.width > 0, frame.height > 0 else { return false }
+        let needW = min(reachablePiece.width, frame.width)
+        let needH = min(reachablePiece.height, frame.height)
+        return !visibleFrames.contains { screen in
+            let i = screen.intersection(frame)
+            return !i.isNull && i.width >= needW && i.height >= needH
+        }
     }
 
     nonisolated static func overlap(_ a: NSRect, _ b: NSRect) -> CGFloat {
@@ -387,9 +420,12 @@ import SwiftUI
         return true
     }
 
-    /// Esc reaching the window through the responder chain (the old path; still works).
+    /// Esc reaching the window through the responder chain (a text view passes it up when the
+    /// event was not caught in `sendEvent`). `NSPanel`'s own version would `performClose`, so it is
+    /// never called: a panel that handles Esc itself (`closesOnEscape == false`) or text being
+    /// composed must not close the panel from here.
     open override func cancelOperation(_ sender: Any?) {
-        if closesOnEscape { handleEscape() } else { super.cancelOperation(sender) }
+        if closesOnEscape, !isComposingText { handleEscape() }
     }
 
     /// The main menu's Close item and ⌘W. Borderless panels have no `.closable` style, so

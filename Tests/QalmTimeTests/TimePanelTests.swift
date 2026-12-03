@@ -63,7 +63,14 @@ import Testing
         let toggle = try #require(h.hotkeys.handlers["time.panel"])
         toggle()
         #expect(h.feature.panel.isVisible == true)
+        // The hotkey closes the panel only when it is key, on the active Space and uncovered
+        // (FloatingPanelExitTests covers that); a panel the user is not looking at — as here, in
+        // a test process that never owns the keys — is brought back, not closed.
+        let panel = try #require(h.feature.panel.panel)
+        let isFront = panel.isKeyWindow && panel.isOnActiveSpace && panel.occlusionState.contains(.visible)
         toggle()
+        #expect(h.feature.panel.isVisible == !isFront)
+        h.feature.panel.close()
         #expect(h.feature.panel.isVisible == false)
     }
 
