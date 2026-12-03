@@ -31,21 +31,26 @@
 # Each PNG is opaque, 2x, under 300 KB, and asserted non-blank by the kit itself (the view must
 # change the canvas compared with backdrop and frame alone). Adding a render: see Sources/QalmRenderKit/Render.swift.
 set -eu
-cd "$(dirname "$0")/.."
+CALLER="$PWD"
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-OUT="$PWD/docs/screenshots/redesign"
+OUT=""
 BASELINE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --baseline) BASELINE=1 ;;
     --out) [ $# -ge 2 ] || { echo "--out needs a directory" >&2; exit 2; }; OUT="$2"; shift ;;
     --) shift; break ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR > 1 && /^#/ { print; next } NR > 1 { exit }' "$SELF"; exit 0 ;;
     *) echo "Unknown argument: $1 (pass test arguments after --)" >&2; exit 2 ;;
   esac
   shift
 done
-case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
+# --out and QALM_TEST_RUNNER are relative to the caller's folder; everything else to the repo.
+case "$OUT" in "") OUT="$ROOT/docs/screenshots/redesign" ;; /*) ;; *) OUT="$CALLER/$OUT" ;; esac
+case "${QALM_TEST_RUNNER:-}" in ""|/*) ;; */*) QALM_TEST_RUNNER="$CALLER/$QALM_TEST_RUNNER" ;; esac
+cd "$ROOT"
 
 RUNNER="${QALM_TEST_RUNNER:-scripts/test.sh}"
 MANIFEST="$(mktemp -d "${TMPDIR:-/tmp}/qalm-render-manifest.XXXXXX")"
