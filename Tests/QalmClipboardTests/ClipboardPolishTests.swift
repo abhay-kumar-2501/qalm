@@ -88,6 +88,41 @@ struct ClipboardQueryKeyTests {
     }
 }
 
+// MARK: 1b. The panel takes its ⌘-shortcuts before the main menu
+
+@MainActor struct ClipboardPanelKeyEquivalentTests {
+    func event(_ code: UInt32, _ panel: NSWindow) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                         windowNumber: panel.windowNumber, context: nil, characters: "",
+                         charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(code))!
+    }
+
+    @Test func commandShortcutsAreHandledByThePanel() {
+        _ = NSApplication.shared
+        let panel = ClipboardPanel(size: CGSize(width: 200, height: 100))
+        var seen: [PanelKey] = []
+        var context = ClipboardKeyContext()
+        panel.onKey = { seen.append($0) }
+        panel.keyContext = { context }
+        let expected: [(UInt32, PanelKey)] = [
+            (KeyCode.z, .undo), (KeyCode.e, .edit), (KeyCode.p, .togglePin), (KeyCode.k, .actions),
+            (KeyCode.y, .zoom), (KeyCode.o, .open), (KeyCode.r, .reveal), (KeyCode.delete, .delete),
+        ]
+        for (code, key) in expected {
+            #expect(panel.performKeyEquivalent(with: event(code, panel)), "\(key)")
+        }
+        #expect(seen == expected.map(\.1))
+        // While the query has text, ⌘Z and ⌘⌫ go on to the menu and the field.
+        seen.removeAll()
+        context.hasQuery = true
+        _ = panel.performKeyEquivalent(with: event(KeyCode.z, panel))
+        _ = panel.performKeyEquivalent(with: event(KeyCode.delete, panel))
+        #expect(seen.isEmpty)
+        #expect(panel.performKeyEquivalent(with: event(KeyCode.p, panel)))
+        #expect(seen == [.togglePin])
+    }
+}
+
 // MARK: 3. Every useful type is kept and written back
 
 @MainActor struct ClipboardMultiTypeTests {

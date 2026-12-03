@@ -12,20 +12,30 @@ import SwiftUI
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .flagsChanged { onFlags?(event.modifierFlags) }
-        if event.type == .keyDown, !((firstResponder as? NSTextView)?.hasMarkedText() ?? false) {
-            if let key = ClipboardKeyMap.key(keyCode: event.keyCode, flags: event.modifierFlags,
-                                             characters: event.characters, context: keyContext()) {
-                onKey?(key)
-                return
-            }
-            // Undo and redo of typing in the field (there is no Edit menu to send them).
-            if let field = firstResponder as? NSTextView,
-               let action = ClipboardKeyMap.fieldEditAction(keyCode: event.keyCode, flags: event.modifierFlags),
-               field.tryToPerform(action, with: self) {
-                return
-            }
+        if handlePanelKey(event) { return }
+        // Undo and redo of typing in the field when no Edit menu took them.
+        if event.type == .keyDown, let field = firstResponder as? NSTextView, !field.hasMarkedText(),
+           let action = ClipboardKeyMap.fieldEditAction(keyCode: event.keyCode, flags: event.modifierFlags),
+           field.tryToPerform(action, with: self) {
+            return
         }
         super.sendEvent(event)
+    }
+
+    /// ⌘-keys reach the window's key-equivalent pass before the app's main menu (its Edit menu
+    /// owns ⌘Z), so the panel's own shortcuts are taken here first. Keys the map leaves to the
+    /// field (⌘⌫ and ⌘Z while the query has text) go on to the menu and the field.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        handlePanelKey(event) || super.performKeyEquivalent(with: event)
+    }
+
+    /// Maps and handles a key down for the panel; false when the field should have it.
+    private func handlePanelKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, !((firstResponder as? NSTextView)?.hasMarkedText() ?? false),
+              let key = ClipboardKeyMap.key(keyCode: event.keyCode, flags: event.modifierFlags,
+                                            characters: event.characters, context: keyContext()) else { return false }
+        onKey?(key)
+        return true
     }
 }
 
