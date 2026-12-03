@@ -131,7 +131,7 @@ import Testing
         #expect(held.title == "Turn off keep awake")
         #expect(held.subtitle?.hasSuffix("· 1 h left") == true)
         #expect(held.accessory == .countdown(h.clock.now.addingTimeInterval(3600)))
-        #expect(facts(held).contains(CommandFact("Time left", "1 h left")))
+        #expect(facts(held)?.contains(CommandFact("Time left", "1 h left")) == true)
         pick(2)
         #expect(h.feature.keepAwake.state == .on(display: true, until: nil))
         let open = try #require(await rows(provider, "caffeinate").first)
