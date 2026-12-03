@@ -36,7 +36,10 @@ import SwiftUI
         context.hotkeys.declare(
             HotkeyDescriptor(id: "clipboard.history", title: "Clipboard history", feature: .clipboard,
                              defaultCombo: KeyCombo(keyCode: KeyCode.v, modifiers: [.control, .option]))
-        ) { [weak self] in self?.controller?.toggle() }
+        ) { [weak self] in
+            self?.monitor?.tick()   // an idle-rate poll may not have seen the latest copy yet
+            self?.controller?.toggle()
+        }
     }
 
     // MARK: FeatureModule
@@ -45,7 +48,8 @@ import SwiftUI
         guard store == nil else { return }
         var limits = ClipboardStoreLimits()
         limits.maxUnpinned = max(10, context.settings.get(Self.maxItemsKey))
-        let store = ClipboardStore(directory: storeDirectory, limits: limits, log: context.log)
+        let store = ClipboardStore(directory: storeDirectory, limits: limits, log: context.log,
+                                   indexWriteDelay: Self.indexWriteDelay)
         store.load()
         let settings = context.settings
         let monitor = ClipboardMonitor(
@@ -56,11 +60,16 @@ import SwiftUI
                 guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
                 return SourceApp(bundleID: app.bundleIdentifier, name: app.localizedName)
             },
+            idleSeconds: { Self.systemIdleSeconds() },
+            pipeline: BackgroundCapturePipeline(),
             log: context.log)
         let controller = ClipboardPanelController(context: context, store: store, pasteboard: pasteboard,
                                                   clear: { [weak self] in await self?.confirmAndClear() })
         let provider = ClipboardCommandProvider(
-            open: { [weak controller] target in controller?.show(target: target) },
+            open: { [weak controller, weak monitor] target in
+                monitor?.tick()
+                controller?.show(target: target)
+            },
             clear: { [weak self] in await self?.confirmAndClear() })
         self.store = store
         self.monitor = monitor
@@ -75,6 +84,7 @@ import SwiftUI
         context.verbs.unregisterAll(for: .clipboard)
         monitor?.stop()
         monitor = nil
+        store?.flushPendingIndexWrite()
         context.commandBar.unregister(providerID: ClipboardCommandProvider.providerID)
         provider = nil
         controller?.tearDown()
@@ -93,7 +103,10 @@ import SwiftUI
 
     public func menuItems() -> [NSMenuItem] {
         guard store != nil else { return [] }
-        let open = ActionMenuItem(title: "Clipboard History…") { [weak self] in self?.controller?.show() }
+        let open = ActionMenuItem(title: "Clipboard History…") { [weak self] in
+            self?.monitor?.tick()
+            self?.controller?.show()
+        }
         let clear = ActionMenuItem(title: "Clear Clipboard History…") { [weak self] in
             Task { @MainActor in await self?.confirmAndClear() }
         }
@@ -123,6 +136,16 @@ import SwiftUI
     }
 
     static let clearHistoryVerbID = "clipboard.clearHistory"
+
+    /// Index writes coalesce for this long, so a burst of copies costs one rewrite.
+    static let indexWriteDelay: TimeInterval = 0.5
+
+    /// Seconds since the last keyboard or mouse input. A read-only query, not an event tap.
+    static func systemIdleSeconds() -> TimeInterval? {
+        guard let any = CGEventType(rawValue: ~0) else { return nil }
+        let seconds = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any)
+        return seconds.isFinite && seconds >= 0 ? seconds : nil
+    }
 
     // MARK: Actions
 
