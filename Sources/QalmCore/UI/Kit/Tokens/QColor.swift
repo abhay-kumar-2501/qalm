@@ -129,7 +129,9 @@ public enum QContrast {
     }
 
     /// `top` at `opacity` over an opaque `bottom`, per sRGB channel, rounded to 8 bits.
-    public static func composite(_ top: UInt32, opacity: Double, over bottom: UInt32) -> UInt32 {
+    /// `opacity` is clamped to 0...1 (NaN counts as 0), so a bad theme value can never trap.
+    public static func composite(_ top: UInt32, opacity rawOpacity: Double, over bottom: UInt32) -> UInt32 {
+        let opacity = rawOpacity.isNaN ? 0 : min(max(rawOpacity, 0), 1)
         func ch(_ shift: UInt32) -> UInt32 {
             let t = Double((top >> shift) & 0xFF), b = Double((bottom >> shift) & 0xFF)
             return UInt32((t * opacity + b * (1 - opacity)).rounded()) & 0xFF

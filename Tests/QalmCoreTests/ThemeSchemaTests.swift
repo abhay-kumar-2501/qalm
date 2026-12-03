@@ -77,6 +77,35 @@ import Testing
         #expect(ThemeRegistry.load(Data(bad.utf8)).id == ThemeRegistry.defaultID)
     }
 
+    /// Review fix: out-of-range opacities must fall back, never trap in the compositing math.
+    @Test func badOpacityFallsBackToTheDefault() throws {
+        for (key, value) in [("bodyOpacity", "2"), ("plateOpacity", "-0.5"), ("selectionOpacity", "1.01")] {
+            let json = Self.minimalV1.replacingOccurrences(of: "\"sparkle\": \"#FFFFFF\"",
+                                                           with: "\"sparkle\": \"#FFFFFF\", \"\(key)\": \(value)")
+            #expect(throws: ThemeError.self) { try ThemeRegistry.decode(Data(json.utf8)) }
+            #expect(ThemeRegistry.load(Data(json.utf8)).id == ThemeRegistry.defaultID, "\(key) \(value)")
+        }
+        // The math itself clamps.
+        #expect(QContrast.composite(0x0B0D14, opacity: 2, over: 0xFFFFFF) == 0x0B0D14)
+        #expect(QContrast.composite(0x0B0D14, opacity: -1, over: 0xFFFFFF) == 0xFFFFFF)
+        #expect(QContrast.composite(0x0B0D14, opacity: .nan, over: 0xFFFFFF) == 0xFFFFFF)
+        var theme = ThemeRegistry.ion
+        theme.dark.bodyOpacity = 2
+        _ = ResolvedTheme(theme: theme, scheme: .dark).worstCase(.selection)   // no trap
+        #expect(!ThemeValidation.structuralViolations(theme).isEmpty)
+    }
+
+    /// Review fix: a spring that never settles, or a negative duration, is rejected.
+    @Test func badMotionTableIsRejected() throws {
+        for motion in [#"{"settle": {"response": 0.3, "damping": 0}}"#, #"{"glide": {"response": -1, "damping": 0.9}}"#,
+                       #"{"fade": -0.1}"#, #"{"level": -2}"#] {
+            let json = Self.minimalV1.replacingOccurrences(of: "\"futureToken\"", with: "\"motion\": \(motion), \"futureToken\"")
+            #expect(throws: ThemeError.self) { try ThemeRegistry.decode(Data(json.utf8)) }
+            #expect(ThemeRegistry.load(Data(json.utf8)).id == ThemeRegistry.defaultID, "\(motion)")
+        }
+        for theme in ThemeRegistry.builtIn { #expect(ThemeValidation.structuralViolations(theme).isEmpty) }
+    }
+
     @Test func malformedOrUnsupportedFallsBack() {
         let cases = [
             "not json",

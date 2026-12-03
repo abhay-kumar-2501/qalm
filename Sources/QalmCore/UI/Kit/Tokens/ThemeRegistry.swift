@@ -131,8 +131,12 @@ public extension SettingKey where Value == String {
 /// The contrast rules of UI-PRD 3.2.4, checked on every theme that decodes. The independent
 /// recomputation lives in `ThemeContrastTests`.
 public enum ThemeValidation {
-    /// Human-readable failures; empty when the theme passes.
+    /// Human-readable failures; empty when the theme passes. Structural problems (opacities
+    /// outside 0...1, springs that never settle, negative durations) are reported first and stop
+    /// the contrast checks, so a malformed theme always falls back to the default.
     public static func violations(_ theme: QalmTheme) -> [String] {
+        let structural = structuralViolations(theme)
+        guard structural.isEmpty else { return structural }
         var out: [String] = []
         for scheme in QScheme.allCases {
             let accents = theme.palette(scheme).accentSource == .system
@@ -169,6 +173,49 @@ public enum ThemeValidation {
                 if accent == accents[0] { check("line", p.line, ("selection", selection), 3) }
                 check("onAccent", p.onAccent, ("accentFill", p.accentFill), 4.5)
             }
+        }
+        return out
+    }
+
+    /// Values that would make drawing or motion misbehave, whatever the colours.
+    public static func structuralViolations(_ theme: QalmTheme) -> [String] {
+        var out: [String] = []
+        func unit(_ name: String, _ v: Double) {
+            if !v.isFinite || v < 0 || v > 1 { out.append("\(theme.id): \(name) \(v) is outside 0...1") }
+        }
+        func nonNegative(_ name: String, _ v: Double) {
+            if !v.isFinite || v < 0 { out.append("\(theme.id): \(name) \(v) is negative or not finite") }
+        }
+        func positive(_ name: String, _ v: Double) {
+            if !v.isFinite || v <= 0 { out.append("\(theme.id): \(name) \(v) must be greater than 0") }
+        }
+        for scheme in QScheme.allCases {
+            let p = theme.palette(scheme)
+            let s = scheme.rawValue
+            unit("\(s).hairlineOpacity", p.hairlineOpacity)
+            unit("\(s).bodyOpacity", p.bodyOpacity)
+            unit("\(s).plateOpacity", p.plateOpacity)
+            unit("\(s).selectionOpacity", p.selectionOpacity)
+            unit("\(s).lensScrimOpacity", p.lensScrimOpacity)
+        }
+        let m = theme.motion
+        // A spring with damping <= 0 never settles (endless work); response must be positive.
+        for (name, spring) in [("glide", m.glide), ("select", m.select), ("settle", m.settle), ("press", m.press),
+                               ("morphOpen", m.morphOpen), ("morphClose", m.morphClose)] {
+            positive("motion.\(name).response", spring.response)
+            positive("motion.\(name).damping", spring.damping)
+        }
+        for (name, v) in [("value", m.value), ("level", m.level), ("surfaceIn", m.surfaceIn), ("surfaceOut", m.surfaceOut),
+                          ("resize", m.resize), ("spark", m.spark), ("sparkRise", m.sparkRise), ("sweep", m.sweep),
+                          ("staggerStep", m.staggerStep), ("staggerCap", m.staggerCap), ("fade", m.fade)] {
+            nonNegative("motion.\(name)", v)
+        }
+        positive("motion.pressScale", m.pressScale)
+        positive("motion.surfaceInScale", m.surfaceInScale)
+        for token in QFont.Token.allCases {
+            let spec = theme.type.spec(token)
+            positive("type.\(token.rawValue).size", spec.size)
+            positive("type.\(token.rawValue).lineHeight", spec.lineHeight)
         }
         return out
     }
