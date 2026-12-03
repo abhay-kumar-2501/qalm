@@ -65,12 +65,6 @@ public enum ActionClassifier {
         return declared
     }
 
-    /// True when a string in `input` is a non-file URL with a query or fragment.
-    public static func hasURLWithData(_ input: JSON) -> Bool {
-        TaintTracker.strings(in: input).contains { s in
-            guard let url = URL(string: s.trimmingCharacters(in: .whitespaces)), let scheme = url.scheme?.lowercased(),
-                  scheme != "file" else { return false }
-            return !(url.query ?? "").isEmpty || !(url.fragment ?? "").isEmpty
-        }
-    }
+    /// True when a URL in `input` is a non-file URL with a query or fragment (`URLRisk.hasData`).
+    public static func hasURLWithData(_ input: JSON) -> Bool { URLRisk.hasData(input) }
 }

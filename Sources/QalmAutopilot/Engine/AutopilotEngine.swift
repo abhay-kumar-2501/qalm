@@ -145,6 +145,7 @@ import QalmCore
         guard let r = record(id), r.state.isFinished, !r.journal.isEmpty else { return }
         let journal = r.journal
         let performer = env.undoPerformer
+        journal.setScope(undoScope, trashRoot: env.trashRoot)
         Task { @MainActor [weak self] in
             let results = await journal.undoAll(using: performer)
             r.log.write("undo", ["results": .array(results.map { .string($0.text) })])
@@ -206,13 +207,19 @@ import QalmCore
     func record(_ id: TaskID) -> TaskRecord? { records.first { $0.id == id } }
 
     private func makeRecord(id: TaskID, instruction: String) -> TaskRecord {
-        TaskRecord(id: id, instruction: instruction,
-                   journal: UndoJournal(fileURL: env.auditStore.journalURL(for: id), probe: env.auditStore.writeProbe),
-                   log: env.auditStore.log(for: id, now: env.now),
-                   maxRounds: budgetRounds,
-                   maxActiveSeconds: budgetSeconds,
-                   maxUSD: budgetTaskUSD)
+        let journal = UndoJournal(fileURL: env.auditStore.journalURL(for: id), probe: env.auditStore.writeProbe)
+        journal.setScope(undoScope, trashRoot: env.trashRoot)
+        return TaskRecord(id: id, instruction: instruction, journal: journal,
+                          log: env.auditStore.log(for: id, savesScreenshots: savesScreenshots, now: env.now),
+                          maxRounds: budgetRounds,
+                          maxActiveSeconds: budgetSeconds,
+                          maxUSD: budgetTaskUSD)
     }
+
+    /// What Undo and resume re-check journal paths against (L11): Settings' allowed roots now.
+    var undoScope: AutopilotScope { AutopilotScope(allowedRoots: AutopilotRoots.resolved(env.settings.get(.autopilotAllowedRoots))) }
+    /// Settings > Autopilot: keep screenshots as evidence (off by default, M4).
+    var savesScreenshots: Bool { env.settings.get(.autopilotSaveScreenshotEvidence) }
 
     // The budgets from Settings, clamped to the ranges the pane offers.
     var budgetRounds: Int { env.settings.get(.autopilotToolRounds).clamped(to: AutopilotSettingRanges.toolRounds) }

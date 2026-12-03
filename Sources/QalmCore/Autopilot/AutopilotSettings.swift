@@ -331,6 +331,9 @@ public extension SettingKey where Value == Bool {
     static var autopilotContactsEnabled: SettingKey<Bool> { SettingKey("autopilot.contacts.enabled", default: false) }
     /// `autopilot.mail.openDrafts`: open new drafts in Mail rather than only saving them.
     static var autopilotOpenMailDrafts: SettingKey<Bool> { SettingKey("autopilot.mail.openDrafts", default: false) }
+    /// `autopilot.log.saveScreenshots`: keep the screenshots Autopilot takes as evidence beside
+    /// the task log. Default off: screenshots are used for the step and never written to disk.
+    static var autopilotSaveScreenshotEvidence: SettingKey<Bool> { SettingKey("autopilot.log.saveScreenshots", default: false) }
 }
 
 // MARK: - Autonomy and rate limits (Autopilot v3 PRD 8.1, 8.2, 9.9)
