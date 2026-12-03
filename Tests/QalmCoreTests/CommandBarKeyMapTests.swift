@@ -12,6 +12,27 @@ import Testing
         key(code, [], chars: nil, state)
     }
 
+    @Test func anInputMethodKeepsEveryKeyWhileComposing() {
+        let composing = CommandBarKeyState(fieldEmpty: false, composing: true)
+        #expect(key(KeyCode.returnKey, composing) == .passThrough)            // commits the candidate
+        #expect(CommandBarKeyMap.action(keyCode: CommandBarKeyMap.keypadEnter, modifiers: [], state: composing) == .passThrough)
+        #expect(key(KeyCode.escape, composing) == .passThrough)               // cancels the composition
+        #expect(key(KeyCode.downArrow, composing) == .passThrough)            // moves in the candidate list
+        #expect(key(KeyCode.returnKey, .shift, composing) == .passThrough)
+        #expect(key(KeyCode.returnKey, CommandBarKeyState(fieldEmpty: false)) == .runPrimary)
+    }
+
+    @Test func markedTextInTheFieldEditorCountsAsComposing() {
+        let editor = NSTextView()
+        #expect(!CommandBarPanel.isComposing(editor))
+        editor.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(CommandBarPanel.isComposing(editor))
+        editor.unmarkText()
+        #expect(!CommandBarPanel.isComposing(editor))
+        #expect(!CommandBarPanel.isComposing(nil))
+    }
+
     @Test func movement() {
         #expect(key(KeyCode.upArrow) == .move(-1))
         #expect(key(KeyCode.downArrow) == .move(1))

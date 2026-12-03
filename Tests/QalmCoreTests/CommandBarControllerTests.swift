@@ -98,6 +98,72 @@ import Testing
         #expect(bar.model.toast?.style == .failure)
     }
 
+    @Test func rowsFromThePreviousQueryNeverRunAndAreDropped() async {
+        let log = RunLog()
+        let files = FixedProvider(id: "launcher.files")
+        files.table["rep"] = [CommandItem(id: "launcher.files:report", title: "report.txt", score: 0.9, action: log.action("report"))]
+        files.pending = ["repl"]                    // still searching for the new query
+        let bar = makeBar([files])
+        bar.queryChanged("rep")
+        await drainMainActor()
+        #expect(bar.model.rows.map(\.id) == ["launcher.files:report"])
+        bar.queryChanged("repl")
+        await drainMainActor()
+        #expect(bar.model.rows.map(\.id) == ["launcher.files:report"])   // still on screen for a moment
+        bar.handle(.runPrimary)
+        bar.run(row: 0, secondary: nil)
+        await drainMainActor()
+        #expect(log.runs.isEmpty)                   // Return does not open the stale file
+        bar.dropStaleSnapshots()                    // what the grace timer does
+        #expect(bar.model.rows.isEmpty)
+    }
+
+    @Test func staleRowsGoAfterTheGracePeriod() async throws {
+        let files = FixedProvider(id: "launcher.files")
+        files.table["a"] = [cmd("launcher.files:a", 0.9)]
+        files.pending = ["ab"]
+        let bar = makeBar([files])
+        bar.queryChanged("a")
+        await drainMainActor()
+        bar.queryChanged("ab")
+        try await Task.sleep(for: CommandBarController.staleGrace + .milliseconds(150))
+        await drainMainActor()
+        #expect(bar.model.rows.isEmpty)
+    }
+
+    @Test func freshRowsRunAsSoonAsTheyArrive() async {
+        let log = RunLog()
+        let files = FixedProvider(id: "launcher.files")
+        files.table["rep"] = [CommandItem(id: "launcher.files:report", title: "report.txt", score: 0.9, action: log.action("report"))]
+        files.table["repo"] = [CommandItem(id: "launcher.files:report", title: "report.txt", score: 0.9, action: log.action("report"))]
+        let bar = makeBar([files])
+        bar.queryChanged("rep")
+        await drainMainActor()
+        bar.queryChanged("repo")
+        await drainMainActor()
+        bar.run(row: 0, secondary: nil)
+        await drainMainActor()
+        #expect(log.runs == ["report"])
+    }
+
+    @Test func aClickSelectsAndADoubleClickOpens() async {
+        let log = RunLog()
+        let items = [CommandItem(id: "launcher.apps:a", title: "A", score: 0.9, action: log.action("a")),
+                     CommandItem(id: "launcher.apps:b", title: "B", score: 0.8, action: log.action("b"))]
+        let bar = makeBar([FixedProvider(id: "launcher.apps", items: items)])
+        bar.queryChanged("x")
+        await drainMainActor()
+        #expect(CommandBarClick.effect(clickCount: 1) == .select)
+        #expect(CommandBarClick.effect(clickCount: 2) == .open)
+        CommandBarClick.handle(1, model: bar.model, clickCount: 1)
+        await drainMainActor()
+        #expect(bar.model.selection == 1)
+        #expect(log.runs.isEmpty)
+        CommandBarClick.handle(1, model: bar.model, clickCount: 2)
+        await drainMainActor()
+        #expect(log.runs == ["b"])
+    }
+
     @Test func runRecordsUsageAndRunsTheAction() async {
         let usage = MemoryUsageStore()
         let log = RunLog()

@@ -21,13 +21,20 @@ import AppKit
     public override func sendEvent(_ event: NSEvent) {
         switch event.type {
         case .keyDown:
-            if let keyHandler, keyHandler(event) { return }
+            // While an input method composes, keys go straight to it (Return commits the
+            // candidate instead of running the top result).
+            if let keyHandler, !Self.isComposing(firstResponder), keyHandler(event) { return }
         case .flagsChanged:
             flagsHandler?(event.modifierFlags)
         default:
             break
         }
         super.sendEvent(event)
+    }
+
+    /// True while the responder (the field editor) holds marked text from an input method.
+    static func isComposing(_ responder: NSResponder?) -> Bool {
+        (responder as? NSTextInputClient)?.hasMarkedText() ?? false
     }
 
     public override func resignKey() {
