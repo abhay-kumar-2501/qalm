@@ -153,7 +153,7 @@ enum InspectorContent {
         func f(_ v: Double, signed: Bool = signed) -> String {
             TelemetryFormat.value(v, unit: d.unit, fractionDigits: d.fractionDigits, signed: signed)
         }
-        let delta = stats.slope.map { "\(f($0, signed: true))/min" } ?? "--"
+        let delta = stats.slope.map { "\(HUDFormat.value($0, unit: d.unit, fractionDigits: d.fractionDigits, signed: true))/min" } ?? "--"
         return [
             ("Now", now.map { f($0) } ?? "--"),
             ("Min", f(stats.min)),

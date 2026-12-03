@@ -6,6 +6,8 @@ import SwiftUI
 /// with the footer below.
 struct TelemetryRootView: View {
     @Bindable var model: TelemetryModel
+    /// Width the window's traffic-light buttons take at the top left (read from the window).
+    var leadingInset: CGFloat = TelemetryRootView.trafficLightInset
     @FocusState private var rootFocused: Bool
     @FocusState private var filterFocused: Bool
     @State private var windowWidth: CGFloat = 1040
@@ -74,7 +76,7 @@ struct TelemetryRootView: View {
     /// ⌘W closes the dashboard.
     static let closeKey: KeyEquivalent = "w"
 
-    /// Width of the window's traffic-light buttons plus a margin.
+    /// Fallback for `leadingInset` when no window is there to measure.
     static let trafficLightInset: CGFloat = 56
 
     static let keyHints = [
@@ -90,7 +92,7 @@ struct TelemetryRootView: View {
     private var toolbar: some View {
         HStack(spacing: 8) {
             // Clear of the window's own close / minimise / zoom buttons at the top left.
-            Color.clear.frame(width: Self.trafficLightInset, height: 1)
+            Color.clear.frame(width: leadingInset, height: 1)
             Text(KitText.sentenceCase(model.page.title)).font(.headline).lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
             Text("Telemetry").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)

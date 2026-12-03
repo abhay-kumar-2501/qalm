@@ -22,7 +22,7 @@ public struct SidebarGlance: Equatable, Sendable {
     /// VoiceOver value: "7.1 watts" or "95 degrees Celsius, caution".
     public func spoken(_ descriptor: MetricDescriptor) -> String {
         let value = text.components(separatedBy: HUDFormat.thinSpace).first ?? text
-        let unit = HUDAccessibilityText.spokenUnit(descriptor.unit)
+        let unit = TelemetryFormat.spokenUnit(descriptor.unit)
         var words = unit.isEmpty ? value : "\(value) \(unit)"
         if state != .normal { words += ", \(state.rawValue)" }
         return words

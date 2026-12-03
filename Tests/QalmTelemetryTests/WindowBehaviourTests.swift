@@ -133,4 +133,52 @@ import Testing
         #expect(TelemetryFormat.value(1560, unit: .seconds) == "26 min")
         #expect(TelemetryFormat.value(50, unit: .percent) == HUDFormat.value(50, unit: .percent))
     }
+
+    // MARK: Review follow-ups
+
+    @Test func theHotkeyHidesOnlyAVisibleKeyWindowOnThisSpace() {
+        let hide = TelemetryWindowController.shouldHide
+        #expect(hide(true, true, true))
+        #expect(!hide(false, true, true), "not key: bring forward")
+        #expect(!hide(true, false, true), "another Space: bring here")
+        #expect(!hide(true, true, false), "fully covered: raise it")
+    }
+
+    @Test func theBrightnessWatchIsNotDoubleSubscribedOrKeptWhileCoveredOnTheRealDisplayPage() {
+        let ids = TelemetryLayout.sections(for: .display).flatMap(\.ids)
+        #expect(ids.contains("display.brightnessEvents") && ids.contains("display.brightness"))
+        let events = FakeSensorHub.descriptor("display.brightnessEvents", unit: .nits, maxDemand: .event)
+        let brightness = FakeSensorHub.descriptor("display.brightness", unit: .percent)
+        let hub = FakeSensorHub(catalog: [events, brightness])
+        let sampler = TelemetrySampler(hub: { hub })
+        sampler.show(visible: ids)
+        let watchers = hub.activeSubscriptions.filter { $0.ids.contains("display.brightnessEvents") }
+        #expect(watchers.count == 1, "no second token when the page already lists the watch")
+        hub.publish("display.brightnessEvents", .vector([300, 55]))
+        #expect(sampler.model(for: "display.brightness")?.reading?.value.number == 55)
+        #expect(sampler.model(for: "display.brightnessEvents")?.reading?.value.vector == [300, 55], "the tile keeps updating")
+        sampler.setCovered(true)
+        #expect(!hub.activeSubscriptions.contains { $0.ids.contains("display.brightnessEvents") })
+        #expect(sampler.demand(for: "display.brightnessEvents") == nil)
+    }
+
+    @Test func secondsFormatConsistentlyAndSafely() {
+        let d = FakeSensorHub.descriptor("system.uptime", unit: .seconds)
+        #expect(TelemetryFormat.range(1800, 5400, descriptor: d) == "30 min – 1 h 30 min")
+        #expect(TelemetryFormat.plain(5400, descriptor: d) == "1 h 30 min")
+        #expect(TelemetryFormat.spokenUnit(.seconds) == "")
+        #expect(TelemetryFormat.value(-90, unit: .seconds, signed: true) == "-2 min")
+        #expect(TelemetryFormat.value(90, unit: .seconds, signed: true) == "+2 min")
+        #expect(!TelemetryFormat.value(.greatestFiniteMagnitude, unit: .seconds).isEmpty)   // no trap
+        let readout = ValueReadout(1560, descriptor: d)
+        #expect(readout.value == "26 min" && readout.unit.isEmpty && !readout.spokenPhrase.contains("seconds"))
+        let t = Date()
+        if let stats = SeriesStats([MetricSample(date: t, value: 1), MetricSample(date: t.addingTimeInterval(60), value: 2)]) {
+            let delta = InspectorContent.statistics(stats, now: 2, descriptor: d).last?.value ?? ""
+            #expect(delta.hasSuffix("s/min"), "a rate keeps seconds as a unit")
+        }
+        let reading = MetricReading(id: "system.uptime", value: .number(1560))
+        #expect(MetricPresentation.copyText(reading, descriptor: d).contains("1560"))
+        #expect(MetricPresentation.preciseText(reading, descriptor: d).contains("1560"))
+    }
 }

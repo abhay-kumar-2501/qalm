@@ -117,6 +117,7 @@ import QalmCore
         guard isOpen, let plan else { return nil }
         if isCovered {
             guard plan.live.contains(id) || plan.fast.contains(id) || plan.header.contains(id) else { return nil }
+            if id == Self.brightnessEvents { return nil }   // the watch is released while covered
             return isEventDriven(id) ? .event : .ambient
         }
         if plan.fast.contains(id) { return .fast }
@@ -140,8 +141,9 @@ import QalmCore
         let hub = hub
         if isCovered {
             let all = Set(plan.live + plan.fast + plan.header)
-            let events = all.filter { isEventDriven($0) }
-            let timed = all.subtracting(events)
+            // The brightness watch polls internally at 5 Hz while listened to, so it is not kept.
+            let events = all.filter { isEventDriven($0) && $0 != Self.brightnessEvents }
+            let timed = all.subtracting(events).subtracting([Self.brightnessEvents])
             if !timed.isEmpty { tokens.append(subscribe(hub, timed, .ambient)) }
             if !events.isEmpty { tokens.append(subscribe(hub, events, .event)) }
             if !plan.passive.isEmpty { tokens.append(subscribe(hub, Set(plan.passive), .passive)) }
@@ -152,7 +154,9 @@ import QalmCore
         if !plan.header.isEmpty { tokens.append(subscribe(hub, Set(plan.header), .live)) }
         if !plan.passive.isEmpty { tokens.append(subscribe(hub, Set(plan.passive), .passive)) }
         let shown = Set(plan.live + plan.fast + plan.header)
-        if shown.contains("display.brightness"), hub.descriptor(Self.brightnessEvents) != nil {
+        // The Display page lists the watch itself; add it only when it is not already subscribed.
+        if shown.contains("display.brightness"), !shown.contains(Self.brightnessEvents),
+           hub.descriptor(Self.brightnessEvents) != nil {
             tokens.append(subscribe(hub, [Self.brightnessEvents], .event))
         }
     }
@@ -190,11 +194,11 @@ import QalmCore
 }
 
 extension TelemetrySampler {
-    /// A brightness change event becomes readings of the leaves it describes: `[nits, slider %]`.
+    /// A brightness change event stays as it is and also updates the leaves it describes: `[nits, slider %]`.
     fileprivate func mirrored(_ reading: MetricReading) -> [MetricReading] {
         guard reading.id == Self.brightnessEvents else { return [reading] }
-        guard case .vector(let values) = reading.value, let nits = values.first else { return [] }
-        var out = [MetricReading(id: "display.nits", value: .number(nits), date: reading.date)]
+        guard case .vector(let values) = reading.value, let nits = values.first else { return [reading] }
+        var out = [reading, MetricReading(id: "display.nits", value: .number(nits), date: reading.date)]
         if values.count > 1 { out.append(MetricReading(id: "display.brightness", value: .number(values[1]), date: reading.date)) }
         return out
     }

@@ -47,7 +47,7 @@ struct ValueReadout: View {
         let formatted = TelemetryFormat.value(number, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits, signed: signed)
         let parts = Self.split(formatted)
         self.init(label: label ?? descriptor.title, value: parts.value, unit: parts.unit,
-                  spokenUnit: HUDAccessibilityText.spokenUnit(descriptor.unit), state: state ?? descriptor.state(for: number))
+                  spokenUnit: TelemetryFormat.spokenUnit(descriptor.unit), state: state ?? descriptor.state(for: number))
     }
 
     init(label: String, value: String, unit: String = "", spokenUnit: String? = nil, state: MetricState? = nil) {

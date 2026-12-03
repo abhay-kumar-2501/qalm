@@ -33,7 +33,7 @@ public enum MetricPresentation {
         switch reading.value {
         case .vector(let values):
             return values.map {
-                TelemetryFormat.value($0, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits,
+                HUDFormat.value($0, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits,
                                 signed: isSigned(descriptor))
             }.joined(separator: ", ")
         default:
@@ -46,9 +46,9 @@ public enum MetricPresentation {
         let digits = min(descriptor.fractionDigits + 2, 6)
         switch reading.value {
         case .number(let v):
-            return TelemetryFormat.value(v, unit: descriptor.unit, fractionDigits: digits, signed: isSigned(descriptor))
+            return HUDFormat.value(v, unit: descriptor.unit, fractionDigits: digits, signed: isSigned(descriptor))
         case .vector(let values):
-            return values.map { TelemetryFormat.value($0, unit: descriptor.unit, fractionDigits: digits) }.joined(separator: ", ")
+            return values.map { HUDFormat.value($0, unit: descriptor.unit, fractionDigits: digits) }.joined(separator: ", ")
         default:
             return copyText(reading, descriptor: descriptor)
         }

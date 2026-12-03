@@ -68,8 +68,7 @@ enum TileLayout {
     static func minMax(_ samples: [MetricSample], _ d: MetricDescriptor) -> String? {
         guard samples.count > 1, let stats = SeriesStats(samples) else { return nil }
         let signed = MetricPresentation.isSigned(d)
-        return TelemetryFormat.value(stats.min, unit: .none, fractionDigits: d.fractionDigits, signed: signed) + " – "
-            + TelemetryFormat.value(stats.max, unit: d.unit, fractionDigits: d.fractionDigits, signed: signed)
+        return TelemetryFormat.range(stats.min, stats.max, descriptor: d, signed: signed)
     }
 }
 
@@ -110,13 +109,12 @@ struct MetricCard: View {
                     }
                 case .vector(let values)?:
                     ValueReadout(label: d.title, value: masked ? "••••" : KitText.split(model.text).value,
-                                 unit: masked ? "" : d.unit.symbol, spokenUnit: HUDAccessibilityText.spokenUnit(d.unit),
+                                 unit: masked ? "" : d.unit.symbol, spokenUnit: TelemetryFormat.spokenUnit(d.unit),
                                  state: model.state)
                     VectorBars(values: values, range: d.range, color: metricColor(model.state))
                         .frame(maxHeight: .infinity)
                     if let lo = values.filter(\.isFinite).min(), let hi = values.filter(\.isFinite).max() {
-                        caption(TelemetryFormat.value(lo, unit: .none, fractionDigits: d.fractionDigits) + " – "
-                                + TelemetryFormat.value(hi, unit: d.unit, fractionDigits: d.fractionDigits))
+                        caption(TelemetryFormat.range(lo, hi, descriptor: d))
                     }
                 case .flag(let on)?:
                     labelText(d.title)
@@ -177,9 +175,8 @@ struct MetricCard: View {
         let value: String
         let unit: String
         if case .number(let v) = reading.value {
-            value = TelemetryFormat.value(v, unit: .none, fractionDigits: model.descriptor.fractionDigits,
-                                    signed: MetricPresentation.isSigned(model.descriptor))
-            unit = HUDAccessibilityText.spokenUnit(model.descriptor.unit)
+            value = TelemetryFormat.plain(v, descriptor: model.descriptor, signed: MetricPresentation.isSigned(model.descriptor))
+            unit = TelemetryFormat.spokenUnit(model.descriptor.unit)
         } else {
             value = MetricPresentation.copyText(reading, descriptor: model.descriptor)
             unit = ""
