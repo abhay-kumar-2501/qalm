@@ -68,6 +68,24 @@ import Testing
         #expect(service.recent == ["#336699"])
     }
 
+    @Test func aPickIsReportedAsANoticeWithTheIslandOff() {
+        let rig = Rig()
+        defer { rig.tearDown() }
+        let sampler = FakeSampler()
+        sampler.next = NSColor(srgbRed: 0.2, green: 0.4, blue: 0.6, alpha: 1)
+        ColorPickerService(context: rig.context, sampler: sampler, pasteboard: rig.pasteboard).pick()
+        let notice = rig.notices.shown.first { $0.id == "capture.color" }
+        #expect(notice?.title == "Colour copied")
+        #expect(notice?.message == "#336699")
+    }
+
+    @Test func aCancelledPickReportsNothing() {
+        let rig = Rig()
+        defer { rig.tearDown() }
+        ColorPickerService(context: rig.context, sampler: FakeSampler(), pasteboard: rig.pasteboard).pick()
+        #expect(rig.notices.shown.isEmpty)
+    }
+
     @Test func otherFormatsAreCopiedOnRequest() {
         let rig = Rig()
         defer { rig.tearDown() }
@@ -182,8 +200,25 @@ import Testing
         #expect(recognizer.imagesRead == 0)
         #expect(rig.pasteboard.string(forType: .string) == "untouched")
         #expect(rig.notices.shown.first?.message.contains("Screen Recording") == true)
+        #expect(rig.notices.shown.first?.message == "Allow Screen Recording for qalm in System Settings, then try again. Nothing was captured.")
+    }
+
+    @Test func theFixItAsksMacOSFirstSoQalmAppearsInTheList() async {
+        // Opening the Screen Recording pane alone shows a list without qalm; `request` makes macOS
+        // add it (and opens Settings itself when no prompt can be shown).
+        let permissions = RecordingPermissions()
+        let rig = Rig()
+        defer { rig.tearDown() }
+        let context = AppContext(hotkeys: rig.hotkeys, settings: rig.settings, secrets: FakeSecrets(), permissions: permissions,
+                                 commandBar: rig.commandBar, confirm: FakeConfirmer(), keystrokes: rig.keystrokes,
+                                 pasteboardGuard: rig.pasteboardGuard, fileSearch: FakeFileSearch(), power: FakePower(),
+                                 log: Log(), activities: rig.activities, notices: rig.notices)
+        let result = await OCRService(context: context, grabber: FakeGrabber(), selector: FakeSelector(),
+                                      recognizer: FakeRecognizer(), pasteboard: rig.pasteboard).run()
+        #expect(result == .notPermitted)
         rig.notices.click("open", in: "capture.ocr.permission")
-        #expect(rig.permissions.openedSettings == [.screenRecording])
+        #expect(permissions.requested == [.screenRecording])
+        #expect(permissions.openedSettings.isEmpty)        // not by us: the center does it when needed
     }
 
     @Test func recognisedTextGoesToThePasteboardAndPostsAnActivity() async {
@@ -233,6 +268,39 @@ import Testing
         #expect(rig.pasteboard.string(forType: .string) == "untouched")
     }
 
+    @Test func noTextIsNeverReportedAsCopiedWithTheIslandOff() async {
+        let (rig, grabber, selector, recognizer) = readyRig()
+        defer { rig.tearDown() }
+        _ = await service(rig, grabber: grabber, selector: selector, recognizer: recognizer).run()
+        // Nothing observes the activity bus, so the result must reach the user as a notice.
+        let notice = rig.notices.shown.first { $0.id == "capture.ocr" }
+        #expect(notice?.title == "No text found")
+        #expect(notice?.message == "Nothing was copied.")
+        #expect(notice?.message.contains("Copied") == false)
+    }
+
+    @Test func noTextIsNeverReportedAsCopiedOnTheIsland() async {
+        let (rig, grabber, selector, recognizer) = readyRig()
+        defer { rig.tearDown() }
+        let token = rig.activities.observe { _ in }
+        defer { token.cancel() }
+        _ = await service(rig, grabber: grabber, selector: selector, recognizer: recognizer).run()
+        let activity = rig.activities.current.first { $0.id == "capture.ocr" }
+        #expect(activity?.title == "No text found")
+        #expect(activity?.subtitle?.contains("Copied") == false)
+        #expect(rig.notices.shown.isEmpty)
+    }
+
+    @Test func copiedTextIsReportedAsANoticeWithTheIslandOff() async {
+        let (rig, grabber, selector, recognizer) = readyRig()
+        defer { rig.tearDown() }
+        recognizer.lines = [OCRText.Line(text: "Hello world", box: CGRect(x: 0.1, y: 0.5, width: 0.3, height: 0.05))]
+        _ = await service(rig, grabber: grabber, selector: selector, recognizer: recognizer).run()
+        let notice = rig.notices.shown.first { $0.id == "capture.ocr" }
+        #expect(notice?.title == "OCR 11 ch")
+        #expect(notice?.message == "Copied to the clipboard.")
+    }
+
     @Test func aCaptureFailureIsReported() async {
         let (rig, grabber, selector, recognizer) = readyRig()
         defer { rig.tearDown() }
@@ -257,5 +325,67 @@ import Testing
         let cg = try #require(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
         let lines = await VisionTextRecognizer().recognize(cg)
         #expect(OCRText.join(lines).lowercased().contains("hello"))
+    }
+}
+
+/// A permission center that records what was asked.
+@MainActor final class RecordingPermissions: PermissionChecking {
+    private(set) var requested: [Permission] = []
+    private(set) var openedSettings: [Permission] = []
+    func status(_ permission: Permission) -> PermissionStatus { .denied }
+    func request(_ permission: Permission) { requested.append(permission) }
+    func openSystemSettings(for permission: Permission) { openedSettings.append(permission) }
+    func observe(_ onChange: @escaping @MainActor (Permission, PermissionStatus) -> Void) -> ObservationToken { ObservationToken {} }
+}
+
+@MainActor @Suite struct OCROverlayTests {
+    private func makeImage() -> CGImage {
+        let context = CGContext(data: nil, width: 40, height: 30, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        return context.makeImage()!
+    }
+
+    /// Starts the overlay and waits until its window is up. Nil when there is no screen (headless).
+    private func start(_ overlay: OCROverlay) async -> Task<(selection: CGRect, viewSize: CGSize)?, Never>? {
+        _ = NSApplication.shared
+        guard let screen = NSScreen.main else { return nil }
+        let captured = CapturedScreen(image: makeImage(), screen: screen)
+        let task = Task { @MainActor in await overlay.select(in: captured) }
+        for _ in 0..<200 where overlay.panel == nil { await Task.yield(); try? await Task.sleep(for: .milliseconds(5)) }
+        return task
+    }
+
+    @Test func theFrameCancelsWhenItLosesKey() async {
+        let overlay = OCROverlay()
+        guard let task = await start(overlay), let panel = overlay.panel else { return }
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
+        let result = await task.value
+        #expect(result == nil)
+        #expect(overlay.panel == nil)                      // the window is gone, not stuck
+    }
+
+    @Test func theFrameCancelsWhenTheDisplaysChange() async {
+        let overlay = OCROverlay()
+        guard let task = await start(overlay) else { return }
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        #expect(await task.value == nil)
+        #expect(overlay.panel == nil)
+    }
+
+    @Test func theFrameCancelsWhenTheSpaceChanges() async {
+        let overlay = OCROverlay()
+        guard let task = await start(overlay) else { return }
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: NSWorkspace.shared)
+        #expect(await task.value == nil)
+        #expect(overlay.panel == nil)
+    }
+
+    @Test func anotherWindowLosingKeyDoesNotCancel() async {
+        let overlay = OCROverlay()
+        guard let task = await start(overlay) else { return }
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: NSWindow())
+        #expect(overlay.panel != nil)
+        overlay.cancel()
+        #expect(await task.value == nil)
     }
 }

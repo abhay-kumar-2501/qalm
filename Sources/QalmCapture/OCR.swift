@@ -66,6 +66,37 @@ public enum OCRText {
     public static func activityTitle(characters: Int) -> String { "OCR \(characters) ch" }
 }
 
+// MARK: Reporting
+
+/// Where the result of a capture goes: a short activity on the Island when it is on, otherwise a
+/// small notice (the Island has no observer, so an activity would be dropped and nothing would
+/// tell the user what happened). Same test as `NoticeCenter`'s.
+@MainActor enum CaptureReport {
+    static let noticeSeconds: Double = 4
+
+    static func islandIsListening(_ context: AppContext) -> Bool {
+        ((context.activities as? ActivityCenter)?.observerCount ?? 0) > 0
+    }
+
+    static func post(_ context: AppContext, id: String, title: String,
+                     message: String, symbol: String, readout: String) {
+        if islandIsListening(context) {
+            context.activities.post(Activity(
+                id: id, kind: .capture, lifetime: .transient(seconds: noticeSeconds),
+                glyph: ActivityGlyph(symbol: symbol, tint: .accent), readout: .text(readout),
+                title: title, subtitle: message))
+        } else {
+            let notices = context.notices
+            notices.show(Notice(id: id, title: title, message: message, symbol: symbol))
+            // A result is not worth keeping on screen: one timer, no polling.
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(noticeSeconds))
+                notices.dismiss(id: id)
+            }
+        }
+    }
+}
+
 // MARK: Seams
 
 /// Reads text from an image. The live one is Vision; tests substitute a fake.
@@ -184,32 +215,33 @@ struct CapturedScreen {
         let lines = await recognizer.recognize(cropped)
         let text = OCRText.join(lines)
         guard !text.isEmpty else {
-            post(title: "No text found", symbol: "text.viewfinder", readout: "none")
+            post(title: "No text found", message: "Nothing was copied.", symbol: "text.viewfinder", readout: "none")
             return .noText
         }
         context.pasteboardGuard.markOwnWrite(changeCount: LocalPasteboard.write(string: text, to: pasteboard, options: .userCopy))
         let count = text.count
-        post(title: OCRText.activityTitle(characters: count), symbol: "text.viewfinder", readout: "\(count) ch")
+        post(title: OCRText.activityTitle(characters: count), message: "Copied to the clipboard.",
+             symbol: "text.viewfinder", readout: "\(count) ch")
         return .copied(characters: count)
     }
 
     func cancel() { selector.cancel() }
 
-    private func post(title: String, symbol: String, readout: String) {
-        context.activities.post(Activity(
-            id: "capture.ocr", kind: .capture, lifetime: .transient(seconds: 3),
-            glyph: ActivityGlyph(symbol: symbol, tint: .accent), readout: .text(readout),
-            title: title, subtitle: "Copied to the clipboard"))
+    private func post(title: String, message: String, symbol: String, readout: String) {
+        CaptureReport.post(context, id: "capture.ocr", title: title, message: message, symbol: symbol, readout: readout)
     }
 
     private func notifyNotPermitted() {
         let permissions = context.permissions
         context.notices.show(Notice(
             id: "capture.ocr.permission", title: "Text from screen needs Screen Recording",
-            message: "Allow qalm under Privacy & Security > Screen Recording, then try again. Nothing was captured.",
+            message: "Allow Screen Recording for qalm in System Settings, then try again. Nothing was captured.",
             symbol: "record.circle",
-            actions: [Notice.Action(id: "open", title: "Open System Settings", role: .primary) {
-                permissions.openSystemSettings(for: .screenRecording)
+            // `request` asks macOS first, which adds qalm to the Screen Recording list, and opens
+            // System Settings when no prompt can be shown. Opening the pane alone shows a list
+            // that does not contain qalm yet.
+            actions: [Notice.Action(id: "open", title: "Allow Screen Recording", role: .primary) {
+                permissions.request(.screenRecording)
             }, Notice.Action(id: "dismiss", title: "Not now", role: .cancel)]))
     }
 }
