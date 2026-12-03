@@ -7,9 +7,12 @@ import SwiftUI
 @MainActor public final class ClipboardFeature: FeatureModule {
     public static let id: FeatureID = .clipboard
 
-    static let excludedBundleIDsKey = SettingKey<[String]>(
-        "clipboard.excludedBundleIDs", default: ClipboardFilter.defaultExcludedBundleIDs)
+    /// The user's own additions. Password managers (`ClipboardFilter.defaultExcludedBundleIDs`)
+    /// are always excluded on top of this list.
+    static let excludedBundleIDsKey = SettingKey<[String]>("clipboard.excludedBundleIDs", default: [])
     static let maxItemsKey = SettingKey<Int>("clipboard.maxItems", default: ClipboardLimits.maxUnpinned)
+    /// Days an unpinned item is kept after its last use; 0 keeps it until the count cap evicts it.
+    static let maxAgeDaysKey = SettingKey<Int>("clipboard.maxAgeDays", default: ClipboardRetention.defaultDays)
     /// Opt-in (default off): page title and icon of a copied link, fetched from the site when
     /// the link has been selected in the panel for 400 ms (design spec 6.3).
     static let linkIconsKey = SettingKey<Bool>("clipboard.linkIcons", default: false)
@@ -38,6 +41,7 @@ import SwiftUI
                              defaultCombo: KeyCombo(keyCode: KeyCode.v, modifiers: [.control, .option]))
         ) { [weak self] in
             self?.monitor?.tick()   // an idle-rate poll may not have seen the latest copy yet
+            self?.store?.pruneExpired()
             self?.controller?.toggle()
         }
     }
@@ -48,6 +52,7 @@ import SwiftUI
         guard store == nil else { return }
         var limits = ClipboardStoreLimits()
         limits.maxUnpinned = max(10, context.settings.get(Self.maxItemsKey))
+        limits.maxAge = ClipboardRetention.maxAge(days: context.settings.get(Self.maxAgeDaysKey))
         let store = ClipboardStore(directory: storeDirectory, limits: limits, log: context.log,
                                    indexWriteDelay: Self.indexWriteDelay)
         store.load()
@@ -66,8 +71,9 @@ import SwiftUI
         let controller = ClipboardPanelController(context: context, store: store, pasteboard: pasteboard,
                                                   clear: { [weak self] in await self?.confirmAndClear() })
         let provider = ClipboardCommandProvider(
-            open: { [weak controller, weak monitor] target in
+            open: { [weak controller, weak monitor, weak store] target in
                 monitor?.tick()
+                store?.pruneExpired()
                 controller?.show(target: target)
             },
             clear: { [weak self] in await self?.confirmAndClear() })
@@ -105,6 +111,7 @@ import SwiftUI
         guard store != nil else { return [] }
         let open = ActionMenuItem(title: "Clipboard History…") { [weak self] in
             self?.monitor?.tick()
+            self?.store?.pruneExpired()
             self?.controller?.show()
         }
         let clear = ActionMenuItem(title: "Clear Clipboard History…") { [weak self] in
@@ -232,6 +239,7 @@ struct ClipboardSettingsView: View {
     @State private var excluded: [String] = []
     @State private var newBundleID = ""
     @State private var linkIcons = false
+    @State private var maxAgeDays = ClipboardRetention.defaultDays
 
     var body: some View {
         Form {
@@ -240,6 +248,18 @@ struct ClipboardSettingsView: View {
                     LabeledContent("Items", value: "\(store.items.count) (\(store.pinnedCount) pinned)")
                     LabeledContent("Disk used", value: ByteCountFormatter.string(
                         fromByteCount: Int64(store.totalBytes), countStyle: .file))
+                    Picker("Keep unpinned items for", selection: $maxAgeDays) {
+                        ForEach(ClipboardRetention.choices, id: \.self) { days in
+                            Text(ClipboardRetention.title(days: days)).tag(days)
+                        }
+                    }
+                    .onChange(of: maxAgeDays) { _, days in
+                        settings.set(ClipboardFeature.maxAgeDaysKey, days)
+                        store.limits.maxAge = ClipboardRetention.maxAge(days: days)
+                        store.pruneExpired()
+                    }
+                    Text("Counted from when an item was last copied or used. Pinned items stay until you unpin them. Clipboard history is never included in backups.")
+                        .font(.caption).foregroundStyle(.secondary)
                     Button("Clear History…", role: .destructive) { Task { await clear() } }
                         .disabled(store.unpinnedCount == 0)
                 }
@@ -253,6 +273,8 @@ struct ClipboardSettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Never record from these apps") {
+                Text("Passwords, Keychain Access, 1Password, Bitwarden, KeePassXC, Dashlane, Enpass and other password managers are always excluded.")
+                    .font(.caption).foregroundStyle(.secondary)
                 ForEach(excluded, id: \.self) { id in
                     HStack {
                         Text(id)
@@ -275,13 +297,15 @@ struct ClipboardSettingsView: View {
                 }
             }
             Section {
-                Text("Items marked as concealed or transient by their app, such as passwords from password managers, are never recorded.")
+                Text("Items marked as concealed or transient by their app, such as passwords from password managers, are never recorded. Neither is text that looks like an API key, token or private key.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
         .onAppear {
             excluded = settings.get(ClipboardFeature.excludedBundleIDsKey)
+                .filter { !ClipboardFilter.defaultExcludedBundleIDs.contains($0) }
+            maxAgeDays = settings.get(ClipboardFeature.maxAgeDaysKey)
             linkIcons = settings.get(ClipboardFeature.linkIconsKey)
         }
     }

@@ -89,6 +89,7 @@ import QalmCore
     func reschedule() {
         invalidateTimer()
         guard isRunning, !power.isScreenAsleepOrLocked else { return }
+        store.pruneExpired()   // on start, wake, unlock and power changes: the periodic age check
         arm(wantedInterval)
         tick()   // catches a change that happened while the timer was stopped
     }
@@ -132,7 +133,7 @@ import QalmCore
         guard let raw = readRaw(types: types) else { return }
         let store = store
         pipeline.submit(raw) { prepared in
-            store.add(prepared.content, source: app, hash: prepared.hash)
+            store.add(prepared, source: app)
         }
     }
 
