@@ -25,7 +25,7 @@ import SwiftUI
         // No default bindings (2.1): each is a command-bar command and can be bound in Settings > Shortcuts.
         context.hotkeys.declare(HotkeyDescriptor(id: "capture.ocr", title: "Text from screen", feature: .capture,
                                                  defaultCombo: nil), handler: { [weak self] in self?.runOCR() })
-        context.hotkeys.declare(HotkeyDescriptor(id: "capture.colorPicker", title: "Colour picker", feature: .capture,
+        context.hotkeys.declare(HotkeyDescriptor(id: "capture.colorPicker", title: "Color picker", feature: .capture,
                                                  defaultCombo: nil), handler: { [weak self] in self?.pickColor() })
         context.hotkeys.declare(HotkeyDescriptor(id: "capture.snippets", title: "Snippets", feature: .capture,
                                                  defaultCombo: nil), handler: { [weak self] in self?.showSnippets() })
@@ -74,7 +74,7 @@ import SwiftUI
         menuTargets = [ocrAction, colorAction, snippetsAction]
         let rows: [(CaptureMenuAction, String, String, HotkeyID)] = [
             (ocrAction, "Text from Screen", "text.viewfinder", "capture.ocr"),
-            (colorAction, "Colour Picker", "eyedropper", "capture.colorPicker"),
+            (colorAction, "Color Picker", "eyedropper", "capture.colorPicker"),
             (snippetsAction, "Snippets", "text.append", "capture.snippets"),
         ]
         return rows.map { action, title, symbol, hotkey in
@@ -261,7 +261,7 @@ import SwiftUI
                 icon: .symbol("text.append"), score: min(0.9, best),
                 action: { _ in .replaceQuery(";") }))
         }
-        let colorTitles = ["Pick Color", "colour picker", "color", "eyedropper"]
+        let colorTitles = ["Pick Color", "color picker", "colour picker", "color", "colour", "eyedropper"]
         if let best = colorTitles.compactMap({ FuzzyMatcher.score(query: query, candidate: $0)?.score }).max() {
             let pick = pickColor
             let secondary = ColorFormat.allCases.filter { $0 != .hex }.map { format -> (title: String, action: CommandAction) in
@@ -290,7 +290,7 @@ import SwiftUI
                     return (title: "Copy as \(format.title)", action: action)
                 }
                 items.append(CommandItem(
-                    id: "capture:color:\(hex)", title: hex, subtitle: "Recent colour",
+                    id: "capture:color:\(hex)", title: hex, subtitle: "Recent color",
                     icon: .symbol("swatchpalette"), score: min(0.85, best) - 0.01 * Double(index + 1),
                     action: { _ in
                         copy(hex, .hex)

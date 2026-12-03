@@ -37,14 +37,50 @@ private let co: ModifierSet = [.control, .option]
         #expect(item.subtitle == nil)
     }
 
-    @Test func keysWithoutACharacterAreWrittenAfterTheTitle() {
+    @Test func specialKeysAreRealKeyEquivalents() {
+        let cases: [(UInt32, String)] = [
+            (KeyCode.tab, "\t"), (KeyCode.space, " "), (KeyCode.returnKey, "\r"),
+            (KeyCode.leftArrow, String(UnicodeScalar(UInt16(NSLeftArrowFunctionKey))!)),
+            (KeyCode.upArrow, String(UnicodeScalar(UInt16(NSUpArrowFunctionKey))!)),
+        ]
+        for (code, expected) in cases {
+            let item = makeItem("Item", Counter())
+            MenuShortcut.decorate(item, state: .active(.k(code, co)))
+            #expect(item.keyEquivalent == expected)
+            #expect(item.title == "Item")
+        }
+    }
+
+    /// The note names the real cause, not always "another app".
+    @Test func noteFollowsTheConflictType() {
+        let cases: [(HotkeyConflict, String)] = [
+            (.registrationFailed(osStatus: -9878), "another app"),
+            (.systemShortcutEnabled(name: "Select next source in Input menu"), "macOS setting"),
+            (.reservedBySystem(name: "Spotlight"), "reserved by macOS"),
+            (.duplicateInQalm("scale.toggle"), "another qalm feature"),
+        ]
+        for (conflict, words) in cases {
+            let note = MenuShortcut.note(for: conflict)
+            #expect(note.contains(words), "\(conflict)")
+            #expect(note.hasSuffix("Settings › Shortcuts"))
+        }
+    }
+
+    /// Claude has two keys: the note shows only when neither works.
+    @Test func noteShowsOnlyWhenNoKeyWorks() {
         let center = makeCenter()
-        center.declare(HotkeyDescriptor(id: "windows.switcher", title: "Switcher", feature: .windows,
-                                        defaultCombo: .k(KeyCode.tab, co))) {}
-        let item = makeItem("Switch Windows", Counter())
-        MenuShortcut.decorate(item, hotkey: "windows.switcher", registry: center)
-        #expect(item.title.hasSuffix(KeyCombo.k(KeyCode.tab, co).displayString))
-        #expect(item.keyEquivalent.isEmpty)
+        registrar.refused[.k(KeyCode.a, co)] = -9878
+        center.declare(HotkeyDescriptor(id: "claude.invoke", title: "Claude", feature: .claude,
+                                        defaultCombo: .k(KeyCode.a, co))) {}
+        center.declare(HotkeyDescriptor(id: "claude.chat", title: "Chat", feature: .claude,
+                                        defaultCombo: .k(KeyCode.d, co))) {}
+        let both = makeItem("Claude Chat", Counter())
+        MenuShortcut.decorate(both, hotkeys: ["claude.chat", "claude.invoke"], registry: center)
+        #expect(both.subtitle == nil && both.keyEquivalent == "d")
+        center.rebind("claude.chat", to: nil)
+        let none = makeItem("Claude Chat", Counter())
+        MenuShortcut.decorate(none, hotkeys: ["claude.chat", "claude.invoke"], registry: center)
+        #expect(none.subtitle != nil)
     }
 
     /// The bug: another app holds the key, qalm cannot register it, and the menu item must still
@@ -60,8 +96,7 @@ private let co: ModifierSet = [.control, .option]
         let item = makeItem("Trackpad Scale", counter)
         MenuShortcut.decorate(item, hotkey: "scale.toggle", registry: center)
         #expect(item.keyEquivalent.isEmpty)
-        #expect(item.subtitle == MenuShortcut.conflictNote)
-        #expect(MenuShortcut.conflictNote == "Shortcut in use by another app — change in Settings")
+        #expect(item.subtitle == "Shortcut in use by another app — change it in Settings › Shortcuts")
         #expect(item.isEnabled)
         _ = counter.perform(item.action!)
         #expect(counter.count == 1)
@@ -102,10 +137,10 @@ private let co: ModifierSet = [.control, .option]
         let d = NSMenuItem(title: "Claude Chat", action: nil, keyEquivalent: "")
         let arranged = StatusMenuLayout.arrange([(.telemetry, [a]), (.scale, [c]), (.claude, [d]), (.launcher, [b]),
                                                  (.sensors, [])])
-        #expect(arranged.map(\.group) == [.open, .tools, .mac])
+        #expect(arranged.map(\.group) == [.open, .tools, .system])
         #expect(arranged.map { $0.items.map(\.title) } == [["Command Bar", "Claude Chat"], ["Trackpad Scale"],
                                                           ["Telemetry Dashboard"]])
-        #expect(StatusMenuGroup.allCases.map(\.title) == ["Open", "Tools", "Mac"])
+        #expect(StatusMenuGroup.allCases.map(\.title) == ["Open", "Tools", "System"])
     }
 
     // MARK: Cheat sheet
@@ -124,8 +159,28 @@ private let co: ModifierSet = [.control, .option]
         }
         let sheet = CheatSheet.make(center.all)
         #expect(sheet.unbound.count == list.count)
-        #expect(sheet.row("capture.colorPicker")?.howToOpen == "Command Bar → type 'colour'")
-        #expect(sheet.row("other.thing")?.howToOpen == "Command Bar → type 'something new'")
-        #expect(sheet.unbound.allSatisfy { $0.howToOpen.hasPrefix("Command Bar → type '") })
+        #expect(sheet.row("capture.colorPicker")?.howToOpen == "Command Bar → type 'color'")
+        #expect(sheet.row("other.thing")?.howToOpen == "Open from the menu bar")
+        // A hotkey with no listed word never claims a word that finds nothing.
+        #expect(CheatSheet.howToOpen(id: "other.thing") == "Open from the menu bar")
+        #expect(CheatSheet.howToOpen(id: "claude.selection").hasPrefix("Select text"))
+    }
+
+    @Test func withTheLauncherOffTheSheetDoesNotPointAtTheCommandBar() {
+        let center = makeCenter()
+        center.declare(HotkeyDescriptor(id: "launcher.toggle", title: "Command bar", feature: .launcher,
+                                        defaultCombo: .k(KeyCode.space, co))) {}
+        center.declare(HotkeyDescriptor(id: "capture.ocr", title: "Text from screen", feature: .capture,
+                                        defaultCombo: nil)) {}
+        #expect(CheatSheet.make(center.all).row("capture.ocr")?.howToOpen == "Command Bar → type 'ocr'")
+        settings.set(.featureEnabled(.launcher), false)
+        let off = CheatSheet.make(center.all)
+        #expect(off.row("capture.ocr")?.howToOpen == "Open from the menu bar")
+    }
+
+    @Test func theCheatSheetItselfAnswersToKeys() {
+        let word = CheatSheet.commandBarWord(for: CheatSheet.hotkeyID)
+        #expect(word == "keys")
+        #expect(CheatSheet.score(query: word ?? "") != nil)
     }
 }

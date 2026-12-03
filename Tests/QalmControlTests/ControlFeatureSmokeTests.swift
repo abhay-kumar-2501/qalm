@@ -247,6 +247,23 @@ import Testing
         #expect(!h.feature.keepAwake.isOn)
     }
 
+    /// The cheat sheet tells people to type these words: some real provider must answer to each.
+    @Test func everyControlHotkeyHasACommandBarWordAProviderAnswers() async throws {
+        let h = ControlHarness()
+        h.feature.start()
+        defer { h.feature.stop() }
+        for descriptor in h.hotkeys.descriptors {
+            let word = try #require(CheatSheet.commandBarWord(for: descriptor.id))
+            var found = false
+            for provider in h.feature.commandProviders {
+                for await items in provider.results(for: CommandQuery(text: word, sequence: 1)) where !items.isEmpty {
+                    found = true
+                }
+            }
+            #expect(found, "\(descriptor.id): \(word)")
+        }
+    }
+
     @Test func menuItems() {
         let h = ControlHarness()
         #expect(h.feature.menuItems().isEmpty)          // not running

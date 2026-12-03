@@ -130,6 +130,17 @@ import Testing
         #expect(feature.makeSettingsView() != nil)
     }
 
+    @Test func everyUnboundWindowsHotkeyHasAWordTheProviderAnswers() throws {
+        let feature = makeFeature()
+        let provider = try #require(feature.commandProviders.first as? WindowCommandsProvider)
+        let unbound = harness.hotkeys.descriptors.filter { $0.defaultCombo == nil }
+        #expect(!unbound.isEmpty)
+        for descriptor in unbound {
+            let word = try #require(CheatSheet.commandBarWord(for: descriptor.id))
+            #expect(!provider.items(matching: word).isEmpty, "\(descriptor.id): \(word)")
+        }
+    }
+
     @Test func menuOffersArrangeAndRestoreWhileRunning() {
         let feature = makeFeature()
         feature.start()
@@ -138,7 +149,7 @@ import Testing
         #expect(items.map(\.title).first == "Arrange Window…")
         #expect(items.contains { $0.title.hasPrefix("Restore Window") })
         // The conflicted one still works and says why it has no shortcut.
-        #expect(items[0].subtitle == MenuShortcut.conflictNote)
+        #expect(items[0].subtitle == MenuShortcut.note(for: .registrationFailed(osStatus: -9878)))
         #expect(items[0].isEnabled && items[0].action != nil && items[0].target != nil)
         feature.stop()
     }

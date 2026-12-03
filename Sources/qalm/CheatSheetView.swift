@@ -189,7 +189,7 @@ private struct CheatSheetUnboundList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
-            Text("No shortcut yet · open from the menu bar or the command bar")
+            Text("Open from the menu bar or type in the command bar")
                 .font(.headline)
             if showsPrevious {
                 ForEach(rows) { row in

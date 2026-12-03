@@ -32,9 +32,9 @@ import Testing
         rig.hotkeys.states["capture.colorPicker"] = .conflict(KeyCombo(keyCode: 8, modifiers: [.control]),
                                                               .registrationFailed(osStatus: -9878))
         let items = feature.menuItems()
-        #expect(items.map(\.title) == ["Text from Screen", "Colour Picker", "Snippets"])
+        #expect(items.map(\.title) == ["Text from Screen", "Color Picker", "Snippets"])
         #expect(items.allSatisfy { $0.isEnabled && $0.action != nil && $0.target != nil })
-        #expect(items[1].subtitle == MenuShortcut.conflictNote)
+        #expect(items[1].subtitle == MenuShortcut.note(for: .registrationFailed(osStatus: -9878)))
         #expect(items[0].subtitle == nil)
         // Snippets opens the command bar on the snippet prefix.
         _ = items[2].target?.perform(items[2].action!)
@@ -52,6 +52,21 @@ import Testing
         #expect(provider.items(for: "snippets").contains { $0.id == "capture:snippets" })
         #expect(provider.items(for: "colour").contains { $0.id == "capture:color" })
         #expect(provider.items(for: "ocr").contains { $0.id == "capture:ocr" })
+    }
+
+    /// The cheat sheet tells people to type this word: the real provider must answer to it.
+    @Test func everyCaptureHotkeyHasACommandBarWordTheProviderAnswers() throws {
+        let rig = Rig()
+        defer { rig.tearDown() }
+        let (feature, dir) = try makeFeature(rig)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        feature.start()
+        defer { feature.stop() }
+        let provider = try #require(feature.commandProviders.first as? CaptureCommandProvider)
+        for descriptor in rig.hotkeys.declared {
+            let word = try #require(CheatSheet.commandBarWord(for: descriptor.id))
+            #expect(!provider.items(for: word).isEmpty, "\(descriptor.id): \(word)")
+        }
     }
 
     @Test func verbsExistWhileRunningAndVanishOnStop() throws {
@@ -115,7 +130,7 @@ import Testing
         defer { rig.tearDown() }
         let (feature, dir) = try makeFeature(rig)
         defer { try? FileManager.default.removeItem(at: dir) }
-        #expect(feature.menuItems().map(\.title) == ["Text from Screen", "Pick Color"])
+        #expect(feature.menuItems().map(\.title) == ["Text from Screen", "Color Picker", "Snippets"])
         #expect(feature.makeSettingsView() != nil)
     }
 }

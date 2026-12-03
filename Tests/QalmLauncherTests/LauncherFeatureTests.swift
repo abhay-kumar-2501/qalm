@@ -38,7 +38,8 @@ import Testing
         rig.hotkeys.states["launcher.toggle"] = .active(KeyCombo(keyCode: 49, modifiers: [.control, .option]))
         let items = rig.feature.menuItems()
         let item = try #require(items.first)
-        #expect(item.title.hasPrefix("Command Bar") && item.title.hasSuffix("⌃⌥Space"))
+        #expect(item.title == "Command Bar")
+        #expect(item.keyEquivalent == " " && item.keyEquivalentModifierMask == [.control, .option])
         #expect(item.action != nil && item.target != nil)
     }
 

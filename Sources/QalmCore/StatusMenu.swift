@@ -3,14 +3,29 @@ import AppKit
 /// Helpers for the menu bar menu: how a menu item shows its shortcut (or why it has none), and
 /// which group each feature's items sit in. Pure AppKit values, no state.
 @MainActor public enum MenuShortcut {
-    /// Shown under a menu item whose shortcut could not be registered. The item itself still works.
-    public static let conflictNote = "Shortcut in use by another app — change in Settings"
+    /// Shown under a menu item whose shortcut could not be registered, in plain words and by cause.
+    /// The item itself still works.
+    public static func note(for conflict: HotkeyConflict) -> String {
+        let fix = " — change it in Settings › Shortcuts"
+        switch conflict {
+        case .reservedBySystem: return "Shortcut reserved by macOS" + fix
+        case .systemShortcutEnabled: return "Shortcut used by a macOS setting" + fix
+        case .duplicateInQalm: return "Shortcut already used by another qalm feature" + fix
+        case .registrationFailed: return "Shortcut in use by another app" + fix
+        }
+    }
 
-    /// Shows the shortcut of the first of `hotkeys` that has a key, or the conflict note when
-    /// that key is in use by something else. Never disables the item: the menu always opens the feature.
+    /// Shows the shortcut of the first of `hotkeys` that works. Only when none works and one
+    /// clashes does it show that clash's note. Never disables the item: the menu always opens the feature.
     public static func decorate(_ item: NSMenuItem, hotkeys ids: [HotkeyID], registry: any HotkeyRegistering) {
         let states = ids.map { registry.state(of: $0) }
-        decorate(item, state: states.first { $0.combo != nil } ?? .unbound)
+        let working = states.first { state in
+            switch state {
+            case .active, .suspended: true
+            default: false
+            }
+        }
+        decorate(item, state: working ?? states.first { $0.isConflict } ?? .unbound)
     }
 
     public static func decorate(_ item: NSMenuItem, hotkey id: HotkeyID, registry: any HotkeyRegistering) {
@@ -20,24 +35,33 @@ import AppKit
     public static func decorate(_ item: NSMenuItem, state: HotkeyState) {
         switch state {
         case .active(let combo), .suspended(let combo):
-            show(combo, on: item)
-        case .conflict:
+            if let key = keyEquivalent(for: combo.keyCode) {
+                item.keyEquivalent = key
+                item.keyEquivalentModifierMask = combo.modifiers.eventFlags
+            }
+        case .conflict(_, let conflict):
             item.keyEquivalent = ""
-            item.subtitle = conflictNote
+            item.subtitle = note(for: conflict)
         case .unbound, .featureDisabled:
             break
         }
     }
 
-    /// A letter or digit key becomes a real key equivalent (macOS draws it right-aligned);
-    /// other keys (Tab, arrows, Return) are written after the title instead.
-    private static func show(_ combo: KeyCombo, on item: NSMenuItem) {
-        let name = KeyCode.name(for: combo.keyCode) ?? ""
-        if name.count == 1, KeyCode.isCharacterKey(combo.keyCode), !combo.modifiers.isEmpty {
-            item.keyEquivalent = name.lowercased()
-            item.keyEquivalentModifierMask = combo.modifiers.eventFlags
-        } else if !item.title.hasSuffix(combo.displayString) {
-            item.title += "   " + combo.displayString
+    /// The character AppKit draws for a key: letters, digits and punctuation as themselves, plus
+    /// Space, Tab, Return, Escape and the arrows. Nil for keys it cannot draw (function keys).
+    static func keyEquivalent(for keyCode: UInt32) -> String? {
+        switch keyCode {
+        case KeyCode.space: return " "
+        case KeyCode.tab: return "\t"
+        case KeyCode.returnKey: return "\r"
+        case KeyCode.escape: return "\u{1B}"
+        case KeyCode.leftArrow: return String(UnicodeScalar(UInt16(NSLeftArrowFunctionKey))!)
+        case KeyCode.rightArrow: return String(UnicodeScalar(UInt16(NSRightArrowFunctionKey))!)
+        case KeyCode.upArrow: return String(UnicodeScalar(UInt16(NSUpArrowFunctionKey))!)
+        case KeyCode.downArrow: return String(UnicodeScalar(UInt16(NSDownArrowFunctionKey))!)
+        default:
+            guard KeyCode.isCharacterKey(keyCode), let name = KeyCode.name(for: keyCode), name.count == 1 else { return nil }
+            return name.lowercased()
         }
     }
 }
@@ -45,13 +69,13 @@ import AppKit
 /// The groups of the menu bar menu and which feature's items go where. Every feature the user
 /// can open has a place; features that only work in the background (`backgroundOnly`) have none.
 public enum StatusMenuGroup: Int, CaseIterable, Sendable {
-    case open, tools, mac
+    case open, tools, system
 
     public var title: String {
         switch self {
         case .open: "Open"
         case .tools: "Tools"
-        case .mac: "Mac"
+        case .system: "System"
         }
     }
 }
@@ -71,7 +95,7 @@ public enum StatusMenuLayout {
         switch feature {
         case .launcher, .claude, .clipboard: .open
         case .windows, .capture, .scale, .time, .autopilot, .automations: .tools
-        case .telemetry, .control, .island, .sensors: .mac
+        case .telemetry, .control, .island, .sensors: .system
         }
     }
 

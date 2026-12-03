@@ -76,7 +76,7 @@ import Testing
         let item = try #require(items.first)
         #expect(item.title == "Trackpad Scale")
         #expect(item.keyEquivalent.isEmpty)
-        #expect(item.subtitle == MenuShortcut.conflictNote)
+        #expect(item.subtitle == MenuShortcut.note(for: .registrationFailed(osStatus: -9878)))
         #expect(item.isEnabled && item.action != nil && item.target != nil)
     }
 }

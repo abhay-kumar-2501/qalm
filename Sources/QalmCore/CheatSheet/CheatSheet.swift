@@ -27,8 +27,12 @@ public struct CheatSheet: Equatable, Sendable {
         /// What-changed mode only: the v1 default, when it differs from `combo`.
         public let previous: KeyCombo?
 
+        /// How to open it without a key (see `CheatSheet.howToOpen`).
+        public let howToOpen: String
+
         public init(id: HotkeyID, title: String, feature: FeatureID, combo: KeyCombo?, status: Status,
-                    previous: KeyCombo? = nil) {
+                    previous: KeyCombo? = nil, commandBar: Bool = true) {
+            self.howToOpen = CheatSheet.howToOpen(id: id, commandBar: commandBar)
             self.id = id
             self.title = title
             self.feature = feature
@@ -44,17 +48,14 @@ public struct CheatSheet: Equatable, Sendable {
             if case .conflict = status { return true }
             return false
         }
-
-        /// How to open it without a key: the menu bar menu item, or what to type in the command bar.
-        public var howToOpen: String { CheatSheet.howToOpen(id: id, title: title) }
     }
 
-    /// Hotkeys that ship without a key, and the word to type in the command bar for each.
-    /// Anything not listed falls back to its own title.
+    /// Hotkeys that ship without a key, and the word to type in the command bar for each. A test
+    /// per feature checks that the feature's own command provider answers to its word.
     static let commandBarWords: [String: String] = [
         "time.panel": "plan",
         "capture.ocr": "ocr",
-        "capture.colorPicker": "colour",
+        "capture.colorPicker": "color",
         "capture.snippets": "snippets",
         "control.keepAwake": "keep awake",
         "control.micMute": "mute mic",
@@ -70,9 +71,25 @@ public struct CheatSheet: Equatable, Sendable {
         "scale.toggle": "scale",
     ]
 
-    /// "Command Bar → type 'colour'". The menu bar menu has the same items.
-    public static func howToOpen(id: HotkeyID, title: String) -> String {
-        "Command Bar → type '\(commandBarWords[id.rawValue] ?? title.lowercased())'"
+    /// Hotkeys with no command bar word, and what to do instead.
+    static let otherWays: [String: String] = [
+        "claude.selection": "Select text in any app, then use the Claude shortcut",
+    ]
+
+    /// The command bar word for a hotkey, if it has one.
+    public static func commandBarWord(for id: HotkeyID) -> String? {
+        commandBarWords[id.rawValue] ?? (id.rawValue.hasPrefix("windows.") ? "window" : nil)
+    }
+
+    /// "Command Bar → type 'color'", or, with the Launcher off, the menu bar menu (every running
+    /// feature has an item there).
+    public static func howToOpen(id: HotkeyID, commandBar: Bool = true) -> String {
+        if let other = otherWays[id.rawValue] { return other }
+        guard commandBar else { return "Open from the menu bar" }
+        // Every window placement is a "Window: ..." row.
+        let word = commandBarWords[id.rawValue] ?? (id.rawValue.hasPrefix("windows.") ? "window" : nil)
+        guard let word else { return "Open from the menu bar" }
+        return "Command Bar → type '\(word)'"
     }
 
     /// Every hotkey with a combo, in declaration order.
@@ -104,6 +121,10 @@ public struct CheatSheet: Equatable, Sendable {
                             v1Defaults: [String: KeyCombo]? = nil) -> CheatSheet {
         var bound: [Row] = []
         var unbound: [Row] = []
+        var commandBar = true
+        if let launcher = all.first(where: { $0.descriptor.id == "launcher.toggle" }) {
+            if case .featureDisabled = launcher.state { commandBar = false }
+        }
         for (descriptor, state) in all {
             let status: Row.Status
             switch state {
@@ -117,7 +138,7 @@ public struct CheatSheet: Equatable, Sendable {
             var previous: KeyCombo?
             if let old = v1Defaults?[descriptor.id.rawValue], old != combo { previous = old }
             let row = Row(id: descriptor.id, title: descriptor.title, feature: descriptor.feature,
-                          combo: combo, status: status, previous: previous)
+                          combo: combo, status: status, previous: previous, commandBar: commandBar)
             if combo == nil { unbound.append(row) } else { bound.append(row) }
         }
         return CheatSheet(bound: bound, unbound: unbound)
