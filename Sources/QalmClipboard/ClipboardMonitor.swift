@@ -8,6 +8,11 @@ import QalmCore
 /// a change count is never lost, only observed a little later, and nobody copies without input.
 /// Reading the pasteboard stays on the main actor (it must); converting, measuring and hashing
 /// the payload runs in `pipeline`, off the main actor in the app.
+///
+/// Source app: the app that was in front when the change count moved, not when the poll ran.
+/// Every app activation first checks the change count (one integer read) and charges any change
+/// to the app that was in front until then, so a copy in an excluded app followed by a quick
+/// switch is still dropped. While paused the timer is off and nothing is read.
 @MainActor final class ClipboardMonitor {
     /// Seconds without input after which the poll slows to `idleInterval`.
     static let idleThreshold: TimeInterval = 30
@@ -20,6 +25,7 @@ import QalmCore
     private let power: any PowerStateProviding
     private let excludedBundleIDs: () -> [String]
     private let frontmostApp: () -> SourceApp?
+    private let observeActivations: (@escaping @MainActor (SourceApp?) -> Void) -> ObservationToken
     /// Seconds since the last user input (a read-only query, not an event tap), nil if unknown.
     private let idleSeconds: () -> TimeInterval?
     private let pipeline: any CapturePipeline
@@ -27,8 +33,13 @@ import QalmCore
 
     private var timer: Timer?
     private var powerToken: ObservationToken?
+    private var activationToken: ObservationToken?
     private var lastChangeCount = 0
     private(set) var isRunning = false
+    /// "Pause Clipboard History": no timer, no reads; copies made meanwhile are never recorded.
+    private(set) var isPaused = false
+    /// The app in front since the last activation event.
+    private(set) var currentApp: SourceApp?
 
     /// Seconds between change-count reads, or nil while the timer is stopped.
     private(set) var scheduledInterval: TimeInterval?
@@ -37,6 +48,7 @@ import QalmCore
     init(pasteboard: any PasteboardAccess, store: ClipboardStore, pasteboardGuard: PasteboardGuard,
          power: any PowerStateProviding, excludedBundleIDs: @escaping () -> [String],
          frontmostApp: @escaping () -> SourceApp?,
+         observeActivations: @escaping (@escaping @MainActor (SourceApp?) -> Void) -> ObservationToken = { _ in ObservationToken {} },
          idleSeconds: @escaping () -> TimeInterval?,
          pipeline: any CapturePipeline,
          log: Log) {
@@ -46,6 +58,7 @@ import QalmCore
         self.power = power
         self.excludedBundleIDs = excludedBundleIDs
         self.frontmostApp = frontmostApp
+        self.observeActivations = observeActivations
         self.idleSeconds = idleSeconds
         self.pipeline = pipeline
         self.log = log
@@ -57,7 +70,9 @@ import QalmCore
         guard !isRunning else { return }
         isRunning = true
         lastChangeCount = pasteboard.changeCount
+        currentApp = frontmostApp()
         powerToken = power.observe { [weak self] in self?.reschedule() }
+        activationToken = observeActivations { [weak self] app in self?.appDidActivate(app) }
         reschedule()
     }
 
@@ -65,7 +80,28 @@ import QalmCore
         isRunning = false
         powerToken?.cancel()
         powerToken = nil
+        activationToken?.cancel()
+        activationToken = nil
         invalidateTimer()
+    }
+
+    /// Another app came to the front. A change still unread happened while the previous app
+    /// was in front, so it is read now and charged to that app; then the new app takes over.
+    func appDidActivate(_ app: SourceApp?) {
+        tick()
+        currentApp = app
+    }
+
+    /// Pausing stops the timer. Resuming skips whatever was copied meanwhile.
+    func setPaused(_ paused: Bool) {
+        guard paused != isPaused else { return }
+        isPaused = paused
+        if paused {
+            invalidateTimer()
+        } else {
+            lastChangeCount = pasteboard.changeCount
+            reschedule()
+        }
     }
 
     static func interval(source: PowerSource, lowPower: Bool) -> TimeInterval {
@@ -89,7 +125,8 @@ import QalmCore
     func reschedule() {
         invalidateTimer()
         guard isRunning, !power.isScreenAsleepOrLocked else { return }
-        store.pruneExpired()   // on start, wake, unlock and power changes: the periodic age check
+        store.pruneExpired()   // on start, wake, unlock and power changes: the periodic age check, paused or not
+        guard !isPaused else { return }
         arm(wantedInterval)
         tick()   // catches a change that happened while the timer was stopped
     }
@@ -117,6 +154,7 @@ import QalmCore
 
     /// Reads the integer change count; touches nothing else unless it changed.
     func tick() {
+        guard !isPaused else { return }
         retimeIfNeeded()
         let count = pasteboard.changeCount
         guard count != lastChangeCount else { return }
@@ -128,7 +166,7 @@ import QalmCore
         if pasteboardGuard.isOwnWrite(changeCount: changeCount) || pasteboardGuard.isRecordingSuspended { return }
         let types = pasteboard.types
         if ClipboardFilter.declaresBlockedType(types) { return }
-        let app = frontmostApp()
+        let app = currentApp
         if ClipboardFilter.isExcluded(bundleID: app?.bundleID, excluded: excludedBundleIDs()) { return }
         guard let raw = readRaw(types: types) else { return }
         let store = store
@@ -137,23 +175,60 @@ import QalmCore
         }
     }
 
-    /// First match wins: file URLs, image, rich text, plain string. Images come back as raw
-    /// bytes; `RawCapture.prepare` converts and measures them off the main actor.
+    /// File URLs first, then text (rich, then plain), then an image: text wins over a picture
+    /// of it, as copied from Excel, Docs or a web page, except when the text is only the image's
+    /// URL or alt text (a browser's Copy Image). A short allow list of other types comes along in
+    /// `extras` so paste-back keeps the formatting. Images come back as raw bytes;
+    /// `RawCapture.prepare` converts, measures, scans and encodes everything off the main actor.
     func readRaw(types: [String]) -> RawCapture? {
         if types.contains(PasteboardTypes.fileURL) {
             let urls = pasteboard.fileURLs()
             if !urls.isEmpty { return .content(Self.filesContent(urls)) }
         }
-        if types.contains(PasteboardTypes.png) || types.contains(PasteboardTypes.tiff) {
-            if let png = pasteboard.data(for: PasteboardTypes.png) {
-                if png.count <= ClipboardLimits.maxImageBytes { return .png(png) }
-            } else if let tiff = pasteboard.data(for: PasteboardTypes.tiff),
-                      tiff.count <= ClipboardLimits.maxImageBytes * 4 {
-                // If the TIFF turns out unusable, the text on the pasteboard is recorded instead.
-                return .tiff(tiff, fallback: readText(types: types))
+        let text = readText(types: types)
+        let imageType = ClipboardExtras.imageType(in: types)
+        var extras = readFormatExtras(types: types)
+        let html = extras.first { $0.type == ClipboardExtras.html }?.data
+        if var text, imageType == nil || !ClipboardExtras.isImageCaption(text, html: html) {
+            if let imageType, let image = readData(imageType, budget: Self.remainingBudget(extras)) {
+                extras.append(PasteboardRepresentation(type: imageType, data: image))
             }
+            text.extras = extras
+            return .content(text)
         }
-        return readText(types: types).map(RawCapture.content)
+        // An image, with its caption kept as text for apps that only take text.
+        if let text, text.kind == .text {
+            extras.append(PasteboardRepresentation(type: PasteboardTypes.string, data: text.data))
+        }
+        if imageType == PasteboardTypes.png, let png = pasteboard.data(for: PasteboardTypes.png),
+           png.count <= ClipboardLimits.maxImageBytes {
+            return .png(png, extras: extras)
+        }
+        if let tiff = pasteboard.data(for: PasteboardTypes.tiff), tiff.count <= ClipboardLimits.maxImageBytes * 4 {
+            return .tiff(tiff, fallback: text, extras: extras)
+        }
+        return text.map(RawCapture.content)
+    }
+
+    /// HTML, flat RTFD and web archive, in pasteboard order, within the per-item budget. Only
+    /// these few formats are asked for, so the source app is not made to render every format
+    /// it promised.
+    func readFormatExtras(types: [String]) -> [PasteboardRepresentation] {
+        var extras: [PasteboardRepresentation] = []
+        for type in types where ClipboardExtras.formatTypes.contains(type) && !extras.contains(where: { $0.type == type }) {
+            guard let data = readData(type, budget: Self.remainingBudget(extras)) else { continue }
+            extras.append(PasteboardRepresentation(type: type, data: data))
+        }
+        return extras
+    }
+
+    private func readData(_ type: String, budget: Int) -> Data? {
+        guard let data = pasteboard.data(for: type), !data.isEmpty, data.count <= budget else { return nil }
+        return data
+    }
+
+    private static func remainingBudget(_ extras: [PasteboardRepresentation]) -> Int {
+        ClipboardLimits.maxExtraBytes - extras.reduce(0) { $0 + $1.data.count }
     }
 
     /// Text-only part of `readRaw`: rich text, then plain string.
@@ -184,5 +259,40 @@ import QalmCore
 
     private static func plainText(fromRTF data: Data) -> String? {
         NSAttributedString(rtf: data, documentAttributes: nil)?.string
+    }
+}
+
+/// Which pasteboard types travel with an item besides its primary one: a short allow list.
+enum ClipboardExtras {
+    static let html = "public.html"
+    /// Formatting other apps read back. Not PDF (large, and not text the secret scan can read).
+    static let formatTypes: [String] = [html, "com.apple.flat-rtfd", "com.apple.webarchive"]
+
+    static func isWorthKeeping(_ type: String) -> Bool {
+        formatTypes.contains(type) || type == PasteboardTypes.png || type == PasteboardTypes.tiff
+    }
+
+    /// At most one image: PNG, else TIFF.
+    static func imageType(in types: [String]) -> String? {
+        if types.contains(PasteboardTypes.png) { return PasteboardTypes.png }
+        return types.contains(PasteboardTypes.tiff) ? PasteboardTypes.tiff : nil
+    }
+
+    /// True when plain text next to an image is only that image's URL or alt text (a browser's
+    /// Copy Image), so the image is the item. Rich text and multi-line text never are.
+    static func isImageCaption(_ text: CapturedContent, html: Data?) -> Bool {
+        guard text.kind == .text else { return false }
+        let string = String(decoding: text.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !string.isEmpty, !string.contains(where: \.isNewline) else { return false }
+        if !string.contains(where: \.isWhitespace), let scheme = URL(string: string)?.scheme?.lowercased(),
+           ["http", "https", "file", "data"].contains(scheme) {
+            return true
+        }
+        guard let html else { return false }
+        let markup = String(decoding: html, as: UTF8.self)
+        guard markup.range(of: "<img", options: .caseInsensitive) != nil else { return false }
+        let visible = markup.replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return visible.isEmpty || visible == string
     }
 }

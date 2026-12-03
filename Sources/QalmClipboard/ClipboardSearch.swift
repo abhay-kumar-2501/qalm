@@ -3,7 +3,8 @@ import QalmCore
 
 /// Filters and orders history for the panel: pinned first, then by fuzzy score (or recency
 /// when the query is empty). Matches the 200-character preview, the source app name and the
-/// detail. Before the fuzzy pass two prefilters run (design spec 6.2): the type chip, and the
+/// detail fuzzily, and the first 4 KB of long text items by plain word search (every word must
+/// appear; a fuzzy subsequence over 4 KB would match almost anything). Before the fuzzy pass two prefilters run (design spec 6.2): the type chip, and the
 /// operators typed in the field (`from:safari`, `type:image`, `pinned`).
 enum ClipboardSearch {
     /// A query split into operators and the words left for the fuzzy pass.
@@ -52,10 +53,16 @@ enum ClipboardSearch {
         return true
     }
 
-    static func rank(_ items: [ClipboardItem], query: String, chip: ClipboardChip = .all) -> [ClipboardItem] {
+    /// Score of an item found only in the text past its preview: below a good preview match.
+    static let fullTextScore = 0.5
+
+    /// `fullText` returns the lowercased search prefix of a long text item (`ClipboardStore.searchPrefix`).
+    static func rank(_ items: [ClipboardItem], query: String, chip: ClipboardChip = .all,
+                     fullText: (UUID) -> ContiguousArray<UInt8>? = { _ in nil }) -> [ClipboardItem] {
         let parsed = parse(query)
         let trimmed = parsed.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let needle = Needle(trimmed)
+        let words = trimmed.lowercased().split(whereSeparator: \.isWhitespace).map { ContiguousArray($0.utf8) }
         // Sorts small records (index, pinned, score), not the items themselves.
         var scored: [(order: Int, pinned: Bool, score: Double)] = []
         scored.reserveCapacity(items.count)
@@ -70,6 +77,7 @@ enum ClipboardSearch {
             if let s = needle.score(trimmed, item.preview) { best = s }
             if let name = item.sourceName, let s = needle.score(trimmed, name) { best = max(best ?? 0, s * 0.8) }
             if let detail = item.detail, let s = needle.score(trimmed, detail) { best = max(best ?? 0, s * 0.6) }
+            if best == nil, let text = fullText(item.id), containsAll(words, in: text) { best = fullTextScore }
             if let best { scored.append((order, item.isPinned, best)) }
         }
         scored.sort { a, b in
@@ -78,6 +86,18 @@ enum ClipboardSearch {
             return a.order < b.order
         }
         return scored.map { items[$0.order] }
+    }
+
+    /// True when every word occurs in `text` (byte search, both already lowercased).
+    static func containsAll(_ words: [ContiguousArray<UInt8>], in text: ContiguousArray<UInt8>) -> Bool {
+        guard !words.isEmpty else { return false }
+        return text.withUnsafeBufferPointer { haystack in
+            words.allSatisfy { word in
+                word.withUnsafeBufferPointer { w in
+                    memmem(haystack.baseAddress, haystack.count, w.baseAddress, w.count) != nil
+                }
+            }
+        }
     }
 
     /// The query prepared once per pass. Two fast paths keep a 600-item search within 8 ms
