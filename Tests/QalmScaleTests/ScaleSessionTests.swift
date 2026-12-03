@@ -164,7 +164,7 @@ import Testing
         #expect(published >= 20 && published <= 32, "\(published)")
     }
 
-    @Test func escCancelsCalibrationBeforeClosingThePanel() {
+    @Test func escCancelsCalibrationBeforeClosingThePanel() async {
         let rig = SessionRig()
         rig.session.open()
         rig.session.beginCalibration()
@@ -178,6 +178,7 @@ import Testing
         #expect(rig.session.isOpen)
         guard panel.isVisible else { return }                 // a headless runner cannot show windows
         panel.cancelOperation(nil)
+        try? await Task.sleep(for: .milliseconds(300))      // FloatingPanel's dismiss fades out first
         #expect(!panel.isVisible)
         #expect(!rig.session.isOpen)
         #expect(rig.force.subscriberCount == 0)
