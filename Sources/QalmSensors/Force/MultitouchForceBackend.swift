@@ -20,12 +20,13 @@ extension ForceDeviceBackend {
     var surface: TrackpadSurface? { nil }
 }
 
-// Signatures verified on this Mac (docs/SENSORS.md, "Signatures verified on this Mac").
+// Signatures follow OpenMultitouchSupport's header (docs/SENSORS.md, "Signatures verified on this Mac").
 typealias MTDeviceCreateListFn = @convention(c) () -> Unmanaged<CFArray>?
 typealias MTDeviceBoolFn = @convention(c) (UnsafeMutableRawPointer) -> Bool
-typealias MTContactFrameCallback = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, Int32, Double, Int32) -> Int32
+typealias MTContactFrameCallback = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, Int32, Double, Int32) -> Void
 typealias MTRegisterContactFrameCallbackFn = @convention(c) (UnsafeMutableRawPointer, MTContactFrameCallback) -> Void
-typealias MTDeviceStartStopFn = @convention(c) (UnsafeMutableRawPointer, Int32) -> Int32
+typealias MTDeviceStartFn = @convention(c) (UnsafeMutableRawPointer, Int32) -> Int32
+typealias MTDeviceStopFn = @convention(c) (UnsafeMutableRawPointer) -> Int32
 // Optional, as in TrackpadInfoProbe: (device, int32 *) -> status; (device, int32 *, int32 *) -> status, 1/100 mm.
 typealias MTDeviceIntFn = @convention(c) (UnsafeMutableRawPointer, UnsafeMutablePointer<Int32>) -> Int32
 typealias MTDeviceDimensionsFn = @convention(c) (UnsafeMutableRawPointer, UnsafeMutablePointer<Int32>, UnsafeMutablePointer<Int32>) -> Int32
@@ -69,11 +70,12 @@ enum ContactFrameRegistry {
 /// One C function for every device; registered and unregistered by the same pointer.
 let contactFrameCallback: MTContactFrameCallback = { device, touches, count, timestamp, _ in
     ContactFrameRegistry.dispatch(device: device, touches: touches, count: count, timestamp: timestamp)
-    return 0
 }
 
 /// The built-in Force Touch trackpad through MultitouchSupport (X class). Nothing is loaded in
-/// `init`; the framework is opened on the first `start`, and the outcome is cached.
+/// `init`. The symbols are loaded on the first successful `start` and kept; a failed attempt is
+/// not remembered, so a later `start` tries again. The device list and the device pointer are
+/// acquired from `MTDeviceCreateList` on every `start` and dropped on `stop`.
 @MainActor final class MultitouchForceBackend: ForceDeviceBackend {
     private struct Symbols {
         let createList: MTDeviceCreateListFn
@@ -81,18 +83,18 @@ let contactFrameCallback: MTContactFrameCallback = { device, touches, count, tim
         let supportsForce: MTDeviceBoolFn
         let register: MTRegisterContactFrameCallbackFn
         let unregister: MTRegisterContactFrameCallbackFn?
-        let start: MTDeviceStartStopFn
-        let stop: MTDeviceStartStopFn
+        let start: MTDeviceStartFn
+        let stop: MTDeviceStopFn
     }
 
     private let osMajor: Int
-    private var resolved: Bool?
     private var symbols: Symbols?
     private var layout: ContactLayout?
     /// The list from `MTDeviceCreateList`, kept retained so the device pointer stays valid.
     private var deviceList: CFArray?
     private var device: UnsafeMutableRawPointer?
-    private var registered = false
+    /// The device the callback is registered on (its pointer bit pattern), if any.
+    private var registeredDevice: UInt?
     private(set) var isRunning = false
     /// Built-in, force-capable devices found (for the live test).
     private(set) var forceDeviceCount = 0
@@ -103,41 +105,47 @@ let contactFrameCallback: MTContactFrameCallback = { device, touches, count, tim
         self.osMajor = osMajor
     }
 
-    /// Loads the symbols and picks the first built-in device that supports force. Once per
-    /// session; the first call is a MultitouchSupport call (quarantine inflight before it).
-    func resolve() -> Bool {
-        if let resolved { return resolved }
-        let ok = resolveOnce()
-        resolved = ok
-        return ok
-    }
-
-    private func resolveOnce() -> Bool {
-        guard let layout = ContactLayout.forOS(major: osMajor) else { return false }
+    private func loadSymbols() -> Symbols? {
+        if let symbols { return symbols }
         let fw = PrivateSymbol.multitouchSupport
         guard let createList = PrivateSymbol.load(framework: fw, symbol: "MTDeviceCreateList", as: MTDeviceCreateListFn.self),
               let isBuiltIn = PrivateSymbol.load(framework: fw, symbol: "MTDeviceIsBuiltIn", as: MTDeviceBoolFn.self),
               let supportsForce = PrivateSymbol.load(framework: fw, symbol: "MTDeviceSupportsForce", as: MTDeviceBoolFn.self),
               let register = PrivateSymbol.load(framework: fw, symbol: "MTRegisterContactFrameCallback",
                                                 as: MTRegisterContactFrameCallbackFn.self),
-              let start = PrivateSymbol.load(framework: fw, symbol: "MTDeviceStart", as: MTDeviceStartStopFn.self),
-              let stop = PrivateSymbol.load(framework: fw, symbol: "MTDeviceStop", as: MTDeviceStartStopFn.self)
-        else { return false }
+              let start = PrivateSymbol.load(framework: fw, symbol: "MTDeviceStart", as: MTDeviceStartFn.self),
+              let stop = PrivateSymbol.load(framework: fw, symbol: "MTDeviceStop", as: MTDeviceStopFn.self)
+        else { return nil }
         let unregister = PrivateSymbol.load(framework: fw, symbol: "MTUnregisterContactFrameCallback",
                                             as: MTRegisterContactFrameCallbackFn.self)
-        guard let list = createList()?.takeRetainedValue() else { return false }
+        let loaded = Symbols(createList: createList, isBuiltIn: isBuiltIn, supportsForce: supportsForce,
+                             register: register, unregister: unregister, start: start, stop: stop)
+        symbols = loaded
+        return loaded
+    }
+
+    /// Loads the symbols (once) and enumerates the devices afresh, picking the first built-in one
+    /// that supports force. The first call is a MultitouchSupport call (quarantine inflight
+    /// before it). Nothing is cached on failure. Does nothing while the device runs.
+    func resolve() -> Bool {
+        if isRunning { return true }
+        guard let layout = ContactLayout.forOS(major: osMajor), let symbols = loadSymbols() else { return false }
+        releaseDevice()
+        guard let list = symbols.createList()?.takeRetainedValue() else { return false }
         var chosen: UnsafeMutableRawPointer?
         var found = 0
         for index in 0..<CFArrayGetCount(list) {
             guard let raw = CFArrayGetValueAtIndex(list, index) else { continue }
             let candidate = UnsafeMutableRawPointer(mutating: raw)
-            if isBuiltIn(candidate) && supportsForce(candidate) {
+            if symbols.isBuiltIn(candidate) && symbols.supportsForce(candidate) {
                 found += 1
                 if chosen == nil { chosen = candidate }
             }
         }
         forceDeviceCount = found
         guard let chosen else { return false }
+        let fw = PrivateSymbol.multitouchSupport
+        deviceFamilyID = nil
         if let familyFn = PrivateSymbol.load(framework: fw, symbol: "MTDeviceGetFamilyID", as: MTDeviceIntFn.self) {
             var family: Int32 = 0
             if familyFn(chosen, &family) == 0 { deviceFamilyID = Int(family) }
@@ -149,12 +157,17 @@ let contactFrameCallback: MTContactFrameCallback = { device, touches, count, tim
             height = 0
         }
         surface = TrackpadSurface(isBuiltIn: true, widthMillimeters: Double(width) / 100, heightMillimeters: Double(height) / 100)
-        symbols = Symbols(createList: createList, isBuiltIn: isBuiltIn, supportsForce: supportsForce,
-                          register: register, unregister: unregister, start: start, stop: stop)
         self.layout = layout
         deviceList = list
         device = chosen
         return true
+    }
+
+    /// Drops the device pointer and the list that keeps it valid. `deviceFamilyID` and `surface`
+    /// stay readable until the next `start`.
+    private func releaseDevice() {
+        device = nil
+        deviceList = nil
     }
 
     func start(_ onFrame: @escaping @Sendable (ForceFrame) -> Void) -> Bool {
@@ -162,14 +175,16 @@ let contactFrameCallback: MTContactFrameCallback = { device, touches, count, tim
         guard resolve(), let symbols, let device, let layout else { return false }
         let key = UInt(bitPattern: device)
         ContactFrameRegistry.set(key, .init(layout: layout, onFrame: onFrame))
-        // Without the unregister symbol a second registration would double every frame.
-        if !registered {
+        // Without the unregister symbol a second registration on the same device would double
+        // every frame, so register only on a device that isn't registered yet.
+        if registeredDevice != key {
             symbols.register(device, contactFrameCallback)
-            registered = true
+            registeredDevice = key
         }
         guard symbols.start(device, 0) == 0 else {
             ContactFrameRegistry.set(key, nil)
             unregisterIfPossible()
+            releaseDevice()
             return false
         }
         isRunning = true
@@ -179,14 +194,16 @@ let contactFrameCallback: MTContactFrameCallback = { device, touches, count, tim
     func stop() {
         guard isRunning, let symbols, let device else { return }
         ContactFrameRegistry.set(UInt(bitPattern: device), nil)
-        _ = symbols.stop(device, 0)
         unregisterIfPossible()
+        _ = symbols.stop(device)
         isRunning = false
+        releaseDevice()
     }
 
     private func unregisterIfPossible() {
-        guard registered, let unregister = symbols?.unregister, let device else { return }
+        guard let registeredDevice, let unregister = symbols?.unregister, let device,
+              UInt(bitPattern: device) == registeredDevice else { return }
         unregister(device, contactFrameCallback)
-        registered = false
+        self.registeredDevice = nil
     }
 }

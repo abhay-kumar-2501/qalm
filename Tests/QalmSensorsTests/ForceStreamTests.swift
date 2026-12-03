@@ -97,16 +97,29 @@ struct ForceParserTests {
         #expect(abs(touch.angle - 1.2986) < 0.001 && abs(touch.majorAxis - 8.31) < 0.01 && abs(touch.minorAxis - 7.23) < 0.01)
     }
 
-    @Test func sumsOnlyTouchingContacts() {
+    @Test func weighsSettledContactsAndCountsPresence() {
         let bytes = ContactBytes.frame([ContactBytes(state: 4, pressure: 58),
                                         ContactBytes(state: 2, pressure: 5),      // hovering: ignored
                                         ContactBytes(state: 3, pressure: 12),     // making
                                         ContactBytes(state: 5, pressure: 10),     // breaking
                                         ContactBytes(state: 7, pressure: 3)])     // leaving: ignored
         let frame = parse(bytes, count: 5)
-        #expect(frame?.grams == 80)
-        #expect(frame?.contacts == 3)
-        #expect(frame?.normalized == 80.0 / ContactFrameParser.fullScale)
+        // Only the settled (state 4) contact weighs; making and breaking still count as present.
+        #expect(frame?.grams == 58)
+        #expect(frame?.contacts == 3 && frame?.touches.count == 3)
+        #expect(frame?.normalized == 58.0 / ContactFrameParser.fullScale)
+    }
+
+    @Test func makingAndBreakingOnlyWeighNothing() {
+        let frame = parse(ContactBytes.frame([ContactBytes(state: 3, pressure: 12), ContactBytes(state: 5, pressure: 10)]), count: 2)
+        #expect(frame?.grams == 0 && frame?.contacts == 2)
+    }
+
+    @Test func largePressureIsClampedNotDropped() {
+        let max = ContactFrameParser.maxContactPressure
+        let frame = parse(ContactBytes.frame([ContactBytes(state: 4, pressure: 1e6)]), count: 1)
+        #expect(frame?.grams == max && frame?.touches.first?.pressure == max && frame?.contacts == 1)
+        #expect(parse(ContactBytes.frame([ContactBytes(state: 4, pressure: Float(max) + 1)]), count: 1)?.grams == max)
     }
 
     @Test func emptyFrameMeansLifted() {
@@ -125,7 +138,6 @@ struct ForceParserTests {
         #expect(parse(ContactBytes.frame([good]), count: 1) != nil)
         #expect(parse(ContactBytes.frame([ContactBytes(state: 4, pressure: .nan)]), count: 1) == nil)
         #expect(parse(ContactBytes.frame([ContactBytes(state: 4, pressure: -1)]), count: 1) == nil)
-        #expect(parse(ContactBytes.frame([ContactBytes(state: 4, pressure: 1e6)]), count: 1) == nil)
         #expect(parse(ContactBytes.frame([ContactBytes(state: 4, pressure: .infinity)]), count: 1) == nil)
         #expect(parse(ContactBytes.frame([ContactBytes(state: 9, pressure: 30)]), count: 1) == nil)
         #expect(parse(ContactBytes.frame([ContactBytes(state: 4, pressure: 30, zTotal: .nan)]), count: 1) == nil)
@@ -213,11 +225,14 @@ struct ForceParserTests {
     var startResult = true
     var running = false
     var onFrame: (@Sendable (ForceFrame) -> Void)?
+    /// Mirrors the real backend's registry: set on a successful start, cleared on stop.
+    var registry = false
 
     func start(_ onFrame: @escaping @Sendable (ForceFrame) -> Void) -> Bool {
         starts += 1
         guard startResult else { return false }
         running = true
+        registry = true
         self.onFrame = onFrame
         return true
     }
@@ -225,6 +240,7 @@ struct ForceParserTests {
     func stop() {
         stops += 1
         running = false
+        registry = false
     }
 
     /// Delivers a frame from a background thread, like MultitouchSupport, then lets main run.
@@ -404,6 +420,30 @@ private func tempQuarantine(build: String = "TEST1") -> Quarantine {
         _ = force.start { _ in }
         #expect(backend.starts == 1)              // no retry this session
         token.cancel()
+    }
+
+    @Test func failedStartIsRetriedAfterReEnabling() {
+        let backend = FakeForceBackend()
+        backend.startResult = false
+        let force = LiveTrackpadForce(enabled: true, quarantine: { nil }, backend: backend)
+        _ = force.start { _ in }
+        #expect(!force.isAvailable && backend.starts == 1)
+        backend.startResult = true
+        force.setEnabled(false)
+        force.setEnabled(true)
+        #expect(force.isAvailable)
+        let token = force.start { _ in }
+        #expect(backend.starts == 2 && force.isRunning && backend.registry && force.subscriberCount == 1)
+        token.cancel()
+    }
+
+    @Test func stopClearsTheRegistry() {
+        let backend = FakeForceBackend()
+        let force = LiveTrackpadForce(enabled: true, quarantine: { nil }, backend: backend)
+        _ = force.start { _ in }
+        #expect(backend.registry)
+        force.stopAll()
+        #expect(!backend.registry && !backend.running)
     }
 
     // MARK: Quarantine

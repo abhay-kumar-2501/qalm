@@ -1551,89 +1551,72 @@ The ladder runs upward again when space returns (checked on the same events), re
 
 ## 9. Trackpad scale (`QalmScale`, ⌃⌥S)
 
-### 9.1 What SENSORS.md changes
+Rebuilt in P1 (2026-12) because the first version read 0 g forever: a lift-off dropped the zero, the returning finger then zeroed finger plus item, and a 0.4 g std-dev stability test never passed on integer pressure from a wobbling finger. Items marked **[verify]** still need the real trackpad.
 
-The brief asked for the public `NSEvent` pressure API first. The probe's verdict is that the public API cannot weigh: its pressure is normalised, tied to click stages, and delivered only while a click is in progress in the app's own window. A scale needs the private MultitouchSupport contact stream, whose pressure field is reported to be roughly in grams. So the design has two engines behind one protocol, and is honest about which one is running:
+### 9.1 Source
 
-| Engine | API | Class | Available when | Reads |
+The only engine is `context.force`: MultitouchSupport contact frames (125 Hz on the M4 Air), raw force = summed `pressure` of touching contacts, roughly integer grams (see SENSORS.md). The public `NSEvent` pressure API cannot give grams, so the old relative `pressureEvent` engine is gone. A frame with `grams == nil` means the path cannot weigh.
+
+### 9.2 Flow and copy
+
+One flow only: **a fingertip rests on the empty pad, the item is set down beside it, near the middle, while the finger stays down.** The pad has one force plate, so the item shows up as a rise in the finger contact's pressure. A non-finger contact alone (metal, foil) decays to 0 within about a second, so a finger must be the contact. Sensitivity varies across the pad (corner strain gauges); there is no position correction, only guidance toward the middle.
+
+| State | Enter | Leave | Number | Status |
 |---|---|---|---|---|
-| `ContactForceEngine` (primary) | `context.force` (MultitouchSupport contact frames, 90 to 125 Hz) | X | `sensors.undocumented` is on, the probe is not quarantined, and frames arrive | Grams, after calibration |
-| `PressureEventEngine` (fallback) | `NSView.pressureChange(with:)` in the scale panel: `stage + pressure` as one 0…3 value | P | always | A relative force bar. Grams only if the user's own calibration passes the repeatability test in 9.5; otherwise the panel says "Relative only. Weighing needs undocumented sensors." |
+| Idle | no contact, or no frame for 0.3 s | contact → Zeroing | — | Rest one fingertip on the empty trackpad. |
+| Zeroing | finger down | steady 0.4 s and raw 5–150 → baseline = filtered → Ready | — | Hold still… / Touch more lightly. (raw > 150) |
+| Ready | baseline set | net > 3 g → Settling | 0 g | Ready. Set the item down near the middle of the trackpad, next to your finger. |
+| Settling | item arriving | steady 0.5 s → Locked; net < 2 g → Ready | live, dimmed | Settling… |
+| Locked | median of the steady window, light haptic | net change > max(3 g, 10 %) → Settling; net < 2 g → Ready | **123 g** | Stable |
+| TooHeavy | filtered raw > 500 | raw < 475 | — | Too heavy. Take it off (limit 500 g). |
+| Lifted | contact lost | new touch → Zeroing | last lock, dimmed, or — | Finger lifted. Last reading kept. Rest a finger on the empty pad to weigh again. / Lifted too soon. Keep your finger down until it says Stable. |
 
-Unverified until someone touches the pad during a probe: that per-contact pressure values are sane, and that a signed app gets frames without Input Monitoring. Owner D runs that spike on day 1 with a kitchen scale; if the values are unusable, v2 ships the fallback as a "pressure meter" and the word "scale" is dropped from the UI.
+- The baseline is **per touch** and discarded on every lift: it is the finger's own force, which differs each time (about 20–60 g).
+- A lift from an empty Ready (nothing locked in that touch) goes to Idle; from Settling or TooHeavy to Lifted without a value.
+- **Tare** (button, T or Space): baseline = filtered now, during contact only. For containers; the normal flow does not need it.
 
-### 9.2 Flow
+### 9.3 Signal path (`ScaleEngine`, a pure value type, unit-tested)
 
-The trackpad reports force only while it senses a capacitive contact, so a finger (or the object itself, if it conducts) must touch the pad.
+1. Median of 5 frames, then a time-based exponential average, τ = 80 ms.
+2. Steady: over the window, `max − min` of the filtered value (× gain) ≤ `max(2 g, 3 % of |net|)`.
+3. `net = (filtered − baseline) × gain`; shown clamped at ≥ 0, 1 g resolution (or 0.1 oz).
+4. Drift: in Ready only, the baseline follows the filtered value (τ = 2 s) while |net| < 1.5 g; a steady net < −2 g re-zeroes.
 
-| State | Screen | Leaves when |
-|---|---|---|
-| `noContact` | "Rest one fingertip lightly on a corner of the trackpad." A diagram shows the corner | A contact appears |
-| `settling` | Live raw force, `SETTLING` status light in `caution` | The stability test (9.3) passes for 0.5 s |
-| `tared` | The finger's force becomes the zero (auto-tare). "Now place the object in the middle. Keep your finger still." Reading `0.0 g` | Net force rises above 0.8 g |
-| `weighing` | Hero digits easing to the reading, tape with trend mark, `SETTLING` | Stable → `stable`; contact lost → `noContact` |
-| `stable` | `STABLE` status light in `normal`, one ripple from the reading as it comes to rest, one `NSHapticFeedbackManager` tick (`.alignment`), the value is offered to Hold | Force changes → `weighing`; object removed (net under 0.5 g) → `tared` |
-| `overRange` | `OVER RANGE` in `warning`, digits hidden | Force drops under the limit |
+### 9.4 Lifecycle and limits on resources
 
-Panel (580 × 520 pt, the bench-instrument layout of the Scale design spec, section 1): hero reading with unit, ± estimate and conversions; a stability dial; a confidence tape for grams; the pad diagram, which is the landing zone (320 × 195 pt on the target Mac, drawn to the trackpad's true proportion); contacts and signal cards; footer `MultitouchSupport · 118 Hz · 121.9 × 74.1 mm`. Keys: T or Space tare, H hold (freeze the digits), L log the reading to a list (name it, copy the list as CSV), U units (g, oz, ct), C calibrate, ⌘C copy `23.4 g`, Esc close.
+- The device runs only while the panel is open: `open()` starts the one `context.force.start` call in the app (a test enforces it), `close()` cancels it. The panel closes on ✕, Esc, ⌘W, ⌃⌥S, screen sleep and lock.
+- 3 minutes without contact pauses the stream ("Paused to save power. Click to resume."); a click, Tare or Calibrate… resumes it.
+- The panel redraws at most 30 times a second. Frames are reduced to one reading each, never stored, never leave the process.
+- One one-shot timer covers frame loss (0.3 s), the no-touch hint (10 s) and the idle pause; a pending timer that fires early re-arms itself instead of being rebuilt per frame.
+- The panel (360 × 300 pt, borderless) opens centred under the pointer, so stray clicks from a resting finger land in it.
 
-### 9.3 Signal processing (pure functions, unit-tested with recorded frame files)
+### 9.5 Calibration (optional, one gain, two placements, per Mac)
 
-- Raw force = sum of the pressure of all contacts in the frame (a conductive object makes its own contact; summing covers both cases).
-- Display filter: median of the last 9 frames, then an exponential average with α = 0.2.
-- Net = (filtered − tare) × gain.
-- Stable: over a 0.6 s window, standard deviation under `max(0.4 g, 2% of the reading)`.
-- Drift guard: while `tared` with nothing on the pad, the tare follows slow change (time constant 5 s) so finger relaxation does not show as weight. It never follows while `weighing`.
-- Over range: raw force above `scale.maxRaw`. Until the day-1 spike measures where the sensor saturates, the limit is a conservative 300 g.
-- Resolution shown: 0.1 g under 100 g, 1 g above. The last digit is dimmed while not stable.
+- Default gain 1.0 (raw ≈ grams), labelled "Not calibrated" in the footer. No offset: the reading is differential. **[verify linearity]**
+- Step 1, pick a reference: 10 US nickels (50.0 g), 8 US quarters (45.36 g), 5 × €2 (42.5 g), 5 × €1 (37.5 g), 2 AA alkaline (≈ 46 g), or Custom (20–400 g). Heavy, because the gain error is about the finger's wobble divided by the mass.
+- Step 2, weigh it twice near the middle: each lock gives a raw step Δ; the item must come off (Ready or a lift) between the two. Accept if both Δ ≥ 10 and `|Δ₁ − Δ₂| / max ≤ 15 %`; `gain = m / mean(Δ)`, rejected outside 0.5…2.0. Accepted results are saved at once: "Saved for this Mac."
+- Stored as `scale.calibration.v2`: `{ "<deviceFamilyID or -1>-<hw.model>": { gain, reference, date } }`. The old `scale.calibration` shape is ignored. Settings > Scale shows it and resets it. Cancel or Esc leaves at any step without changing it.
 
-### 9.4 Rules that keep it inside C5
+### 9.6 Fallbacks and honest limits
 
-- The force stream starts when the panel appears and stops when it closes, when the screen locks, and after 3 minutes with no contact (the panel shows "Paused. Touch to resume" and a click restarts it). Nothing else in the app may call `context.force.start`; a unit test and a grep enforce it.
-- Raw frames are never stored beyond the 0.6 s window. Contact positions are used only to draw the current frame. The panel may keep up to 8 s of the filtered net value for its on-screen trace, in memory, cleared on close, pause and tare. Nothing leaves the process.
-- **Stray clicks.** A resting finger also moves the pointer, and a heavy object can press hard enough to click whatever is under it. So the panel opens with its "landing zone" (the pad diagram, see 9.2) under the current pointer position (the window moves, not the pointer), swallows every click inside itself, and shows a `POINTER OUTSIDE` caution status light (tracking area) with "Clicks will land in the app below" whenever the pointer leaves the panel.
+No number, one plain reason:
 
-### 9.5 Calibration
+- Sensors or undocumented sensors off: "Weighing needs trackpad force sensing. Turn on Undocumented sensors in Settings > Sensors." [Open Settings]
+- No force device, a quarantined probe, a failed start or a path without grams: "This Mac's trackpad isn't reporting force right now."
+- No frame within 10 s (hint only): "No touch seen yet. Use the built-in trackpad with a bare fingertip."
 
-- Default gain 1.0 (the stream is reported to be near grams already).
-- Calibrate (C) is a three-step sheet: tare with the finger alone; place a known mass and choose it from the list or type its grams; confirm when `STABLE`. Up to five points may be added (for example one, two and four coins).
-- Fit: least squares through the origin over the points; gain = Σ(known × raw) ÷ Σ(raw²). The sheet shows each point's residual and the worst as "± x g over this range".
-- Repeatability test: the same mass is asked for twice; if the two raw readings differ by more than 10% (25% on the fallback engine), calibration is rejected with the reason.
-- Stored in `settings.json` as `scale.calibration`: `{ engine, deviceFamilyID, surface, gain, points, date, osBuild }`. A calibration made on another OS build shows a "re-check calibration" chip.
-- Logged readings are stored as `scale.history`: up to 200 entries `{ id, name, grams, date, plusMinus, calibrated }`, oldest dropped first, written only when the user logs, renames, deletes or clears. Settings > Scale shows the count and clears it.
-- Reference masses offered (official mint weights):
-
-| Coin | Mass |
-|---|---|
-| US cent (penny, 1982 on) | 2.500 g |
-| US nickel | 5.000 g |
-| US dime | 2.268 g |
-| US quarter | 5.670 g |
-| Euro 50 cent | 7.80 g |
-| Euro 1 | 7.50 g |
-| Euro 2 | 8.50 g |
-| UK £1 (2017 on) | 8.75 g |
-| Custom | typed value |
-
-### 9.6 Honest limits (shown in the panel's "About this scale" popover and in onboarding)
-
-- A novelty, not an instrument. Not for trade, postage, medication, food allergies or anything where a wrong number matters.
-- Your finger is part of the measurement. Its force wanders by a few grams; expect about ±2 g on light objects and ±5% on heavier ones after calibration, worse without. The panel shows its own ± estimate from the calibration residuals; these figures are replaced by measured ones after the day-1 validation against a kitchen scale.
-- Range: about 5 g to a few hundred grams. Above the limit it reads `OVER RANGE`. Never put more than about 500 g, anything wet, sharp or hot on the trackpad; never press on it to "test" a heavy reading.
-- Metal objects may register as touches; put a sheet of paper under them.
-- It uses an undocumented macOS interface that an OS update can break; then the scale says so and switches to the relative meter.
+Footer: "Rough estimate, about ±5 g between 5 and 300 g. Less accurate near the edges. Not for postage, medicine or trade." plus " · Not calibrated" at the default gain. **[verify the band]** `ScaleLimits` (Settings and onboarding) says the same: not for anything where a wrong number matters, nothing over 500 g or wet, sharp or hot, never press to test, and an OS update can break the undocumented interface.
 
 ### 9.7 Acceptance
 
-1. ⌃⌥S opens the panel with the landing zone under the pointer; Esc closes it and the force stream stops (Diagnostics shows zero force subscribers).
-2. With a finger resting, the panel auto-tares to `0.0 g` within 2 s, and stays within ±1 g for 10 s with a still finger.
-3. After a one-nickel calibration, two nickels read 10 g ± 1.5 g and four read 20 g ± 2.5 g; the kitchen-scale comparison at 50 g, 100 g and 200 g is recorded in the release check with the measured error (this row sets the published accuracy).
-4. Removing the object returns to `0.0 g` ± 1 g; lifting the finger shows the rest-finger prompt.
-5. A reading above the limit shows `OVER RANGE` and no number.
-6. With `sensors.undocumented` off, the panel opens in relative mode and says why; no MultitouchSupport symbol is loaded.
-7. Signal-processing unit tests: recorded frame files for tare, a step to 20 g, drift, contact loss and saturation produce the expected state sequence and values.
-8. Clicks made by a weight inside the panel reach no other app; with the pointer outside, the caution status light is lit.
-9. While the panel is closed the trackpad behaves exactly as before, and no MultitouchSupport callback is registered.
+1. ⌃⌥S opens the panel under the pointer; ✕, Esc and ⌘W close it and the force stream stops (zero force subscribers).
+2. A resting finger reaches Ready (0 g) within about 1 s despite integer jitter; "—" is shown before that, never a fake 0 g.
+3. An item beside the finger locks near its weight; a 1.2 gain reads 1.2 × as much.
+4. A lift keeps the last locked value dimmed; a new touch with a different force zeroes fresh.
+5. Over 500 raw shows Too heavy and no number.
+6. With sensors off or no device, the panel says why and starts nothing.
+7. Unit tests cover the engine, calibration maths and storage, the session lifecycle and fallbacks, and render every panel state.
+8. **[verify on the M4 Air]** an item beside a resting finger raises its pressure by the item's weight; raw ≈ grams and linear at 10 / 50 / 200 g; resting-finger noise over 2 s; saturation; whether a lift sends a zero-contact frame; frames in the signed build without a TCC prompt.
 
 ## 10. Feature additions by branch
 
