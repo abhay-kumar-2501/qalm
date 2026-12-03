@@ -200,13 +200,18 @@ import Testing
     @Test func theExpandedIslandGrowsForALongNotice() throws {
         let controller = h.makeController()
         controller.start()
-        h.activities.post(notice())
+        // As NoticeCenter posts it: with its Dismiss button (C12).
+        var long = notice()
+        long.actions = [ActivityAction(id: Notice.dismissActionID, title: "Dismiss", symbol: "") {}]
+        h.activities.post(long)
         let surface = h.surfaces.live[0]
         guard case .expanded(let height, _) = try #require(surface.last).mode else {
             Issue.record("the notice should open the Island")
             return
         }
-        let plain = IslandGeometry.expandedHeight(notchHeight: 32, subtitle: true, bar: false, actions: true)
+        // The same layout with a one-line message (no quick actions under a notice, C12).
+        let plain = IslandGeometry.expandedHeight(notchHeight: 33, subtitle: true, bar: false,
+                                                  actions: !controller.content.actions.isEmpty)
         #expect(height > plain)
         #expect(controller.content.expandedFace?.value == IslandFace.Value.none)
         controller.stop()

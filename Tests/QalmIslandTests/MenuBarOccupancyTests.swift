@@ -207,7 +207,8 @@ import Testing
         let volume = IslandText.wingContent(IslandFace(symbol: "s", tone: .plain, value: .text("62%"), level: 0.62, title: "V"))
         let mode = IslandPlanner.collapsedMode(volume, leftSpan: 300, rightSpan: 300)
         let rect = geometry.rect(for: mode)
-        #expect(rect.width >= 230 && rect.width <= 290, "\(rect.width)")
+        // 13 pt medium text (E#14) makes "100%" a few points wider than at 12 pt.
+        #expect(rect.width >= 230 && rect.width <= 300, "\(rect.width)")
         #expect(rect.height <= 38)
         #expect(IslandConstants.wingFontSize >= IslandConstants.minimumFontSize)
         var battery = IslandBatteryState()
@@ -215,7 +216,8 @@ import Testing
         battery.charging = true
         battery.onAC = true
         battery.timeRemaining = 3 * 3600 + 41 * 60
-        let charging = IslandText.wingContent(.battery(battery, title: "Charging"))
+        // The closed Island's battery face: one short value, no second line (`compact`).
+        let charging = IslandText.wingContent(.battery(battery, title: "Charging", compact: true))
         let chargingRect = geometry.rect(for: IslandPlanner.collapsedMode(charging, leftSpan: 300, rightSpan: 300))
         #expect(chargingRect.width <= 290, "\(chargingRect.width)")
         #expect(chargingRect.height <= 38)

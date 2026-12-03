@@ -6,20 +6,18 @@ import Testing
 /// Notices on the Island: every one can be dismissed, informational ones end by themselves,
 /// urgent ones expire (Island round 2, C12, C13, C17, E#15).
 @MainActor @Suite struct NoticeCenterTests {
-    private let activities = ActivityCenter(scheduler: ManualScheduler())
-    /// The Island's stand-in: the bus keeps transients only while something listens.
-    private let listener: ObservationToken
-
-    init() {
-        listener = activities.observe { _ in }
-    }
-
-    private func makeCenter() -> (NoticeCenter, ActivityCenter) {
-        (NoticeCenter(activities: activities, islandIsListening: { true }), activities)
+    /// A notice center on a bus with a listener (the Island's stand-in: the bus keeps transients
+    /// only while something listens). Made inside each test so everything, pending expiries
+    /// included, is released on the main actor when the test ends.
+    private func makeCenter() -> (NoticeCenter, ActivityCenter, ObservationToken) {
+        let activities = ActivityCenter(scheduler: ManualScheduler())
+        let listener = activities.observe { _ in }
+        return (NoticeCenter(activities: activities, islandIsListening: { true }), activities, listener)
     }
 
     @Test func aNoticeWithoutActionsGetsADefaultDismissAndEndsByItself() {
-        let (center, activities) = makeCenter()
+        let (center, activities, listener) = makeCenter()
+        defer { withExtendedLifetime(listener) {} }
         center.show(Notice(id: "info", title: "Copied", message: "Copied to the clipboard."))
         let posted = activities.current.first
         #expect(posted?.id == "notice.info")
@@ -32,7 +30,8 @@ import Testing
     }
 
     @Test func aNoticeWithActionsKeepsThemAndStaysUntilAnswered() {
-        let (center, activities) = makeCenter()
+        let (center, activities, listener) = makeCenter()
+        defer { withExtendedLifetime(listener) {} }
         let clicked = Counter()
         center.show(Notice(id: "ask", title: "T", message: "M",
                            actions: [Notice.Action(id: "ok", title: "OK") { clicked.value += 1 }]))
@@ -45,7 +44,8 @@ import Testing
     }
 
     @Test func anUrgentNoticeExpiresAndCanBeDismissed() {
-        let (center, activities) = makeCenter()
+        let (center, activities, listener) = makeCenter()
+        defer { withExtendedLifetime(listener) {} }
         center.show(Notice(id: "u", title: "T", message: "M", urgency: .urgent))
         let bare = activities.current.first
         #expect(bare?.lifetime == .transient(seconds: Notice.urgentExpirySeconds))
@@ -71,7 +71,8 @@ import Testing
         #expect(!Notice(id: "a", title: "", message: "", symbol: "doc.on.clipboard").isProblem)
         #expect(Notice(id: "b", title: "", message: "").isProblem)   // the default warning triangle
         #expect(Notice(id: "c", title: "", message: "", symbol: "bell", urgency: .urgent).isProblem)
-        let (center, activities) = makeCenter()
+        let (center, activities, listener) = makeCenter()
+        defer { withExtendedLifetime(listener) {} }
         center.show(Notice(id: "a", title: "", message: "", symbol: "doc.on.clipboard"))
         center.show(Notice(id: "b", title: "", message: ""))
         #expect(activities.current.first { $0.id == "notice.a" }?.glyph.tint == .muted)
