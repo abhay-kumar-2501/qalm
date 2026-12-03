@@ -9,6 +9,8 @@ import QalmCore
 @MainActor @Observable public final class TaskPanelModel {
     public private(set) var tasks: [AutopilotTaskSnapshot] = []
     public var selectedID: TaskID?
+    /// A text field in the panel has focus: Space must stay a space.
+    public var isTyping = false
     public private(set) var entries: [AutopilotStepLogEntry] = []
     /// Edits to the instruction on a plan card, kept per task until it starts or is discarded.
     public var drafts: [TaskID: String] = [:]
@@ -92,6 +94,10 @@ import QalmCore
     /// Esc on a plan card, and Stop everywhere: `stop` also discards a plan awaiting start.
     public func stop(_ id: TaskID) { drafts[id] = nil; control.stop(id) }
     public func pause(_ id: TaskID) { control.pause(id) }
+    /// One line typed in a task's row: the user's words, re-planned from the verified steps.
+    public func steer(_ id: TaskID, text: String) { control.steer(id, text: text) }
+    public func stopAll() { control.stopAll() }
+    public func pauseAll() { for task in tasks where task.state == .running { control.pause(task.id) } }
     public func resume(_ id: TaskID) { control.resume(id) }
     public func undo(_ id: TaskID) { control.undo(id) }
     /// Resume for a task a quit or crash cut off (PRD 4.9).

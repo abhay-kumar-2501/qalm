@@ -20,6 +20,12 @@ import QalmCore
     private let showDoneCard: () -> Bool
     private let taskPanelIsOpen: () -> Bool
     private let appName: (String) -> String
+    private let notifier: (any AutopilotNotifying)?
+    private let islandIsOn: () -> Bool
+
+    /// FIFO by first appearance (request IDs, plan-ready task IDs): the head stays until answered or stopped.
+    private var requestQueue: [String] = []
+    private var planQueue: [String] = []
 
     private var lastStates: [TaskID: AutopilotTaskState] = [:]
     private var autoApproved: Set<TaskID> = []
@@ -29,7 +35,7 @@ import QalmCore
 
     init(activities: any ActivityPosting, actions: Actions, handlers: AutopilotIslandContent.Handlers,
          skipPlanCard: @escaping () -> Bool, showDoneCard: @escaping () -> Bool, taskPanelIsOpen: @escaping () -> Bool,
-         appName: @escaping (String) -> String) {
+         appName: @escaping (String) -> String, notifier: (any AutopilotNotifying)? = nil, islandIsOn: @escaping () -> Bool = { true }) {
         self.activities = activities
         self.actions = actions
         self.handlers = handlers
@@ -37,14 +43,20 @@ import QalmCore
         self.showDoneCard = showDoneCard
         self.taskPanelIsOpen = taskPanelIsOpen
         self.appName = appName
+        self.notifier = notifier
+        self.islandIsOn = islandIsOn
     }
 
     func didSubmit(_ id: TaskID) { submitted.insert(id) }
 
     func sync(_ tasks: [AutopilotTaskSnapshot]) {
+        let before = requestQueue
+        Self.fifo(&requestQueue, tasks.compactMap { if case .awaitingUser = $0.state { $0.pending?.id } else { nil } })
+        Self.fifo(&planQueue, tasks.filter { $0.state == .awaitingStart && $0.plan != nil }.map(\.id.rawValue))
         syncIsland(tasks)
         syncSheets(tasks)
         syncDone(tasks)
+        notify(tasks, newRequests: requestQueue.contains { !before.contains($0) })
         lastStates = Dictionary(tasks.map { ($0.id, $0.state) }, uniquingKeysWith: { _, last in last })
         let ids = Set(tasks.map(\.id))
         autoApproved.formIntersection(ids)
@@ -58,8 +70,31 @@ import QalmCore
         actions.hidePlanCard()
         actions.hideRequest()
         lastStates = [:]
+        requestQueue = []
+        planQueue = []
         autoApproved = []
         submitted = []
+    }
+
+    private static func fifo(_ queue: inout [String], _ keys: [String]) {
+        queue = queue.filter(keys.contains) + keys.filter { !queue.contains($0) }
+    }
+
+    private func head(_ tasks: [AutopilotTaskSnapshot], planFor: Bool) -> AutopilotTaskSnapshot? {
+        planFor ? planQueue.first.flatMap { key in tasks.first { $0.id.rawValue == key } }
+                : requestQueue.first.flatMap { key in tasks.first { $0.pending?.id == key } }
+    }
+
+    // MARK: Notifications (only with the Island off and the panel closed)
+
+    private func notify(_ tasks: [AutopilotTaskSnapshot], newRequests: Bool) {
+        guard let notifier, !islandIsOn(), !taskPanelIsOpen() else { return }
+        if newRequests { notifier.post(.needsYou, count: requestQueue.count) }
+        let finished = tasks.filter {
+            guard case .done(let outcome) = $0.state, outcome != .stopped else { return false }
+            return lastStates[$0.id].map { !$0.isFinished } ?? false
+        }.count
+        if finished > 0 { notifier.post(.finished, count: finished) }
     }
 
     // MARK: Island
@@ -75,11 +110,12 @@ import QalmCore
     }
 
     private func syncIsland(_ tasks: [AutopilotTaskSnapshot]) {
-        let waiting = tasks.first { if case .awaitingUser = $0.state { $0.pending != nil } else { false } }
-        let planReady = tasks.first { $0.state == .awaitingStart && $0.plan != nil }
+        let waiting = head(tasks, planFor: false)
+        let planReady = head(tasks, planFor: true)
         let running = tasks.first { $0.state == .planning || $0.state == .running || $0.state == .paused }
+        let live = tasks.filter { $0.state == .planning || $0.state == .running || $0.state == .paused || AutopilotIslandContent.isHeld($0) }
         if let waiting, let pending = waiting.pending {
-            put(AutopilotIslandContent.needsYou(waiting, pending, handlers))
+            put(AutopilotIslandContent.needsYou(waiting, pending, handlers, more: requestQueue.count - 1))
         } else {
             drop(AutopilotIslandContent.needsYouID)
         }
@@ -88,7 +124,9 @@ import QalmCore
         } else {
             drop(AutopilotIslandContent.planID)
         }
-        if let running {
+        if live.count > 1 {
+            put(AutopilotIslandContent.runningMany(live, handlers))
+        } else if let running {
             put(AutopilotIslandContent.running(running, appName: appName, handlers))
         } else {
             drop(AutopilotIslandContent.runningID)
@@ -115,7 +153,7 @@ import QalmCore
     }
 
     private func syncSheets(_ tasks: [AutopilotTaskSnapshot]) {
-        if let task = tasks.first(where: { $0.state == .awaitingStart && $0.plan != nil }) {
+        if let task = head(tasks, planFor: true) {
             if willAutoApprove(task) {
                 actions.hidePlanCard()
                 if autoApproved.insert(task.id).inserted { actions.approvePlan(task.id) }
@@ -127,7 +165,7 @@ import QalmCore
         } else {
             actions.hidePlanCard()
         }
-        if let task = tasks.first(where: { if case .awaitingUser = $0.state { $0.pending != nil } else { false } }), let pending = task.pending {
+        if let task = head(tasks, planFor: false), let pending = task.pending {
             if taskPanelIsOpen() { actions.hideRequest() } else { actions.showRequest(task.id, pending.id) }
         } else {
             actions.hideRequest()

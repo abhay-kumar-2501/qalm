@@ -143,8 +143,8 @@ import Testing
         tasks += (0..<8).map { _ in Snap.task(.queued) }
         tasks += (0..<60).map { _ in Snap.task(.done(.succeeded)) }
         let sections = TaskSections(tasks)
-        #expect(sections.running.count == 5 && sections.queued.count == 5 && sections.finished.count == 50)
-        #expect(sections.focus?.state == .running)
+        #expect(sections.running.count == 3 && sections.waiting.count == 2 && sections.queued.count == 5 && sections.finished.count == 50)
+        #expect(sections.focus?.state == .awaitingUser(.confirmation))
         #expect(!sections.isEmpty && TaskSections([]).isEmpty)
     }
 }

@@ -33,13 +33,13 @@ struct TaskPanelView: View {
     }
 
     private func badge(_ sections: TaskSections) -> PanelBadge {
-        if sections.running.contains(where: { if case .awaitingUser = $0.state { true } else { false } }) { return PanelBadge("Needs you", state: .caution) }
+        if !sections.waiting.isEmpty { return PanelBadge("Needs you", state: .caution) }
         if sections.running.contains(where: { $0.state == .running }) { return PanelBadge("Running", state: .normal) }
         return PanelBadge(sections.isEmpty ? "Idle" : "Standby", state: .normal)
     }
 
     private func captions(_ sections: TaskSections) -> [String] {
-        ["\(sections.running.count) running", "\(sections.queued.count) queued"]
+        ["\(sections.running.count) running", "\(sections.waiting.count) waiting", "\(sections.queued.count) queued"]
     }
 
     /// Keyboard shortcuts, as hidden buttons so they work wherever focus is inside the panel.
@@ -52,7 +52,7 @@ struct TaskPanelView: View {
                 .keyboardShortcut("e", modifiers: .command)
             // Space pauses only while a task is running or paused: with a text field on screen
             // (plan card, question) it must stay a space.
-            if let task, task.state == .running || task.state == .paused {
+            if let task, task.state == .running || task.state == .paused, !model.isTyping {
                 Button("Pause") { model.togglePause(task.id) }.keyboardShortcut(.space, modifiers: [])
             }
         }
@@ -87,7 +87,11 @@ private struct TaskList: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                if sections.running.count + sections.waiting.count > 1 {
+                    Button("Stop all") { model.stopAll() }.buttonStyle(.bordered).padding(.horizontal, 12).padding(.top, 8)
+                }
                 section("Running", sections.running)
+                section("Waiting for you", sections.waiting)
                 section("Queued", sections.queued)
                 section("Finished", sections.finished)
             }
@@ -99,9 +103,11 @@ private struct TaskList: View {
         if !tasks.isEmpty {
             SectionCaption(text: "\(title) · \(tasks.count)").padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 4)
             ForEach(tasks) { task in
-                Button { model.select(task.id) } label: { TaskRow(task: task) }
-                    .buttonStyle(.plain)
-                    .nativeRow(selected: model.selectedID == task.id)
+                HStack(spacing: 2) {
+                    Button { model.select(task.id) } label: { TaskRow(task: task) }.buttonStyle(.plain)
+                    RowControls(model: model, task: task)
+                }
+                .nativeRow(selected: model.selectedID == task.id)
             }
         }
     }
@@ -114,9 +120,10 @@ private struct TaskRow: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(task.instruction).font(.body).lineLimit(2).multilineTextAlignment(.leading)
             HStack(spacing: 4) {
-                GlyphTag(AutopilotText.stateTitle(task.state), tint: Self.tint(task.state), glyph: Self.glyph(task.state))
+                GlyphTag(AutopilotText.stateWords(task), tint: Self.tint(task.state), glyph: Self.glyph(task.state))
                 Spacer(minLength: 0)
-                Text("\(AutopilotText.clock(task.elapsed)) · \(AutopilotText.cost(task.costUSD))")
+                Text(([task.currentStep.flatMap { n in task.plan.map { "step \(n) of \($0.steps.count)" } }].compactMap { $0 }
+                      + [AutopilotText.clock(task.elapsed), AutopilotText.cost(task.costUSD)]).joined(separator: " · "))
                     .font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
             }
         }
@@ -141,6 +148,42 @@ private struct TaskRow: View {
     }
 }
 
+/// Pause or Resume, and Stop, on one row, so one task changes without touching the others.
+private struct RowControls: View {
+    let model: TaskPanelModel
+    let task: AutopilotTaskSnapshot
+
+    var body: some View {
+        if task.state == .running { icon("pause.fill", "Pause") { model.pause(task.id) } }
+        if task.state == .paused { icon("play.fill", "Resume") { model.resume(task.id) } }
+        if !task.state.isFinished { icon("stop.fill", "Stop") { model.stop(task.id) } }
+    }
+
+    private func icon(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: symbol) }.buttonStyle(.borderless).help(title).accessibilityLabel(title)
+    }
+}
+
+/// The selected task's one-line steer field (spec 4.6).
+private struct SteerField: View {
+    let model: TaskPanelModel
+    let task: AutopilotTaskSnapshot
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("Change course for this task…", text: $text)
+            .textFieldStyle(.roundedBorder).focused($focused)
+            .onChange(of: focused) { _, now in model.isTyping = now }
+            .onSubmit {
+                let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !line.isEmpty else { return }
+                model.steer(task.id, text: line)
+                text = ""
+            }
+    }
+}
+
 // MARK: Detail
 
 private struct TaskDetail: View {
@@ -152,6 +195,7 @@ private struct TaskDetail: View {
             VStack(alignment: .leading, spacing: NativeMetrics.padding) {
                 Header(task: task, receivedAt: model.receivedAt)
                 Controls(model: model, task: task)
+                if task.state == .running || task.state == .paused || AutopilotIslandContent.isHeld(task) { SteerField(model: model, task: task).id(task.id) }
                 if task.state == .awaitingStart {
                     PlanCardView(task: task, draft: draftBinding, onStart: { model.start(task.id) },
                                  onRevise: { model.revise(task.id, instruction: $0) }, onDiscard: { model.stop(task.id) },
@@ -186,7 +230,7 @@ private struct Header: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(task.instruction).font(.body).textSelection(.enabled)
             HStack(spacing: 4) {
-                GlyphTag(AutopilotText.stateTitle(task.state), tint: TaskRow.tint(task.state), glyph: TaskRow.glyph(task.state))
+                GlyphTag(AutopilotText.stateWords(task), tint: TaskRow.tint(task.state), glyph: TaskRow.glyph(task.state))
                 if let tier = task.tier { TagLabel(tier.tagTitle, tint: tier.tint) }
                 if let app = task.app { TagLabel(appTitle.isEmpty ? app : appTitle) }
                 Spacer(minLength: 0)

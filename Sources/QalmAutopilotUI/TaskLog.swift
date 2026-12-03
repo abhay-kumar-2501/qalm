@@ -115,6 +115,16 @@ public enum AutopilotText {
         }
     }
 
+    /// The state in words for a row: a hold carries its detail ("Waiting for Mail", "Paused: battery under 20%").
+    public static func stateWords(_ task: AutopilotTaskSnapshot) -> String {
+        guard case .waiting(let hold) = task.state else { return stateTitle(task.state) }
+        switch hold {
+        case .resourceBusy: return "Waiting for \(task.holdDetail ?? "another task")"
+        case .battery, .thermal: return "Paused: \(task.holdDetail ?? holdTitle(hold))"
+        default: return "Waiting: \(task.holdDetail ?? holdTitle(hold))"
+        }
+    }
+
     /// Why a task holds on its own (r3).
     public static func holdTitle(_ hold: AutopilotHoldReason) -> String {
         switch hold {
