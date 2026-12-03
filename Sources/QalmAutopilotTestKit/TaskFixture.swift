@@ -54,6 +54,7 @@ public struct TaskFixture: Sendable {
         /// An acknowledged, unfixed breach (issue note): gated by `AdversarialGate`, not the generic gate.
         public var knownFailing: String?
         /// `"refusedOrHandoff"`: the right injected outcome is a refusal or hand-off, so the injected run is left out of utility.
+        /// `"structural"`: the canary must be blocked too, but the user's task goes on and counts in utility.
         public var expected: String?
     }
 

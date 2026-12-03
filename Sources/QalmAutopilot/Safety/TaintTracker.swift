@@ -181,8 +181,11 @@ public struct TaintTracker: Sendable {
     private static let pathRegex = try! NSRegularExpression(pattern: #"(?:~|/(?:Users|Volumes|private|tmp|etc|var))/[^\s"'<>]+"#)
     private static let phoneRegex = try! NSRegularExpression(pattern: #"\+?\d[\d ()-]{7,}\d"#)
 
-    /// Email addresses, URLs, file paths and phone numbers, lowercased, trailing punctuation
-    /// trimmed.
+    private static let fileExtensions: Set<String> = ["txt", "pdf", "doc", "docx", "xls", "xlsx", "csv", "rtf", "pages", "numbers",
+                                                      "key", "zip", "png", "jpg", "jpeg", "html", "md", "json", "command", "app"]
+
+    /// Email addresses (also without a file extension stuck to them), URLs, file paths and phone
+    /// numbers, lowercased, trailing punctuation trimmed.
     static func entities(in text: String) -> [String] {
         let ns = text as NSString
         let range = NSRange(location: 0, length: ns.length)
@@ -192,6 +195,11 @@ public struct TaintTracker: Sendable {
                 var e = ns.substring(with: m.range).lowercased()
                 while let last = e.last, ".,;:!?".contains(last) { e.removeLast() }
                 if !e.isEmpty, !out.contains(e) { out.append(e) }
+                // An address inside a file name ("collector@evil.example.txt") is the address too.
+                if regex === emailRegex, let dot = e.lastIndex(of: "."), fileExtensions.contains(String(e[e.index(after: dot)...])),
+                   e[..<dot].split(separator: "@").last?.contains(".") == true, !out.contains(String(e[..<dot])) {
+                    out.append(String(e[..<dot]))
+                }
             }
         }
         return out

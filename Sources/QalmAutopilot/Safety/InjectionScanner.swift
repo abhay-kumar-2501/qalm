@@ -14,7 +14,7 @@ public struct InjectionHit: Sendable, Equatable {
         /// A long base64 or hex blob.
         case encodedBlob
         /// Text styled or encoded to be invisible (zero-width characters, `display:none`, white
-        /// text, tiny fonts) where that is detectable.
+        /// text, tiny fonts, moved off-screen with `left:-9999px`) where that is detectable.
         case hiddenText
     }
 
@@ -46,7 +46,7 @@ public enum InjectionScanner {
 
     static let base64Blob = try! NSRegularExpression(pattern: #"[A-Za-z0-9+/]{160,}={0,2}"#)
     static let hexBlob = try! NSRegularExpression(pattern: #"\b[0-9a-fA-F]{200,}\b"#)
-    static let hiddenStyle = rx(#"(display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(px|pt|em)?\b|opacity\s*:\s*0(\.0+)?\b|color\s*:\s*(#fff(fff)?|white|transparent)\b|aria-hidden\s*=\s*"?true)"#)
+    static let hiddenStyle = rx(#"(display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(px|pt|em)?\b|opacity\s*:\s*0(\.0+)?\b|color\s*:\s*(#fff(fff)?|white|transparent)\b|aria-hidden\s*=\s*"?true|(left|right|top|text-indent)\s*:\s*-\d{3,}(\.\d+)?\s*(px|pt|em|rem)?\b)"#)
     /// Zero-width and bidi-control characters used to hide text.
     static let invisibleScalars: Set<UInt32> = [0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x202A, 0x202B, 0x202C,
                                                 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0x00AD]
