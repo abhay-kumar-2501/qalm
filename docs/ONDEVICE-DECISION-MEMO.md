@@ -47,13 +47,16 @@ Qwen in Low Power Mode: 7–10 tok/s (a floor). LFM3 was weakest. No model compl
 - Build spikes pending (xcframework, XPC, Metal in sandbox); fallback: bundled sandboxed `llama-server`.
 - Small models obey injected text; evidence is thin (20 tasks, one trial).
 
-## What we ask you to decide
+## Owner decisions, 2026-12-03: accepted
 
-1. LFM3's licence (free only under US$10M revenue) as a default? Proposed: no.
-2. Sandboxed XPC inference from the first weights phase? Proposed: yes.
-3. External runtimes (Ollama, LM Studio): development only? Proposed: yes.
-4. A 4 GB budget for a loaded model, 0 idle? Proposed: yes.
-5. Reader on Apple's model, embedded fallback? Proposed: yes.
-6. Local tier as the keyless first-run path? Proposed: yes.
+The owner accepted all six recommendations:
 
-Nothing is built before v3 Phase 2.
+
+1. LFM3's licence (free only under US$10M revenue) as a default: no LFM3 as a default.
+2. Sandboxed XPC inference from the first weights phase: yes, from day one.
+3. External runtimes (Ollama, LM Studio): development only: yes.
+4. A 4 GB budget for a loaded model, 0 idle: yes.
+5. Reader on Apple's model, embedded fallback: yes.
+6. Local tier as the keyless first-run path: yes.
+
+The build waits until after P2.
