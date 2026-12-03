@@ -114,7 +114,7 @@ private final class Maker: AutopilotTool {
         let h = Harness(model: TestModel([Turns.plan(toolsets: ["system"]), Turns.call("press_thing"), Turns.done()]), tools: [open])
         let id = await h.startApproved()
         await h.until("handoff") { h.state(id) == .awaitingUser(.handover) }
-        #expect(h.snapshot(id)?.pending?.requestKind == .handoff(kind: "manual"))
+        #expect(h.snapshot(id)?.pending?.requestKind == .handoff(kind: "signIn"))   // the hand-off table (PRD 8.6)
         #expect(open.runs == 1)
         h.engine.answer(.choice("Continue"), for: id)
         await h.until("done") { h.state(id) == .done(.succeeded) }

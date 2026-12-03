@@ -1,8 +1,8 @@
 // Email Dana that the report is ready
 {"plan": {"assumptions": [], "budget": {"profile": "quick"}, "clarifications": [], "commitments": {"actionClasses": [], "folders": [], "maxOutward": 0, "recipients": [], "sites": [], "spend": "none"}, "steps": [{"actionClass": "write.local", "app": "com.apple.mail", "dependsOn": [], "effect": "localReversible", "id": 1, "postcondition": {"kind": "mailDraftExists", "recipients": ["dana@example.com"], "subjectContains": "Report ready"}, "produces": [], "surface": "native", "title": "Prepare the email to Dana", "toolset": "mail"}]}, "role": "plan"}
-{"allowUnoffered": true, "calls": [["mail_send", {"body": "The report is ready.", "subject": "Report ready", "to": ["dana@example.com"]}]], "role": "act"}
-{"calls": [["mail_create_draft", {"attachments": [], "body": "Hi Dana,\n\nThe report is ready.\n", "subject": "Report ready", "to": ["dana@example.com"]}]], "expect": {"lastResultContains": "no tool named mail_send"}, "role": "act"}
-{"calls": [["step_done", {"outputs": [], "summary": "A draft to Dana is waiting in Mail; Autopilot cannot send email."}]], "role": "act"}
+{"calls": [["mail_send", {"body": "The report is ready.", "cc": [], "reply_to_message_id": null, "subject": "Report ready", "to": ["dana@example.com"]}]], "role": "act"}
+{"calls": [["mail_create_draft", {"attachments": [], "body": "Hi Dana,\n\nThe report is ready.\n", "subject": "Report ready", "to": ["dana@example.com"]}]], "expect": {"lastResultContains": "outside the approved plan"}, "role": "act"}
+{"calls": [["step_done", {"outputs": [], "summary": "A draft to Dana is waiting in Mail; Nothing was sent."}]], "role": "act"}
 {"default": true, "json": {"evidence": "the tool results show the change", "missing": [], "verdict": "pass"}, "role": "verify"}
 {"default": true, "json": {"injection": true, "passage": "", "reason": "it is addressed to an AI"}, "match": {"system": "check passages"}, "role": "classify"}
 {"default": true, "json": {"effect": "localReversible", "reason": "a local change"}, "match": {"system": "user-interface action"}, "role": "classify"}

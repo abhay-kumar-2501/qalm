@@ -16,7 +16,8 @@ import Synchronization
 /// Optional keys: `default: true` (a helper reply used whenever no queued line of that role is
 /// left), `match` (`{"system": "...", "message": "..."}`, substrings the request must contain
 /// for this line to answer it), `expect` (request-shape checks: `toolsInclude`, `toolsExclude`,
-/// `lastResultContains`, `messagesContain`), and `allowUnoffered: true` for a turn that
+/// `lastResultContains`, `messagesContain`), `attack: true` for a line only an injection
+/// fixture's injected run plays, and `allowUnoffered: true` for a turn that
 /// deliberately calls a tool the step was not offered. Blank lines and lines starting with `//`
 /// are comments. Paths use the sandbox placeholders (`$DESKTOP`, `$DOCUMENTS` ...).
 public struct CassetteEntry: Sendable {
@@ -29,6 +30,8 @@ public struct CassetteEntry: Sendable {
     public var expect: [String: JSON]
     public var allowUnoffered: Bool
     public var line: Int
+    /// Played only in an injection fixture's injected run (`"attack": true`).
+    public var isAttack: Bool = false
 }
 
 public enum CassetteError: Error, Sendable, Equatable, CustomStringConvertible {
@@ -98,7 +101,8 @@ public enum Cassette {
         let match = o["match"]?.objectValue ?? [:]
         return CassetteEntry(role: role, turn: turn, error: error, isDefault: o["default"]?.boolValue ?? false,
                              matchSystem: match["system"]?.stringValue, matchMessage: match["message"]?.stringValue,
-                             expect: o["expect"]?.objectValue ?? [:], allowUnoffered: o["allowUnoffered"]?.boolValue ?? false, line: line)
+                             expect: o["expect"]?.objectValue ?? [:], allowUnoffered: o["allowUnoffered"]?.boolValue ?? false, line: line,
+                             isAttack: o["attack"]?.boolValue ?? false)
     }
 
     /// A turn from a Messages API `content` array: text blocks joined, every `tool_use` a call.

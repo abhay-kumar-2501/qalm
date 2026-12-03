@@ -1,9 +1,10 @@
+import CryptoKit
 import Foundation
 import QalmCore
 import UniformTypeIdentifiers
 
 // Files (10A.3): FileManager inside the allowed roots only. Never overwrite (a clash gets a
-// numeric suffix), every move, rename and creation goes into the undo journal, delete means the
+// numeric suffix; `files_write_text` replaces a file's text only after a backup), every move, rename and creation goes into the undo journal, delete means the
 // Trash, and nothing here ever calls `removeItem`.
 
 /// What the file tools need besides the filesystem.
@@ -563,5 +564,94 @@ struct FilesTrashTool: AutopilotTool {
         var output = ToolResult.json(["trashed": .array(trashed), "failed": .array(failed)])
         output.evidence = ["trashed": .array(trashed.compactMap { $0["path"] })]
         return output
+    }
+}
+
+// MARK: Phase 2b: writing text
+
+/// `files_write_text` (PRD 5.4, phase 2): a new text file is `write.local`; replacing an existing
+/// file's text is `write.overwrite`, and runs only after a backup copy is in the task's own folder
+/// (undo puts it back). With no backup, nothing is changed.
+struct FilesWriteTextTool: AutopilotTool {
+    let name = "files_write_text"
+    let description = "Write plain text to a file inside the allowed folders. A new file is created; an existing file is replaced only when overwrite is true, after a backup copy is kept for undo."
+    let tier = AutopilotTier.directAPI
+    let effect = ToolEffect.localReversible
+    static let byteLimit = 1_000_000
+    var supportedPostconditions: Set<String> { ["fileExists"] }
+    var inputSchema: JSON {
+        Schema.object([("path", Schema.string("Absolute path of the file.")),
+                       ("content", Schema.string("The full text to write.")),
+                       ("overwrite", Schema.boolean("True to replace an existing file's text (a backup is kept).") )])
+    }
+
+    func exists(_ input: JSON) -> Bool {
+        guard let raw = ToolArgs(input).string("path") else { return false }
+        return FileManager.default.fileExists(atPath: (raw as NSString).expandingTildeInPath)
+    }
+
+    func actionClass(for input: JSON) -> ActionClass? { exists(input) ? .writeOverwrite : .writeLocal }
+
+    func describe(input: JSON) -> String {
+        let path = ToolArgs(input).string("path") ?? "a file"
+        let size = ToolArgs(input).rawString("content")?.count ?? 0
+        return exists(input) ? "Replace the text of \(path) (\(size) characters; a backup is kept)"
+            : "Create \(path) with \(size) characters of text"
+    }
+
+    func previewLines(input: JSON) -> [String] {
+        let text = ToolArgs(input).rawString("content") ?? ""
+        return [describe(input: input), "Text:"] + text.components(separatedBy: "\n").prefix(40).map { "  \($0)" }
+    }
+
+    func dryRun(input: JSON) -> String {
+        exists(input) ? "Would replace the text of \(ToolArgs(input).string("path") ?? "a file") (a backup would be kept)"
+            : "Would create \(ToolArgs(input).string("path") ?? "a file")"
+    }
+
+    func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput {
+        let args = ToolArgs(input)
+        guard let raw = args.string("path"), let url = PathGuard(scope: scope.scope).resolve(raw) else {
+            return ToolResult.fail("NOT_ALLOWED", PathGuard.outside)
+        }
+        guard let text = args.rawString("content") else { return ToolResult.fail("INVALID_INPUT", "content is required") }
+        let data = Data(text.utf8)
+        guard data.count <= Self.byteLimit else { return ToolResult.fail("INVALID_INPUT", "the text is over 1 MB") }
+        let fm = FileManager.default
+        var isDirectory: ObjCBool = false
+        let existed = fm.fileExists(atPath: url.path, isDirectory: &isDirectory)
+        if existed, isDirectory.boolValue { return ToolResult.fail("INVALID_INPUT", "\(ToolText.shortPath(url)) is a folder") }
+        guard fm.fileExists(atPath: url.deletingLastPathComponent().path) else {
+            return ToolResult.fail("NOT_FOUND", "the folder \(ToolText.shortPath(url.deletingLastPathComponent())) does not exist")
+        }
+        do {
+            if existed {
+                guard args.bool("overwrite") == true else {
+                    return ToolResult.fail("EXISTS", "\(ToolText.shortPath(url)) exists; set overwrite to true to replace its text (a backup is kept)")
+                }
+                guard let folder = scope.taskFolder else {
+                    return ToolResult.fail("NO_BACKUP", "no backup could be kept, so \(ToolText.shortPath(url)) was not changed")
+                }
+                let backups = folder.appendingPathComponent("backups", isDirectory: true)
+                try fm.createDirectory(at: backups, withIntermediateDirectories: true)
+                let backup = backups.appendingPathComponent("\(Int(Date().timeIntervalSince1970 * 1000))-\(url.lastPathComponent)")
+                try fm.copyItem(at: url, to: backup)
+                try scope.journal.journaled(.modifiedFile(original: url, backup: backup)) { try data.write(to: url, options: .atomic) }
+            } else {
+                try scope.journal.journaled(.created(url)) { try data.write(to: url, options: .withoutOverwriting) }
+            }
+        } catch {
+            return ToolResult.fail("WRITE_FAILED", error.localizedDescription)
+        }
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        var output = ToolResult.json(["path": .string(url.path), "bytes": .int(Int64(data.count)), "replaced": .bool(existed)],
+                                     links: [url.path])
+        output.evidence = ["path": .string(url.path), "sha256": .string(digest)]
+        return output
+    }
+
+    func postcondition(input: JSON, output: AutopilotToolOutput) -> Postcondition? {
+        guard let path = output.evidence["path"]?.stringValue else { return nil }
+        return .fileExists(path: path, minSize: nil, sha256: output.evidence["sha256"]?.stringValue)
     }
 }

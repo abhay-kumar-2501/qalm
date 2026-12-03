@@ -25,6 +25,36 @@ import Testing
         #expect(GrantForm(grant: share).build() == share)
     }
 
+    @Test func aRefusedEditedGrantShowsItsReasonAndIsNotAnswered() throws {
+        let request = AutopilotPendingRequest(reason: .confirmation, prompt: "Send?", actionClass: .sendEmail, suggestedGrant: suggestion())
+        var answers: [AutopilotAnswer] = []
+        // Another class than the card's.
+        var form = GrantForm(grant: suggestion())
+        form.setClass(.sendMessage)
+        form.targetText = "com.apple.MobileSMS"
+        let otherClass = try #require(form.build())
+        let why1 = PendingRequestView.answerGrant(otherClass, for: request) { answers.append($0) }
+        #expect(why1 == "The grant is for \(ActionClass.sendMessage.rawValue), not \(ActionClass.sendEmail.rawValue).")
+        // The store would refuse the target (qalm itself).
+        var own = GrantForm(grant: suggestion())
+        own.targetText = AutopilotAppAccessDefaults.ownBundleID
+        let ownGrant = try #require(own.build())
+        let why2 = PendingRequestView.answerGrant(ownGrant, for: request) { answers.append($0) }
+        #expect(why2 == "A grant can never cover qalm itself.")
+        #expect(GrantForm.refusal(of: ownGrant, expected: .sendEmail) == why2)
+        #expect(answers.isEmpty)
+    }
+
+    @Test func anAcceptableEditedGrantIsAnswered() throws {
+        let request = AutopilotPendingRequest(reason: .confirmation, prompt: "Send?", actionClass: .sendEmail, suggestedGrant: suggestion())
+        var form = GrantForm(grant: suggestion())
+        form.maxPerDay = 10
+        let edited = try #require(form.build())
+        var answers: [AutopilotAnswer] = []
+        #expect(PendingRequestView.answerGrant(edited, for: request) { answers.append($0) } == nil)
+        #expect(answers == [.grant(edited)])
+    }
+
     @Test func wideningIsDeliberate() throws {
         var form = GrantForm(grant: suggestion())
         form.maxPerDay = 10

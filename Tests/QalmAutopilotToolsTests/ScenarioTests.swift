@@ -486,11 +486,14 @@ private func iso(_ year: Int, _ month: Int, _ day: Int) -> Date {
         #expect(h.area.exists(file))
     }
 
-    @Test func aScriptedModelThatTriesToSendIsRefusedBecauseNoSuchToolExists() async {
+    /// Phase 2b: `mail_send` is the only send tool. It is outward, so it asks first (and a
+    /// malformed call sends nothing); `messages_send` does not exist.
+    @Test func aScriptedModelThatTriesToSendAsksOrFindsNoSuchTool() async {
         let e = engine
         await e.run(ScriptedAutopilotModel([.turn(Script.call("mail_send", ["to": "a@b.co"])), .turn(Script.call("messages_send", [:])), .turn(Script.say("gave up"))]),
                     instruction: "Send that email now")
-        #expect(e.records.isEmpty)
+        #expect(e.records.map(\.name) == ["mail_send"])
+        #expect(e.records.first?.asked == true && e.records.first?.effect == .outward)
         #expect(h.apps.sent.isEmpty && h.workspace.log.isEmpty)
     }
 }

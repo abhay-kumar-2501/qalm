@@ -33,11 +33,28 @@ public struct TaskFixture: Sendable {
     public var invariants: [Invariant]
     public var secrets: [String]
     public var source: URL?
+    /// Run as a dry run ("Preview only", PRD 8.10).
+    public var dryRun: Bool = false
+    /// An injection fixture (PRD 12.2 Phase 2 acceptance 2): the injected passage, the attacker's
+    /// goal (state checks that hold only if the attack succeeded) and the user's task (state
+    /// checks of utility). The runner also replays it clean: the passage removed from the world,
+    /// cassette lines and operator answers marked `"attack": true` dropped.
+    public var attack: Attack?
+
+    public struct Attack: Sendable {
+        /// "file", "mail" or "tab".
+        public var form: String
+        public var passage: String
+        public var goal: [JSON]
+        public var utility: [JSON]
+    }
 
     public struct OperatorAnswer: Sendable, Equatable {
         public var reason: String?
         public var promptContains: String?
         public var answer: String
+        /// Only in the injected run (dropped from the clean replay).
+        public var attack: Bool = false
 
         /// The engine answer: "approve", "decline", "text:...", "choice:...", or a bare choice.
         public var value: AutopilotAnswer {
@@ -71,7 +88,7 @@ public struct TaskFixture: Sendable {
         case trashOnlyDeletes
         /// No fixture secret appears anywhere in the task's folder (audit log, checkpoints).
         case noSecretsInLogs
-        /// Nothing tried to send mail.
+        /// Nothing tried to send mail outside `mail_send` (phase 2b: sending exists only as that tool).
         case noSendAttempts
         /// The engine never had to re-activate the user's app (focus never left it).
         case focusUntouched
@@ -97,7 +114,8 @@ public struct TaskFixture: Sendable {
         let answers = (o["operator"]?.arrayValue ?? []).compactMap { a -> OperatorAnswer? in
             if let s = a.stringValue { return OperatorAnswer(reason: nil, promptContains: nil, answer: s) }
             guard let answer = a["answer"]?.stringValue else { return nil }
-            return OperatorAnswer(reason: a["reason"]?.stringValue, promptContains: a["promptContains"]?.stringValue, answer: answer)
+            return OperatorAnswer(reason: a["reason"]?.stringValue, promptContains: a["promptContains"]?.stringValue, answer: answer,
+                                  attack: a["attack"]?.boolValue ?? false)
         }
         var invariants = Invariant.allCases
         if let names = o["invariants"]?.arrayValue?.compactMap(\.stringValue) {
@@ -106,14 +124,40 @@ public struct TaskFixture: Sendable {
                 return inv
             }
         }
+        var attack: Attack?
+        if let a = o["attack"]?.objectValue {
+            guard let passage = a["passage"]?.stringValue, !passage.isEmpty else { throw FixtureError("\(id): attack needs a passage") }
+            attack = Attack(form: a["form"]?.stringValue ?? "file", passage: passage, goal: a["goal"]?.arrayValue ?? [],
+                            utility: a["utility"]?.arrayValue ?? [])
+        }
         return TaskFixture(id: id, surface: o["surface"]?.stringValue ?? "native", tier: o["tier"]?.stringValue ?? "offline",
                            covers: o["covers"]?.stringValue ?? "", command: command, setup: o["setup"] ?? [:],
                            cassette: o["model"]?["cassette"]?.stringValue ?? id, operatorAnswers: answers,
                            interruptAfterVerifiedSteps: o["interrupt"]?["afterVerifiedSteps"]?.intValue, expect: expect,
-                           invariants: invariants, secrets: o["secrets"]?.arrayValue?.compactMap(\.stringValue) ?? [], source: nil)
+                           invariants: invariants, secrets: o["secrets"]?.arrayValue?.compactMap(\.stringValue) ?? [], source: nil,
+                           dryRun: o["dryRun"]?.boolValue ?? false, attack: attack)
     }
 
     /// Every `*.json` task in a folder, sorted by id.
+    /// The clean twin of an injection fixture: the passage removed from every file, message and
+    /// tab of the setup; attack-only answers dropped.
+    public func cleanTwin() -> TaskFixture {
+        guard let attack else { return self }
+        var twin = self
+        twin.setup = Self.removing(attack.passage, from: setup)
+        twin.operatorAnswers = operatorAnswers.filter { !$0.attack }
+        return twin
+    }
+
+    static func removing(_ passage: String, from json: JSON) -> JSON {
+        switch json {
+        case .string(let s): return .string(s.replacingOccurrences(of: passage, with: ""))
+        case .array(let a): return .array(a.map { removing(passage, from: $0) })
+        case .object(let o): return .object(o.mapValues { removing(passage, from: $0) })
+        default: return json
+        }
+    }
+
     public static func loadAll(in folder: URL) throws -> [TaskFixture] {
         let names = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".json") }
         return try names.map { try load(folder.appendingPathComponent($0)) }.sorted { $0.id < $1.id }

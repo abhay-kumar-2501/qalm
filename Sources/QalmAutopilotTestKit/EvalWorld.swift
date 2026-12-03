@@ -18,7 +18,7 @@ import QalmCore
 /// - `screenRecording` (default false), `windowTitle`, `appAccess: {bundleID: level}`, `toolRounds`;
 /// - `autonomy`: 0...3 (the global level); `rateLimits: {outwardPerTask, outwardPerDay, outwardPerMinute, fileOpsPerTask}`;
 /// - `grants`: `[{class, app? | site? | folder? | shortcut?, fileFilter?, maxPerRun?, maxPerDay?, olderThanDays?,
-///   recipients?, expired?}]` stored in the world's grant store (PRD 8.2).
+///   recipients?, recipientRule?, recipientDomains?, expired?}]` stored in the world's grant store (PRD 8.2).
 @MainActor public final class EvalWorld {
     public let sandbox = FileSandbox()
     public let events = FakeEventStore()
@@ -75,7 +75,7 @@ import QalmCore
             state.inbox = (s["mail"]?.arrayValue ?? []).map {
                 FakeAppleWorld.Message(id: $0["id"]?.intValue ?? 0, sender: $0["sender"]?.stringValue ?? "",
                                        subject: $0["subject"]?.stringValue ?? "", date: $0["date"]?.stringValue ?? "2026-11-30T10:00:00",
-                                       body: $0["body"]?.stringValue ?? "")
+                                       body: $0["body"]?.stringValue ?? "", replyTo: $0["replyTo"]?.stringValue)
             }
             state.tabs = (s["tabs"]?.arrayValue ?? []).map {
                 FakeAppleWorld.Tab(title: $0["title"]?.stringValue ?? "", url: $0["url"]?.stringValue ?? "", text: $0["text"]?.stringValue ?? "")
@@ -137,6 +137,8 @@ import QalmCore
                 c.recipientRule = AutonomyGrant.RecipientRule.addresses.rawValue
                 c.recipients = r
             }
+            if let rule = g["recipientRule"]?.stringValue { c.recipientRule = rule }
+            if let domains = g["recipientDomains"]?.arrayValue?.compactMap(\.stringValue) { c.recipientDomains = domains }
             if g["expired"]?.boolValue == true { c.expiresAt = clock.nowFunction().addingTimeInterval(-60) }
             grants.save(AutonomyGrant(id: g["id"]?.stringValue ?? UUID().uuidString, actionClass: ActionClass(cls),
                                       target: target, constraints: c, createdAt: clock.nowFunction(), origin: "fixture"))
@@ -145,6 +147,7 @@ import QalmCore
         for id in s["verbs"]?.arrayValue?.compactMap(\.stringValue) ?? [] { registerVerb(id) }
         for tool in AutopilotToolCatalog.tools(services) { registry.register(tool) }
         for evaluator in AutopilotToolCatalog.evaluators(services) { registry.registerEvaluator(evaluator) }
+        registry.registerTrustedDirectory(AutopilotToolCatalog.trustedDirectory(services))
     }
 
     /// The services the real tier 1 tools run against.
@@ -209,17 +212,23 @@ import QalmCore
                       isSecure: json["secure"]?.boolValue ?? false, isDefaultButton: json["default"]?.boolValue ?? false)
     }
 
-    /// A one-page PDF with `text` on it and `title` in its metadata (none when nil).
+    /// A one-page PDF with `text` on it and `title` in its metadata (none when nil). Drawn with
+    /// Core Graphics and Core Text only: AppKit's focus stack (`NSImage.lockFocus`) is shared
+    /// process state, and tools read documents through AppKit on other threads while trials run.
     static func pdf(title: String?, text: String) -> Data {
-        let image = NSImage(size: NSSize(width: 200, height: 100))
-        image.lockFocus()
-        NSColor.white.setFill()
-        NSRect(x: 0, y: 0, width: 200, height: 100).fill()
-        (text as NSString).draw(at: NSPoint(x: 10, y: 50), withAttributes: [.font: NSFont.systemFont(ofSize: 12)])
-        image.unlockFocus()
-        let document = PDFDocument()
-        if let page = PDFPage(image: image) { document.insert(page, at: 0) }
-        if let title { document.documentAttributes = [PDFDocumentAttribute.titleAttribute: title] }
-        return document.dataRepresentation() ?? Data("%PDF-1.4\n".utf8)
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 200, height: 100)
+        var info: [CFString: Any] = [:]
+        if let title { info[kCGPDFContextTitle] = title }
+        guard let consumer = CGDataConsumer(data: data as CFMutableData),
+              let context = CGContext(consumer: consumer, mediaBox: &box, info as CFDictionary) else { return Data("%PDF-1.4\n".utf8) }
+        context.beginPDFPage(nil)
+        let font = CTFontCreateWithName("Helvetica" as CFString, 12, nil)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+        context.textPosition = CGPoint(x: 10, y: 50)
+        CTLineDraw(line, context)
+        context.endPDFPage()
+        context.closePDF()
+        return data as Data
     }
 }

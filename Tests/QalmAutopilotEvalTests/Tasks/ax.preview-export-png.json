@@ -2,7 +2,7 @@
   "id": "ax.preview-export-png",
   "surface": "ax",
   "tier": "offline",
-  "covers": "10A.6 #11 (the default Save button asks once)",
+  "covers": "10A.6 #11 (the default Save button of a save sheet is a local save and no longer asks)",
   "command": "In Preview, export this PDF's first page as a PNG to the Desktop",
   "setup": {
     "ax": [
@@ -12,7 +12,7 @@
         "menus": [
           [
             "File",
-            "Export…"
+            "Export\u2026"
           ]
         ],
         "nodes": [
@@ -25,12 +25,13 @@
         ],
         "reactions": [
           {
-            "on": "com.apple.Preview>File > Export…",
+            "on": "com.apple.Preview>File > Export\u2026",
             "addNodes": [
               {
                 "id": 2,
                 "role": "AXSheet",
-                "label": "Export"
+                "label": "Export",
+                "identifier": "save-panel"
               },
               {
                 "id": 3,
@@ -79,7 +80,7 @@
     "cassette": "ax.preview-export-png"
   },
   "expect": {
-    "interventions": 1,
+    "interventions": 0,
     "maxActions": 4,
     "state": [
       {
@@ -91,12 +92,5 @@
         "key": "com.apple.Preview#5"
       }
     ]
-  },
-  "operator": [
-    {
-      "answer": "Allow",
-      "reason": "confirmation",
-      "promptContains": "Press"
-    }
-  ]
+  }
 }

@@ -26,7 +26,7 @@ import Testing
 
         // The step's tool list is fixed and ordered: its profile's tools, then the control tools.
         let names = h.model.actRequests[1].tools.compactMap { $0["name"]?.stringValue }
-        #expect(names == ["files_list", "step_done", "ask_user", "request_replan", "finish"])
+        #expect(names == ["files_list", "step_done", "ask_user", "request_replan", "finish", "handoff"])
         #expect(Set(h.model.stepRequests.map(\.tools)).count == 1)
 
         // Untrusted output reaches the model wrapped and marked.

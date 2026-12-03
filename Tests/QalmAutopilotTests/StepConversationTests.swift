@@ -41,8 +41,8 @@ import Testing
         #expect(!steps[0].system.contains("Today is"))
         #expect(text(steps[0]).contains("Today is") && text(steps[0]).contains("note my screenshots"))
         // Each step's fixed tool set.
-        #expect(steps[0].tools.compactMap { $0["name"]?.stringValue } == ["files_list", "step_done", "ask_user", "request_replan", "finish"])
-        #expect(steps[2].tools.compactMap { $0["name"]?.stringValue } == ["files_list", "notes_create", "step_done", "ask_user", "request_replan", "finish"])
+        #expect(steps[0].tools.compactMap { $0["name"]?.stringValue } == ["files_list", "step_done", "ask_user", "request_replan", "finish", "handoff"])
+        #expect(steps[2].tools.compactMap { $0["name"]?.stringValue } == ["files_list", "notes_create", "step_done", "ask_user", "request_replan", "finish", "handoff"])
         // The blackboard: step 2 depends on step 1 and gets its value; step 3 does not.
         #expect(text(steps[2]).contains("- shots: a.png, b.png"))
         #expect(text(steps[2]).contains("1. Step 1: Listed."))

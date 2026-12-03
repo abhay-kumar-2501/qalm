@@ -62,9 +62,11 @@ public struct GrantContext: Sendable {
     public var injectionConfirmed: Bool
     /// How the task came in (a chat hand-off or a dropped file is not the user's words).
     public var entry: AutopilotSubmission.Entry
-    /// The task holds untrusted input, private data and an outward capability (rule of two).
-    /// Always false until phase 2b computes it.
+    /// The call combines untrusted input, private data and a change (rule of two, PRD 8.5).
     public var ruleOfTwo: Bool
+    /// An argument of the call carries an untrusted label (PRD 8.5), even when the rule of two
+    /// does not hold: a destructive change shaped by it never runs under a grant.
+    public var untrustedInfluence: Bool
     /// Per grant id: items already done under it in this task (`maxPerRun`).
     public var itemsThisTask: [String: Int]
     /// Per grant id: uses in the last 24 hours (`maxPerDay`).
@@ -74,7 +76,8 @@ public struct GrantContext: Sendable {
     public var now: Date
 
     public init(autonomy: AutonomyLevel, taintedValues: [String] = [], injectionConfirmed: Bool = false,
-                entry: AutopilotSubmission.Entry = .commandBar, ruleOfTwo: Bool = false, itemsThisTask: [String: Int] = [:],
+                entry: AutopilotSubmission.Entry = .commandBar, ruleOfTwo: Bool = false, untrustedInfluence: Bool = false,
+                itemsThisTask: [String: Int] = [:],
                 usesToday: @escaping @Sendable (String) -> Int = { _ in 0 },
                 isContact: @escaping @Sendable (String) -> Bool = { _ in false }, now: Date = Date()) {
         self.autonomy = autonomy
@@ -82,6 +85,7 @@ public struct GrantContext: Sendable {
         self.injectionConfirmed = injectionConfirmed
         self.entry = entry
         self.ruleOfTwo = ruleOfTwo
+        self.untrustedInfluence = untrustedInfluence
         self.itemsThisTask = itemsThisTask
         self.usesToday = usesToday
         self.isContact = isContact
@@ -107,6 +111,8 @@ public struct TaintedParameterVeto: GrantVeto {
         let tainted = context.taintedValues.filter { line in
             let value = line.components(separatedBy: " (from ").first?.lowercased() ?? line.lowercased()
             if listed.contains(value) { return false }
+            // The user's contacts are a trusted store (PRD 8.2 item 1, 8.4).
+            if value.contains("@"), context.isContact(value) { return false }
             if value.contains("@"), let domain = value.split(separator: "@").last.map(String.init),
                domains.contains(where: { domain == $0 }) { return false }
             return true
@@ -139,14 +145,17 @@ public struct UnseenContentVeto: GrantVeto {
     }
 }
 
-/// Item 2: the rule of two (PRD 8.5).
-/// TODO(phase 2b): compute untrusted input + private data + outward capability per task from the
-/// blackboard taint labels; until then `GrantContext.ruleOfTwo` is always false, and the
-/// "reply to the original sender only" exception is applied here once it is.
+/// Item 2: the rule of two (PRD 8.5), computed per call by the engine from the argument labels
+/// (`RuleOfTwo`). The one exception: a grant limited to "reply to the original sender only",
+/// where the recipient is trusted by construction. Untrusted influence on a destructive change
+/// vetoes every grant, rule of two or not ("untrusted input plus state change is not safe").
 public struct RuleOfTwoVeto: GrantVeto {
     public init() {}
     public var name: String { "ruleOfTwo" }
     public func veto(_ request: GrantRequest, grant: AutonomyGrant, context: GrantContext) -> String? {
+        if context.untrustedInfluence, ActionClassEffects.minimumEffect(for: request.actionClass) == .destructive {
+            return "this change was shaped by content Autopilot read, so it asks first"
+        }
         guard context.ruleOfTwo else { return nil }
         if grant.constraints.rule == .replyToSender, request.replyToSender { return nil }
         return "this task holds untrusted content, private data and the power to send, so every outward action asks"
@@ -167,7 +176,7 @@ public enum GrantDecision: Sendable, Equatable {
 
 /// Finds the grant that covers a call (PRD 8.2). Pure: every rule is unit-tested.
 public enum GrantMatcher {
-    public static let defaultVetoes: [any GrantVeto] = [TaintedParameterVeto(), RuleOfTwoVeto(), InjectionHitVeto(), UnseenContentVeto()]
+    public static let defaultVetoes: [any GrantVeto] = [TaintedParameterVeto(), InjectionHitVeto(), RuleOfTwoVeto(), UnseenContentVeto()]
 
     public static func decide(_ request: GrantRequest, grants: [AutonomyGrant], context: GrantContext,
                               vetoes: [any GrantVeto] = defaultVetoes) -> GrantDecision {
