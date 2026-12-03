@@ -74,7 +74,7 @@ import Testing
     }
 
     /// Needs a window server; CI runners may not have one (PRD 10.6).
-    static var hasWindowServer: Bool { ProcessInfo.processInfo.environment["CI"] == nil }
+    nonisolated static var hasWindowServer: Bool { ProcessInfo.processInfo.environment["CI"] == nil }
 
     @Test(.enabled(if: RenderKitTests.hasWindowServer)) func anEmptyViewFailsTheBlankCheckOverAnyBackdrop() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("qalm-blank-\(UUID().uuidString)")
