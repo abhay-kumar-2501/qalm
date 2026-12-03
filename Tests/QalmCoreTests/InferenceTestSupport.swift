@@ -69,7 +69,7 @@ final class StubEngine: InferenceEngine, @unchecked Sendable {
     }
 }
 
-final class Counter: @unchecked Sendable {
+final class InferenceCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
     var value: Int { lock.withLock { count } }
@@ -79,7 +79,7 @@ final class Counter: @unchecked Sendable {
 /// The service end of a real NSXPC connection, in this process (NSXPCListener.anonymous()).
 final class InProcessInferenceService: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     let engine: StubEngine
-    let exits: Counter
+    let exits: InferenceCounter
     let handler: InferenceServiceHandler
     private let listener = NSXPCListener.anonymous()
     private let lock = NSLock()
@@ -87,7 +87,7 @@ final class InProcessInferenceService: NSObject, NSXPCListenerDelegate, @uncheck
 
     override init() {
         let engine = StubEngine()
-        let exits = Counter()
+        let exits = InferenceCounter()
         self.engine = engine
         self.exits = exits
         handler = InferenceServiceHandler(engine: engine, unloadExitDelay: .milliseconds(50),

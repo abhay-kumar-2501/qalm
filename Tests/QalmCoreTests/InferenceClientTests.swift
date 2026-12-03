@@ -40,7 +40,7 @@ import Testing
     // MARK: Budget
 
     @Test func anUnusedClientCostsNothing() async throws {
-        let counted = Counter()
+        let counted = InferenceCounter()
         let clock = ManualClock()
         let power = FakePowerAssertions()
         let sleep = FakeSleepSource()

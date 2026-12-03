@@ -170,7 +170,7 @@ import Testing
 
     @Test func unloadFreesTheModelAndEndsTheProcessUnlessNewWorkArrives() async throws {
         let engine = StubEngine()
-        let exits = Counter()
+        let exits = InferenceCounter()
         let handler = InferenceServiceHandler(engine: engine, unloadExitDelay: .milliseconds(30),
                                               exitProcess: { exits.increment() })
         _ = try await reply(InferenceEmpty.self) { handler.unload(reply: $0) }
@@ -201,10 +201,9 @@ import Testing
     @Test func grammarNestingDepthIgnoresLiteralsClassesAndComments() throws {
         #expect(InferenceGrammarCheck.nestingDepth(of: #"root ::= "a""#) == 0)
         #expect(InferenceGrammarCheck.nestingDepth(of: #"root ::= ("a" ("b" | "c"))*"#) == 2)
-        #expect(InferenceGrammarCheck.nestingDepth(of: #"root ::= "((((" [(((] ""(""#) == 0)
-        #expect(InferenceGrammarCheck.nestingDepth(of: "# (((( comment
-root ::= ("x")") == 1)
-        let ok = "root ::= " + String(repeating: "(", count: 64) + ""a"" + String(repeating: ")", count: 64)
+        #expect(InferenceGrammarCheck.nestingDepth(of: #"root ::= "((((" [(((] "\"(""#) == 0)
+        #expect(InferenceGrammarCheck.nestingDepth(of: "# (((( comment\nroot ::= (\"x\")") == 1)
+        let ok = "root ::= " + String(repeating: "(", count: 64) + "\"a\"" + String(repeating: ")", count: 64)
         #expect(throws: Never.self) { try InferenceGenerateRequest(prompt: "p", maxTokens: 1, grammar: ok).validate() }
         let deep = "root ::= " + String(repeating: "(", count: 65) + "\"a\"" + String(repeating: ")", count: 65)
         #expect(throws: InferenceError.invalidParameter("grammar nests groups deeper than 64 levels")) {
@@ -225,7 +224,7 @@ root ::= ("x")") == 1)
     }
 
     @Test func lifetimeExitsAfterTheGraceDelayOnlyWhenNoConnectionIsLeft() async {
-        let exits = Counter()
+        let exits = InferenceCounter()
         let lifetime = InferenceServiceLifetime(graceDelay: .milliseconds(100), exitProcess: { exits.increment() })
         lifetime.connectionOpened()
         lifetime.connectionOpened()
@@ -238,7 +237,7 @@ root ::= ("x")") == 1)
         #expect(await eventually { exits.value == 1 })
 
         // A connection that opens during the grace delay keeps the process alive.
-        let other = Counter()
+        let other = InferenceCounter()
         let busy = InferenceServiceLifetime(graceDelay: .milliseconds(150), exitProcess: { other.increment() })
         busy.connectionOpened()
         busy.connectionClosed()
