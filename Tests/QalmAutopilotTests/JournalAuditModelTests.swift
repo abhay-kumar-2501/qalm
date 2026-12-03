@@ -59,7 +59,7 @@ import Testing
 @Suite struct AuditLogTests {
     @Test func recordsAreJSONLinesAndRedacted() {
         let dir = TempDir()
-        let store = AuditStore(root: dir.url, trash: fakeTrash(dir))
+        let store = AuditStore(root: dir.url, remove: fakeTrash(dir))
         let id = TaskID()
         let log = store.log(for: id)
         log.write("instruction", ["instruction": "Draft a reply"])
@@ -73,7 +73,7 @@ import Testing
 
     @Test func unfinishedTasksAreMarkedInterruptedOnce() {
         let dir = TempDir()
-        let store = AuditStore(root: dir.url, trash: fakeTrash(dir))
+        let store = AuditStore(root: dir.url, remove: fakeTrash(dir))
         let done = TaskID(), running = TaskID()
         store.log(for: done).write("instruction")
         store.log(for: done).write("finished", ["outcome": "succeeded"])
@@ -86,7 +86,7 @@ import Testing
     @Test func pruneTrashesOldLogsButKeepsTheRunningTask() throws {
         let dir = TempDir()
         let root = dir.folder("tasks")
-        let store = AuditStore(root: root, trash: fakeTrash(dir))
+        let store = AuditStore(root: root, remove: fakeTrash(dir))
         let old = TaskID(), fresh = TaskID(), running = TaskID()
         for id in [old, fresh, running] { store.log(for: id).write("instruction") }
         let longAgo = Date().addingTimeInterval(-40 * 24 * 3600)

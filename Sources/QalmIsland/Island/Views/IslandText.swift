@@ -32,6 +32,17 @@ import Foundation
         }
     }
 
+    /// Lines `text` takes wrapped to `width` at the expanded message size, 1 to `maxMessageLines`.
+    static func lines(_ text: String, width: CGFloat, size: CGFloat = IslandConstants.messageFontSize) -> Int {
+        guard !text.isEmpty, width > 0 else { return 1 }
+        let attributed = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: size)])
+        let bounds = attributed.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                                             options: [.usesLineFragmentOrigin, .usesFontLeading])
+        let lineHeight = NSLayoutManager().defaultLineHeight(for: NSFont.systemFont(ofSize: size))
+        let count = Int((ceil(bounds.height) / max(lineHeight, 1)).rounded(.up))
+        return min(max(count, 1), IslandConstants.maxMessageLines)
+    }
+
     /// Diameter of a privacy badge dot and its gap.
     static let badgeSlot: CGFloat = 9
     /// Gap between a value and its secondary detail.

@@ -183,6 +183,20 @@ final class FakeWorkspace: WorkspaceOpening {
 
     func openURL(_ url: URL) async throws { opened.withLock { $0.append(Opened(kind: "url", value: url.absoluteString)) } }
     func isInstalled(bundleID: String) -> Bool { installed.withLock { $0.contains(bundleID) } }
+    /// Bundle IDs (lowercased) whose Info.plist declares http/https; other known apps do not.
+    let webBrowsers = Mutex<Set<String>>(["com.apple.safari"])
+    /// Extensions whose default app is a browser.
+    let browserDefaultExtensions = Mutex<Set<String>>([])
+    func handlesWebURLs(bundleID: String) -> Bool? {
+        let id = bundleID.lowercased()
+        if webBrowsers.withLock({ $0.contains(id) }) { return true }
+        let resolvable = installed.withLock { Set($0.map { $0.lowercased() }) }
+            .union(known.withLock { Set($0.values.compactMap { $0.bundleID?.lowercased() }) })
+        return resolvable.contains(id) ? false : nil
+    }
+    func defaultAppHandlesWebURLs(for file: URL) -> Bool? {
+        browserDefaultExtensions.withLock { $0.contains(file.pathExtension.lowercased()) }
+    }
     var log: [Opened] { opened.withLock { $0 } }
 }
 

@@ -146,6 +146,19 @@ public final class FakeWorkspace: WorkspaceOpening {
 
     public func openURL(_ url: URL) async throws { opened.withLock { $0.append(Opened(kind: "url", value: url.absoluteString)) } }
     public func isInstalled(bundleID: String) -> Bool { installed.contains(bundleID) }
+
+    /// Safari is the only browser; other known apps are not; an unknown app is not found.
+    public func handlesWebURLs(bundleID: String) -> Bool? {
+        let id = bundleID.lowercased()
+        if id == "com.apple.safari" { return true }
+        let known = Set(installed.map { $0.lowercased() } + apps.values.compactMap { $0.bundleID?.lowercased() })
+        return known.contains(id) ? false : nil
+    }
+
+    /// Web pages open in the browser by default; everything else in a non-browser app.
+    public func defaultAppHandlesWebURLs(for file: URL) -> Bool? {
+        ["html", "htm", "xhtml", "svg", "webarchive"].contains(file.pathExtension.lowercased())
+    }
 }
 
 // MARK: Processes

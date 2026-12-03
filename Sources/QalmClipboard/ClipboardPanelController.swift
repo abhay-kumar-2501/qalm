@@ -45,7 +45,13 @@ private extension NSRect {
     private var panel: ClipboardPanel?
     private(set) var model: ClipboardPanelModel?
     private var targetApp: NSRunningApplication?
-    private var statusTask: Task<Void, Never>?
+    private let notice = ClipboardNotice()
+
+    /// Recording state, owned by the feature (setting plus monitor).
+    var isPaused: () -> Bool = { false }
+    var setPaused: (Bool) -> Void = { _ in }
+    /// Shown after a pick without Accessibility, once the panel has closed. Replaced in tests.
+    var presentPasteHint: @MainActor () -> Void = {}
 
     init(context: AppContext, store: ClipboardStore, pasteboard: any PasteboardAccess,
          clear: @escaping () async -> Void = {}) {
@@ -53,6 +59,11 @@ private extension NSRect {
         self.store = store
         self.pasteboard = pasteboard
         self.clear = clear
+        presentPasteHint = { [weak self] in
+            guard let self else { return }
+            let permissions = self.context.permissions
+            self.notice.show(openSettings: { permissions.openSystemSettings(for: .accessibility) })
+        }
     }
 
     var isVisible: Bool { panel?.isVisible ?? false }
@@ -86,14 +97,13 @@ private extension NSRect {
     }
 
     func close() {
-        statusTask?.cancel()
-        statusTask = nil
         panel?.close()
     }
 
     /// Closes the panel and releases its SwiftUI tree.
     func tearDown() {
         close()
+        notice.hide()
         panel = nil
         model = nil
         targetApp = nil
@@ -105,6 +115,7 @@ private extension NSRect {
         model.linkIconsEnabled = { settings.get(ClipboardFeature.linkIconsKey) }
         model.excludedBundleIDs = { settings.get(ClipboardFeature.excludedBundleIDsKey) }
         model.onChoose = { [weak self] item, key in self?.choose(item, key: key) }
+        model.isPaused = isPaused()
         model.handlers = ClipboardPanelHandlers(
             close: { [weak self] in self?.close() },
             pasteText: { [weak self] text in self?.deliver(.text(text), copyOnly: false) },
@@ -131,7 +142,8 @@ private extension NSRect {
             openSettings: { [weak self] in
                 self?.close()
                 self?.context.navigator.openSettings(.clipboard)
-            })
+            },
+            setPaused: { [weak self] paused in self?.setPaused(paused) })
         return model
     }
 
@@ -184,13 +196,13 @@ private extension NSRect {
             model?.flash("That item could not be read.")
             return
         }
-        if plainOnly, let text = store.plainText(for: item) { content = .text(text) }
+        if plainOnly { content = store.plainText(for: item).map(PasteContent.text) ?? content.primary }
         deliver(content, copyOnly: key == .copyOnly, touching: item.id)
     }
 
     /// Writes once (marked as qalm's own write), then closes, then pastes into the target app
-    /// unless `copyOnly`. Without Accessibility the item stays on the pasteboard and the
-    /// action bar says so.
+    /// unless `copyOnly`. Without Accessibility the panel still closes at once (so ⌘V reaches
+    /// the user's app, not the search field) and a notice that never takes focus says what to do.
     private func deliver(_ content: PasteContent, copyOnly: Bool, touching id: UUID? = nil) {
         write(content)
         if let id { store.touch(id: id) }
@@ -199,7 +211,8 @@ private extension NSRect {
             return
         }
         guard context.permissions.status(.accessibility) == .granted else {
-            copiedWithoutPaste()
+            close()
+            presentPasteHint()
             return
         }
         let target = targetApp
@@ -221,17 +234,6 @@ private extension NSRect {
     private func write(_ content: PasteContent) {
         let count = pasteboard.write(content)
         context.pasteboardGuard.markOwnWrite(changeCount: count)
-    }
-
-    /// Without Accessibility qalm cannot press ⌘V: the item is on the pasteboard, say so.
-    private func copiedWithoutPaste() {
-        model?.status = "Copied. Press ⌘V to paste (auto-paste needs Accessibility)."
-        statusTask?.cancel()
-        statusTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(1800))
-            guard !Task.isCancelled else { return }
-            self?.close()
-        }
     }
 
     // MARK: Image actions
