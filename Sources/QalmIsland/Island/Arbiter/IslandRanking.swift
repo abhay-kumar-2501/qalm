@@ -29,7 +29,7 @@ struct IslandRank: Sendable, Equatable {
 }
 
 enum IslandRanking {
-    /// Rank given to badge-only activities and to a notice once its transient has run.
+    /// Rank given to badge-only activities and to an action-less notice once its transient has run.
     static let badgeOnlyRank = 12
     /// Rank of a notice's own transient: above every other transient.
     static let noticeRank = 0
@@ -143,8 +143,11 @@ enum IslandRanking {
             // Notices may be urgent (NoticeCenter passes the notice's urgency through).
             let cls: IslandClass = activity.urgency == .urgent ? .urgent
                 : (activity.lifetime == .ongoing ? .ongoing : .transient)
-            let rank = cls == .urgent ? 4 : (cls == .ongoing ? badgeOnlyRank : noticeRank)
-            return IslandRank(islandClass: cls, rank: rank, badgeOnly: cls == .ongoing, isNotice: true,
+            // A notice with buttons waits for an answer, so it stays primary (not a badge) until
+            // it is answered; one without any is only a badge once its transient has run.
+            let awaitsAnswer = cls == .ongoing && !activity.actions.isEmpty
+            let rank = cls == .urgent ? 4 : (cls == .ongoing ? (awaitsAnswer ? noticeRank : badgeOnlyRank) : noticeRank)
+            return IslandRank(islandClass: cls, rank: rank, badgeOnly: cls == .ongoing && !awaitsAnswer, isNotice: true,
                               isRateLimited: false, isPrivacy: false)
         }
         // Unknown ID: class by lifetime, never urgent (a feature cannot promote itself).

@@ -16,16 +16,18 @@ struct ReadoutOutput: Equatable, Sendable {
 /// Builds the readout string (spec 8.1). Pure: fields, descriptors, latest values, the compact
 /// flag and the ladder level go in; runs and the plain string come out.
 ///
-/// Every field's number is padded to a width derived from its descriptor, so the item keeps its
-/// width as values change. Known limits: SI-prefixed units (B/s, Hz) change length with the
-/// prefix, and a value wider than the descriptor's range overflows its padding.
+/// Every field's number is padded toward a width derived from its descriptor, by at most one
+/// figure space (more leaves uneven gaps between fields). Known limits: SI-prefixed units (B/s,
+/// Hz) change length with the prefix, and a value wider than the descriptor's range overflows
+/// its padding.
 enum ReadoutFormatter {
     /// Between two fields.
     static let separator = "  "
     /// Shown for a field that has no reading (or a non-numeric one).
     static let placeholder = "--"
     /// The bolt of the default power field while charging.
-    static let bolt = "⚡"
+    /// U+FE0E asks for the text form: without it the bolt draws as a color emoji in the menu bar.
+    static let bolt = "⚡\u{FE0E}"
 
     static func output(fields: [ReadoutPin],
                        descriptors: [MetricID: MetricDescriptor],
@@ -133,7 +135,7 @@ enum ReadoutFormatter {
         if let value {
             body = HUDFormat.value(value, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits, width: width)
         } else {
-            let pad = max(0, width - placeholder.count)
+            let pad = min(max(0, width - placeholder.count), HUDFormat.maxPadding)
             body = String(repeating: HUDFormat.figureSpace, count: pad) + placeholder
             if !descriptor.unit.symbol.isEmpty { body += HUDFormat.thinSpace + descriptor.unit.symbol }
         }

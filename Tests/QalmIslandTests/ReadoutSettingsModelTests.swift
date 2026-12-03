@@ -114,3 +114,15 @@ import Testing
         #expect(harness.navigator.settingsRequests.isEmpty)
     }
 }
+
+/// E#4 and the American spelling rule: the readout section's own copy.
+@Suite struct ReadoutSettingsCopyTests {
+    @Test func copyIsPlainAndAmerican() {
+        let all = [ReadoutSettingsCopy.header, ReadoutSettingsCopy.showToggle, ReadoutSettingsCopy.compactToggle,
+                   ReadoutSettingsCopy.colorToggle, ReadoutSettingsCopy.sensorsOff]
+        #expect(!all.joined(separator: " ").lowercased().contains("colour"))
+        #expect(ReadoutSettingsCopy.colorToggle.hasPrefix("Color by state"))
+        // The header is a normal sentence-case title; the old inner header was drawn lowercase.
+        #expect(ReadoutSettingsCopy.header == "Menu bar readout")
+    }
+}

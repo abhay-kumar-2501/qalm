@@ -263,9 +263,10 @@ import Testing
     @Test func hideWhileSharingReachesTheWindows() {
         let controller = h.makeController()
         controller.start()
-        #expect(surface.last?.hideWhileSharing == false)
-        h.settings.set(.islandHideWhileSharing, true)
+        // On by default: a notice must not show up in a screen share unless the user allows it.
         #expect(surface.last?.hideWhileSharing == true)
+        h.settings.set(.islandHideWhileSharing, false)
+        #expect(surface.last?.hideWhileSharing == false)
         controller.stop()
     }
 

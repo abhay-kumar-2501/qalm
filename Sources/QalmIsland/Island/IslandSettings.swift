@@ -51,8 +51,9 @@ extension SettingKey where Value == Bool {
     static var islandQuietInFocus: SettingKey<Bool> { SettingKey("island.quietInFocus", default: true) }
     /// `island.pillWhenIdle`, default off: the no-notch pill stays on screen while idle.
     static var islandPillWhenIdle: SettingKey<Bool> { SettingKey("island.pillWhenIdle", default: false) }
-    /// `island.hideWhileSharing`, default off: `sharingType = .none` on every Island window.
-    static var islandHideWhileSharing: SettingKey<Bool> { SettingKey("island.hideWhileSharing", default: false) }
+    /// `island.hideWhileSharing`, default on: `sharingType = .none` on every Island window, so a
+    /// notice or a calendar title never appears in a screen share or recording.
+    static var islandHideWhileSharing: SettingKey<Bool> { SettingKey("island.hideWhileSharing", default: true) }
 
     /// `island.kind.<kind>`, default on: the per-kind switch of Settings > Island (6.4 rule 11).
     static func islandKindEnabled(_ kind: ActivityKind) -> SettingKey<Bool> {

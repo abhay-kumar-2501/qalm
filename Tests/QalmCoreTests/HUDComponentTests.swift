@@ -21,10 +21,14 @@ import Testing
         #expect(HUDCoreBars.spokenValue([]) == "unknown")
     }
 
-    @Test func menuBarReadoutFontIsElevenPointMono() {
+    /// E#1: the readout matches the other status items: the system font at the menu bar's size,
+    /// regular weight, with fixed-width digits (not SF Mono medium at 11 pt).
+    @Test func menuBarReadoutFontIsTheMenuBarSystemFont() {
         let font = HUDFont.menuBarReadout
-        #expect(font.pointSize == 11)
-        #expect(font.fontDescriptor.symbolicTraits.contains(.monoSpace))
+        #expect(font.pointSize == NSFont.menuBarFont(ofSize: 0).pointSize)
+        let expected = NSFont.monospacedDigitSystemFont(ofSize: font.pointSize, weight: .regular)
+        #expect(font.fontName == expected.fontName)
+        #expect(!font.fontDescriptor.symbolicTraits.contains(.monoSpace))   // not a monospaced face
     }
 
     @Test func barGaugeLitSegments() {

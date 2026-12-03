@@ -112,7 +112,16 @@ import QalmCore
 
 @MainActor final class RecordingNotifier: IslandNotifying {
     private(set) var sent: [(title: String, body: String)] = []
-    func notify(title: String, body: String) { sent.append((title, body)) }
+    /// False plays "notifications are not authorized".
+    var isAuthorized = true
+    func deliver(title: String, body: String) async -> Bool {
+        guard isAuthorized else { return false }
+        sent.append((title, body))
+        return true
+    }
+    func notify(title: String, body: String) {
+        if isAuthorized { sent.append((title, body)) }
+    }
 }
 
 /// Everything an Island test needs: a fake context, clock, scheduler, system, windows and notifier.

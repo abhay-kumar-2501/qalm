@@ -1,6 +1,7 @@
 import Foundation
 import QalmCore
 import Testing
+import UserNotifications
 @testable import QalmIsland
 
 /// The feature's switches (6.6 item 13) and the Ambient verbs (10B.3).
@@ -56,7 +57,7 @@ import Testing
                                         context: VerbContext(initiator: .automation(ruleID: "r1")))
         #expect(outcome == .done(nil))
         let primary = feature.controller?.content.presentation.primary
-        #expect(primary?.id == "ambient.alert")
+        #expect(primary?.id.hasPrefix("ambient.alert.") == true)
         #expect(primary?.activity.subtitle == "Backup done")
         #expect(primary?.activity.lifetime == .transient(seconds: 8))
         #expect(h.surfaces.live[0].last?.mode.isExpanded == true)   // a notice opens the Island once
@@ -72,6 +73,48 @@ import Testing
         if case .done(let message) = outcome { #expect(message != nil) } else { Issue.record("\(outcome)") }
         #expect(h.notifier.sent.map(\.body) == ["Hi"])
         feature.stop()
+    }
+
+    /// D19: a fixed ID made every alert replace the one before it.
+    @Test func eachAmbientAlertHasItsOwnID() async {
+        let feature = h.makeFeature()
+        feature.start()
+        for text in ["First", "Second"] {
+            _ = await h.verbs.run("ambient.alert", ["text": .text(text)], context: VerbContext(initiator: .user))
+        }
+        let ids = h.activities.current.filter { $0.id.hasPrefix("ambient.alert") }.map(\.id)
+        #expect(Set(ids).count == 2)
+        #expect(h.activities.current.contains { $0.readout == .text("First") })
+        #expect(h.activities.current.contains { $0.readout == .text("Second") })
+        feature.stop()
+    }
+
+    /// D18: no mid-event permission prompt, and a failure is reported, not swallowed.
+    @Test func notificationsThatAreNotAuthorizedFail() async {
+        h.notifier.isAuthorized = false
+        let feature = h.makeFeature()
+        feature.start()
+        let notify = await h.verbs.run("ambient.notify", ["text": .text("Done")], context: VerbContext(initiator: .user))
+        #expect(notify == .failed(IslandAlerts.notificationsOffMessage))
+        #expect(h.notifier.sent.isEmpty)
+        feature.stop()
+    }
+
+    @Test func hiddenIslandAlertFailsWhenNotificationsAreNotAuthorized() async {
+        h.notifier.isAuthorized = false
+        h.settings.set(.islandVisible, false)
+        let feature = h.makeFeature()
+        feature.start()
+        let alert = await h.verbs.run("ambient.alert", ["text": .text("Hi")], context: VerbContext(initiator: .user))
+        #expect(alert == .failed(IslandAlerts.notificationsOffMessage))
+        feature.stop()
+    }
+
+    @Test func systemNotifierOnlyPostsWhenAuthorized() {
+        #expect(IslandSystemNotifier.allowsPosting(.authorized))
+        #expect(IslandSystemNotifier.allowsPosting(.provisional))
+        #expect(!IslandSystemNotifier.allowsPosting(.notDetermined))
+        #expect(!IslandSystemNotifier.allowsPosting(.denied))
     }
 
     @Test func ambientNotifyPostsANotification() async {
