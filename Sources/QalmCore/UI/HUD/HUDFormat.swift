@@ -78,6 +78,20 @@ public enum HUDFormat {
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 
+    /// A plain duration in words, for a time to full or remaining: "26 min", "1 h 5 min", "6 h".
+    /// Rounded to the nearest minute ("1 min" for 59 s, "0 min" for 0); "--" when not a duration.
+    public static func durationText(seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "--" }
+        // Clamped first: `Int(_:)` traps on a value out of range (a year is far beyond any battery).
+        let minutes = Int((min(seconds, 366 * 86_400) / 60).rounded())
+        guard minutes >= 60 else { return "\(minutes) min" }
+        let hours = minutes / 60, rest = minutes % 60
+        return rest == 0 ? "\(hours) h" : "\(hours) h \(rest) min"
+    }
+
+    /// What a time to full or remaining reads while macOS is still estimating it.
+    public static let estimatingText = "Estimating…"
+
     /// Island only (deprecated elsewhere: native surfaces draw sentence case as written).
     /// Label text as drawn: lowercase (render with `HUDFont.label` and `HUDFont.labelTracking`).
     /// Components that own their `Text` draw the original string with `.textCase(HUDFont.labelCase)`
