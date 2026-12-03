@@ -173,3 +173,63 @@ import UserNotifications
         #expect(h.settings.get(.islandKindEnabled(.brightness)) == false)
     }
 }
+
+/// D18 (review finding 3): permission is asked only for an action the user started, never from
+/// an automatic event; "not asked yet" and "turned off" read differently.
+@MainActor @Suite struct NotificationPermissionTests {
+    let notifier = RecordingNotifier()
+
+    func alerts() -> IslandAlerts {
+        IslandAlerts(activities: ActivityCenter(scheduler: ManualScheduler()), notifier: notifier, islandIsShowing: { false })
+    }
+
+    @Test func aUserActionAsksOnceAndThenPosts() async {
+        notifier.state = .notAsked
+        let failure = await alerts().post(title: "qalm", body: "Hi", initiator: .user)
+        #expect(failure == nil)
+        #expect(notifier.requests == 1)
+        #expect(notifier.sent.map(\.body) == ["Hi"])
+        _ = await alerts().post(title: "qalm", body: "Again", initiator: .user)
+        #expect(notifier.requests == 1)                          // never asked twice
+    }
+
+    @Test func anAutomaticRunNeverPromptsAndSaysWhy() async {
+        notifier.state = .notAsked
+        let failure = await alerts().post(title: "qalm", body: "Hi", initiator: .automation(ruleID: "r"))
+        #expect(failure == IslandAlerts.notificationsNotAskedMessage)
+        #expect(!(failure ?? "").contains("System Settings"))   // nothing to turn on there yet
+        #expect(notifier.requests == 0)
+        #expect(notifier.sent.isEmpty)
+    }
+
+    @Test func turnedOffPointsToSystemSettings() async {
+        notifier.state = .denied
+        let failure = await alerts().post(title: "qalm", body: "Hi", initiator: .user)
+        #expect(failure == IslandAlerts.notificationsOffMessage)
+        #expect(failure?.contains("System Settings > Notifications") == true)
+        #expect(notifier.requests == 0)                          // macOS would not ask again anyway
+        notifier.state = .notAsked
+        notifier.grantsOnRequest = false
+        #expect(await alerts().post(title: "qalm", body: "Hi", initiator: .user) == IslandAlerts.notificationsOffMessage)
+    }
+
+    @Test func systemStatusesMapToAccess() {
+        #expect(IslandSystemNotifier.access(for: .authorized) == .allowed)
+        #expect(IslandSystemNotifier.access(for: .notDetermined) == .notAsked)
+        #expect(IslandSystemNotifier.access(for: .denied) == .denied)
+    }
+}
+
+/// E#8 nit: the readout menu's shortcut comes from the current binding.
+@MainActor @Suite struct ReadoutMenuShortcutTests {
+    @Test func theShortcutFollowsTheBinding() {
+        let bound = HotkeyState.active(KeyCombo(keyCode: KeyCode.d, modifiers: [.control, .option]))
+        let shortcut = MenuBarReadoutController.menuShortcut(for: bound)
+        #expect(shortcut?.key == "d")
+        #expect(shortcut?.modifiers == [.control, .option])
+        #expect(MenuBarReadoutController.menuShortcut(for: .unbound) == nil)
+        let rebound = HotkeyState.active(KeyCombo(keyCode: KeyCode.t, modifiers: [.command, .shift]))
+        #expect(MenuBarReadoutController.menuShortcut(for: rebound)?.key == "t")
+        #expect(MenuBarReadoutController.menuShortcut(for: .active(KeyCombo(keyCode: KeyCode.space, modifiers: [.control]))) == nil)
+    }
+}

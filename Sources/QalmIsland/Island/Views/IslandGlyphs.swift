@@ -25,7 +25,7 @@ enum IslandStyle {
     }
 }
 
-/// An activity's SF Symbol, white unless its meaning has a colour, with a ring when it carries progress.
+/// An activity's SF Symbol, white unless its meaning has a color, with a ring when it carries progress.
 struct IslandSymbolView: View {
     let face: IslandFace
     var size: CGFloat = IslandConstants.wingFontSize
@@ -150,7 +150,7 @@ extension AnyTransition {
 
 extension View {
     /// The root environment of every Island surface: the HUD rendering state (Reduce Motion), and
-    /// a pinned dark colour scheme so it merges with the notch whatever the system appearance.
+    /// a pinned dark color scheme so it merges with the notch whatever the system appearance.
     func islandEnvironment(_ hud: HUDEnvironment) -> some View {
         hudEnvironment(hud).environment(\.colorScheme, .dark)
     }

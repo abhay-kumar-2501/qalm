@@ -71,33 +71,70 @@ enum MenuBarOccupancy {
     }
 }
 
+/// Whether a display's menu bar is on screen, and if not, why (round 2, A and the lead's ruling).
+enum MenuBarState: Sendable, Equatable {
+    case shown
+    /// Hidden by the "automatically hide the menu bar" setting on a normal desktop: live and
+    /// ongoing activities still show and hover works; only idle faces hide.
+    case autoHidden
+    /// A full-screen Space or a game covering the display: live activities only, never auto-open.
+    case fullScreen
+
+    var isHidden: Bool { self != .shown }
+}
+
 /// The one "menu bar hidden" signal per display (round 2, A), shared by the Island and the menu
 /// bar readout's ladder so both agree on full screen.
 ///
-/// The menu bar is hidden on a display (a full-screen Space, an auto-hidden bar, a game covering
-/// the screen) when no menu bar window (layer 24) and no status item (layer 25) is on screen
-/// along the display's top edge, or when the frontmost app covers the whole display. An empty
-/// window list (nothing could be read) never counts as hidden.
+/// The menu bar is hidden on a display when no menu bar window (layer 24) and no status item
+/// (layer 25) is on screen along the display's top edge, or when the frontmost app covers the
+/// whole display. An empty window list (nothing could be read) never counts as hidden. A hidden bar
+/// is "auto-hidden" when the user set it to hide and the frontmost app is not filling the display;
+/// otherwise it is full screen.
 enum MenuBarPresence {
     /// `CGWindowLevelForKey(.mainMenuWindow)`: the menu bar itself.
     static let menuBarLayer = 24
 
-    static func isHidden(windows: [IslandWindowInfo], displayCG: CGRect, frontmostPID: Int32?) -> Bool {
-        guard !windows.isEmpty else { return false }
-        if MenuBarOccupancy.coversDisplay(windows, frontmostPID: frontmostPID, displayCG: displayCG) { return true }
+    static func state(windows: [IslandWindowInfo], displayCG: CGRect, frontmostPID: Int32?,
+                      autoHides: Bool) -> MenuBarState {
+        guard !windows.isEmpty else { return .shown }
+        if MenuBarOccupancy.coversDisplay(windows, frontmostPID: frontmostPID, displayCG: displayCG) { return .fullScreen }
         let topEdge = CGRect(x: displayCG.minX, y: displayCG.minY, width: displayCG.width, height: 2)
         let barShown = windows.contains { window in
             (window.layer == menuBarLayer || window.layer == MenuBarOccupancy.statusItemLayer)
                 && !window.bounds.isEmpty && window.bounds.intersects(topEdge)
         }
-        return !barShown
+        if barShown { return .shown }
+        if autoHides, !frontmostFills(windows, frontmostPID: frontmostPID, displayCG: displayCG) { return .autoHidden }
+        return .fullScreen
+    }
+
+    static func isHidden(windows: [IslandWindowInfo], displayCG: CGRect, frontmostPID: Int32?) -> Bool {
+        state(windows: windows, displayCG: displayCG, frontmostPID: frontmostPID, autoHides: false).isHidden
+    }
+
+    /// The frontmost app has a window spanning the display's width and (but for a notch band at
+    /// most) its height: what a full-screen app looks like on the notch display.
+    static func frontmostFills(_ windows: [IslandWindowInfo], frontmostPID: Int32?, displayCG: CGRect) -> Bool {
+        guard let pid = frontmostPID else { return false }
+        return windows.contains { window in
+            window.layer == 0 && window.ownerPID == pid
+                && window.bounds.minX <= displayCG.minX + 0.5 && window.bounds.maxX >= displayCG.maxX - 0.5
+                && window.bounds.maxY >= displayCG.maxY - 0.5 && window.bounds.height >= displayCG.height - 40
+        }
+    }
+
+    /// "Automatically hide and show the menu bar: Always" (the global `_HIHideMenuBar` default),
+    /// read only.
+    static func userAutoHidesMenuBar() -> Bool {
+        UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)?["_HIHideMenuBar"] as? Bool ?? false
     }
 }
 
 /// Reads the shared signal live (`CGWindowListCopyWindowInfo`, one read per call). Called only
 /// on events (a visibility check, a Space change); nothing polls.
 @MainActor protocol MenuBarPresenceReading: AnyObject {
-    /// Whether the menu bar is hidden on the display whose AppKit frame is `displayFrame`.
+    /// Whether the menu bar is hidden (for any reason) on the display whose AppKit frame is `displayFrame`.
     func isMenuBarHidden(displayFrame: CGRect) -> Bool
 }
 
@@ -106,7 +143,8 @@ enum MenuBarPresence {
 
     func isMenuBarHidden(displayFrame: CGRect) -> Bool {
         let displayCG = MenuBarOccupancy.cgRect(fromAppKit: displayFrame, primaryHeight: system.primaryScreenHeight)
-        return MenuBarPresence.isHidden(windows: system.windowList(), displayCG: displayCG, frontmostPID: system.frontmostPID)
+        return MenuBarPresence.state(windows: system.windowList(), displayCG: displayCG, frontmostPID: system.frontmostPID,
+                                     autoHides: system.menuBarAutoHides).isHidden
     }
 }
 
@@ -165,10 +203,10 @@ struct IslandWings: Sendable, Equatable {
 /// bar readout or a pinned metric), which stays closed and shows in the expanded Island instead.
 enum IslandPlanner {
     /// A wing's width for `content` points of content: plus padding, whole points, at least the
-    /// minimum wing, at most the maximum.
+    /// minimum wing. Never capped here: a wing wider than `maximumWing` is not a candidate at all,
+    /// so content is never clipped by a wing that only looked as if it fit.
     static func wing(_ content: CGFloat) -> CGFloat {
-        let wanted = (content + 2 * IslandConstants.wingPadding).rounded(.up)
-        return min(max(wanted, IslandConstants.minimumWing), IslandConstants.maximumWing)
+        max((content + 2 * IslandConstants.wingPadding).rounded(.up), IslandConstants.minimumWing)
     }
 
     /// Free room one side of the notch: `span − 8`. An unknown span counts as 44 pt: room for a
@@ -184,7 +222,8 @@ enum IslandPlanner {
         let rightRoom = available(rightSpan)
         let strip = content.bar ? IslandConstants.barStrip : 0
         func fits(_ left: CGFloat, _ right: CGFloat) -> Bool {
-            left + ear <= leftRoom && right + ear <= rightRoom
+            left <= IslandConstants.maximumWing && right <= IslandConstants.maximumWing
+                && left + ear <= leftRoom && right + ear <= rightRoom
         }
         let gap = IslandConstants.symbolGap
         var candidates: [IslandWings] = []

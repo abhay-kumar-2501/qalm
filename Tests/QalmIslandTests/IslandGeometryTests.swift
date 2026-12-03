@@ -122,7 +122,8 @@ let everyMode: [IslandMode] = [
     /// B6: the expanded outline keeps to the notch inside the band and widens below it.
     @Test func expandedOutlineIsNarrowInTheBand() {
         let rect = CGRect(x: 0, y: 0, width: 419, height: 160)
-        let path = IslandShape(topRadius: 12, bottomRadius: 22, concaveTop: true, neckWidth: 203, neckHeight: 33)
+        let path = IslandShape(topRadius: 12, bottomRadius: 22, concaveTop: true, neckMinX: 108, neckWidth: 203,
+                               neckHeight: 33)
             .path(in: rect)
         #expect(path.contains(CGPoint(x: 209, y: 5)))          // the neck, under the notch
         #expect(!path.contains(CGPoint(x: 30, y: 10)))         // the band beside the notch stays clear
@@ -133,6 +134,55 @@ let everyMode: [IslandMode] = [
         let plain = IslandShape(topRadius: 12, bottomRadius: 22, concaveTop: true, neckWidth: 419, neckHeight: 160)
             .path(in: rect)
         #expect(plain.contains(CGPoint(x: 30, y: 20)))
+        #expect(plain.boundingRect == IslandShape(topRadius: 12, bottomRadius: 22, concaveTop: true).path(in: rect).boundingRect)
+    }
+
+    /// Nit: the shoulders melt away as the neck widens instead of popping at the end of a close:
+    /// a neck one point in from the edge is within a point of the plain outline everywhere.
+    @Test func theNeckMeltsIntoThePlainOutlineContinuously() {
+        let rect = CGRect(x: 0, y: 0, width: 300, height: 120)
+        let plain = IslandShape(topRadius: 12, bottomRadius: 22, concaveTop: true).path(in: rect)
+        let almost = IslandShape(topRadius: 12, bottomRadius: 22, concaveTop: true, neckMinX: 0.5, neckWidth: 299,
+                                 neckHeight: 33).path(in: rect)
+        var y: CGFloat = 1
+        while y < 119 {
+            var x: CGFloat = 1
+            while x < 299 {
+                let p = CGPoint(x: x, y: y)
+                if plain.contains(p) != almost.contains(p) {
+                    // Only points right at an edge may differ.
+                    let near = [CGPoint(x: x - 1.5, y: y), CGPoint(x: x + 1.5, y: y), CGPoint(x: x, y: y - 1.5),
+                                CGPoint(x: x, y: y + 1.5)].contains { plain.contains($0) != plain.contains(p) }
+                    #expect(near, "\(p)")
+                }
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    /// B6 and the hover-loop fix: inside the band the open shape covers the wings it opened from
+    /// (so a pointer resting on a wing stays inside), and nothing else of the band.
+    @Test func theOpenNeckKeepsTheWingsItOpenedFrom() throws {
+        let geometry = IslandGeometry(screen: defaultBuiltIn)
+        let notch = try #require(geometry.notch)
+        let wings = IslandMode.wings(IslandWings(left: 28, right: 73, strip: 0))
+        let collapsed = geometry.rect(for: wings)
+        let open = IslandMode.expanded(height: 160, neck: IslandNeck(left: notch.minX - collapsed.minX,
+                                                                     right: collapsed.maxX - notch.maxX))
+        let neck = try #require(geometry.expandedNeck(open))
+        #expect(neck.minX == collapsed.minX && neck.maxX == collapsed.maxX)
+        // A pointer resting on the right wing, near its outer edge, is still inside once open.
+        let resting = CGPoint(x: collapsed.maxX - 3, y: notch.midY)
+        #expect(geometry.visibleRects(for: open).contains { $0.contains(resting) })
+        #expect(geometry.acceptsMouse(resting, mode: open))
+        // The band beyond the wings is not the Island's: clicks there reach the menu bar.
+        let beside = CGPoint(x: collapsed.maxX + 20, y: notch.midY)
+        #expect(!geometry.acceptsMouse(beside, mode: open))
+        #expect(geometry.acceptsMouse(CGPoint(x: collapsed.maxX + 20, y: geometry.bandBottom - 20), mode: open))
+        // Opened from the bare notch: the neck is the notch and its ears.
+        let plainNeck = try #require(geometry.expandedNeck(.expanded(height: 160)))
+        #expect(plainNeck.width == notch.width + 2 * IslandConstants.openTopRadius)
     }
 
     /// For every point of a 1 pt grid across the menu bar band, `acceptsMouse` is true only inside
@@ -149,7 +199,9 @@ let everyMode: [IslandMode] = [
                 while x <= geometry.frame.maxX {
                     let point = CGPoint(x: x, y: y)
                     let accepts = geometry.acceptsMouse(point, mode: mode)
-                    let expected = mode.isClosed ? notch.contains(point) : shape.contains(point)
+                    // Expanded: only its neck inside the band (B6); clicks beside it go to the menu bar.
+                    let expected = mode.isClosed ? notch.contains(point)
+                        : geometry.visibleRects(for: mode).contains { $0.contains(point) }
                     #expect(accepts == expected, "\(mode) at \(point)")
                     if accepts != expected { return }
                     x += 1
@@ -251,5 +303,23 @@ let everyMode: [IslandMode] = [
         // Lid closed: only the external display, which gets the pill.
         #expect(IslandDisplaySelection.select(.notch, screens: [external]).map(\.id) == [7])
         #expect(IslandDisplaySelection.select(.notch, screens: []).isEmpty)
+    }
+}
+
+/// The live panel's root view: the tracked and clickable region follows the drawn shape (B6 and
+/// the hover-loop fix), so clicks beside the neck are not taken.
+@MainActor @Suite struct IslandRootViewTests {
+    @Test func trackingAndHitTestingFollowTheNeckAndBody() {
+        let root = IslandRootView(frame: CGRect(x: 0, y: 0, width: 419, height: 174))
+        root.shapeSize = CGSize(width: 419, height: 160)
+        root.neck = CGRect(x: 85, y: 0, width: 294, height: 33)             // the wings it opened from
+        let rects = root.trackedRects
+        #expect(rects.count == 2)
+        let top: CGFloat = 174                                             // AppKit y: origin bottom-left
+        #expect(rects.contains { $0.contains(CGPoint(x: 370, y: top - 10)) })    // on the right wing
+        #expect(!rects.contains { $0.contains(CGPoint(x: 400, y: top - 10)) })   // the band beside it
+        #expect(rects.contains { $0.contains(CGPoint(x: 400, y: top - 80)) })    // the body below the band
+        #expect(root.hitTest(CGPoint(x: 400, y: top - 10)) == nil)               // goes through to the menu bar
+        #expect(!rects.contains { $0.contains(CGPoint(x: 200, y: 5)) })          // the shadow room under it
     }
 }

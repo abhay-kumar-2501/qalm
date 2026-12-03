@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The battery as the Island draws it: everything comes from read-only sensor metrics and the
 /// system's power state (`PowerStateProviding`: AC or battery, Low Power Mode). Pure, so the
-/// colour priority and the fill are unit-tested.
+/// color priority and the fill are unit-tested.
 struct IslandBatteryState: Sendable, Equatable {
     /// 0...100, nil while unknown.
     var percent: Double?

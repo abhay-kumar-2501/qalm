@@ -202,7 +202,7 @@ import Testing
         controller.start()
         h.activities.post(notice())
         let surface = h.surfaces.live[0]
-        guard case .expanded(let height) = try #require(surface.last).mode else {
+        guard case .expanded(let height, _) = try #require(surface.last).mode else {
             Issue.record("the notice should open the Island")
             return
         }

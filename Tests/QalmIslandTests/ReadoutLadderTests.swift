@@ -12,9 +12,9 @@ import Testing
                                   menuBarHeight: 32)
 
     private func state(_ frame: CGRect, exists: Bool = true, occluded: Bool = false, notch: NotchInfo? = nil,
-                       screen: CGRect? = nil, barHidden: Bool = false) -> ReadoutVisibility.State {
+                       menuBarScreen: CGRect? = nil, barHidden: Bool = false) -> ReadoutVisibility.State {
         ReadoutVisibility.state(windowExists: exists, occlusionVisible: !occluded, frame: frame, notch: notch,
-                                screenFrame: screen, menuBarHidden: barHidden)
+                                menuBarScreen: menuBarScreen, menuBarHidden: barHidden)
     }
 
     @Test func fittingItemIsVisible() {
@@ -41,8 +41,26 @@ import Testing
         #expect(state(right, exists: false, notch: notch) == .crowded)
         #expect(state(CGRect(x: 700, y: 923, width: 100, height: 33), notch: notch) == .crowded)   // under the notch
         let screen = CGRect(x: 0, y: 0, width: 1920, height: 1080)
-        #expect(state(CGRect(x: -400, y: 1055, width: 500, height: 25), screen: screen) == .crowded)   // off the display
-        #expect(state(CGRect(x: 1500, y: 1055, width: 100, height: 25), screen: screen) == .visible)
+        #expect(state(CGRect(x: -400, y: 1055, width: 500, height: 25), menuBarScreen: screen) == .crowded)   // off the display
+        #expect(state(CGRect(x: 1500, y: 1055, width: 100, height: 25), menuBarScreen: screen) == .visible)
+    }
+
+    /// Review finding 4: the displaced-frame test runs first, against the menu bar's display. With
+    /// the bar set to hide always, every reading is occluded, and before this a crowded-out item
+    /// read as a hidden bar, so the ladder froze and never stepped down.
+    @Test func crowdingIsSeenEvenWhileTheBarAutoHides() {
+        let builtIn = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        #expect(state(CGRect(x: -715, y: 923, width: 1716, height: 33), occluded: true, notch: notch,
+                      menuBarScreen: builtIn, barHidden: true) == .crowded)
+        #expect(state(CGRect(x: 900, y: 923, width: 100, height: 33), occluded: true, notch: notch,
+                      menuBarScreen: builtIn, barHidden: true) == .barHidden)
+    }
+
+    /// An external display to the left: an item macOS pushed onto it is crowded out of the
+    /// built-in menu bar, even though it sits on a screen and is not occluded.
+    @Test func anItemOnAnotherDisplayIsCrowded() {
+        let builtIn = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        #expect(state(CGRect(x: -300, y: 1055, width: 120, height: 25), notch: notch, menuBarScreen: builtIn) == .crowded)
     }
 
     @Test func notchEdgeIsInclusiveOfTheRightEdge() {
@@ -179,7 +197,8 @@ import Testing
         // Entering full screen: two misread checks step it down before the bar is seen hidden.
         ladder.observe(hidden: true, now: at(0))            // compact
         ladder.observe(hidden: true, now: at(1))            // dropped(1)
-        #expect(ladder.freeze(now: at(2)))                  // straight back to full
+        let restored = ladder.freeze(now: at(2))
+        #expect(restored)                                   // straight back to full
         #expect(ladder.level == .full)
         #expect(ladder.isFrozen)
         // Frozen: nothing steps it, and nothing is waiting.
@@ -199,7 +218,8 @@ import Testing
     @Test func realCrowdingLongBeforeTheBarHidIsKept() {
         var ladder = ReadoutLadder(fieldCount: 2)
         for i in 0..<4 { ladder.observe(hidden: true, now: at(Double(i))) }   // island
-        #expect(!ladder.freeze(now: at(60)))                // a minute later: genuine crowding stays
+        let undone = ladder.freeze(now: at(60))
+        #expect(!undone)                                    // a minute later: genuine crowding stays
         #expect(ladder.level == .island)
         ladder.thaw(now: at(120))
         #expect(ladder.level == .island)
@@ -238,7 +258,7 @@ import Testing
         let notice = MenuBarReadoutController.fullNotice { chosen.count += 1 }
         #expect(notice.id == "readout.full")
         #expect(notice.title == "Menu bar full")
-        #expect(notice.actions.map(\.title) == ["Choose fields…", "OK"])
+        #expect(notice.actions.map(\.title) == ["Choose Fields…", "OK"])
         #expect(notice.actions.first?.role == .primary)
         #expect(notice.actions.last?.role == .cancel)
         notice.actions.first?.run()

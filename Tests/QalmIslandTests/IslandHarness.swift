@@ -32,6 +32,7 @@ import QalmCore
     var primaryScreenHeight: CGFloat = 956
     var windows: [IslandWindowInfo] = []
     var frontmostPID: Int32? = 77
+    var menuBarAutoHides = false
     var menuEdge: IslandMenuEdge?
     private(set) var menuReads = 0
     private var handlers: [Int: @MainActor (IslandSystemEvent) -> Void] = [:]
@@ -112,8 +113,21 @@ import QalmCore
 
 @MainActor final class RecordingNotifier: IslandNotifying {
     private(set) var sent: [(title: String, body: String)] = []
-    /// False plays "notifications are not authorized".
-    var isAuthorized = true
+    /// What macOS would say now. `isAuthorized = false` plays "the user turned them off".
+    var state: IslandNotificationAccess = .allowed
+    /// The answer to the permission prompt, and how often it was shown.
+    var grantsOnRequest = true
+    private(set) var requests = 0
+    var isAuthorized: Bool {
+        get { state == .allowed }
+        set { state = newValue ? .allowed : .denied }
+    }
+    func access() async -> IslandNotificationAccess { state }
+    func requestAccess() async -> Bool {
+        requests += 1
+        state = grantsOnRequest ? .allowed : .denied
+        return grantsOnRequest
+    }
     func deliver(title: String, body: String) async -> Bool {
         guard isAuthorized else { return false }
         sent.append((title, body))

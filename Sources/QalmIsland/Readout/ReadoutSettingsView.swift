@@ -90,8 +90,8 @@ enum ReadoutSettingsCopy {
 }
 
 /// The readout controls: on/off, the ordered field list with formats, Compact and color by state.
-/// A native `Section` for the Settings form: plain `Toggle`, `Picker`, `Button` and
-/// `LabeledContent`, no custom chrome.
+/// The rows of a native Settings section (the caller supplies the section and its header): plain
+/// `Toggle`, `Picker`, `Button` and `LabeledContent`, no custom chrome.
 struct ReadoutSettingsSection: View {
     @State private var model: ReadoutSettingsModel
 
@@ -100,7 +100,9 @@ struct ReadoutSettingsSection: View {
     }
 
     var body: some View {
-        Section(ReadoutSettingsCopy.header) {
+        // Rows only: Settings > Island already puts them in its "Menu bar readout" section, so a
+        // Section here would draw that header twice.
+        Group {
             Toggle(ReadoutSettingsCopy.showToggle, isOn: Binding(get: { model.enabled }, set: { model.setEnabled($0) }))
 
             if model.sensorsOff {

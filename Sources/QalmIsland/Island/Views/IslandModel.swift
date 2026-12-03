@@ -3,7 +3,7 @@ import Foundation
 import Observation
 import QalmCore
 
-/// A pinned metric shown while nothing else is happening: its compact text and the state that colours it.
+/// A pinned metric shown while nothing else is happening: its compact text and the state that colors it.
 struct IslandMetricGlyph: Sendable, Equatable {
     var text: String
     var state: MetricState
@@ -17,7 +17,7 @@ struct IslandQuickAction: Identifiable {
     let run: @MainActor () -> Void
 }
 
-/// The colour role of a symbol: white unless it carries a meaning macOS also gives it.
+/// The color role of a symbol: white unless it carries a meaning macOS also gives it.
 enum IslandTone: Sendable, Equatable {
     case plain, caution, warning, camera
 
@@ -182,8 +182,9 @@ struct IslandTrayRow: Identifiable {
     var battery = IslandBatteryState()
     var quickActions: [IslandQuickAction] = []
     var rendering: HUDRendering = .standard
-    /// Runs after any action in the expanded Island: the controller collapses it (B9).
-    @ObservationIgnored var onActionRun: (@MainActor () -> Void)?
+    /// Runs after any action in the expanded Island: the controller collapses it (B9), and ends
+    /// the notice whose action it was (its id; nil for anything else).
+    @ObservationIgnored var onActionRun: (@MainActor (_ notice: String?) -> Void)?
 
     /// The face the closed Island shows beside the notch: `wingFace`, its text cut short for a wing.
     var collapsedFace: IslandFace? { wingFace?.compactForWings() }
@@ -246,13 +247,13 @@ struct IslandTrayRow: Identifiable {
     /// notice center. Every action collapses the Island after it runs (B9).
     var actions: [IslandQuickAction] {
         let primary = presentation.primary
-        let own = (primary?.activity.actions ?? []).map(wrap)
+        let own = primary.map { entry in entry.activity.actions.map { wrap($0, of: entry) } } ?? []
         if !own.isEmpty { return Array(own.prefix(IslandConstants.maxActions)) }
         if let primary, primary.rank.isNotice || primary.activity.kind == .notice { return [] }
         return Array(quickActions.prefix(IslandConstants.maxActions)).map { action in
             IslandQuickAction(id: action.id, title: action.title, symbol: action.symbol) { [weak self] in
                 action.run()
-                self?.onActionRun?()
+                self?.onActionRun?(nil)
             }
         }
     }
@@ -262,15 +263,16 @@ struct IslandTrayRow: Identifiable {
     var trayRows: [IslandTrayRow] {
         presentation.trayRows.prefix(IslandConstants.maxTrayRows).map { entry in
             IslandTrayRow(id: entry.id, face: IslandFace(entry.activity),
-                          actions: Array(entry.activity.actions.prefix(2)).map(wrap))
+                          actions: Array(entry.activity.actions.prefix(2)).map { wrap($0, of: entry) })
         }
     }
 
-    private func wrap(_ action: ActivityAction) -> IslandQuickAction {
-        IslandQuickAction(id: action.id, title: action.title, symbol: action.symbol.isEmpty ? "circle" : action.symbol) {
+    private func wrap(_ action: ActivityAction, of entry: IslandEntry) -> IslandQuickAction {
+        let notice = entry.rank.isNotice || entry.activity.kind == .notice ? entry.id : nil
+        return IslandQuickAction(id: action.id, title: action.title, symbol: action.symbol.isEmpty ? "circle" : action.symbol) {
             [weak self] in
             action.run()
-            self?.onActionRun?()
+            self?.onActionRun?(notice)
         }
     }
 }

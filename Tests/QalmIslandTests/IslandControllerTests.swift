@@ -64,7 +64,7 @@ import Testing
         #expect(frame.contains(shape))
         // B6: inside the menu bar band only the notch and its ears; wider only below the band.
         let neck = try #require(surface.display.geometry.shape(for: state.mode).neck)
-        #expect(neck.width == notch.width + 2 * IslandConstants.openTopRadius)
+        #expect(neck.width == notch.width + 2 * IslandConstants.openTopRadius)   // opened from the bare notch
         #expect(neck.height == 33)
         let visible = surface.display.geometry.visibleRects(for: state.mode)
         let band = surface.display.geometry.band
@@ -338,10 +338,11 @@ import Testing
     @Test func hideWhileSharingReachesTheWindows() {
         let controller = h.makeController()
         controller.start()
-        // On by default: a notice must not show up in a screen share unless the user allows it.
-        #expect(surface.last?.hideWhileSharing == true)
-        h.settings.set(.islandHideWhileSharing, false)
+        // Off by default: ScreenCaptureKit on macOS 15+ is reported to ignore `sharingType = .none`,
+        // so qalm does not imply a guarantee it cannot keep.
         #expect(surface.last?.hideWhileSharing == false)
+        h.settings.set(.islandHideWhileSharing, true)
+        #expect(surface.last?.hideWhileSharing == true)
         controller.stop()
     }
 
@@ -472,7 +473,7 @@ import Testing
         #expect(rows.count <= IslandConstants.maxTrayRows)
         #expect(!rows.contains { $0.id == controller.content.presentation.primary?.id })
         #expect(rows.first { $0.id == "control.keepAwake" }?.actions.map(\.title) == ["Stop"])
-        guard case .expanded(let height) = surface.last?.mode ?? .closed else {
+        guard case .expanded(let height, _) = surface.last?.mode ?? .closed else {
             Issue.record("expected expanded")
             return
         }
@@ -506,6 +507,152 @@ import Testing
         let face = controller.content.expandedFace
         #expect(face?.title == "Battery")
         #expect(face?.value == .text("64%"))
+        controller.stop()
+    }
+
+    // MARK: Review round (lead's findings)
+
+    /// Finding 2: hovering a wing opened the Island into a shape whose band part was only the
+    /// notch, so the resting pointer was outside it: closed after 0.35 s, the wings came back
+    /// under the pointer, and it opened again (a ~0.6 s flicker loop).
+    @Test func aPointerRestingOnAWingStaysInsideAfterTheIslandOpens() throws {
+        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.addStatusItem(x: 1150)
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
+        let wings = surface.display.mode
+        guard case .wings = wings else {
+            Issue.record("expected wings, got \(wings)")
+            return
+        }
+        let collapsed = surface.display.geometry.rect(for: wings)
+        let resting = CGPoint(x: collapsed.maxX - 4, y: notch.midY)      // on the value, near the outer edge
+        surface.events.entered()
+        h.scheduler.advance(by: IslandConstants.hoverDwell)
+        let open = try #require(surface.last?.mode)
+        #expect(open.isExpanded)
+        // Settle the real pointer position against what is now drawn: still inside, no exit.
+        #expect(surface.display.geometry.visibleRects(for: open).contains { $0.contains(resting) })
+        #expect(surface.display.geometry.acceptsMouse(resting, mode: open))
+        controller.stop()
+    }
+
+    /// Finding 5: an auto-hidden menu bar on a normal desktop is not full screen. Ongoing
+    /// activities still show and hover works; only idle faces hide.
+    @Test func anAutoHiddenBarStillShowsOngoingActivitiesAndHover() {
+        h.system.menuBarAutoHides = true
+        h.system.windows = [IslandWindowInfo(number: 40, layer: 0, bounds: CGRect(x: 100, y: 80, width: 900, height: 600),
+                                             ownerPID: 77, ownerName: "Notes")]
+        let controller = h.makeController()
+        controller.start()
+        controller.fallbackText = "21.6W 41°C 82%"
+        #expect(surface.last?.visible == false)                  // an idle face hides with the bar
+        h.activities.post(islandActivity("control.keepAwake", .keepAwake, .ongoing, readout: .text("Awake")))
+        #expect(surface.last?.visible == true)                   // keep awake is not live, but shows here
+        surface.events.entered()
+        h.scheduler.advance(by: IslandConstants.hoverDwell)
+        #expect(surface.last?.mode.isExpanded == true)           // hover works
+        controller.stop()
+    }
+
+    @Test func aFullScreenSpaceStillHidesOngoingActivities() {
+        h.system.menuBarAutoHides = true
+        // The frontmost app fills the display under the notch band: full screen, not auto-hide.
+        h.system.windows = [IslandWindowInfo(number: 41, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 923),
+                                             ownerPID: 77, ownerName: "Keynote")]
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(islandActivity("control.keepAwake", .keepAwake, .ongoing, readout: .text("Awake")))
+        #expect(surface.last?.visible == false)
+        controller.stop()
+    }
+
+    /// Finding 6: the window list read at a Space change can catch the full-screen animation
+    /// half way; one more read 0.5 s later settles it. One one-shot, cancelled by the next event.
+    @Test func aSpaceChangeReadsTheWindowListOnceMoreWhenTheAnimationSettles() {
+        h.system.addStatusItem(x: 1150)
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(islandActivity("claude.streaming", .claude, .ongoing))
+        #expect(surface.last?.visible == true)
+        h.system.send(.spaceChanged)                             // still mid-animation: the bar is there
+        #expect(controller.diagnostics.oneShotsPending == 1)
+        h.system.windows = [IslandWindowInfo(number: 42, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 923),
+                                             ownerPID: 77, ownerName: "Keynote")]
+        h.scheduler.advance(by: 0.49)
+        #expect(surface.last?.visible == true)
+        h.scheduler.advance(by: 0.01)
+        #expect(surface.last?.visible == false)                  // now seen as full screen
+        #expect(controller.diagnostics.oneShotsPending == 0)     // and nothing repeats
+        // A newer event cancels a pending re-read.
+        h.system.send(.spaceChanged)
+        h.system.send(.appsChanged)
+        #expect(controller.diagnostics.oneShotsPending == 0)
+        controller.stop()
+    }
+
+    /// Nit: answering a notice (Dismiss) after the bus already let it go left it in the wings
+    /// until its echo ran out; the Island now ends it at once.
+    @Test func answeringANoticeEndsItOnTheIslandAtOnce() throws {
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Activity(id: "notice.saved", kind: .notice, lifetime: .ongoing,
+                                   glyph: ActivityGlyph(symbol: "checkmark"), readout: .none, title: "Saved",
+                                   subtitle: "Saved", actions: [ActivityAction(id: "d", title: "Dismiss", symbol: "") {}]))
+        #expect(controller.content.presentation.primary?.id == "notice.saved")
+        let dismiss = try #require(controller.content.actions.first)
+        dismiss.run()                                            // the bus is not told (as after expiry)
+        #expect(controller.content.presentation.primary?.id != "notice.saved")
+        #expect(surface.last?.mode.isExpanded == false)
+        controller.stop()
+    }
+
+    /// Nit: a new visible frame (Dock shown, bar auto-hidden) updates the geometry in place: no
+    /// teardown, no flicker.
+    @Test func aVisibleFrameChangeDoesNotRebuildTheIsland() {
+        let controller = h.makeController()
+        controller.start()
+        let first = surface
+        var screen = defaultBuiltIn
+        screen.visibleFrame = CGRect(x: 0, y: 80, width: 1470, height: 843)   // the Dock came up
+        h.system.screens = [screen]
+        h.system.send(.screensChanged)
+        h.system.send(.appActivated)
+        #expect(h.surfaces.made.count == 1)
+        #expect(!first.tornDown)
+        #expect(first.display.screen.visibleFrame == screen.visibleFrame)
+        controller.stop()
+    }
+
+    /// B7: the pill on a display without a notch shows live activities, not the idle readout.
+    @Test func thePillLeavesOutTheIdleReadout() {
+        h.system.screens = [plainScreen(CGRect(x: 0, y: 0, width: 1920, height: 1080), id: 7, isMain: true)]
+        let controller = h.makeController()
+        controller.start()
+        controller.fallbackText = "21.6W 41°C 82%"
+        #expect(surface.last?.mode == .closed)
+        #expect(surface.last?.shown == false)
+        h.activities.post(islandActivity("audio.volume", .audio, .transient(seconds: 1.5), readout: .level(0.5)))
+        #expect(surface.last?.shown == true)
+        controller.stop()
+    }
+
+    /// Nit: when something else is primary, the readout that moved to the Island is still in
+    /// the expanded view.
+    @Test func theMovedReadoutShowsWhenExpandedWhateverIsPrimary() throws {
+        let controller = h.makeController()
+        controller.start()
+        controller.fallbackText = "21.6W 41°C 82%"
+        h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
+        surface.events.clicked()
+        #expect(controller.content.idleReadout == "21.6W 41°C 82%")
+        guard case .expanded(let height, _) = try #require(surface.last).mode else {
+            Issue.record("expected expanded")
+            return
+        }
+        let without = IslandGeometry.expandedHeight(notchHeight: 33, subtitle: false, bar: false, actions: true)
+        #expect(height > without)                                // room for the readout line
         controller.stop()
     }
 }

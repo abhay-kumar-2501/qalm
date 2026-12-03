@@ -59,7 +59,11 @@ import Testing
         #expect(IslandPlanner.wing(40) == 52)                       // 40 pt + 2 × 6 pt padding
         #expect(IslandPlanner.wing(18) == 30)
         #expect(IslandPlanner.wing(0) == IslandConstants.minimumWing)
-        #expect(IslandPlanner.wing(400) == IslandConstants.maximumWing)
+        #expect(IslandPlanner.wing(400) == 412)                     // never capped here...
+        // ...instead a wing wider than the maximum is never chosen, so text is never clipped.
+        let tooWide = IslandWingContent(left: 16, right: 150, bar: false)
+        #expect(IslandPlanner.collapsedMode(tooWide, leftSpan: 400, rightSpan: 400)
+                == .wings(IslandWings(left: 28, right: 0, strip: 0, layout: .symbol(onLeft: true))))
     }
 
     @Test func equalWingsWhileBothSidesHaveRoomThenUnequalThenTheStripUnderTheNotch() {
@@ -78,8 +82,12 @@ import Testing
     }
 
     /// Round 2 H, the user's screenshot: keep awake on, the app's menus end far left of the notch
-    /// (or cannot be read), the first status item 120 pt right of it. Before, the unknown left span
-    /// counted as 44 pt and both wings had to hold the text: a black tab hung under the notch.
+    /// ("Help", left span about 500), the first status item 120 pt right of it. Both cases fail on
+    /// the old code: the face read "AWAKE" in capitals; and with the left span unread (no
+    /// Accessibility, as after a reinstall resets the grant) the old planner counted it as 44 pt,
+    /// required both equal wings to hold the text (64 pt > 36) and hung a black tab under the
+    /// notch. With both spans read, the old planner's equal 57 pt wings did fit (64 ≤ 112), so the
+    /// tab on the user's Mac points to the unread left span.
     @MainActor @Test func keepAwakeFitsInWingsBesideTheNotchOnTheUsersScreen() throws {
         let content = IslandContentModel()
         content.presentation = IslandPresentation(
@@ -153,6 +161,22 @@ import Testing
         #expect(IslandText.wingText("AWAKE") == "Awake")
         #expect(IslandText.wingText("67 W") == "67 W")                  // units keep their case
         #expect(IslandText.wingText("62%") == "62%")
+    }
+
+    /// The lead's ruling: an auto-hidden bar on a normal desktop is not full screen.
+    @Test func anAutoHiddenBarOnTheDesktopIsNotFullScreen() {
+        let display = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        let window = IslandWindowInfo(number: 20, layer: 0, bounds: CGRect(x: 100, y: 80, width: 900, height: 600),
+                                      ownerPID: 77, ownerName: "Notes")
+        let filling = IslandWindowInfo(number: 21, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 923),
+                                       ownerPID: 77, ownerName: "Keynote")
+        #expect(MenuBarPresence.state(windows: [window], displayCG: display, frontmostPID: 77, autoHides: true) == .autoHidden)
+        // The setting off: a hidden bar can only be full screen.
+        #expect(MenuBarPresence.state(windows: [window], displayCG: display, frontmostPID: 77, autoHides: false) == .fullScreen)
+        // Auto-hide on, but the frontmost app fills the display (under the notch band): full screen.
+        #expect(MenuBarPresence.state(windows: [filling], displayCG: display, frontmostPID: 77, autoHides: true) == .fullScreen)
+        #expect(MenuBarPresence.state(windows: [statusItem(x: 1001), window], displayCG: display, frontmostPID: 77,
+                                      autoHides: true) == .shown)
     }
 
     @Test func theMenuBarHiddenSignalIsSharedAndNeverGuesses() {

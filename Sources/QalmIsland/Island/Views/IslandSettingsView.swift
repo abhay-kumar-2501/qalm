@@ -126,8 +126,8 @@ struct IslandMenuBarSettingsView: View {
                     ForEach(model.activityKinds, id: \.self, content: kindToggle)
                 }
 
-                Section("Behaviour") {
-                    Toggle("Hide the Island while sharing the screen",
+                Section("Behavior") {
+                    Toggle("Ask screen sharing to leave out the Island (some apps ignore this)",
                            isOn: binding(model.hideWhileSharing, model.setHideWhileSharing))
                     if model.focusAvailable {
                         Toggle("Quiet in Focus (no clipboard or snap activities)",

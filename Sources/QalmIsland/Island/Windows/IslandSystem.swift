@@ -31,6 +31,8 @@ struct IslandMenuEdge: Sendable, Equatable {
     /// On-screen windows (`CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)`).
     func windowList() -> [IslandWindowInfo]
     var frontmostPID: Int32? { get }
+    /// The user set the menu bar to hide automatically (`MenuBarPresence.userAutoHidesMenuBar`).
+    var menuBarAutoHides: Bool { get }
     /// Reads the frontmost app's menu bar off the main thread with a 150 ms timeout; nil without
     /// Accessibility or on failure.
     func readMenuEdge(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuEdge?) -> Void)
@@ -75,6 +77,8 @@ struct IslandMenuEdge: Sendable, Equatable {
     }
 
     var frontmostPID: Int32? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+
+    var menuBarAutoHides: Bool { MenuBarPresence.userAutoHidesMenuBar() }
 
     func readMenuEdge(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuEdge?) -> Void) {
         guard AXIsProcessTrusted() else {

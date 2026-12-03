@@ -1,8 +1,8 @@
 import QalmCore
 import SwiftUI
 
-/// The panel's whole content: one pure-black shape, laid out from the top centre of the panel (on
-/// a notched display that is the top of the screen, centred on the notch), morphing between the
+/// The panel's whole content: one pure-black shape, laid out from the top center of the panel (on
+/// a notched display that is the top of the screen, centered on the notch), morphing between the
 /// notch, the collapsed readout and the expanded view, with the content inside fading in after it.
 struct IslandView: View {
     let display: IslandDisplayModel
@@ -30,6 +30,7 @@ struct IslandView: View {
     private var island: some View {
         let shape = stage.shape
         let outline = IslandShape(topRadius: shape.topRadius, bottomRadius: shape.bottomRadius, concaveTop: shape.concaveTop,
+                                  neckMinX: shape.neck?.minX ?? 0,
                                   neckWidth: shape.neck?.width ?? shape.size.width,
                                   neckHeight: shape.neck?.height ?? shape.size.height)
         return outline
@@ -85,7 +86,7 @@ struct IslandView: View {
             }
         case .expanded:
             IslandExpandedContent(face: content.expandedFace, actions: content.actions, trayRows: content.trayRows,
-                                  idleReadout: content.presentation.isIdle ? content.idleReadout : nil,
+                                  idleReadout: content.idleReadout,
                                   topInset: geometry.notch.map { max($0.height, geometry.bandHeight) } ?? 0,
                                   ear: geometry.usesPill ? 0 : stage.shape.topRadius,
                                   width: stage.shape.size.width, glyphs: glyphs)
@@ -237,7 +238,7 @@ struct IslandExpandedContent: View {
     let face: IslandFace?
     let actions: [IslandQuickAction]
     var trayRows: [IslandTrayRow] = []
-    /// The idle menu bar readout or pinned metric, while nothing else happens.
+    /// The menu bar readout that moved to the Island (or the pinned metric), whatever is primary.
     var idleReadout: String?
     let topInset: CGFloat
     let ear: CGFloat

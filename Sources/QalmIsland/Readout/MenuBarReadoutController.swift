@@ -293,7 +293,7 @@ import SwiftUI
                message: "The readout moved to the Island. Hide a menu bar icon or choose fewer fields.",
                symbol: "menubar.rectangle",
                actions: [
-                   Notice.Action(id: "readout.full.choose", title: "Choose fields…", role: .primary, run: chooseFields),
+                   Notice.Action(id: "readout.full.choose", title: "Choose Fields…", role: .primary, run: chooseFields),
                    Notice.Action(id: "readout.full.ok", title: "OK", role: .cancel),
                ])
     }
@@ -317,14 +317,16 @@ import SwiftUI
         guard let button = statusItem?.button, !fields.isEmpty else { return }
         lastEvaluation = now()
         let window = button.window
-        // A hidden item can report no screen; the menu bar screen is the first one.
-        let screen = window?.screen ?? NSScreen.screens.first
+        // The display whose menu bar holds the item: the notched built-in one, else the primary
+        // (`NSScreen.screens.first`). Not `window.screen`: an item pushed onto another display is
+        // crowded out, not visible there.
+        let screen = NSScreen.screens.first { ScreenGeometry.notch(of: $0) != nil } ?? NSScreen.screens.first
         let state = ReadoutVisibility.state(
             windowExists: window != nil,
             occlusionVisible: window?.occlusionState.contains(.visible) ?? false,
             frame: window?.frame ?? .zero,
             notch: screen.flatMap { ScreenGeometry.notch(of: $0) },
-            screenFrame: screen?.frame,
+            menuBarScreen: screen?.frame,
             menuBarHidden: screen.map { presence.isMenuBarHidden(displayFrame: $0.frame) } ?? false)
         holdToken = nil
         let changed: Bool
@@ -366,14 +368,28 @@ import SwiftUI
             menu.addItem(row)
         }
         if !fields.isEmpty { menu.addItem(.separator()) }
-        // The shortcut as a real key equivalent (drawn by the menu), not typed into the title (E#8).
-        let telemetry = NSMenuItem(title: "Open Telemetry", action: #selector(openTelemetry), keyEquivalent: "d")
-        telemetry.keyEquivalentModifierMask = [.control, .option]
+        // The shortcut as a real key equivalent drawn by the menu, from the current binding (none
+        // when it is unbound), not typed into the title (E#8).
+        let shortcut = Self.menuShortcut(for: context.hotkeys.state(of: Self.dashboardHotkey))
+        let telemetry = NSMenuItem(title: "Open Telemetry", action: #selector(openTelemetry),
+                                   keyEquivalent: shortcut?.key ?? "")
+        if let shortcut { telemetry.keyEquivalentModifierMask = shortcut.modifiers }
         telemetry.target = self
         menu.addItem(telemetry)
         let choose = NSMenuItem(title: "Choose Fields…", action: #selector(chooseFields), keyEquivalent: "")
         choose.target = self
         menu.addItem(choose)
+    }
+
+    /// The Telemetry dashboard's hotkey (declared by the Telemetry feature).
+    static let dashboardHotkey: HotkeyID = "telemetry.dashboard"
+
+    /// A menu key equivalent for a hotkey's state: only a bound single-character key (a letter or
+    /// digit); anything else (unbound, a function or arrow key) shows none rather than a wrong one.
+    static func menuShortcut(for state: HotkeyState) -> (key: String, modifiers: NSEvent.ModifierFlags)? {
+        guard case .active(let combo) = state, let name = KeyCode.name(for: combo.keyCode), name.count == 1,
+              let character = name.lowercased().first, character.isLetter || character.isNumber else { return nil }
+        return (String(character), combo.modifiers.eventFlags)
     }
 
     @objc private func openTelemetry() { context.navigator.openTelemetryDashboard() }

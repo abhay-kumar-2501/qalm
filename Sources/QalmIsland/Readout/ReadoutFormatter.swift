@@ -1,7 +1,7 @@
 import Foundation
 import QalmCore
 
-/// One piece of the readout string and the state that colours it.
+/// One piece of the readout string and the state that colors it.
 struct ReadoutRun: Equatable, Sendable {
     var text: String
     var state: MetricState

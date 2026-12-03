@@ -21,13 +21,17 @@ enum ReadoutVisibility {
         case barHidden
     }
 
+    /// `menuBarScreen`: the frame of the display that has the menu bar the item lives in (the
+    /// notched built-in display, else the primary one), not the item window's own screen: an item
+    /// macOS pushed onto another display, or off every display, is crowded out. The displaced-frame
+    /// test runs first, so a bar that hides itself (auto-hide set to Always) never masks crowding.
     static func state(windowExists: Bool, occlusionVisible: Bool, frame: CGRect, notch: NotchInfo?,
-                      screenFrame: CGRect? = nil, menuBarHidden: Bool = false) -> State {
-        if menuBarHidden { return .barHidden }
+                      menuBarScreen: CGRect? = nil, menuBarHidden: Bool = false) -> State {
         guard windowExists else { return .crowded }
+        if let screen = menuBarScreen, frame.minX < screen.minX - 0.5 || frame.maxX > screen.maxX + 0.5 { return .crowded }
         if let notch, frame.minX < notch.rect.maxX { return .crowded }
-        if let screenFrame, frame.minX < screenFrame.minX - 0.5 || frame.maxX > screenFrame.maxX + 0.5 { return .crowded }
-        return occlusionVisible ? .visible : .barHidden
+        if menuBarHidden || !occlusionVisible { return .barHidden }
+        return .visible
     }
 }
 

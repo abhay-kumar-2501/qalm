@@ -2,8 +2,20 @@ import Foundation
 import QalmCore
 import UserNotifications
 
+/// Whether qalm may post notifications.
+enum IslandNotificationAccess: Sendable, Equatable {
+    case allowed
+    /// macOS has not asked the user yet.
+    case notAsked
+    /// The user said no, or turned them off (or there is no app bundle to post from).
+    case denied
+}
+
 /// Posts a user notification. Injectable so tests never touch `UNUserNotificationCenter`.
 @MainActor protocol IslandNotifying: AnyObject {
+    func access() async -> IslandNotificationAccess
+    /// Shows macOS's permission prompt; true when allowed. Only for an action the user started.
+    func requestAccess() async -> Bool
     /// True when the notification was handed to the system; false when qalm may not post one
     /// (not authorized, or no app bundle).
     func deliver(title: String, body: String) async -> Bool
@@ -17,17 +29,28 @@ extension IslandNotifying {
     }
 }
 
-/// `UNUserNotificationCenter`. It never asks for permission by itself: a prompt in the middle of
-/// an automation run is a surprise, so the ask belongs in onboarding (`requestAuthorization()`),
-/// and until the user has allowed notifications `deliver` reports a failure instead of staying
-/// silent. Does nothing outside an app bundle (tests, `swift run`), where the notification
-/// center would raise.
+/// `UNUserNotificationCenter`. Permission is asked only for an action the user started
+/// (`IslandAlerts.post`), never from an automatic event in the middle of something else; until
+/// then `deliver` reports a failure instead of staying silent. Onboarding may ask earlier. Does
+/// nothing outside an app bundle (tests, `swift run`), where the notification center would raise.
 @MainActor final class IslandSystemNotifier: IslandNotifying {
-    /// The one place permission is asked; call it from onboarding or a settings button.
+    func access() async -> IslandNotificationAccess {
+        guard Bundle.main.bundleIdentifier != nil else { return .denied }
+        return Self.access(for: await UNUserNotificationCenter.current().notificationSettings().authorizationStatus)
+    }
+
     @discardableResult
-    func requestAuthorization() async -> Bool {
+    func requestAccess() async -> Bool {
         guard Bundle.main.bundleIdentifier != nil else { return false }
         return (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])) ?? false
+    }
+
+    static func access(for status: UNAuthorizationStatus) -> IslandNotificationAccess {
+        switch status {
+        case .authorized, .provisional, .ephemeral: .allowed
+        case .notDetermined: .notAsked
+        default: .denied
+        }
     }
 
     func deliver(title: String, body: String) async -> Bool {
@@ -60,6 +83,8 @@ extension IslandNotifying {
     /// alerts in a row never overwrite each other.
     static let alertID = "ambient.alert"
     static let notificationsOffMessage = "Notifications are off for qalm. Turn them on in System Settings > Notifications."
+    static let notificationsNotAskedMessage = "qalm hasn't been allowed to post notifications yet. Run this action yourself once to allow them."
+    static let notificationFailedMessage = "macOS did not post the notification."
     static let notifyID = "ambient.notify"
 
     private let activities: any ActivityPosting
@@ -85,19 +110,23 @@ extension IslandNotifying {
                  describe: { params in
                      "Shows “\(params["text"]?.text ?? "")” on the Island for \(Int(IslandConstants.alertSeconds)) seconds."
                  },
-                 run: { [weak self] params, _ in
+                 run: { [weak self] params, context in
                      guard let self else { return .failed("feature is off") }
-                     return await self.alert(text: params["text"]?.text ?? "", title: params["title"]?.text)
+                     return await self.alert(text: params["text"]?.text ?? "", title: params["title"]?.text,
+                                             initiator: context.initiator)
                  }),
             Verb(id: Self.notifyID, title: "Post a notification", feature: .island, parameters: Self.parameters,
                  effect: .benign,
                  describe: { params in "Posts the notification “\(params["text"]?.text ?? "")”." },
-                 run: { [weak self] params, _ in
+                 run: { [weak self] params, context in
                      guard let self else { return .failed("feature is off") }
                      let text = params["text"]?.text ?? ""
                      guard !text.isEmpty else { return .failed("Text is required") }
-                     let posted = await self.notifier.deliver(title: params["title"]?.text ?? "qalm", body: text)
-                     return posted ? .done(nil) : .failed(Self.notificationsOffMessage)
+                     if let failure = await self.post(title: params["title"]?.text ?? "qalm", body: text,
+                                                      initiator: context.initiator) {
+                         return .failed(failure)
+                     }
+                     return .done(nil)
                  }),
         ]
     }
@@ -107,10 +136,25 @@ extension IslandNotifying {
         text.count <= 8 ? text : String(text.prefix(7)) + "…"
     }
 
-    func alert(text: String, title: String?) async -> VerbOutcome {
+    /// Posts a notification; nil when posted, else why not. macOS's permission prompt appears
+    /// only when the user started the action (D18): an automation or Autopilot run never pops it
+    /// up mid-event, and is told notifications are not set up yet instead.
+    func post(title: String, body: String, initiator: Initiator) async -> String? {
+        var access = await notifier.access()
+        if access == .notAsked, initiator == .user {
+            access = await notifier.requestAccess() ? .allowed : .denied
+        }
+        switch access {
+        case .denied: return Self.notificationsOffMessage
+        case .notAsked: return Self.notificationsNotAskedMessage
+        case .allowed: return await notifier.deliver(title: title, body: body) ? nil : Self.notificationFailedMessage
+        }
+    }
+
+    func alert(text: String, title: String?, initiator: Initiator = .user) async -> VerbOutcome {
         guard !text.isEmpty else { return .failed("Text is required") }
         guard islandIsShowing() else {
-            guard await notifier.deliver(title: title ?? "qalm", body: text) else { return .failed(Self.notificationsOffMessage) }
+            if let failure = await post(title: title ?? "qalm", body: text, initiator: initiator) { return .failed(failure) }
             return .done("The Island is hidden, so the alert was posted as a notification.")
         }
         activities.post(Activity(id: "\(Self.alertID).\(UUID().uuidString)", kind: .notice,

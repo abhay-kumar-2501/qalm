@@ -46,7 +46,7 @@ enum IslandConstants {
 
     // MARK: Expanded
 
-    /// Wanted expanded width; the real one keeps the panel centred on whole points.
+    /// Wanted expanded width; the real one keeps the panel centered on whole points.
     static let expandedWidth: CGFloat = 420
     static let expandedMinHeight: CGFloat = 130
     /// Room for the primary, its actions and three tray rows (B8).
@@ -91,6 +91,9 @@ enum IslandConstants {
     static let collapseDelay: Double = 0.35
     /// A clicked-open Island closes this long after the pointer leaves it (B10).
     static let pinTimeout: Double = 3
+    /// After a Space change the window list is read once more this much later (full-screen
+    /// transitions animate); a one-shot, cancelled by the next event.
+    static let spaceSettle: Double = 0.5
 
     // MARK: Motion
 

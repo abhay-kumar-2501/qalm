@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import QuartzCore
 import QalmCore
 import SwiftUI
 
@@ -108,7 +109,9 @@ final class IslandPanel: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false   // the expanded shape draws its own shadow; none while closed
-        ignoresMouseEvents = false
+        // `ignoresMouseEvents` is left at its default, never set: a non-opaque window then lets
+        // clicks through where nothing is drawn (the band beside the expanded shape's neck), and
+        // the root view's hit test returns nothing there too (B6).
         isReleasedWhenClosed = false
         animationBehavior = .none
         isMovable = false
@@ -138,9 +141,10 @@ final class IslandRootView: NSView {
     var shapeOffset: CGFloat = 0 {
         didSet { if shapeOffset != oldValue { updateTrackingAreas() } }
     }
-    /// The expanded shape's part inside the menu bar band (B6): only it and the body below the
-    /// band track the pointer, so the band beside the notch is outside the Island.
-    var neck: CGSize? {
+    /// The expanded shape's part inside the menu bar band (B6), in the shape's coordinates (origin
+    /// top-left): only it and the body below the band track the pointer and take clicks, so the
+    /// band beside it is outside the Island.
+    var neck: CGRect? {
         didSet { if neck != oldValue { updateTrackingAreas() } }
     }
 
@@ -154,10 +158,17 @@ final class IslandRootView: NSView {
     var trackedRects: [CGRect] {
         let rect = shapeRect
         guard rect.width > 0, rect.height > 0 else { return [] }
-        guard let neck, neck.width < rect.width, neck.height < rect.height else { return [rect] }
-        let neckRect = CGRect(x: rect.midX - neck.width / 2, y: rect.maxY - neck.height, width: neck.width, height: neck.height)
+        guard let neck, neck.height < rect.height else { return [rect] }
+        let neckRect = CGRect(x: rect.minX + neck.minX, y: rect.maxY - neck.height, width: neck.width, height: neck.height)
         let body = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height - neck.height)
         return [neckRect, body]
+    }
+
+    /// Clicks outside the shape (the band beside the neck, the shadow room) are not the Island's.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = superview.map { convert(point, from: $0) } ?? point
+        guard trackedRects.contains(where: { $0.contains(local) }) else { return nil }
+        return super.hitTest(point)
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -208,7 +219,7 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
 /// itself animates in SwiftUI; the panel is never resized while it animates. When the shape grows,
 /// the panel takes the larger frame first and the morph starts on the next runloop turn; when it
 /// shrinks, the morph runs inside the old frame and the panel takes the smaller one once it has
-/// settled. The shape is laid out from the top centre, and every frame is centred on the notch with
+/// settled. The shape is laid out from the top center, and every frame is centered on the notch with
 /// its top on the top of the screen, so a resize never moves what is drawn.
 @MainActor final class IslandWindowSurface: IslandSurface {
     private let display: IslandDisplayModel
@@ -305,11 +316,17 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
         root.shapeOffset = shape.centerOffset - stage.panelOffset
     }
 
+    /// Moves the panel. The shape's offset inside it changes first and in the same transaction
+    /// (implicit animations off), so a shape with unequal wings never jumps sideways for a frame.
     private func place(_ frame: CGRect) {
-        if panel.frame != frame { panel.setFrame(frame, display: true) }
         let notchMidX = display.geometry.notch?.midX ?? frame.midX
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         stage.setPanelOffset(frame.midX - notchMidX)
         root.shapeOffset = stage.shape.centerOffset - stage.panelOffset
+        root.layoutSubtreeIfNeeded()
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
+        CATransaction.commit()
     }
 
     /// Runs `body` on the next runloop turn unless another state arrived first.

@@ -6,9 +6,16 @@ import Testing
 /// Notices on the Island: every one can be dismissed, informational ones end by themselves,
 /// urgent ones expire (Island round 2, C12, C13, C17, E#15).
 @MainActor @Suite struct NoticeCenterTests {
+    private let activities = ActivityCenter(scheduler: ManualScheduler())
+    /// The Island's stand-in: the bus keeps transients only while something listens.
+    private let listener: ObservationToken
+
+    init() {
+        listener = activities.observe { _ in }
+    }
+
     private func makeCenter() -> (NoticeCenter, ActivityCenter) {
-        let activities = ActivityCenter(scheduler: ManualScheduler())
-        return (NoticeCenter(activities: activities), activities)
+        (NoticeCenter(activities: activities, islandIsListening: { true }), activities)
     }
 
     @Test func aNoticeWithoutActionsGetsADefaultDismissAndEndsByItself() {
