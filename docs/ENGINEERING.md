@@ -54,7 +54,7 @@ Local build limits are under [Session workflow](#session-workflow).
 
 - Always set `QALM_SCRATCH`: when it is unset, `scripts/test.sh` falls back to `~/Library/Caches/qalm-build`. Pass the session's folder as `--scratch-path` to any direct `swift build` or `swift test`.
 - Never create a per-worktree `.build`. `scripts/build-app.sh` is a release build into `.build`, so leave it to CI.
-- CI's Test step sets `QALM_SCRATCH: .build`, so the runner does not use any local session's folder.
+- CI sets `QALM_SCRATCH` for the whole job to the workspace `.build` (on self-hosted PR runs a link to that branch's own cache, `~/.qalm-ci/spm/<branch-slug>`), and `scripts/test.sh` refuses to run under CI without it, so the runner never uses a local session's folder. Run CI manually with `clean: true` for a clean final pre-merge run.
 - While CI runs, keep the Mac on AC power with the lid open. Sleep drops the runner.
 
 ## Review

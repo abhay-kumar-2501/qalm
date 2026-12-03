@@ -125,6 +125,7 @@ public enum AutopilotText {
         case .offline: "offline"
         case .resourceBusy: "another task is using the app"
         case .rateLimited: "rate limited"
+        case .critical: "the Mac needs to cool down or free memory"
         }
     }
 
