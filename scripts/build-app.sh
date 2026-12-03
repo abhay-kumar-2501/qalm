@@ -1,14 +1,18 @@
 #!/bin/sh
 # Builds build/qalm.app from the SwiftPM executable (spec section 8).
 #
-#   scripts/build-app.sh              build and sign build/qalm.app
+#   scripts/build-app.sh              build and sign build/qalm.app (hardened runtime, scripts/qalm.entitlements)
 #   scripts/build-app.sh --install    also copy it to /Applications (quits a running copy first)
 #
 # Environment:
-#   QALM_SIGN_IDENTITY   code-signing identity name; default "-" (ad-hoc). With ad-hoc signing every
-#                        rebuild has a new identity, so macOS drops the Accessibility and Screen
-#                        Recording grants. Use a self-signed certificate during development.
+#   QALM_SIGN_IDENTITY   code-signing identity (name or SHA-1). If unset, the self-signed identity
+#                        "qalm Local Signing" is used when `security find-identity` lists it (create it
+#                        once with scripts/make-signing-identity.sh); otherwise "-" (ad-hoc). With ad-hoc signing
+#                        every rebuild has a new identity, so macOS drops the TCC grants (Accessibility,
+#                        Screen Recording, Automation...) and Keychain "Always Allow" on each rebuild.
 #   QALM_VERSION         CFBundleShortVersionString, default 0.1.0
+#   QALM_SWIFT_FLAGS     extra flags for `swift build`; default "-Xswiftc -warnings-as-errors". CI's build step
+#                        passes the same flags, so this step reuses its release build instead of redoing it.
 #   QALM_BUILD           CFBundleVersion, default the git commit count (or 1)
 set -eu
 
@@ -16,7 +20,7 @@ INSTALL=0
 for arg in "$@"; do
   case "$arg" in
     --install) INSTALL=1 ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "Unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
@@ -28,14 +32,20 @@ VERSION="${QALM_VERSION:-0.1.0}"
 BUILD="${QALM_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 
 echo "Building release binary (arm64)..."
-swift build -c release --arch arm64
-BIN="$(swift build -c release --arch arm64 --show-bin-path)/qalm"
+# Same flags as the CI build step (.github/workflows/ci.yml): any difference rebuilds every module.
+FLAGS="${QALM_SWIFT_FLAGS--Xswiftc -warnings-as-errors}"
+# shellcheck disable=SC2086
+swift build -c release --arch arm64 $FLAGS
+# shellcheck disable=SC2086
+BIN="$(swift build -c release --arch arm64 $FLAGS --show-bin-path)/qalm"
 [ -x "$BIN" ] || { echo "Build product not found: $BIN" >&2; exit 1; }
 
 echo "Assembling $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/qalm"
+# Drop local symbols before signing (31.5 MB -> 13.7 MB); signing after keeps the signature valid.
+strip -x "$APP/Contents/MacOS/qalm"
 [ -f "$ROOT/assets/AppIcon.icns" ] || { echo "Missing assets/AppIcon.icns (run scripts/make-icon.sh)" >&2; exit 1; }
 cp "$ROOT/assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
@@ -71,9 +81,54 @@ cat > "$APP/Contents/Info.plist" <<EOF
 EOF
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
-echo "Signing (identity: ${QALM_SIGN_IDENTITY:--})"
-codesign --force --sign "${QALM_SIGN_IDENTITY:--}" --identifier dev.qalm.qalm "$APP"
+LOCAL_IDENTITY_NAME="qalm Local Signing"
+if [ -n "${QALM_SIGN_IDENTITY:-}" ]; then
+  IDENTITY="$QALM_SIGN_IDENTITY"; IDENTITY_SOURCE="QALM_SIGN_IDENTITY"
+else
+  # No -v: an untrusted self-signed certificate is not "valid" for policy purposes, but codesign
+  # can still sign with it. Use its SHA-1 so a duplicate name cannot make codesign ambiguous.
+  LOCAL_HASH="$(security find-identity -p codesigning 2>/dev/null \
+    | awk -v name="\"$LOCAL_IDENTITY_NAME\"" 'index($0, name) { print $2; exit }')"
+  if [ -n "$LOCAL_HASH" ]; then
+    IDENTITY="$LOCAL_HASH"; IDENTITY_SOURCE="keychain identity \"$LOCAL_IDENTITY_NAME\""
+  else
+    IDENTITY="-"; IDENTITY_SOURCE="ad-hoc"
+    echo "warning: no \"$LOCAL_IDENTITY_NAME\" code-signing identity in the keychain; signing ad hoc," >&2
+    echo "warning: so macOS resets qalm's TCC grants and Keychain \"Always Allow\" on every rebuild." >&2
+    echo "warning: run scripts/make-signing-identity.sh once to keep permissions across rebuilds." >&2
+  fi
+fi
+ENTITLEMENTS="$ROOT/scripts/qalm.entitlements"
+plutil -lint "$ENTITLEMENTS" >/dev/null
+# Only a Developer ID identity gets a secure timestamp (needed for notarization). Ad-hoc signatures
+# cannot carry one, and local identities skip it so builds work offline.
+TIMESTAMP="--timestamp=none"
+case "$IDENTITY" in
+  -) ;;
+  "Developer ID Application"*) TIMESTAMP="--timestamp" ;;
+  *) security find-identity -p codesigning 2>/dev/null | grep -F "$IDENTITY" \
+       | grep -q '"Developer ID Application' && TIMESTAMP="--timestamp" ;;
+esac
+echo "Signing (identity: $IDENTITY [$IDENTITY_SOURCE], hardened runtime)"
+codesign --force --sign "$IDENTITY" --identifier dev.qalm.qalm \
+  --options runtime --entitlements "$ENTITLEMENTS" "$TIMESTAMP" "$APP"
 codesign --verify --deep --strict "$APP"
+
+# The hardened runtime blocks DYLD_INSERT_LIBRARIES and debugger attach, so no other process can
+# borrow qalm's TCC grants or Keychain access. Fail the build if either protection is missing.
+SIGN_INFO="$(codesign -dv "$APP" 2>&1)"
+echo "$SIGN_INFO" | grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' \
+  || { echo "Signature lacks the hardened runtime flag:" >&2; echo "$SIGN_INFO" >&2; exit 1; }
+SIGNED_ENTITLEMENTS="$(codesign -d --entitlements - --xml "$APP" 2>/dev/null)"
+for forbidden in com.apple.security.get-task-allow \
+                 com.apple.security.cs.allow-dyld-environment-variables \
+                 com.apple.security.cs.disable-library-validation; do
+  if echo "$SIGNED_ENTITLEMENTS" | grep -q "$forbidden"; then
+    echo "Signature carries forbidden entitlement $forbidden" >&2; exit 1
+  fi
+done
+echo "$SIGNED_ENTITLEMENTS" | grep -q com.apple.security.automation.apple-events \
+  || { echo "Signature is missing the entitlements from $ENTITLEMENTS" >&2; exit 1; }
 
 echo "Checking isolation rules..."
 "$ROOT/scripts/check-isolation.sh"

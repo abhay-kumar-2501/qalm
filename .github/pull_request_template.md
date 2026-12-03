@@ -1,26 +1,39 @@
 ## Summary
 
-<!-- What changes, in a sentence or two. The PR title must be a Conventional Commit; it becomes the squash commit subject. -->
+<!-- What changes, in a sentence or two. The PR title must be a Conventional Commit; it becomes the squash commit subject. See docs/ENGINEERING.md. -->
 
 ## Why
 
-<!-- The problem or goal. Link issues or spec sections. -->
+<!-- The everyday user job this serves. Link issues or spec sections. -->
 
-## How tested
+## Changes
+
+<!-- Main changes. Note any feature flag, and the parent PR if stacked. -->
+
+## Test plan
 
 <!-- Commands run, manual checks, macOS version. -->
 
-- [ ] `scripts/test.sh`
-- [ ] `scripts/build-app.sh` and manual check where relevant
+CI run:
 
-## Coexistence checklist (docs/MVP-SPEC.md section 1)
+## Footprint impact
+
+- Memory:
+- Disk:
+- CPU:
+
+## Safety and isolation checklist
 
 - [ ] No writes to system or other apps' settings (no `defaults write`, no system preference changes)
-- [ ] No event taps or global key monitors (`CGEventTap`, global `NSEvent` monitor)
-- [ ] Any new or changed shortcut is conflict-checked (spec section 4.3) and rebindable
+- [ ] No event taps or global input monitors (`CGEventTap`, global `NSEvent` monitor)
+- [ ] No focus or cursor stealing; no raising, moving or resizing other apps' windows on qalm's own initiative
+- [ ] Any new or changed shortcut is conflict-checked (docs/MVP-SPEC.md section 4.3) and rebindable
+- [ ] New user-facing surface is behind a default-off flag
 - [ ] No secrets committed
-- [ ] Not applicable (no behaviour change)
+- [ ] Independent review done (strongest reviewer for Autopilot policy, credential filter or isolation rules)
 
 ## Screenshots
 
 <!-- Required where the UI changed; delete otherwise. -->
+
+<!-- End the PR body with: 🤖 Generated with [Claude Code](https://claude.com/claude-code) -->

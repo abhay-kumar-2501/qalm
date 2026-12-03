@@ -31,9 +31,12 @@ public struct PolicyCall: Sendable {
     public var requiredAccess: AutopilotAppAccessLevel
     /// A hard refusal found earlier (the AX classifier's Send rule).
     public var refusal: String?
+    /// The call's action class (PRD 8.2), when the engine settled one.
+    public var actionClass: ActionClass?
 
     public init(toolName: String, input: JSON, effect: ToolEffect, apps: [String], paths: [URL],
-                requiredAccess: AutopilotAppAccessLevel, refusal: String? = nil) {
+                requiredAccess: AutopilotAppAccessLevel, refusal: String? = nil, actionClass: ActionClass? = nil) {
+        self.actionClass = actionClass
         self.toolName = toolName
         self.input = input
         self.effect = effect
@@ -44,8 +47,97 @@ public struct PolicyCall: Sendable {
     }
 }
 
+/// What the v3 gate decided for one call: the verdict, and the grant that turned a confirmation
+/// into `allow` (PRD 8.2), or why matching grants were skipped.
+public struct PolicyDecision: Sendable, Equatable {
+    public var verdict: PolicyVerdict
+    public var grant: AutonomyGrant?
+    public var grantSkipped: [String]
+
+    public init(verdict: PolicyVerdict, grant: AutonomyGrant? = nil, grantSkipped: [String] = []) {
+        self.verdict = verdict
+        self.grant = grant
+        self.grantSkipped = grantSkipped
+    }
+}
+
 /// The policy table. Pure, so every rule is unit-tested (10A.7 item 4).
 public enum PolicyGate {
+    /// What a level 0 task says when a changing call reaches the gate outside a dry run (the
+    /// engine runs level 0 tasks as dry runs, PRD 8.10, so this is a backstop).
+    public static let suggestRefusal = "This task runs at level 0, Suggest: Autopilot plans, reads and previews what would happen, but changes nothing. To let it act, choose another level on the plan card or in Settings > Autopilot > Autonomy."
+
+    /// PolicyGate v3 (PRD 8.1, 8.2): the v2 table, then the autonomy level, then grants.
+    ///
+    /// - Level 0 refuses every changing call (reads run).
+    /// - Level 1 asks before every changing call.
+    /// - Level 2 is the v2 table.
+    /// - Level 3 lets a grant turn a confirmation (and only a confirmation: never a refusal,
+    ///   a hand-off, an out-of-scope step or a first-use access question) into `allow`, when the
+    ///   class is grantable and no "when a grant does not apply" condition holds.
+    public static func decide(_ call: PolicyCall, scope: AutopilotScope, access: AppAccessPolicy, autonomy: AutonomyLevel,
+                              request: GrantRequest? = nil, grants: [AutonomyGrant] = [], context: GrantContext? = nil,
+                              vetoes: [any GrantVeto] = GrantMatcher.defaultVetoes, ruleOfTwo: RuleOfTwo? = nil,
+                              appName: (String) -> String = { $0 }) -> PolicyDecision {
+        let decision = grantDecision(call, scope: scope, access: access, autonomy: autonomy, request: request, grants: grants,
+                                     context: context, vetoes: vetoes, appName: appName)
+        return enforce(ruleOfTwo, on: decision, call: call, request: request)
+    }
+
+    /// The rule of two at the gate (PRD 8.5): a call that would run without asking but combines
+    /// untrusted influence, private data and an outward effect (or untrusted influence and a
+    /// destructive one) asks instead, showing why. A "reply to the original sender only" grant
+    /// is the one exception for outward calls.
+    public static func enforce(_ rule: RuleOfTwo?, on decision: PolicyDecision, call: PolicyCall,
+                               request: GrantRequest?) -> PolicyDecision {
+        guard let rule, let why = rule.reason(effect: call.effect) else { return decision }
+        switch decision.verdict {
+        case .allow:
+            if let grant = decision.grant, call.effect != .destructive, grant.constraints.rule == .replyToSender,
+               request?.replyToSender == true {
+                return decision
+            }
+            return PolicyDecision(verdict: .confirm(why),
+                                  grantSkipped: decision.grant.map { _ in ["the rule of two applies to this call"] } ?? decision.grantSkipped)
+        case .confirm(let reason):
+            return PolicyDecision(verdict: .confirm("\(reason) \(why)"), grant: nil, grantSkipped: decision.grantSkipped)
+        default:
+            return decision
+        }
+    }
+
+    static func grantDecision(_ call: PolicyCall, scope: AutopilotScope, access: AppAccessPolicy, autonomy: AutonomyLevel,
+                              request: GrantRequest?, grants: [AutonomyGrant], context: GrantContext?,
+                              vetoes: [any GrantVeto], appName: (String) -> String) -> PolicyDecision {
+        let verdict = evaluate(call, scope: scope, access: access, autonomy: autonomy, appName: appName)
+        guard case .confirm = verdict, autonomy == .useGrants, let request, let context,
+              call.effect != .blocked, request.actionClass.isGrantable else {
+            return PolicyDecision(verdict: verdict)
+        }
+        switch GrantMatcher.decide(request, grants: grants, context: context, vetoes: vetoes) {
+        case .use(let grant): return PolicyDecision(verdict: .allow, grant: grant)
+        case .skipped(let why): return PolicyDecision(verdict: verdict, grantSkipped: why)
+        case .none: return PolicyDecision(verdict: verdict)
+        }
+    }
+
+    /// The v2 table adjusted for the autonomy level (no grants).
+    public static func evaluate(_ call: PolicyCall, scope: AutopilotScope, access: AppAccessPolicy, autonomy: AutonomyLevel,
+                                appName: (String) -> String = { $0 }) -> PolicyVerdict {
+        let verdict = evaluate(call, scope: scope, access: access, appName: appName)
+        let changing = call.effect >= .localReversible
+        switch autonomy {
+        case .suggest:
+            if changing, case .refuse = verdict { return verdict }
+            return changing ? .refuse(suggestRefusal) : verdict
+        case .confirmEach:
+            if changing, verdict == .allow { return .confirm("You asked to confirm each change (level 1).") }
+            return verdict
+        case .confirmOutward, .useGrants:
+            return verdict
+        }
+    }
+
     public static func evaluate(_ call: PolicyCall, scope: AutopilotScope, access: AppAccessPolicy,
                                 appName: (String) -> String = { $0 }) -> PolicyVerdict {
         if let refusal = call.refusal { return .refuse(refusal) }

@@ -22,6 +22,39 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Persistent .build (self-hosted PRs)
+        # Pull requests on the self-hosted runner build incrementally: .build is a symlink to a cache
+        # outside the workspace, so checkout's git clean removes only the link. Pushes to main and
+        # GitHub-hosted runs skip this and still do a clean full build.
+        if: runner.environment == 'self-hosted' && github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cache="$HOME/.qalm-ci/spm-build"
+          stamp="$HOME/.qalm-ci/spm-build.stamp"
+          max_kb=$((8 * 1024 * 1024))
+          mkdir -p "$HOME/.qalm-ci"
+          key="$( { cat Package.swift
+                    if [ -f Package.resolved ]; then cat Package.resolved; fi
+                    swift --version 2>&1
+                    sw_vers -productVersion; } | shasum -a 256 | cut -d' ' -f1)"
+          if [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$key" ]; then
+            echo "Cache key changed or missing: wiping $cache"
+            rm -rf "$cache"
+          fi
+          if [ -d "$cache" ]; then
+            size_kb="$(du -sk "$cache" | cut -f1)"
+            if [ "$size_kb" -gt "$max_kb" ]; then
+              echo "Cache is ${size_kb} KB (over 8 GB): wiping $cache"
+              rm -rf "$cache"
+            fi
+          fi
+          mkdir -p "$cache"
+          printf '%s\n' "$key" > "$stamp"
+          rm -rf .build
+          ln -sfn "$cache" .build
+          echo "Using incremental build cache (key $key)"
+
       - name: Toolchain
         run: |
           xcode-select -p
@@ -42,9 +75,11 @@ jobs:
         run: scripts/check-isolation.sh --self-test
 
       - name: Build (release, warnings as errors)
-        run: swift build -c release -Xswiftc -warnings-as-errors
+        run: swift build -c release --arch arm64 -Xswiftc -warnings-as-errors
 
       - name: Test
+        env:
+          QALM_SCRATCH: .build
         run: scripts/test.sh
 
       - name: Build app bundle

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import AppKit
 import IOKit
 import QalmCore
 
@@ -58,10 +59,52 @@ struct BrightnessChangeDetector: Sendable, Equatable {
     }
 }
 
+/// Whether the watch should be sampling at all, plus the detector it feeds. Pure, so it is
+/// unit-tested with an injected clock. The watch is pointless while the screens are asleep, the
+/// system is asleep or the screen is locked; it resumes on wake/unlock with a fresh detector, so
+/// the first sample after resuming is a baseline and never an echoed change.
+struct BrightnessWatchState: Sendable, Equatable {
+    enum Event: Sendable, Equatable {
+        case screensSlept, screensWoke, systemSlept, systemWoke, locked, unlocked
+    }
+
+    private(set) var screensAsleep = false
+    private(set) var systemAsleep = false
+    private(set) var locked = false
+    private(set) var detector = BrightnessChangeDetector()
+
+    var isActive: Bool { !screensAsleep && !systemAsleep && !locked }
+
+    /// Applies an event; returns true when the active state changed.
+    @discardableResult
+    mutating func apply(_ event: Event) -> Bool {
+        let before = isActive
+        switch event {
+        case .screensSlept: screensAsleep = true
+        case .screensWoke: screensAsleep = false
+        case .systemSlept: systemAsleep = true
+        case .systemWoke: systemAsleep = false
+        case .locked: locked = true
+        case .unlocked: locked = false
+        }
+        if isActive, !before { detector = BrightnessChangeDetector() }   // resume: next sample is a baseline
+        return isActive != before
+    }
+
+    /// True when `nits` moved enough to be worth reading the slider (always false while gated).
+    func nitsMoved(_ nits: Double) -> Bool { isActive && detector.nitsMoved(nits) }
+
+    /// Feeds one sample at `time`; false while gated, else the detector's verdict.
+    mutating func ingest(nits: Double, slider: Double?, at time: TimeInterval) -> Bool {
+        guard isActive else { return false }
+        return detector.ingest(nits: nits, slider: slider, at: time)
+    }
+}
+
 /// `display.brightnessEvents`: a cheap change watch on the built-in display's brightness, for
 /// the Island's brightness readout. There is no verified change notification, so while (and only
 /// while) someone listens it reads the panel's commanded luminance (`IOMFBBrightnessLevel`, one
-/// IORegistry property, about 30 µs) five times a second, reads the slider only when that moved,
+/// IORegistry property, about 30 µs) five times a second (but not while the screens or system are asleep or the screen is locked), reads the slider only when that moved,
 /// and emits `[nits, slider %]` only for a change `BrightnessChangeDetector` accepts. Nothing is
 /// sampled on a tier timer (`maxDemand` is `event`). Read-only: no setter is ever looked up.
 final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
@@ -79,7 +122,9 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
     private let queue = DispatchQueue(label: "qalm.sensors.brightnessWatch", qos: .utility)
     private let lock = NSLock()
     private var timer: (any DispatchSourceTimer)?
-    private var detector = BrightnessChangeDetector()
+    private var state = BrightnessWatchState()
+    private var emitter: (@Sendable ([MetricReading]) -> Void)?
+    private var observers: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
     private var framebuffer: io_service_t = 0
     private var display: CGDirectDisplayID?
     private var getBrightness: GetBrightness?
@@ -89,6 +134,7 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
 
     deinit {
         timer?.cancel()
+        for (center, token) in observers { center.removeObserver(token) }
         if framebuffer != 0 { IOObjectRelease(framebuffer) }
     }
 
@@ -145,25 +191,70 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
 
     func startEvents(_ emit: @escaping @Sendable ([MetricReading]) -> Void) {
         queue.sync {
-            guard timer == nil else { return }
-            detector = BrightnessChangeDetector()
-            let source = DispatchSource.makeTimerSource(queue: queue)
-            source.schedule(deadline: .now(), repeating: Self.interval, leeway: .milliseconds(50))
-            source.setEventHandler { [weak self] in self?.tick(emit) }
-            timer = source
-            source.resume()
+            guard emitter == nil else { return }
+            state = BrightnessWatchState()
+            emitter = emit
+            observe()
+            updateTimer()
         }
     }
 
     func stopEvents() {
         queue.sync {
-            timer?.cancel()
-            timer = nil
+            emitter = nil
+            for (center, token) in observers { center.removeObserver(token) }
+            observers = []
+            updateTimer()
+        }
+    }
+
+    /// Read-only observation of sleep, wake, lock and unlock (public NSWorkspace notifications and
+    /// the distributed `com.apple.screenIsLocked` / `screenIsUnlocked`). Called on `queue`.
+    private func observe() {
+        let workspace = NSWorkspace.shared.notificationCenter
+        let distributed = DistributedNotificationCenter.default()
+        let table: [(NotificationCenter, Notification.Name, BrightnessWatchState.Event)] = [
+            (workspace, NSWorkspace.screensDidSleepNotification, .screensSlept),
+            (workspace, NSWorkspace.screensDidWakeNotification, .screensWoke),
+            (workspace, NSWorkspace.willSleepNotification, .systemSlept),
+            (workspace, NSWorkspace.didWakeNotification, .systemWoke),
+            (distributed, Notification.Name("com.apple.screenIsLocked"), .locked),
+            (distributed, Notification.Name("com.apple.screenIsUnlocked"), .unlocked),
+        ]
+        for (center, name, event) in table {
+            let token = center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                guard let self else { return }
+                self.queue.async { self.handle(event) }
+            }
+            observers.append((center, token))
+        }
+    }
+
+    /// On `queue`.
+    private func handle(_ event: BrightnessWatchState.Event) {
+        guard emitter != nil else { return }
+        state.apply(event)
+        updateTimer()
+    }
+
+    /// Runs the poll exactly while listened to and not gated. On `queue`.
+    private func updateTimer() {
+        let shouldRun = emitter != nil && state.isActive
+        if shouldRun, timer == nil {
+            let source = DispatchSource.makeTimerSource(queue: queue)
+            source.schedule(deadline: .now(), repeating: Self.interval, leeway: .milliseconds(50))
+            source.setEventHandler { [weak self] in self?.tick() }
+            timer = source
+            source.resume()
+        } else if !shouldRun, let timer {
+            timer.cancel()
+            self.timer = nil
         }
     }
 
     /// One watch tick, on `queue`.
-    private func tick(_ emit: @Sendable ([MetricReading]) -> Void) {
+    private func tick() {
+        guard let emit = emitter, state.isActive else { return }
         lock.lock()
         load()
         guard let nits = nits() else {
@@ -171,8 +262,8 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
             return
         }
         // The slider costs an XPC round trip: read it only when the luminance moved.
-        let slider = detector.nitsMoved(nits) ? self.slider() : nil
-        let report = detector.ingest(nits: nits, slider: slider, at: ProcessInfo.processInfo.systemUptime)
+        let slider = state.nitsMoved(nits) ? self.slider() : nil
+        let report = state.ingest(nits: nits, slider: slider, at: ProcessInfo.processInfo.systemUptime)
         let out = report ? reading(nits: nits, slider: slider ?? self.slider(), at: Date()) : nil
         lock.unlock()
         if let out { emit([out]) }

@@ -55,7 +55,7 @@ import QalmCore
     private var handlers: [UInt64: @MainActor () -> Void] = [:]
     private var nextID: UInt64 = 0
     private var powerToken: ObservationToken?
-    private var runLoopSource: CFRunLoopSource?
+    private var chargeNotification: PowerSourceNotification?
 
     init(power: any PowerStateProviding) { self.power = power }
 
@@ -88,25 +88,13 @@ import QalmCore
 
     private func install() {
         powerToken = power.observe { [weak self] in self?.changed() }
-        let context = Unmanaged.passUnretained(self).toOpaque()
-        if let source = IOPSNotificationCreateRunLoopSource({ context in
-            guard let context else { return }
-            MainActor.assumeIsolated {
-                Unmanaged<LiveBatteryMonitor>.fromOpaque(context).takeUnretainedValue().changed()
-            }
-        }, context)?.takeRetainedValue() {
-            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-            runLoopSource = source
-        }
+        chargeNotification = PowerSourceNotification { [weak self] in self?.changed() }
     }
 
     private func uninstall() {
         powerToken?.cancel()
         powerToken = nil
-        if let source = runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-            runLoopSource = nil
-        }
+        chargeNotification = nil
     }
 
     private static func readPercent() -> Int? {

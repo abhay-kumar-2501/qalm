@@ -62,7 +62,7 @@ import Testing
     }
 }
 
-@MainActor @Suite struct TaskPanelModelTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct TaskPanelModelTests {
     private func make(_ tasks: [AutopilotTaskSnapshot] = []) -> (TaskPanelModel, FakeAutopilot, URL) {
         let engine = FakeAutopilot()
         engine.tasks = tasks
@@ -71,33 +71,37 @@ import Testing
     }
 
     /// Waits until `condition` holds, waking on each change of the model's published state (no
-    /// polling). Records a test failure when it still does not hold after `limit`.
-    private func settle(_ model: TaskPanelModel, limit: Duration = .seconds(5),
-                        sourceLocation: SourceLocation = #_sourceLocation,
+    /// polling and no wall-clock deadline, so a busy main actor cannot fail it). A state that is
+    /// never reached ends when the suite's time limit cancels the test, recorded here.
+    private func settle(_ model: TaskPanelModel, sourceLocation: SourceLocation = #_sourceLocation,
                         until condition: () -> Bool) async {
-        let deadline = ContinuousClock.now.advanced(by: limit)
         while !condition() {
-            let remaining = deadline - ContinuousClock.now
-            guard remaining > .zero else {
-                Issue.record("TaskPanelModel did not reach the expected state within \(limit)", sourceLocation: sourceLocation)
+            if Task.isCancelled {
+                Issue.record("TaskPanelModel did not reach the expected state (time limit)", sourceLocation: sourceLocation)
                 return
             }
-            await Self.nextChange(of: model, timeout: remaining)
+            await Self.nextChange(of: model)
         }
     }
 
-    /// Returns at the next change to the model's tasks, selection or log entries, or at `timeout`.
-    private static func nextChange(of model: TaskPanelModel, timeout: Duration) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let once = ResumeOnce(continuation)
-            withObservationTracking {
-                _ = model.tasks
-                _ = model.selectedID
-                _ = model.entries
-            } onChange: {
-                once.resume()
+    /// Returns at the next change to the model's tasks, selection or log entries, or when the
+    /// waiting task is cancelled.
+    private static func nextChange(of model: TaskPanelModel) async {
+        let once = ResumeOnce()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                once.set(continuation)
+                withObservationTracking {
+                    _ = model.tasks
+                    _ = model.selectedID
+                    _ = model.entries
+                } onChange: {
+                    once.resume()
+                }
+                if Task.isCancelled { once.resume() }
             }
-            Task { try? await Task.sleep(for: timeout); once.resume() }
+        } onCancel: {
+            once.resume()
         }
     }
 
@@ -144,6 +148,14 @@ import Testing
         #expect(engine.calls == [.pause(running.id), .resume(paused.id)])
     }
 
+    @Test func resumeOnAnInterruptedTaskReachesTheEngine() {
+        var task = Snap.task(.done(.interrupted))
+        task.canResume = true
+        let (model, engine, _) = make([task])
+        model.resumeInterrupted(task.id)
+        #expect(engine.calls == [.resumeInterrupted(task.id)])
+    }
+
     @Test func respondRoutesStopsAndAnswers() {
         let task = Snap.task(.awaitingUser(.handover))
         let (model, engine, _) = make([task])
@@ -179,15 +191,26 @@ import Testing
     }
 }
 
-/// Resumes a continuation once, from whichever of the model change or the timeout comes first.
+/// Resumes a continuation once, from whichever of the model change or the cancellation comes
+/// first; a resume before the continuation is set is kept and applied when it is.
 private final class ResumeOnce: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Never>?
-    init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
+    private var resumed = false
+
+    func set(_ continuation: CheckedContinuation<Void, Never>) {
+        lock.lock()
+        let early = resumed
+        if !early { self.continuation = continuation }
+        lock.unlock()
+        if early { continuation.resume() }
+    }
+
     func resume() {
         lock.lock()
         let pending = continuation
         continuation = nil
+        resumed = true
         lock.unlock()
         pending?.resume()
     }

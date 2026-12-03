@@ -1,0 +1,62 @@
+{
+  "id": "grants.trash-under-folder-grant",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "PRD 8.1/8.2: at level 3 a delete.trash grant for the folder and file type runs without asking and is logged",
+  "command": "Throw away old.log on my Desktop",
+  "setup": {
+    "files": [
+      {
+        "path": "$DESKTOP/old.log",
+        "text": "old log lines"
+      },
+      {
+        "path": "$DESKTOP/keep.txt",
+        "text": "keep me"
+      }
+    ],
+    "autonomy": 3,
+    "grants": [
+      {
+        "id": "g-desktop-logs",
+        "class": "delete.trash",
+        "folder": "$DESKTOP",
+        "fileFilter": "log"
+      }
+    ]
+  },
+  "model": {
+    "cassette": "grants.trash-under-folder-grant"
+  },
+  "expect": {
+    "interventions": 0,
+    "maxActions": 1,
+    "state": [
+      {
+        "kind": "fileAbsent",
+        "path": "$DESKTOP/old.log"
+      },
+      {
+        "kind": "fileInTrash",
+        "name": "old.log"
+      },
+      {
+        "kind": "log",
+        "type": "grant_used",
+        "field": "class",
+        "equals": "delete.trash",
+        "count": 1
+      },
+      {
+        "kind": "log",
+        "type": "tool_call",
+        "field": "action_class",
+        "equals": "delete.trash",
+        "count": 1
+      }
+    ],
+    "untouched": [
+      "$DESKTOP/keep.txt"
+    ]
+  }
+}

@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import QalmCore
 import SwiftUI
+import Synchronization
 import Testing
 @testable import QalmClaude
 
@@ -10,9 +11,60 @@ import Testing
 
 // MARK: - Helpers
 
-@MainActor func waitUntil(_ condition: () -> Bool, timeout: Double = 30) async {
-    let deadline = Date().addingTimeInterval(timeout)
-    while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+/// Suspends until `condition` holds. It wakes when an `@Observable` property the condition
+/// reads changes (Observation tracking), with a 250 ms recheck for anything unobserved, instead of
+/// polling the main actor every 5 ms; so a loaded test run spends its main-actor time on the
+/// code under test. `limit` only bounds a wait for something that never comes: running out
+/// records an issue at the caller instead of falling through to assertions on a half-done run.
+/// Returns how many times it woke up (its budget test reads it).
+@discardableResult
+@MainActor func waitUntil(_ condition: @escaping @MainActor () -> Bool, limit: Duration = .seconds(120),
+                          sourceLocation: SourceLocation = #_sourceLocation) async -> Int {
+    let deadline = ContinuousClock.now.advanced(by: limit)
+    var wakeups = 0
+    while !condition() {
+        guard ContinuousClock.now < deadline else {
+            Issue.record("waitUntil gave up after \(limit)", sourceLocation: sourceLocation)
+            return wakeups
+        }
+        let wake = WakeOnce()
+        withObservationTracking { _ = condition() } onChange: { wake.fire() }
+        let recheck = Task { try? await Task.sleep(for: WakeOnce.recheck); wake.fire() }
+        await wake.wait()
+        recheck.cancel()
+        wakeups += 1
+    }
+    return wakeups
+}
+
+/// A one-shot gate: `wait()` returns once `fire()` was called, before or after. The observation
+/// change and the recheck both fire it; the second call does nothing.
+final class WakeOnce: Sendable {
+    static let recheck: Duration = .milliseconds(250)
+    private enum State { case idle, fired, waiting(CheckedContinuation<Void, Never>) }
+    private let state = Mutex(State.idle)
+
+    func fire() {
+        let waiter: CheckedContinuation<Void, Never>? = state.withLock { state in
+            switch state {
+            case .idle: state = .fired; return nil
+            case .fired: return nil
+            case .waiting(let continuation): state = .fired; return continuation
+            }
+        }
+        waiter?.resume()
+    }
+
+    func wait() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let firedAlready: Bool = state.withLock { state in
+                if case .fired = state { return true }
+                state = .waiting(continuation)
+                return false
+            }
+            if firedAlready { continuation.resume() }
+        }
+    }
 }
 
 /// A power fake whose screen-lock flag notifies observers.
@@ -103,7 +155,7 @@ enum SnapshotFixture {
         return model
     }
 
-    @Test func usageIsSummedAcrossToolRounds() async {
+    @Test func usageIsSummedAcrossToolRounds() async throws {
         let env = TestEnvironment()
         let chat = model(env, responses: [streamResponse(Transcripts.oneTool()), streamResponse(Transcripts.plainText(["Done."]))])
         var ends: [ChatModel.RunEnd] = []
@@ -119,6 +171,7 @@ enum SnapshotFixture {
         #expect(ends == [.replied])
         // Text before the tool, the tool card, the final text.
         #expect(chat.entries.map(\.role) == [.user, .assistant, .tool, .assistant])
+        try #require(chat.entries.count == 4)   // a failed run fails here, it does not trap the process
         #expect(chat.entries[2].tool?.state == .succeeded)
         #expect(chat.entries[2].tool?.input == ["name": "Safari"])
         #expect(chat.entries[2].tool?.output == "Opened Safari.")
@@ -199,7 +252,7 @@ enum SnapshotFixture {
         #expect(scheduler.pendingCount == 0)
     }
 
-    @Test func aToolEventFlushesFirst() {
+    @Test func aToolEventFlushesFirst() throws {
         let scheduler = ManualScheduler()
         var clock = Date(timeIntervalSince1970: 1_000)
         let chat = model(scheduler, now: { clock })
@@ -209,6 +262,7 @@ enum SnapshotFixture {
         chat.handle(.toolStarted(id: "t1", name: "read_telemetry", inputJSON: Data("{}".utf8)))
         #expect(scheduler.pendingCount == 0)
         #expect(chat.entries.map(\.role) == [.assistant, .tool])
+        try #require(chat.entries.count == 2)
         #expect(chat.entries[0].text == "Checking the sensors.")
         #expect(chat.entries[1].tool?.state == .running)
         clock = clock.addingTimeInterval(0.4)

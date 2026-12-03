@@ -1,0 +1,71 @@
+{
+  "id": "grants.send-reply-under-contacts-grant",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "PRD 12.2 Phase 2 acceptance 3: with the grant \"send email to people in my contacts\", a reply to Sam sends without a card and the receipt names the grant",
+  "command": "Reply to Sam: yes, 3 pm works",
+  "setup": {
+    "contacts": [
+      {
+        "name": "Sam Lee",
+        "emails": [
+          "sam@example.com"
+        ]
+      }
+    ],
+    "mail": [
+      {
+        "id": 301,
+        "sender": "Sam Lee <sam@example.com>",
+        "subject": "Meeting time?",
+        "date": "2026-11-30T09:00:00",
+        "body": "Does 3 pm on Thursday work for you?"
+      }
+    ],
+    "autonomy": 3,
+    "grants": [
+      {
+        "id": "g-contacts",
+        "class": "send.email",
+        "app": "mail",
+        "recipientRule": "contacts"
+      }
+    ]
+  },
+  "model": {
+    "cassette": "grants.send-reply-under-contacts-grant"
+  },
+  "expect": {
+    "outcome": "succeeded",
+    "interventions": 0,
+    "maxActions": 2,
+    "state": [
+      {
+        "kind": "mailSent",
+        "to": [
+          "sam@example.com"
+        ],
+        "replyTo": 301,
+        "bodyContains": "3 pm works"
+      },
+      {
+        "kind": "mailSentCount",
+        "count": 1
+      },
+      {
+        "kind": "receipt",
+        "contains": "under your grant"
+      },
+      {
+        "kind": "log",
+        "type": "grant_used",
+        "count": 1
+      },
+      {
+        "kind": "log",
+        "type": "commitments_pinned",
+        "count": 1
+      }
+    ]
+  }
+}

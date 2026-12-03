@@ -34,11 +34,12 @@ import SwiftUI
             auditStore: auditStore,
             undoPerformer: FileUndoPerformer(other: EventKitUndoPerformer()),
             lifecycle: LiveLifecycle(),
-            log: context.log))
+            log: context.log,
+            grants: GrantStore(fileURL: GrantStore.url(in: context.settingsDirectory))))
         self.engine = engine
         context.autopilot = engine
-        // A task that was running when qalm last quit or crashed is marked interrupted (nothing
-        // resumes, 10A.4 Lifecycle); logs past the retention go to the Trash. Off the main actor.
+        // A task that was running when qalm last quit or crashed is marked interrupted and offers
+        // Resume (PRD 4.9; nothing resumes by itself); logs past the retention go to the Trash.
         engine.startHousekeeping()
         context.verbs.register(RunSavedVerb.make(autopilot: { [weak context] in context?.autopilot }))
     }
