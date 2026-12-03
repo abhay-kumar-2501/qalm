@@ -104,18 +104,18 @@ import Testing
         files.table["rep"] = [CommandItem(id: "launcher.files:report", title: "report.txt", score: 0.9, action: log.action("report"))]
         files.pending = ["repl"]                    // still searching for the new query
         let bar = makeBar([files])
+        bar.staleGraceDuration = .seconds(600)      // the test drops stale rows itself
         bar.queryChanged("rep")
-        await drainMainActor()
+        await eventually { bar.model.rows.map(\.id) == ["launcher.files:report"] }
         #expect(bar.model.rows.map(\.id) == ["launcher.files:report"])
         bar.queryChanged("repl")
-        await drainMainActor()
         #expect(bar.model.rows.map(\.id) == ["launcher.files:report"])   // still on screen for a moment
         bar.handle(.runPrimary)
         await drainMainActor()
         #expect(log.runs.isEmpty)                   // Return does not open the stale file
-        bar.dropStaleSnapshots()                    // what the grace timer does
-        await drainMainActor()
+        bar.dropStaleSnapshots()                    // what the grace timer does (synchronous)
         #expect(bar.model.rows.isEmpty)
+        await drainMainActor()
         #expect(log.runs.isEmpty)                   // nothing fresh to run either
     }
 
@@ -125,28 +125,29 @@ import Testing
         files.table["rep"] = [CommandItem(id: "launcher.files:report", title: "report.txt", score: 0.9, action: log.action("report"))]
         files.pending = ["repl"]
         let bar = makeBar([files])
+        bar.staleGraceDuration = .seconds(600)
         bar.queryChanged("rep")
-        await drainMainActor()
+        await eventually { !bar.model.rows.isEmpty }
         bar.queryChanged("repl")
-        await drainMainActor()
         bar.handle(.runPrimary)                     // queued, not swallowed
         await drainMainActor()
         #expect(log.runs.isEmpty)
         files.answer([CommandItem(id: "launcher.files:replay", title: "replay.mov", score: 0.9, action: log.action("replay"))])
-        await drainMainActor(12)
+        await eventually { !log.runs.isEmpty }
         #expect(log.runs == ["replay"])
     }
 
-    @Test func staleRowsGoAfterTheGracePeriod() async throws {
+    @Test func staleRowsGoAfterTheGracePeriod() async {
         let files = FixedProvider(id: "launcher.files")
         files.table["a"] = [cmd("launcher.files:a", 0.9)]
         files.pending = ["ab"]
         let bar = makeBar([files])
+        bar.staleGraceDuration = .milliseconds(10)
         bar.queryChanged("a")
-        await drainMainActor()
+        await eventually { !bar.model.rows.isEmpty }
+        #expect(!bar.model.rows.isEmpty)
         bar.queryChanged("ab")
-        try await Task.sleep(for: CommandBarController.staleGrace + .milliseconds(150))
-        await drainMainActor()
+        await eventually { bar.model.rows.isEmpty }
         #expect(bar.model.rows.isEmpty)
     }
 
@@ -156,12 +157,12 @@ import Testing
         files.table["rep"] = [CommandItem(id: "launcher.files:report", title: "report.txt", score: 0.9, action: log.action("report"))]
         files.table["repo"] = [CommandItem(id: "launcher.files:report", title: "report.txt", score: 0.9, action: log.action("report"))]
         let bar = makeBar([files])
+        bar.staleGraceDuration = .seconds(600)
         bar.queryChanged("rep")
-        await drainMainActor()
+        await eventually { !bar.model.rows.isEmpty }
         bar.queryChanged("repo")
-        await drainMainActor()
-        bar.run(row: 0, secondary: nil)
-        await drainMainActor()
+        bar.run(row: 0, secondary: nil)             // runs now, or as soon as "repo" answers
+        await eventually { !log.runs.isEmpty }
         #expect(log.runs == ["report"])
     }
 

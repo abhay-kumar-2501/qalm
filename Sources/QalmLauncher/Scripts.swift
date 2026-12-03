@@ -190,17 +190,16 @@ struct ScriptDanger: Equatable, Sendable {
     }
 
     private func postRunning(_ model: ScriptRunModel) {
-        let presenter = presenter
         activities.post(Activity(
             id: Self.runningActivityID(model.entry), kind: .notice, lifetime: .ongoing,
             glyph: ActivityGlyph(symbol: "terminal", tint: .accent), readout: .text("…"),
             title: model.entry.title, subtitle: "Running…",
             actions: [
                 ActivityAction(id: "stop", title: "Stop", symbol: "stop.fill") { [weak model] in model?.stop() },
-                ActivityAction(id: "show", title: "Show output", symbol: "text.alignleft") { [weak model] in
-                    guard let model else { return }
+                ActivityAction(id: "show", title: "Show output", symbol: "text.alignleft") { [weak self, weak model] in
+                    guard let self, let model else { return }
                     model.panelClosed = false
-                    presenter.show(model)
+                    self.presenter.show(model)
                 },
             ]))
     }

@@ -24,6 +24,8 @@ import SwiftUI
     private var queuedRun: (row: Int, secondary: Int?)?
     /// How long rows from the previous query may stay on screen (async providers: files).
     static let staleGrace: Duration = .milliseconds(150)
+    /// `staleGrace`, adjustable by tests so they do not depend on timing.
+    var staleGraceDuration: Duration = CommandBarController.staleGrace
     private var sequence: UInt64 = 0
     private var currentQuery = CommandQuery(text: "", sequence: 0)
     private var targetApp: NSRunningApplication?
@@ -180,8 +182,9 @@ import SwiftUI
         staleTask?.cancel()
         staleTask = nil
         guard !staleProviderIDs.isEmpty else { return }
+        let grace = staleGraceDuration
         staleTask = Task { [weak self] in
-            try? await Task.sleep(for: Self.staleGrace)
+            try? await Task.sleep(for: grace)
             guard let self, !Task.isCancelled else { return }
             self.dropStaleSnapshots()
         }

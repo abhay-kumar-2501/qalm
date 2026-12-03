@@ -357,5 +357,5 @@ func hit(_ path: String, name: String? = nil, type: String? = nil, modified: Dat
 @MainActor func testPasteBack(keys: MockKeystrokes, name: NSPasteboard.Name, guard pasteboardGuard: PasteboardGuard = PasteboardGuard(),
                               notices: (any NoticePresenting)? = nil, trusted: Bool = true) -> PasteBack {
     PasteBack(pasteboard: NSPasteboard(name: name), keystrokes: keys, pasteboardGuard: pasteboardGuard, notices: notices,
-              isTrusted: { trusted }, frontmost: FakeFrontmost(), sleep: { try? await Task.sleep(for: .seconds(3600)) })
+              isTrusted: { trusted }, frontmost: FakeFrontmost(), sleep: { _ in try? await Task.sleep(for: .seconds(3600)) })
 }

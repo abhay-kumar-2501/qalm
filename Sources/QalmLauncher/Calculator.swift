@@ -264,8 +264,9 @@ enum Calculator {
             guard index < tokens.count else { return false }
             switch tokens[index] {
             case .number, .name, .open: return true
-            case .op(let op): return op == "-" || op == "+"
-            case .close: return false
+            // "10% + 5" is ten percent plus five, not 10 modulo +5: a sign after "%" is the next
+            // operator, so "%" followed by "+" or "-" is a percent.
+            case .op, .close: return false
             }
         }
     }

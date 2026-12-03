@@ -170,9 +170,10 @@ private final class ScriptJob: @unchecked Sendable {
         var queue = [pid]
         while let next = queue.popLast() {
             var children = [pid_t](repeating: 0, count: 256)
-            let bytes = proc_listchildpids(next, &children, Int32(children.count * MemoryLayout<pid_t>.size))
-            guard bytes > 0 else { continue }
-            for child in children.prefix(Int(bytes) / MemoryLayout<pid_t>.size) where child > 0 && !result.contains(child) {
+            // `proc_listchildpids` returns the number of pids (libproc divides the byte count).
+            let count = proc_listchildpids(next, &children, Int32(children.count * MemoryLayout<pid_t>.size))
+            guard count > 0 else { continue }
+            for child in children.prefix(min(Int(count), children.count)) where child > 0 && !result.contains(child) {
                 result.append(child)
                 queue.append(child)
             }

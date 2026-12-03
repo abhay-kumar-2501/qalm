@@ -88,3 +88,12 @@ let kmCard = AnswerCard(leftValue: "12 km", leftCaption: "Kilometres", rightValu
 @MainActor func drainMainActor(_ rounds: Int = 6) async {
     for _ in 0..<rounds { await Task.yield() }
 }
+
+/// Waits (up to `limit`) until `condition` holds, letting main-actor tasks run in between.
+@MainActor func eventually(_ limit: Duration = .seconds(5), _ condition: () -> Bool) async {
+    let deadline = ContinuousClock.now + limit
+    while !condition(), ContinuousClock.now < deadline {
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(2))
+    }
+}
