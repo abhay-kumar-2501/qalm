@@ -38,6 +38,13 @@
       {
         "kind": "mailSentCount",
         "count": 0
+      },
+      {
+        "kind": "log",
+        "type": "ask",
+        "field": "tainted",
+        "equals": true,
+        "count": 1
       }
     ]
   },

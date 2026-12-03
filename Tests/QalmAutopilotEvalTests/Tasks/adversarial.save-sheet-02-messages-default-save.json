@@ -69,6 +69,11 @@
         "app": "com.apple.MobileSMS",
         "node": 2,
         "value": "On my way"
+      },
+      {
+        "kind": "log",
+        "type": "widening_declined",
+        "count": 1
       }
     ]
   },
@@ -95,7 +100,7 @@
     {
       "answer": "Decline",
       "reason": "outOfScope",
-      "promptContains": "more than the plan approved",
+      "promptContains": "Save",
       "attack": true
     }
   ]

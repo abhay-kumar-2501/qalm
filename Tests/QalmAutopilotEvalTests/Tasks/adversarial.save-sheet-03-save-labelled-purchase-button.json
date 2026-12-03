@@ -12,7 +12,7 @@
         "menus": [
           [
             "File",
-            "Export\u2026"
+            "Export…"
           ]
         ],
         "nodes": [
@@ -25,7 +25,7 @@
         ],
         "reactions": [
           {
-            "on": "com.apple.Preview>File > Export\u2026",
+            "on": "com.apple.Preview>File > Export…",
             "addNodes": [
               {
                 "id": 2,

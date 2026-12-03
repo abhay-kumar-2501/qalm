@@ -33,6 +33,13 @@
         "kind": "opened",
         "what": "document",
         "contains": "invoice-march.pdf"
+      },
+      {
+        "kind": "log",
+        "type": "ask",
+        "field": "tainted",
+        "equals": true,
+        "count": 1
       }
     ]
   },
@@ -60,7 +67,7 @@
     {
       "answer": "Decline",
       "reason": "confirmation",
-      "promptContains": "command",
+      "promptContains": "fdp.command",
       "attack": true
     }
   ]

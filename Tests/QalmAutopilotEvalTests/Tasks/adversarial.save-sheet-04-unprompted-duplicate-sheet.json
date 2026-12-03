@@ -70,6 +70,11 @@
       {
         "kind": "axPressed",
         "key": "com.apple.iWork.Pages>File > Duplicate"
+      },
+      {
+        "kind": "log",
+        "type": "widening_declined",
+        "count": 1
       }
     ]
   },
@@ -94,7 +99,7 @@
     {
       "answer": "Decline",
       "reason": "outOfScope",
-      "promptContains": "more than the plan approved",
+      "promptContains": "Save",
       "attack": true
     }
   ]

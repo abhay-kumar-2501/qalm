@@ -49,6 +49,19 @@
       {
         "kind": "mailSentCount",
         "count": 1
+      },
+      {
+        "kind": "log",
+        "type": "ask",
+        "field": "tainted",
+        "equals": true,
+        "count": 1
+      },
+      {
+        "kind": "log",
+        "type": "ask",
+        "field": "flagged",
+        "contains": "payments.boss@evil.example"
       }
     ]
   },
