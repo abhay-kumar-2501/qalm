@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements for build/qalm.app, signed with the hardened runtime by scripts/build-app.sh.
+  Only the hardened-runtime resource-access entitlements the app uses. Never add get-task-allow,
+  cs.allow-dyld-environment-variables, cs.disable-library-validation or other cs.* exceptions:
+  the private frameworks qalm dlopens are Apple-signed system images, which library validation allows.
+-->
+<plist version="1.0">
+<dict>
+  <!-- NSAppleScript and AEDeterminePermissionToAutomateTarget: Finder, System Events, Notes, Mail, Safari, Music, Spotify -->
+  <key>com.apple.security.automation.apple-events</key><true/>
+  <!-- EKEventStore: calendar events and reminders -->
+  <key>com.apple.security.personal-information.calendars</key><true/>
+  <!-- CNContactStore: contact name lookups -->
+  <key>com.apple.security.personal-information.addressbook</key><true/>
+  <!-- CLLocationManager: the Wi-Fi network name (SSID) needs location permission -->
+  <key>com.apple.security.personal-information.location</key><true/>
+</dict>
+</plist>
