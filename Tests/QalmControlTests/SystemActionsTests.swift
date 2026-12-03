@@ -199,3 +199,20 @@ import Testing
         #expect(SystemAction.allCases.map(\.verbID) == ["control.lock", "control.sleep", "control.toggleDarkMode", "control.emptyTrash"])
     }
 }
+
+@MainActor struct OsascriptOutcomeTests {
+    @Test func mapsExitStatusAndTheAutomationDeniedCode() {
+        #expect(AppleScriptRunner.outcome(status: 0, stdout: "3\n", stderr: "") == .ok("3"))
+        #expect(AppleScriptRunner.outcome(status: 1, stdout: "",
+                                          stderr: "execution error: Not authorized to send Apple events to Finder. (-1743)")
+                == .notPermitted)
+        #expect(AppleScriptRunner.outcome(status: 1, stdout: "", stderr: "boom\n") == .failed("boom"))
+        #expect(AppleScriptRunner.outcome(status: 2, stdout: "", stderr: "") == .failed("The script failed (code 2)."))
+    }
+
+    @Test func aRealScriptRunsWithoutBlockingTheCaller() async {
+        // Pure AppleScript, no app is addressed, so no Automation consent is involved.
+        let outcome = await AppleScriptRunner().run("return 1 + 1")
+        #expect(outcome == .ok("2"))
+    }
+}

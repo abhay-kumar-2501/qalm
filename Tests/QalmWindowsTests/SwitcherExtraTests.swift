@@ -24,6 +24,9 @@ import Testing
         #expect(SwitcherSections.badgeLabels(row(0, pid: 1, onScreen: false, minimized: true), displayName: nil) == ["Minimized"])
         #expect(SwitcherSections.badgeLabels(row(0, pid: 1, onScreen: false), displayName: "LG UltraFine")
                 == ["On another Space", "On LG UltraFine"])
+        var hidden = row(0, pid: 1, onScreen: false)
+        hidden.isAppHidden = true
+        #expect(SwitcherSections.badgeLabels(hidden, displayName: nil) == ["Hidden"])
         #expect(SwitcherSections.badgeLabels(row(0, pid: 1, onScreen: true), displayName: nil).isEmpty)
         #expect(SwitcherSections.countText(9) == "9 windows")
         #expect(SwitcherSections.countText(1) == "1 window")

@@ -161,6 +161,19 @@ import Testing
         #expect(h.other.current == rect(200, 200, 500, 400))
     }
 
+    @Test func escAfterANumberedLayoutPutsEveryMovedWindowBack() {
+        let h = PickerHarness()
+        // The layout will move both windows; the picker must know about the second one too.
+        h.layoutMoves = [(h.window, rect(100, 100, 800, 600)), (h.other, rect(200, 200, 500, 400))]
+        let picker = h.makeController()
+        picker.handle(.character("1"))
+        h.window.current = rect(0, 37, 735, 849)
+        h.other.current = rect(735, 37, 735, 849)
+        picker.handle(.escape)
+        #expect(h.window.current == rect(100, 100, 800, 600))
+        #expect(h.other.current == rect(200, 200, 500, 400))
+    }
+
     @Test func tabWithOneWindowBeeps() {
         let h = PickerHarness()
         h.source.windows.removeLast()

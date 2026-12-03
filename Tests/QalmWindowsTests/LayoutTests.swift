@@ -173,6 +173,97 @@ private let externalOnly = [Layouts.externalRight]
         #expect(other.calls.isEmpty)                       // extra windows are left alone
     }
 
+    func titled(_ bundleID: String, order: Int, title: String?, number: Int?, x: Double) -> LayoutWindow {
+        var e = entry(bundleID, order: order, LayoutFrame(x: x, y: 0, width: 0.5, height: 1))
+        e.title = title
+        e.windowNumber = number
+        return e
+    }
+
+    @Test func sameAppWindowsMatchByWindowNumberNotByPositionInTheList() {
+        // The app's own window order changed since the save (a window was raised): by position the
+        // two would swap.
+        let b = enumerator.add("com.a", order: 0, rect(300, 300, 400, 300), title: "B", number: 12)
+        let a = enumerator.add("com.a", order: 1, rect(320, 320, 400, 300), title: "A", number: 11)
+        let result = applier().apply(layout([
+            titled("com.a", order: 0, title: "A", number: 11, x: 0),
+            titled("com.a", order: 1, title: "B", number: 12, x: 0.5),
+        ]))
+        #expect(result.moved == 2)
+        #expect(a.current == rect(0, 37, 735, 849))
+        #expect(b.current == rect(735, 37, 735, 849))
+    }
+
+    @Test func fallsBackToTitleWhenWindowNumbersAreStale() {
+        let b = enumerator.add("com.a", order: 0, rect(300, 300, 400, 300), title: "B", number: 90)
+        let a = enumerator.add("com.a", order: 1, rect(320, 320, 400, 300), title: "A", number: 91)
+        applier().apply(layout([
+            titled("com.a", order: 0, title: "A", number: 11, x: 0),
+            titled("com.a", order: 1, title: "B", number: 12, x: 0.5),
+        ]))
+        #expect(a.current == rect(0, 37, 735, 849))
+        #expect(b.current == rect(735, 37, 735, 849))
+    }
+
+    @Test func equalTitlesPickTheWindowNearestTheSavedFrame() {
+        let far = enumerator.add("com.a", order: 0, rect(900, 500, 400, 300), title: "Untitled")
+        let near = enumerator.add("com.a", order: 1, rect(10, 40, 700, 800), title: "Untitled")
+        applier().apply(layout([titled("com.a", order: 0, title: "Untitled", number: nil, x: 0)]))
+        #expect(near.current == rect(0, 37, 735, 849))
+        #expect(far.current == rect(900, 500, 400, 300))
+    }
+
+    @Test func oneLiveWindowIsNeverClaimedTwice() {
+        let only = enumerator.add("com.a", order: 0, rect(300, 300, 400, 300), title: "A", number: 11)
+        let result = applier().apply(layout([
+            titled("com.a", order: 0, title: "A", number: 11, x: 0),
+            titled("com.a", order: 0, title: "A", number: 11, x: 0.5),
+        ]))
+        #expect(result.moved == 1 && result.skipped == 1)
+        #expect(only.current == rect(0, 37, 735, 849))
+    }
+
+    @Test func captureSavesATitleOnlyWhenTheAppHasSeveralWindows() {
+        enumerator.add("com.solo", rect(0, 37, 735, 849), title: "Private doc", number: 7)
+        enumerator.add("com.a", order: 0, rect(0, 37, 735, 849), title: "One", number: 8)
+        enumerator.add("com.a", order: 1, rect(735, 37, 735, 849), title: "Two", number: 9)
+        let saved = applier().capture(name: "X")
+        #expect(saved.windows.first { $0.bundleID == "com.solo" }?.title == nil)
+        #expect(saved.windows.first { $0.bundleID == "com.solo" }?.windowNumber == 7)
+        #expect(saved.windows.filter { $0.bundleID == "com.a" }.map(\.title) == ["One", "Two"])
+    }
+
+    @Test func aWindowNumberAloneIsNotTrustedAfterARebootReusedIt() {
+        // Number 11 now belongs to "B", but the entry saved 11 for "A": A is found by title.
+        let b = enumerator.add("com.a", order: 0, rect(300, 300, 400, 300), title: "B", number: 11)
+        let a = enumerator.add("com.a", order: 1, rect(320, 320, 400, 300), title: "A", number: 50)
+        applier().apply(layout([titled("com.a", order: 0, title: "A", number: 11, x: 0)]))
+        #expect(a.current == rect(0, 37, 735, 849))
+        #expect(b.current == rect(300, 300, 400, 300))
+    }
+
+    @Test func aSureMatchIsNotStolenByAnEarlierEntrysGuess() {
+        // Entry 0 has no number or title (order fallback is position 1, window w1); entry 1 matches
+        // window 0 exactly by number and title, so it wins it in the first pass.
+        let w0 = enumerator.add("com.a", order: 0, rect(300, 300, 400, 300), title: "A", number: 21)
+        let w1 = enumerator.add("com.a", order: 1, rect(320, 320, 400, 300), title: "Z", number: 22)
+        var guess = entry("com.a", order: 1, LayoutFrame(x: 0, y: 0, width: 0.5, height: 1))
+        guess.title = nil
+        applier().apply(layout([guess, titled("com.a", order: 0, title: "A", number: 21, x: 0.5)]))
+        #expect(w0.current == rect(735, 37, 735, 849))
+        #expect(w1.current == rect(0, 37, 735, 849))
+    }
+
+    @Test func applyRecordingMovesReturnsEveryMovedWindowWithItsOldFrame() {
+        let a = enumerator.add("com.a", order: 0, rect(300, 300, 400, 300))
+        let b = enumerator.add("com.b", order: 0, rect(320, 320, 400, 300))
+        let (_, moves, windows) = applier().applyRecordingMoves(layout([entry("com.a"), entry("com.b")]))
+        #expect(moves.count == 2)
+        #expect(windows.count == 2)
+        #expect(windows[0].window === a && windows[0].from == rect(300, 300, 400, 300))
+        #expect(windows[1].window === b && windows[1].from == rect(320, 320, 400, 300))
+    }
+
     @Test func usesPositionSizePositionAndOneFrameChangeGroupPerWindow() {
         let window = enumerator.add("com.a", rect(300, 300, 400, 300))
         applier().apply(layout([entry("com.a")]))

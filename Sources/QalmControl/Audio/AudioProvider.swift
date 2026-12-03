@@ -10,13 +10,17 @@ import QalmCore
     private let isEnabled: @MainActor () -> Bool
     /// Read at query time for device previews (`latest` only; never a subscription).
     private let sensors: @MainActor () -> any SensorHubProviding
+    /// Shows a refused command's message in plain words (the feature's notice path).
+    private let report: @MainActor (String) -> Void
 
     /// Volume slider of the row and the panel (spec 3.9): one keyboard notch, detents 0/50/100.
     static let volumeStep = 6.25
     static let volumeDetents: [Double] = [0, 50, 100]
 
     init(controller: AudioController, isEnabled: @escaping @MainActor () -> Bool = { true },
-         sensors: @escaping @MainActor () -> any SensorHubProviding = { NoSensors() }) {
+         sensors: @escaping @MainActor () -> any SensorHubProviding = { NoSensors() },
+         report: @escaping @MainActor (String) -> Void = { _ in }) {
+        self.report = report
         self.controller = controller
         self.isEnabled = isEnabled
         self.sensors = sensors
@@ -52,10 +56,16 @@ import QalmCore
         }
     }
 
+    /// A refused write is never silent: its message goes to `report`.
+    static func surface(_ outcome: AudioController.Outcome, _ report: @MainActor (String) -> Void) {
+        if case .failed(let message) = outcome { report(message) }
+    }
+
     // MARK: Rows
 
     private func deviceRows(_ scope: AudioScope, filter: String) -> [CommandItem] {
         let controller = controller
+        let report = report
         let current = controller.currentDevice(scope)?.id
         var rows: [(AudioDevice, Double)] = []
         for device in controller.devices(scope) {
@@ -79,7 +89,7 @@ import QalmCore
                 icon: .symbol(symbol),
                 score: score,
                 action: { _ in
-                    _ = controller.select(device, scope)
+                    Self.surface(controller.select(device, scope), report)
                     return .dismiss
                 },
                 accessory: isCurrent ? .checkmark : nil,
@@ -90,6 +100,7 @@ import QalmCore
 
     private func volumeRow(_ argument: String, score: Double) -> CommandItem? {
         let controller = controller
+        let report = report
         let level = controller.outputVolumePercent
         let now = level.map { " (now \($0)%)" } ?? ""
         switch argument {
@@ -99,12 +110,12 @@ import QalmCore
                                icon: .symbol("speaker.wave.2"), score: score,
                                action: { _ in .replaceQuery("volume ") },
                                accessory: level.map { .level(Double($0) / 100) },
-                               control: level.map { Self.volumeControl(percent: Double($0), controller: controller) })
+                               control: level.map { Self.volumeControl(percent: Double($0), controller: controller, report: report) })
         case "up", "down", "+", "-":
             let up = argument == "up" || argument == "+"
             return CommandItem(id: "\(id):volume.\(up ? "up" : "down")", title: up ? "Volume up\(now)" : "Volume down\(now)",
                                icon: .symbol(up ? "speaker.plus" : "speaker.minus"), score: score,
-                               action: { _ in _ = controller.stepVolume(up: up); return .keepOpen })
+                               action: { _ in Self.surface(controller.stepVolume(up: up), report); return .keepOpen })
         default:
             let digits = argument.hasSuffix("%") ? String(argument.dropLast()) : argument
             guard let value = Double(digits) else { return nil }
@@ -112,27 +123,29 @@ import QalmCore
             return CommandItem(id: "\(id):volume.set", title: "Set volume to \(Int(percent.rounded()))%",
                                subtitle: level.map { "Now \($0)%" },
                                icon: .symbol("speaker.wave.2"), score: score,
-                               action: { _ in _ = controller.setVolume(percent: percent); return .dismiss })
+                               action: { _ in Self.surface(controller.setVolume(percent: percent), report); return .dismiss })
         }
     }
 
     private func outputMuteRow(mute: Bool, score: Double) -> CommandItem {
         let controller = controller
+        let report = report
         // Plain `mute` toggles: when already muted it offers to unmute.
         let target = mute ? !controller.isOutputMuted : false
         return CommandItem(id: "\(id):mute", title: target ? "Mute output" : "Unmute output",
                            subtitle: controller.currentDevice(.output)?.name,
                            icon: .symbol(target ? "speaker.slash" : "speaker.wave.2"), score: score,
-                           action: { _ in _ = controller.setOutputMuted(target); return .dismiss },
+                           action: { _ in Self.surface(controller.setOutputMuted(target), report); return .dismiss },
                            accessory: .toggle(controller.isOutputMuted))
     }
 
     private func micRow(mute: Bool, score: Double) -> CommandItem {
         let controller = controller
+        let report = report
         return CommandItem(id: "\(id):mic", title: mute ? "Mute microphone" : "Unmute microphone",
                            subtitle: controller.currentDevice(.input).map { "Input: \($0.name)" },
                            icon: .symbol(mute ? "mic.slash" : "mic"), score: score,
-                           action: { _ in _ = controller.setMicMuted(mute); return .dismiss },
+                           action: { _ in Self.surface(controller.setMicMuted(mute), report); return .dismiss },
                            accessory: .toggle(controller.isMicMuted))
     }
 
@@ -181,10 +194,11 @@ import QalmCore
 
     nonisolated static func volumeLabel(_ percent: Double) -> String { "\(Int(percent.rounded()))%" }
 
-    static func volumeControl(percent: Double, controller: AudioController) -> CommandInlineControl {
+    static func volumeControl(percent: Double, controller: AudioController,
+                              report: @escaping @MainActor (String) -> Void = { _ in }) -> CommandInlineControl {
         .slider(value: percent, range: 0...100, step: volumeStep, detents: volumeDetents,
                 format: { volumeLabel($0) },
-                set: { _ = controller.setVolume(percent: $0) })
+                set: { surface(controller.setVolume(percent: $0), report) })
     }
 
     /// Facts for a device: name and kind always; connection, format, volume and mute for the
