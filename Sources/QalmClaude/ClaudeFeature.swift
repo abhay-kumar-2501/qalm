@@ -78,7 +78,11 @@ import SwiftUI
         secretObserver = NotificationCenter.default.addObserver(
             forName: .secretStoreDidChange, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.cachedHasKey = nil }
+            MainActor.assumeIsolated {
+                self?.cachedHasKey = nil
+                // A key fixed in Settings clears the chat's "key rejected" screen.
+                self?.chatModel?.keyDidChange()
+            }
         }
         registerVerbs()
     }

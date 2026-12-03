@@ -386,6 +386,42 @@ enum ProcessRunner {
     }
 }
 
+// MARK: AppleScript off the main thread
+
+/// Runs AppleScript on one serial background queue (`NSAppleScript` is not thread safe). An
+/// Apple Event to Notes can block for seconds (launching it, or the Automation prompt), which
+/// on the main thread froze the chat panel and every other qalm window.
+enum AppleScriptLane {
+    enum Outcome: Equatable, Sendable { case succeeded, couldNotCompile, failed(Int) }
+
+    private static let queue = DispatchQueue(label: "dev.qalm.claude.applescript", qos: .userInitiated)
+
+    static func run(_ source: String) async -> Outcome {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                guard let script = NSAppleScript(source: source) else {
+                    continuation.resume(returning: .couldNotCompile)
+                    return
+                }
+                var errorInfo: NSDictionary?
+                script.executeAndReturnError(&errorInfo)
+                if let errorInfo {
+                    continuation.resume(returning: .failed(errorInfo[NSAppleScript.errorNumber] as? Int ?? 0))
+                } else {
+                    continuation.resume(returning: .succeeded)
+                }
+            }
+        }
+    }
+
+    /// Whether the current code runs on the main thread (tests check the lane is not it).
+    static func runsOnMainThread() async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: Thread.isMainThread) }
+        }
+    }
+}
+
 // MARK: create_note
 
 struct CreateNoteTool: ClaudeTool {
@@ -407,15 +443,16 @@ struct CreateNoteTool: ClaudeTool {
 
     @MainActor func run(input: [String: JSON], context: AppContext) async -> ToolOutput {
         let source = Self.script(title: input["title"]?.stringValue ?? "", body: input["body"]?.stringValue ?? "")
-        guard let script = NSAppleScript(source: source) else { return .error("Could not prepare the Notes command.") }
-        var errorInfo: NSDictionary?
-        script.executeAndReturnError(&errorInfo)
-        if let errorInfo {
-            let number = errorInfo[NSAppleScript.errorNumber] as? Int ?? 0
+        switch await AppleScriptLane.run(source) {
+        case .couldNotCompile:
+            return .error("Could not prepare the Notes command.")
+        case .failed(let number):
             if number == -1743 {
                 return .error("qalm is not allowed to control Notes. The user can allow it in System Settings > Privacy & Security > Automation.")
             }
             return .error("Notes reported an error (\(number)).")
+        case .succeeded:
+            break
         }
         return .ok("Created the note \u{201C}\(input["title"]?.stringValue ?? "")\u{201D}.")
     }

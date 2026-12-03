@@ -26,7 +26,9 @@ import Observation
     static let flushInterval: Double = 0.05
 
     enum KeyState: Equatable { case unknown, present, missing, rejected }
-    enum PendingAction: Equatable { case none, continueCutOff, retry }
+    enum PendingAction: Equatable { case none, continueCutOff, retry, startNewChat }
+
+    static let tooLongMessage = "This chat is too long for Claude. Start a new chat to keep going; your message is still in the box."
 
     var entries: [Entry] = []
     var input = ""
@@ -67,6 +69,11 @@ import Observation
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var replyStartIndex = 0
     @ObservationIgnored private var runID = 0
+    /// The text of the message the current run sent (nil for Continue and Retry runs). When
+    /// that run fails before Claude replied, the message goes back into the composer.
+    @ObservationIgnored private var sentText: String?
+    /// Retry sends the composer again: the failed message was rolled back into it.
+    @ObservationIgnored private var retrySendsComposer = false
     @ObservationIgnored private let scheduler: any OneShotScheduling
     @ObservationIgnored private var chipTimer: ObservationToken?
     /// Runs the explicit selection path (v1 `claude.selection`, copy fallback included).
@@ -102,6 +109,18 @@ import Observation
     func refreshState() {
         let hasKey = context.secrets.exists(account: KeychainStore.anthropicAPIKeyAccount)
         if !hasKey { keyState = .missing } else if keyState != .rejected { keyState = .present }
+        refreshScreenRecording()
+    }
+
+    /// The stored key changed (saved here, in Settings, or removed): a rejected key is no longer
+    /// the one stored, so the key screen re-checks instead of staying up.
+    func keyDidChange() {
+        let hasKey = context.secrets.exists(account: KeychainStore.anthropicAPIKeyAccount)
+        keyState = hasKey ? .present : .missing
+        if hasKey { keyError = nil }
+    }
+
+    private func refreshScreenRecording() {
         screenRecordingGranted = context.permissions.status(.screenRecording) == .granted
         if !screenRecordingGranted { includeScreenshot = false }
     }
@@ -115,6 +134,8 @@ import Observation
         guard canSend else { return }
         let withScreenshot = includeScreenshot && screenRecordingGranted
         input = ""
+        sentText = text
+        retrySendsComposer = false
         includeScreenshot = false   // per message
         pending = .none
         isBusy = true
@@ -217,6 +238,7 @@ import Observation
     func continueResponse() {
         guard !isBusy, pending == .continueCutOff else { return }
         pending = .none
+        sentText = nil
         isBusy = true
         replyStartIndex = entries.count
         lastReplyCost = 0
@@ -231,7 +253,16 @@ import Observation
 
     func retry() {
         guard !isBusy, pending == .retry else { return }
+        if retrySendsComposer {
+            // The failed message is back in the composer: sending it again is the retry.
+            retrySendsComposer = false
+            if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let sentText { input = sentText }
+            pending = .none
+            send()
+            return
+        }
         pending = .none
+        sentText = nil
         isBusy = true
         replyStartIndex = entries.count
         lastReplyCost = 0
@@ -252,6 +283,8 @@ import Observation
             keyEntry = ""
             keyError = nil
             keyState = .present
+            retrySendsComposer = false
+            if pending == .retry { pending = .none }
             onKeyChanged()
         } catch {
             keyError = "The key could not be saved to the Keychain."
@@ -386,14 +419,53 @@ import Observation
         case .roundLimit:
             addNotice("Stopped after 12 tool steps for this message.")
         case .failed(let error):
+            let restored = restoreUnansweredMessage()
             switch error {
             case .missingKey: keyState = .missing
             case .unauthorized: keyState = .rejected
             default:
-                if error.isRetryable { pending = .retry }
-                addNotice(error.userMessage, isError: true)
+                if Self.isTooLong(error) {
+                    pending = .startNewChat
+                    addNotice(Self.tooLongMessage, isError: true)
+                } else {
+                    if error.isRetryable {
+                        pending = .retry
+                        retrySendsComposer = restored
+                    }
+                    addNotice(Self.plainMessage(error), isError: true)
+                }
             }
         }
+    }
+
+    /// When the run failed before Claude replied (no text, no tool ran), the message comes out
+    /// of the transcript and the history and goes back into the composer, so nothing typed is
+    /// lost and sending it again does not send it twice. Returns whether it did.
+    private func restoreUnansweredMessage() -> Bool {
+        guard let text = sentText, replyStartIndex == entries.count, replyStartIndex > 0,
+              entries[replyStartIndex - 1].role == .user, entries[replyStartIndex - 1].text == text else { return false }
+        entries.remove(at: replyStartIndex - 1)
+        replyStartIndex -= 1
+        engine.rollBackLastMessage()
+        if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { input = text }
+        return true
+    }
+
+    /// The API's "prompt is too long" (or a request body over the size limit): no retry helps.
+    static func isTooLong(_ error: ClaudeError) -> Bool {
+        guard case .api(let status, let type, let message) = error else { return false }
+        if status == 413 || type == "request_too_large" { return true }
+        let lower = message.lowercased()
+        return lower.contains("prompt is too long") || lower.contains("too many tokens")
+            || (lower.contains("context") && lower.contains("exceed"))
+    }
+
+    /// The error in plain words; a timeout says what happened instead of a URL error.
+    static func plainMessage(_ error: ClaudeError) -> String {
+        if case .network(let message) = error, message == AnthropicClient.timeoutMessage {
+            return "Claude did not answer in time. Check your connection and try again."
+        }
+        return error.userMessage
     }
 
     static func runEnd(for outcome: EngineOutcome) -> RunEnd {
