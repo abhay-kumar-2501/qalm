@@ -118,7 +118,7 @@ private let goodKey = "sk-ant-api03-abcdef"
     }
 
     @Test func badFormatMakesNoRequest() async {
-        let box = CheckerProbeBox()
+        let box = RequestBox()
         let probe = APIKeyChecker { _ in box.called = true; throw URLError(.cancelled) }
         let result = await probe.check("nope")
         #expect(result == .badFormat)
@@ -126,7 +126,7 @@ private let goodKey = "sk-ant-api03-abcdef"
     }
 
     @Test func requestIsAFreeModelsListWithTheRightHeadersAndNoKeyInTheURL() async {
-        let box = CheckerProbeBox()
+        let box = RequestBox()
         let probe = APIKeyChecker { request in
             box.request = request
             return (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
@@ -143,7 +143,12 @@ private let goodKey = "sk-ant-api03-abcdef"
     }
 }
 
-private final class CheckerProbeBox: @unchecked Sendable {
+private final class StatusTable: @unchecked Sendable {
+    var values: [Permission: PermissionStatus]
+    init(_ values: [Permission: PermissionStatus]) { self.values = values }
+}
+
+private final class RequestBox: @unchecked Sendable {
     var called = false
     var request: URLRequest?
 }
@@ -248,13 +253,13 @@ private final class CheckerProbeBox: @unchecked Sendable {
 @MainActor @Suite struct PermissionRecheckTests {
     @Test func grantsMadeElsewhereAreDetectedWhenQalmBecomesActive() {
         let center = NotificationCenter()
-        var statuses: [Permission: PermissionStatus] = [.calendar: .notDetermined, .location: .denied]
-        let permissions = PermissionCenter(notificationCenter: center) { statuses[$0] ?? .denied }
+        let statuses = StatusTable([.calendar: .notDetermined, .location: .denied])
+        let permissions = PermissionCenter(notificationCenter: center) { statuses.values[$0] ?? .denied }
         var seen: [Permission: PermissionStatus] = [:]
         let token = permissions.observe { p, s in seen[p] = s }
-        statuses[.calendar] = .granted
-        statuses[.location] = .granted
-        statuses[.contacts] = .granted
+        statuses.values[.calendar] = .granted
+        statuses.values[.location] = .granted
+        statuses.values[.contacts] = .granted
         center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
         #expect(seen[.calendar] == .granted)
         #expect(seen[.location] == .granted)
