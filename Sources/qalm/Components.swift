@@ -36,14 +36,16 @@ struct SettingToggle: View {
     }
 }
 
-/// Status dot, name, what it is for, and the grant buttons.
+/// Status dot, name, what it is for, and one button that asks for the permission.
 struct PermissionRow: View {
     let title: String
     let detail: String
     let granted: Bool
     var optional = false
+    /// Screen Recording only: macOS applies a new grant after qalm restarts.
+    var needsRelaunch = false
     let grant: () -> Void
-    let openSettings: () -> Void
+    var relaunch: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -56,74 +58,96 @@ struct PermissionRow: View {
                 Text(title + (optional ? " (optional)" : "")).font(.body)
                 Text(detail).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if needsRelaunch && !granted {
+                    Text("If you just allowed qalm, macOS applies it after qalm restarts.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer()
             if granted {
                 Text("Granted").foregroundStyle(.secondary)
             } else {
+                if needsRelaunch, let relaunch {
+                    Button("Quit & Reopen qalm", action: relaunch)
+                }
                 Button("Grant…", action: grant)
-                Button("Open Settings", action: openSettings)
             }
         }
     }
 }
 
-/// API key entry. The key goes straight to the Keychain; the field never shows it again.
+/// API key entry. A typed key is saved when the user leaves the field (Save, Return, switching
+/// pane, Continue in onboarding); the field never shows a saved key again.
 struct APIKeyField: View {
-    let secrets: any SecretStoring
-    @State private var draft = ""
-    @State private var saved = false
-    @State private var message: String?
+    @Bindable var model: APIKeyDraftModel
+    /// Settings stops a running check when the pane goes away; onboarding lets it finish.
+    var cancelCheckOnDisappear = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                SecureField(saved ? "Enter a new key to replace the saved one" : "Anthropic API key (sk-ant-…)", text: $draft)
+                SecureField(model.saved ? "Enter a new key to replace the saved one" : "Anthropic API key (sk-ant-…)",
+                            text: $model.draft)
                     .textFieldStyle(.roundedBorder)
-                    .onSubmit(save)
-                Button("Save", action: save)
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if saved {
-                    Button("Remove", role: .destructive, action: remove)
+                    .onSubmit { model.commit() }
+                Button("Save") { model.commit() }
+                    .disabled(!model.hasUnsavedDraft)
+                if model.saved {
+                    Button("Remove", role: .destructive) { model.remove() }
                 }
             }
-            if let message {
-                Text(message).font(.caption).foregroundStyle(.red)
-            } else if saved {
-                Label("Key saved", systemImage: "checkmark.circle.fill")
-                    .font(.caption).foregroundStyle(.green)
-            } else {
-                Text("Stored in your login Keychain only. Never written to settings or logs.")
-                    .font(.caption).foregroundStyle(.secondary)
+            statusLine
+            Link("Get a key", destination: APIKeyChecker.keysPage)
+                .font(.caption)
+        }
+        .onAppear { model.refresh() }
+        .onDisappear {
+            // Leaving the pane with a typed key saves it instead of dropping it.
+            model.commit()
+            if cancelCheckOnDisappear { model.cancelChecks() }
+        }
+        .onChange(of: model.status) { _, status in
+            // VoiceOver says the result; the label alone would not be announced.
+            if case .checked(let result) = status {
+                NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                     userInfo: [.announcement: result.message])
             }
         }
-        .onAppear(perform: refresh)
     }
 
-    private func refresh() {
-        saved = secrets.exists(account: KeychainStore.anthropicAPIKeyAccount)
-    }
-
-    private func save() {
-        let key = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
-        do {
-            try secrets.write(key, account: KeychainStore.anthropicAPIKeyAccount)
-            draft = ""
-            message = nil
-            saved = true
-        } catch {
-            message = "Could not save the key: \(error)"
-        }
-    }
-
-    private func remove() {
-        do {
-            try secrets.delete(account: KeychainStore.anthropicAPIKeyAccount)
-            saved = false
-            message = nil
-        } catch {
-            message = "Could not remove the key: \(error)"
+    @ViewBuilder private var statusLine: some View {
+        if model.hasUnsavedDraft {
+            Label("Not saved yet. Press Save or Return.", systemImage: "exclamationmark.circle")
+                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            switch model.status {
+            case .failure(let text):
+                Label(text, systemImage: "xmark.octagon.fill").font(.caption).foregroundStyle(.secondary)
+                    .symbolRenderingMode(.multicolor)
+            case .checking:
+                Label("Checking the key…", systemImage: "hourglass").font(.caption).foregroundStyle(.secondary)
+            case .checked(let result):
+                Label {
+                    Text(result == .works ? "Key saved. Key works." : result.message).foregroundStyle(.primary)
+                } icon: {
+                    Image(systemName: result == .works ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(result == .works ? Color.green : Color.orange)
+                }
+                .font(.caption)
+            case .idle:
+                if model.saved {
+                    Label {
+                        Text("Key saved").foregroundStyle(.primary)
+                    } icon: {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.green)
+                    }
+                    .font(.caption)
+                } else {
+                    Text("Stored in your Mac's Keychain only. Never written to settings or logs.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
     }
 }
@@ -136,14 +160,20 @@ struct LoginItemToggle: View {
             Toggle("Open qalm at login", isOn: Binding(get: { model.isOn }, set: { model.setEnabled($0) }))
             if model.status == .requiresApproval {
                 HStack {
-                    Text("Waiting for approval in System Settings > General > Login Items.")
-                        .font(.caption).foregroundStyle(.orange)
+                    Label {
+                        Text("Waiting for approval in System Settings > General > Login Items.")
+                            .foregroundStyle(.secondary)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.orange)
+                    }
+                    .font(.caption)
                     Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
                         .controlSize(.small)
                 }
             }
             if let error = model.error {
-                Text(error).font(.caption).foregroundStyle(.red)
+                Label(error, systemImage: "xmark.octagon.fill").font(.caption).foregroundStyle(.secondary)
+                    .symbolRenderingMode(.multicolor)
             }
         }
         .onAppear { model.refresh() }
@@ -179,8 +209,8 @@ struct ShortcutRow: View {
                 } label: {
                     Image(systemName: passthrough.isEmpty ? "arrow.uturn.forward.square" : "arrow.uturn.forward.square.fill")
                 }
-                .help("Pass through in…")
-                .accessibilityLabel("Pass through in…")
+                .help("Let these apps keep this shortcut")
+                .accessibilityLabel("Let these apps keep this shortcut")
                 .popover(isPresented: $editingPassthrough, arrowEdge: .trailing) {
                     PassthroughEditor(hotkeyID: row.id, title: row.descriptor.title, bundleIDs: $passthrough, settings: settings)
                 }
@@ -193,14 +223,22 @@ struct ShortcutRow: View {
                 .accessibilityLabel("Reset to default")
             }
             if let rejection = model.rejections[row.id] {
-                Label("Not changed. \(rejection)", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(Color.orange)
+                Label {
+                    Text("Not changed. \(rejection)").foregroundStyle(.secondary)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.orange)
+                }
+                .font(.caption)
             } else if let note = Self.note(for: row.state) {
-                Label(note.text, systemImage: note.symbol)
-                    .font(.caption).foregroundStyle(note.isProblem ? Color.orange : Color.secondary)
+                Label {
+                    Text(note.text).foregroundStyle(.secondary)
+                } icon: {
+                    Image(systemName: note.symbol).foregroundStyle(note.isProblem ? Color.orange : Color.secondary)
+                }
+                .font(.caption)
             }
             if !passthrough.isEmpty {
-                Text("Passed through in " + passthrough.map(AppNames.name(for:)).joined(separator: ", ") + ".")
+                Text("These apps keep this shortcut: " + passthrough.map(AppNames.name(for:)).joined(separator: ", ") + ".")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -245,7 +283,7 @@ struct ExclusionList: View {
     }
 }
 
-/// The "Pass through in…" popover of one Shortcuts row (spec 2.4): the apps in which this one
+/// The "Let these apps keep this shortcut" popover of one Shortcuts row (spec 2.4): the apps in which this one
 /// hotkey is released, edited in `hotkeys.passthrough`. `HotkeyCenter` applies a change at once.
 struct PassthroughEditor: View {
     let hotkeyID: HotkeyID
@@ -255,15 +293,15 @@ struct PassthroughEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Pass through “\(title)” in…").font(.headline)
-            Text("While one of these apps is in front, this shortcut goes to the app instead of qalm. Your other shortcuts keep working there.")
+            Text("Let these apps keep “\(title)”").font(.headline)
+            Text("While one of these apps is in front, this shortcut goes to that app instead of qalm. Your other shortcuts keep working there.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if bundleIDs.isEmpty {
                 Text("No apps.").foregroundStyle(.secondary)
             }
             AppIDList(bundleIDs: bundleIDs, remove: { id in update(bundleIDs.filter { $0 != id }) })
-            Button("Add App…") { update(AppNames.pick(adding: bundleIDs, prompt: "Pass Through")) }
+            Button("Add App…") { update(AppNames.pick(adding: bundleIDs, prompt: "Add")) }
         }
         .padding(14)
         .frame(width: 320)
@@ -286,7 +324,6 @@ struct AppIDList: View {
         ForEach(bundleIDs, id: \.self) { id in
             HStack {
                 Text(AppNames.name(for: id))
-                Text(id).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button {
                     remove(id)
@@ -294,31 +331,8 @@ struct AppIDList: View {
                     Image(systemName: "minus.circle")
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel("Remove \(id)")
+                .accessibilityLabel("Remove \(AppNames.name(for: id))")
             }
         }
-    }
-}
-
-@MainActor enum AppNames {
-    static func name(for bundleID: String) -> String {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return bundleID }
-        return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
-    }
-
-    /// Asks for apps in /Applications; returns `ids` with the chosen bundle IDs appended.
-    static func pick(adding ids: [String], prompt: String) -> [String] {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.application]
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        panel.prompt = prompt
-        guard panel.runModal() == .OK else { return ids }
-        var result = ids
-        for url in panel.urls {
-            if let id = Bundle(url: url)?.bundleIdentifier, !result.contains(id) { result.append(id) }
-        }
-        return result
     }
 }

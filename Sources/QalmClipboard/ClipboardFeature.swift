@@ -237,7 +237,6 @@ struct ClipboardSettingsView: View {
     let clear: () async -> Void
 
     @State private var excluded: [String] = []
-    @State private var newBundleID = ""
     @State private var linkIcons = false
     @State private var maxAgeDays = ClipboardRetention.defaultDays
 
@@ -264,7 +263,7 @@ struct ClipboardSettingsView: View {
                         .disabled(store.unpinnedCount == 0)
                 }
             } else {
-                Text("Clipboard history is turned off.").foregroundStyle(.secondary)
+                Text("Clipboard history is switched off. Use the switch at the top of this page to turn it on.").foregroundStyle(.secondary)
             }
             Section {
                 Toggle("Page titles and icons for links", isOn: $linkIcons)
@@ -277,7 +276,7 @@ struct ClipboardSettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 ForEach(excluded, id: \.self) { id in
                     HStack {
-                        Text(id)
+                        Text(AppNames.name(for: id))
                         Spacer()
                         Button("Remove") {
                             excluded.removeAll { $0 == id }
@@ -285,15 +284,11 @@ struct ClipboardSettingsView: View {
                         }
                     }
                 }
-                HStack {
-                    TextField("Bundle ID, e.g. com.example.App", text: $newBundleID)
-                    Button("Add") {
-                        let id = newBundleID.trimmingCharacters(in: .whitespaces)
-                        guard !id.isEmpty, !excluded.contains(id) else { return }
-                        excluded.append(id)
-                        settings.set(ClipboardFeature.excludedBundleIDsKey, excluded)
-                        newBundleID = ""
-                    }
+                Button("Add App…") {
+                    let hidden = ClipboardFilter.defaultExcludedBundleIDs
+                    let picked = AppNames.pick(adding: excluded, prompt: "Never Record")
+                    excluded = picked.filter { !hidden.contains($0) }
+                    settings.set(ClipboardFeature.excludedBundleIDsKey, excluded)
                 }
             }
             Section {
