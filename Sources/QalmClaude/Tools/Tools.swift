@@ -256,9 +256,8 @@ struct WriteClipboardTool: ClaudeTool {
 @MainActor enum PasteboardWriter {
     /// Writes plain text and marks the resulting change count as qalm' own write.
     static func write(_ text: String, guard pasteboardGuard: PasteboardGuard, pasteboard: NSPasteboard = .general) {
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        pasteboardGuard.markOwnWrite(changeCount: pasteboard.changeCount)
+        // Local to this Mac (no Universal Clipboard); managers may record it, the user asked for it.
+        pasteboardGuard.markOwnWrite(changeCount: LocalPasteboard.write(string: text, to: pasteboard, options: .userCopy))
     }
 }
 

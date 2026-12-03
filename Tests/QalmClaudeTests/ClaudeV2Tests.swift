@@ -459,7 +459,7 @@ fileprivate struct Delivery { var verb: String; var params: [String: VerbValue];
         }
     }
 
-    @Test func theIslandOutputUsesTheAmbientAlertVerb() async {
+    @Test func theIslandOutputShowsTheAnswerInAppAndPostsNoSystemNotification() async {
         let env = TestEnvironment()
         let log = DeliveryLog()
         registerAmbient(env, into: log)
@@ -467,23 +467,30 @@ fileprivate struct Delivery { var verb: String; var params: [String: VerbValue];
         let outcome = await AskRunner(client: client, context: env.context)
             .run(prompt: "Why is it warm?", model: .haiku, output: .island, initiator: .automation(ruleID: "r1"))
         #expect(outcome == .done("It is warm."))
-        #expect(log.items.map(\.verb) == ["ambient.alert"])
-        #expect(log.items.first?.params["text"] == .text("It is warm."))
-        #expect(log.items.first?.params["title"] == .text("Claude"))
-        #expect(log.items.first?.initiator == .automation(ruleID: "r1"))
+        #expect(log.items.isEmpty)                         // no ambient.alert: its hidden-Island fallback is a system notification
+        #expect(env.notices.shown.first?.message == "It is warm.")
+        #expect(env.notices.shown.first?.title == "Claude")
         #expect(script.requestCount == 1)
-        #expect(env.notices.shown.isEmpty)                 // one path: no Core notice next to the Ambient verb
     }
 
-    @Test func theNotificationOutputUsesTheAmbientNotifyVerb() async {
+    @Test func theNotificationOutputPostsAFixedBodyWithNoAnswerText() async {
         let env = TestEnvironment()
         let log = DeliveryLog()
         registerAmbient(env, into: log)
-        let (client, _) = makeClient([streamResponse(Transcripts.plainText(["Done."]))])
-        let outcome = await AskRunner(client: client, context: env.context).run(prompt: "p", model: .opus, output: .notification)
-        #expect(outcome == .done("Done."))
+        let secret = "Your selection said: hunter2 and the clipboard held 4111 1111 1111 1111."
+        let (client, _) = makeClient([streamResponse(Transcripts.plainText([secret]))])
+        let outcome = await AskRunner(client: client, context: env.context)
+            .run(prompt: "p", model: .opus, output: .notification, initiator: .automation(ruleID: "r1"))
+        #expect(outcome == .done(secret))
         #expect(log.items.map(\.verb) == ["ambient.notify"])
-        #expect(env.notices.shown.isEmpty)
+        #expect(log.items.first?.initiator == .automation(ruleID: "r1"))
+        let body = log.items.first?.params["text"]
+        #expect(body == .text(AskRunner.notificationBody))
+        for (_, value) in log.items.first?.params ?? [:] {
+            guard case .text(let text) = value else { continue }
+            #expect(!text.contains("hunter2") && !text.contains("4111") && !text.contains("selection"))
+        }
+        #expect(env.notices.shown.first?.message == secret)  // the full answer stays in the app
     }
 
     @Test func withoutTheAmbientVerbsTheAnswerFallsBackToADismissibleCoreNotice() async {
