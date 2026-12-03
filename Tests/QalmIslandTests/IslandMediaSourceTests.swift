@@ -3,14 +3,15 @@ import QalmCore
 import Testing
 @testable import QalmIsland
 
-/// The app playing sound (`media.nowPlaying.<bundle id>`): debounced, never qalm, never a call.
+/// The media player playing sound (`media.nowPlaying.<bundle id>`): helpers resolved to their
+/// app, known players and browsers only, debounced on start, smoothed on stop.
 @MainActor @Suite struct IslandMediaSourceTests {
     let scheduler = ManualScheduler()
     let hub = FakeSensorHub(catalog: islandDescriptors())
     let log: ActivityLog
     let sources: IslandSystemSources
 
-    static let names = ["com.spotify.client": "Spotify", "com.apple.Safari": "Safari", "com.apple.Music": "Music"]
+    static let names = ["com.spotify.client": "Spotify", "com.google.Chrome": "Google Chrome", "com.apple.Music": "Music"]
 
     init() {
         log = ActivityLog(scheduler: scheduler)
@@ -34,7 +35,7 @@ import Testing
         #expect(hub.activeSubscriptions.isEmpty)
     }
 
-    @Test func showsAfterTwoSecondsOfContinuousOutput() throws {
+    @Test func showsAfterTwoSecondsAndEndsAfterTheGrace() throws {
         clients("com.spotify.client (out)")
         #expect(shown.isEmpty)
         #expect(scheduler.pending == 1)
@@ -47,16 +48,56 @@ import Testing
         #expect(activity.title == "Spotify")
         #expect(activity.readout == .text("Playing"))
         #expect(activity.subtitle == nil)
-        #expect(IslandRanking.rank(of: activity) == IslandRank(islandClass: .ongoing, rank: 4, badgeOnly: false,
-                                                               isNotice: false, isRateLimited: false, isPrivacy: false))
         #expect(IslandFace(activity).appBundleID == "com.spotify.client")   // drawn with the app's icon
         #expect(scheduler.pending == 0)
         clients("None")
+        #expect(log.ended.isEmpty)                               // a short gap: it stays
+        scheduler.advance(by: 2.9)
+        #expect(log.ended.isEmpty)
+        scheduler.advance(by: 0.2)
         #expect(log.ended == ["media.nowPlaying.com.spotify.client"])
+        #expect(scheduler.pending == 0)
+    }
+
+    @Test func aShortGapNeverFlickers() {
+        clients("com.apple.Music (out)")
+        scheduler.advance(by: 2)
+        #expect(shown.count == 1)
+        clients("None")                                          // a track change
+        scheduler.advance(by: 1)
+        clients("com.apple.Music (out)")
+        scheduler.advance(by: 10)
+        #expect(log.ended.isEmpty)
+        #expect(shown.count == 1)                                // never re-posted
+        #expect(scheduler.pending == 0)
+    }
+
+    @Test func anotherPlayerTakesOverWithoutAFreshWait() throws {
+        clients("com.apple.Music (out)")
+        scheduler.advance(by: 2)
+        clients("com.spotify.client (out)")                      // Music stopped, Spotify plays
+        #expect(log.ended == ["media.nowPlaying.com.apple.Music"])
+        #expect(try #require(shown.last).title == "Spotify")
+        #expect(scheduler.pending == 0)
+    }
+
+    @Test func browserHelpersResolveToTheirAppAndWebKitReadsWebAudio() throws {
+        clients("com.google.Chrome.helper (out)")
+        scheduler.advance(by: 2)
+        let chrome = try #require(shown.last)
+        #expect(chrome.id == "media.nowPlaying.com.google.Chrome")
+        #expect(chrome.title == "Google Chrome")
+        #expect(chrome.subtitle == "Playing audio")
+        #expect(IslandFace(chrome).appBundleID == "com.google.Chrome")
+        clients("com.apple.WebKit.GPU (out)")
+        let web = try #require(shown.last)
+        #expect(web.title == "Web audio")
+        #expect(web.glyph.symbol == "globe")
+        #expect(IslandFace(web).appBundleID == nil)              // no one app's icon
     }
 
     @Test func shortSoundsNeverShow() {
-        clients("com.apple.Safari (out)")
+        clients("com.apple.WebKit.GPU (out)")
         scheduler.advance(by: 1)
         clients("None")
         #expect(scheduler.pending == 0)
@@ -64,7 +105,7 @@ import Testing
         #expect(shown.isEmpty)
     }
 
-    @Test func aBreakRestartsTheWait() throws {
+    @Test func aBreakBeforeShowingRestartsTheWait() throws {
         clients("com.apple.Music (out)")
         scheduler.advance(by: 1.5)
         clients("None")
@@ -76,37 +117,46 @@ import Testing
         #expect(try #require(shown.last).title == "Music")
     }
 
-    @Test func browsersReadPlayingAudio() throws {
-        clients("com.apple.Safari (out)")
-        scheduler.advance(by: 2)
-        let activity = try #require(shown.last)
-        #expect(activity.title == "Safari")
-        #expect(activity.subtitle == "Playing audio")
-    }
-
-    @Test func qalmItselfAndCallsAreLeftOut() {
+    @Test func silentHelpersQalmAndCallsAreLeftOut() {
+        clients("com.tinyspeck.slackmacgap.helper (out) · com.microsoft.VSCode.helper (out)")   // Electron, silent
         clients("dev.qalm.app (out)")
         clients("us.zoom.xos (in, out)")
         #expect(scheduler.pending == 0)
-        scheduler.advance(by: 5)
+        scheduler.advance(by: 30)
         #expect(shown.isEmpty)
     }
 
-    @Test func turningTheKindOffEndsItAndCancelsTheWait() {
+    @Test func turningTheKindOffEndsItAndCancelsTheOneShots() {
         clients("com.spotify.client (out)")
         scheduler.advance(by: 2)
         #expect(shown.count == 1)
-        clients("com.spotify.client (out) · com.apple.Safari (out)")
+        clients("None")                                           // the grace is pending
+        #expect(scheduler.pending == 1)
         sources.update(enabled: [], needsFocusState: false)
         #expect(log.ended.contains("media.nowPlaying.com.spotify.client"))
         #expect(scheduler.pending == 0)
         #expect(hub.activeSubscriptions.isEmpty)
     }
 
+    @Test func ranksBelowTimersAndClaude() {
+        let media = Activity(id: "media.nowPlaying.com.apple.Music", kind: .nowPlaying, lifetime: .ongoing,
+                             glyph: ActivityGlyph(symbol: "play.fill"), readout: .text("Playing"), title: "Music")
+        let rank = IslandRanking.rank(of: media)
+        #expect(rank.islandClass == .ongoing)
+        #expect(rank.rank > IslandRanking.rank(of: islandActivity("timer.running", .timer, .ongoing)).rank)
+        #expect(rank.rank > IslandRanking.rank(of: islandActivity("claude.streaming", .claude, .ongoing)).rank)
+        #expect(!rank.isQuietInFocus)
+    }
+
     @Test func parsesTheClientsText() {
-        #expect(IslandMediaSource.playing(.text("a.b (out) · c.d (in) · e.f (in, out) · dev.qalm.app (out)"),
-                                          ownBundleID: "dev.qalm.app") == ["a.b"])
+        #expect(IslandMediaSource.playing(
+            .text("com.spotify.client (out) · com.apple.Music (in) · com.apple.podcasts (in, out) · dev.qalm.app (out)"),
+            ownBundleID: "dev.qalm.app") == ["com.spotify.client"])
+        #expect(IslandMediaSource.playing(.text("com.google.Chrome.helper.Renderer (out)"), ownBundleID: nil)
+            == ["com.google.Chrome"])
         #expect(IslandMediaSource.playing(.text("None"), ownBundleID: nil).isEmpty)
+        #expect(IslandMediaSource.owningApp("com.tinyspeck.slackmacgap.helper") == "com.tinyspeck.slackmacgap")
+        #expect(IslandMediaSource.owningApp("com.apple.Music") == "com.apple.Music")
         #expect(IslandMediaSource.bundleID(fromActivityID: "media.nowPlaying.com.apple.Music") == "com.apple.Music")
         #expect(IslandMediaSource.bundleID(fromActivityID: "media.nowPlaying") == nil)
     }

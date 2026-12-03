@@ -38,7 +38,7 @@ import Foundation
         let attributed = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: size)])
         let bounds = attributed.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
                                              options: [.usesLineFragmentOrigin, .usesFontLeading])
-        let lineHeight = ceil(NSFont.systemFont(ofSize: size).boundingRectForFont.height)
+        let lineHeight = NSLayoutManager().defaultLineHeight(for: NSFont.systemFont(ofSize: size))
         let count = Int((ceil(bounds.height) / max(lineHeight, 1)).rounded(.up))
         return min(max(count, 1), IslandConstants.maxMessageLines)
     }

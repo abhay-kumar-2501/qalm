@@ -94,9 +94,10 @@ struct IslandFace: Sendable, Equatable {
         progress = activity.glyph.progress
         title = activity.title
         appBundleID = IslandMediaSource.bundleID(fromActivityID: activity.id)
-        if activity.kind == .notice || IslandRanking.isNoticeID(activity.id) {
-            // Never in the value slot (that holds short values such as "96%"): the title, then
-            // the message as wrapped secondary text.
+        if activity.readout == .none, activity.kind == .notice || IslandRanking.isNoticeID(activity.id) {
+            // A notice with a message and no value (NoticeCenter's form): never in the value slot
+            // (that holds short values such as "96%"); the title, then the message wrapped.
+            // Notice-kind activities with a value ("Copied", script Done) keep the usual layout.
             isNotice = true
             level = nil
             value = .none
@@ -152,9 +153,9 @@ struct IslandFace: Sendable, Equatable {
     /// The face of the primary, or of the idle readout (fallback text, pinned metric); nil while
     /// nothing is happening.
     var collapsedFace: IslandFace? {
-        // A badge-only primary (a notice after its peek, keep awake) never hides the readout that
-        // moved to the Island: it reads in the wings like any ongoing item.
-        if let primary = presentation.primary, !(primary.rank.badgeOnly && fallbackText != nil) {
+        // A notice that is only a badge (after its peek) never hides the readout that moved to the
+        // Island: the readout reads in the wings like any ongoing item. Keep awake still shows.
+        if let primary = presentation.primary, !(primary.rank.isNotice && primary.rank.badgeOnly && fallbackText != nil) {
             if Self.isBatteryActivity(primary.id), battery.percent != nil {
                 return .battery(battery, title: primary.activity.title, sparks: primary.id == "power.plug" && battery.onAC,
                                 compact: true)

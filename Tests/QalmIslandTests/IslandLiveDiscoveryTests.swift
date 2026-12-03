@@ -186,8 +186,10 @@ import Testing
         #expect(face.value == .none)                             // never the big trailing value
         let width = IslandGeometry.messageWidth(shapeWidth: 419)
         let lines = IslandText.lines(Self.message, width: width)
-        #expect(lines >= 2 && lines <= IslandConstants.maxMessageLines)   // wraps, not one truncated line
+        #expect(lines == 2)                                      // wraps, not one truncated line
         #expect(IslandText.lines("Claude answered.", width: width) == 1)
+        #expect(IslandText.lines(String(repeating: Self.message + " ", count: 4), width: width)
+            == IslandConstants.maxMessageLines)                  // capped
         let oneLine = IslandGeometry.expandedHeight(notchHeight: 32, subtitle: true, bar: false, actions: true)
         let wrapped = IslandGeometry.expandedHeight(notchHeight: 32, subtitle: true, bar: false, actions: true,
                                                     subtitleLines: lines)
@@ -207,6 +209,44 @@ import Testing
         let plain = IslandGeometry.expandedHeight(notchHeight: 32, subtitle: true, bar: false, actions: true)
         #expect(height > plain)
         #expect(controller.content.expandedFace?.value == IslandFace.Value.none)
+        controller.stop()
+    }
+
+    @Test func noticeKindActivitiesWithAValueKeepIt() {
+        for (id, text) in [("notice.copied", "Copied"), ("script.done", "Done"), ("ambient.alert", "ALERT")] {
+            let face = IslandFace(Activity(id: id, kind: .notice, lifetime: .transient(seconds: 3),
+                                           glyph: ActivityGlyph(symbol: "checkmark"), readout: .text(text),
+                                           title: "Title", subtitle: "Details"))
+            #expect(!face.isNotice)
+            #expect(face.value == .text(text))
+            #expect(face.subtitle == "Details")
+        }
+    }
+
+    @Test func keepAwakeStillShowsWhileTheReadoutIsInTheIsland() {
+        let controller = h.makeController()
+        controller.fallbackText = "41°"
+        controller.start()
+        h.activities.post(Activity(id: "keepAwake.active", kind: .keepAwake, lifetime: .ongoing,
+                                   glyph: ActivityGlyph(symbol: "cup.and.saucer.fill"), readout: .text("1:00"),
+                                   title: "Keep awake"))
+        #expect(controller.content.presentation.primary?.id == "keepAwake.active")
+        #expect(controller.content.collapsedFace?.title == "Keep awake")
+        controller.stop()
+    }
+
+    @Test func anEmptyInterimCatalogueIsIgnored() {
+        let controller = h.makeController()
+        controller.start()
+        h.hub.publish([MetricReading(id: "battery.isCharging", value: .flag(true)),
+                       MetricReading(id: "battery.percent", value: .number(50))])
+        #expect(controller.content.presentation.primary?.id == "power.charging")
+        let subscriptions = h.hub.activeSubscriptions.count
+        h.hub.catalog = []                                       // "Try again": empty first
+        #expect(controller.content.presentation.primary?.id == "power.charging")   // no flicker
+        h.hub.catalog = islandDescriptors()
+        #expect(controller.content.presentation.primary?.id == "power.charging")
+        #expect(h.hub.activeSubscriptions.count == subscriptions)
         controller.stop()
     }
 

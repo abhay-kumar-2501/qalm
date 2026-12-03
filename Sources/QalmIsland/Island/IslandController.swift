@@ -235,7 +235,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// pinned metric) and let every source re-state its activity from the values now known. The
     /// existing subscriptions stay as they are, so nothing is subscribed twice.
     private func catalogChanged() {
-        guard isRunning else { return }
+        // A rebuild (a Sensors option, "Try again") first empties the catalogue, then discovers
+        // again: the empty interim is ignored so nothing flickers; the real one follows.
+        guard isRunning, !context.sensors.catalog.isEmpty else { return }
         sources.update(enabled: enabledKinds, needsFocusState: context.settings.get(.islandQuietInFocus))
         sources.catalogChanged()
         arbiter.update(config: makeConfig(), now: deps.clock())

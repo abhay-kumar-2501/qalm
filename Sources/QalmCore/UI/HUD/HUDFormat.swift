@@ -82,7 +82,8 @@ public enum HUDFormat {
     /// Rounded to the nearest minute ("1 min" for 59 s, "0 min" for 0); "--" when not a duration.
     public static func durationText(seconds: TimeInterval) -> String {
         guard seconds.isFinite, seconds >= 0 else { return "--" }
-        let minutes = Int((seconds / 60).rounded())
+        // Clamped first: `Int(_:)` traps on a value out of range (a year is far beyond any battery).
+        let minutes = Int((min(seconds, 366 * 86_400) / 60).rounded())
         guard minutes >= 60 else { return "\(minutes) min" }
         let hours = minutes / 60, rest = minutes % 60
         return rest == 0 ? "\(hours) h" : "\(hours) h \(rest) min"

@@ -160,14 +160,15 @@ extension View {
 /// NSWorkspace API and kept in a small cache (a handful of apps at most).
 @MainActor enum IslandAppIcon {
     static let capacity = 8
-    private static var cache: [String: NSImage] = [:]
+    /// nil for an app that is not installed: a miss is cached too, so it is looked up once.
+    private static var cache: [String: NSImage?] = [:]
     private static var order: [String] = []
 
     static func image(for bundleID: String) -> NSImage? {
         if let hit = cache[bundleID] { return hit }
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
-        let icon = NSWorkspace.shared.icon(forFile: url.path)
-        cache[bundleID] = icon
+        let icon = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+            .map { NSWorkspace.shared.icon(forFile: $0.path) }
+        cache[bundleID] = .some(icon)
         order.append(bundleID)
         if order.count > capacity { cache.removeValue(forKey: order.removeFirst()) }
         return icon
