@@ -67,8 +67,9 @@ extension AutopilotEngine {
                     return true
                 }
                 // A steer typed while it planned revises the plan before the card is shown.
+                let steered = r.steerText != nil
                 var answer = AutopilotAnswer.text(r.snapshot.instruction + "\n" + (r.steerText ?? ""))
-                if r.steerText == nil { answer = await waitForUser(r, nil, state: .awaitingStart) }
+                if !steered { answer = await waitForUser(r, nil, state: .awaitingStart) }
                 r.steerText = nil
                 if r.stopped { return false }
                 switch answer {
@@ -83,8 +84,7 @@ extension AutopilotEngine {
                     r.planned = []
                     r.snapshot.plan = nil
                     r.snapshot.instruction = edited
-                    r.clarifications = []
-                    clarificationRounds = 0
+                    if !steered { r.clarifications = []; clarificationRounds = 0 }
                     setActive(r)
                 case .decline:
                     stop(r.id)

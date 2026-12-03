@@ -21,8 +21,8 @@ struct SeededRandom: RandomNumberGenerator {
 /// Routes each request to the task whose marker its first message contains (the plan request
 /// and every step brief carry the instruction); helper turns go to the first route.
 final class RoutedModel: AutopilotModel {
-    let routes: [(String, TestModel)]
-    init(_ routes: [(String, TestModel)]) { self.routes = routes }
+    let routes: [(String, any AutopilotModel)]
+    init(_ routes: [(String, any AutopilotModel)]) { self.routes = routes }
     func turn(_ request: AutopilotModelRequest) async throws -> AutopilotModelTurn {
         let text = request.messages.first?["content"]?.stringValue ?? ""
         return try await (routes.first { text.contains($0.0) }?.1 ?? routes[0].1).turn(request)
@@ -61,7 +61,8 @@ extension Harness {
     /// A harness whose tasks each play their own script, by instruction marker.
     static func parallel(_ routes: [(String, TestModel)], tools: [any AutopilotTool], maxTasks: Int = 3,
                          governor: (any GovernorSensing)? = nil) -> Harness {
-        let h = Harness(model: routes[0].1, tools: tools, models: RoutedModel(routes), maxTasks: maxTasks, governor: governor)
+        let h = Harness(model: routes[0].1, tools: tools, models: RoutedModel(routes.map { ($0.0, $0.1 as any AutopilotModel) }),
+                        maxTasks: maxTasks, governor: governor)
         for (_, m) in routes.dropFirst() { m.changes.add(h.changes) }
         return h
     }
@@ -651,16 +652,26 @@ let mailApp = "com.apple.mail", notesApp = "com.apple.Notes", calendarApp = "com
         _ = locks.tryAcquire([.folder("/x/y"): .exclusive], for: other)
         #expect(locks.grantedToOthers(overlapping: [.folder("/x")], since: mark, except: me))
         #expect(!locks.grantedToOthers(overlapping: [.folder("/x")], since: locks.grants, except: me))
+        // The engine checks before it re-acquires: once "me" takes the key back it is the last grantee.
+        let again = locks.grants
+        _ = locks.tryAcquire([.app("c"): .exclusive], for: other)
+        _ = locks.release(other)
+        #expect(locks.grantedToOthers(overlapping: [.app("c")], since: again, except: me))
+        _ = locks.tryAcquire([.app("c"): .exclusive], for: me)
+        #expect(!locks.grantedToOthers(overlapping: [.app("c")], since: again, except: me), "why retakeLeases checks first")
     }
 }
 
-/// A model whose first plan request waits for a latch (a planner call in flight).
+/// A model whose first request of `purpose` waits for a latch (a model call in flight).
 final class GatedPlanModel: AutopilotModel {
-    let inner: TestModel, gate: Latch
+    let inner: TestModel, gate: Latch, purpose: AutopilotModelRequest.Purpose
+    let reached = Latch()
     private let first = Mutex(true)
-    init(_ inner: TestModel, gate: Latch) { self.inner = inner; self.gate = gate }
+    init(_ inner: TestModel, gate: Latch, purpose: AutopilotModelRequest.Purpose = .plan) {
+        self.inner = inner; self.gate = gate; self.purpose = purpose
+    }
     func turn(_ request: AutopilotModelRequest) async throws -> AutopilotModelTurn {
-        if request.purpose == .plan, first.withLock({ f in defer { f = false }; return f }) { await gate.wait() }
+        if request.purpose == purpose, first.withLock({ f in defer { f = false }; return f }) { reached.open(); await gate.wait() }
         return try await inner.turn(request)
     }
 }
@@ -788,5 +799,100 @@ final class GatedPlanModel: AutopilotModel {
         #expect(model.planRequests.count == 2)
         #expect(model.planRequests.last?.messages.first?["content"]?.stringValue?.contains("only screenshots") == true)
         h.engine.stop(id)
+    }
+}
+
+@MainActor @Suite(.timeLimit(.minutes(5))) struct HandBackTests {
+    /// A two-task harness: A on Mail behind a gated first act turn, B on Mail.
+    func setup(aCall: String, aEffect: ToolEffect, gate: Latch) -> (Harness, TestModel, GatedPlanModel, FakeTool) {
+        let aTool = FakeTool(aCall, effect: aEffect)
+        let save = FakeTool("mail_save", effect: .localReversible)
+        let aModel = TestModel([Turns.plan(apps: [mailApp], effects: [aEffect]), Turns.call(aCall), Turns.finish()])
+        let gated = GatedPlanModel(aModel, gate: gate, purpose: .act)
+        let bModel = TestModel([Turns.plan(apps: [mailApp]), Turns.call("mail_save"), Turns.finish()])
+        let h = Harness(model: aModel, tools: [aTool, save], models: RoutedModel([("alpha", gated), ("beta", bModel)]), maxTasks: 3)
+        bModel.changes.add(h.changes)
+        return (h, aModel, gated, aTool)
+    }
+
+    /// A is paused, B writes Mail, A resumes: the pending call is not run and A is told to re-read.
+    @Test func pauseThenAnotherTaskWrites() async {
+        let gate = Latch()
+        let (h, aModel, gated, draft) = setup(aCall: "mail_draft", aEffect: .localReversible, gate: gate)
+        let a = h.engine.submit(instruction: "alpha draft")
+        await h.approve(a)
+        await gated.reached.wait()
+        h.engine.pause(a)
+        let b = h.engine.submit(instruction: "beta save")
+        await h.approve(b)
+        await h.until("B waits for Mail") { h.state(b) == .waiting(.resourceBusy) }
+        gate.open()
+        await h.until("B done while A is paused") { h.state(b) == .done(.succeeded) }
+        #expect(h.state(a) == .paused)
+        h.engine.resume(a)
+        await h.until("A done") { h.state(a)?.isFinished == true }
+        #expect(draft.runs == 0)
+        // The re-read note follows the results as a system message, so read every message's results.
+        let texts = aModel.stepRequests.flatMap(\.messages).compactMap { $0["content"]?.arrayValue }.flatMap { $0 }
+            .compactMap(\.objectValue).filter { $0["type"]?.stringValue == "tool_result" }.map(resultText)
+        #expect(texts.contains { $0.contains("Not run: another task used Mail in the meantime") })
+        #expect(h.logTypes(a).contains("hand_back_note"))
+    }
+
+    /// The same after a question open 120 s gave Mail away; the words do not mention a pause.
+    @Test func longQuestionThenAnotherTaskWrites() async {
+        let gate = Latch()
+        gate.open()
+        let (h, aModel, _, trash) = setup(aCall: "mail_delete", aEffect: .destructive, gate: gate)
+        let a = h.engine.submit(instruction: "alpha delete")
+        await h.approve(a)
+        await h.until("A asks") { h.state(a) == .awaitingUser(.confirmation) }
+        let b = h.engine.submit(instruction: "beta save")
+        await h.approve(b)
+        await h.until("B waits for Mail") { h.state(b) == .waiting(.resourceBusy) }
+        h.clock.advance(by: 121)
+        await h.until("B done during the question") { h.state(b) == .done(.succeeded) }
+        h.engine.answer(.approve, for: a)
+        await h.until("A done") { h.state(a)?.isFinished == true }
+        #expect(trash.runs == 0)
+        // The re-read note follows the results as a system message, so read every message's results.
+        let texts = aModel.stepRequests.flatMap(\.messages).compactMap { $0["content"]?.arrayValue }.flatMap { $0 }
+            .compactMap(\.objectValue).filter { $0["type"]?.stringValue == "tool_result" }.map(resultText)
+        #expect(texts.contains { $0.contains("another task used Mail in the meantime") && !$0.contains("paused") })
+    }
+
+    /// One task alone: Pause and Resume never add a hand-back.
+    @Test func noHandBackWhenAlone() async {
+        let gate = Latch()
+        let draft = FakeTool("mail_draft", effect: .localReversible, gate: gate)
+        let h = Harness(model: TestModel([Turns.plan(apps: [mailApp]), Turns.call("mail_draft"), Turns.call("mail_draft"), Turns.finish()]),
+                        tools: [draft], maxTasks: 3)
+        let id = await h.startApproved()
+        await h.until("mid tool") { draft.runs == 1 }
+        h.engine.pause(id)
+        gate.open()
+        await h.until("paused") { h.state(id) == .paused }
+        h.engine.resume(id)
+        await h.until("done") { h.state(id) == .done(.succeeded) }
+        #expect(draft.runs == 2 && !h.logTypes(id).contains("hand_back_note"))
+    }
+
+    /// Stop all, then a quit before the deferred half ran: every task ends stopped, not resumable.
+    @Test func stopAllThenQuitImmediately() async {
+        let tools = [FakeTool("files_list", hangs: true), FakeTool("notes_create", effect: .localReversible, hangs: true)]
+        let routes = [("alpha", TestModel([Turns.plan(effects: [.read]), Turns.call("files_list")])),
+                      ("beta", TestModel([Turns.plan(apps: [notesApp]), Turns.call("notes_create")]))]
+        let h = Harness.parallel(routes, tools: tools)
+        let a = h.engine.submit(instruction: "alpha")
+        await h.approve(a)
+        let b = h.engine.submit(instruction: "beta")
+        await h.approve(b)
+        await h.until("both mid tool") { tools.allSatisfy { $0.runs == 1 } }
+        h.engine.stopAll()
+        h.engine.interruptAll()
+        for id in [a, b] {
+            #expect(h.state(id) == .done(.stopped) && h.snapshot(id)?.canResume == false)
+            #expect(h.logTypes(id).contains("finished") && h.logTypes(id).contains("stop_latency"))
+        }
     }
 }
