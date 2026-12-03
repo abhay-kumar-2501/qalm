@@ -187,9 +187,7 @@ struct CapturedScreen {
             post(title: "No text found", symbol: "text.viewfinder", readout: "none")
             return .noText
         }
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        context.pasteboardGuard.markOwnWrite(changeCount: pasteboard.changeCount)
+        context.pasteboardGuard.markOwnWrite(changeCount: LocalPasteboard.write(string: text, to: pasteboard, options: .userCopy))
         let count = text.count
         post(title: OCRText.activityTitle(characters: count), symbol: "text.viewfinder", readout: "\(count) ch")
         return .copied(characters: count)

@@ -101,6 +101,8 @@ struct PlanCardView: View {
     let onStart: () -> Void
     let onRevise: (String) -> Void
     let onDiscard: () -> Void
+    /// Sets this task's autonomy level while the plan awaits start (PRD 8.1).
+    var onSetAutonomy: (AutonomyLevel) -> Void = { _ in }
     @FocusState private var editing: Bool
 
     private var edited: Bool {
@@ -133,6 +135,10 @@ struct PlanCardView: View {
                 Text("Planning…").font(.body).foregroundStyle(.secondary)
             }
 
+            if task.plan != nil, task.state == .awaitingStart {
+                AutonomyLevelPicker(level: task.autonomy ?? .confirmOutward, onChange: onSetAutonomy)
+            }
+
             HStack(spacing: 8) {
                 Button(edited ? "Re-plan" : "Start") { edited ? onRevise(draft) : onStart() }
                     .buttonStyle(.borderedProminent)
@@ -150,6 +156,31 @@ struct PlanCardView: View {
         .padding(NativeMetrics.padding)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Autopilot plan")
+    }
+}
+
+/// The plan card's autonomy picker: shows the task's level and reports a change at once.
+struct AutonomyLevelPicker: View {
+    let level: AutonomyLevel
+    let onChange: (AutonomyLevel) -> Void
+    @State private var selection: AutonomyLevel
+
+    init(level: AutonomyLevel, onChange: @escaping (AutonomyLevel) -> Void) {
+        self.level = level
+        self.onChange = onChange
+        _selection = State(initialValue: level)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Picker("Autonomy", selection: $selection) {
+                ForEach(AutonomyLevel.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .accessibilityLabel("Autonomy level for this task")
+            Text(selection.explanation).font(.caption).foregroundStyle(.secondary)
+        }
+        .onChange(of: selection) { _, new in if new != level { onChange(new) } }
+        .onChange(of: level) { _, new in selection = new }
     }
 }
 
@@ -205,6 +236,22 @@ struct PendingRequestView: View {
     let onResponse: (PendingPresentation.Response) -> Void
     let onAnswer: (AutopilotAnswer) -> Void
     @State private var typed = ""
+    @State private var alwaysAllow: AutonomyGrant?
+
+    /// The grant "Always allow…" opens the sheet with; nil means the button is not shown.
+    static func alwaysAllowGrant(for request: AutopilotPendingRequest) -> AutonomyGrant? {
+        guard let grant = request.suggestedGrant, grant.actionClass.isGrantable else { return nil }
+        return grant
+    }
+
+    /// Sends `.grant(edited)` only when the engine would accept it; otherwise returns why not
+    /// and answers nothing, so the sheet stays open.
+    static func answerGrant(_ edited: AutonomyGrant, for request: AutopilotPendingRequest,
+                            onAnswer: (AutopilotAnswer) -> Void) -> String? {
+        if let why = GrantForm.refusal(of: edited, expected: request.actionClass) { return why }
+        onAnswer(.grant(edited))
+        return nil
+    }
 
     private var presentation: PendingPresentation { PendingPresentation.make(for: request) }
 
@@ -289,6 +336,9 @@ struct PendingRequestView: View {
                 }
                 Button(presentation.secondaryLabel) { onResponse(presentation.secondaryResponse) }
                     .buttonStyle(.bordered).keyboardShortcut(.cancelAction)
+                if let suggested = Self.alwaysAllowGrant(for: request) {
+                    Button("Always allow…") { alwaysAllow = suggested }.buttonStyle(.bordered)
+                }
                 if request.reason == .question, !presentation.choices.isEmpty || presentation.allowsText {
                     Spacer()
                     Button("Stop task") { onResponse(.stopTask) }.buttonStyle(.bordered)
@@ -298,6 +348,13 @@ struct PendingRequestView: View {
         .padding(NativeMetrics.padding)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Autopilot needs you: \(request.prompt)")
+        .sheet(item: $alwaysAllow) { grant in
+            GrantSheet(grant: grant, title: "Always allow", expectedClass: request.actionClass, onSave: { edited in
+                if let why = Self.answerGrant(edited, for: request, onAnswer: onAnswer) { return why }
+                alwaysAllow = nil
+                return nil
+            }, onCancel: { alwaysAllow = nil })
+        }
     }
 
     private func send() {

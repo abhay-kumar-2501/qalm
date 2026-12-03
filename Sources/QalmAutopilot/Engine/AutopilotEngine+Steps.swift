@@ -40,17 +40,38 @@ extension AutopilotEngine {
 
     // MARK: - One step
 
-    func runStep(_ r: TaskRecord, _ index: Int) async throws -> StepConversation.End {
-        let convo = openConversation(r, index)
+    func runStep(_ r: TaskRecord, _ index: Int, resume: ResumeBrief? = nil) async throws -> StepConversation.End {
+        let convo = openConversation(r, index, resume: resume)
         r.conversation = convo
-        defer { r.conversation = nil }
+        r.journalStart[convo.stepID] = convo.journalStart
+        r.conversationCount[convo.stepID] = convo.attempt
+        defer {
+            persistConversation(r, convo)
+            r.conversation = nil
+        }
         setStepStatus(r, index, .running)
         r.snapshot.currentStep = index + 1
         r.snapshot.currentActivity = r.planned[index].step.title
         r.snapshot.surface = r.planned[index].step.surface
         publish()
         r.log.write("step_start", ["step": .int(Int64(convo.stepID)), "toolset": .string(convo.toolset),
-                                   "tools": .array(convo.tools.compactMap { $0["name"] }), "allowance": .int(Int64(convo.allowance))])
+                                   "tools": .array(convo.tools.compactMap { $0["name"] }), "allowance": .int(Int64(convo.allowance)),
+                                   "attempt": .int(Int64(convo.attempt)), "resumed": .bool(convo.resumed)])
+
+        // PRD 4.9 rule 3: an idempotent call that was in flight runs again first (or a
+        // non-idempotent one the user chose to send again); its result goes into the brief.
+        if let call = resume?.rerun {
+            r.log.write("resume_rerun", ["step": .int(Int64(convo.stepID)), "tool": .string(call.name)])
+            switch await handle(call, convo, r) {
+            case .halt:
+                return .halt
+            case .result(let text, let isError, _):
+                let brief = convo.messages[0]["content"]?.stringValue ?? ""
+                convo.messages[0] = ["role": "user", "content": .string(brief + "\n\nThe call in flight when qalm quit was run again"
+                                        + (isError ? " and failed: " : ": ") + AuditLog.truncated(text, limit: 1_500))]
+            }
+            if let end = convo.end { return end }
+        }
 
         while true {
             await holdIfPaused(r)
@@ -58,7 +79,9 @@ extension AutopilotEngine {
             guard await checkBudgets(r), await checkBurn(r) else { return .halt }
             if r.stopped { return .halt }
 
+            persistConversation(r, convo)
             let turn = try await actorTurn(r, convo)
+            persistConversation(r, convo)
             if r.stopped { return .halt }
 
             switch turn.stopReason {
@@ -96,6 +119,7 @@ extension AutopilotEngine {
                 convo.messages.append(["role": "user", "content": .array(results)])
                 if turn.toolCalls.contains(where: { !Prompts.controlToolNames.contains($0.name) }) {
                     r.snapshot.toolRounds += 1
+                    checkpoint(r)
                     publish()
                 }
             }
@@ -117,7 +141,7 @@ extension AutopilotEngine {
     /// A fresh conversation: the frozen system prompt, the step's tool-set profile in its fixed
     /// order plus the control tools, and the step brief with only the blackboard values of the
     /// steps it depends on.
-    func openConversation(_ r: TaskRecord, _ index: Int) -> StepConversation {
+    func openConversation(_ r: TaskRecord, _ index: Int, resume: ResumeBrief? = nil) -> StepConversation {
         let planned = r.planned[index]
         var defs: [JSON] = []
         var names: Set<String> = []
@@ -131,12 +155,21 @@ extension AutopilotEngine {
             return "\(p.step.id). \(p.step.title)\(status)" + (r.stepSummaries[p.step.id].map { ": \($0)" } ?? "")
         }
         let allowance = Toolsets.allowance(toolset: planned.toolset, surface: planned.step.surface)
-        let brief = Prompts.stepBrief(instruction: r.snapshot.instruction, step: planned, total: r.planned.count, earlier: earlier,
+        var brief = Prompts.stepBrief(instruction: r.snapshot.instruction, step: planned, total: r.planned.count, earlier: earlier,
                                       values: r.blackboard.values(producedBy: Set(planned.step.dependsOn)),
                                       allowance: allowance, today: env.now())
+        if let resume {
+            // PRD 4.9 rule 4: a fresh conversation with the step's progress so far; the old one is
+            // kept on disk and never resent.
+            brief += "\n\nqalm quit while this step was running, and this is a fresh start of it. What happened before:\n"
+                + resume.lines.joined(separator: "\n")
+                + "\nRe-observe the current state first and do only what is left. Never repeat a change that already landed."
+        }
+        let attempt = (r.conversationCount[planned.step.id] ?? 0) + 1
+        let journalStart = resume != nil ? (r.journalStart[planned.step.id] ?? r.journal.entries.count) : r.journal.entries.count
         return StepConversation(index: index, stepID: planned.step.id, toolset: planned.toolset, tools: defs,
                                 offered: names.union(Prompts.controlToolNames), brief: brief, allowance: allowance,
-                                journalStart: r.journal.entries.count)
+                                journalStart: min(journalStart, r.journal.entries.count), attempt: attempt, resumed: resume != nil)
     }
 
     private func actorTurn(_ r: TaskRecord, _ convo: StepConversation) async throws -> AutopilotModelTurn {
@@ -225,9 +258,14 @@ extension AutopilotEngine {
         if r.stopped { return nil }
         let started = env.now()
         var results: [Int: EngineToolResult] = [:]
+        var intents = false
         if ready.count == 1 || ready.contains(where: { $0.1.effect != .read }) {
             for (i, call) in ready {
                 if r.stopped { return nil }
+                if call.effect >= .localReversible {
+                    writeIntent(r, convo, call)
+                    intents = true
+                }
                 results[i] = await executeCall(call, r)
             }
         } else {
@@ -250,6 +288,7 @@ extension AutopilotEngine {
             if case .halt = outcome { return nil }
             outcomes[i] = outcome
         }
+        if intents { clearIntent(r) }
         return outcomes.map { $0 ?? .error("Not run.") }
     }
 
@@ -274,6 +313,8 @@ extension AutopilotEngine {
                                    finishing: (outcome == .stopped || outcome == .interrupted ? .partial : outcome, links))
         case "ask_user":
             return await handleAskUser(input, r)
+        case "handoff":
+            return await handleHandoffTool(input, r)
         case "request_replan":
             return await handleRequestReplan(input, convo, r)
         default:
@@ -306,10 +347,17 @@ extension AutopilotEngine {
         for raw in outputs {
             guard let key = raw["key"]?.stringValue, let value = raw["value"] else { continue }
             guard spec.produces.contains(key) else { ignored.append(key); continue }
-            let flagged = r.taint.flagged(in: value)
-            let taint: Set<TaintLabel> = flagged.isEmpty
-                ? [TaintLabel(kind: r.taint.isTainted ? .privateData : .trusted)]
-                : Set(r.taint.sources.map { TaintLabel(kind: .untrusted, source: $0) })
+            // Labels propagate through steps (PRD 8.5): the value's own provenance, plus the
+            // private sources the task read when it holds none from the user.
+            let trust = trust(r)
+            var taint: Set<TaintLabel> = []
+            for text in TaintTracker.strings(in: value) where !text.isEmpty {
+                taint.formUnion(r.taint.labels(of: text, isTrusted: { trust.isTrustedAddress($0) }))
+            }
+            if taint.isEmpty { taint = [TaintLabel(kind: r.taint.isTainted ? .privateData : .trusted)] }
+            if !taint.contains(where: { $0.kind == .untrusted || $0.kind == .user }), let source = r.taint.privateSources.first {
+                taint.insert(TaintLabel(kind: .privateData, source: source))
+            }
             r.blackboard.write(key, value, step: convo.stepID, taint: taint)
         }
         r.log.write("step_done", ["step": .int(Int64(convo.stepID)), "summary": .string(AuditLog.truncated(summary, limit: 300)),
@@ -341,6 +389,7 @@ extension AutopilotEngine {
         switch answer {
         case .choice(let s), .text(let s):
             r.taint.trust(s)
+            checkpoint(r)
             return .ok("The user answered: \(s)")
         case .approve: return .ok("The user answered: yes.")
         case .rememberAndApprove, .grant: return .ok("The user answered: yes, and asked to remember it.")
@@ -439,6 +488,12 @@ extension AutopilotEngine {
     /// re-checked once (state may have drifted), then one verifier call judges the result against
     /// the user's own words. Only then is the outcome `succeeded`.
     func goalCheck(_ r: TaskRecord, summary: String, links: [String]) async {
+        // A dry run changed nothing, so there is nothing to re-read: its report is the result.
+        if r.overlay != nil {
+            r.log.write("goal_check", ["mode": "dry_run"])
+            finalize(r, r.userSkipped ? .partial : .succeeded, summary: summary, links: links)
+            return
+        }
         r.snapshot.currentActivity = "Checking the result"
         publish()
         let checker = PostconditionChecker(evaluators: env.tools.evaluators, ax: env.ax, blackboard: r.blackboard.plain)

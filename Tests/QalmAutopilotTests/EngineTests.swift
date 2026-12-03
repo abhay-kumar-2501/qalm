@@ -4,7 +4,7 @@ import Testing
 @testable import QalmAutopilot
 
 /// The loop and states (10A.4) against the scripted model.
-@MainActor @Suite struct EngineLoopTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct EngineLoopTests {
     @Test func planApproveActFinish() async throws {
         let list = FakeTool("files_list", output: { _ in AutopilotToolOutput(content: "a.png, b.png", untrusted: true, source: "folder: Desktop") })
         let h = Harness(model: TestModel([Turns.plan(), Turns.call("files_list"), Turns.finish("Listed 2 files.")]), tools: [list])
@@ -26,7 +26,7 @@ import Testing
 
         // The step's tool list is fixed and ordered: its profile's tools, then the control tools.
         let names = h.model.actRequests[1].tools.compactMap { $0["name"]?.stringValue }
-        #expect(names == ["files_list", "step_done", "ask_user", "request_replan", "finish"])
+        #expect(names == ["files_list", "step_done", "ask_user", "request_replan", "finish", "handoff"])
         #expect(Set(h.model.stepRequests.map(\.tools)).count == 1)
 
         // Untrusted output reaches the model wrapped and marked.
@@ -224,7 +224,7 @@ import Testing
 }
 
 /// Stop (10A.4, 10A.7 item 3): `stopped` within 500 ms, no tool call afterwards.
-@MainActor @Suite struct StopTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct StopTests {
     func measureStop(_ h: Harness, _ id: TaskID) -> Duration {
         let clock = ContinuousClock()
         let start = clock.now
@@ -377,7 +377,7 @@ func busyActor(usage: Usage = Usage(inputTokens: 100, outputTokens: 20)) -> @Sen
 let twelveReadSteps = Turns.plan(apps: Array(repeating: nil, count: 12), effects: Array(repeating: .read, count: 12))
 
 /// Budgets (10A.4, 10A.7 item 9).
-@MainActor @Suite struct BudgetTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct BudgetTests {
     /// The Settings pane writes the budgets under these exact names (QalmAutopilotUITests
     /// `theBudgetControlsWriteTheNamesTheEngineReads`); the engine must read the same ones.
     @Test func budgetsComeFromTheSharedSettingNames() async {

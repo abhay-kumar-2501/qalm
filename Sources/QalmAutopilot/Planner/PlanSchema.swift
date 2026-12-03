@@ -55,8 +55,12 @@ enum PlannerPrompt {
     ~ paths) and the most outward actions (maxOutward). Nothing outside them runs without asking the user again.
     - clarifications: only when a wrong guess would be costly (which of two Fridays, which of three people). Leave \
     it empty otherwise and write what you assumed in assumptions.
-    - Never plan to send mail or messages, buy, pay, sign in, accept terms, install software, change System \
-    Settings or type passwords, card numbers or codes. Prepare a draft instead and leave it for the user.
+    - commitments are pinned before anything is read: list only recipients the user named (a name such as Sam, or \
+    an address they typed) and sites they named. For an open-ended task use recipientRule instead of a list: \
+    replyToSender (reply only to the original senders) or contacts (only people in the user's contacts); else none.
+    - Send mail (mail_send, actionClass send.email, effect outward) only when the user asked to send; it asks the \
+    user first unless their grant covers it. Otherwise prepare a draft and leave it. Never plan to send messages, buy, \
+    pay, sign in, accept terms, install software, change System Settings or type passwords, card numbers or codes.
     - Nothing is ever deleted: removal goes to the Trash, which asks the user first.
     """
 
@@ -113,8 +117,9 @@ enum PlannerPrompt {
                 "commitments": [
                     "type": "object",
                     "properties": ["actionClasses": strings, "recipients": strings, "sites": strings, "folders": strings,
-                                   "maxOutward": ["type": "integer"], "spend": ["type": "string", "enum": ["none", "confirm"]]],
-                    "required": ["actionClasses", "recipients", "sites", "folders", "maxOutward", "spend"],
+                                   "maxOutward": ["type": "integer"], "spend": ["type": "string", "enum": ["none"]],
+                                   "recipientRule": ["type": "string", "enum": ["none", "replyToSender", "contacts"]]],
+                    "required": ["actionClasses", "recipients", "sites", "folders", "maxOutward", "spend", "recipientRule"],
                     "additionalProperties": false,
                 ],
                 "budget": [
@@ -208,7 +213,9 @@ enum PlanParser {
         let strings: (String) -> [String] = { c[$0]?.arrayValue?.compactMap(\.stringValue) ?? [] }
         let commitments = PlanCommitments(
             actionClasses: Set(strings("actionClasses").map(ActionClass.init(rawValue:))),
-            recipients: strings("recipients"), sites: Set(strings("sites").map { $0.lowercased() }),
+            recipients: strings("recipients"),
+            recipientRule: c["recipientRule"]?.stringValue.flatMap { $0 == "none" || $0.isEmpty ? nil : $0 },
+            sites: Set(strings("sites").map { $0.lowercased() }),
             folders: strings("folders").map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL },
             maxOutwardActions: c["maxOutward"]?.intValue ?? 0)
         return .success(PlanDraft(

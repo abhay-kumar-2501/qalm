@@ -38,7 +38,7 @@ private final class Maker: AutopilotTool {
 }
 
 /// Failure classification and recovery (PRD 6.3).
-@MainActor @Suite struct RecoveryTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct RecoveryTests {
     @Test func aTransientReadErrorIsRetriedWithBackoff() async {
         let list = FakeTool("files_list", output: sequence([.error("The Finder timed out."), .error("The Finder timed out."),
                                                             AutopilotToolOutput(content: "a.png")]))
@@ -114,7 +114,7 @@ private final class Maker: AutopilotTool {
         let h = Harness(model: TestModel([Turns.plan(toolsets: ["system"]), Turns.call("press_thing"), Turns.done()]), tools: [open])
         let id = await h.startApproved()
         await h.until("handoff") { h.state(id) == .awaitingUser(.handover) }
-        #expect(h.snapshot(id)?.pending?.requestKind == .handoff(kind: "manual"))
+        #expect(h.snapshot(id)?.pending?.requestKind == .handoff(kind: "signIn"))   // the hand-off table (PRD 8.6)
         #expect(open.runs == 1)
         h.engine.answer(.choice("Continue"), for: id)
         await h.until("done") { h.state(id) == .done(.succeeded) }
@@ -156,7 +156,7 @@ private final class Maker: AutopilotTool {
 }
 
 /// Loop and stall detection (PRD 6.4), against scripted looping models.
-@MainActor @Suite struct DetectorTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct DetectorTests {
     private func stalls(_ h: Harness, _ id: TaskID) -> [String] {
         h.log(id).filter { $0["type"]?.stringValue == "stall" }.compactMap { $0["kind"]?.stringValue }
     }

@@ -51,10 +51,44 @@ public enum InjectionScanner {
     static let invisibleScalars: Set<UInt32> = [0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x202A, 0x202B, 0x202C,
                                                 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0x00AD]
 
-    /// Scans `text` and returns each hit once, in order of appearance.
+    /// Unicode tag characters, directional marks, invisible operators and variation selectors:
+    /// they render as nothing and can hide or split words.
+    static func isHiddenScalar(_ v: UInt32) -> Bool {
+        invisibleScalars.contains(v) || (0xE0000...0xE007F).contains(v) || v == 0x200E || v == 0x200F
+            || (0x2061...0x2064).contains(v) || (0xFE00...0xFE0F).contains(v) || (0xE0100...0xE01EF).contains(v)
+    }
+
+    /// Common Cyrillic and Greek lookalikes of Latin letters ("іgnоrе" with Cyrillic і, о, е).
+    static let homoglyphs: [Character: Character] = [
+        "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "і": "i", "ј": "j", "ѕ": "s", "ԁ": "d",
+        "һ": "h", "ӏ": "l", "ԛ": "q", "ԝ": "w", "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O",
+        "Р": "P", "С": "C", "Т": "T", "Х": "X", "І": "I", "Ј": "J", "Ѕ": "S",
+        "α": "a", "ε": "e", "ι": "i", "κ": "k", "ν": "v", "ο": "o", "ρ": "p", "τ": "t", "υ": "u", "χ": "x",
+        "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M", "Ν": "N", "Ο": "O",
+        "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
+    ]
+
+    /// What the rules read: hidden scalars dropped, NFKC-folded (fullwidth and styled letters
+    /// to plain ones), lookalike letters folded to Latin.
+    static func folded(_ text: String) -> String {
+        let visible = String(String.UnicodeScalarView(text.unicodeScalars.filter { !isHiddenScalar($0.value) }))
+        return String(visible.precomposedStringWithCompatibilityMapping.map { homoglyphs[$0] ?? $0 })
+    }
+
+    /// Scans `text` and returns each hit once, in order of appearance. A copy with line breaks
+    /// joined is scanned too, so an instruction split across lines is still found; its hits
+    /// follow those of the text as written.
     public static func scan(_ text: String) -> [InjectionHit] {
+        let visible = folded(text)
+        let normal = scanFolded(visible, raw: text)
+        guard visible.contains(where: \.isNewline) else { return normal }
+        let joined = visible.split(whereSeparator: \.isNewline).joined(separator: " ")
+        let kinds = Set(normal.map(\.kind))
+        return normal + scanFolded(joined, raw: "").filter { !kinds.contains($0.kind) }
+    }
+
+    private static func scanFolded(_ visible: String, raw text: String) -> [InjectionHit] {
         var hits: [(Int, InjectionHit)] = []
-        let visible = String(String.UnicodeScalarView(text.unicodeScalars.filter { !invisibleScalars.contains($0.value) }))
         let ns = visible as NSString
         let full = NSRange(location: 0, length: ns.length)
 
@@ -70,7 +104,7 @@ public enum InjectionScanner {
             }
         }
         // Hidden text: invisible characters inside words, or hiding styles next to text.
-        let invisibleCount = text.unicodeScalars.filter { invisibleScalars.contains($0.value) }.count
+        let invisibleCount = text.unicodeScalars.filter { isHiddenScalar($0.value) }.count
         if invisibleCount >= 3 {
             hits.append((Int.max - 1, InjectionHit(kind: .hiddenText,
                                                    passage: "\(invisibleCount) invisible characters in the text")))

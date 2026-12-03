@@ -53,7 +53,10 @@ extension AutopilotEngine {
                     stop(r.id)
                     return false
                 }
-            case .plan(let plan, let planned):
+            case .plan(var plan, let planned):
+                // PRD 8.4: commitments are pinned now, before any tool has read anything.
+                await pinCommitments(r, &plan)
+                if r.stopped { return false }
                 install(r, plan, planned)
                 let skip = env.settings.get(.autopilotSkipPlanCard)
                     && plan.steps.allSatisfy { $0.tier == .directAPI && !$0.asksConfirmation }
@@ -94,6 +97,7 @@ extension AutopilotEngine {
         r.planned = planned
         r.snapshot.plan = plan
         r.log.write("plan", ["plan": Self.planJSON(plan, planned)])
+        checkpoint(r)
         publish()
     }
 
@@ -189,22 +193,41 @@ extension AutopilotEngine {
         case .halt: return .halt
         case .failed(let text): return .failed(text)
         case .clarify: return .failed("the planner asked a question")
-        case .plan(let plan, let planned):
-            let widening = Self.widening(from: current.scope, to: plan.scope, appName: appName)
+        case .plan(var plan, let planned):
+            // PRD 8.4: a re-plan may add, drop or reorder reads and local steps freely; anything
+            // past the pinned commitments is a widening that asks, with provenance. No grant covers it.
+            let pinned = current.commitments ?? current.scope.commitments ?? PlanCommitments()
+            await resolveCommittedNames(r, plan.commitments)
+            if r.stopped { return .halt }
+            let pins = Commitments.widenings(pinned: pinned, oldSteps: current.steps, new: plan.commitments ?? PlanCommitments(),
+                                             newSteps: plan.steps, trust: trust(r), provenance: { self.provenance(r, $0) })
+            var widening = Self.widening(from: current.scope, to: plan.scope, appName: appName)
+            for w in pins where !widening.contains(where: { w.line.hasPrefix($0) || $0.hasPrefix(w.line) }) { widening.append(w.text) }
             if !widening.isEmpty {
+                let taintedValue = pins.contains(where: \.tainted)
+                var details = widening
+                if r.taint.isTainted { details.append("This task has read content from: \(r.taint.sources.joined(separator: ", ")).") }
+                details.append("No grant covers a change of plan.")
                 let request = AutopilotPendingRequest(reason: .outOfScope, prompt: "Autopilot wants to change the plan and needs more access.",
-                                                      details: widening, choices: ["Allow", "Keep the plan"],
-                                                      tainted: r.taint.isTainted, requestKind: .widening)
+                                                      details: details, choices: ["Allow", "Keep the plan"],
+                                                      tainted: r.taint.isTainted || taintedValue,
+                                                      flaggedProvenance: pins.filter(\.tainted).map(\.text), requestKind: .widening)
+                r.log.write("replan_widening", ["lines": .array(widening.map { .string($0) }), "tainted": .bool(taintedValue)])
                 let answer = await waitForUser(r, request, state: .awaitingUser(.outOfScope))
                 if r.stopped { return .halt }
                 guard Self.isYes(answer, yes: "Allow") else {
                     r.log.write("replan_kept")
                     return .kept
                 }
+                plan.commitments = Commitments.merged(pinned, plan.commitments ?? PlanCommitments())
+            } else {
+                plan.commitments = pinned
             }
+            plan.scope.commitments = plan.commitments
             let replaced = Set(r.planned.dropFirst(done.count).map(\.step.id))
             r.blackboard.remove(producedBy: replaced)
-            for id in replaced { r.heldConditions[id] = nil; r.stepSummaries[id] = nil }
+            for id in replaced { r.heldConditions[id] = nil; r.stepSummaries[id] = nil; r.journalStart[id] = nil }
+            saveBlackboard(r)
             install(r, plan, planned)
             r.log.write("replanned", ["revision": .int(Int64(plan.revision))])
             return .accepted
@@ -242,12 +265,6 @@ extension AutopilotEngine {
             }
         }
         for site in new.sites.subtracting(old.sites).sorted() { lines.append("New site: \(site)") }
-        if let classes = new.commitments?.actionClasses, let before = old.commitments?.actionClasses {
-            for c in classes.subtracting(before).sorted(by: { $0.rawValue < $1.rawValue })
-            where ActionClassEffects.minimumEffect(for: c) >= .destructive {
-                lines.append("New action: \(c.rawValue)")
-            }
-        }
         if new.maxEffect > old.maxEffect { lines.append("Higher effect class: \(PolicyGate.describe(new.maxEffect))") }
         return lines
     }

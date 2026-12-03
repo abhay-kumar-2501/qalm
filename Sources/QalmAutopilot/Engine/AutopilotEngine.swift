@@ -12,7 +12,7 @@ import QalmCore
     static let maxPauseTurnContinuations = 5
 
     let env: AutopilotEnvironment
-    private var records: [TaskRecord] = []
+    var records: [TaskRecord] = []
     private var observers: [UInt64: @MainActor ([AutopilotTaskSnapshot]) -> Void] = [:]
     private var nextObserverID: UInt64 = 0
     private var lifecycleInstalled = false
@@ -21,6 +21,10 @@ import QalmCore
     let liveTasks = LiveTaskIDs()
     /// The most recent log pruning, so a caller (or a test) can await it rather than poll.
     var lastPruning: Task<[String], Never>?
+    /// The launch restore of interrupted tasks (PRD 4.9 rule 1), so a test can await it.
+    public internal(set) var lastRestore: Task<[TaskID], Never>?
+    /// Outward actions in the last day across tasks (PRD 8.2 rate limits).
+    var rateLimiter = RateLimiter()
 
     public init(environment: AutopilotEnvironment) {
         env = environment
@@ -34,9 +38,20 @@ import QalmCore
     /// Queues a task and records the app it was typed in front of; every tool call of the task
     /// gets it (`frontmost_document`).
     public func submit(instruction: String, originApp: AutopilotTaskOrigin?) -> TaskID {
+        submit(AutopilotSubmission(instruction: instruction, originApp: originApp))
+    }
+
+    /// Queues a structured submission; it is kept in the task's `task.json` (PRD 4.9).
+    public func submit(_ submission: AutopilotSubmission) -> TaskID {
         let id = TaskID()
+        let instruction = submission.instruction
+        let originApp = submission.originApp
         let record = makeRecord(id: id, instruction: instruction)
         record.originApp = originApp
+        record.submission = submission
+        record.snapshot.entry = submission.entry
+        record.snapshot.jobID = submission.jobID
+        record.snapshot.autonomy = submission.autonomy ?? env.settings.get(.autopilotAutonomyLevel)
         records.append(record)
         liveTasks.insert(id)
         record.log.write("instruction", ["instruction": .string(instruction),
@@ -45,6 +60,7 @@ import QalmCore
         if queued > Self.maxQueued {
             finalize(record, .failed, summary: "Autopilot already has \(Self.maxQueued) tasks queued. Try again when one finishes.")
         } else {
+            checkpoint(record)
             publish()
             pump()
         }
@@ -120,8 +136,10 @@ import QalmCore
             let results = await journal.undoAll(using: performer)
             r.log.write("undo", ["results": .array(results.map { .string($0.text) })])
             r.snapshot.canUndo = !journal.isEmpty
+            r.snapshot.canResume = false
             r.snapshot.summary = ([r.snapshot.summary ?? ""] + ["Undo:"] + results.map(\.text))
                 .filter { !$0.isEmpty }.joined(separator: "\n")
+            self?.checkpoint(r)
             self?.publish()
         }
     }
@@ -146,11 +164,14 @@ import QalmCore
     public var observerCount: Int { observers.count }
 
     /// Cancels every task and marks it `interrupted` (qalm quitting or the feature switched off).
-    /// Nothing resumes at the next launch.
+    /// A task with an approved plan and work left offers Resume at the next launch (PRD 4.9);
+    /// nothing resumes by itself.
     public func interruptAll() {
         for r in records where !r.state.isFinished {
             r.stopped = true
             r.runner?.cancel()
+            // Approved and not finished: steps, or at least the final check, are left.
+            r.snapshot.canResume = r.approved && r.plan != nil
             finalize(r, .interrupted, summary: "Interrupted: qalm quit or Autopilot was switched off.", pumpNext: false)
         }
         uninstallLifecycle()
@@ -172,7 +193,7 @@ import QalmCore
 
     private func makeRecord(id: TaskID, instruction: String) -> TaskRecord {
         TaskRecord(id: id, instruction: instruction,
-                   journal: UndoJournal(fileURL: env.auditStore.journalURL(for: id)),
+                   journal: UndoJournal(fileURL: env.auditStore.journalURL(for: id), probe: env.auditStore.writeProbe),
                    log: env.auditStore.log(for: id, now: env.now),
                    maxRounds: budgetRounds,
                    maxActiveSeconds: budgetSeconds,
@@ -201,6 +222,7 @@ import QalmCore
         r.snapshot.state = state
         r.snapshot.elapsed = r.elapsed(now: env.now())
         r.log.write("state", ["state": .string(Self.describe(state))])
+        checkpoint(r)
         publish()
     }
 
@@ -236,13 +258,26 @@ import QalmCore
         r.snapshot.resultLinks = Array(NSOrderedSet(array: r.snapshot.resultLinks + links)) as? [String] ?? r.snapshot.resultLinks
         r.snapshot.canUndo = !r.journal.isEmpty
         r.snapshot.currentActivity = nil
+        if let overlay = r.overlay {
+            // PRD 8.10: the report of a dry run, in the summary and the log.
+            let report = overlay.report(costUSD: r.snapshot.costUSD)
+            r.snapshot.summary = "Preview only, nothing was changed. " + summary
+            r.log.write("dry_run_report", ["lines": .array(report.map { .string($0) }),
+                                           "effects": .array(overlay.effects.map { .string($0.text) }),
+                                           "cost_usd": .double(r.snapshot.costUSD)])
+        } else {
+            r.log.write("effect_report", ["effects": .array(r.effects.map { .string($0.text) })])
+        }
         r.snapshot.state = .done(outcome)
+        r.snapshot.receipt = makeReceipt(r, outcome: outcome)
+        if outcome != .interrupted { r.snapshot.canResume = false }
         liveTasks.remove(r.id)
         r.log.write("finished", ["outcome": .string(outcome.rawValue), "summary": .string(summary),
                                  "cost_usd": .double(r.snapshot.costUSD), "rounds": .int(Int64(r.snapshot.toolRounds)),
                                  "elapsed_s": .double(r.snapshot.elapsed)])
         if let w = r.waiter { r.waiter = nil; w.resume(returning: .decline) }
         if let w = r.pauseWaiter { r.pauseWaiter = nil; w.resume() }
+        checkpoint(r)
         publish()
         if pumpNext {
             pump()
@@ -322,7 +357,7 @@ import QalmCore
         r.actSystem = Prompts.actSystem(roots: roots)
         r.engineToolList = engineTools().filter { $0.tier != .vision || visionAvailable }
         r.engineTools = Dictionary(r.engineToolList.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-        r.snapshot.startedAt = env.now()
+        if r.snapshot.startedAt == nil { r.snapshot.startedAt = env.now() }
         startActiveClock(r)
         setState(r, .planning)
         r.runner = Task { @MainActor [weak self] in
@@ -351,7 +386,12 @@ import QalmCore
     /// Plan, then each step in its own conversation, then the goal check (PRD 4.3).
     private func runTask(_ r: TaskRecord) async {
         do {
-            guard try await planPhase(r) else { return }
+            if r.approved {
+                // A resumed task: the plan the user approved stands (PRD 4.9 rule 2).
+                setActive(r)
+            } else {
+                guard try await planPhase(r) else { return }
+            }
             var index = 0
             while index < r.planned.count {
                 if r.stopped || r.state.isFinished { return }
@@ -360,7 +400,14 @@ import QalmCore
                     index += 1
                     continue
                 }
-                switch try await runStep(r, index) {
+                let end: StepConversation.End
+                if let point = r.resume, point.index == index {
+                    r.resume = nil
+                    end = try await resumeStep(r, index, point)
+                } else {
+                    end = try await runStep(r, index)
+                }
+                switch end {
                 case .halt:
                     return
                 case .verified(let summary):
@@ -412,6 +459,8 @@ import QalmCore
             r.snapshot.plan = plan
         }
         r.log.write("step_status", ["step": .int(Int64(r.planned[index].step.id)), "status": .string(status.rawValue)])
+        if status == .verified || status == .skipped { saveBlackboard(r) }
+        checkpoint(r)
         publish()
     }
 

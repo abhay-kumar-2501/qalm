@@ -94,7 +94,7 @@ final class SensorEngine: @unchecked Sendable {
                 if selfTest && (first.isEmpty || accepted.count != first.count) {
                     quarantine?.markQuarantined(factory.id)
                     result.failedSelfTest.append(factory.id)
-                    log.info("probe \(factory.id) failed its self-test on macOS \(osMajor); hidden", category: "sensors")
+                    log.info("probe \(public: factory.id) failed its self-test on macOS \(public: osMajor); hidden", category: "sensors")
                     continue
                 }
                 if checked { quarantine?.markOK(factory.id) }
@@ -135,7 +135,7 @@ final class SensorEngine: @unchecked Sendable {
                     runner.overruns = 0
                     runner.demotions += 1
                     tick.demoted[id] = runner.demotions
-                    log.info("probe \(id) overran its \(Int(runner.probe.budget * 1000)) ms budget 3 times; demoted",
+                    log.info("probe \(public: id) overran its \(public: Int(runner.probe.budget * 1000)) ms budget 3 times; demoted",
                              category: "sensors")
                 }
             } else {
