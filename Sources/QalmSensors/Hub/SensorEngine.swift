@@ -22,6 +22,13 @@ final class SensorEngine: @unchecked Sendable {
         /// Probes demoted by this tick, with their new demotion count.
         var demoted: [String: Int] = [:]
         var sampledProbes = 0
+
+        mutating func merge(_ other: Tick) {
+            readings += other.readings
+            stale += other.stale
+            demoted.merge(other.demoted) { max($0, $1) }
+            sampledProbes += other.sampledProbes
+        }
     }
 
     private final class Runner {
@@ -33,6 +40,8 @@ final class SensorEngine: @unchecked Sendable {
         var lastSample: TimeInterval?
         var lastReadings: [MetricReading] = []
         var eventsRunning = false
+        /// A slow-lane read is out; no second one starts until it comes back.
+        var slowReadInFlight = false
         init(probe: any SensorProbe, isUndocumented: Bool) {
             self.probe = probe
             self.isUndocumented = isUndocumented
@@ -113,47 +122,98 @@ final class SensorEngine: @unchecked Sendable {
 
     // MARK: Sampling
 
+    /// A probe budget above this marks a slow read (a command-line tool, a registry walk). Such
+    /// probes are sampled on the hub's slow lane so they never hold up the fast probes.
+    static let slowLaneBudget: TimeInterval = 0.050
+
+    /// True when `probe` belongs on the slow lane: over the fast budget and without event
+    /// listeners (a probe with listeners keeps all its calls on the hub's queue).
+    static func isSlowLane(_ probe: any SensorProbe) -> Bool {
+        probe.budget > slowLaneBudget && !probe.hasEvents
+    }
+
+    /// One slow-lane read handed out by `sampleFast`: run `read()` off the hub's queue, then give
+    /// the result to `finishSlow` on it.
+    struct SlowRead: Sendable {
+        let probeID: String
+        let probe: any SensorProbe
+        let clock: SensorClock
+
+        func read() -> (raw: [MetricReading], elapsed: TimeInterval) {
+            let started = clock()
+            let raw = probe.sample()
+            return (raw, clock() - started)
+        }
+    }
+
     /// One read of each probe. Probes read only on request are skipped. `fresh` (an explicit
-    /// `refresh`) ignores `minimumInterval`.
+    /// `refresh`) ignores `minimumInterval`. Every probe is read here, on the caller.
     func sample(_ probeIDs: [String], fresh: Bool = false) -> Tick {
+        sampleFast(probeIDs, fresh: fresh, deferSlow: false).tick
+    }
+
+    /// Reads the fast probes now and returns the slow ones that are due as `SlowRead`s for the
+    /// slow lane (unless `deferSlow` is false, then everything is read now). A slow probe with a
+    /// read already out is skipped: its result is on the way.
+    func sampleFast(_ probeIDs: [String], fresh: Bool = false, deferSlow: Bool = true) -> (tick: Tick, slow: [SlowRead]) {
         var tick = Tick()
+        var slow: [SlowRead] = []
         for id in probeIDs {
-            guard let runner = runners[id], !runner.probe.isOnDemandOnly else { continue }
+            guard let runner = runners[id], !runner.probe.isOnDemandOnly, !runner.slowReadInFlight else { continue }
             let now = clock()
             if !fresh, let last = runner.lastSample, runner.probe.minimumInterval > 0,
                now - last < runner.probe.minimumInterval {
                 continue   // fresh enough: the hub already holds these values
             }
+            runner.lastSample = now
+            if deferSlow, Self.isSlowLane(runner.probe) {
+                runner.slowReadInFlight = true
+                slow.append(SlowRead(probeID: id, probe: runner.probe, clock: clock))
+                continue
+            }
             let started = clock()
             let raw = runner.probe.sample()
-            let elapsed = clock() - started
-            tick.sampledProbes += 1
-            runner.lastSample = now
-            if elapsed > runner.probe.budget {
-                runner.overruns += 1
-                if runner.overruns >= Self.overrunLimit {
-                    runner.overruns = 0
-                    runner.demotions += 1
-                    tick.demoted[id] = runner.demotions
-                    log.info("probe \(public: id) overran its \(public: Int(runner.probe.budget * 1000)) ms budget 3 times; demoted",
-                             category: "sensors")
-                }
-            } else {
-                runner.overruns = 0
-            }
-            let accepted = filter(raw, runner)
-            if accepted.isEmpty {
-                tick.stale += runner.lastReadings.map(\.id)
-                runner.lastReadings = []
-            } else {
-                // Metrics that were present last time but are missing now are stale too.
-                let now = Set(accepted.map(\.id))
-                tick.stale += runner.lastReadings.map(\.id).filter { !now.contains($0) }
-                runner.lastReadings = accepted
-                tick.readings += accepted
-            }
+            accept(raw, elapsed: clock() - started, id: id, runner: runner, into: &tick)
         }
+        return (tick, slow)
+    }
+
+    /// Takes back a slow-lane read: the same overrun, range and staleness rules as `sample`.
+    func finishSlow(_ read: SlowRead, raw: [MetricReading], elapsed: TimeInterval) -> Tick {
+        var tick = Tick()
+        // The catalogue may have been rebuilt meanwhile: only the runner that handed it out counts.
+        guard let runner = runners[read.probeID], runner.probe === read.probe else { return tick }
+        runner.slowReadInFlight = false
+        accept(raw, elapsed: elapsed, id: read.probeID, runner: runner, into: &tick)
         return tick
+    }
+
+    private func accept(_ raw: [MetricReading], elapsed: TimeInterval, id: String, runner: Runner,
+                        into tick: inout Tick) {
+        tick.sampledProbes += 1
+        if elapsed > runner.probe.budget {
+            runner.overruns += 1
+            if runner.overruns >= Self.overrunLimit {
+                runner.overruns = 0
+                runner.demotions += 1
+                tick.demoted[id] = runner.demotions
+                log.info("probe \(public: id) overran its \(public: Int(runner.probe.budget * 1000)) ms budget 3 times; demoted",
+                         category: "sensors")
+            }
+        } else {
+            runner.overruns = 0
+        }
+        let accepted = filter(raw, runner)
+        if accepted.isEmpty {
+            tick.stale += runner.lastReadings.map(\.id)
+            runner.lastReadings = []
+        } else {
+            // Metrics that were present last time but are missing now are stale too.
+            let now = Set(accepted.map(\.id))
+            tick.stale += runner.lastReadings.map(\.id).filter { !now.contains($0) }
+            runner.lastReadings = accepted
+            tick.readings += accepted
+        }
     }
 
     /// Range-checks values from undocumented sources and drops readings for undeclared IDs.
