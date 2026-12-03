@@ -29,6 +29,8 @@ jobs:
       # Every step builds in the workspace's .build (a real folder, or on self-hosted incremental runs a
       # link to this branch's own cache). Never ~/Library/Caches/qalm-build*: local sessions build there.
       QALM_SCRATCH: ${{ github.workspace }}/.build
+      # CI signs ad hoc: the local signing identity needs keychain access and would prompt or hang on the runner.
+      QALM_SIGN_IDENTITY: "-"
     steps:
       - uses: actions/checkout@v4
 
