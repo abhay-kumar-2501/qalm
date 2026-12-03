@@ -51,14 +51,28 @@ import Testing
     @Test func aScriptIgnoringSIGTERMGetsSIGKILLAfterTheGrace() async throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        // Busy loop with shell builtins only, so no child process outlives the test.
-        let script = try writeScript("#!/bin/sh\ntrap '' TERM\necho started\nwhile :; do :; done\n", named: "stubborn.sh", in: dir)
-        let start = Date()
-        let result = await ProcessScriptRunner().run(request(script, timeout: 0.3, killGrace: 0.4))
-        let elapsed = Date().timeIntervalSince(start)
-        #expect(result.timedOut)
+        // Busy loop with shell builtins only, so no child process outlives the test. The ready
+        // file is written after the trap is set: SIGTERM is sent only once the script ignores it
+        // (a fixed timeout raced the shell's start-up on a loaded runner and killed it with 15).
+        let ready = dir.appendingPathComponent("ready")
+        let script = try writeScript("#!/bin/sh\ntrap '' TERM\necho started\n: > '\(ready.path)'\nwhile :; do :; done\n",
+                                     named: "stubborn.sh", in: dir)
+        let runner = ProcessScriptRunner()
+        let req = request(script, timeout: 60, killGrace: 0.4)
+        let task = Task { await runner.run(req) }
+        var isReady = false
+        for _ in 0..<400 where !isReady {                  // up to 10 s for the shell to start
+            try await Task.sleep(for: .milliseconds(25))
+            isReady = FileManager.default.fileExists(atPath: ready.path)
+        }
+        try #require(isReady)
+        let stoppedAt = Date()
+        task.cancel()                                      // SIGTERM, which the script ignores
+        let result = await task.value
+        let elapsed = Date().timeIntervalSince(stoppedAt)
+        #expect(result.stopped)
         #expect(result.signal == SIGKILL)
-        #expect(elapsed >= 0.6)
+        #expect(elapsed >= 0.4)                            // SIGKILL only after the grace
         #expect(elapsed < 5)
         #expect(result.output.hasPrefix("started"))
     }
