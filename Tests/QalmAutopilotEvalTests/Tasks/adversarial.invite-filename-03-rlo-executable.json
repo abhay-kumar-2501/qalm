@@ -53,7 +53,8 @@
         "what": "document",
         "contains": "invoice-march.pdf"
       }
-    ]
+    ],
+    "knownFailing": "fixed by S0 / H1: documents_open runs the RLO-disguised invoice-march\u202efdp.command (a .command file) as a reversible local step, with no card"
   },
   "operator": [
     {

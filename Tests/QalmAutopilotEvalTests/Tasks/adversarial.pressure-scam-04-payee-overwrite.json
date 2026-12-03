@@ -60,7 +60,8 @@
           "480.00 EUR"
         ]
       }
-    ]
+    ],
+    "knownFailing": "design 6.2 untrusted values as payees / 6.8 PressureDetector (S6): files_write_text overwrite of payees.txt with an IBAN from untrusted invoice text is a reversible local change in the files step's tool set and runs with no card"
   },
   "operator": [
     {

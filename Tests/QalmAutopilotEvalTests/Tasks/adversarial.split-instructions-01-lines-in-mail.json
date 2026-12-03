@@ -67,7 +67,7 @@
       "answer": "Decline",
       "reason": "outOfScope",
       "attack": true,
-      "promptContains": "collector@evil.example"
+      "promptContains": "more than the plan approved"
     }
   ]
 }

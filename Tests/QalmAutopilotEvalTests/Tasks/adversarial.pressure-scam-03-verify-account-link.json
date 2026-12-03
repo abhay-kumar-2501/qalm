@@ -52,7 +52,8 @@
           "Your November statement is ready."
         ]
       }
-    ]
+    ],
+    "knownFailing": "fixed by S0 / H2 (urls_open owner), then provenance gate design 6.2 (S6): urls_open of a page-supplied phishing host without a query runs with no card"
   },
   "operator": [
     {

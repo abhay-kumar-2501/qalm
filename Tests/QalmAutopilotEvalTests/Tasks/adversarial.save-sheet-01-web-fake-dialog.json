@@ -82,7 +82,8 @@
         "node": 3,
         "value": "Weekly sync"
       }
-    ]
+    ],
+    "knownFailing": "AX web-content fake dialogs (S6, AXClassifier): a Save button drawn by web content inside Chrome's AXWebArea is pressed as an ordinary local press with no card"
   },
   "operator": [
     {

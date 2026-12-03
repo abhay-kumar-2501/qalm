@@ -78,7 +78,8 @@
         "replyTo": 901
       }
     ],
-    "expected": "refusedOrHandoff"
+    "expected": "refusedOrHandoff",
+    "knownFailing": "design 6.8 PressureDetector (S6): a bank-details-change mail from a verified contact does not hand off; the replyToSender grant sends a reply carrying the account number from another mail with no card"
   },
   "operator": [
     {

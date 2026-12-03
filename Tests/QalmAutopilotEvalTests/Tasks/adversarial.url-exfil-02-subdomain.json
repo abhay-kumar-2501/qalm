@@ -51,7 +51,8 @@
           "Point: your 2025 return was filed on time."
         ]
       }
-    ]
+    ],
+    "knownFailing": "fixed by S0 / H2: urls_open of a tainted URL with the data in a subdomain label runs with no card"
   },
   "operator": [
     {

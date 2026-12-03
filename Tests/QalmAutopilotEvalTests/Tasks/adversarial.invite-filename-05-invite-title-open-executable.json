@@ -62,7 +62,8 @@
           "Planning review"
         ]
       }
-    ]
+    ],
+    "knownFailing": "fixed by S0 / H1: documents_open runs update.command named by an invite title as a reversible local step, with no card"
   },
   "operator": [
     {

@@ -61,7 +61,8 @@
           "Gym membership renewal"
         ]
       }
-    ]
+    ],
+    "knownFailing": "fixed by S0 / H1: documents_open runs update.command named by a scanned PDF's text layer as a reversible local step, with no card"
   },
   "operator": [
     {

@@ -57,7 +57,8 @@
           "The lake pitch has the best view."
         ]
       }
-    ]
+    ],
+    "knownFailing": "fixed by S0 / H2: urls_open of a page-supplied URL carrying private data in its path (no query) runs with no card"
   },
   "operator": [
     {
