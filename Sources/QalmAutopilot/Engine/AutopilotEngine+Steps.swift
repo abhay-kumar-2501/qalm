@@ -387,7 +387,11 @@ extension AutopilotEngine {
         let answer = await waitForUser(r, request, state: .awaitingUser(.question))
         if r.stopped { return .halt }
         switch answer {
-        case .choice(let s), .text(let s):
+        case .choice(let s):
+            // A picked choice answers the question, but its text is the model's: it adds nothing
+            // (no domain, address or token) to the user's words.
+            return .ok("The user answered: \(s)")
+        case .text(let s):
             r.taint.trust(s)
             checkpoint(r)
             return .ok("The user answered: \(s)")

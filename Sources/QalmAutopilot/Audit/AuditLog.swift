@@ -22,6 +22,8 @@ public final class AuditLog: Sendable {
         self.directory = directory
         self.savesScreenshots = savesScreenshots
         self.now = now
+        // A log from an older build may be wider than owner-only: tighten it on open.
+        try? FileManager.default.setAttributes([.posixPermissions: NSNumber(value: Int16(0o600))], ofItemAtPath: fileURL.path)
     }
 
     public var fileURL: URL { directory.appendingPathComponent("log.jsonl") }

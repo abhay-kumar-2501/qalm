@@ -218,6 +218,11 @@ public enum Domains {
         "github.io", "gitlab.io", "herokuapp.com", "blogspot.com", "netlify.app", "vercel.app",
         "pages.dev", "web.app", "firebaseapp.com", "azurewebsites.net", "cloudfront.net",
         "s3.amazonaws.com", "appspot.com",
+        "sharepoint.com", "wordpress.com", "substack.com", "workers.dev", "ngrok-free.app", "ngrok.io", "ngrok.app",
+        "notion.site", "blob.core.windows.net", "googleusercontent.com", "glitch.me", "repl.co", "replit.app",
+        "onrender.com", "fly.dev", "surge.sh", "myshopify.com", "carrd.co", "tumblr.com", "wixsite.com",
+        "weebly.com", "squarespace.com", "webflow.io", "framer.app", "deno.dev", "r2.dev", "cloudflare-ipfs.com",
+        "translate.goog", "blogspot.co.uk", "neocities.org", "itch.io", "bitbucket.io",
     ]
 
     /// The registrable domain of a host or URL ("www.shop.amazon.co.uk" → "amazon.co.uk").

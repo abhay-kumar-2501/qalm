@@ -6,7 +6,8 @@ import QalmCore
     static let listed = ["terminal", "command", "tool", "sh", "zsh", "bash", "fish", "py", "webloc", "inetloc", "fileloc", "url",
                          "mobileconfig", "pkg", "mpkg", "dmg", "app", "scpt", "scptd", "applescript", "workflow", "action",
                          "shortcut", "jar", "prefpane", "saver", "kext", "plugin", "appex", "xpc", "osax", "definition",
-                         "term", "lnk", "desktop", "webarchive", "html", "htm", "xhtml", "svg", "exe", "bat"]
+                         "term", "lnk", "desktop", "webarchive", "html", "htm", "xhtml", "svg", "exe", "bat",
+                         "xml", "xsl", "xslt", "rss", "atom", "eml", "emlx", "mbox", "vncloc", "rdp", "jnlp"]
 
     @Test func everyListedExtensionIsCodeRunning() {
         for ext in Self.listed {

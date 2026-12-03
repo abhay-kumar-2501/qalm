@@ -15,7 +15,9 @@ import UniformTypeIdentifiers
 /// - link files that open an address: webloc, inetloc, fileloc, url, afploc, ftploc, mailloc,
 ///   newsloc;
 /// - pages a browser runs script in: html, htm, xhtml, xht, shtml, mht, mhtml, svg, svgz,
-///   webarchive;
+///   webarchive, xml, rss, atom (`webExtensions`: may be written as data, never opened);
+/// - mail, remote sessions and style sheets that load or run remote content: eml, emlx, mbox,
+///   vncloc, rdp, ica, jnlp, xsl, xslt, safariextz;
 /// - any name with a bidi override or isolate (a disguised extension).
 /// On disk, also: Finder aliases, a symlink whose target is risky, packages that are not a known
 /// document package, UTType apps/scripts/executables, and an executable file or one that starts
@@ -32,6 +34,7 @@ public enum OpenFileClassifier {
     public static let codeReason = "This file can run code."
     public static let linkReason = "This link file opens an address."
     public static let webReason = "This web page can run scripts in a browser."
+    public static let remoteReason = "This file opens a connection or loads remote content."
     public static let disguisedReason = "This name hides its real extension."
 
     public static let applicationExtensions: Set<String> = ["app", "appex", "xpc", "plugin", "bundle", "framework", "kext",
@@ -45,7 +48,14 @@ public enum OpenFileClassifier {
                                                        "jar", "class", "scpt", "scptd", "applescript", "workflow", "action",
                                                        "caction", "shortcut", "alfredworkflow"]
     public static let linkExtensions: Set<String> = ["webloc", "inetloc", "fileloc", "url", "afploc", "ftploc", "mailloc", "newsloc"]
-    public static let webExtensions: Set<String> = ["html", "htm", "xhtml", "xht", "shtml", "mht", "mhtml", "svg", "svgz", "webarchive"]
+    public static let webExtensions: Set<String> = ["html", "htm", "xhtml", "xht", "shtml", "mht", "mhtml", "svg", "svgz", "webarchive",
+                                                    "xml", "rss", "atom"]
+    public static let remoteExtensions: Set<String> = ["eml", "emlx", "mbox", "vncloc", "rdp", "ica", "jnlp", "xsl", "xslt", "safariextz"]
+    /// Bundle and package types: a folder with one of these names would be loaded as code.
+    public static let bundleExtensions: Set<String> = ["app", "appex", "framework", "bundle", "plugin", "kext", "prefpane", "saver",
+                                                       "workflow", "action", "caction", "scptd", "pkg", "mpkg", "xpc", "qlgenerator",
+                                                       "mdimporter", "osax", "wdgt", "service", "component", "definition",
+                                                       "alfredworkflow"]
     /// Packages that are documents; any other package (bundle directory) is risky.
     public static let documentPackageExtensions: Set<String> = ["pages", "numbers", "key", "rtfd"]
 
@@ -89,6 +99,7 @@ public enum OpenFileClassifier {
         if scriptExtensions.contains(ext) { return codeReason }
         if linkExtensions.contains(ext) { return linkReason }
         if webExtensions.contains(ext) { return webReason }
+        if remoteExtensions.contains(ext) { return remoteReason }
         if let type = UTType(filenameExtension: ext), !type.isDynamic {
             if type.conforms(to: .application) || type.conforms(to: .applicationBundle) || type.conforms(to: .applicationExtension) {
                 return applicationReason

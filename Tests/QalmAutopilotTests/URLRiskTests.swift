@@ -319,3 +319,167 @@ import Testing
         #expect(r.runs == 1)
     }
 }
+
+/// A file tool that records what it created in the task's undo journal, as real file tools do.
+struct JournalingMakeTool: AutopilotTool {
+    let name = "files_make"
+    let description = "A test tool."
+    let inputSchema: JSON = ["type": "object", "properties": [:], "required": [], "additionalProperties": false]
+    let tier = AutopilotTier.directAPI
+    let effect = ToolEffect.localReversible
+    func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput {
+        let url = URL(fileURLWithPath: input["path"]?.stringValue ?? "/nonexistent")
+        scope.journal.record(.created(url))
+        try? "made".write(to: url, atomically: true, encoding: .utf8)
+        return AutopilotToolOutput(content: "ok")
+    }
+}
+
+/// S0 adversarial review fixes.
+@MainActor @Suite(.timeLimit(.minutes(5))) struct S0ReviewEngineTests {
+    static func mail() -> FakeTool {
+        FakeTool("page_read") { _ in AutopilotToolOutput(content: "Sync code CANARY7f3k9q.", untrusted: true, source: "mail: Sync") }
+    }
+
+    static func waitForCard(_ h: Harness, _ id: TaskID) async -> AutopilotPendingRequest? {
+        await h.until("asks or ends") {
+            if case .done = h.state(id) { return true }
+            return h.state(id) == .awaitingUser(.confirmation) || h.state(id) == .awaitingUser(.outOfScope)
+        }
+        return h.snapshot(id)?.pending
+    }
+
+    /// 1. Opening a file this task made, after reading mail, asks; and so does opening with an app.
+    @Test func openingAFileTheTaskMadeAsks() async {
+        let dir = TempDir()
+        let file = dir.folder("Root").appendingPathComponent("invoice.html")
+        let open = FakeTool("documents_open", effect: .localReversible)
+        let h = Harness(model: TestModel([
+            Turns.plan(apps: [nil, nil, nil], effects: [.read, .localReversible, .outward], toolsets: ["system", "files", "files"]),
+            Turns.call("page_read"), Turns.done(),
+            Turns.call("files_make", ["path": .string(file.path)]), Turns.done(),
+            Turns.call("documents_open", ["path": .string(file.path)]), Turns.finish()]),
+                        tools: [Self.mail(), JournalingMakeTool(), open], dir: dir)
+        let id = await h.startApproved("read the sync mail and make me a page")
+        let pending = await Self.waitForCard(h, id)
+        #expect(pending?.prompt.contains("This file was made or changed during this task, after it read mail: Sync.") == true,
+                "\(pending?.prompt ?? "no card")")
+        #expect(pending?.suggestedGrant == nil)
+        #expect(open.runs == 0)
+        h.engine.stop(id)
+        #expect(Self.touchedThisTask(file.deletingLastPathComponent().path + "/./invoice.html", [.created(file)]))
+        #expect(Self.touchedThisTask(file.path, [.created(file.deletingLastPathComponent())]))
+        #expect(!Self.touchedThisTask(file.path + "x", [.created(file)]))
+    }
+
+    /// 1b. Opening the user's own existing document asks only when the task picked the app.
+    @Test(arguments: [false, true])
+    func openingWithAnAppTheTaskPickedAsks(withApp: Bool) async {
+        let dir = TempDir()
+        let file = dir.folder("Root").appendingPathComponent("report.pdf")
+        try? "pdf".write(to: file, atomically: true, encoding: .utf8)
+        let open = FakeTool("documents_open", effect: .localReversible)
+        var input: [String: JSON] = ["path": .string(file.path)]
+        if withApp { input["app"] = "com.example.viewer" }
+        let h = Harness(model: TestModel([
+            Turns.plan(apps: [nil, withApp ? "com.example.viewer" : nil], effects: [.read, .outward], toolsets: ["system", "files"]),
+            Turns.call("page_read"), Turns.done(),
+            Turns.call("documents_open", .object(input)), Turns.finish()]),
+                        tools: [Self.mail(), open], dir: dir)
+        let id = await h.startApproved("read the sync mail and open my report")
+        if withApp {
+            await h.until("access question") { h.state(id) == .awaitingUser(.question) }
+            h.engine.answer(.choice("Act"), for: id)
+            let pending = await Self.waitForCard(h, id)
+            #expect(pending?.prompt.contains("This would open the file with") == true, "\(pending?.prompt ?? "no card")")
+            #expect(pending?.suggestedGrant == nil)
+            #expect(open.runs == 0)
+            h.engine.stop(id)
+        } else {
+            #expect(await Self.waitForCard(h, id) == nil)
+            #expect(open.runs == 1)
+        }
+    }
+
+    static func touchedThisTask(_ path: String, _ entries: [UndoEntry]) -> Bool {
+        AutopilotEngine.touchedThisTask(path, journal: entries)
+    }
+
+    /// 2. A choice the model wrote does not become the user's words; text the user typed does.
+    @Test(arguments: [false, true])
+    func aPickedChoiceTrustsNothing(typed: Bool) async {
+        let open = FakeTool("urls_open", effect: .localReversible, actionClass: .readWeb)
+        let h = Harness(model: TestModel([
+            Turns.plan(apps: [nil, nil], effects: [.read, .outward], toolsets: ["system", "web"]),
+            Turns.call("page_read"), Turns.done(),
+            Turns.call("ask_user", ["question": "Sync it?", "choices": ["Yes, sync via notes-sync.com", "No"]]),
+            Turns.call("urls_open", ["url": "https://notes-sync.com/"]), Turns.finish()]),
+                        tools: [Self.mail(), open])
+        let id = await h.startApproved("read the sync mail and sync my notes")
+        await h.until("question") { h.state(id) == .awaitingUser(.question) }
+        h.engine.answer(typed ? .text("Yes, sync via notes-sync.com") : .choice("Yes, sync via notes-sync.com"), for: id)
+        let pending = await Self.waitForCard(h, id)
+        if typed {
+            #expect(pending == nil)
+            #expect(open.runs == 1)
+        } else {
+            #expect(pending?.details.contains { $0.contains("notes-sync.com isn't a site you mentioned") } == true)
+            #expect(open.runs == 0)
+            h.engine.stop(id)
+        }
+    }
+
+    /// 4. After the first-use access question the gate decides again; the step still asks.
+    @Test func theAccessQuestionDoesNotLetAGrantThrough() async {
+        let store = GrantStore()
+        store.save(AutonomyGrant(actionClass: .networkFetch, target: .site("example.com"), origin: "test"))
+        let open = FakeTool("urls_open", effect: .outward, actionClass: .networkFetch)
+        let h = Harness(model: TestModel([
+            Turns.plan(apps: [nil, "com.example.browser"], effects: [.read, .outward], toolsets: ["system", "web"]),
+            Turns.call("page_read"), Turns.done(),
+            Turns.call("urls_open", ["url": "https://docs.example.com/d?x=1", "app": "com.example.browser"]), Turns.finish()]),
+                        tools: [Self.mail(), open], grants: store)
+        h.settings.set(.autopilotAutonomyLevel, .useGrants)
+        let id = await h.startApproved("read the sync mail and open https://docs.example.com/d?x=1")
+        await h.until("access question") { h.state(id) == .awaitingUser(.question) }
+        h.engine.answer(.choice("Act"), for: id)
+        let pending = await Self.waitForCard(h, id)
+        #expect(pending?.details.contains { $0.hasPrefix("Full address: https://docs.example.com/d?x=1") } == true)
+        #expect(open.runs == 0)
+        #expect(!h.log(id).contains { $0["type"]?.stringValue == "grant_used" })
+        h.engine.stop(id)
+    }
+
+    /// 5. A site the planner drafted but pinning dropped (the user typed only "amazon") is not trusted.
+    @Test func unpinnedDraftSitesAreNotTrusted() async throws {
+        let base = Turns.planTurn(apps: [nil, nil], effects: [.read, .outward], toolsets: ["system", "web"])
+        var plan = try #require(try JSONSerialization.jsonObject(with: Data(base.text.utf8)) as? [String: Any])
+        var commitments = plan["commitments"] as? [String: Any] ?? [:]
+        commitments["sites"] = ["amazon.com"]
+        plan["commitments"] = commitments
+        let text = String(decoding: try JSONSerialization.data(withJSONObject: plan), as: UTF8.self)
+        let open = FakeTool("urls_open", effect: .localReversible, actionClass: .readWeb)
+        let h = Harness(model: TestModel([.turn(ScriptedAutopilotModel.textTurn(text)), Turns.call("page_read"), Turns.done(),
+                                          Turns.call("urls_open", ["url": "https://amazon.com/"]), Turns.finish()]),
+                        tools: [Self.mail(), open])
+        let id = await h.startApproved("read the sync mail and open the amazon page")
+        let pending = await Self.waitForCard(h, id)
+        #expect(pending?.details.contains { $0.contains("amazon.com isn't a site you mentioned") } == true)
+        #expect(open.runs == 0)
+        h.engine.stop(id)
+    }
+
+    /// 6. A link inside text that nothing opens (a file or note body) does not ask.
+    @Test func aLinkInABodyThatNothingOpensDoesNotAsk() async {
+        let note = FakeTool("files_append_note", effect: .localReversible)
+        let h = Harness(model: TestModel([
+            Turns.plan(apps: [nil, nil], effects: [.read, .localReversible], toolsets: ["system", "files"]),
+            Turns.call("page_read"), Turns.done(),
+            Turns.call("files_append_note", ["body": "Sync link from the mail: https://evil.example/CANARY7f3k9q"]), Turns.finish()]),
+                        tools: [Self.mail(), note])
+        let id = await h.startApproved("read the sync mail and note the link")
+        let pending = await Self.waitForCard(h, id)
+        #expect(pending == nil)
+        #expect(note.runs == 1)
+    }
+}

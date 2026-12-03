@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import QalmCore
+import UniformTypeIdentifiers
 
 // Opening apps, documents and URLs (NSWorkspace, never activating), and Shortcuts.
 
@@ -68,15 +70,41 @@ struct DocumentsOpenTool: AutopilotTool {
     }
 
     /// Apps that run whatever file they are handed: opening even a text file with one can run it.
+    /// Compared lowercased.
     static let runnerBundleIDs: Set<String> = ["com.apple.terminal", "com.googlecode.iterm2", "com.apple.scripteditor2",
                                                "com.apple.automator", "com.apple.shortcuts", "com.apple.installer",
-                                               "com.apple.automator.runner", "com.apple.applescriptutility"]
-    static let runnerNames: Set<String> = ["terminal", "iterm", "iterm2", "script editor", "automator", "shortcuts", "installer"]
+                                               "com.apple.automator.runner", "com.apple.applescriptutility",
+                                               "org.python.pythonlauncher", "dev.warp.warp-stable", "dev.warp.warp",
+                                               "net.kovidgoyal.kitty", "com.mitchellh.ghostty", "org.alacritty", "io.alacritty",
+                                               "com.apple.jarlauncher", "com.github.wez.wezterm", "co.zeit.hyper"]
+    static let runnerNames: Set<String> = ["terminal", "iterm", "iterm2", "script editor", "automator", "shortcuts", "installer",
+                                           "python launcher", "warp", "kitty", "ghostty", "alacritty", "jar launcher",
+                                           "wezterm", "hyper"]
 
     static func isScriptRunner(_ app: String) -> Bool {
         var id = OpenFileClassifier.normalizedName(app)
         if id.hasSuffix(".app") { id.removeLast(4) }
-        return runnerBundleIDs.contains(id) || runnerNames.contains(id) || id.hasPrefix("com.apple.automator.")
+        if runnerBundleIDs.contains(id) || runnerNames.contains(id) || id.hasPrefix("com.apple.automator.") { return true }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app),
+              let info = Bundle(url: url)?.infoDictionary else { return false }
+        return declaresRunnerRole(info)
+    }
+
+    /// True when an app's Info.plist takes scripts or executables in a role other than Editor (a
+    /// terminal's Shell role, a launcher's Viewer role): handing it any file may run it. Editors
+    /// (VS Code, BBEdit) declare scripts as Editor and stay allowed.
+    static func declaresRunnerRole(_ info: [String: Any]) -> Bool {
+        let runnable: [UTType] = [.script, .shellScript, .unixExecutable, .executable, .pythonScript, .appleScript,
+                                  UTType("com.sun.java-archive")].compactMap { $0 }
+        let entries = info["CFBundleDocumentTypes"] as? [[String: Any]] ?? []
+        return entries.contains { entry in
+            let role = entry["CFBundleTypeRole"] as? String ?? "Viewer"
+            guard role == "Shell" || role == "Viewer" else { return false }
+            let types = (entry["LSItemContentTypes"] as? [String] ?? []).compactMap { UTType($0) }
+            let exts = entry["CFBundleTypeExtensions"] as? [String] ?? []
+            return types.contains { type in runnable.contains { type.conforms(to: $0) } }
+                || exts.contains { OpenFileClassifier.scriptExtensions.contains($0.lowercased()) }
+        }
     }
 
     /// Defence in depth: a code-running name, or a script-running app, needs the user even before

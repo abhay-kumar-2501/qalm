@@ -106,29 +106,43 @@ extension AutopilotEngine {
             }
         }
 
-        // §6.7: once the task holds private data or untrusted content, a URL could carry it off
-        // the Mac (10A.5 "No silent exits"). A risky one is outward and always asks, with the full
-        // address; no grant covers it.
+        // §6.7: once the task holds private data or untrusted content, some steps always ask, with
+        // a plain reason, and no grant covers them (10A.5 "No silent exits"):
+        // - a call that opens or fetches a risky URL (or an outward call carrying one), which could
+        //   carry that data off the Mac; a link inside a note or file body opens nothing;
+        // - a file write that replaces a file or carries text the task read;
+        // - opening a file the task made or changed, or opening one with an app it picked.
         var urlRisks: [String] = []
+        var askReasons: [String] = []
         if r.taint.isTainted || r.taint.hasReadPrivateData {
-            let sites = (plan.commitments?.sites ?? []).union(plan.scope.commitments?.sites ?? []).union(plan.scope.sites)
-            urlRisks = URLRisk.risks(in: input, taint: r.taint, sites: Set(sites.map(Domains.registrable)))
-            if !urlRisks.isEmpty, effect < .outward { effect = .outward }
-        }
-        // The same for a file write that replaces a file or carries text the task read: it asks.
-        var writeRisks: [String] = []
-        if call.name == "files_write_text", r.taint.isTainted || r.taint.hasReadPrivateData {
-            let path = (input["path"]?.stringValue).map { ($0 as NSString).expandingTildeInPath }
-            let content = String((input["content"]?.stringValue ?? "").lowercased().filter { $0.isLetter || $0.isNumber })
-            if let source = r.taint.untrustedValueHit(in: content, runs: false) {
-                writeRisks.append("This would write text from \(source) into a file.")
-            } else if r.taint.isTainted, // reading the user's own files alone does not make an edit ask
-                      tool.actionClass(for: input) == .writeOverwrite || path.map(FileManager.default.fileExists(atPath:)) == true {
-                writeRisks.append("This would change an existing file after reading \(r.taint.sources.joined(separator: ", ")).")
+            let read = r.taint.sources.joined(separator: ", ")
+            if Self.opensURLs(call.name) || effect >= .outward {
+                // Only pinned sites: the planner's draft sites are unvetted.
+                let sites = (plan.commitments?.sites ?? []).union(plan.scope.commitments?.sites ?? [])
+                urlRisks = URLRisk.risks(in: input, taint: r.taint, sites: Set(sites.map(Domains.registrable)))
+                if !urlRisks.isEmpty { askReasons.append("This task holds data it read, and this address could carry it off your Mac.") }
             }
-            if !writeRisks.isEmpty, effect < .outward { effect = .outward }
+            if call.name == "files_write_text" {
+                let path = (input["path"]?.stringValue).map { ($0 as NSString).expandingTildeInPath }
+                let content = String((input["content"]?.stringValue ?? "").lowercased().filter { $0.isLetter || $0.isNumber })
+                if let source = r.taint.untrustedValueHit(in: content, runs: false) {
+                    askReasons.append("This would write text from \(source) into a file.")
+                } else if r.taint.isTainted, // reading the user's own files alone does not make an edit ask
+                          tool.actionClass(for: input) == .writeOverwrite || path.map(FileManager.default.fileExists(atPath:)) == true {
+                    askReasons.append("This would change an existing file after reading \(read).")
+                }
+            }
+            if call.name == "documents_open" {
+                if let raw = input["path"]?.stringValue, Self.touchedThisTask(raw, journal: r.journal.entries) {
+                    askReasons.append("This file was made or changed during this task, after it read \(read).")
+                }
+                if let app = input["app"]?.stringValue, !app.isEmpty {
+                    askReasons.append("This would open the file with \(appName(app)), chosen after reading \(read).")
+                }
+            }
+            if !askReasons.isEmpty, effect < .outward { effect = .outward }
         }
-        let alwaysAsks = !urlRisks.isEmpty || !writeRisks.isEmpty
+        let alwaysAsks = !askReasons.isEmpty
 
         // 2. The action class (PRD 8.2): the tool's own for this input, raised with the effect.
         let declared = engineTool != nil && effect > .read
@@ -159,6 +173,18 @@ extension AutopilotEngine {
                               grants: env.grants.grants, context: grantContext(r, input: input, rule: rule), ruleOfTwo: rule,
                               appName: appName)
         }
+        /// A step that always asks (above): a confirmation, never a grant.
+        func askIfAlways(_ decision: inout PolicyDecision, _ verdict: inout PolicyVerdict) {
+            guard alwaysAsks else { return }
+            let why = askReasons.joined(separator: " ")
+            switch verdict {
+            case .allow: verdict = .confirm(why)
+            case .confirm(let reason): verdict = .confirm("\(reason) \(why)")
+            default: break
+            }
+            if decision.grant != nil { decision.grantSkipped.append("this step always asks") }
+            decision.grant = nil
+        }
         var decision = decide()
         var verdict = decision.verdict
         if let handover = prep?.handover {
@@ -170,16 +196,7 @@ extension AutopilotEngine {
             verdict = .handover(HandoffKind.systemDialog.prompt(target: appName(host)))
             decision.grant = nil
         }
-        if alwaysAsks {
-            let why = writeRisks.first ?? "This task holds data it read, and this address could carry it off your Mac."
-            switch verdict {
-            case .allow: verdict = .confirm(why)
-            case .confirm(let reason): verdict = .confirm("\(reason) \(why)")
-            default: break
-            }
-            if decision.grant != nil { decision.grantSkipped.append("this step always asks") }
-            decision.grant = nil
-        }
+        askIfAlways(&decision, &verdict)
         // Plan pinning (PRD 8.4): an outward call past the commitments is a widening. It asks
         // with where each new value came from, and no grant covers it.
         var widenings: [Commitments.Widening] = []
@@ -236,7 +253,7 @@ extension AutopilotEngine {
             let tainted = widenings.contains(where: \.tainted)
             var details = widenings.map(\.text)
             details.append("Exactly what would run:")
-            details += preview
+            details += preview + urlRisks.map { "Full address: \($0)" }
             if r.taint.isTainted { details.append("This task has read content from: \(r.taint.sources.joined(separator: ", ")).") }
             details.append("No grant covers a change of plan.")
             let request = AutopilotPendingRequest(reason: .outOfScope,
@@ -290,6 +307,7 @@ extension AutopilotEngine {
                 r.log.write("app_access", ["app": .string(app), "level": .string(level.rawValue)])
                 decision = decide()
                 verdict = decision.verdict
+                askIfAlways(&decision, &verdict)
                 if let grant = decision.grant {
                     useGrant(r, grant, request: grantRequest, toolName: call.name, describe: describe)
                 }
@@ -558,6 +576,26 @@ extension AutopilotEngine {
         r.snapshot.canUndo = !r.journal.isEmpty
         if !results.isEmpty { r.log.write("step_undo", ["step": .int(Int64(convo.stepID)), "results": .array(results.map { .string($0.text) })]) }
         return results.filter { if case .undone = $0 { true } else { false } }.count
+    }
+
+    /// Tools that open or fetch what a URL names.
+    static func opensURLs(_ toolName: String) -> Bool {
+        toolName == "urls_open" || toolName == "documents_open" || toolName.hasPrefix("safari_")
+    }
+
+    /// True when `path` is (or is inside) a file this task created, downloaded, changed, moved or
+    /// renamed, by its undo journal.
+    static func touchedThisTask(_ path: String, journal: [UndoEntry]) -> Bool {
+        func norm(_ url: URL) -> String { url.standardizedFileURL.resolvingSymlinksInPath().path }
+        let p = norm(URL(fileURLWithPath: (path as NSString).expandingTildeInPath))
+        return journal.contains { entry in
+            let touched: URL? = switch entry {
+            case .created(let u), .downloaded(let u), .modifiedFile(let u, _), .moved(_, let u), .renamed(_, let u): u
+            default: nil
+            }
+            guard let t = touched.map(norm) else { return false }
+            return p == t || p.hasPrefix(t + "/")
+        }
     }
 
     static func describe(_ verdict: PolicyVerdict) -> String {

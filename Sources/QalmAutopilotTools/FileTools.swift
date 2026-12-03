@@ -21,17 +21,22 @@ private func isAllowedRoot(_ url: URL, scope: AutopilotScope) -> Bool {
 }
 
 /// H1: why Autopilot must not put an item at `url`, or nil. Every folder in the path is checked
-/// (a folder named `X.bundle` would become a code bundle), then the name itself. A move, rename or
+/// for a bundle type (a folder named `X.bundle` would become a code bundle; `three.js` is fine),
+/// then the name itself. A move, rename or
 /// copy of an existing item (`keeping`) may keep its own risky extension (tidying an Installer.dmg),
 /// but never turns a name risky or changes one risky type into another. `allowWeb`: a saved web
-/// page is fine to write; opening it stays refused by `documents_open`.
-func codeRunningDestination(_ url: URL, keeping source: URL? = nil, allowWeb: Bool = false) -> String? {
+/// page is fine to write; opening it stays refused by `documents_open`. `isFolder`: the item is a
+/// folder (or a folder is moved), so only bundle types count for its own name too.
+func codeRunningDestination(_ url: URL, keeping source: URL? = nil, allowWeb: Bool = false, isFolder: Bool = false) -> String? {
+    func isBundle(_ name: String) -> Bool { OpenFileClassifier.bundleExtensions.contains(OpenFileClassifier.normalizedExtension(name)) }
     let components = url.standardizedFileURL.pathComponents
-    if components.dropLast().contains(where: { OpenFileClassifier.isCodeRunningName($0) != nil }) {
-        return "Autopilot doesn't put files inside an app or script bundle."
-    }
+    if components.dropLast().contains(where: isBundle) { return "Autopilot doesn't put files inside an app or script bundle." }
     let name = url.lastPathComponent
-    guard OpenFileClassifier.isCodeRunningName(name) != nil else { return nil }
+    var sourceIsFolder: ObjCBool = false
+    let folder = isFolder || (source.map { FileManager.default.fileExists(atPath: $0.path, isDirectory: &sourceIsFolder) } == true
+                              && sourceIsFolder.boolValue)
+    guard folder ? (isBundle(name) || name.unicodeScalars.contains(where: OpenFileClassifier.isBidiControl))
+                 : OpenFileClassifier.isCodeRunningName(name) != nil else { return nil }
     let ext = OpenFileClassifier.normalizedExtension(name)
     if allowWeb, OpenFileClassifier.webExtensions.contains(ext), !name.unicodeScalars.contains(where: OpenFileClassifier.isBidiControl) {
         return nil
@@ -259,7 +264,7 @@ struct FilesMakeFolderTool: AutopilotTool {
                 failed.append(["path": .string(raw), "error": "NOT_ALLOWED"])
                 continue
             }
-            if let reason = codeRunningDestination(folder) {
+            if let reason = codeRunningDestination(folder, isFolder: true) {
                 failed.append(["path": .string(raw), "error": "CODE_FILE", "reason": .string(reason)])
                 continue
             }

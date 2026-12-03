@@ -110,6 +110,62 @@ import Testing
         #expect(getxattr(copied.path, "com.apple.quarantine", nil, 0, 0, 0) > 0)
     }
 
+    @Test func xmlFeedsMayBeSavedButMailAndXSLTMayNot() async {
+        for name in ["data.xml", "feed.rss", "feed.atom"] {
+            let url = h.area.documents.appendingPathComponent(name)
+            let out = await h.run("files_write_text", ["path": .string(url.path), "content": "<a/>", "overwrite": false])
+            #expect(!out.isError, "\(name)")
+            let open = await h.run("documents_open", ["path": .string(url.path), "app": .null])
+            #expect(open.isError && open.content.contains("HANDOFF"), "\(name)")
+        }
+        for name in ["msg.eml", "style.xslt", "host.rdp", "screen.vncloc"] {
+            let out = await h.run("files_write_text", ["path": .string(h.area.documents.appendingPathComponent(name).path), "content": "x", "overwrite": false])
+            #expect(out.isError && out.content.contains("CODE_FILE"), "\(name)")
+            let seeded = h.area.write("seed-" + name, in: h.area.documents)
+            let open = await h.run("documents_open", ["path": .string(seeded.path), "app": .null])
+            #expect(open.isError && open.content.contains("HANDOFF"), "\(name)")
+        }
+        #expect(h.workspace.log.isEmpty)
+    }
+
+    @Test func moreScriptRunnersAreRefusedWhateverTheCase() async {
+        let doc = h.area.write("plan.md", in: h.area.documents)
+        for app in ["ORG.PYTHON.PythonLauncher", "dev.warp.Warp-Stable", "net.kovidgoyal.kitty", "com.mitchellh.ghostty",
+                    "org.alacritty", "com.apple.JarLauncher", "Ghostty.app"] {
+            let out = await h.run("documents_open", ["path": .string(doc.path), "app": .string(app)])
+            #expect(out.isError && out.content.contains("HANDOFF"), "\(app)")
+        }
+        #expect(h.workspace.log.isEmpty)
+    }
+
+    @Test func anAppThatTakesScriptsAsShellOrViewerIsARunner() {
+        let terminal: [String: Any] = ["CFBundleDocumentTypes": [["CFBundleTypeRole": "Shell", "LSItemContentTypes": ["public.unix-executable"]]]]
+        let launcher: [String: Any] = ["CFBundleDocumentTypes": [["CFBundleTypeRole": "Viewer", "CFBundleTypeExtensions": ["py"]]]]
+        let editor: [String: Any] = ["CFBundleDocumentTypes": [["CFBundleTypeRole": "Editor", "LSItemContentTypes": ["public.shell-script", "public.python-script"]]]]
+        let viewer: [String: Any] = ["CFBundleDocumentTypes": [["CFBundleTypeRole": "Viewer", "LSItemContentTypes": ["public.jpeg", "com.adobe.pdf"]]]]
+        #expect(DocumentsOpenTool.declaresRunnerRole(terminal) && DocumentsOpenTool.declaresRunnerRole(launcher))
+        #expect(!DocumentsOpenTool.declaresRunnerRole(editor) && !DocumentsOpenTool.declaresRunnerRole(viewer))
+        #expect(!DocumentsOpenTool.declaresRunnerRole([:]))
+    }
+
+    /// Only bundle types in a folder name count: three.js and Next.js are ordinary folders.
+    @Test func scriptLikeFolderNamesAreFineButBundlesAreNot() async {
+        for folder in ["three.js", "Next.js", "site.html", "py.py"] {
+            let url = h.area.documents.appendingPathComponent("\(folder)/notes.txt")
+            let made = await h.run("files_make_folder", ["paths": [.string(url.deletingLastPathComponent().path)]])
+            #expect(made.object["failed"]?.arrayValue?.isEmpty == true, "\(folder)")
+            let out = await h.run("files_write_text", ["path": .string(url.path), "content": "x", "overwrite": false])
+            #expect(!out.isError, "\(folder)")
+        }
+        let src = h.area.write("src/a.txt", in: h.area.documents).deletingLastPathComponent()
+        let toJS = await h.run("files_rename", ["renames": [["path": .string(src.path), "new_name": "lib.js"]]])
+        #expect(toJS.object["failed"]?.arrayValue?.isEmpty == true)
+        for folder in ["Foo.framework", "Bar.plugin", "Baz.pkg"] {
+            let out = await h.run("files_write_text", ["path": .string(h.area.documents.appendingPathComponent("\(folder)/x.txt").path), "content": "x", "overwrite": false])
+            #expect(out.isError && out.content.contains("CODE_FILE"), "\(folder)")
+        }
+    }
+
     @Test func deniedAppsStripOnlyATrailingAppSuffix() {
         #expect(DeniedApps.isDenied("1Password.app") && !DeniedApps.isDenied("Pass.appwords"))
     }
