@@ -586,9 +586,9 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
     public var autonomy: AutonomyLevel?
     // Phase 4a: why a `waiting` task holds, in words ("Mail", "battery under 20%"); its place in
     // the queue (1-based); the one task the Island shows first.
-    public var holdDetail: String?
-    public var queuePosition: Int?
-    public var foreground: Bool
+    public var holdDetail: String? = nil
+    public var queuePosition: Int? = nil
+    public var foreground: Bool = false
 
     public init(id: TaskID, instruction: String, state: AutopilotTaskState = .queued, plan: AutopilotPlan? = nil,
                 currentStep: Int? = nil, currentActivity: String? = nil, tier: AutopilotTier? = nil, app: String? = nil,
@@ -596,8 +596,7 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
                 toolRounds: Int = 0, pending: AutopilotPendingRequest? = nil, summary: String? = nil,
                 resultLinks: [String] = [], canUndo: Bool = false, entry: AutopilotSubmission.Entry = .commandBar,
                 surface: ToolSurface? = nil, receipt: AutopilotReceipt? = nil, canResume: Bool = false,
-                jobID: String? = nil, cacheHitRate: Double? = nil, autonomy: AutonomyLevel? = nil,
-                holdDetail: String? = nil, queuePosition: Int? = nil, foreground: Bool = false) {
+                jobID: String? = nil, cacheHitRate: Double? = nil, autonomy: AutonomyLevel? = nil) {
         self.id = id
         self.instruction = instruction
         self.state = state
@@ -622,9 +621,6 @@ public struct AutopilotTaskSnapshot: Sendable, Equatable, Identifiable {
         self.jobID = jobID
         self.cacheHitRate = cacheHitRate
         self.autonomy = autonomy
-        self.holdDetail = holdDetail
-        self.queuePosition = queuePosition
-        self.foreground = foreground
     }
 }
 
