@@ -11,7 +11,8 @@ struct RenderFinishTests {
         let root = try #require(Render.outputRoot)
         let env = ProcessInfo.processInfo.environment
         let manifest = env["QALM_RENDER_MANIFEST"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
-        let missing = RenderCompleteness.missing(root: root, manifest: manifest, baseline: Render.baselineEnabled)
+        let missing = RenderCompleteness.missing(root: root, manifest: manifest, baseline: Render.baselineEnabled,
+                                                 since: RenderCompleteness.runStart)
         #expect(missing == [], "\(missing.count) renders missing:\n\(missing.joined(separator: "\n"))")
     }
 

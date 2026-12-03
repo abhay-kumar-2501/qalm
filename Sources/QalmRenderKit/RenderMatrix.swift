@@ -106,25 +106,39 @@ public enum RenderCompleteness {
     /// The manifest check run by `scripts/render.sh` after the render pass: every expected file
     /// listed in the manifest folder exists under `root`; with `baseline`, every surface whose
     /// baseline is expected has at least one PNG under `root/baseline/<id>/` (respecting
-    /// `QALM_RENDER_ONLY`). Returns one line per problem.
-    public static func missing(root: URL, manifest: URL?, baseline: Bool) -> [String] {
+    /// `QALM_RENDER_ONLY`). With `since` (the run's start), a file written before it counts as
+    /// missing, so PNGs left from an earlier run cannot satisfy the check. One line per problem.
+    public static func missing(root: URL, manifest: URL?, baseline: Bool, since: Date? = nil) -> [String] {
         var out: [String] = []
         let fm = FileManager.default
+        func state(_ url: URL) -> String? {
+            guard let attributes = try? fm.attributesOfItem(atPath: url.path) else { return "missing" }
+            if let since, let modified = attributes[.modificationDate] as? Date, modified < since { return "stale" }
+            return nil
+        }
         if let manifest, let names = try? fm.contentsOfDirectory(atPath: manifest.path) {
             for name in names.sorted() where name.hasSuffix(".txt") {
                 let text = (try? String(contentsOf: manifest.appendingPathComponent(name), encoding: .utf8)) ?? ""
-                for line in text.split(separator: "\n") where !fm.fileExists(atPath: root.appendingPathComponent(String(line)).path) {
-                    out.append("missing \(line) (registered in \(name.dropLast(4)))")
+                for line in text.split(separator: "\n") {
+                    if let problem = state(root.appendingPathComponent(String(line))) {
+                        out.append("\(problem) \(line) (registered in \(name.dropLast(4)))")
+                    }
                 }
             }
         }
         if baseline {
             for id in SurfaceID.allCases where id.baseline == .expected && Render.wants(id) {
                 let dir = root.appendingPathComponent("baseline/\(id.rawValue)")
-                let pngs = ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasSuffix(".png") }
-                if pngs.isEmpty { out.append("missing baseline for \(id.rawValue) (owner \(id.owner))") }
+                let fresh = ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? [])
+                    .filter { $0.hasSuffix(".png") && state(dir.appendingPathComponent($0)) == nil }
+                if fresh.isEmpty { out.append("missing baseline for \(id.rawValue) (owner \(id.owner)), none written this run") }
             }
         }
         return out
+    }
+
+    /// The run's start from `QALM_RENDER_STARTED` (seconds since 1970, set by render.sh).
+    public static var runStart: Date? {
+        ProcessInfo.processInfo.environment["QALM_RENDER_STARTED"].flatMap(TimeInterval.init).map { Date(timeIntervalSince1970: $0) }
     }
 }

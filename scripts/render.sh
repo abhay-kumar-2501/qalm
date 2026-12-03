@@ -24,11 +24,12 @@
 #      Each target's RenderCompletenessTests writes the files its registration list must produce
 #      into a temporary manifest folder (QALM_RENDER_MANIFEST).
 #   2. Finish pass: scripts/test.sh --filter RenderFinish compares the output folder with that
-#      manifest (and, with --baseline, checks one baseline PNG per non-Autopilot surface), fails
-#      on a missing file, and writes <out>/index.html, the contact sheet (plain HTML, no scripts).
+#      manifest (and, with --baseline, checks one baseline PNG per non-Autopilot surface). A
+#      file missing, or older than this run's start (QALM_RENDER_STARTED), fails the run. It
+#      then writes <out>/index.html, the contact sheet (plain HTML, no scripts).
 #
-# Each PNG is opaque, 2x, under 300 KB, and asserted non-blank (distinct colour count) and of the
-# expected pixel size by the kit itself. Adding a render: see Sources/QalmRenderKit/Render.swift.
+# Each PNG is opaque, 2x, under 300 KB, and asserted non-blank by the kit itself (the view must
+# change the canvas compared with backdrop and frame alone). Adding a render: see Sources/QalmRenderKit/Render.swift.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -55,7 +56,9 @@ if [ "$BASELINE" -eq 1 ]; then
   export QALM_RENDER_BASELINE=1
   if [ -z "${QALM_RENDER_ONLY:-}" ]; then rm -rf "$OUT/baseline"; fi
 fi
-export QALM_RENDER_DIR="$OUT" QALM_RENDER_MANIFEST="$MANIFEST"
+# Files older than this cannot satisfy the manifest check (stale PNGs from an earlier run).
+QALM_RENDER_STARTED="$(date +%s)"
+export QALM_RENDER_DIR="$OUT" QALM_RENDER_MANIFEST="$MANIFEST" QALM_RENDER_STARTED
 
 echo "render: pass 1, rendering into $OUT"
 "$RUNNER" --filter 'Renders|RenderCompleteness' "$@"

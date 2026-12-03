@@ -91,4 +91,27 @@ import Testing
                          variant: .dark, settle: 0)
         #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("text.png").path))
     }
+
+    @Test func filesFromAnEarlierRunDoNotSatisfyTheManifestCheck() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("qalm-stale-\(UUID().uuidString)")
+        let manifest = root.appendingPathComponent(".manifest")
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: manifest, withIntermediateDirectories: true)
+        let old = "ion/control/control-main-dark.png", new = "ion/control/control-main-light.png"
+        for path in [old, new] {
+            let url = root.appendingPathComponent(path)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data([1]).write(to: url)
+        }
+        let start = Date()
+        try fm.setAttributes([.modificationDate: start.addingTimeInterval(-3600)], ofItemAtPath: root.appendingPathComponent(old).path)
+        try "\(old)\n\(new)\nion/control/control-failure-dark.png\n".write(to: manifest.appendingPathComponent("QalmControlTests.txt"),
+                                                                         atomically: true, encoding: .utf8)
+        let problems = RenderCompleteness.missing(root: root, manifest: manifest, baseline: false, since: start.addingTimeInterval(-1))
+        #expect(problems == ["stale \(old) (registered in QalmControlTests)",
+                             "missing ion/control/control-failure-dark.png (registered in QalmControlTests)"])
+        // Without a start time only absence counts.
+        #expect(RenderCompleteness.missing(root: root, manifest: manifest, baseline: false).count == 1)
+    }
 }
