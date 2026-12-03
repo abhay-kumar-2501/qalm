@@ -55,13 +55,18 @@ struct ScriptDanger: Equatable, Sendable {
     /// First output line of the last inline run, by path, shown in the row.
     private(set) var inlineResults: [String: String] = [:]
     private var running: [UUID: Task<ScriptRunResult, Never>] = [:]
+    /// An inline script that is still running after this long gets the output panel, so there is
+    /// a visible "Running…" state and a Stop button. Quick scripts never show it.
+    private let inlineRevealDelay: Duration
 
     init(catalog: ScriptCatalog, runner: any ScriptProcessRunning, settings: any SettingsStoring,
          confirm: any ConfirmationPresenting, activities: any ActivityPosting,
          presenter: any ScriptOutputPresenting, pasteboardGuard: PasteboardGuard,
          pasteboardName: NSPasteboard.Name = .general,
          environment: [String: String] = ProcessInfo.processInfo.environment,
+         inlineRevealDelay: Duration = .milliseconds(600),
          inspect: @escaping (URL) -> ScriptEntry = { ScriptInspector.inspect($0) }) {
+        self.inlineRevealDelay = inlineRevealDelay
         self.catalog = catalog
         self.runner = runner
         self.settings = settings
@@ -99,7 +104,16 @@ struct ScriptDanger: Equatable, Sendable {
             presenter.show(model)
             return await execute(model)
         case .inline:
-            let result = await runTracked(request(for: entry, arguments: arguments))
+            let model = ScriptRunModel(entry: entry, arguments: arguments)
+            wire(model)
+            let delay = inlineRevealDelay
+            let reveal = Task { @MainActor [weak self, weak model] in
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let self, let model, model.isRunning else { return }
+                self.presenter.show(model)
+            }
+            let result = await execute(model)
+            reveal.cancel()
             inlineResults[entry.url.path] = result.succeeded ? result.firstLine : result.statusText
             return result
         case .silent:
@@ -142,7 +156,7 @@ struct ScriptDanger: Equatable, Sendable {
             guard let self, let model, !model.isRunning else { return }
             Task { @MainActor in _ = await self.rerun(model) }
         }
-        model.onStop = { [weak model] in model?.task?.cancel() }
+        model.onStop = { [weak model] in model?.stop() }
     }
 
     /// Re-run from the panel: the same confirmation rules as a first run.
@@ -163,8 +177,13 @@ struct ScriptDanger: Equatable, Sendable {
         let runner = runner
         let task = Task { await runner.run(request) }
         model.task = task
+        let id = UUID()
+        running[id] = task
         let result = await task.value
+        running[id] = nil
         model.finish(result)
+        // The panel was closed while the script ran: it kept running, so say how it ended.
+        if model.panelClosed { postActivity(for: model.entry, result: result) }
         return result
     }
 

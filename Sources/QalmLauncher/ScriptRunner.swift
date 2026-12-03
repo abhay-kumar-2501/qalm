@@ -142,18 +142,42 @@ private final class ScriptJob: @unchecked Sendable {
         if running { terminate() }
     }
 
-    /// SIGTERM now, SIGKILL after the grace period if it is still running.
+    /// SIGTERM now to the script and everything it started, SIGKILL after the grace period to
+    /// whatever is still alive. The script is not a process-group leader (Foundation's `Process`
+    /// cannot make it one), so its descendants are found through the process table; they are
+    /// listed now because they are re-parented to launchd once the script itself is gone.
     private func terminate() {
         let pid = process.processIdentifier
         guard pid > 0 else { return }
-        kill(pid, SIGTERM)
+        let family = [pid] + Self.descendants(of: pid)
+        family.forEach { kill($0, SIGTERM) }
         DispatchQueue.global().asyncAfter(deadline: .now() + request.killGrace) { [weak self] in
             guard let self else { return }
             self.lock.lock()
-            let running = !self.exited
+            let scriptRunning = !self.exited
             self.lock.unlock()
-            if running { kill(pid, SIGKILL) }
+            // Anything started after the first signal (by a script that ignored SIGTERM) too.
+            let late = scriptRunning ? Self.descendants(of: pid) : []
+            for target in Set(family + late) where target != pid || scriptRunning {
+                if kill(target, 0) == 0 { kill(target, SIGKILL) }
+            }
         }
+    }
+
+    /// Every process below `pid`.
+    static func descendants(of pid: pid_t) -> [pid_t] {
+        var result: [pid_t] = []
+        var queue = [pid]
+        while let next = queue.popLast() {
+            var children = [pid_t](repeating: 0, count: 256)
+            let bytes = proc_listchildpids(next, &children, Int32(children.count * MemoryLayout<pid_t>.size))
+            guard bytes > 0 else { continue }
+            for child in children.prefix(Int(bytes) / MemoryLayout<pid_t>.size) where child > 0 && !result.contains(child) {
+                result.append(child)
+                queue.append(child)
+            }
+        }
+        return result
     }
 
     private func read(_ data: Data) {

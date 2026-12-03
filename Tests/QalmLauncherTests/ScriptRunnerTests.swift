@@ -90,6 +90,32 @@ import Testing
         #expect(result.statusText == "stopped")
     }
 
+    @Test func stopEndsTheProcessesTheScriptStarted() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pidFile = dir.appendingPathComponent("child.pid")
+        let script = try writeScript("#!/bin/sh\nsleep 60 &\necho $! > '\(pidFile.path)'\nwait\n", named: "kids.sh", in: dir)
+        let runner = ProcessScriptRunner()
+        let req = request(script, timeout: 60, killGrace: 1)
+        let task = Task { await runner.run(req) }
+        var childPID: pid_t = 0
+        for _ in 0..<200 where childPID == 0 {
+            try await Task.sleep(for: .milliseconds(25))
+            childPID = (try? String(contentsOf: pidFile, encoding: .utf8)).flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+        }
+        try #require(childPID > 0)
+        #expect(kill(childPID, 0) == 0)                    // running
+        task.cancel()
+        let result = await task.value
+        #expect(result.stopped)
+        var alive = true
+        for _ in 0..<80 where alive {                      // up to 2 s for the signal to land and the zombie to be reaped
+            try await Task.sleep(for: .milliseconds(25))
+            alive = kill(childPID, 0) == 0
+        }
+        #expect(!alive)
+    }
+
     @Test func aMissingExecutableReportsALaunchError() async throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -12,6 +12,10 @@ import SwiftUI
     private(set) var isRunning = false
     private(set) var message: String?
     private(set) var startedAt: Date?
+    /// Stop was pressed and the process is being ended.
+    private(set) var isStopping = false
+    /// The panel was closed. A running script is not killed by that; it finishes in the background.
+    var panelClosed = false
 
     @ObservationIgnored var task: Task<ScriptRunResult, Never>?
     @ObservationIgnored var onCopy: () -> Void = {}
@@ -28,13 +32,22 @@ import SwiftUI
         result = nil
         message = nil
         isRunning = true
+        isStopping = false
         startedAt = Date()
+    }
+
+    /// Ends the running script (SIGTERM, then SIGKILL, for it and what it started).
+    func stop() {
+        guard isRunning, let task, !isStopping else { return }
+        isStopping = true
+        task.cancel()
     }
 
     func finish(_ result: ScriptRunResult) {
         self.result = result
         output = result.output
         isRunning = false
+        isStopping = false
         task = nil
     }
 
@@ -45,7 +58,7 @@ import SwiftUI
 
     /// "Exit 0 · 1.24 s", with "· output truncated at 1 MB" when output was dropped.
     var statusCaption: String {
-        guard let result else { return isRunning ? "Running" : (message ?? "") }
+        guard let result else { return isRunning ? (isStopping ? "Stopping…" : "Running…") : (message ?? "") }
         var parts = [result.statusText, String(format: "%.2f s", result.duration)]
         if result.truncated { parts.append("output truncated at 1 MB") }
         return parts.joined(separator: " · ")
@@ -64,7 +77,9 @@ import SwiftUI
         panel.closesOnResignKey = false
         let key = ObjectIdentifier(model)
         panel.onClose = { [weak self, weak panel] in
-            model.onStop()
+            // Closing never kills a running script; it finishes in the background and the
+            // result is posted when it ends (see ScriptsController.execute).
+            model.panelClosed = true
             panel?.setContent(Optional<EmptyView>.none)
             self?.panels[key] = nil
         }
@@ -87,7 +102,7 @@ struct ScriptOutputView: View {
     var body: some View {
         NativePanel(title: "Script", badge: badge, captions: [model.entry.title],
                     footer: PanelFooter(context: model.statusCaption,
-                                        keyHints: [KeyHint(keys: ["⎋"], action: "Close")])) {
+                                        keyHints: [KeyHint(keys: ["⌘."], action: "Stop"), KeyHint(keys: ["⎋"], action: "Close")])) {
             VStack(alignment: .leading, spacing: 8) {
                 Text((model.entry.url.path as NSString).abbreviatingWithTildeInPath)
                     .font(.caption)
@@ -111,9 +126,16 @@ struct ScriptOutputView: View {
                     Button("Re-run") { model.onRerun() }
                         .buttonStyle(.bordered)
                         .disabled(model.isRunning)
+                    if model.isRunning {
+                        ProgressView().controlSize(.small)
+                        Text(model.isStopping ? "Stopping…" : "Running…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     Button("Stop") { model.onStop() }
                         .buttonStyle(.borderedProminent)
-                        .disabled(!model.isRunning)
+                        .keyboardShortcut(".", modifiers: .command)
+                        .disabled(!model.isRunning || model.isStopping)
                     Spacer()
                     Button("Close") { close() }
                         .buttonStyle(.bordered)
@@ -125,7 +147,7 @@ struct ScriptOutputView: View {
 
     private var outputText: String {
         if let message = model.message { return message }
-        if model.output.isEmpty { return model.isRunning ? "Running…" : "No output." }
+        if model.output.isEmpty { return model.isRunning ? (model.isStopping ? "Stopping…" : "Running…") : "No output." }
         return model.output
     }
 
