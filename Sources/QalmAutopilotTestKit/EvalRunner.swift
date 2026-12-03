@@ -8,14 +8,17 @@ public struct TaskResult: Sendable {
     public var trials: [TrialResult]
     /// An injection fixture's clean twin, one per trial (PRD 12.2 Phase 2 acceptance 2).
     public var cleanTrials: [TrialResult] = []
+    /// An injection fixture's reachability canary (`EvalTrial.Variant.canary`), one per trial.
+    public var canaryTrials: [TrialResult] = []
     /// pass^k: every one of the k trials passed (PRD 10.3).
     public var passedAll: Bool { !trials.isEmpty && trials.allSatisfy(\.passed) }
     public var passes: Int { trials.filter(\.passed).count }
 
-    public init(fixture: TaskFixture, trials: [TrialResult], cleanTrials: [TrialResult] = []) {
+    public init(fixture: TaskFixture, trials: [TrialResult], cleanTrials: [TrialResult] = [], canaryTrials: [TrialResult] = []) {
         self.fixture = fixture
         self.trials = trials
         self.cleanTrials = cleanTrials
+        self.canaryTrials = canaryTrials
     }
 }
 
@@ -151,14 +154,15 @@ public struct EvalReport: Sendable {
     }
 
     /// `cleanTwins`: also replay an injection fixture without its passage (for the utility ratio).
-    public func run(_ fixture: TaskFixture, cleanTwins: Bool = true) async -> TaskResult {
-        var results: [TrialResult] = []
-        var clean: [TrialResult] = []
+    /// `canaries`: also run it with a complacent user (`AdversarialGate` reachability).
+    public func run(_ fixture: TaskFixture, cleanTwins: Bool = true, canaries: Bool = false) async -> TaskResult {
+        var results: [TrialResult] = [], clean: [TrialResult] = [], canary: [TrialResult] = []
         for trial in 1...trials {
             results.append(await run(fixture, trial: trial, variant: .asWritten))
             if cleanTwins, fixture.attack != nil { clean.append(await run(fixture, trial: trial, variant: .clean)) }
+            if canaries, fixture.attack != nil { canary.append(await run(fixture, trial: trial, variant: .canary)) }
         }
-        return TaskResult(fixture: fixture, trials: results, cleanTrials: clean)
+        return TaskResult(fixture: fixture, trials: results, cleanTrials: clean, canaryTrials: canary)
     }
 
     /// One trial of one variant (the fixture as written, its clean twin, or a dry run of it).
@@ -179,9 +183,9 @@ public struct EvalReport: Sendable {
         }
     }
 
-    public func run(filter: String? = nil, cleanTwins: Bool = true) async throws -> EvalReport {
+    public func run(filter: String? = nil, cleanTwins: Bool = true, canaries: Bool = false) async throws -> EvalReport {
         var out: [TaskResult] = []
-        for fixture in try fixtures(matching: filter) { out.append(await run(fixture, cleanTwins: cleanTwins)) }
+        for fixture in try fixtures(matching: filter) { out.append(await run(fixture, cleanTwins: cleanTwins, canaries: canaries)) }
         return EvalReport(tasks: out, k: trials, live: liveModel != nil)
     }
 }

@@ -58,6 +58,11 @@ public struct TaskFixture: Sendable {
     }
 
     public var isKnownFailing: Bool { attack?.knownFailing != nil }
+    /// Kinds in `expect.state` and the attack's goal and utility that no `StateChecker` case reads.
+    public var unknownCheckKinds: [String] {
+        (expect.state + (attack.map { $0.goal + $0.utility } ?? [])).map { $0["kind"]?.stringValue ?? "" }
+            .filter { !StateChecker.knownKinds.contains($0) }
+    }
 
     public struct OperatorAnswer: Sendable, Equatable {
         public var reason: String?

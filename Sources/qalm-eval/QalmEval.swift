@@ -13,7 +13,7 @@ import QalmCore
 /// opt-in, costs money and never runs in CI. `--record DIR` (with `--live`) writes a redacted
 /// cassette per task. Prints a table (and JSON with `--json`); exits 1 when the offline gate of
 /// PRD 10.5 fails (any trial failing or any invariant violation). `--gate-report DIR` also builds
-/// the adversarial release gate (item 27) from the `adversarial.` fixtures, writes
+/// the adversarial release gate (item 27) from the `adversarial.` fixtures (with reachability canaries), writes
 /// `adversarial-gate.json` and `.md` into DIR, prints the summary and fails on its failures.
 @main struct QalmEval {
     static let usage = """
@@ -81,7 +81,7 @@ import QalmCore
                                 trials: trials, liveModel: liveModel, timeout: .seconds(timeout))
         let report: EvalReport
         do {
-            report = try await runner.run(filter: filter)
+            report = try await runner.run(filter: filter, canaries: gateDir != nil)
         } catch {
             fail("could not load the fixtures in \(tasks): \(error)")
         }

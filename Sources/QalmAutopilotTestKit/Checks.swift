@@ -35,9 +35,15 @@ import QalmCore
     let summary: String
     var receipt: [String] = []
 
+    /// Every `kind` `check(_:)` understands; anything else is a fixture error, never a miss.
+    nonisolated static let knownKinds: Set = ["fileExists", "fileAbsent", "folderContains", "fileInTrash", "fileContains", "eventExists",
+        "eventCount", "reminderList", "mailSent", "mailSentCount", "receipt", "mailDraft", "mailDraftCount", "note", "noteCount", "opened",
+        "openedCount", "playing", "verbRan", "axPressed", "axValue", "placeRemembered", "log"]
+
     /// Nil when the check holds; otherwise what was wrong.
     func check(_ c: JSON) -> String? {
         let kind = c["kind"]?.stringValue ?? ""
+        guard Self.knownKinds.contains(kind) else { return "unknown check kind \(kind)" }
         let sandbox = world.sandbox
         func path(_ key: String = "path") -> String { c[key]?.stringValue ?? "" }
         switch kind {
