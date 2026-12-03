@@ -256,7 +256,7 @@ struct ReadClipboardTool: ClaudeTool {
         let window = String(text.prefix(maxCharacters + 8_192))
         guard SecretDetector.looksSecret(window) else { return .ok(String(text.prefix(maxCharacters))) }
         let redacted = String(SecretDetector.redact(window).prefix(maxCharacters))
-        return .ok(redacted +"\n\n[Note: qalm replaced text that looks like secrets (API keys, tokens or private keys) with [redacted ...] markers. The originals were not sent.]")
+        return .ok(redacted + "\n\n[Note: qalm replaced text that looks like secrets (API keys, tokens or private keys) with [redacted ...] markers. The originals were not sent.]")
     }
 }
 

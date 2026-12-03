@@ -104,12 +104,25 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     /// Records captured content. An identical consecutive item only refreshes the timestamp.
     /// `hash` is `Self.hash(of: content)` when the caller already computed it off the main actor.
     /// Content that looks like a secret is refused: nothing is written, not even a preview.
-    /// `screened` is true when `RawCapture.prepare` already ran that check off the main actor,
-    /// so a large text item is not scanned twice on the main thread.
+    /// This overload always scans; the capture path uses `add(_ prepared:)`, whose type proves
+    /// the scan already ran off the main actor.
     @discardableResult
     func add(_ content: CapturedContent, source: SourceApp?, now: Date = Date(),
-             hash precomputed: String? = nil, screened: Bool = false) -> ClipboardItem? {
-        guard screened || !ClipboardFilter.looksSecret(content) else { return nil }
+             hash precomputed: String? = nil) -> ClipboardItem? {
+        guard !ClipboardFilter.looksSecret(content) else { return nil }
+        return insert(content, source: source, now: now, hash: precomputed)
+    }
+
+    /// Records a capture that `RawCapture.prepare()` already screened, so nothing is scanned
+    /// again on the main thread.
+    @discardableResult
+    func add(_ prepared: PreparedCapture, source: SourceApp?, now: Date = Date()) -> ClipboardItem? {
+        insert(prepared.content, source: source, now: now, hash: prepared.hash)
+    }
+
+    /// The only writer of new items. Callers must have screened `content`.
+    private func insert(_ content: CapturedContent, source: SourceApp?, now: Date,
+                        hash precomputed: String?) -> ClipboardItem? {
         ensureDirectory()
         let hash = precomputed ?? Self.hash(of: content)
         if let index = items.indices.first, items[index].hash == hash {

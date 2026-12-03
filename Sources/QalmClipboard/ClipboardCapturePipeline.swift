@@ -12,10 +12,16 @@ enum RawCapture: Sendable, Equatable {
     case tiff(Data, fallback: CapturedContent?)
 }
 
-/// Captured content plus its history hash, ready for `ClipboardStore.add`.
+/// Captured content plus its history hash, ready for `ClipboardStore.add(_:source:now:)`.
+/// Only `RawCapture.prepare()` can build one, and it does so after the secret scan, so holding
+/// a `PreparedCapture` is proof the content was screened exactly once, off the main actor.
 struct PreparedCapture: Sendable, Equatable {
-    var content: CapturedContent
-    var hash: String
+    private(set) var content: CapturedContent
+    private(set) var hash: String
+    fileprivate init(content: CapturedContent, hash: String) {
+        self.content = content
+        self.hash = hash
+    }
 }
 
 extension RawCapture {
@@ -41,7 +47,7 @@ extension RawCapture {
             }
         }
         // Secrets are dropped here, off the main actor, before any hashing or disk work.
-        // `ClipboardStore.add` checks any content that did not come through here.
+        // `ClipboardStore.add(_ content:)` scans any content that did not come through here.
         guard !ClipboardFilter.looksSecret(content) else { return nil }
         return PreparedCapture(content: content, hash: ClipboardStore.hash(of: content))
     }

@@ -133,7 +133,7 @@ import QalmCore
         guard let raw = readRaw(types: types) else { return }
         let store = store
         pipeline.submit(raw) { prepared in
-            store.add(prepared.content, source: app, hash: prepared.hash, screened: true)
+            store.add(prepared, source: app)
         }
     }
 
