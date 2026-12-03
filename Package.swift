@@ -25,7 +25,7 @@ let package = Package(
         .executableTarget(name: "qalm", dependencies:
             ["QalmCore", "QalmLauncher", "QalmClaude", "QalmWindows", "QalmClipboard"]
             + v2Targets.map { .target(name: $0) }),
-        .testTarget(name: "QalmCoreTests",      dependencies: ["QalmCore"]),
+        .testTarget(name: "QalmCoreTests",      dependencies: ["QalmCore"], exclude: ["Fixtures"]),
         .testTarget(name: "QalmLauncherTests",  dependencies: ["QalmLauncher"]),
         .testTarget(name: "QalmClaudeTests",    dependencies: ["QalmClaude"]),
         .testTarget(name: "QalmWindowsTests",   dependencies: ["QalmWindows"]),

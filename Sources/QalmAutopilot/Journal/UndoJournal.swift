@@ -284,7 +284,7 @@ public final class UndoJournal: UndoJournaling {
     private func write(_ line: Line) {
         guard let fileURL, var data = try? JSONEncoder().encode(line) else { return }
         data.append(UInt8(ascii: "\n"))
-        AtomicFile.append(data, to: fileURL)
+        try? AtomicFile.append(data, to: fileURL)
     }
 }
 

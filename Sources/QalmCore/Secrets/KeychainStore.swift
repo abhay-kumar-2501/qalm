@@ -17,9 +17,12 @@ public struct KeychainStore: SecretStoring {
     public static let anthropicAPIKeyAccount = "anthropic-api-key"
 
     public let service: String
+    /// New items are `WhenUnlockedThisDeviceOnly` and never synchronised (the vault's secrets).
+    public let thisDeviceOnly: Bool
 
-    public init(service: String = KeychainStore.defaultService) {
+    public init(service: String = KeychainStore.defaultService, thisDeviceOnly: Bool = false) {
         self.service = service
+        self.thisDeviceOnly = thisDeviceOnly
     }
 
     private func baseQuery(account: String) -> [String: Any] {
@@ -65,14 +68,32 @@ public struct KeychainStore: SecretStoring {
         let update = [kSecValueData as String: data]
         let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
         if status == errSecItemNotFound {
-            var add = query
-            add[kSecValueData as String] = data
-            add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
-            let addStatus = SecItemAdd(add as CFDictionary, nil)
-            guard addStatus == errSecSuccess else { throw KeychainError(status: addStatus) }
+            try add(value, account: account)
         } else if status != errSecSuccess {
             throw KeychainError(status: status)
         }
+    }
+
+    /// Adds a new item; never replaces one (an existing item throws errSecDuplicateItem).
+    public func add(_ value: String, account: String) throws {
+        var add = baseQuery(account: account)
+        add[kSecValueData as String] = Data(value.utf8)
+        add[kSecAttrAccessible as String] = thisDeviceOnly ? kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+                                                           : kSecAttrAccessibleWhenUnlocked
+        if thisDeviceOnly { add[kSecAttrSynchronizable as String] = false }
+        let status = SecItemAdd(add as CFDictionary, nil)
+        guard status == errSecSuccess else { throw KeychainError(status: status) }
+    }
+
+    /// Account names of every item under `service` (attributes only, no secret is read).
+    public func accounts() throws -> [String] {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                    kSecReturnAttributes as String: true, kSecMatchLimit as String: kSecMatchLimitAll]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess else { throw KeychainError(status: status) }
+        return (result as? [[String: Any]] ?? []).compactMap { $0[kSecAttrAccount as String] as? String }
     }
 
     public func delete(account: String) throws {

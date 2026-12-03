@@ -280,7 +280,7 @@ extension AuditStore {
             data.append(AuditLog.redacted(line).encoded())
             data.append(UInt8(ascii: "\n"))
         }
-        AtomicFile.append(data, to: conversationURL(for: id, step: step))
+        try? AtomicFile.append(data, to: conversationURL(for: id, step: step))
     }
 
     /// Every line of a step's conversations, oldest first (audit and tests).
