@@ -190,7 +190,8 @@ struct IslandFace: Sendable, Equatable {
             if a.contains(b) || b.contains(a) { return nil }
         }
         // The pill's row: padding, the symbol, then title, spacer (4) and value, 8 pt apart.
-        var used = 2 * 12 + IslandSymbolView.width(battery: battery != nil) + 3 * 8 + 4
+        let chrome: CGFloat = 2 * 12 + 3 * 8 + 4
+        var used: CGFloat = chrome + IslandSymbolView.width(battery: battery != nil)
         used += IslandText.width(title, size: IslandConstants.minimumFontSize)
         used += IslandText.valueWidth(pillValue)
         if let detail { used += 8 + IslandText.width(detail, size: IslandConstants.minimumFontSize) }
