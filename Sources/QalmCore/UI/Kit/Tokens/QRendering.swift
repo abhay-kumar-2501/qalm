@@ -4,7 +4,7 @@ import SwiftUI
 /// What Lumen may draw right now: the macOS accessibility flags plus Low Power Mode, as a
 /// plain value read from the environment (`\.qRendering`). Components never query AppKit.
 /// `opaque` is the single switch for Reduce Transparency and Increase Contrast (UI-PRD 3.5).
-public struct QRendering: Sendable, Equatable {
+public struct QRendering: Sendable, Hashable {
     public var reduceMotion: Bool
     public var increaseContrast: Bool
     public var reduceTransparency: Bool

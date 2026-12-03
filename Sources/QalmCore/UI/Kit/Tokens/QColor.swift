@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Synchronization
 
 /// Every colour role a theme supplies or derives (UI-PRD 3.2.1).
 public enum QColorRole: String, CaseIterable, Sendable {
@@ -204,11 +205,47 @@ public enum QSystemAccent {
             : [0x007AFF, 0xAF52DE, 0xFF2D55, 0xFF3B30, 0xFF9500, 0xFFCC00, 0x28CD41, 0x8E8E93]
     }
 
-    /// `NSColor.controlAccentColor` resolved in `scheme`.
+    /// `NSColor.controlAccentColor` resolved in `scheme`, read now.
     public static func current(_ scheme: QScheme) -> UInt32 {
         var out = fallback(scheme)
         let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         appearance?.performAsCurrentDrawingAppearance { out = NSColor.controlAccentColor.qHex }
         return out
+    }
+
+    // MARK: Live accent, cached and event-driven
+
+    private struct Snapshot: Sendable { var dark: UInt32; var light: UInt32; var generation: Int }
+    private static let snapshot = Mutex<Snapshot?>(nil)
+
+    private final class ObserverBox: @unchecked Sendable { var token: (any NSObjectProtocol)? }
+    /// Registered once, on first use: refreshes the cached accent when macOS posts
+    /// `NSColor.systemColorsDidChangeNotification` (the user changed the accent). No polling.
+    private static let observer: ObserverBox = {
+        let box = ObserverBox()
+        box.token = NotificationCenter.default.addObserver(
+            forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: nil
+        ) { _ in QSystemAccent.refresh() }
+        return box
+    }()
+
+    /// The user's accent in `scheme`, from a cache that every path shares (bridge colours,
+    /// `ResolvedTheme.live`, theme roots), so they always agree.
+    public static func live(_ scheme: QScheme) -> UInt32 {
+        _ = observer
+        if let s = snapshot.withLock({ $0 }) { return scheme == .dark ? s.dark : s.light }
+        refresh()
+        return snapshot.withLock { $0.map { scheme == .dark ? $0.dark : $0.light } } ?? fallback(scheme)
+    }
+
+    /// Bumped on every refresh; part of the bridge cache key.
+    public static var generation: Int { snapshot.withLock { $0?.generation ?? 0 } }
+
+    /// Re-reads the accent for both appearances.
+    public static func refresh() {
+        let dark = current(.dark), light = current(.light)
+        snapshot.withLock { s in
+            s = Snapshot(dark: dark, light: light, generation: (s?.generation ?? 0) + 1)
+        }
     }
 }

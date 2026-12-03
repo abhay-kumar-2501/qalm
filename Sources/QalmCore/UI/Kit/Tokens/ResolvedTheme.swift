@@ -1,5 +1,7 @@
 import AppKit
+import Combine
 import SwiftUI
+import Synchronization
 
 /// A theme resolved for one appearance and one set of accessibility flags: the concrete values
 /// views draw with (UI-PRD 3.10). Injected at each surface root with `.qTheme(...)` or
@@ -13,10 +15,17 @@ public struct ResolvedTheme: Sendable, Equatable {
     /// The graphics accent (rev 2.1, N2): the theme's graphics colour (`accent`, or the user's
     /// accent for `system`) moved in lightness until it reaches 3:1 on the worst-case body and plate.
     public let accentGraphic: UInt32
+    /// True when the accent came from the live macOS accent (`live`), so variants re-read it.
+    public let accentIsLive: Bool
 
     /// - Parameter systemAccent: the user's macOS accent in `scheme`, used only by themes whose
     ///   accent source is `.system`. Defaults to the blue accent; `ResolvedTheme.live` reads the real one.
     public init(theme: QalmTheme, scheme: QScheme, rendering: QRendering = .standard, systemAccent: UInt32? = nil) {
+        self.init(theme: theme, scheme: scheme, rendering: rendering, systemAccent: systemAccent, live: false)
+    }
+
+    private init(theme: QalmTheme, scheme: QScheme, rendering: QRendering, systemAccent: UInt32?, live: Bool) {
+        accentIsLive = live
         self.theme = theme
         self.scheme = scheme
         self.rendering = rendering
@@ -32,10 +41,41 @@ public struct ResolvedTheme: Sendable, Equatable {
         accentGraphic = QContrast.adjusted(source, toReach: 3, against: worst, lighten: scheme == .dark)
     }
 
-    /// Resolves with the live macOS accent.
-    @MainActor public static func live(_ theme: QalmTheme, scheme: QScheme, rendering: QRendering = .standard) -> ResolvedTheme {
-        ResolvedTheme(theme: theme, scheme: scheme, rendering: rendering,
-                      systemAccent: theme.palette(scheme).accentSource == .system ? QSystemAccent.current(scheme) : nil)
+    /// Resolves with the live macOS accent (the shared, event-refreshed `QSystemAccent.live`).
+    public static func live(_ theme: QalmTheme, scheme: QScheme, rendering: QRendering = .standard) -> ResolvedTheme {
+        let system = theme.palette(scheme).accentSource == .system
+        return ResolvedTheme(theme: theme, scheme: scheme, rendering: rendering,
+                             systemAccent: system ? QSystemAccent.live(scheme) : nil, live: true)
+    }
+
+    // MARK: Cache (bridge and dynamic colours resolve on every draw)
+
+    private struct CacheKey: Hashable {
+        let themeID: String
+        let scheme: QScheme
+        let rendering: QRendering
+        let accent: UInt32
+    }
+    private static let cache = Mutex<[CacheKey: ResolvedTheme]>([:])
+    private static let cacheLimit = 64
+
+    /// A resolved theme for the live accent, cached per (theme id, scheme, rendering, accent).
+    /// The cached value is reused only when its palettes still equal `theme`'s, so a decoded
+    /// theme that reuses a built-in id never reads stale colours.
+    public static func cached(_ theme: QalmTheme, scheme: QScheme, rendering: QRendering = .standard) -> ResolvedTheme {
+        let system = theme.palette(scheme).accentSource == .system
+        let accent = system ? QSystemAccent.live(scheme) : 0
+        let key = CacheKey(themeID: theme.id, scheme: scheme, rendering: rendering, accent: accent)
+        if let hit = cache.withLock({ $0[key] }), hit.theme.dark == theme.dark, hit.theme.light == theme.light {
+            return hit
+        }
+        let made = ResolvedTheme(theme: theme, scheme: scheme, rendering: rendering,
+                                 systemAccent: system ? accent : nil, live: true)
+        cache.withLock { c in
+            if c.count >= cacheLimit { c.removeAll(keepingCapacity: true) }
+            c[key] = made
+        }
+        return made
     }
 
     /// The default theme, dark, standard rendering: the environment default.
@@ -150,16 +190,22 @@ public struct ResolvedTheme: Sendable, Equatable {
 
     // MARK: Variants
 
+    /// The same theme in another appearance. A live accent stays live (re-read for `scheme`); an
+    /// injected accent is kept.
     public func with(scheme: QScheme) -> ResolvedTheme {
-        ResolvedTheme(theme: theme, scheme: scheme, rendering: rendering, systemAccent: systemAccentInput(scheme))
+        ResolvedTheme(theme: theme, scheme: scheme, rendering: rendering, systemAccent: systemAccentInput(scheme),
+                      live: accentIsLive)
     }
 
     public func with(rendering: QRendering) -> ResolvedTheme {
-        ResolvedTheme(theme: theme, scheme: scheme, rendering: rendering, systemAccent: systemAccentInput(scheme))
+        ResolvedTheme(theme: theme, scheme: scheme, rendering: rendering, systemAccent: systemAccentInput(scheme),
+                      live: accentIsLive)
     }
 
     private func systemAccentInput(_ s: QScheme) -> UInt32? {
-        palette.accentSource == .system && s == scheme ? palette.accentFill : nil
+        guard theme.palette(s).accentSource == .system else { return nil }
+        if accentIsLive { return QSystemAccent.live(s) }
+        return palette.accentSource == .system ? palette.accentFill : nil
     }
 
     /// An AppKit colour for `role` that follows the appearance it is drawn in (for window chrome
@@ -168,12 +214,7 @@ public struct ResolvedTheme: Sendable, Equatable {
                                       rendering: QRendering = .standard) -> NSColor {
         NSColor(name: nil) { appearance in
             let scheme: QScheme = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
-            let t = theme()
-            var accent: UInt32?
-            if t.palette(scheme).accentSource == .system {
-                appearance.performAsCurrentDrawingAppearance { accent = NSColor.controlAccentColor.qHex }
-            }
-            return ResolvedTheme(theme: t, scheme: scheme, rendering: rendering, systemAccent: accent).nsColor(role)
+            return cached(theme(), scheme: scheme, rendering: rendering).nsColor(role)
         }
     }
 }
@@ -219,13 +260,20 @@ private struct QThemeRootModifier: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+    /// Bumped when macOS posts `systemColorsDidChangeNotification` (accent changed): event-driven.
+    @State private var accentGeneration = 0
 
     func body(content: Content) -> some View {
+        let _ = accentGeneration
         let scheme = forcedScheme ?? (colorScheme == .dark ? .dark : .light)
         let rendering = QRendering(reduceMotion: reduceMotion, increaseContrast: contrast == .increased,
                                    reduceTransparency: reduceTransparency,
                                    differentiateWithoutColor: differentiate, lowPower: lowPower)
         let resolved = ResolvedTheme.live(theme, scheme: scheme, rendering: rendering)
         content.qTheme(resolved)
+            .onReceive(NotificationCenter.default.publisher(for: NSColor.systemColorsDidChangeNotification)) { _ in
+                QSystemAccent.refresh()
+                accentGeneration &+= 1
+            }
     }
 }

@@ -20,9 +20,9 @@ public extension Color {
 /// The bare accessors are the light palette; `palette(dark:)` gives either.
 public enum HUDHex {
     public static func palette(dark: Bool) -> HUDTheme.Palette {
-        dark ? HUDTheme.current.darkPalette : HUDTheme.current.palette
+        dark ? HUDTheme.activeBox.theme.darkPalette : HUDTheme.activeBox.theme.palette
     }
-    private static var p: HUDTheme.Palette { HUDTheme.current.palette }
+    private static var p: HUDTheme.Palette { HUDTheme.activeBox.theme.palette }
     public static var void: UInt32 { p.void }
     public static var canvas: UInt32 { p.canvas }
     public static var panel: UInt32 { p.panel }
@@ -106,7 +106,7 @@ public enum HUDColor {
 
     /// An AppKit colour for a palette token, following the appearance it is resolved in.
     public static func nsColor(_ keyPath: KeyPath<HUDTheme.Palette, UInt32>) -> NSColor {
-        nsColor(light: HUDTheme.current.palette[keyPath: keyPath], dark: HUDTheme.current.darkPalette[keyPath: keyPath])
+        nsColor(light: HUDTheme.activeBox.theme.palette[keyPath: keyPath], dark: HUDTheme.activeBox.theme.darkPalette[keyPath: keyPath])
     }
 
     static func nsColor(hex: UInt32) -> NSColor {
@@ -115,7 +115,7 @@ public enum HUDColor {
     }
 
     private static func token(_ keyPath: KeyPath<HUDTheme.Palette, UInt32>) -> Color {
-        dynamic(light: HUDTheme.current.palette[keyPath: keyPath], dark: HUDTheme.current.darkPalette[keyPath: keyPath])
+        dynamic(light: HUDTheme.activeBox.theme.palette[keyPath: keyPath], dark: HUDTheme.activeBox.theme.darkPalette[keyPath: keyPath])
     }
 
     // Surfaces
@@ -205,7 +205,7 @@ public extension MetricState {
 }
 
 public enum HUDFont {
-    private static var t: HUDTheme.Typography { HUDTheme.current.typography }
+    private static var t: HUDTheme.Typography { HUDTheme.activeBox.theme.typography }
     public static var display: Font { t.display }  // onboarding and About; one per screen
     public static var hero: Font { t.hero }        // one per card at most; use `.monospacedDigit()`
     public static var title: Font { t.title }      // panel and card titles
@@ -227,8 +227,8 @@ public enum HUDFont {
 }
 
 public enum HUDMetrics {
-    private static var s: HUDTheme.Shape { HUDTheme.current.shape }
-    private static var x: HUDTheme.Texture { HUDTheme.current.texture }
+    private static var s: HUDTheme.Shape { HUDTheme.activeBox.theme.shape }
+    private static var x: HUDTheme.Texture { HUDTheme.activeBox.theme.texture }
     public static var radiusPanel: CGFloat { s.radiusPanel }     // continuous corners
     public static var radiusCard: CGFloat { s.radiusCard }
     public static var radiusControl: CGFloat { s.radiusControl }
@@ -264,7 +264,7 @@ public enum HUDMetrics {
 }
 
 public enum HUDMotion {
-    private static var m: HUDTheme.Motion { HUDTheme.current.motion }
+    private static var m: HUDTheme.Motion { HUDTheme.activeBox.theme.motion }
     public static var snap: Animation { m.snap }        // "settle": selection, focus, panel resize
     public static var island: Animation { m.island }    // Island morph
     public static var value: Animation { m.value }      // number and bar changes

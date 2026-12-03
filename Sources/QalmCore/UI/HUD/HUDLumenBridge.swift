@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Synchronization
 
 // Legacy bridge (UI-PRD 3.10, P1): every HUD token forwards to a Lumen token. `HUDTheme.current`
 // is built from the active Lumen theme by the table below, so `HUDColor`, `HUDFont`, `HUDMetrics`
@@ -20,28 +21,52 @@ import SwiftUI
 // hcLine            -> textTertiary (HUD drew it as text, so it must reach 4.5:1)
 // hcTextSecondary   -> textSecondary (Lumen keeps secondary under Increase Contrast)
 
+/// A bridged HUD token set behind a reference, so token accessors read one field without
+/// copying the whole `HUDTheme` struct.
+final class HUDThemeBox: Sendable {
+    let theme: HUDTheme
+    init(_ theme: HUDTheme) { self.theme = theme }
+}
+
 public extension HUDTheme {
-    private static let bridged: [String: HUDTheme] = Dictionary(
-        uniqueKeysWithValues: ThemeRegistry.builtIn.map { ($0.id, makeLumen($0)) })
+    private struct BridgeKey: Hashable {
+        let themeID: String
+        let accentDark: UInt32
+        let accentLight: UInt32
+    }
+    private static let bridged = Mutex<[BridgeKey: HUDThemeBox]>([:])
 
-    /// The HUD token set that forwards to a Lumen theme.
-    static func lumen(_ theme: QalmTheme) -> HUDTheme {
-        if let cached = bridged[theme.id], ThemeRegistry.theme(id: theme.id) == theme { return cached }
-        return makeLumen(theme)
+    /// The HUD token set that forwards to a Lumen theme, with the default (blue) accent for
+    /// `system`. Tests and renders use this; the app reads `activeBox`.
+    static func lumen(_ theme: QalmTheme) -> HUDTheme { makeLumen(theme, accentDark: nil, accentLight: nil) }
+
+    /// The bridged set for the active theme and the live accent. Cached by (theme id, accent),
+    /// so the accent agrees with every other path and a token access costs a dictionary lookup.
+    internal static var activeBox: HUDThemeBox {
+        let theme = ThemeRegistry.active
+        let system = theme.dark.accentSource == .system || theme.light.accentSource == .system
+        let key = BridgeKey(themeID: theme.id,
+                            accentDark: system ? QSystemAccent.live(.dark) : 0,
+                            accentLight: system ? QSystemAccent.live(.light) : 0)
+        if let hit = bridged.withLock({ $0[key] }) { return hit }
+        let box = HUDThemeBox(makeLumen(theme, accentDark: system ? key.accentDark : nil,
+                                        accentLight: system ? key.accentLight : nil))
+        bridged.withLock { c in
+            if c.count >= 16 { c.removeAll(keepingCapacity: true) }
+            c[key] = box
+        }
+        return box
     }
 
-    /// The bridged set for the active theme (cached per built-in theme; read on every token access).
-    internal static var activeLumen: HUDTheme {
-        bridged[ThemeRegistry.activeThemeID] ?? makeLumen(ThemeRegistry.active)
-    }
+    internal static var activeLumen: HUDTheme { activeBox.theme }
 
-    private static func makeLumen(_ theme: QalmTheme) -> HUDTheme {
+    private static func makeLumen(_ theme: QalmTheme, accentDark: UInt32?, accentLight: UInt32?) -> HUDTheme {
         let legacy = HUDTheme.qalm
         let t = theme.type
         let s = theme.shape
         let m = theme.motion
-        let light = ResolvedTheme(theme: theme, scheme: .light)
-        let dark = ResolvedTheme(theme: theme, scheme: .dark)
+        let light = ResolvedTheme(theme: theme, scheme: .light, systemAccent: accentLight)
+        let dark = ResolvedTheme(theme: theme, scheme: .dark, systemAccent: accentDark)
         func font(_ token: QFont.Token) -> Font { QFont.font(t.spec(token)) }
         func anim(_ token: QMotion.Token) -> Animation { QMotion.resolved(token, table: m) ?? QMotion.fade(m) }
         return HUDTheme(
@@ -113,7 +138,8 @@ public extension HUDTheme {
 }
 
 /// Bridge helpers for the native-look modifiers: AppKit-backed colours that follow the window's
-/// appearance and the active Lumen theme at draw time.
+/// appearance, the active Lumen theme and the live accent at draw time (resolved themes are
+/// cached per theme, scheme and accent).
 enum LumenBridge {
     static func color(_ role: QColorRole) -> Color { Color(nsColor: nsColor(role)) }
 
@@ -121,5 +147,20 @@ enum LumenBridge {
         ResolvedTheme.dynamicNSColor(role, theme: { ThemeRegistry.active })
     }
 
+    /// The active theme resolved for `scheme` with the live accent (cached).
+    static func resolved(_ scheme: QScheme) -> ResolvedTheme { ResolvedTheme.cached(ThemeRegistry.active, scheme: scheme) }
+
     static func state(_ state: MetricState) -> QColorRole { QColor.state(state).role }
+
+    /// A state colour read straight from the active palette (authored, opaque; no resolution).
+    static func stateNSColor(_ state: MetricState) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let p = ThemeRegistry.active.palette(appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light)
+            switch state {
+            case .normal: return NSColor.q(p.normal)
+            case .caution: return NSColor.q(p.caution)
+            case .warning: return NSColor.q(p.warning)
+            }
+        }
+    }
 }

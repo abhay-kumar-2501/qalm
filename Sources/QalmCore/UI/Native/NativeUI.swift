@@ -26,10 +26,10 @@ public enum NativeMetrics {
 public extension MetricState {
     /// The state colour (bridge: the active Lumen theme's `normal`, `caution`, `warning`,
     /// following the appearance it is drawn in).
-    var color: Color { LumenBridge.color(LumenBridge.state(self)) }
+    var color: Color { Color(nsColor: LumenBridge.stateNSColor(self)) }
 
     /// AppKit twin of `color`.
-    var nsColor: NSColor { LumenBridge.nsColor(LumenBridge.state(self)) }
+    var nsColor: NSColor { LumenBridge.stateNSColor(self) }
 
     /// The SF Symbol that carries the state without colour.
     var symbolName: String {

@@ -136,6 +136,37 @@ import Testing
         }
     }
 
+    /// Review fix 4: one accent source on every path.
+    @Test func liveAccentStaysLiveAcrossVariants() {
+        let system = ThemeRegistry.system
+        let live = ResolvedTheme.live(system, scheme: .dark)
+        #expect(live.accentIsLive && live.palette.accentFill == QSystemAccent.live(.dark))
+        let light = live.with(scheme: .light)
+        #expect(light.accentIsLive && light.palette.accentFill == QSystemAccent.live(.light))
+        #expect(live.with(rendering: QRendering(increaseContrast: true)).palette.accentFill == QSystemAccent.live(.dark))
+        // An injected accent (render kit, tests) is kept, not replaced by the live one.
+        let yellow = ResolvedTheme(theme: system, scheme: .dark, systemAccent: 0xFFD60A)
+        #expect(!yellow.accentIsLive && yellow.with(scheme: .light).palette.accentFill == 0xFFD60A)
+        // The cache and the live resolver agree.
+        for scheme in QScheme.allCases {
+            #expect(ResolvedTheme.cached(system, scheme: scheme) == ResolvedTheme.live(system, scheme: scheme))
+            #expect(ResolvedTheme.cached(ThemeRegistry.ion, scheme: scheme).palette == ThemeRegistry.ion.palette(scheme))
+        }
+        // The selection fill helper uses the same source as the row modifier.
+        for dark in [false, true] {
+            #expect(hex(NativeSelectionBackground.fill(dark: dark, increasedContrast: false), dark: dark)
+                    == hex(ResolvedTheme.cached(ThemeRegistry.active, scheme: dark ? .dark : .light).color(.selection), dark: dark))
+        }
+    }
+
+    /// A decoded theme that reuses a built-in id never reads the cached built-in colours.
+    @Test func cacheChecksThePalette() {
+        var impostor = ThemeRegistry.ion
+        impostor.dark.caution = 0xFFAA00
+        _ = ResolvedTheme.cached(ThemeRegistry.ion, scheme: .dark)
+        #expect(ResolvedTheme.cached(impostor, scheme: .dark).hex(.caution) == 0xFFAA00)
+    }
+
     @Test func hudFormatForwardsToQFormat() {
         #expect(HUDFormat.value(842_000, unit: .bytesPerSecond) == QFormat.value(842_000, unit: .bytesPerSecond))
         #expect(HUDFormat.thinSpace == QFormat.thinSpace && HUDFormat.figureSpace == QFormat.figureSpace)

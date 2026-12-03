@@ -71,7 +71,7 @@ public struct NativeSelectionBackground: ViewModifier {
     /// The fill colour for a selected row (offscreen renders, AppKit drawing).
     public static func fill(dark: Bool, increasedContrast: Bool) -> Color {
         increasedContrast ? Color(nsColor: .selectedContentBackgroundColor)
-            : ResolvedTheme(theme: ThemeRegistry.active, scheme: dark ? .dark : .light).color(.selection)
+            : LumenBridge.resolved(dark ? .dark : .light).color(.selection)
     }
 }
 

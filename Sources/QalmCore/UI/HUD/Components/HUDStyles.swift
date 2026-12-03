@@ -7,7 +7,7 @@ import SwiftUI
 public extension HUDColor {
     /// Text and knobs on an `accent` fill: white on pond (light), deep pond on pond (dark).
     static var onAccent: Color {
-        dynamic(light: HUDTheme.current.palette.raised, dark: HUDTheme.current.darkPalette.canvas)
+        dynamic(light: HUDTheme.activeBox.theme.palette.raised, dark: HUDTheme.activeBox.theme.darkPalette.canvas)
     }
 }
 
