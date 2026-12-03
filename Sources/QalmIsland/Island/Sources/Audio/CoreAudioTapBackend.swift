@@ -16,7 +16,7 @@ import QalmCore
     init() {}
 
     func processes(for target: AudioPlayerTarget) -> [AudioObjectID] {
-        let all = CoreAudioProperty.objects(kAudioObjectSystemObject, kAudioHardwarePropertyProcessObjectList)
+        let all = CoreAudioProperty.objects(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList)
         return all.filter { process in
             if let pid = target.pid, CoreAudioProperty.value(process, kAudioProcessPropertyPID, pid_t(0)) == pid {
                 return true
@@ -188,10 +188,6 @@ enum CoreAudioProperty {
     static func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
                                    mElement: kAudioObjectPropertyElementMain)
-    }
-
-    static func objects(_ object: Int, _ selector: AudioObjectPropertySelector) -> [AudioObjectID] {
-        objects(AudioObjectID(object), selector)
     }
 
     static func objects(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> [AudioObjectID] {
