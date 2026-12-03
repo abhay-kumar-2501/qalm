@@ -109,6 +109,7 @@ final class PowerSourcesProbe: SensorProbe, @unchecked Sendable {
     }
 
     func startEvents(_ emit: @escaping @Sendable ([MetricReading]) -> Void) {
+        stopEvents()  // a second start must not leak the first box or leave its source on the run loop
         let box = Unmanaged.passRetained(EmitBox(emit, self))
         emitBox = box
         if let rls = IOPSNotificationCreateRunLoopSource({ context in
