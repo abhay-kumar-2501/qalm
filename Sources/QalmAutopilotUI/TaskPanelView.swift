@@ -87,7 +87,7 @@ private struct TaskList: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if sections.running.count + sections.waiting.count > 1 {
+                if sections.running.count + sections.waiting.count + sections.queued.count > 1 {
                     Button("Stop all") { model.stopAll() }.buttonStyle(.bordered).padding(.horizontal, 12).padding(.top, 8)
                 }
                 section("Running", sections.running)
@@ -175,6 +175,7 @@ private struct SteerField: View {
         TextField("Change course for this task…", text: $text)
             .textFieldStyle(.roundedBorder).focused($focused)
             .onChange(of: focused) { _, now in model.isTyping = now }
+            .onDisappear { model.isTyping = false }
             .onSubmit {
                 let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !line.isEmpty else { return }

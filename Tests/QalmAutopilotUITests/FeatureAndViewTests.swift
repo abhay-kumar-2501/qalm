@@ -18,7 +18,7 @@ import Testing
         let h = UIHarness()
         let feature = AutopilotUIFeature(context: h.context)
         #expect(feature.commandProviders.count == 1 && feature.commandProviders[0].id == "autopilot.run")
-        #expect(feature.menuItems().map(\.title) == ["Autopilot Tasks", "Stop all Autopilot"])
+        #expect(feature.menuItems().map(\.title) == ["Autopilot Tasks", "Stop all tasks"])
         #expect(feature.makeSettingsView() != nil)
     }
 

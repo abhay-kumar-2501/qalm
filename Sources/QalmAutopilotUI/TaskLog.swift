@@ -119,7 +119,7 @@ public enum AutopilotText {
     public static func stateWords(_ task: AutopilotTaskSnapshot) -> String {
         guard case .waiting(let hold) = task.state else { return stateTitle(task.state) }
         switch hold {
-        case .resourceBusy: return "Waiting for \(task.holdDetail ?? "another task")"
+        case .resourceBusy: return task.holdDetail.map { $0 == "a free slot" ? "Waiting its turn" : "Waiting for \($0)" } ?? "Waiting its turn"
         case .battery, .thermal: return "Paused: \(task.holdDetail ?? holdTitle(hold))"
         default: return "Waiting: \(task.holdDetail ?? holdTitle(hold))"
         }

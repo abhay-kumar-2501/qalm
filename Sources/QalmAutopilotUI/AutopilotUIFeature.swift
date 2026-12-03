@@ -41,7 +41,7 @@ import UniformTypeIdentifiers
             handler: { [weak self] in self?.togglePanel() })
         // Ships unbound (4b binds it).
         context.hotkeys.declare(
-            HotkeyDescriptor(id: Self.stopAllHotkey, title: "Stop all Autopilot tasks", feature: .autopilot, defaultCombo: nil),
+            HotkeyDescriptor(id: Self.stopAllHotkey, title: "Stop all tasks", feature: .autopilot, defaultCombo: nil),
             handler: { [weak self] in self?.stopAll() })
     }
 
@@ -95,7 +95,7 @@ import UniformTypeIdentifiers
         item.target = open
         item.representedObject = open
         item.image = NSImage(systemSymbolName: "airplane", accessibilityDescription: nil)
-        let stopItem = NSMenuItem(title: "Stop all Autopilot", action: #selector(AutopilotMenuAction.run), keyEquivalent: "")
+        let stopItem = NSMenuItem(title: "Stop all tasks", action: #selector(AutopilotMenuAction.run), keyEquivalent: "")
         stopItem.target = stop
         stopItem.representedObject = stop
         return [item, stopItem]
@@ -140,6 +140,7 @@ import UniformTypeIdentifiers
             taskPanelIsOpen: { [weak panels] in panels?.taskPanelIsVisible == true },
             appName: { AutopilotText.appName($0) },
             notifier: notifier, islandIsOn: { settings.get(.featureEnabled(.island)) })
+        (notifier as? AutopilotSystemNotifier)?.onOpen = { [weak self] in self?.showPanel() }
         observation = control.observe { [weak self] tasks in self?.tasksChanged(tasks) }
         tasksChanged(control.tasks)
     }
@@ -184,12 +185,14 @@ import UniformTypeIdentifiers
 
     func togglePanel() {
         guard isRunning, let model = currentModel(), let panels else { return }
+        surfaces?.panelOpened()
         panels.toggleTaskPanel(model: model, onExport: { [weak self] in self?.export($0) })
     }
 
     func showPanel(selecting id: TaskID? = nil) {
         guard isRunning, let model = currentModel(), let panels else { return }
         if let id { model.select(id) }
+        surfaces?.panelOpened()
         panels.hidePlanCard()
         panels.hideRequest()
         panels.showTaskPanel(model: model, onExport: { [weak self] in self?.export($0) })

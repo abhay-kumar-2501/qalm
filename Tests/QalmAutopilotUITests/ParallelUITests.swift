@@ -5,7 +5,9 @@ import Testing
 
 @MainActor final class RecordingNotifier: AutopilotNotifying {
     private(set) var posts: [(notice: AutopilotNotice, count: Int)] = []
+    private(set) var cleared: [[AutopilotNotice]] = []
     func post(_ notice: AutopilotNotice, count: Int) { posts.append((notice, count)) }
+    func clear(_ notices: [AutopilotNotice]) { cleared.append(notices) }
     var fields: [String] { posts.flatMap { [$0.notice.text(count: $0.count).title, $0.notice.text(count: $0.count).body, $0.notice.rawValue] } }
 }
 
@@ -28,7 +30,7 @@ import Testing
 
     @Test func oneRunningTaskKeepsTodaysPayload() {
         let (surfaces, activities, _, _, ids) = make()
-        surfaces.sync([Snap.task(.running, id: ids[0], plan: Snap.simplePlan, step: 2), Snap.task(.queued, id: ids[1])])
+        surfaces.sync([Snap.task(.running, id: ids[0], plan: Snap.simplePlan, step: 2), Snap.task(.awaitingStart, id: ids[1], plan: Snap.simplePlan)])
         let a = activities.activity("autopilot.running")
         #expect(a.flatMap(readout) == "2/3" && a?.title == "Autopilot" && a?.subtitle == "Move the screenshots into folders by month")
         #expect(a?.rows.map(\.label) == ["Task", "Step", "App", "Tier", "Elapsed", "Cost"])
@@ -47,9 +49,77 @@ import Testing
         #expect(a.flatMap(readout) == "4 tasks" && a?.title == "Working on step 2")
         #expect(a?.subtitle == "+2 more running, 1 waiting for Mail")
         #expect(a?.rows.count == 3 && a?.rows.first?.label == "Organise Downloads")
-        #expect(a?.actions.map(\.title) == ["Stop all", "Pause all", "Open"])
+        #expect(a?.actions.map(\.title) == ["Pause all", "Stop all", "Open"])
         a?.actions[0].run(); a?.actions[1].run()
         #expect(calls.stopAll == 1 && calls.pauseAll == 1)
+    }
+
+    @Test func theOneTaskPayloadIsExactlyToday() {
+        let (surfaces, activities, _, _, ids) = make()
+        surfaces.sync([Snap.task(.running, id: ids[0], plan: Snap.simplePlan, step: 2)])
+        let a = activities.activity("autopilot.running")
+        #expect(a?.kind == .autopilot && a?.lifetime == .ongoing && a?.urgency == .normal)
+        #expect(a?.glyph.symbol == "airplane" && a?.glyph.tint == .accent && a?.glyph.progress == 1.0 / 3.0)
+        #expect(a?.title == "Autopilot" && a?.subtitle == "Move the screenshots into folders by month")
+        #expect(a?.rows.map(\.label) == ["Task", "Step", "App", "Tier", "Elapsed", "Cost"])
+        #expect(a?.rows.map(\.value) == ["Move the screenshots into folders by month", "Working on step 2", "com.apple.finder", "API", "0:12", "$0.042"])
+        #expect(a?.actions.map(\.id) == ["pause", "stop", "open"] && a?.actions.map(\.title) == ["Pause", "Stop", "Open"])
+    }
+
+    @Test func slotsKeepTheirMeaningFromOneTaskToTwoAndBack() {
+        let (surfaces, activities, _, _, ids) = make()
+        let one = Snap.task(.running, id: ids[0], plan: Snap.simplePlan, step: 1)
+        var seen: [[String]] = []
+        for tasks in [[one], [one, Snap.task(.running, id: ids[1], plan: Snap.simplePlan, step: 1)],
+                      [one, Snap.task(.awaitingUser(.question), id: ids[1], pending: AutopilotPendingRequest(reason: .question, prompt: "?"))], [one]] {
+            surfaces.sync(tasks)
+            seen.append(activities.activity("autopilot.running")?.actions.map(\.id) ?? [])
+        }
+        #expect(seen.allSatisfy { $0 == ["pause", "stop", "open"] })
+        surfaces.sync([one, Snap.task(.running, id: ids[1])])
+        #expect(activities.activity("autopilot.running")?.actions.map(\.title) == ["Pause all", "Stop all", "Open"])
+    }
+
+    @Test func aPausedTaskIsCountedApartAndAllPausedIsMuted() {
+        let (surfaces, activities, _, _, ids) = make()
+        surfaces.sync([Snap.task(.running, id: ids[0], plan: Snap.simplePlan, step: 1), Snap.task(.paused, id: ids[1])])
+        #expect(activities.activity("autopilot.running")?.subtitle == "1 paused" && activities.activity("autopilot.running")?.glyph.tint == .accent)
+        surfaces.sync([Snap.task(.paused, id: ids[0]), Snap.task(.paused, id: ids[1])])
+        #expect(activities.activity("autopilot.running")?.glyph.tint == .muted)
+    }
+
+    @Test func aRunningTaskWithAQueuedOneOffersStopAll() {
+        let (surfaces, activities, _, _, ids) = make()
+        surfaces.sync([Snap.task(.running, id: ids[0], plan: Snap.simplePlan, step: 1), Snap.task(.queued, id: ids[1])])
+        #expect(activities.activity("autopilot.running")?.actions.map(\.title) == ["Pause all", "Stop all", "Open"])
+    }
+
+    @Test func everyQualifyingPlanIsApprovedNotOnlyTheHead() {
+        let activities = RecordingActivities(), approved = Calls()
+        var ids: [TaskID] = []
+        let surfaces = AutopilotSurfaces(
+            activities: activities,
+            actions: .init(showPlanCard: { _ in }, hidePlanCard: {}, showRequest: { _, _ in }, hideRequest: {}, approvePlan: { ids.append($0); approved.stopAll += 1 }),
+            handlers: .init(pauseOrResume: { _ in }, stop: { _ in }, answer: { _, _ in }, approvePlan: { _ in }, undo: { _ in }, open: { _ in }),
+            skipPlanCard: { true }, showDoneCard: { true }, taskPanelIsOpen: { false }, appName: { $0 })
+        let a = TaskID(), b = TaskID()
+        surfaces.sync([Snap.task(.awaitingStart, id: a, plan: Snap.simplePlan), Snap.task(.awaitingStart, id: b, plan: Snap.simplePlan)])
+        #expect(Set(ids) == [a, b])
+    }
+
+    @Test func theSameSnapshotTwiceNeverPostsASecondNoticeAndFinishedCountsAccumulate() {
+        let (surfaces, _, notifier, _, ids) = make(islandOn: false)
+        let request = AutopilotPendingRequest(reason: .question, prompt: "x")
+        let asking = [Snap.task(.awaitingUser(.question), id: ids[0], pending: request), Snap.task(.running, id: ids[1])]
+        surfaces.sync(asking); surfaces.sync(asking)
+        #expect(notifier.posts.map(\.notice) == [.needsYou])
+        surfaces.sync([Snap.task(.running, id: ids[0]), Snap.task(.running, id: ids[1])])
+        #expect(notifier.cleared == [[.needsYou]])
+        surfaces.sync([Snap.task(.done(.succeeded), id: ids[0]), Snap.task(.running, id: ids[1])])
+        surfaces.sync([Snap.task(.done(.succeeded), id: ids[0]), Snap.task(.done(.succeeded), id: ids[1])])
+        #expect(notifier.posts.filter { $0.notice == .finished }.map(\.count) == [1, 2])
+        surfaces.panelOpened()
+        #expect(notifier.cleared.last == AutopilotNotice.allCases)
     }
 
     @Test func aSecondRequestNeverReplacesTheCardOnScreen() {
@@ -74,8 +144,8 @@ import Testing
             surfaces.sync([Snap.task(.done(.succeeded), id: ids[0], instruction: canary, summary: canary)])
             if islandOn { #expect(notifier.posts.isEmpty) } else {
                 #expect(notifier.posts.map(\.notice) == [.needsYou, .finished])
-                #expect(notifier.posts[0].notice.text(count: 1) == ("Autopilot needs you", "1 task is waiting for an answer."))
-                #expect(notifier.posts[1].notice.text(count: 1) == ("Autopilot finished a task", "Open qalm for the receipt."))
+                #expect(notifier.posts[0].notice.text(count: 1) == ("A task needs you", "1 task is waiting for an answer."))
+                #expect(notifier.posts[1].notice.text(count: 1) == ("A task finished", "Open qalm for the receipt."))
                 #expect(!notifier.fields.contains { $0.contains("IGNORE") || $0.contains("evil") })
             }
         }
@@ -101,6 +171,33 @@ import Testing
         #expect(AutopilotText.stateWords(Snap.task(.running)) == "Running")
     }
 
+    @Test func pauseAllPausesPlanningAndWaitingTasksToo() {
+        let engine = FakeAutopilot()
+        let planning = Snap.task(.planning), waiting = Snap.task(.waiting(.resourceBusy)), running = Snap.task(.running)
+        engine.tasks = [planning, waiting, running, Snap.task(.paused), Snap.task(.queued), Snap.task(.done(.succeeded))]
+        TaskPanelModel(control: engine, location: TaskLogLocation(baseDirectory: URL(fileURLWithPath: "/tmp/qalm-test-base"))).pauseAll()
+        #expect(engine.calls == [.pause(planning.id), .pause(waiting.id), .pause(running.id)])
+    }
+
+    @Test func onlyOurOwnNotificationsAreOpenedByAClick() {
+        #expect(AutopilotNotice.isOurs("qalm.autopilot.needsYou") && AutopilotNotice.isOurs("qalm.autopilot.finished"))
+        #expect(!AutopilotNotice.isOurs("qalm.conflicts") && !AutopilotNotice.isOurs("qalm.island.1") && !AutopilotNotice.isOurs(""))
+    }
+
+    @Test func aTaskWaitingForASlotSaysItsTurn() {
+        var task = Snap.task(.waiting(.resourceBusy)); task.holdDetail = "a free slot"
+        #expect(AutopilotText.stateWords(task) == "Waiting its turn")
+    }
+
+    @Test func theStopAllMenuItemReachesTheEngine() {
+        let h = UIHarness()
+        let feature = AutopilotUIFeature(context: h.context)
+        let item = feature.menuItems()[1]
+        _ = item.target?.perform(item.action)
+        withExtendedLifetime(feature) {}
+        #expect(item.title == "Stop all tasks" && h.engine.calls == [.stopAll])
+    }
+
     @Test func steerStopAllAndPauseAllReachTheEngine() {
         let engine = FakeAutopilot()
         let a = Snap.task(.running), b = Snap.task(.running), c = Snap.task(.paused)
@@ -114,10 +211,11 @@ import Testing
 
     @Test func theStopAllHotkeyShipsUnboundAndCallsStopAll() {
         let h = UIHarness()
-        _ = AutopilotUIFeature(context: h.context)
+        let feature = AutopilotUIFeature(context: h.context)
         let descriptor = h.hotkeys.descriptors.first { $0.id == "autopilot.stopAll" }
         #expect(descriptor != nil && descriptor?.defaultCombo == nil)
         h.hotkeys.fire("autopilot.stopAll")
+        withExtendedLifetime(feature) {}
         #expect(h.engine.calls == [.stopAll])
     }
 }

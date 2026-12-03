@@ -97,7 +97,9 @@ import QalmCore
     /// One line typed in a task's row: the user's words, re-planned from the verified steps.
     public func steer(_ id: TaskID, text: String) { control.steer(id, text: text) }
     public func stopAll() { control.stopAll() }
-    public func pauseAll() { for task in tasks where task.state == .running { control.pause(task.id) } }
+    public func pauseAll() {
+        for task in tasks where task.state == .running || task.state == .planning || AutopilotIslandContent.isHeld(task) { control.pause(task.id) }
+    }
     public func resume(_ id: TaskID) { control.resume(id) }
     public func undo(_ id: TaskID) { control.undo(id) }
     /// Resume for a task a quit or crash cut off (PRD 4.9).

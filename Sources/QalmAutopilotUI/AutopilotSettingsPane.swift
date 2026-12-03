@@ -41,7 +41,6 @@ public enum AllowedFolderRules {
     /// Default-deny apps the user lifted after the warning.
     public var deniedOverrides: [String] { didSet { settings.set(.autopilotDeniedAppOverrides, deniedOverrides) } }
     public var places: [AutopilotPlace] { didSet { settings.set(.autopilotPlaces, places) } }
-    public var parallelTasks: Int { didSet { settings.set(.autopilotParallelMaxTasks, parallelTasks) } }
     public var toolRounds: Int { didSet { settings.set(.autopilotToolRounds, toolRounds) } }
     /// Shown in minutes; stored as `autopilot.budget.activeSeconds`.
     public var activeMinutes: Int { didSet { settings.set(.autopilotActiveSeconds, Double(activeMinutes) * 60) } }
@@ -69,7 +68,6 @@ public enum AllowedFolderRules {
         access = settings.get(.autopilotAppAccess)
         deniedOverrides = settings.get(.autopilotDeniedAppOverrides)
         places = settings.get(.autopilotPlaces)
-        parallelTasks = settings.get(.autopilotParallelMaxTasks)
         toolRounds = settings.get(.autopilotToolRounds)
         activeMinutes = max(1, Int((settings.get(.autopilotActiveSeconds) / 60).rounded()))
         costCeiling = settings.get(.autopilotTaskUSD)
@@ -322,11 +320,6 @@ struct AutopilotSettingsView: View {
                 Text("Contacts and Mail")
             } footer: {
                 Text("Autopilot never sends email or messages. It prepares drafts and tells you.")
-            }
-            Section {
-                Stepper("Tasks at once: \(model.parallelTasks)", value: $model.parallelTasks, in: AutopilotSettingRanges.parallelTasks)
-            } footer: {
-                Text("Drops to 1 on low battery, Low Power Mode, heat or memory pressure.")
             }
             Section {
                 Stepper("Tool rounds: \(model.toolRounds)", value: $model.toolRounds, in: AutopilotSettingRanges.toolRounds)
