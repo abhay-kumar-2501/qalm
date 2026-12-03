@@ -26,15 +26,19 @@ public enum Commitments {
         /// True when a short value is whole words of the user's text ("Sam"); a name pins only
         /// with this and a contact behind it.
         public var isUserWord: @Sendable (String) -> Bool
+        /// True when the user typed a public suffix as its own token (".com", "co.uk").
+        public var isUserSuffix: @Sendable (String) -> Bool
 
         public init(isUserText: @escaping @Sendable (String) -> Bool,
                     isTrustedAddress: @escaping @Sendable (String) -> Bool = { _ in false },
                     addressesForName: @escaping @Sendable (String) -> [String] = { _ in [] },
-                    isUserWord: @escaping @Sendable (String) -> Bool = { _ in false }) {
+                    isUserWord: @escaping @Sendable (String) -> Bool = { _ in false },
+                    isUserSuffix: @escaping @Sendable (String) -> Bool = { _ in false }) {
             self.isUserText = isUserText
             self.isTrustedAddress = isTrustedAddress
             self.addressesForName = addressesForName
             self.isUserWord = isUserWord
+            self.isUserSuffix = isUserSuffix
         }
     }
 
@@ -51,12 +55,15 @@ public enum Commitments {
             if !ok { dropped.append("recipient \(r)") }
             return ok
         }
-        // A site pins as its registrable domain, and only when the user named that domain or
-        // its own label: "amazon" pins amazon.com or amazon.co.uk, never amazon.evil.ru.
+        // A site pins as its registrable domain, and only when the user named that domain, or its
+        // own label together with its public suffix: "amazon" and ".co.uk" pin amazon.co.uk; a
+        // bare "amazon" pins nothing (the planner guessed the suffix), never amazon.evil.ru.
         pinned.sites = Set(proposed.sites.compactMap { site -> String? in
             let domain = Domains.registrable(site)
             let label = Domains.label(ofRegistrable: domain)
-            let ok = trust.isUserText(domain) || (!label.isEmpty && trust.isUserText(label))
+            let suffix = String(domain.dropFirst(label.count + 1))
+            let ok = trust.isUserText(domain)
+                || (!label.isEmpty && !suffix.isEmpty && trust.isUserText(label) && trust.isUserSuffix(suffix))
             if !ok { dropped.append("site \(site)") }
             return ok ? domain : nil
         })
@@ -109,7 +116,9 @@ public enum Commitments {
         for r in new.recipients where !pinnedRecipients.contains(r.lowercased()) && !covered(r, pinned: pinned, trust: trust) {
             add("New recipient: \(r)", value: r)
         }
-        for site in new.sites.subtracting(pinned.sites).sorted() { add("New site: \(site)", value: site) }
+        // Both sides as registrable domains: older plans stored pinned sites as written.
+        let pinnedSites = Set(pinned.sites.map(Domains.registrable))
+        for site in new.sites.sorted() where !pinnedSites.contains(Domains.registrable(site)) { add("New site: \(site)", value: site) }
         for folder in new.folders where !pinned.folders.isEmpty && !pinned.folders.contains(where: { PolicyGate.isInside(folder, $0) }) {
             add("New folder: \((folder.path as NSString).abbreviatingWithTildeInPath)", value: folder.path)
         }
@@ -157,7 +166,8 @@ public enum Commitments {
             out.append(Widening(line: "New recipient: \(r)", provenance: source.map { "from \($0)" } ?? "not in your words",
                                 tainted: source != nil))
         }
-        for site in request.sites where !pinned.sites.contains(Domains.registrable(site)) {
+        let pinnedSites = Set(pinned.sites.map(Domains.registrable))
+        for site in request.sites where !pinnedSites.contains(Domains.registrable(site)) {
             let source = provenance(site)
             out.append(Widening(line: "New site: \(site)", provenance: source.map { "from \($0)" }, tainted: source != nil))
         }

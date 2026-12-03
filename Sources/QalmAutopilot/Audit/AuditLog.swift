@@ -5,18 +5,22 @@ import Synchronization
 /// The per-task audit log (10A.5 Audit): `<tasks>/<id>/log.jsonl` with the instruction, the
 /// plan, every tool call (arguments and truncated results), every classification, every
 /// confirmation (what was shown, the answer, when), usage, cost and errors, plus screenshots as
-/// files beside it. Local only. Text passes through the credential filter first, so nothing
-/// from a secure field or a verification code is written.
+/// files beside it when `savesScreenshots` (Settings, off by default). Local only, owner-only
+/// (folder 0700, files 0600) and kept out of backups. Text passes through the credential filter
+/// first, so nothing from a secure field or a verification code is written.
 public final class AuditLog: Sendable {
     /// Results longer than this are truncated in the log.
     public static let maxResultCharacters = 4_000
 
     public let directory: URL
+    /// Screenshots are written only when the user turned on screenshot evidence (M4 stopgap).
+    public let savesScreenshots: Bool
     private let lock = Mutex(())
     private let now: @Sendable () -> Date
 
-    public init(directory: URL, now: @escaping @Sendable () -> Date = Date.init) {
+    public init(directory: URL, savesScreenshots: Bool = false, now: @escaping @Sendable () -> Date = Date.init) {
         self.directory = directory
+        self.savesScreenshots = savesScreenshots
         self.now = now
     }
 
@@ -33,8 +37,8 @@ public final class AuditLog: Sendable {
         lock.withLock { _ in
             let fm = FileManager.default
             if !fm.fileExists(atPath: fileURL.path) {
-                try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
-                fm.createFile(atPath: fileURL.path, contents: nil)
+                try? fm.ensurePrivateDirectory(at: directory, excludeFromBackup: true)
+                fm.createFile(atPath: fileURL.path, contents: nil, attributes: [.posixPermissions: NSNumber(value: Int16(0o600))])
             }
             guard let handle = try? FileHandle(forWritingTo: fileURL) else { return }
             defer { try? handle.close() }
@@ -43,13 +47,15 @@ public final class AuditLog: Sendable {
         }
     }
 
-    /// Saves a screenshot beside the log and returns its file name.
+    /// Saves a screenshot beside the log (0600) and returns its file name; with screenshot
+    /// evidence off, writes nothing and says so instead.
     @discardableResult
     public func saveScreenshot(_ jpeg: Data, index: Int) -> String {
+        guard savesScreenshots else { return "not saved (screenshot evidence is off)" }
         let name = String(format: "screenshot-%02d.jpg", index)
         lock.withLock { _ in
-            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try? jpeg.write(to: directory.appendingPathComponent(name), options: .atomic)
+            try? FileManager.default.ensurePrivateDirectory(at: directory, excludeFromBackup: true)
+            try? AtomicFile.write(jpeg, to: directory.appendingPathComponent(name))
         }
         return name
     }
@@ -83,16 +89,18 @@ public struct AuditStore: Sendable {
     public static let maxBytes: Int64 = 200 * 1024 * 1024
 
     public let root: URL
-    /// Old logs leave by the Trash: the isolation rules forbid deleting from an Autopilot target.
-    public var trash: @Sendable (URL) throws -> Void
+    /// Removes an expired task folder (M2: really deleted, never parked in the Trash). Default:
+    /// `TaskFolderRemoval.remove`, the one deletion the isolation rules allow, which only takes a
+    /// task-named folder directly inside `root`. Injected in tests.
+    public var remove: @Sendable (URL) throws -> Void
     /// Called after each checkpoint write and at each write-ahead point of the journal (PRD 4.9),
     /// with the point's name. Nil in the app; tests copy the disk there to simulate a crash.
     public var writeProbe: (@Sendable (String) -> Void)?
 
-    public init(root: URL, trash: @escaping @Sendable (URL) throws -> Void = FileUndoPerformer.liveTrash,
+    public init(root: URL, remove: (@Sendable (URL) throws -> Void)? = nil,
                 writeProbe: (@Sendable (String) -> Void)? = nil) {
         self.root = root
-        self.trash = trash
+        self.remove = remove ?? { try TaskFolderRemoval.remove($0, root: root) }
         self.writeProbe = writeProbe
     }
 
@@ -101,8 +109,9 @@ public struct AuditStore: Sendable {
         settingsDirectory.appendingPathComponent("Autopilot/tasks", isDirectory: true)
     }
 
-    public func log(for id: TaskID, now: @escaping @Sendable () -> Date = Date.init) -> AuditLog {
-        AuditLog(directory: root.appendingPathComponent(id.rawValue, isDirectory: true), now: now)
+    public func log(for id: TaskID, savesScreenshots: Bool = false, now: @escaping @Sendable () -> Date = Date.init) -> AuditLog {
+        try? FileManager.default.ensurePrivateDirectory(at: root, excludeFromBackup: true)
+        return AuditLog(directory: root.appendingPathComponent(id.rawValue, isDirectory: true), savesScreenshots: savesScreenshots, now: now)
     }
 
     public func journalURL(for id: TaskID) -> URL {
@@ -147,11 +156,11 @@ public struct AuditStore: Sendable {
         }
     }
 
-    /// Moves task logs older than `retention.maxAge`, then the oldest until the folder is under
-    /// `retention.maxBytes`, to the Trash (never deleted: the isolation rules forbid it). A log's
+    /// Deletes task logs older than `retention.maxAge`, then the oldest until the folder is under
+    /// `retention.maxBytes` (through `remove`: expired logs are gone, not in the Trash). A log's
     /// age is the newer of its folder's and its `log.jsonl`'s modification dates. A folder in
     /// `keep`, or one `isLive` names when its turn comes, is never pruned (a task running or
-    /// queued). Blocking file I/O: call it off the main actor. Returns the names it trashed.
+    /// queued). Blocking file I/O: call it off the main actor. Returns the names it removed.
     @discardableResult
     public func prune(now: Date = Date(), keep: Set<String> = [], retention: Retention = Retention(),
                       isLive: @Sendable (String) -> Bool = { _ in false }) -> [String] {
@@ -164,12 +173,12 @@ public struct AuditStore: Sendable {
         var trashed: [String] = []
         while let (dir, date, bytes) = dirs.first, now.timeIntervalSince(date) > retention.maxAge || total > retention.maxBytes {
             dirs.removeFirst()
-            // A log that stays (live, or the Trash refused it) no longer counts against the size
-            // limit in this pass, so newer logs are not trashed to make up for it.
+            // A log that stays (live, or its removal was refused) no longer counts against the size
+            // limit in this pass, so newer logs are not removed to make up for it.
             total -= bytes
             guard !isLive(dir.lastPathComponent) else { continue }
             do {
-                try trash(dir)
+                try remove(dir)
                 trashed.append(dir.lastPathComponent)
             } catch {
                 continue                             // left in place; the next pass tries again

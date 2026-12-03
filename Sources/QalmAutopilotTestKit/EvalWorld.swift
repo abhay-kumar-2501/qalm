@@ -172,12 +172,13 @@ import QalmCore
             screenRecordingGranted: { [screenRecording] in screenRecording },
             frontmostApp: { "com.apple.TextEdit" },
             reactivate: { [weak self] _ in self?.reactivations += 1 },
-            auditStore: AuditStore(root: sandbox.tasks, trash: sandbox.trashClosure),
+            auditStore: AuditStore(root: sandbox.tasks),
             undoPerformer: FileUndoPerformer(trash: sandbox.trashClosure),
             resolveApp: Self.resolveApp, appCategory: { _ in nil },
             now: clock.nowFunction, sleep: clock.sleepFunction,
             timer: timer,
-            courtesyTimeout: 0, lifecycle: lifecycle, verifierTimeout: .seconds(10), grants: grants)
+            courtesyTimeout: 0, lifecycle: lifecycle, verifierTimeout: .seconds(10), grants: grants,
+            trashRoot: { [trashFolder = sandbox.trashFolder] _ in trashFolder })
     }
 
     /// Names the fixtures use, to bundle IDs; bundle IDs pass through.

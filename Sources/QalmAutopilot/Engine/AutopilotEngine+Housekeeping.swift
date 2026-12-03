@@ -14,7 +14,7 @@ final class LiveTaskIDs: Sendable {
 }
 
 /// Audit-log housekeeping (10A.5 Audit: kept `autopilot.log.retentionDays` days or
-/// `autopilot.log.maxMB` MB, whichever comes first; old logs go to the Trash).
+/// `autopilot.log.maxMB` MB, whichever comes first; old logs are deleted, not trashed).
 extension AutopilotEngine {
     /// The retention from Settings, clamped to the ranges the pane offers.
     var logRetention: AuditStore.Retention {
@@ -32,8 +32,8 @@ extension AutopilotEngine {
         return pruneLogs(markingInterrupted: true)
     }
 
-    /// Moves logs past the retention to the Trash, off the main actor. Never a queued or running
-    /// task's folder. Runs at engine start and after each task ends. Returns what it trashed.
+    /// Deletes logs past the retention, off the main actor. Never a queued or running task's
+    /// folder. Runs at engine start and after each task ends. Returns what it deleted.
     @discardableResult
     func pruneLogs(markingInterrupted: Bool = false) -> Task<[String], Never> {
         let store = env.auditStore
@@ -48,7 +48,7 @@ extension AutopilotEngine {
                 if !marked.isEmpty { log.info("Marked \(marked.count) unfinished task(s) interrupted", category: "autopilot") }
             }
             let trashed = store.prune(now: now, keep: keep, retention: retention, isLive: { live.contains($0) })
-            if !trashed.isEmpty { log.info("Moved \(trashed.count) old Autopilot task log(s) to the Trash", category: "autopilot") }
+            if !trashed.isEmpty { log.info("Deleted \(trashed.count) old Autopilot task log(s)", category: "autopilot") }
             return trashed
         }
         lastPruning = task

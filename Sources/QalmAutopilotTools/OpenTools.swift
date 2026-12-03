@@ -14,7 +14,9 @@ enum DeniedApps {
     ]
 
     static func isDenied(_ nameOrBundleID: String) -> Bool {
-        bundleIDs.contains(nameOrBundleID) || names.contains(nameOrBundleID.lowercased().replacingOccurrences(of: ".app", with: ""))
+        var name = nameOrBundleID.lowercased()
+        if name.hasSuffix(".app") { name.removeLast(4) }
+        return bundleIDs.contains(nameOrBundleID) || names.contains(name)
     }
 }
 
@@ -65,6 +67,27 @@ struct DocumentsOpenTool: AutopilotTool {
         return "Open \(name)\(args.string("app").map { " with \($0)" } ?? "")"
     }
 
+    /// Apps that run whatever file they are handed: opening even a text file with one can run it.
+    static let runnerBundleIDs: Set<String> = ["com.apple.terminal", "com.googlecode.iterm2", "com.apple.scripteditor2",
+                                               "com.apple.automator", "com.apple.shortcuts", "com.apple.installer",
+                                               "com.apple.automator.runner", "com.apple.applescriptutility"]
+    static let runnerNames: Set<String> = ["terminal", "iterm", "iterm2", "script editor", "automator", "shortcuts", "installer"]
+
+    static func isScriptRunner(_ app: String) -> Bool {
+        var id = OpenFileClassifier.normalizedName(app)
+        if id.hasSuffix(".app") { id.removeLast(4) }
+        return runnerBundleIDs.contains(id) || runnerNames.contains(id) || id.hasPrefix("com.apple.automator.")
+    }
+
+    /// Defence in depth: a code-running name, or a script-running app, needs the user even before
+    /// `run` refuses it.
+    func effect(for input: JSON) -> ToolEffect {
+        let args = ToolArgs(input)
+        let name = (args.string("path") as NSString?)?.lastPathComponent ?? ""
+        if OpenFileClassifier.isCodeRunningName(name) != nil || args.string("app").map(Self.isScriptRunner) == true { return .outward }
+        return effect
+    }
+
     func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput {
         let args = ToolArgs(input)
         guard let raw = args.string("path"), let url = PathGuard(scope: scope.scope).resolve(raw) else {
@@ -72,6 +95,16 @@ struct DocumentsOpenTool: AutopilotTool {
         }
         guard FileManager.default.fileExists(atPath: url.path) else { return ToolResult.fail("NOT_FOUND", "\(ToolText.shortPath(url)) does not exist") }
         if let app = args.string("app"), DeniedApps.isDenied(app) { return ToolResult.fail("DENIED", "\(app) is on the deny list") }
+        // H1: Autopilot never opens a file that can run code, nor any file with an app that runs it.
+        let handOff = "Autopilot never opens this kind of file; open it yourself if you trust it."
+        if let app = args.string("app"), Self.isScriptRunner(app) {
+            return ToolResult.fail("HANDOFF", "\(app) runs the files it opens. \(handOff)")
+        }
+        switch OpenFileClassifier.classify(fileURL: url) {
+        case .document: break
+        case .risky(_, let reason): return ToolResult.fail("HANDOFF", "\(reason) \(handOff)")
+        case .missing: return ToolResult.fail("NOT_FOUND", "\(ToolText.shortPath(url)) does not exist")
+        }
         do {
             try await workspace.openDocument(url, withAppBundleID: args.string("app"))
             return ToolResult.json(["opened": .string(url.path), "activated": false], links: [url.path])

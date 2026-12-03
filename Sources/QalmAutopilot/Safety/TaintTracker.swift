@@ -6,7 +6,12 @@ import QalmCore
 /// appear in untrusted content but not in the user's own words are flagged with their source.
 public struct TaintTracker: Sendable {
     /// What the user said or chose: the instruction, edits, typed answers, named places, contacts.
-    private var trustedText: String
+    private var trustedText: String {
+        didSet { trustedEntities = Set(Self.entities(in: trustedText)) }
+    }
+    /// The entities (addresses, URLs, paths, phones) in `trustedText`, matched exactly (L6): a
+    /// fragment of something the user typed is not the user's words.
+    private var trustedEntities: Set<String> = []
     /// Entity (lowercased) to the first untrusted source it was seen in.
     private var untrustedEntities: [String: String] = [:]
     public private(set) var sources: [String] = []
@@ -15,8 +20,14 @@ public struct TaintTracker: Sendable {
     private var untrustedValues: [String: String] = [:]
     /// Sources of private data the task read (mail, files, calendar ...), in order.
     public private(set) var privateSources: [String] = []
+    /// Secret-looking tokens (letters and digits, 6+ characters) read in untrusted content, to the
+    /// source, so a URL that smuggles one out is caught (§6.7). Capped; private sources get more room.
+    private var untrustedTokens: [String: String] = [:]
 
-    public init(instruction: String) { trustedText = instruction.lowercased() }
+    public init(instruction: String) {
+        trustedText = instruction.lowercased()
+        trustedEntities = Set(Self.entities(in: trustedText))
+    }
 
     /// What a checkpoint keeps (PRD 4.9, 8.5): the trusted text, each untrusted entity with its
     /// source, and the sources, so a resumed task flags the same values.
@@ -27,15 +38,20 @@ public struct TaintTracker: Sendable {
         // Phase 2b; absent in older files.
         public var untrustedValues: [String: String]?
         public var privateSources: [String]?
+        // S0; absent in older files.
+        public var untrustedTokens: [String: String]?
     }
 
     public var saved: Saved {
         Saved(trustedText: trustedText, untrustedEntities: untrustedEntities, sources: sources,
-              untrustedValues: untrustedValues, privateSources: privateSources)
+              untrustedValues: untrustedValues, privateSources: privateSources,
+              untrustedTokens: untrustedTokens)
     }
 
     public init(saved: Saved) {
         trustedText = saved.trustedText
+        trustedEntities = Set(Self.entities(in: saved.trustedText))
+        untrustedTokens = saved.untrustedTokens ?? [:]
         untrustedEntities = saved.untrustedEntities
         sources = saved.sources
         untrustedValues = saved.untrustedValues ?? [:]
@@ -53,6 +69,12 @@ public struct TaintTracker: Sendable {
         if Self.isPrivateSource(source), !privateSources.contains(source) { privateSources.append(source) }
         for entity in Self.entities(in: content) where untrustedEntities[entity] == nil {
             untrustedEntities[entity] = source
+        }
+        let isPrivate = Self.isPrivateSource(source)
+        for token in content.lowercased().split(whereSeparator: { !($0.isASCII && ($0.isLetter || $0.isNumber)) })
+        where token.count >= 6 && token.contains(where: \.isLetter) && token.contains(where: \.isNumber) {
+            guard untrustedTokens.count < (isPrivate ? 3_000 : 1_000) else { break }
+            if untrustedTokens[String(token)] == nil { untrustedTokens[String(token)] = source }
         }
     }
 
@@ -98,6 +120,66 @@ public struct TaintTracker: Sendable {
         return (" " + Self.normalised(trustedText) + " ").contains(" " + n + " ")
     }
 
+    /// True when the user's words hold a host whose registrable domain is `domain` ("open
+    /// docs.example.com/d" holds example.com). An IP address counts only when typed as such.
+    public func isUserDomain(_ domain: String) -> Bool {
+        let d = domain.lowercased()
+        guard !d.isEmpty else { return false }
+        return trustedText.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") })
+            .contains { $0.contains(".") && Domains.registrable(String($0)) == d }
+    }
+
+    /// True when the user typed this host with this port ("192.168.1.5:8080", "http://nas.local:5000/x").
+    public func isUserHostPort(_ host: String, _ port: Int) -> Bool {
+        let want = "\(host.lowercased()):\(port)"
+        return trustedText.split(whereSeparator: { $0.isWhitespace || ",;!?()\"'".contains($0) }).contains { raw in
+            let afterScheme = raw.range(of: "://").map { raw[$0.upperBound...] } ?? raw[...]
+            return afterScheme.split(whereSeparator: { "/?#".contains($0) }).first.map(String.init) == want
+        }
+    }
+
+    /// True when the user typed a public suffix as its own token: ".com", or "co.uk" / ".co.uk" for
+    /// a suffix of more than one label (so a bare label like "amazon" can pin amazon.co.uk).
+    public func isUserSuffix(_ suffix: String) -> Bool {
+        let s = suffix.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !s.isEmpty else { return false }
+        return trustedText.split(whereSeparator: { $0.isWhitespace || ",;:!?()\"'".contains($0) }).contains { raw in
+            var t = Substring(raw)
+            while t.count > 1, t.last == "." { t.removeLast() }
+            return t == "." + s || (s.contains(".") && t == s)
+        }
+    }
+
+    /// The source of a value this task read that `compact` (lowercased letters and digits only)
+    /// carries: a whole tracked entity, token or reader value, or any 6-character run of a token
+    /// or reader value that is not also in the user's words. Nil when none. `runs: false` asks
+    /// only for a whole entity or token (prose a model wrote often shares runs with what it read).
+    public func untrustedValueHit(in compact: String, runs matchRuns: Bool = true) -> String? {
+        func squeeze(_ s: String) -> String { String(s.lowercased().filter { $0.isLetter || $0.isNumber }) }
+        func runs(_ s: String) -> [String] {
+            let c = Array(s)
+            return c.count < 6 ? [] : (0...(c.count - 6)).map { String(c[$0..<($0 + 6)]) }
+        }
+        let haystack = Set(runs(compact))
+        guard !haystack.isEmpty else { return nil }
+        let typed = squeeze(trustedText)
+        let trusted = Set(runs(typed))
+        for (entity, source) in untrustedEntities where !trustedEntities.contains(entity) {
+            // A link counts by what follows its host; the host alone is judged by the domain rule.
+            var rest = entity
+            if let url = URL(string: entity), let host = url.host, let r = entity.range(of: host) { rest = String(entity[r.upperBound...]) }
+            let e = squeeze(rest)
+            if e.count >= 6, compact.contains(e), !typed.contains(e) { return source }
+        }
+        let values = untrustedTokens.map { ($0.key, $0.value) } + (matchRuns ? untrustedValues.map { (squeeze($0.key), $0.value) } : [])
+        for (value, source) in values where value.count >= 6 && !typed.contains(value) {
+            if compact.contains(value) || matchRuns && runs(value).contains(where: { haystack.contains($0) && !trusted.contains($0) }) {
+                return source
+            }
+        }
+        return nil
+    }
+
     // MARK: Argument labels (PRD 8.5)
 
     /// Input keys whose values are references (ids, refs), not content: they carry no label.
@@ -129,14 +211,14 @@ public struct TaintTracker: Sendable {
         let entities = Self.entities(in: text)
         var flagged: Set<TaintLabel> = []
         for e in entities {
-            if let source = untrustedEntities[e], !trustedText.contains(e), !isTrusted(e) {
+            if let source = untrustedEntities[e], !trustedEntities.contains(e), !isTrusted(e) {
                 flagged.insert(TaintLabel(kind: .untrusted, source: source))
             }
         }
         if !flagged.isEmpty { return flagged }
         if isUserText(text) { return [TaintLabel(kind: .user)] }
         if !entities.isEmpty,
-           entities.allSatisfy({ trustedText.contains($0) || isTrusted($0) }),
+           entities.allSatisfy({ trustedEntities.contains($0) || isTrusted($0) }),
            Self.normalised(text) == Self.normalised(entities.joined(separator: " ")) {
             return [TaintLabel(kind: .trusted, source: "contacts")]
         }
@@ -164,7 +246,7 @@ public struct TaintTracker: Sendable {
         var out: [String] = []
         for value in Self.strings(in: input) {
             for entity in Self.entities(in: value) {
-                guard let source = untrustedEntities[entity], !trustedText.contains(entity) else { continue }
+                guard let source = untrustedEntities[entity], !trustedEntities.contains(entity) else { continue }
                 let line = "\(entity) (from \(source))"
                 if !out.contains(line) { out.append(line) }
             }

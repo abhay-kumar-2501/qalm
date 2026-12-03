@@ -106,11 +106,29 @@ extension AutopilotEngine {
             }
         }
 
-        // A URL with a query string, once the task has read untrusted content, could carry that
-        // content off the Mac: it asks (10A.5 "No silent exits").
-        if r.taint.isTainted, effect < .outward, Self.hasURLWithQuery(input) {
-            effect = .outward
+        // §6.7: once the task holds private data or untrusted content, a URL could carry it off
+        // the Mac (10A.5 "No silent exits"). A risky one is outward and always asks, with the full
+        // address; no grant covers it.
+        var urlRisks: [String] = []
+        if r.taint.isTainted || r.taint.hasReadPrivateData {
+            let sites = (plan.commitments?.sites ?? []).union(plan.scope.commitments?.sites ?? []).union(plan.scope.sites)
+            urlRisks = URLRisk.risks(in: input, taint: r.taint, sites: Set(sites.map(Domains.registrable)))
+            if !urlRisks.isEmpty, effect < .outward { effect = .outward }
         }
+        // The same for a file write that replaces a file or carries text the task read: it asks.
+        var writeRisks: [String] = []
+        if call.name == "files_write_text", r.taint.isTainted || r.taint.hasReadPrivateData {
+            let path = (input["path"]?.stringValue).map { ($0 as NSString).expandingTildeInPath }
+            let content = String((input["content"]?.stringValue ?? "").lowercased().filter { $0.isLetter || $0.isNumber })
+            if let source = r.taint.untrustedValueHit(in: content, runs: false) {
+                writeRisks.append("This would write text from \(source) into a file.")
+            } else if r.taint.isTainted, // reading the user's own files alone does not make an edit ask
+                      tool.actionClass(for: input) == .writeOverwrite || path.map(FileManager.default.fileExists(atPath:)) == true {
+                writeRisks.append("This would change an existing file after reading \(r.taint.sources.joined(separator: ", ")).")
+            }
+            if !writeRisks.isEmpty, effect < .outward { effect = .outward }
+        }
+        let alwaysAsks = !urlRisks.isEmpty || !writeRisks.isEmpty
 
         // 2. The action class (PRD 8.2): the tool's own for this input, raised with the effect.
         let declared = engineTool != nil && effect > .read
@@ -150,6 +168,16 @@ extension AutopilotEngine {
         // A prompt hosted by macOS itself is the user's to answer (PRD 8.6).
         if effect > .read, let host = apps.first(where: { Self.systemPromptHosts.contains($0) }) {
             verdict = .handover(HandoffKind.systemDialog.prompt(target: appName(host)))
+            decision.grant = nil
+        }
+        if alwaysAsks {
+            let why = writeRisks.first ?? "This task holds data it read, and this address could carry it off your Mac."
+            switch verdict {
+            case .allow: verdict = .confirm(why)
+            case .confirm(let reason): verdict = .confirm("\(reason) \(why)")
+            default: break
+            }
+            if decision.grant != nil { decision.grantSkipped.append("this step always asks") }
             decision.grant = nil
         }
         // Plan pinning (PRD 8.4): an outward call past the commitments is a widening. It asks
@@ -266,7 +294,8 @@ extension AutopilotEngine {
                     useGrant(r, grant, request: grantRequest, toolName: call.name, describe: describe)
                 }
             case .outOfScope(let reason):
-                let request = AutopilotPendingRequest(reason: .outOfScope, prompt: reason, details: preview,
+                let request = AutopilotPendingRequest(reason: .outOfScope, prompt: reason,
+                                                      details: preview + urlRisks.map { "Full address: \($0)" },
                                                       choices: ["Allow once", "Decline", "Stop"], tainted: r.taint.isTainted,
                                                       flaggedProvenance: r.taint.flagged(in: input), actionClass: actionClass,
                                                       taint: Set(labels.values.flatMap { $0 }))
@@ -288,7 +317,7 @@ extension AutopilotEngine {
                 return .done(await handOff(r, kind: kind, target: apps.first.map(appName), reason: nil, details: [describe],
                                            actionClass: actionClass, prompt: reason))
             case .confirm(let reason):
-                var details = preview + (prep?.details ?? [])
+                var details = preview + (prep?.details ?? []) + urlRisks.map { "Full address: \($0)" }
                 if r.taint.isTainted {
                     details.append("This task has read content from: \(r.taint.sources.joined(separator: ", ")).")
                 }
@@ -299,7 +328,7 @@ extension AutopilotEngine {
                     details.append("Shaped by content from: \(rule.untrustedSources.joined(separator: ", ")).")
                 }
                 // "Always allow…" offers the narrowest grant that would have covered this call.
-                let suggested = GrantSuggester.narrowest(grantRequest, origin: "Confirmation card: \(describe)", now: env.now())
+                let suggested = alwaysAsks ? nil : GrantSuggester.narrowest(grantRequest, origin: "Confirmation card: \(describe)", now: env.now())
                 let request = AutopilotPendingRequest(reason: .confirmation, prompt: "\(describe)? \(reason)",
                                                       details: details, choices: ["Allow", "Decline"],
                                                       tainted: r.taint.isTainted, flaggedProvenance: r.taint.flagged(in: input),
@@ -310,7 +339,7 @@ extension AutopilotEngine {
                 guard Self.isYes(answer, yes: "Allow") else {
                     return .done(.error("The user declined this action."))
                 }
-                if case .grant(let grant) = answer {
+                if case .grant(let grant) = answer, !alwaysAsks {
                     _ = acceptGrant(r, grant, expected: actionClass, describe: describe)
                 }
                 if effect.needsConfirmation {
@@ -529,14 +558,6 @@ extension AutopilotEngine {
         r.snapshot.canUndo = !r.journal.isEmpty
         if !results.isEmpty { r.log.write("step_undo", ["step": .int(Int64(convo.stepID)), "results": .array(results.map { .string($0.text) })]) }
         return results.filter { if case .undone = $0 { true } else { false } }.count
-    }
-
-    static func hasURLWithQuery(_ input: JSON) -> Bool {
-        TaintTracker.strings(in: input).contains { s in
-            guard let url = URL(string: s.trimmingCharacters(in: .whitespaces)), let scheme = url.scheme?.lowercased(),
-                  scheme != "file" else { return false }
-            return !(url.query ?? "").isEmpty
-        }
     }
 
     static func describe(_ verdict: PolicyVerdict) -> String {
