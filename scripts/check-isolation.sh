@@ -142,6 +142,13 @@ run_checks() {
     '(^|[[:space:]])import[[:space:]]+QalmAutopilotTestKit|@_spi\(QalmTestKit\)[[:space:]]+import' \
     outside Sources/QalmAutopilotTestKit Sources/qalm-eval
 
+  # UI redesign render kit (docs/UI-REDESIGN-PRD.md 9.2, 10.2). Sources/QalmRenderKit is test
+  # support only (offscreen renders, simulated glass): no app or feature source may import it, so
+  # no simulation code ships in the app. Test targets under Tests/ import it freely.
+  check "QalmRenderKit imported outside the render kit (test targets only)" \
+    '(^|[[:space:]])import[[:space:]]+QalmRenderKit([^[:alnum:]_]|$)' \
+    outside Sources/QalmRenderKit
+
   rc=0
   if [ -s "$OUT" ]; then
     sort -u "$OUT"
@@ -288,6 +295,12 @@ expect_fail "tools SPI imported by the app" Sources/qalm/Planted.swift '@_spi(Qa
 expect_pass "test kit imported by qalm-eval" Sources/qalm-eval/Planted.swift 'import QalmAutopilotTestKit'
 expect_pass "tools SPI imported by the kit" Sources/QalmAutopilotTestKit/Planted.swift '@_spi(QalmTestKit) import QalmAutopilotTools'
 expect_pass "removeItem allowed in the test kit (temp sandbox)" Sources/QalmAutopilotTestKit/Planted.swift 'try fm.removeItem(at: u)'
+# Render kit
+expect_fail "render kit imported by the app" Sources/qalm/Planted.swift 'import QalmRenderKit'
+expect_fail "render kit imported by QalmCore" Sources/QalmCore/UI/Planted.swift '@testable import QalmRenderKit'
+expect_fail "render kit imported by a feature" Sources/QalmIsland/Planted.swift '@preconcurrency import QalmRenderKit'
+expect_pass "render kit sources may import their own dependencies" Sources/QalmRenderKit/Planted.swift 'import QalmCore'
+expect_pass "a name that only starts with the kit's name" Sources/QalmCore/Planted.swift 'import QalmRenderKitExtras'
 # Comments
 expect_pass "comment //" Sources/QalmCore/Planted.swift '// No CGEventTap and no dlopen here'
 expect_pass "comment ///" Sources/QalmCore/Planted.swift '    /// Never calls CGEventPost'

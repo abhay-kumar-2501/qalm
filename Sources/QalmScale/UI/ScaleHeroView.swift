@@ -54,8 +54,7 @@ struct ScaleHeroView: View {
         let settled = session.reading.isStable || session.held != nil
         return VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                (Text(digits.lead).foregroundStyle(.primary)
-                    + Text(digits.last).foregroundStyle(settled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary)))
+                Text("\(Text(digits.lead).foregroundStyle(.primary))\(Text(digits.last).foregroundStyle(settled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary)))")
                     .font(.system(size: 64, weight: .semibold))
                     .monospacedDigit()
                     .contentTransition(reduceMotion ? .identity : .numericText(value: grams))

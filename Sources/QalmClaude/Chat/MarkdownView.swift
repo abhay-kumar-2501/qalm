@@ -97,7 +97,7 @@ struct StreamingDot: View {
     }
 
     static var text: Text {
-        Text(" ") + Text(Image(systemName: "circle.fill")).font(.system(size: 6)).foregroundColor(.accentColor)
+        Text(" \(Text(Image(systemName: "circle.fill")).font(.system(size: 6)).foregroundColor(.accentColor))")
     }
 }
 
@@ -142,7 +142,7 @@ struct MarkdownBlockView: View {
 
     private func inlineText(_ text: String) -> Text {
         let base = Text(cache.inline(text))
-        return showsDot ? base + StreamingDot.text : base
+        return showsDot ? Text("\(base)\(StreamingDot.text)") : base
     }
 
     static func headingFont(_ level: Int) -> Font {
@@ -177,7 +177,7 @@ struct ListItemRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             marker.frame(minWidth: 14, alignment: .trailing)
-            (showsDot ? Text(text) + StreamingDot.text : Text(text))
+            (showsDot ? Text("\(Text(text))\(StreamingDot.text)") : Text(text))
                 .font(.body)
                 .lineSpacing(3)
                 .textSelection(.enabled)
