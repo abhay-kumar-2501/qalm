@@ -106,11 +106,49 @@ extension AutopilotEngine {
             }
         }
 
-        // A URL with a query string, once the task has read untrusted content, could carry that
-        // content off the Mac: it asks (10A.5 "No silent exits").
-        if r.taint.isTainted, effect < .outward, Self.hasURLWithQuery(input) {
-            effect = .outward
+        // §6.7: once the task holds private data or untrusted content, some steps always ask, with
+        // a plain reason, and no grant covers them (10A.5 "No silent exits"):
+        // - a call that opens or fetches a risky URL (or an outward call carrying one), which could
+        //   carry that data off the Mac; a link inside a note or file body opens nothing;
+        // - a file write that replaces a file or carries text the task read;
+        // - opening a file the task made or changed, or opening one with an app it picked.
+        var urlRisks: [String] = []
+        var askReasons: [String] = []
+        if r.taint.isTainted || r.taint.hasReadPrivateData {
+            let read = r.taint.sources.isEmpty ? "your files" : r.taint.sources.joined(separator: ", ")
+            if Self.opensURLs(call.name) || effect >= .outward {
+                // Only pinned sites: the planner's draft sites are unvetted.
+                let sites = (plan.commitments?.sites ?? []).union(plan.scope.commitments?.sites ?? [])
+                // A document's file path is not an address; any URL in its other arguments still is.
+                var scanned = input
+                if call.name == "documents_open", case .object(var o) = input, o["path"]?.stringValue?.contains("://") == false {
+                    o["path"] = nil
+                    scanned = .object(o)
+                }
+                urlRisks = URLRisk.risks(in: scanned, taint: r.taint, sites: Set(sites.map(Domains.registrable)))
+                if !urlRisks.isEmpty { askReasons.append("This task holds data it read, and this address could carry it off your Mac.") }
+            }
+            if call.name == "files_write_text" {
+                let path = (input["path"]?.stringValue).map { ($0 as NSString).expandingTildeInPath }
+                let content = String((input["content"]?.stringValue ?? "").lowercased().filter { $0.isLetter || $0.isNumber })
+                if let source = r.taint.untrustedValueHit(in: content, runs: false) {
+                    askReasons.append("This would write text from \(source) into a file.")
+                } else if r.taint.isTainted, // files the user named are private, not taint (`isUsersOwnRead`)
+                          tool.actionClass(for: input) == .writeOverwrite || path.map(FileManager.default.fileExists(atPath:)) == true {
+                    askReasons.append("This would change an existing file after reading \(read).")
+                }
+            }
+            if call.name == "documents_open" {
+                if let raw = input["path"]?.stringValue, Self.touchedThisTask(raw, journal: r.journal.entries) {
+                    askReasons.append("This file was made or changed during this task, after it read \(read).")
+                }
+                if let app = input["app"]?.stringValue, !app.isEmpty {
+                    askReasons.append("This would open the file with \(appName(app)), chosen after reading \(read).")
+                }
+            }
+            if !askReasons.isEmpty, effect < .outward { effect = .outward }
         }
+        let alwaysAsks = !askReasons.isEmpty
 
         // 2. The action class (PRD 8.2): the tool's own for this input, raised with the effect.
         let declared = engineTool != nil && effect > .read
@@ -141,6 +179,18 @@ extension AutopilotEngine {
                               grants: env.grants.grants, context: grantContext(r, input: input, rule: rule), ruleOfTwo: rule,
                               appName: appName)
         }
+        /// A step that always asks (above): a confirmation, never a grant.
+        func askIfAlways(_ decision: inout PolicyDecision, _ verdict: inout PolicyVerdict) {
+            guard alwaysAsks else { return }
+            let why = askReasons.joined(separator: " ")
+            switch verdict {
+            case .allow: verdict = .confirm(why)
+            case .confirm(let reason): verdict = .confirm("\(reason) \(why)")
+            default: break
+            }
+            if decision.grant != nil { decision.grantSkipped.append("this step always asks") }
+            decision.grant = nil
+        }
         var decision = decide()
         var verdict = decision.verdict
         if let handover = prep?.handover {
@@ -152,6 +202,7 @@ extension AutopilotEngine {
             verdict = .handover(HandoffKind.systemDialog.prompt(target: appName(host)))
             decision.grant = nil
         }
+        askIfAlways(&decision, &verdict)
         // Plan pinning (PRD 8.4): an outward call past the commitments is a widening. It asks
         // with where each new value came from, and no grant covers it.
         var widenings: [Commitments.Widening] = []
@@ -208,7 +259,7 @@ extension AutopilotEngine {
             let tainted = widenings.contains(where: \.tainted)
             var details = widenings.map(\.text)
             details.append("Exactly what would run:")
-            details += preview
+            details += preview + urlRisks.map { "Full address: \($0)" }
             if r.taint.isTainted { details.append("This task has read content from: \(r.taint.sources.joined(separator: ", ")).") }
             details.append("No grant covers a change of plan.")
             let request = AutopilotPendingRequest(reason: .outOfScope,
@@ -262,11 +313,13 @@ extension AutopilotEngine {
                 r.log.write("app_access", ["app": .string(app), "level": .string(level.rawValue)])
                 decision = decide()
                 verdict = decision.verdict
+                askIfAlways(&decision, &verdict)
                 if let grant = decision.grant {
                     useGrant(r, grant, request: grantRequest, toolName: call.name, describe: describe)
                 }
             case .outOfScope(let reason):
-                let request = AutopilotPendingRequest(reason: .outOfScope, prompt: reason, details: preview,
+                let request = AutopilotPendingRequest(reason: .outOfScope, prompt: reason,
+                                                      details: preview + urlRisks.map { "Full address: \($0)" },
                                                       choices: ["Allow once", "Decline", "Stop"], tainted: r.taint.isTainted,
                                                       flaggedProvenance: r.taint.flagged(in: input), actionClass: actionClass,
                                                       taint: Set(labels.values.flatMap { $0 }))
@@ -288,7 +341,7 @@ extension AutopilotEngine {
                 return .done(await handOff(r, kind: kind, target: apps.first.map(appName), reason: nil, details: [describe],
                                            actionClass: actionClass, prompt: reason))
             case .confirm(let reason):
-                var details = preview + (prep?.details ?? [])
+                var details = preview + (prep?.details ?? []) + urlRisks.map { "Full address: \($0)" }
                 if r.taint.isTainted {
                     details.append("This task has read content from: \(r.taint.sources.joined(separator: ", ")).")
                 }
@@ -299,7 +352,7 @@ extension AutopilotEngine {
                     details.append("Shaped by content from: \(rule.untrustedSources.joined(separator: ", ")).")
                 }
                 // "Always allow…" offers the narrowest grant that would have covered this call.
-                let suggested = GrantSuggester.narrowest(grantRequest, origin: "Confirmation card: \(describe)", now: env.now())
+                let suggested = alwaysAsks ? nil : GrantSuggester.narrowest(grantRequest, origin: "Confirmation card: \(describe)", now: env.now())
                 let request = AutopilotPendingRequest(reason: .confirmation, prompt: "\(describe)? \(reason)",
                                                       details: details, choices: ["Allow", "Decline"],
                                                       tainted: r.taint.isTainted, flaggedProvenance: r.taint.flagged(in: input),
@@ -310,7 +363,7 @@ extension AutopilotEngine {
                 guard Self.isYes(answer, yes: "Allow") else {
                     return .done(.error("The user declined this action."))
                 }
-                if case .grant(let grant) = answer {
+                if case .grant(let grant) = answer, !alwaysAsks {
                     _ = acceptGrant(r, grant, expected: actionClass, describe: describe)
                 }
                 if effect.needsConfirmation {
@@ -388,7 +441,7 @@ extension AutopilotEngine {
                                     "after_stop": .bool(r.stopped), "step": .int(Int64(convo.stepID))])
         if let image = result.image {
             let file = r.log.saveScreenshot(image, index: r.toolState.screenshotCount)
-            r.log.write("screenshot", ["file": .string(file)])
+            r.log.write("screenshot", file.map { ["file": JSON.string($0)] } ?? ["file": .null, "screenshot": "notSaved"])
         }
         r.snapshot.canUndo = !r.journal.isEmpty
         if r.stopped { return .halt }
@@ -401,12 +454,15 @@ extension AutopilotEngine {
         var text = output.content
         if output.untrusted {
             let source = output.source ?? call.name
-            r.taint.recordUntrusted(output.content, source: source)
+            // A file the user named is their private data, not untrusted content (it never taints).
+            let ownFile = isUsersOwnRead(call.name, ready.input, r)
+            if ownFile { r.taint.recordPrivate(output.content, source: source) }
+            else { r.taint.recordUntrusted(output.content, source: source) }
             checkpoint(r)                        // per-value taint is never lost to a crash
             text = JSON.object(["untrusted": true, "source": .string(source), "content": .string(output.content)]).encodedString
             let confirmedBefore = r.injectionConfirmed
             guard await scanForInjection(r, content: output.content, source: source) else { return .halt }
-            if !output.isError, let read = await quarantine(r, toolName: call.name, content: output.content, source: source,
+            if !ownFile, !output.isError, let read = await quarantine(r, toolName: call.name, content: output.content, source: source,
                                                             produces: r.planned[convo.index].produces) {
                 if r.stopped { return .halt }
                 checkpoint(r)
@@ -531,11 +587,57 @@ extension AutopilotEngine {
         return results.filter { if case .undone = $0 { true } else { false } }.count
     }
 
-    static func hasURLWithQuery(_ input: JSON) -> Bool {
-        TaintTracker.strings(in: input).contains { s in
-            guard let url = URL(string: s.trimmingCharacters(in: .whitespaces)), let scheme = url.scheme?.lowercased(),
-                  scheme != "file" else { return false }
-            return !(url.query ?? "").isEmpty
+    /// True when a read is of the user's own data: `files_read_text` of a file the user named (or
+    /// one in a folder they named), inside the scope. Untrusted whatever the user said: anything in
+    /// Downloads (resolved, any case), a file with a quarantine or "where from" mark (downloads,
+    /// mail attachments), one inside a git working copy (someone else's text), and every folder
+    /// listing (file names can be chosen by whoever sent the file). Files from mail or the web,
+    /// and files found by searching elsewhere, stay untrusted too.
+    func isUsersOwnRead(_ toolName: String, _ input: JSON, _ r: TaskRecord) -> Bool {
+        guard toolName == "files_read_text", let raw = input["path"]?.stringValue, let scope = r.plan?.scope else { return false }
+        let url = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).standardizedFileURL
+        guard scope.allows(url) else { return false }
+        if Self.isInDownloads(url) { return false }
+        for mark in ["com.apple.quarantine", "com.apple.metadata:kMDItemWhereFroms"]
+        where getxattr(url.path, mark, nil, 0, 0, 0) >= 0 { return false }
+        let roots = scope.allowedRoots.map { $0.standardizedFileURL.resolvingSymlinksInPath().path.lowercased() }
+        var folder = url.resolvingSymlinksInPath().deletingLastPathComponent()
+        for _ in 0..<32 {                                  // up to the scope root, bounded
+            if FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path) { return false }
+            let path = folder.path.lowercased()
+            if roots.contains(path) || path == "/" { break }
+            folder.deleteLastPathComponent()
+        }
+        return r.taint.isUserNamedPath(url, roots: scope.allowedRoots)
+    }
+
+    /// True when `url` (symlinks resolved, any case) is the Downloads folder or inside it.
+    static func isInDownloads(_ url: URL,
+                              downloads: [URL] = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)) -> Bool {
+        let resolved = url.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+        return downloads.contains { folder in
+            let d = folder.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+            return resolved == d || resolved.hasPrefix(d + "/")
+        }
+    }
+
+    /// Tools that open or fetch what a URL names.
+    static func opensURLs(_ toolName: String) -> Bool {
+        toolName == "urls_open" || toolName == "documents_open" || toolName.hasPrefix("safari_")
+    }
+
+    /// True when `path` is (or is inside) a file this task created, downloaded, changed, moved or
+    /// renamed, by its undo journal.
+    static func touchedThisTask(_ path: String, journal: [UndoEntry]) -> Bool {
+        func norm(_ url: URL) -> String { url.standardizedFileURL.resolvingSymlinksInPath().path }
+        let p = norm(URL(fileURLWithPath: (path as NSString).expandingTildeInPath))
+        return journal.contains { entry in
+            let touched: URL? = switch entry {
+            case .created(let u), .downloaded(let u), .modifiedFile(let u, _), .moved(_, let u), .renamed(_, let u): u
+            default: nil
+            }
+            guard let t = touched.map(norm) else { return false }
+            return p == t || p.hasPrefix(t + "/")
         }
     }
 
