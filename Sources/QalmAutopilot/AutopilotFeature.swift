@@ -35,7 +35,8 @@ import SwiftUI
             undoPerformer: FileUndoPerformer(other: EventKitUndoPerformer()),
             lifecycle: LiveLifecycle(),
             log: context.log,
-            grants: GrantStore(fileURL: GrantStore.url(in: context.settingsDirectory))))
+            grants: GrantStore(fileURL: GrantStore.url(in: context.settingsDirectory)),
+            governor: Governor(power: context.power)))
         self.engine = engine
         context.autopilot = engine
         // A task that was running when qalm last quit or crashed is marked interrupted and offers

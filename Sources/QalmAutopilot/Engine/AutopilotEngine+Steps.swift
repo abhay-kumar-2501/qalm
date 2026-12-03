@@ -76,6 +76,7 @@ extension AutopilotEngine {
         while true {
             await holdIfPaused(r)
             if r.stopped || r.state.isFinished { return .halt }
+            if let end = await applySteer(r, convo) { return end }
             guard await checkBudgets(r), await checkBurn(r) else { return .halt }
             if r.stopped { return .halt }
 

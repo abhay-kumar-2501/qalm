@@ -55,6 +55,12 @@ extension AutopilotEngine {
         case .ready(let ready):
             // PRD 4.9: the write-ahead record of the changing call in flight.
             let changing = ready.effect >= .localReversible
+            let leased: Set<ResourceKey>
+            switch await takeCallLeases(r, ready) {
+            case .halt: return .halt
+            case .notRun(let text): return .error(text)
+            case .held(let keys): leased = keys
+            }
             if changing, !ready.simulate { writeIntent(r, convo, ready) }
             let started = env.now()
             var result = await executeCall(ready, r)
@@ -69,6 +75,7 @@ extension AutopilotEngine {
                 attempt += 1
                 result = await executeCall(ready, r)
             }
+            releaseLeases(r, keys: leased)
             let outcome = await completeCall(ready, result, ms: env.now().timeIntervalSince(started) * 1000, convo, r)
             // Cleared once its post-condition was checked; a halt (Stop, quit) leaves it for resume.
             if changing, case .result = outcome { clearIntent(r) }
@@ -332,7 +339,7 @@ extension AutopilotEngine {
         if engineTool?.actsOnApp == true, let app = prep?.app {
             guard await courtesyWait(r, app: app) else { return .done(.halt) }
         }
-        await holdIfPaused(r)
+        if await holdIfPaused(r) { return .done(r.stopped ? .halt : .error("Not run: the task was paused. Re-read before acting, then call again.")) }
         if r.stopped { return .done(.halt) }
 
         let note: String? = decision.grant.map { "under your grant \u{2018}\($0.summary(appName: appName))\u{2019}" }
@@ -571,6 +578,9 @@ extension AutopilotEngine {
     /// the task ended.
     private func courtesyWait(_ r: TaskRecord, app: String) async -> Bool {
         var waited: TimeInterval = 0
+        let held = env.frontmostApp() == app
+        if held { r.snapshot.holdDetail = appName(app); setState(r, .waiting(.courtesy)) }
+        defer { if held, !r.stopped, case .waiting = r.state { r.snapshot.holdDetail = nil; setActive(r) } }
         while env.frontmostApp() == app {
             if r.stopped { return false }
             if waited >= env.courtesyTimeout {
