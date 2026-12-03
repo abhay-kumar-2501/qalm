@@ -197,7 +197,7 @@ import QalmCore
             return .content(text)
         }
         // An image, with its caption kept as text for apps that only take text.
-        if let text, text.kind == .text {
+        if let text, text.kind == .text, text.data.count <= Self.remainingBudget(extras) {
             extras.append(PasteboardRepresentation(type: PasteboardTypes.string, data: text.data))
         }
         if imageType == PasteboardTypes.png, let png = pasteboard.data(for: PasteboardTypes.png),
@@ -234,6 +234,7 @@ import QalmCore
     /// Text-only part of `readRaw`: rich text, then plain string.
     private func readText(types: [String]) -> CapturedContent? {
         if types.contains(PasteboardTypes.rtf), let rtf = pasteboard.data(for: PasteboardTypes.rtf) {
+            guard rtf.count <= ClipboardLimits.maxTextBytes else { return nil }   // before any parse on main
             let plain = pasteboard.string() ?? Self.plainText(fromRTF: rtf) ?? ""
             if rtf.count <= ClipboardLimits.maxTextBytes, plain.utf8.count <= ClipboardLimits.maxTextBytes,
                !plain.allSatisfy(\.isWhitespace) {
@@ -267,10 +268,6 @@ enum ClipboardExtras {
     static let html = "public.html"
     /// Formatting other apps read back. Not PDF (large, and not text the secret scan can read).
     static let formatTypes: [String] = [html, "com.apple.flat-rtfd", "com.apple.webarchive"]
-
-    static func isWorthKeeping(_ type: String) -> Bool {
-        formatTypes.contains(type) || type == PasteboardTypes.png || type == PasteboardTypes.tiff
-    }
 
     /// At most one image: PNG, else TIFF.
     static func imageType(in types: [String]) -> String? {

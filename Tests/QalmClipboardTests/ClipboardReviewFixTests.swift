@@ -156,3 +156,67 @@ import Testing
         #expect(ClipboardExtras.isImageCaption(text("https://example.com/cat.png"), html: nil))
     }
 }
+
+// MARK: Raw RTF is always scanned (security re-verification)
+
+@MainActor struct ClipboardRawRTFScanTests {
+    /// Mail, Pages and TextEdit links: the parsed text is "link", the token sits in the field URL.
+    static var hyperlinkRTF: String {
+        "{\\rtf1\\ansi {\\field{\\*\\fldinst HYPERLINK \"https://x.test/?t=\(githubToken)\"}{\\fldrslt link}}}"
+    }
+    /// Hidden text (`\v`) is dropped by the parse but stays in the bytes.
+    static var hiddenRTF: String { "{\\rtf1\\ansi visible {\\v \(githubToken)} words}" }
+
+    @Test func aTokenOnlyInTheRawRTFIsCaught() {
+        for rtf in [Self.hyperlinkRTF, Self.hiddenRTF] {
+            let parsed = NSAttributedString(rtf: data(rtf), documentAttributes: nil)?.string ?? ""
+            if rtf == Self.hyperlinkRTF { #expect(!parsed.contains(githubToken)) }   // the parse hides the URL
+            let rich = CapturedContent(kind: .richText, data: data(rtf), plain: parsed, preview: parsed.clipboardPreview, detail: nil)
+            #expect(RawCapture.content(rich).prepare() == nil)
+            #expect(ClipboardFilter.looksSecret(rich))
+        }
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        for rtf in [Self.hyperlinkRTF, Self.hiddenRTF] {
+            rig.pasteboard.copyTypes([(PasteboardTypes.rtf, data(rtf)), (PasteboardTypes.string, data("link"))])
+            rig.monitor.tick()
+        }
+        #expect(rig.store.items.isEmpty)
+        rig.store.flushPendingIndexWrite()
+        #expect(!diskText(rig.directory).contains(githubToken))
+    }
+
+    @Test func oversizeRTFIsRefusedBeforeParsing() {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        rig.pasteboard.copyTypes([(PasteboardTypes.rtf, Data(repeating: 0x41, count: ClipboardLimits.maxTextBytes + 1))])
+        rig.monitor.tick()
+        #expect(rig.store.items.isEmpty)
+    }
+
+    /// The version-bump rescan reads both blobs of a rich-text item, raw RTF included.
+    @Test func rescanReadsTheRawRTFBlob() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let id = UUID()
+        try data(Self.hyperlinkRTF).write(to: directory.appendingPathComponent("\(id.uuidString).bin"))
+        try data("link").write(to: directory.appendingPathComponent("\(id.uuidString).txt"))
+        try data("{\"items\":[{\"blob\":\"\(id.uuidString).bin\",\"plainBlob\":\"\(id.uuidString).txt\","
+                 + "\"byteSize\":10,\"date\":786000000,\"hash\":\"abc\",\"id\":\"\(id.uuidString)\",\"isPinned\":false,"
+                 + "\"kind\":\"richText\",\"preview\":\"link\"}],\"version\":3,\"detectorVersion\":\(SecretDetector.version - 1)}")
+            .write(to: directory.appendingPathComponent("index.json"))
+        let store = ClipboardStore(directory: directory)
+        store.load()
+        #expect(store.items.isEmpty)
+        #expect(!diskText(directory).contains(githubToken))
+    }
+
+    /// Malformed UTF-16 (a lone surrogate) is decoded lossily and still scanned.
+    @Test func malformedUTF16IsStillScanned() throws {
+        var bytes = Data([0xFF, 0xFE, 0x00, 0xD8])   // BOM, then a lone high surrogate
+        bytes += try #require("<p>\(githubToken)</p>".data(using: .utf16LittleEndian))
+        #expect(ClipboardFilter.extraLooksSecret(PasteboardRepresentation(type: html, data: bytes)))
+        #expect(ClipboardFilter.lossyUTF16(Data([0x41, 0x00, 0x42, 0x00]), littleEndian: true) == "AB")
+    }
+}

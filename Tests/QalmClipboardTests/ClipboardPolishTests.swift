@@ -200,19 +200,10 @@ struct ClipboardQueryKeyTests {
     }
 
     @Test func typeFilter() {
-        #expect(ClipboardExtras.isWorthKeeping(html))
-        #expect(ClipboardExtras.isWorthKeeping("public.png"))
-        #expect(ClipboardExtras.isWorthKeeping("com.apple.flat-rtfd"))
-        #expect(ClipboardExtras.isWorthKeeping("com.apple.webarchive"))
-        #expect(!ClipboardExtras.isWorthKeeping(pdf))
-        #expect(!ClipboardExtras.isWorthKeeping("public.url"))
-        #expect(!ClipboardExtras.isWorthKeeping("public.jpeg"))
+        #expect(ClipboardExtras.formatTypes == [html, "com.apple.flat-rtfd", "com.apple.webarchive"])
         #expect(ClipboardExtras.imageType(in: ["public.tiff", "public.png"]) == "public.png")
-        #expect(!ClipboardExtras.isWorthKeeping("public.utf8-plain-text"))
-        #expect(!ClipboardExtras.isWorthKeeping("public.file-url"))
-        #expect(!ClipboardExtras.isWorthKeeping("org.chromium.web-custom-data"))
-        #expect(!ClipboardExtras.isWorthKeeping("dyn.ah62d4rv4gu8y"))
-        #expect(!ClipboardExtras.isWorthKeeping("org.nspasteboard.ConcealedType"))
+        #expect(ClipboardExtras.imageType(in: ["public.tiff"]) == "public.tiff")
+        #expect(ClipboardExtras.imageType(in: ["public.jpeg", pdf]) == nil)
     }
 
     /// The real `NSPasteboard` writer, on a private pasteboard (never the user's).
