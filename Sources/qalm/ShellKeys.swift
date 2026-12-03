@@ -41,7 +41,7 @@ extension FeatureID {
         case .control: "slider.horizontal.3"
         case .time: "timer"
         case .autopilot: "airplane"
-        case .automations: "bolt.horizontal"
+        case .automations: "arrow.triangle.branch"
         case .sensors: "sensor"
         }
     }
