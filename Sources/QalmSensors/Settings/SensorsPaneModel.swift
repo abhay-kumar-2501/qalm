@@ -46,7 +46,7 @@ import QalmCore
             tokens.append(settings.observe(key) { [weak self] _ in self?.refresh() })
         }
         // A grant made in System Settings shows up when the user comes back; no polling.
-        activeToken = NotificationCenter.default.observeOnMain(NSApplication.didBecomeActiveNotification) { [weak self] in
+        activeToken = NotificationObserving.onMain(NSApplication.didBecomeActiveNotification) { [weak self] in
             self?.refresh()
         }
         refresh()

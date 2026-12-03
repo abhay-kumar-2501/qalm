@@ -1,13 +1,13 @@
 import Foundation
 
-public extension NotificationCenter {
+public enum NotificationObserving {
     /// Runs `handler` on the main actor each time `name` is posted, until the token is cancelled or released.
-    @MainActor func observeOnMain(_ name: Notification.Name,
-                                  _ handler: @escaping @MainActor () -> Void) -> ObservationToken {
-        nonisolated(unsafe) let observer = addObserver(forName: name, object: nil, queue: .main) { _ in
+    @MainActor public static func onMain(_ center: NotificationCenter = .default, _ name: Notification.Name,
+                                         _ handler: @escaping @MainActor () -> Void) -> ObservationToken {
+        let observer = center.addObserver(forName: name, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { handler() }
         }
-        nonisolated(unsafe) let center = self
-        return ObservationToken { center.removeObserver(observer) }
+        nonisolated(unsafe) let box = observer
+        return ObservationToken { center.removeObserver(box) }
     }
 }
