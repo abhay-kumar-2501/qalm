@@ -22,6 +22,38 @@ import Testing
         #expect(key(KeyCode.returnKey, CommandBarKeyState(fieldEmpty: false)) == .runPrimary)
     }
 
+    @Test func theBarsCommandKeysAreHandledByThePanelBeforeTheMenu() throws {
+        let panel = CommandBarPanel()
+        var handled: [CommandBarKeyAction] = []
+        let state = CommandBarKeyState(fieldEmpty: false)
+        panel.keyHandler = { event in
+            let action = CommandBarKeyMap.action(keyCode: event.keyCode, modifiers: event.modifierFlags,
+                                                 characters: event.characters, state: state)
+            guard action != .passThrough else { return false }
+            handled.append(action)
+            return true
+        }
+        func press(_ code: UInt32, _ chars: String) throws -> Bool {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                      timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                                      characters: chars, charactersIgnoringModifiers: chars,
+                                                      isARepeat: false, keyCode: UInt16(code)))
+            return panel.performKeyEquivalent(with: event)
+        }
+        #expect(try press(KeyCode.k, "k"))
+        #expect(try press(UInt32(CommandBarKeyMap.digitKeyCodes[0]), "1"))
+        #expect(try press(KeyCode.y, "y"))
+        #expect(try press(KeyCode.returnKey, "\r"))
+        #expect(try press(KeyCode.c, "c"))          // nothing selected: copy the selected row
+        #expect(handled == [.toggleActionPanel, .runVisible(0), .toggleDetail, .runSecondary, .copySelection])
+        // Text editing is left to the menu and the field editor.
+        #expect(try !press(KeyCode.v, "v"))
+        #expect(try !press(KeyCode.a, "a"))
+        #expect(try !press(KeyCode.z, "z"))
+        #expect(handled.count == 5)
+        panel.close()
+    }
+
     @Test func markedTextInTheFieldEditorCountsAsComposing() {
         let editor = NSTextView()
         #expect(!CommandBarPanel.isComposing(editor))

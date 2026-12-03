@@ -32,6 +32,18 @@ import AppKit
         super.sendEvent(event)
     }
 
+    /// AppKit offers ⌘-keys to the main menu (Edit, Window…) before `sendEvent` sees them as a
+    /// keyDown. The bar's own ⌘-keys (⌘1…⌘9, ⌘K, ⌘Y, ⌘↩, ⌘⌫, ⌘C with nothing selected) go
+    /// through its key map first; text editing (⌘C with a selection, ⌘V, ⌘X, ⌘A, ⌘Z) is not
+    /// claimed by the key map and falls through to the menu and the field editor as usual.
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, event.modifierFlags.contains(.command), let keyHandler,
+           !Self.isComposing(firstResponder), keyHandler(event) {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     /// True while the responder (the field editor) holds marked text from an input method.
     static func isComposing(_ responder: NSResponder?) -> Bool {
         (responder as? NSTextInputClient)?.hasMarkedText() ?? false
