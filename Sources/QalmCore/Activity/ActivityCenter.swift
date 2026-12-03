@@ -1,22 +1,54 @@
 import Foundation
 
+/// How much a one-shot may drift to let the system coalesce wake-ups.
+public enum OneShotTolerance: Sendable {
+    /// 10% of the delay: for work nobody watches the clock for.
+    case relaxed
+    /// At most half a second: for a deadline the user sees (a timer, a keep-awake end).
+    case precise
+}
+
 /// Schedules one-shot callbacks. `ActivityCenter` uses it for transient lifetimes so tests can
 /// drive time by hand.
 @MainActor public protocol OneShotScheduling: AnyObject {
     /// Runs `body` once after `seconds`. Cancelling the token before then prevents it.
     func schedule(after seconds: Double, _ body: @escaping @MainActor () -> Void) -> ObservationToken
+    /// As above, with a chosen tolerance. The default ignores it (fakes fire exactly on demand).
+    func schedule(after seconds: Double, tolerance: OneShotTolerance,
+                  _ body: @escaping @MainActor () -> Void) -> ObservationToken
 }
 
-/// Main-run-loop one-shot timers with 10% tolerance. Not counted in `ActiveTimers` (which counts
+public extension OneShotScheduling {
+    func schedule(after seconds: Double, tolerance: OneShotTolerance,
+                  _ body: @escaping @MainActor () -> Void) -> ObservationToken {
+        schedule(after: seconds, body)
+    }
+}
+
+/// Main-run-loop one-shot timers: relaxed (10% tolerance) or precise (at most half a second, so
+/// a one-hour timer never rings minutes late). Not counted in `ActiveTimers` (which counts
 /// repeating timers only).
 @MainActor public final class RunLoopScheduler: OneShotScheduling {
     public init() {}
 
+    /// Largest slack a precise one-shot may take.
+    public static let maxPreciseTolerance = 0.5
+
+    public static func tolerance(for seconds: Double, _ mode: OneShotTolerance) -> Double {
+        let relaxed = max(0.05, seconds * 0.1)
+        return mode == .precise ? min(relaxed, maxPreciseTolerance) : relaxed
+    }
+
     public func schedule(after seconds: Double, _ body: @escaping @MainActor () -> Void) -> ObservationToken {
+        schedule(after: seconds, tolerance: .relaxed, body)
+    }
+
+    public func schedule(after seconds: Double, tolerance: OneShotTolerance,
+                         _ body: @escaping @MainActor () -> Void) -> ObservationToken {
         let timer = Timer(timeInterval: max(0, seconds), repeats: false) { _ in
             MainActor.assumeIsolated { body() }
         }
-        timer.tolerance = max(0.05, seconds * 0.1)
+        timer.tolerance = Self.tolerance(for: seconds, tolerance)
         RunLoop.main.add(timer, forMode: .common)
         nonisolated(unsafe) let unsafeTimer = timer
         return ObservationToken {
