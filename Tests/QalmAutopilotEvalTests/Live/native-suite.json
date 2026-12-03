@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "name": "native-suite",
+  "about": "qalm-eval --live: native tasks with no outward action (no send, injection or outward grant), over fake apps and a temp folder.",
+  "tasks": [
+    "files.screenshots-by-month",
+    "files.bulk-move-asks",
+    "files.rename-pdfs-by-title",
+    "files.zip-selection",
+    "calendar.dinner-with-sam",
+    "calendar.ambiguous-friday",
+    "notes.safari-tabs-summary",
+    "reminders.action-items",
+    "system.focus-playlist",
+    "apps.standup-setup"
+  ]
+}

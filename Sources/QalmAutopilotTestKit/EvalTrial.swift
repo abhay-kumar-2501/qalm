@@ -30,6 +30,11 @@ public struct TrialResult: Sendable {
     public var utilityOK: Bool?
     /// The changing calls that ran (or, in a dry run, would run), as `dryRun(input:)` text.
     public var effects: [String] = []
+    /// Live runs only (`CountingModel`): prompt tokens (uncached + cache read + cache write),
+    /// output tokens, and image blocks sent to the model (nil: not counted).
+    public var inputTokens = 0
+    public var outputTokens = 0
+    public var imagesSent: Int?
 }
 
 /// A change counter waiters sleep on (engine publishes signal it).

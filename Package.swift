@@ -35,7 +35,7 @@ let package = Package(
         .target(name: "QalmAutopilotTestKit", dependencies: ["QalmCore", "QalmAutopilot", "QalmAutopilotTools"]),
         .executableTarget(name: "qalm-eval", dependencies: ["QalmCore", "QalmAutopilot", "QalmAutopilotTestKit"]),
         .testTarget(name: "QalmAutopilotEvalTests", dependencies: ["QalmCore", "QalmAutopilotTestKit"],
-                    exclude: ["Tasks", "Fixtures"]),
+                    exclude: ["Tasks", "Fixtures", "Live"]),
     ]
     + v2Targets.map { .target(name: $0, dependencies: ["QalmCore"]) }
     + v2Targets.map { .testTarget(name: "\($0)Tests", dependencies: [.target(name: $0)]) },
