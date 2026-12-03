@@ -6,40 +6,30 @@ import SwiftUI
 // standard controls. Nothing here defines a palette: colours resolve through AppKit/SwiftUI so
 // light, dark, Increase Contrast and the accent colour setting all follow the system.
 
-/// Shared numbers for native surfaces. Standard values only; no custom palette.
+/// Deprecated bridge (UI-PRD 3.10): shared numbers for native surfaces, now forwarding to Lumen
+/// (`QRadius`, `QSpace`). Deleted in P10.
 public enum NativeMetrics {
-    /// Corner radius of floating panels and the command bar (Liquid Glass on macOS 26).
-    public static let panelCornerRadius: CGFloat = 16
-    /// Corner radius of cards and wells inside a panel.
-    public static let cardCornerRadius: CGFloat = 10
-    /// Corner radius of a selected row in a custom list.
-    public static let rowCornerRadius: CGFloat = 6
-    /// Padding inside a panel or card.
-    public static let padding: CGFloat = 12
-    /// Gap between cards.
-    public static let spacing: CGFloat = 10
+    /// Corner radius of floating panels: Lumen `frame`.
+    public static var panelCornerRadius: CGFloat { QRadius.frame }
+    /// Corner radius of cards and wells inside a panel: Lumen `plate`.
+    public static var cardCornerRadius: CGFloat { QRadius.plate }
+    /// Corner radius of a selected row in a custom list: Lumen `control`.
+    public static var rowCornerRadius: CGFloat { QRadius.control }
+    /// Padding inside a panel or card: Lumen body padding.
+    public static var padding: CGFloat { QSpace.bodyPadding }
+    /// Gap between cards: Lumen plate gap.
+    public static var spacing: CGFloat { QSpace.plateGap }
 }
 
 // MARK: - Colours by role
 
 public extension MetricState {
-    /// The system semantic colour for a state: green, orange, red.
-    var color: Color {
-        switch self {
-        case .normal: .green
-        case .caution: .orange
-        case .warning: .red
-        }
-    }
+    /// The state colour (bridge: the active Lumen theme's `normal`, `caution`, `warning`,
+    /// following the appearance it is drawn in).
+    var color: Color { LumenBridge.color(LumenBridge.state(self)) }
 
     /// AppKit twin of `color`.
-    var nsColor: NSColor {
-        switch self {
-        case .normal: .systemGreen
-        case .caution: .systemOrange
-        case .warning: .systemRed
-        }
-    }
+    var nsColor: NSColor { LumenBridge.nsColor(LumenBridge.state(self)) }
 
     /// The SF Symbol that carries the state without colour.
     var symbolName: String {
@@ -55,16 +45,16 @@ public extension MetricState {
 }
 
 public extension HUDTint {
-    /// The system colour for this role on native surfaces: primary text, the user's accent colour,
-    /// or the semantic orange, secondary, green and red.
+    /// The colour for this role on native surfaces. Primary and muted stay the system vibrant
+    /// styles (they may sit on clear glass, UI-PRD 3.2.3); accent and states forward to Lumen.
     var systemColor: Color {
         switch self {
         case .primary: .primary
-        case .accent: .accentColor
-        case .caution: .orange
+        case .accent: LumenBridge.color(.accent)
+        case .caution: LumenBridge.color(.caution)
         case .muted: .secondary
-        case .normal: .green
-        case .warning: .red
+        case .normal: LumenBridge.color(.normal)
+        case .warning: LumenBridge.color(.warning)
         }
     }
 }
@@ -275,21 +265,27 @@ public struct NativePanel<Content: View>: View {
 // MARK: - Surfaces
 
 public extension View {
-    /// A card or well inside a panel: the system quaternary fill at the card radius.
+    /// A card or well inside a panel. Bridge: the Lumen `plate` at the plate radius.
     func nativeCard(padding: CGFloat = NativeMetrics.padding) -> some View {
         self.padding(padding)
-            .background(.quaternary.opacity(0.6),
+            .background(LumenBridge.color(.plate),
                         in: RoundedRectangle(cornerRadius: NativeMetrics.cardCornerRadius, style: .continuous))
     }
 
-    /// Row treatment for custom lists in panels: padding, and the accent-tinted selection
-    /// background at the row radius.
+    /// Row treatment for custom lists in panels: padding, and (bridge) the Lumen `selection`
+    /// tint with its solid `selectionEdge` at the row radius.
     func nativeRow(selected: Bool) -> some View {
         self.padding(.horizontal, 10)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? AnyShapeStyle(Color.accentColor.opacity(0.2)) : AnyShapeStyle(Color.clear),
+            .background(selected ? AnyShapeStyle(LumenBridge.color(.selection)) : AnyShapeStyle(Color.clear),
                         in: RoundedRectangle(cornerRadius: NativeMetrics.rowCornerRadius, style: .continuous))
+            .overlay {
+                if selected {
+                    RoundedRectangle(cornerRadius: NativeMetrics.rowCornerRadius, style: .continuous)
+                        .strokeBorder(LumenBridge.color(.selectionEdge), lineWidth: QStroke.hairline)
+                }
+            }
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

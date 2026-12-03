@@ -20,7 +20,8 @@ import Testing
 
     @Test func islandLabelsAreDrawnLowercaseAndNativeBadgesKeepSentenceCase() {
         #expect(HUDFormat.label("MIC LIVE") == "mic live")
-        #expect(HUDFont.labelCase == .lowercase)
+        // Lumen bridge: labels are drawn as written (UI-PRD 3.3); `labelCase` forwards to nil.
+        #expect(HUDFont.labelCase == nil)
         #expect(StatusBadge("Mic live", state: .caution).spokenText == "Mic live, Caution")
     }
 

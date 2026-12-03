@@ -17,6 +17,25 @@ import Testing
         }
     }
 
+    /// The same rule for the bridge of every built-in Lumen theme, not only the active one.
+    @Test func everyBridgedThemeMeetsAA() {
+        for theme in ThemeRegistry.builtIn {
+            let hud = HUDTheme.lumen(theme)
+            for (dark, q) in [(false, hud.palette), (true, hud.darkPalette)] {
+                var surfaces = [q.canvas, q.panel, q.raised, q.inset]
+                if dark { surfaces.append(q.void) }
+                let texts = [q.textPrimary, q.textSecondary, q.textTertiary, q.accent, q.dusk, q.caution,
+                             q.muted, q.normal, q.warning, q.hcLine, q.hcTextSecondary]
+                for s in surfaces {
+                    for t in texts {
+                        #expect(HUDHex.contrast(t, s) >= 4.5, "\(theme.id) \(dark) \(QHex.string(t)) on \(QHex.string(s))")
+                    }
+                    if s != q.void { #expect(HUDHex.contrast(q.brand, s) >= 3, "\(theme.id) brand") }
+                }
+            }
+        }
+    }
+
     /// `brand` (sage) is for the mark and large fills, never text: 3:1 is enough.
     @Test func brandMeetsGraphicContrast() {
         for dark in [false, true] {
@@ -33,21 +52,21 @@ import Testing
         #expect(HUDHex.contrast(dark.canvas, dark.accent) >= 4.5)
     }
 
-    @Test func publishedRatios() {
-        func r(_ a: UInt32, _ b: UInt32) -> Double { (HUDHex.contrast(a, b) * 100).rounded() / 100 }
+    /// Ported: the published figures now belong to Lumen (`ThemeContrastTests.publishedIonRatios`);
+    /// the bridge keeps HUD text on HUD surfaces at Lumen's values.
+    @Test func bridgedRatiosMatchLumen() {
         let l = HUDTheme.current.palette, d = HUDTheme.current.darkPalette
-        #expect(r(l.textPrimary, l.canvas) == 13.83)
-        #expect(r(l.textTertiary, l.inset) == 4.63)
-        #expect(r(l.accent, l.raised) == 5.97)
-        #expect(r(d.textPrimary, d.canvas) == 15.55)
-        #expect(r(d.textTertiary, d.raised) == 4.82)
+        let theme = ThemeRegistry.active
+        #expect(HUDHex.contrast(l.textPrimary, l.canvas) == QContrast.ratio(theme.light.textPrimary, theme.light.base))
+        #expect(HUDHex.contrast(d.textTertiary, d.raised) == QContrast.ratio(theme.dark.textTertiary, theme.dark.plateSolid))
         #expect(HUDHex.contrast(0xFFFFFF, 0x000000) > 20.9)
     }
 
     @Test func bothPalettesAreDistinctAndTheIslandIsVoid() {
         #expect(HUDHex.palette(dark: false) != HUDHex.palette(dark: true))
         #expect(HUDHex.palette(dark: false).void == 0x000000 && HUDHex.palette(dark: true).void == 0x000000)
-        #expect(HUDHex.panel == 0xF8FAF9 && HUDHex.palette(dark: true).panel == 0x141D1C)
+        // Bridge: panel forwards to Lumen `base`.
+        #expect(HUDHex.panel == ThemeRegistry.active.light.base && HUDHex.palette(dark: true).panel == ThemeRegistry.active.dark.base)
     }
 
     @Test func stateGlyphsCarryStateWithoutColour() {
@@ -80,7 +99,7 @@ import Testing
         #expect(HUDMotion.resolved(.sweep, for: .standard) == HUDMotion.sweep)
         #expect(HUDMotion.resolved(.appear, for: .standard) == HUDMotion.appear)
         #expect(HUDMotion.bootDelay(row: 0, for: .standard) == 0)
-        #expect(abs(HUDMotion.bootDelay(row: 3, for: .standard) - 0.072) < 1e-9)
+        #expect(abs(HUDMotion.bootDelay(row: 3, for: .standard) - 0.06) < 1e-9)   // Lumen stagger: 20 ms
         #expect(HUDMotion.bootDelay(row: 50, for: .standard) == HUDMotion.bootStaggerCap)
         #expect(HUDMotion.pulseCount(for: .standard) == 2)
     }
@@ -102,17 +121,8 @@ import Testing
         #expect(schedule.last?.value == 1)   // ends lit
         #expect(abs(schedule[0].value - 0.72) < 1e-9 && schedule[2].value > schedule[0].value)
     }
-
-    @Test func noRepeatForeverAnywhere() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/QalmCore/UI/HUD")
-        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
-        for file in files where file.pathExtension == "swift" {
-            let text = try String(contentsOf: file, encoding: .utf8)
-            let code = text.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
-            #expect(!code.contains { $0.contains("repeatForever") }, "\(file.lastPathComponent)")
-        }
-    }
+    // `noRepeatForeverAnywhere` is replaced by `MotionContractTests.noEndlessAnimationAnywhere`,
+    // which scans all of `Sources/` (UI-PRD 8.1 B3).
 }
 
 @Suite struct HUDRenderingTests {

@@ -59,14 +59,16 @@ import Testing
     }
 
     @Test func stateColoursAndTitles() {
-        #expect(MetricState.normal.color == .green && MetricState.caution.color == .orange && MetricState.warning.color == .red)
-        #expect(MetricState.normal.nsColor == .systemGreen && MetricState.caution.nsColor == .systemOrange
-                && MetricState.warning.nsColor == .systemRed)
+        // Bridge: state colours forward to the active Lumen theme (ThemeBridgeTests checks the hex).
+        let lumen = ThemeRegistry.active.dark
+        #expect(hex(MetricState.normal.color, dark: true) == lumen.normal
+                && hex(MetricState.caution.color, dark: true) == lumen.caution
+                && hex(MetricState.warning.color, dark: true) == lumen.warning)
         #expect(MetricState.caution.title == "Caution" && MetricState.warning.title == "Warning")
         #expect(MetricState.normal.symbolName != MetricState.caution.symbolName
                 && MetricState.caution.symbolName != MetricState.warning.symbolName)
-        #expect(HUDTint.caution.systemColor == .orange && HUDTint.normal.systemColor == .green
-                && HUDTint.warning.systemColor == .red)
+        #expect(hex(HUDTint.caution.systemColor, dark: false) == ThemeRegistry.active.light.caution
+                && hex(HUDTint.warning.systemColor, dark: false) == ThemeRegistry.active.light.warning)
     }
 
     @Test func statusBadgeSpokenText() {

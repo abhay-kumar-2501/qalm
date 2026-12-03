@@ -167,9 +167,13 @@ public struct HUDTheme: Sendable {
     public var motion: Motion
     public var feedback: Feedback
 
-    /// The theme the whole app uses; the single switch point.
-    public static let current = HUDTheme.qalm
+    /// Deprecated bridge (UI-PRD 3.10): the legacy tokens now forward to the active Lumen theme
+    /// (`ThemeRegistry.active`), so every surface still drawing `HUD*` re-skins with Lumen.
+    /// The mapping is `HUDTheme.lumen(_:)` in `HUDLumenBridge.swift`. Deleted in P10.
+    public static var current: HUDTheme { activeLumen }
 
+    /// The retired "calm pond" values (BRAND.md sections 9 and 10), kept for reference only;
+    /// nothing reads them.
     public static let qalm = HUDTheme(
         palette: Palette(
             void: 0x000000, canvas: 0xF2F5F3, panel: 0xF8FAF9, raised: 0xFFFFFF, inset: 0xE9EEEB,

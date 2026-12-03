@@ -4,30 +4,33 @@ import SwiftUI
 // Type and colour roles for the command bar, Windows, Control, Clipboard and Capture panels
 // (design spec 2.1–2.3). Adds to `NativeUI.swift`; replaces nothing.
 
-/// Text styles by role. System font only; the two display sizes are the only fixed numbers.
+/// Deprecated bridge (UI-PRD 3.10): text styles by role, now Lumen type tokens. Deleted in P10.
 public enum NativeType {
-    /// The command bar's search field (22 pt regular).
-    public static let field = Font.system(size: 22)
-    /// Answer card values and the colour card hex.
-    public static let hero = Font.system(size: 34, weight: .medium).monospacedDigit()
-    /// Search fields of the Clipboard, Switcher and Picker panels.
-    public static let panelField = Font.title3
-    public static let rowTitle = Font.body
-    public static let sectionHeader = Font.caption.weight(.semibold)
-    public static let meta = Font.caption.monospacedDigit()
-    public static let keyHint = Font.callout
-    public static let code = Font.system(size: 12, design: .monospaced)
+    /// The command bar's search field: Lumen `field`.
+    public static var field: Font { QFont.standard(.field) }
+    /// Answer card values and the colour card hex: Lumen `numeralL`.
+    public static var hero: Font { QFont.standard(.numeralL) }
+    /// Search fields of the Clipboard, Switcher and Picker panels: Lumen `rowTitle`.
+    public static var panelField: Font { QFont.standard(.rowTitle) }
+    public static var rowTitle: Font { QFont.standard(.rowTitle) }
+    /// Lumen `label` (SF Pro Expanded 11 medium).
+    public static var sectionHeader: Font { QFont.standard(.label) }
+    /// Lumen `caption` with tabular digits.
+    public static var meta: Font { QFont.standard(.caption).monospacedDigit() }
+    public static var keyHint: Font { QFont.standard(.keycap) }
+    public static var code: Font { QFont.standard(.code) }
 }
 
 /// Spacing and sizes shared by the five panels.
 public enum NativeKitMetrics {
-    /// Command bar glass radius.
-    public static let commandBarCornerRadius: CGFloat = 24
-    /// Selected row and well radius inside lists.
-    public static let listRowCornerRadius: CGFloat = 10
+    /// Command bar glass radius (bridge: Lumen `frame`).
+    public static var commandBarCornerRadius: CGFloat { QRadius.frame }
+    /// Selected row and well radius inside lists (bridge: Lumen `control`).
+    public static var listRowCornerRadius: CGFloat { QRadius.control }
     /// Inset of lists from the panel edge (concentric with the panel radius).
     public static let listInset: CGFloat = 6
-    public static let tileCornerRadius: CGFloat = 8
+    /// Bridge: Lumen `control`.
+    public static var tileCornerRadius: CGFloat { QRadius.control }
     /// Action bar height (same as `PanelFooter`).
     public static let actionBarHeight: CGFloat = 36
     public static let sectionHeaderHeight: CGFloat = 24
@@ -35,12 +38,11 @@ public enum NativeKitMetrics {
     public static let minHitTarget: CGFloat = 28
 }
 
-/// The selection fill (spec 2.2): primary at 9 % (light) or 14 % (dark); under Increase
-/// Contrast the system selected-content colour with white text.
+/// The selection fill. Bridge: the Lumen `selection` tint with its solid `selectionEdge`; under
+/// Increase Contrast the system selected-content colour with white text (unchanged).
 public struct NativeSelectionBackground: ViewModifier {
     public var selected: Bool
     public var cornerRadius: CGFloat
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
 
     public init(selected: Bool, cornerRadius: CGFloat = NativeKitMetrics.listRowCornerRadius) {
@@ -55,8 +57,12 @@ public struct NativeSelectionBackground: ViewModifier {
             .foregroundStyle(selected && high ? AnyShapeStyle(Color.white) : AnyShapeStyle(.primary))
             .background {
                 if selected {
-                    shape.fill(high ? Color(nsColor: .selectedContentBackgroundColor)
-                                    : Color.primary.opacity(scheme == .dark ? 0.14 : 0.09))
+                    if high {
+                        shape.fill(Color(nsColor: .selectedContentBackgroundColor))
+                    } else {
+                        shape.fill(LumenBridge.color(.selection))
+                            .overlay { shape.strokeBorder(LumenBridge.color(.selectionEdge), lineWidth: QStroke.hairline) }
+                    }
                 }
             }
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -64,7 +70,8 @@ public struct NativeSelectionBackground: ViewModifier {
 
     /// The fill colour for a selected row (offscreen renders, AppKit drawing).
     public static func fill(dark: Bool, increasedContrast: Bool) -> Color {
-        increasedContrast ? Color(nsColor: .selectedContentBackgroundColor) : Color.primary.opacity(dark ? 0.14 : 0.09)
+        increasedContrast ? Color(nsColor: .selectedContentBackgroundColor)
+            : ResolvedTheme(theme: ThemeRegistry.active, scheme: dark ? .dark : .light).color(.selection)
     }
 }
 

@@ -1,24 +1,25 @@
 import SwiftUI
 
-/// Motion tokens for native panels (design spec 2.4). All one-shot; nothing repeats forever.
-/// Reduce Motion turns every spring into a 0.12 s cross-fade (`resolved`).
+/// Deprecated bridge (UI-PRD 3.10): motion tokens for native panels, now forwarding to Lumen
+/// (`QMotion`). All one-shot; nothing repeats forever. Deleted in P10.
 public enum NativeMotion {
-    /// Selection highlight sliding between rows.
-    public static let select = Animation.spring(response: 0.22, dampingFraction: 0.86)
-    /// Detail pane swaps, hero value changes, tiles.
-    public static let settle = Animation.spring(response: 0.32, dampingFraction: 0.82)
-    /// Row or tile press before a panel leaves.
-    public static let press = Animation.spring(response: 0.26, dampingFraction: 0.68)
-    /// Rows entering, toasts.
-    public static let fade = Animation.easeOut(duration: 0.12)
+    private static let m = QalmTheme.MotionTable.standard
+    /// Selection highlight sliding between rows: Lumen `select`.
+    public static var select: Animation { QMotion.resolved(.select, table: m) ?? QMotion.fade(m) }
+    /// Detail pane swaps, hero value changes, tiles: Lumen `settle`.
+    public static var settle: Animation { QMotion.resolved(.settle, table: m) ?? QMotion.fade(m) }
+    /// Row or tile press before a panel leaves: Lumen `press`.
+    public static var press: Animation { QMotion.resolved(.press, table: m) ?? QMotion.fade(m) }
+    /// Rows entering, toasts: Lumen `fade`.
+    public static var fade: Animation { QMotion.fade(m) }
 
-    /// Panel in: alpha 0 → 1 over this many seconds; content scale from `panelInScale`.
-    public static let panelInDuration: TimeInterval = 0.12
-    public static let panelInScale: CGFloat = 0.985
-    /// Panel out on Esc / click-away.
-    public static let panelOutDuration: TimeInterval = 0.08
-    /// Command bar height change (AppKit, top edge fixed).
-    public static let resizeDuration: TimeInterval = 0.16
+    /// Panel in: Lumen `surfaceIn` duration and start scale.
+    public static var panelInDuration: TimeInterval { m.surfaceIn }
+    public static var panelInScale: CGFloat { CGFloat(m.surfaceInScale) }
+    /// Panel out on Esc / click-away: Lumen `surfaceOut`.
+    public static var panelOutDuration: TimeInterval { m.surfaceOut }
+    /// Command bar height change (AppKit, top edge fixed): Lumen `resize`.
+    public static var resizeDuration: TimeInterval { m.resize }
     /// The bar shrinks only after the row count has been stable this long.
     public static let shrinkDelay: Duration = .milliseconds(90)
     /// The detail pane opens after the selection has rested this long.
@@ -28,7 +29,7 @@ public enum NativeMotion {
 
     /// `animation`, or the Reduce Motion cross-fade.
     public static func resolved(_ animation: Animation, reduceMotion: Bool) -> Animation {
-        reduceMotion ? .easeOut(duration: 0.12) : animation
+        reduceMotion ? QMotion.fade(m) : animation
     }
 }
 
