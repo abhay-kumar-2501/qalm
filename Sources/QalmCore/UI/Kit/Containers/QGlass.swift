@@ -106,24 +106,42 @@ public struct QGlassCensus: PreferenceKey {
     /// The entry an AppKit glass frame contributes (`GlassBackground`, `NSGlassEffectView`).
     public static let appKitFrame = QGlassCensusEntry(kind: .frame, depth: 0, container: nil, parent: .none, source: .appKit)
 
-    /// AppKit glass in a view tree (N4): each `NSGlassEffectView` (or, before macOS 26, the
-    /// behind-window `NSVisualEffectView` that stands in for it) is a frame entry; an
-    /// `NSGlassEffectContainerView` is a container. Lets tests count glass that is not SwiftUI.
+    /// AppKit glass in a view tree (N4). An outermost `NSGlassEffectView` (or, before macOS 26,
+    /// the behind-window `NSVisualEffectView` that stands in for it) is the frame. Each
+    /// `NSGlassEffectContainerView` is a container with its own id (its `ObjectIdentifier`) and
+    /// acts as a band: glass directly inside it is a legitimate depth-1 control. Glass inside
+    /// glass outside a container is reported at its real depth over `.glass`.
     @MainActor public static func appKitEntries(in root: NSView) -> [QGlassCensusEntry] {
         var out: [QGlassCensusEntry] = []
-        func walk(_ v: NSView, insideGlass: Int?) {
-            var depth = insideGlass
+        func walk(_ v: NSView, glassDepth: Int?, container: String?) {
+            var depth = glassDepth
+            var inContainer = container
             if isAppKitGlass(v) {
-                let d = (insideGlass ?? -1) + 1
-                out.append(QGlassCensusEntry(kind: d == 0 ? .frame : .shape, depth: d, container: nil,
-                                             parent: insideGlass == nil ? .none : .glass, source: .appKit))
-                depth = d
+                if let container {
+                    // A control in a container: depth 1 above the frame, on the container's band.
+                    let d = (glassDepth ?? 0) + 1
+                    out.append(QGlassCensusEntry(kind: .shape, depth: d, container: container, parent: .band, source: .appKit))
+                    depth = d
+                } else {
+                    let d = (glassDepth ?? -1) + 1
+                    out.append(QGlassCensusEntry(kind: d == 0 ? .frame : .shape, depth: d, container: nil,
+                                                 parent: glassDepth == nil ? .none : .glass, source: .appKit))
+                    depth = d
+                }
+                inContainer = nil   // glass inside this glass is no longer directly in the container
             } else if isAppKitContainer(v) {
-                out.append(QGlassCensusEntry(kind: .container, depth: 1, container: "appkit", parent: .band, source: .appKit))
+                let id = "appkit-\(UInt(bitPattern: ObjectIdentifier(v).hashValue))"
+                out.append(QGlassCensusEntry(kind: .container, depth: 1, container: id, parent: .band, source: .appKit))
+                inContainer = id
             }
-            for s in v.subviews { walk(s, insideGlass: depth) }
+            var children = v.subviews
+            if #available(macOS 26.0, *), let glass = v as? NSGlassEffectView, let content = glass.contentView,
+               !content.isDescendant(of: v) {
+                children.append(content)
+            }
+            for s in children { walk(s, glassDepth: depth, container: inContainer) }
         }
-        walk(root, insideGlass: nil)
+        walk(root, glassDepth: nil, container: nil)
         return out
     }
 

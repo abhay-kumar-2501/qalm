@@ -111,6 +111,32 @@ import Testing
         #expect(QGlassCensus.violations(entries).isEmpty)
     }
 
+    /// Review fix 5: AppKit containers get unique ids, and glass inside a container is a
+    /// legitimate depth-1 control; glass straight inside glass is still reported.
+    @Test func appKitContainersAreBandsWithUniqueIDs() {
+        guard #available(macOS 26.0, *) else { return }
+        let frame = NSGlassEffectView()
+        let body = NSView()
+        frame.contentView = body
+        let header = NSGlassEffectContainerView(), footer = NSGlassEffectContainerView()
+        body.addSubview(header)
+        body.addSubview(footer)
+        header.addSubview(NSGlassEffectView())
+        footer.addSubview(NSGlassEffectView())
+        footer.addSubview(NSGlassEffectView())
+        let entries = QGlassCensus.appKitEntries(in: frame)
+        let containers = entries.filter { $0.kind == .container }
+        #expect(containers.count == 2 && Set(containers.compactMap(\.container)).count == 2)
+        let shapes = entries.filter { $0.kind == .shape }
+        #expect(shapes.count == 3 && shapes.allSatisfy { $0.depth == 1 && $0.parent == .band && $0.container != nil })
+        #expect(QGlassCensus.violations(entries).isEmpty, "\(QGlassCensus.violations(entries))")
+
+        let stray = NSGlassEffectView()
+        body.addSubview(stray)
+        let nested = QGlassCensus.appKitEntries(in: frame)
+        #expect(QGlassCensus.violations(nested).contains { $0.contains("glass over glass") })
+    }
+
     /// The renderer seam: an injected renderer is asked for every piece of glass.
     @Test func injectedRendererIsUsed() {
         final class Recorder: QGlassRenderer, @unchecked Sendable {
