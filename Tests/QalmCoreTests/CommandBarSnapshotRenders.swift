@@ -27,7 +27,11 @@ struct CommandBarSnapshotRenders {
     func write(_ name: String, model: CommandBarModel, dark: Bool = false) throws {
         let height = CommandBarLayout.height(model.sections, emojiGrid: model.emojiGridActive, detailOpen: model.detailOpen)
         let size = CGSize(width: CommandBarLayout.width, height: height)
+        // The action panel draws its own glass, which renders as nothing offscreen; the offscreen
+        // flag gives it an opaque fill (ActionPanel.swift). It also flattens the result list, so
+        // it is set only for the action panel; the other states keep the real ScrollView.
         let view = CommandBarView(model: model)
+            .environment(\.commandBarOffscreen, model.actionPanel.isOpen)
         let frame = RenderFrame.todayGlass(cornerRadius: CommandBarLayout.cornerRadius)
         if let dir = legacyDir {
             try Render.write(view, to: dir.appendingPathComponent("commandbar-\(name).png"), size: size,
