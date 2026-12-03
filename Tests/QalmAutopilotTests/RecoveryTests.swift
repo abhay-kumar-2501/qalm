@@ -38,7 +38,7 @@ private final class Maker: AutopilotTool {
 }
 
 /// Failure classification and recovery (PRD 6.3).
-@MainActor @Suite struct RecoveryTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct RecoveryTests {
     @Test func aTransientReadErrorIsRetriedWithBackoff() async {
         let list = FakeTool("files_list", output: sequence([.error("The Finder timed out."), .error("The Finder timed out."),
                                                             AutopilotToolOutput(content: "a.png")]))
@@ -156,7 +156,7 @@ private final class Maker: AutopilotTool {
 }
 
 /// Loop and stall detection (PRD 6.4), against scripted looping models.
-@MainActor @Suite struct DetectorTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct DetectorTests {
     private func stalls(_ h: Harness, _ id: TaskID) -> [String] {
         h.log(id).filter { $0["type"]?.stringValue == "stall" }.compactMap { $0["kind"]?.stringValue }
     }

@@ -271,8 +271,18 @@ final class FakeAX: AXDriving {
         }
     }
 
-    func press(app: String, node: Int) async throws { state.withLock { $0.presses.append("\(app)#\(node)") } }
-    func setValue(app: String, node: Int, text: String) async throws { state.withLock { $0.values.append("\(app)#\(node)=\(text)") } }
+    func press(app: String, node: Int, expecting: AXControlFingerprint?) async throws {
+        try state.withLock { s in
+            if let expecting, s.nodes[app]?[node].map(AXControlFingerprint.init) != expecting { throw AXDriverError.targetChanged(node) }
+            s.presses.append("\(app)#\(node)")
+        }
+    }
+    func setValue(app: String, node: Int, text: String, expecting: AXControlFingerprint?) async throws {
+        try state.withLock { s in
+            if let expecting, s.nodes[app]?[node].map(AXControlFingerprint.init) != expecting { throw AXDriverError.targetChanged(node) }
+            s.values.append("\(app)#\(node)=\(text)")
+        }
+    }
 
     func menuDetails(app: String, path: [String]) async throws -> AXTargetDetails {
         let n = AXNode(id: 0, role: "AXMenuItem", label: path.last ?? "")
@@ -281,6 +291,119 @@ final class FakeAX: AXDriving {
 
     func pressMenu(app: String, path: [String]) async throws { state.withLock { $0.presses.append("\(app)>\(path.joined(separator: ">"))") } }
 
+    func element(app: String, at point: CGPoint) async throws -> AXTargetDetails { throw AXDriverError.nothingPressable }
+}
+
+/// One element of a fake window. Identity is the object, as `CFEqual` identity is for a live
+/// `AXUIElement`; `remove` makes it (and its subtree) gone, so reads of it fail.
+final class FakeElement: @unchecked Sendable {
+    var attributes: AXNodeAttributes
+    var children: [FakeElement]
+    private(set) var alive = true
+
+    init(_ role: String, _ label: String = "", identifier: String? = nil, enabled: Bool = true,
+         children: [FakeElement] = []) {
+        attributes = AXNodeAttributes(role: role, label: label, identifier: identifier, enabled: enabled,
+                                      actions: role == "AXButton" ? ["AXPress"] : [])
+        self.children = children
+    }
+
+    var label: String {
+        get { attributes.label }
+        set { attributes.label = newValue }
+    }
+
+    /// Replaces the child `old` with `new`; `old` and its subtree are gone.
+    func replace(_ old: FakeElement, with new: FakeElement) {
+        guard let i = children.firstIndex(where: { $0 === old }) else { return }
+        children[i] = new
+        old.kill()
+    }
+
+    private func kill() {
+        alive = false
+        children.forEach { $0.kill() }
+    }
+}
+
+struct FakeElementSource: AXTreeSource {
+    func read(_ element: FakeElement) -> (attributes: AXNodeAttributes, children: [FakeElement])? {
+        element.alive ? (element.attributes, element.children) : nil
+    }
+    func isSame(_ a: FakeElement, _ b: FakeElement) -> Bool { a === b }
+    func hashValue(of element: FakeElement) -> Int { ObjectIdentifier(element).hashValue }
+}
+
+/// An AX driver over fake windows whose elements have identity, read and ref'd through the
+/// production `AXRefSession` (the same walk, refs and execute-time check as `LiveAXDriver`).
+/// Presses record the pressed element's label.
+final class FakeTreeAX: AXDriving {
+    private struct State {
+        var windows: [String: FakeElement] = [:]
+        var refs: [String: AXRefSession<FakeElement>] = [:]
+        var presses: [String] = []
+        var snapshots = 0
+        var beforeSnapshot: [Int: @Sendable () -> Void] = [:]
+    }
+
+    private let state = Mutex(State())
+    private let source = FakeElementSource()
+
+    func add(app: String, window: FakeElement) { state.withLock { $0.windows[app] = window } }
+    /// Runs `change` right before the `n`-th snapshot (counting from 1, every app).
+    func beforeSnapshot(_ n: Int, _ change: @escaping @Sendable () -> Void) { state.withLock { $0.beforeSnapshot[n] = change } }
+    var presses: [String] { state.withLock { $0.presses } }
+    var snapshotCount: Int { state.withLock { $0.snapshots } }
+
+    func snapshot(app: String, window: String?) async throws -> AXSnapshot {
+        let hook = state.withLock { s in
+            s.snapshots += 1
+            return s.beforeSnapshot.removeValue(forKey: s.snapshots)
+        }
+        hook?()
+        return try state.withLock { s in
+            guard let root = s.windows[app] else { throw AXDriverError.notRunning(app) }
+            var refs = s.refs[app] ?? AXRefSession()
+            let (nodes, truncated) = try refs.walk(root: root, source: source, defaultButton: nil)
+            s.refs[app] = refs
+            return AXSnapshot(appBundleID: app, windowTitle: root.label, nodes: nodes, truncated: truncated)
+        }
+    }
+
+    private func live(_ s: State, app: String, node: Int, expecting: AXControlFingerprint?) throws -> FakeElement {
+        guard s.windows[app] != nil else { throw AXDriverError.notRunning(app) }
+        let element = try (s.refs[app] ?? AXRefSession()).resolve(node, expecting: expecting, source: source)
+        // Acting on a destroyed element fails, as an AX call on it would.
+        guard source.read(element) != nil else { throw AXDriverError.failed("The press failed (AX error -25202).") }
+        return element
+    }
+
+    func details(app: String, node: Int) async throws -> AXTargetDetails {
+        try state.withLock { s in
+            let element = try live(s, app: app, node: node, expecting: nil)
+            let n = AXNode(id: node, depth: 0, attributes: element.attributes, isDefaultButton: false)
+            return AXTargetDetails(info: AXTargetInfo(appBundleID: app, role: n.role, subrole: n.subrole, label: n.label,
+                                                      identifier: n.identifier, windowTitle: s.windows[app]?.label),
+                                   node: n)
+        }
+    }
+
+    func press(app: String, node: Int, expecting: AXControlFingerprint?) async throws {
+        try state.withLock { s in
+            let element = try live(s, app: app, node: node, expecting: expecting)
+            s.presses.append(element.label)
+        }
+    }
+
+    func setValue(app: String, node: Int, text: String, expecting: AXControlFingerprint?) async throws {
+        try state.withLock { s in
+            let element = try live(s, app: app, node: node, expecting: expecting)
+            element.attributes.value = text
+        }
+    }
+
+    func menuDetails(app: String, path: [String]) async throws -> AXTargetDetails { throw AXDriverError.menuItemNotFound(path) }
+    func pressMenu(app: String, path: [String]) async throws { throw AXDriverError.menuItemNotFound(path) }
     func element(app: String, at point: CGPoint) async throws -> AXTargetDetails { throw AXDriverError.nothingPressable }
 }
 
@@ -300,6 +423,79 @@ struct FakeCapture: WindowCapturing {
     var isInstalled: Bool { fire != nil }
 }
 
+/// The harness's clock: virtual time that moves only when the engine sleeps or a test advances
+/// it (as the test kit's `FakeClock`). The engine's waits (backoff, courtesy, rate limits) return
+/// at once and move the clock on by their length, so budgets in seconds and rate-limit windows
+/// count exactly what the engine waited, never how slowly a loaded machine ran the test. A
+/// `timer` deadline (the verifier's per-call timeout) fires only once the clock reaches it.
+final class TestClock: Sendable {
+    private struct State {
+        var now: Date
+        var timers: [Int: (deadline: Date, waiter: CheckedContinuation<Void, any Error>)] = [:]
+        var cancelled: Set<Int> = []
+        var nextTimer = 0
+    }
+
+    private let state: Mutex<State>
+    init(_ start: Date = Date()) { state = Mutex(State(now: start)) }
+
+    var now: Date { state.withLock { $0.now } }
+
+    /// Moves the clock on and fires every deadline it reached.
+    func advance(by seconds: TimeInterval) {
+        let due = state.withLock { s in
+            s.now = s.now.addingTimeInterval(seconds)
+            let due = s.timers.filter { $0.value.deadline <= s.now }
+            due.keys.forEach { s.timers[$0] = nil }
+            return due.values.map(\.waiter)
+        }
+        due.forEach { $0.resume() }
+    }
+
+    /// The engine's `sleep`: moves the clock on by `duration` and returns at once.
+    func sleep(for duration: Duration) async throws {
+        try Task.checkCancellation()
+        advance(by: Self.seconds(duration))
+        await Task.yield()
+        try Task.checkCancellation()
+    }
+
+    /// The engine's `timer`: returns once the clock reached `now + duration`; throws when the
+    /// waiting task is cancelled.
+    func timer(for duration: Duration) async throws {
+        let id = state.withLock { s in
+            defer { s.nextTimer += 1 }
+            return s.nextTimer
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+                let outcome: Result<Void, any Error>? = state.withLock { s in
+                    if s.cancelled.remove(id) != nil { return .failure(CancellationError()) }
+                    let deadline = s.now.addingTimeInterval(Self.seconds(duration))
+                    if deadline <= s.now { return .success(()) }
+                    s.timers[id] = (deadline, c)
+                    return nil
+                }
+                if let outcome { c.resume(with: outcome) }
+            }
+        } onCancel: {
+            let waiter = state.withLock { s in
+                guard let timer = s.timers.removeValue(forKey: id) else {
+                    s.cancelled.insert(id)
+                    return CheckedContinuation<Void, any Error>?.none
+                }
+                return timer.waiter
+            }
+            waiter?.resume(throwing: CancellationError())
+        }
+    }
+
+    static func seconds(_ duration: Duration) -> TimeInterval {
+        let parts = duration.components
+        return Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+    }
+}
+
 // MARK: - Engine harness
 
 @MainActor final class Harness {
@@ -315,16 +511,18 @@ struct FakeCapture: WindowCapturing {
     let roots: URL
     /// Signalled by every engine publish and by the fakes (model requests, tool runs).
     let changes = Changes()
+    /// The engine's `now`, `sleep` and `timer`: no engine decision depends on wall time.
+    let clock = TestClock()
     private var observation: ObservationToken?
 
     /// `courtesyTimeout` defaults to never: a test that is not about the timeout must not depend
-    /// on how many one-second courtesy waits (scaled to 10 ms here) run before it looks.
+    /// on how many one-second courtesy waits (virtual, see `TestClock`) run before it looks.
     /// `dir` lets a second harness open the same task folders (a relaunch); `writeProbe` sees
     /// every checkpoint write and write-ahead point.
     init(model: TestModel, tools: [any AutopilotTool] = [], screenRecording: Bool = true,
          courtesyTimeout: TimeInterval = .infinity, dir: TempDir = TempDir(),
          writeProbe: (@Sendable (String) -> Void)? = nil, models: (any AutopilotModel)? = nil,
-         grants: GrantStore? = nil) {
+         grants: GrantStore? = nil, axDriver: (any AXDriving)? = nil) {
         self.dir = dir
         self.model = model
         roots = dir.folder("Root")
@@ -336,14 +534,16 @@ struct FakeCapture: WindowCapturing {
         }
         let store = AuditStore(root: dir.folder("tasks"), trash: fakeTrash(dir), writeProbe: writeProbe)
         engine = AutopilotEngine(environment: AutopilotEnvironment(
-            model: models ?? model, tools: registry, settings: settings, notices: notices, ax: ax, capture: FakeCapture(),
+            model: models ?? model, tools: registry, settings: settings, notices: notices, ax: axDriver ?? ax, capture: FakeCapture(),
             screenRecordingGranted: { screenRecording },
             frontmostApp: { [weak self] in self?.frontmost },
             auditStore: store,
             undoPerformer: FileUndoPerformer(trash: fakeTrash(dir)),
             resolveApp: { name in name.contains(".") ? name : LiveAppLookup.knownNames[name.lowercased()] },
             appCategory: { _ in nil },
-            sleep: { try await Task.sleep(for: $0 / 100) },
+            now: { [clock] in clock.now },
+            sleep: { [clock] in try await clock.sleep(for: $0) },
+            timer: { [clock] in try await clock.timer(for: $0) },
             courtesyTimeout: courtesyTimeout,
             lifecycle: lifecycle, grants: grants))
         observation = engine.observe { [changes] _ in changes.signal() }
@@ -355,23 +555,17 @@ struct FakeCapture: WindowCapturing {
     func snapshot(_ id: TaskID) -> AutopilotTaskSnapshot? { engine.tasks.first { $0.id == id } }
 
     /// Waits until `condition` holds, re-checking it on every engine publish and every fake's
-    /// signal: no polling, so nothing depends on how soon the shared main actor gets here.
-    /// `timeout` only bounds a wait for something that never happens; a passing test returns as
-    /// soon as the condition holds.
-    func until(_ what: String = "condition", timeout: Duration = .seconds(30),
-               _ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
-        let expired = Latch()
-        let timer = Task { [changes] in
-            try? await Task.sleep(for: timeout)
-            expired.open()
-            changes.signal()
-        }
-        defer { timer.cancel() }
+    /// signal: no polling and no wall-clock deadline, so nothing depends on how soon the shared
+    /// main actor gets here. Engine time is the harness's `clock`, so the engine itself cannot
+    /// take a different path on a loaded machine either. A wait for something that never happens
+    /// ends when the suite's time limit cancels the test, and records which wait it was.
+    func until(_ what: String = "condition", _ condition: @MainActor () -> Bool,
+               sourceLocation: SourceLocation = #_sourceLocation) async {
         while true {
             let generation = changes.generation
             if condition() { return }
-            if expired.isOpen || Task.isCancelled {
-                Issue.record("Timed out waiting for \(what)", sourceLocation: sourceLocation)
+            if Task.isCancelled {
+                Issue.record("Cancelled (time limit) while waiting for \(what)", sourceLocation: sourceLocation)
                 return
             }
             await changes.wait(after: generation)

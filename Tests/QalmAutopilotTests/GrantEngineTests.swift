@@ -43,7 +43,7 @@ extension Harness {
 }
 
 /// The engine at each autonomy level, with and without grants (PRD 8.1, 8.2).
-@MainActor @Suite struct GrantEngineTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct GrantEngineTests {
     // MARK: Level 3 uses a grant
 
     @Test func levelThreeTrashesUnderAFolderGrantWithoutAsking() async {

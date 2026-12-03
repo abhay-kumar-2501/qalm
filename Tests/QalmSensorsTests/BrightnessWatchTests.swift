@@ -93,3 +93,52 @@ struct BrightnessWatchLiveTests {
         probe.stopEvents()
     }
 }
+
+/// Gating of the brightness watch: no sampling while locked or asleep, and a baseline on resume.
+@Suite struct BrightnessWatchGateTests {
+    @Test func gatedWhileLockedOrAsleepAndActiveOtherwise() {
+        var state = BrightnessWatchState()
+        #expect(state.isActive)
+        do { let changed = state.apply(.locked); #expect(changed) }
+        #expect(!state.isActive)
+        do { let changed = state.apply(.screensSlept); #expect(!changed) }      // already gated: no change in active state
+        do { let changed = state.apply(.unlocked); #expect(!changed) }          // screens still asleep
+        do { let changed = state.apply(.screensWoke); #expect(changed) }
+        #expect(state.isActive)
+        do { let changed = state.apply(.systemSlept); #expect(changed) }
+        #expect(!state.isActive)
+        do { let changed = state.apply(.systemWoke); #expect(changed) }
+        #expect(state.isActive)
+    }
+
+    @Test func noSamplesAreReportedWhileGated() {
+        var state = BrightnessWatchState()
+        _ = state.ingest(nits: 200, slider: 0.5, at: 0)
+        state.apply(.screensSlept)
+        #expect(!state.nitsMoved(400))
+        do { let reported = state.ingest(nits: 400, slider: 0.9, at: 0.2); #expect(!reported) }
+    }
+
+    @Test func firstSampleAfterResumeIsABaselineNotAPeek() {
+        var state = BrightnessWatchState()
+        _ = state.ingest(nits: 200, slider: 0.5, at: 0)
+        state.apply(.locked)
+        // The brightness changed while away (e.g. the screen woke at another level).
+        state.apply(.unlocked)
+        let first = state.ingest(nits: 320, slider: 0.8, at: 100)
+        #expect(!first)
+        // A real change after the baseline is reported again.
+        let next = state.ingest(nits: 340, slider: 0.875, at: 100.2)
+        #expect(next)
+    }
+
+    @Test func resumeDoesNotCarryAnOldBurst() {
+        var state = BrightnessWatchState()
+        _ = state.ingest(nits: 200, slider: 0.5, at: 0)
+        do { let r = state.ingest(nits: 230, slider: 0.5625, at: 0.2); #expect(r) }   // burst open
+        state.apply(.systemSlept)
+        state.apply(.systemWoke)
+        _ = state.ingest(nits: 230, slider: 0.5625, at: 0.4)                           // baseline
+        do { let r = state.ingest(nits: 233, slider: 0.5625, at: 0.6); #expect(!r) }   // no burst left
+    }
+}
