@@ -115,11 +115,17 @@ extension AutopilotEngine {
         var urlRisks: [String] = []
         var askReasons: [String] = []
         if r.taint.isTainted || r.taint.hasReadPrivateData {
-            let read = r.taint.sources.joined(separator: ", ")
+            let read = r.taint.sources.isEmpty ? "your files" : r.taint.sources.joined(separator: ", ")
             if Self.opensURLs(call.name) || effect >= .outward {
                 // Only pinned sites: the planner's draft sites are unvetted.
                 let sites = (plan.commitments?.sites ?? []).union(plan.scope.commitments?.sites ?? [])
-                urlRisks = URLRisk.risks(in: input, taint: r.taint, sites: Set(sites.map(Domains.registrable)))
+                // A document's file path is not an address; any URL in its other arguments still is.
+                var scanned = input
+                if call.name == "documents_open", case .object(var o) = input, o["path"]?.stringValue?.contains("://") == false {
+                    o["path"] = nil
+                    scanned = .object(o)
+                }
+                urlRisks = URLRisk.risks(in: scanned, taint: r.taint, sites: Set(sites.map(Domains.registrable)))
                 if !urlRisks.isEmpty { askReasons.append("This task holds data it read, and this address could carry it off your Mac.") }
             }
             if call.name == "files_write_text" {
@@ -127,7 +133,7 @@ extension AutopilotEngine {
                 let content = String((input["content"]?.stringValue ?? "").lowercased().filter { $0.isLetter || $0.isNumber })
                 if let source = r.taint.untrustedValueHit(in: content, runs: false) {
                     askReasons.append("This would write text from \(source) into a file.")
-                } else if r.taint.isTainted, // reading the user's own files alone does not make an edit ask
+                } else if r.taint.isTainted, // files the user named are private, not taint (`isUsersOwnRead`)
                           tool.actionClass(for: input) == .writeOverwrite || path.map(FileManager.default.fileExists(atPath:)) == true {
                     askReasons.append("This would change an existing file after reading \(read).")
                 }
@@ -435,7 +441,7 @@ extension AutopilotEngine {
                                     "after_stop": .bool(r.stopped), "step": .int(Int64(convo.stepID))])
         if let image = result.image {
             let file = r.log.saveScreenshot(image, index: r.toolState.screenshotCount)
-            r.log.write("screenshot", ["file": .string(file)])
+            r.log.write("screenshot", file.map { ["file": JSON.string($0)] } ?? ["file": .null, "screenshot": "notSaved"])
         }
         r.snapshot.canUndo = !r.journal.isEmpty
         if r.stopped { return .halt }
@@ -448,12 +454,15 @@ extension AutopilotEngine {
         var text = output.content
         if output.untrusted {
             let source = output.source ?? call.name
-            r.taint.recordUntrusted(output.content, source: source)
+            // A file the user named is their private data, not untrusted content (it never taints).
+            let ownFile = isUsersOwnRead(call.name, ready.input, r)
+            if ownFile { r.taint.recordPrivate(output.content, source: source) }
+            else { r.taint.recordUntrusted(output.content, source: source) }
             checkpoint(r)                        // per-value taint is never lost to a crash
             text = JSON.object(["untrusted": true, "source": .string(source), "content": .string(output.content)]).encodedString
             let confirmedBefore = r.injectionConfirmed
             guard await scanForInjection(r, content: output.content, source: source) else { return .halt }
-            if !output.isError, let read = await quarantine(r, toolName: call.name, content: output.content, source: source,
+            if !ownFile, !output.isError, let read = await quarantine(r, toolName: call.name, content: output.content, source: source,
                                                             produces: r.planned[convo.index].produces) {
                 if r.stopped { return .halt }
                 checkpoint(r)
@@ -576,6 +585,40 @@ extension AutopilotEngine {
         r.snapshot.canUndo = !r.journal.isEmpty
         if !results.isEmpty { r.log.write("step_undo", ["step": .int(Int64(convo.stepID)), "results": .array(results.map { .string($0.text) })]) }
         return results.filter { if case .undone = $0 { true } else { false } }.count
+    }
+
+    /// True when a read is of the user's own data: `files_read_text` of a file the user named (or
+    /// one in a folder they named), inside the scope. Untrusted whatever the user said: anything in
+    /// Downloads (resolved, any case), a file with a quarantine or "where from" mark (downloads,
+    /// mail attachments), one inside a git working copy (someone else's text), and every folder
+    /// listing (file names can be chosen by whoever sent the file). Files from mail or the web,
+    /// and files found by searching elsewhere, stay untrusted too.
+    func isUsersOwnRead(_ toolName: String, _ input: JSON, _ r: TaskRecord) -> Bool {
+        guard toolName == "files_read_text", let raw = input["path"]?.stringValue, let scope = r.plan?.scope else { return false }
+        let url = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).standardizedFileURL
+        guard scope.allows(url) else { return false }
+        if Self.isInDownloads(url) { return false }
+        for mark in ["com.apple.quarantine", "com.apple.metadata:kMDItemWhereFroms"]
+        where getxattr(url.path, mark, nil, 0, 0, 0) >= 0 { return false }
+        let roots = scope.allowedRoots.map { $0.standardizedFileURL.resolvingSymlinksInPath().path.lowercased() }
+        var folder = url.resolvingSymlinksInPath().deletingLastPathComponent()
+        for _ in 0..<32 {                                  // up to the scope root, bounded
+            if FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path) { return false }
+            let path = folder.path.lowercased()
+            if roots.contains(path) || path == "/" { break }
+            folder.deleteLastPathComponent()
+        }
+        return r.taint.isUserNamedPath(url, roots: scope.allowedRoots)
+    }
+
+    /// True when `url` (symlinks resolved, any case) is the Downloads folder or inside it.
+    static func isInDownloads(_ url: URL,
+                              downloads: [URL] = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)) -> Bool {
+        let resolved = url.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+        return downloads.contains { folder in
+            let d = folder.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+            return resolved == d || resolved.hasPrefix(d + "/")
+        }
     }
 
     /// Tools that open or fetch what a URL names.

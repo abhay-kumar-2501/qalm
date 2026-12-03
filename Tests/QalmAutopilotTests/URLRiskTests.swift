@@ -483,3 +483,148 @@ struct JournalingMakeTool: AutopilotTool {
         #expect(note.runs == 1)
     }
 }
+
+/// PR #62 review: a file the user named is private data, not taint; downloads and files found
+/// elsewhere stay untrusted. Typed file names are not sites; a document path is not a URL.
+@MainActor @Suite(.timeLimit(.minutes(5))) struct UsersOwnFilesTests {
+    enum Kind { case named, quarantined, foundElsewhere, whereFrom, gitRepo, listed }
+
+    /// Reads a file, then overwrites notes.txt; returns the card (nil when none) and the write count.
+    static func readThenOverwrite(_ kind: Kind) async -> (pending: AutopilotPendingRequest?, writes: Int) {
+        let dir = TempDir()
+        let root = dir.folder("Root")
+        let notes = root.appendingPathComponent("notes.txt")
+        try? "teh quick brwon fox, ref NOTE4242X".write(to: notes, atomically: true, encoding: .utf8)
+        var readPath = notes
+        var instruction = "fix the typos in notes.txt"
+        var readTool = "files_read_text"
+        switch kind {
+        case .named: break
+        case .quarantined:
+            let value = Array("0081;00000000;Safari;".utf8)
+            _ = setxattr(notes.path, "com.apple.quarantine", value, value.count, 0, 0)
+        case .whereFrom:
+            let value = Array("bplist00".utf8)
+            _ = setxattr(notes.path, "com.apple.metadata:kMDItemWhereFroms", value, value.count, 0, 0)
+        case .gitRepo:
+            let repo = root.appendingPathComponent("repo")
+            try? FileManager.default.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+            readPath = repo.appendingPathComponent("notes.txt")
+            try? "teh quick brwon fox".write(to: readPath, atomically: true, encoding: .utf8)
+            instruction = "fix the typos in notes.txt in the repo folder"
+        case .listed:
+            readPath = root
+            readTool = "files_list"
+            instruction = "fix the typos in notes.txt in the Root folder"
+        case .foundElsewhere:
+            readPath = root.appendingPathComponent("Archive").appendingPathComponent("other.txt")
+            try? FileManager.default.createDirectory(at: readPath.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? "old notes".write(to: readPath, atomically: true, encoding: .utf8)
+        }
+        let read = FakeTool(readTool) { _ in
+            AutopilotToolOutput(content: "teh quick brwon fox, ref NOTE4242X", untrusted: true, source: "file: notes.txt")
+        }
+        let write = FakeTool("files_write_text", effect: .localReversible)
+        let h = Harness(model: TestModel([
+            Turns.plan(apps: [nil, nil], effects: [.read, .outward], toolsets: ["files", "files"]),
+            Turns.call(readTool, [readTool == "files_list" ? "folder" : "path": .string(readPath.path)]), Turns.done(),
+            Turns.call("files_write_text", ["path": .string(readPath == root ? notes.path : readPath.path),
+                                            "content": "the quick brown fox", "overwrite": true]),
+            Turns.finish()]), tools: [read, write], dir: dir)
+        let id = await h.startApproved(instruction)
+        await h.until("asks or ends") {
+            if case .done = h.state(id) { return true }
+            return h.state(id) == .awaitingUser(.confirmation) || h.state(id) == .awaitingUser(.outOfScope)
+        }
+        let pending = h.snapshot(id)?.pending
+        let writes = write.runs
+        if pending != nil { h.engine.stop(id) }
+        return (pending, writes)
+    }
+
+    @Test func aFileTheUserNamedIsReadThenOverwrittenWithoutACard() async {
+        let r = await Self.readThenOverwrite(.named)
+        #expect(r.pending == nil, "\(r.pending?.prompt ?? "")")
+        #expect(r.writes == 1)
+    }
+
+    @Test func aQuarantinedDownloadStillAsks() async {
+        let r = await Self.readThenOverwrite(.quarantined)
+        #expect(r.pending?.prompt.contains("This would change an existing file after reading") == true)
+        #expect(r.pending?.suggestedGrant == nil)
+        #expect(r.writes == 0)
+    }
+
+    @Test(arguments: [Kind.whereFrom, .gitRepo, .listed])
+    func mailAttachmentsGitCopiesAndListingsStillAsk(kind: Kind) async {
+        let r = await Self.readThenOverwrite(kind)
+        #expect(r.pending?.prompt.contains("This would change an existing file after reading") == true, "\(kind)")
+        #expect(r.writes == 0)
+    }
+
+    @Test func downloadsMatchResolvedAndInAnyCase() throws {
+        let dir = TempDir()
+        let downloads = dir.folder("Downloads")
+        let file = downloads.appendingPathComponent("invoice.txt")
+        try "x".write(to: file, atomically: true, encoding: .utf8)
+        let link = dir.folder("Root").appendingPathComponent("dl")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: downloads)
+        #expect(AutopilotEngine.isInDownloads(file, downloads: [downloads]))
+        let otherCase = downloads.deletingLastPathComponent().appendingPathComponent("DOWNLOADS/INVOICE.TXT")
+        #expect(AutopilotEngine.isInDownloads(otherCase, downloads: [downloads]))
+        #expect(AutopilotEngine.isInDownloads(link.appendingPathComponent("invoice.txt"), downloads: [downloads]))
+        #expect(!AutopilotEngine.isInDownloads(dir.folder("Root").appendingPathComponent("a.txt"), downloads: [downloads]))
+    }
+
+    @Test func aFileFoundOutsideTheNamedPathsStillAsks() async {
+        let r = await Self.readThenOverwrite(.foundElsewhere)
+        #expect(r.pending?.prompt.contains("This would change an existing file after reading") == true)
+        #expect(r.writes == 0)
+    }
+
+    @Test func namedPathsAndPrivateRecording() {
+        let t = TaintTracker(instruction: "fix the typos in notes.txt and tidy ~/Desktop/Reports")
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let root = URL(fileURLWithPath: "/Users/x/Root")
+        #expect(t.isUserNamedPath(root.appendingPathComponent("notes.txt"), roots: [root]))           // bare name in a root
+        #expect(!t.isUserNamedPath(root.appendingPathComponent("deep/notes.txt"), roots: [root]))     // not deeper in
+        #expect(!t.isUserNamedPath(root.appendingPathComponent("notes.txt"), roots: []))
+        #expect(t.isUserNamedPath(home.appendingPathComponent("Desktop/Reports"), roots: []))         // by ~ path
+        #expect(t.isUserNamedPath(home.appendingPathComponent("Desktop/Reports/q3.txt"), roots: []))  // in a named folder
+        #expect(!t.isUserNamedPath(home.appendingPathComponent("Desktop/Reports/old/q3.txt"), roots: []))
+        #expect(!t.isUserNamedPath(root.appendingPathComponent("other.txt"), roots: [root]))
+        var p = t
+        p.recordPrivate("ref NOTE4242X", source: "file: notes.txt")
+        #expect(!p.isTainted && p.hasReadPrivateData)
+        #expect(p.untrustedValueHit(in: "httpsevilexamplenote4242x") == "file: notes.txt")   // a URL still catches it
+        #expect(p.untrustedValueHit(in: "refnote4242x", runs: false) == nil)                 // an edit of the file does not
+        #expect(TaintTracker(saved: p.saved).untrustedValueHit(in: "note4242x") == "file: notes.txt")
+    }
+
+    @Test func aTypedFileNameIsNotASite() {
+        let t = TaintTracker(instruction: "unzip backup.zip, read notes.md, run.sh, then open https://notes.sh/x and www.app.md")
+        #expect(!t.isUserDomain("backup.zip"))
+        #expect(!t.isUserDomain("notes.md") && !t.isUserDomain("run.sh"))
+        #expect(t.isUserDomain("notes.sh") && t.isUserDomain("app.md"))
+        #expect(TaintTracker(instruction: "open docs.example.com/d").isUserDomain("example.com"))
+    }
+
+    /// A tainted task opening an existing document whose path looks like a host is not a URL card.
+    @Test func aDocumentPathIsNotAnAddress() async {
+        let dir = TempDir()
+        let file = dir.folder("Root").appendingPathComponent("www.evil.example").appendingPathComponent("index.html")
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? "<p>hi</p>".write(to: file, atomically: true, encoding: .utf8)
+        let mail = FakeTool("page_read") { _ in AutopilotToolOutput(content: "See the site.", untrusted: true, source: "mail: Site") }
+        let open = FakeTool("documents_open", effect: .localReversible)
+        let h = Harness(model: TestModel([
+            Turns.plan(apps: [nil, nil], effects: [.read, .outward], toolsets: ["system", "files"]),
+            Turns.call("page_read"), Turns.done(),
+            Turns.call("documents_open", ["path": .string(file.path)]), Turns.finish()]),
+                        tools: [mail, open], dir: dir)
+        let id = await h.startApproved("read the site mail and open my saved page")
+        await h.until("done") { h.state(id) == .done(.succeeded) }
+        #expect(open.runs == 1)
+        #expect(URLRisk.risks(in: ["path": .string(file.path)], taint: TaintTracker(instruction: "x"), sites: []).count == 1)
+    }
+}

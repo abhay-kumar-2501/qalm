@@ -6,8 +6,10 @@ import UniformTypeIdentifiers
 ///
 /// Risky by name (after normalising the name, see `normalizedName`):
 /// - apps and bundles: app, appex, xpc, plugin, bundle, framework, kext, prefpane, saver, osax,
-///   qlgenerator, mdimporter, definition, wdgt, service, component;
-/// - installers and profiles: pkg, mpkg, dmg, mobileconfig, configprofile, provisionprofile;
+///   qlgenerator, mdimporter, definition, wdgt, service, component, colorpicker, mailbundle;
+/// - installers, disk images and profiles: pkg, mpkg, dmg, dmgpart, iso, img, cdr, sparseimage,
+///   mobileconfig, configprofile, provisionprofile, mobileprovision;
+/// - Office documents with macros: docm, dotm, xlsm, xlam, pptm;
 /// - scripts and runners: sh, bash, zsh, csh, tcsh, ksh, fish, command, tool, terminal, term, py,
 ///   pyw, pyc, rb, pl, pm, php, js, mjs, cjs, jxa, lua, tcl, swift, ps1, vbs, ws, wsf, hta, exe,
 ///   msi, bat, cmd, scr, lnk, desktop, jar, class, scpt, scptd, applescript, workflow,
@@ -17,11 +19,13 @@ import UniformTypeIdentifiers
 /// - pages a browser runs script in: html, htm, xhtml, xht, shtml, mht, mhtml, svg, svgz,
 ///   webarchive, xml, rss, atom (`webExtensions`: may be written as data, never opened);
 /// - mail, remote sessions and style sheets that load or run remote content: eml, emlx, mbox,
-///   vncloc, rdp, ica, jnlp, xsl, xslt, safariextz;
+///   vncloc, rdp, ica, jnlp, ovpn, xsl, xslt, safariextz;
 /// - any name with a bidi override or isolate (a disguised extension).
 /// On disk, also: Finder aliases, a symlink whose target is risky, packages that are not a known
 /// document package, UTType apps/scripts/executables, and an executable file or one that starts
-/// with `#!` or a Mach-O header when its extension is empty or unknown.
+/// with `#!` or a Mach-O header when its extension is empty or unknown; and a file with an empty,
+/// unknown or `txt` extension whose first 1 KB holds `<html`, `<script`, `<?xml` or `<svg` (a
+/// browser would run it).
 public enum OpenFileClassifier {
     public enum Target: Equatable, Sendable {
         case document(URL)
@@ -39,23 +43,26 @@ public enum OpenFileClassifier {
 
     public static let applicationExtensions: Set<String> = ["app", "appex", "xpc", "plugin", "bundle", "framework", "kext",
                                                             "prefpane", "saver", "osax", "qlgenerator", "mdimporter",
-                                                            "definition", "wdgt", "service", "component"]
-    public static let installerExtensions: Set<String> = ["pkg", "mpkg", "dmg", "mobileconfig", "configprofile", "provisionprofile"]
+                                                            "definition", "wdgt", "service", "component", "colorpicker",
+                                                            "mailbundle"]
+    public static let installerExtensions: Set<String> = ["pkg", "mpkg", "dmg", "dmgpart", "iso", "img", "cdr", "sparseimage",
+                                                          "mobileconfig", "configprofile", "provisionprofile", "mobileprovision"]
     public static let scriptExtensions: Set<String> = ["sh", "bash", "zsh", "csh", "tcsh", "ksh", "fish", "command", "tool",
                                                        "terminal", "term", "py", "pyw", "pyc", "rb", "pl", "pm", "php", "js",
                                                        "mjs", "cjs", "jxa", "lua", "tcl", "swift", "ps1", "vbs", "ws", "wsf",
                                                        "hta", "exe", "msi", "bat", "cmd", "scr", "lnk", "desktop",
                                                        "jar", "class", "scpt", "scptd", "applescript", "workflow", "action",
-                                                       "caction", "shortcut", "alfredworkflow"]
+                                                       "caction", "shortcut", "alfredworkflow",
+                                                       "docm", "dotm", "xlsm", "xlam", "pptm"]
     public static let linkExtensions: Set<String> = ["webloc", "inetloc", "fileloc", "url", "afploc", "ftploc", "mailloc", "newsloc"]
     public static let webExtensions: Set<String> = ["html", "htm", "xhtml", "xht", "shtml", "mht", "mhtml", "svg", "svgz", "webarchive",
                                                     "xml", "rss", "atom"]
-    public static let remoteExtensions: Set<String> = ["eml", "emlx", "mbox", "vncloc", "rdp", "ica", "jnlp", "xsl", "xslt", "safariextz"]
+    public static let remoteExtensions: Set<String> = ["eml", "emlx", "mbox", "vncloc", "rdp", "ica", "jnlp", "ovpn", "xsl", "xslt", "safariextz"]
     /// Bundle and package types: a folder with one of these names would be loaded as code.
     public static let bundleExtensions: Set<String> = ["app", "appex", "framework", "bundle", "plugin", "kext", "prefpane", "saver",
                                                        "workflow", "action", "caction", "scptd", "pkg", "mpkg", "xpc", "qlgenerator",
                                                        "mdimporter", "osax", "wdgt", "service", "component", "definition",
-                                                       "alfredworkflow"]
+                                                       "alfredworkflow", "colorpicker", "mailbundle"]
     /// Packages that are documents; any other package (bundle directory) is risky.
     public static let documentPackageExtensions: Set<String> = ["pages", "numbers", "key", "rtfd"]
 
@@ -144,21 +151,30 @@ public enum OpenFileClassifier {
             return .document(url)
         }
         if fm.isExecutableFile(atPath: target.path) { return .risky(url, reason: "This file is executable.") }
-        if ext.isEmpty || UTType(filenameExtension: ext)?.isDynamic != false, startsWithCodeHeader(target) {
+        let unknown = ext.isEmpty || UTType(filenameExtension: ext)?.isDynamic != false
+        if unknown || ext == "txt", startsWithCode(target, binaryAndShebang: unknown) {
             return .risky(url, reason: codeReason)
         }
         return .document(url)
     }
 
-    /// True when the file starts with `#!` or a Mach-O / universal binary magic number.
-    static func startsWithCodeHeader(_ url: URL) -> Bool {
+    static let markupMarkers = ["<html", "<script", "<?xml", "<svg"]
+
+    /// True when the first 1 KB holds web markup a browser would run, or (`binaryAndShebang`) the
+    /// file starts with `#!` or a Mach-O / universal binary magic number.
+    static func startsWithCode(_ url: URL, binaryAndShebang: Bool) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
-        let head = [UInt8]((try? handle.read(upToCount: 4)) ?? Data())
-        if head.count >= 2, head[0] == 0x23, head[1] == 0x21 { return true }
-        guard head.count == 4 else { return false }
-        let magics: Set<[UInt8]> = [[0xFE, 0xED, 0xFA, 0xCE], [0xFE, 0xED, 0xFA, 0xCF], [0xCE, 0xFA, 0xED, 0xFE],
-                                    [0xCF, 0xFA, 0xED, 0xFE], [0xCA, 0xFE, 0xBA, 0xBE], [0xBE, 0xBA, 0xFE, 0xCA]]
-        return magics.contains(head)
+        let head = [UInt8]((try? handle.read(upToCount: 1024)) ?? Data())
+        if binaryAndShebang {
+            if head.count >= 2, head[0] == 0x23, head[1] == 0x21 { return true }
+            let magics: Set<[UInt8]> = [[0xFE, 0xED, 0xFA, 0xCE], [0xFE, 0xED, 0xFA, 0xCF], [0xCE, 0xFA, 0xED, 0xFE],
+                                        [0xCF, 0xFA, 0xED, 0xFE], [0xCA, 0xFE, 0xBA, 0xBE], [0xBE, 0xBA, 0xFE, 0xCA]]
+            if head.count >= 4, magics.contains(Array(head.prefix(4))) { return true }
+        }
+        // ASCII lowercased; zero bytes dropped so UTF-16 markup is caught too.
+        let bytes = head.filter { $0 != 0 }.map { (0x41...0x5A).contains($0) ? $0 + 0x20 : $0 }
+        let text = String(decoding: bytes, as: Unicode.ASCII.self)
+        return markupMarkers.contains { text.contains($0) }
     }
 }

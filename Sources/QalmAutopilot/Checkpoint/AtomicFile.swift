@@ -19,8 +19,9 @@ enum AtomicFile {
         let dir = url.deletingLastPathComponent()
         try FileManager.default.ensurePrivateDirectory(at: dir)
         let temp = partialURL(for: url)
-        let fd = open(temp.path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
+        let fd = open(temp.path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw Failure.open(temp.path) }
+        _ = fchmod(fd, 0o600)                        // a leftover .partial may be wider
         var ok = true
         data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
             var offset = 0
@@ -38,7 +39,7 @@ enum AtomicFile {
 
     static func append(_ data: Data, to url: URL) {
         try? FileManager.default.ensurePrivateDirectory(at: url.deletingLastPathComponent())
-        let fd = open(url.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { return }
         defer { close(fd) }
         _ = fchmod(fd, 0o600)                        // a file from before 0600 was the rule

@@ -166,6 +166,77 @@ import Testing
         }
     }
 
+    @Test func aBrowserIsHandedOnlyPassiveDocuments() async {
+        let browsers = ["com.apple.Safari", "com.apple.SafariTechnologyPreview", "com.google.Chrome", "com.google.Chrome.canary",
+                        "org.mozilla.firefox", "org.mozilla.nightly", "com.microsoft.edgemac.Beta", "com.brave.Browser.nightly",
+                        "company.thebrowser.Browser", "com.operasoftware.Opera", "com.vivaldi.Vivaldi", "com.kagi.kagimacOS",
+                        "com.duckduckgo.macos.browser", "Safari", "Google Chrome.app"]
+        let risky = [h.area.write("letter.rtf", in: h.area.documents), h.area.write("sheet.docx", in: h.area.documents),
+                     h.area.write("notes", in: h.area.documents, text: "plain words"), h.area.documents.appendingPathComponent("Folder")]
+        try? FileManager.default.createDirectory(at: risky[3], withIntermediateDirectories: true)
+        for app in browsers {
+            for url in risky {
+                let out = await h.run("documents_open", ["path": .string(url.path), "app": .string(app)])
+                #expect(out.isError && out.content.contains("HANDOFF"), "\(url.lastPathComponent) with \(app)")
+                #expect(h.tool("documents_open").effect(for: ["path": .string(url.path), "app": .string(app)]) == .outward)
+            }
+        }
+        #expect(h.workspace.log.isEmpty)
+        for name in ["report.pdf", "photo.JPG", "notes.txt", "readme.md", "data.csv"] {
+            let url = h.area.write(name, in: h.area.documents, text: "plain")
+            let out = await h.run("documents_open", ["path": .string(url.path), "app": "com.google.Chrome"])
+            #expect(!out.isError, "\(name)")
+        }
+        #expect(h.workspace.log.count == 5)
+        // A plain .txt carrying markup is refused in any app.
+        let page = h.area.write("page.txt", in: h.area.documents, text: "<script>alert(1)</script>")
+        let out = await h.run("documents_open", ["path": .string(page.path), "app": .null])
+        #expect(out.isError && out.content.contains("HANDOFF"))
+        #expect(h.workspace.log.count == 5)
+    }
+
+    /// An unlisted browser (Zen, LibreWolf, ...) is caught by its http/https URL scheme; an app
+    /// that cannot be found is treated as a browser.
+    @Test func anUnlistedOrUnknownAppIsJudgedByItsWebScheme() async {
+        h.workspace.webBrowsers.withLock { $0.insert("app.zen-browser.zen") }
+        let letter = h.area.write("letter.rtf", in: h.area.documents)
+        let pdf = h.area.write("report.pdf", in: h.area.documents)
+        for app in ["app.zen-browser.zen", "com.example.not-installed"] {
+            let out = await h.run("documents_open", ["path": .string(letter.path), "app": .string(app)])
+            #expect(out.isError && out.content.contains("HANDOFF"), "\(app)")
+            #expect(h.tool("documents_open").effect(for: ["path": .string(letter.path), "app": .string(app)]) == .outward)
+        }
+        #expect(h.workspace.log.isEmpty)
+        let zenPDF = await h.run("documents_open", ["path": .string(pdf.path), "app": "app.zen-browser.zen"])
+        #expect(!zenPDF.isError)
+        // A known non-browser app may open the same file.
+        let textEdit = await h.run("documents_open", ["path": .string(letter.path), "app": "com.apple.TextEdit"])
+        #expect(!textEdit.isError && h.workspace.log.count == 2)
+    }
+
+    /// With no app given, the file's default app decides: a browser gets passive documents only.
+    @Test func withNoAppTheDefaultBrowserGetsPassiveDocumentsOnly() async {
+        h.workspace.browserDefaultExtensions.withLock { $0.formUnion(["rtf", "txt"]) }
+        let letter = h.area.write("letter.rtf", in: h.area.documents)
+        let out = await h.run("documents_open", ["path": .string(letter.path), "app": .null])
+        #expect(out.isError && out.content.contains("HANDOFF"))
+        #expect(h.tool("documents_open").effect(for: ["path": .string(letter.path)]) == .outward)
+        #expect(h.workspace.log.isEmpty)
+        let notes = h.area.write("notes.txt", in: h.area.documents, text: "plain")
+        let ok = await h.run("documents_open", ["path": .string(notes.path), "app": .null])
+        #expect(!ok.isError && h.workspace.log.count == 1)
+        let doc = h.area.write("draft.docx", in: h.area.documents)
+        let notBrowser = await h.run("documents_open", ["path": .string(doc.path), "app": .null])
+        #expect(!notBrowser.isError && h.workspace.log.count == 2)
+    }
+
+    @Test func aWebSchemeInTheInfoPlistMarksABrowser() {
+        let zen: [String: Any] = ["CFBundleURLTypes": [["CFBundleURLName": "Web site URL", "CFBundleURLSchemes": ["HTTP", "https"]]]]
+        let mail: [String: Any] = ["CFBundleURLTypes": [["CFBundleURLSchemes": ["mailto", "message"]]]]
+        #expect(SystemWorkspace.declaresWebScheme(zen))
+        #expect(!SystemWorkspace.declaresWebScheme(mail) && !SystemWorkspace.declaresWebScheme([:]))
+    }
+
     @Test func deniedAppsStripOnlyATrailingAppSuffix() {
         #expect(DeniedApps.isDenied("1Password.app") && !DeniedApps.isDenied("Pass.appwords"))
     }

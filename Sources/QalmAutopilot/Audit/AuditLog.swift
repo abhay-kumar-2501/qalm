@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import QalmCore
 import Synchronization
@@ -15,15 +16,22 @@ public final class AuditLog: Sendable {
     public let directory: URL
     /// Screenshots are written only when the user turned on screenshot evidence (M4 stopgap).
     public let savesScreenshots: Bool
-    private let lock = Mutex(())
+    /// Guards writes; holds whether the folder was checked (real folder, 0700, out of backups).
+    private let lock = Mutex(false)
     private let now: @Sendable () -> Date
 
     public init(directory: URL, savesScreenshots: Bool = false, now: @escaping @Sendable () -> Date = Date.init) {
         self.directory = directory
         self.savesScreenshots = savesScreenshots
         self.now = now
-        // A log from an older build may be wider than owner-only: tighten it on open.
-        try? FileManager.default.setAttributes([.posixPermissions: NSNumber(value: Int16(0o600))], ofItemAtPath: fileURL.path)
+        // A log from an older build may be wider than owner-only: tighten it on open. Only a
+        // regular file in a real folder: a symlinked folder or log is never followed (writes
+        // refuse them too, see `write`).
+        var folder = stat(), info = stat()
+        if lstat(directory.path, &folder) == 0, folder.st_mode & S_IFMT == S_IFDIR,
+           lstat(fileURL.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o077 != 0 {
+            _ = chmod(fileURL.path, 0o600)
+        }
     }
 
     public var fileURL: URL { directory.appendingPathComponent("log.jsonl") }
@@ -36,24 +44,32 @@ public final class AuditLog: Sendable {
                                                           formatOptions: [.withInternetDateTime, .withFractionalSeconds]))
         var line = JSON.object(record).encoded()
         line.append(UInt8(ascii: "\n"))
-        lock.withLock { _ in
-            let fm = FileManager.default
-            if !fm.fileExists(atPath: fileURL.path) {
-                try? fm.ensurePrivateDirectory(at: directory, excludeFromBackup: true)
-                fm.createFile(atPath: fileURL.path, contents: nil, attributes: [.posixPermissions: NSNumber(value: Int16(0o600))])
+        lock.withLock { prepared in
+            // The folder must be a real folder (ensurePrivateDirectory refuses a symlink), checked
+            // once; the log is opened without following a symlink, so a link planted later gets no record.
+            if !prepared {
+                guard (try? FileManager.default.ensurePrivateDirectory(at: directory, excludeFromBackup: true)) != nil else { return }
+                prepared = true
             }
-            guard let handle = try? FileHandle(forWritingTo: fileURL) else { return }
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: line)
+            let fd = open(fileURL.path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { return }
+            defer { close(fd) }
+            line.withUnsafeBytes { buffer in
+                var offset = 0
+                while offset < buffer.count {
+                    let n = Darwin.write(fd, buffer.baseAddress!.advanced(by: offset), buffer.count - offset)
+                    if n < 0 { if errno == EINTR { continue }; return }
+                    offset += n
+                }
+            }
         }
     }
 
     /// Saves a screenshot beside the log (0600) and returns its file name; with screenshot
-    /// evidence off, writes nothing and says so instead.
+    /// evidence off, writes nothing and returns nil.
     @discardableResult
-    public func saveScreenshot(_ jpeg: Data, index: Int) -> String {
-        guard savesScreenshots else { return "not saved (screenshot evidence is off)" }
+    public func saveScreenshot(_ jpeg: Data, index: Int) -> String? {
+        guard savesScreenshots else { return nil }
         let name = String(format: "screenshot-%02d.jpg", index)
         lock.withLock { _ in
             try? FileManager.default.ensurePrivateDirectory(at: directory, excludeFromBackup: true)
@@ -95,14 +111,19 @@ public struct AuditStore: Sendable {
     /// `TaskFolderRemoval.remove`, the one deletion the isolation rules allow, which only takes a
     /// task-named folder directly inside `root`. Injected in tests.
     public var remove: @Sendable (URL) throws -> Void
+    /// Moves an expired task folder that still holds an Undo backup (a live `.modifiedFile`
+    /// entry) to the Trash, so the user can still get the old text back. Injected in tests.
+    public var trash: @Sendable (URL) throws -> Void
     /// Called after each checkpoint write and at each write-ahead point of the journal (PRD 4.9),
     /// with the point's name. Nil in the app; tests copy the disk there to simulate a crash.
     public var writeProbe: (@Sendable (String) -> Void)?
 
     public init(root: URL, remove: (@Sendable (URL) throws -> Void)? = nil,
+                trash: @escaping @Sendable (URL) throws -> Void = FileUndoPerformer.liveTrash,
                 writeProbe: (@Sendable (String) -> Void)? = nil) {
         self.root = root
         self.remove = remove ?? { try TaskFolderRemoval.remove($0, root: root) }
+        self.trash = trash
         self.writeProbe = writeProbe
     }
 
@@ -162,7 +183,9 @@ public struct AuditStore: Sendable {
     /// `retention.maxBytes` (through `remove`: expired logs are gone, not in the Trash). A log's
     /// age is the newer of its folder's and its `log.jsonl`'s modification dates. A folder in
     /// `keep`, or one `isLive` names when its turn comes, is never pruned (a task running or
-    /// queued). Blocking file I/O: call it off the main actor. Returns the names it removed.
+    /// queued). A folder whose journal still holds an Undo backup is never evicted for size (the
+    /// next oldest goes instead) and, once expired, goes to the Trash rather than being deleted.
+    /// Blocking file I/O: call it off the main actor. Returns the names it removed or trashed.
     @discardableResult
     public func prune(now: Date = Date(), keep: Set<String> = [], retention: Retention = Retention(),
                       isLive: @Sendable (String) -> Bool = { _ in false }) -> [String] {
@@ -172,21 +195,34 @@ public struct AuditStore: Sendable {
             return (dir, lastModified(dir), size(of: dir, fm: fm))
         }.sorted { $0.1 < $1.1 }
         var total = dirs.reduce(Int64(0)) { $0 + $1.2 } + keep.reduce(Int64(0)) { $0 + size(of: root.appendingPathComponent($1), fm: fm) }
-        var trashed: [String] = []
-        while let (dir, date, bytes) = dirs.first, now.timeIntervalSince(date) > retention.maxAge || total > retention.maxBytes {
+        var pruned: [String] = []
+        while let (dir, date, bytes) = dirs.first {
+            let expired = now.timeIntervalSince(date) > retention.maxAge
+            guard expired || total > retention.maxBytes else { break }
             dirs.removeFirst()
+            let backup = Self.holdsUndoBackup(dir)
+            // An Undo backup is never evicted for size: it keeps counting, so the next oldest goes.
+            if backup && !expired { continue }
             // A log that stays (live, or its removal was refused) no longer counts against the size
             // limit in this pass, so newer logs are not removed to make up for it.
             total -= bytes
             guard !isLive(dir.lastPathComponent) else { continue }
             do {
-                try remove(dir)
-                trashed.append(dir.lastPathComponent)
+                try (backup ? trash : remove)(dir)
+                pruned.append(dir.lastPathComponent)
             } catch {
                 continue                             // left in place; the next pass tries again
             }
         }
-        return trashed
+        return pruned
+    }
+
+    /// Whether the task's journal still holds a `.modifiedFile` entry whose backup exists.
+    static func holdsUndoBackup(_ dir: URL) -> Bool {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent("journal.jsonl")) else { return false }
+        return UndoJournal.parse(data).contains { item in
+            if case .modifiedFile(_, let backup) = item.entry { FileManager.default.fileExists(atPath: backup.path) } else { false }
+        }
     }
 
     private func lastModified(_ dir: URL) -> Date {

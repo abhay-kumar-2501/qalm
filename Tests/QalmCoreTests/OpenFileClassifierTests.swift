@@ -7,7 +7,9 @@ import QalmCore
                          "mobileconfig", "pkg", "mpkg", "dmg", "app", "scpt", "scptd", "applescript", "workflow", "action",
                          "shortcut", "jar", "prefpane", "saver", "kext", "plugin", "appex", "xpc", "osax", "definition",
                          "term", "lnk", "desktop", "webarchive", "html", "htm", "xhtml", "svg", "exe", "bat",
-                         "xml", "xsl", "xslt", "rss", "atom", "eml", "emlx", "mbox", "vncloc", "rdp", "jnlp"]
+                         "xml", "xsl", "xslt", "rss", "atom", "eml", "emlx", "mbox", "vncloc", "rdp", "jnlp",
+                         "docm", "xlsm", "pptm", "dotm", "xlam", "iso", "img", "cdr", "sparseimage", "dmgpart",
+                         "mobileprovision", "ovpn", "colorpicker", "mailbundle"]
 
     @Test func everyListedExtensionIsCodeRunning() {
         for ext in Self.listed {
@@ -75,6 +77,20 @@ import QalmCore
         #expect(isRisky(area.make("thing.qqzz", Array("#!/bin/sh".utf8))))
         #expect(!isRisky(area.make("plain", Array("hello".utf8))))
         #expect(!isRisky(area.make("notes.txt", Array("#!/bin/sh".utf8))))
+    }
+
+    @Test func webMarkupInAnExtensionlessOrTextFileIsCode() {
+        let area = Area()
+        #expect(isRisky(area.make("page", Array("<!doctype html>\n<HTML><body>hi".utf8))))
+        #expect(isRisky(area.make("notes.txt", Array("hello <script>alert(1)</script>".utf8))))
+        #expect(isRisky(area.make("feed.qqzz", Array("<?xml version=\"1.0\"?><rss/>".utf8))))
+        #expect(isRisky(area.make("image", Array("  <svg onload=x>".utf8))))
+        let utf16 = Array("<html>".utf16).flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] }
+        #expect(isRisky(area.make("wide", [0xFF, 0xFE] + utf16)))
+        #expect(!isRisky(area.make("plain.txt", Array("a < b and c > d".utf8))))
+        #expect(!isRisky(area.make("readme", Array("just words".utf8))))
+        // Only the first 1 KB is read.
+        #expect(!isRisky(area.make("late", Array((String(repeating: "x", count: 2000) + "<html>").utf8))))
     }
 
     @Test func packagesAreRiskyUnlessKnownDocuments() throws {

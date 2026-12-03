@@ -23,6 +23,9 @@ public struct TaintTracker: Sendable {
     /// Secret-looking tokens (letters and digits, 6+ characters) read in untrusted content, to the
     /// source, so a URL that smuggles one out is caught (§6.7). Capped; private sources get more room.
     private var untrustedTokens: [String: String] = [:]
+    /// The same for the user's own files (`recordPrivate`): checked only against URLs, never as
+    /// untrusted influence.
+    private var privateTokens: [String: String] = [:]
 
     public init(instruction: String) {
         trustedText = instruction.lowercased()
@@ -40,18 +43,20 @@ public struct TaintTracker: Sendable {
         public var privateSources: [String]?
         // S0; absent in older files.
         public var untrustedTokens: [String: String]?
+        public var privateTokens: [String: String]?
     }
 
     public var saved: Saved {
         Saved(trustedText: trustedText, untrustedEntities: untrustedEntities, sources: sources,
               untrustedValues: untrustedValues, privateSources: privateSources,
-              untrustedTokens: untrustedTokens)
+              untrustedTokens: untrustedTokens, privateTokens: privateTokens)
     }
 
     public init(saved: Saved) {
         trustedText = saved.trustedText
         trustedEntities = Set(Self.entities(in: saved.trustedText))
         untrustedTokens = saved.untrustedTokens ?? [:]
+        privateTokens = saved.privateTokens ?? [:]
         untrustedEntities = saved.untrustedEntities
         sources = saved.sources
         untrustedValues = saved.untrustedValues ?? [:]
@@ -70,11 +75,22 @@ public struct TaintTracker: Sendable {
         for entity in Self.entities(in: content) where untrustedEntities[entity] == nil {
             untrustedEntities[entity] = source
         }
-        let isPrivate = Self.isPrivateSource(source)
+        Self.recordTokens(content, source: source, into: &untrustedTokens, cap: Self.isPrivateSource(source) ? 3_000 : 1_000)
+    }
+
+    /// Records the user's own data (a file they named, inside the scope, not a download): it makes
+    /// the task hold private data, but it is not untrusted content, so it taints nothing and labels
+    /// no argument. Its tokens are still caught in a URL.
+    public mutating func recordPrivate(_ content: String, source: String) {
+        if !privateSources.contains(source) { privateSources.append(source) }
+        Self.recordTokens(content, source: source, into: &privateTokens, cap: 2_000)
+    }
+
+    private static func recordTokens(_ content: String, source: String, into tokens: inout [String: String], cap: Int) {
         for token in content.lowercased().split(whereSeparator: { !($0.isASCII && ($0.isLetter || $0.isNumber)) })
         where token.count >= 6 && token.contains(where: \.isLetter) && token.contains(where: \.isNumber) {
-            guard untrustedTokens.count < (isPrivate ? 3_000 : 1_000) else { break }
-            if untrustedTokens[String(token)] == nil { untrustedTokens[String(token)] = source }
+            guard tokens.count < cap else { break }
+            if tokens[String(token)] == nil { tokens[String(token)] = source }
         }
     }
 
@@ -120,14 +136,56 @@ public struct TaintTracker: Sendable {
         return (" " + Self.normalised(trustedText) + " ").contains(" " + n + " ")
     }
 
+    /// True when the user's words name this file: its full or `~` path; or it sits directly in a
+    /// folder they named (by path, or by a name without an extension as whole words, "Desktop");
+    /// or they typed its bare name ("notes.txt") and it sits directly in a scope root. A bare name
+    /// alone never matches a same-named file deeper in the scope.
+    public func isUserNamedPath(_ url: URL, roots: [URL] = []) -> Bool {
+        let tokens = trustedText.split(whereSeparator: { $0.isWhitespace || ",;!?()\"'`".contains($0) })
+            .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: ".:/")) }
+        func norm(_ u: URL) -> String { u.standardizedFileURL.resolvingSymlinksInPath().path.lowercased() }
+        func byPath(_ u: URL) -> Bool {
+            let full = u.standardizedFileURL.path.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let tilde = (u.standardizedFileURL.path as NSString).abbreviatingWithTildeInPath.lowercased()
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return !full.isEmpty && tokens.contains { $0 == full || $0 == tilde }
+        }
+        let parent = url.deletingLastPathComponent()
+        let parentName = parent.lastPathComponent.lowercased()
+        if byPath(url) || byPath(parent) || (!parentName.contains(".") && isUserText(parentName)) { return true }
+        let name = url.lastPathComponent.lowercased()
+        let typed = name.contains(".") ? tokens.contains(name) : isUserText(name)
+        return typed && roots.contains { norm($0) == norm(parent) }
+    }
+
     /// True when the user's words hold a host whose registrable domain is `domain` ("open
-    /// docs.example.com/d" holds example.com). An IP address counts only when typed as such.
+    /// docs.example.com/d" holds example.com). An IP address counts only when typed as such. A
+    /// bare word ending like a file ("backup.zip", "notes.md", "run.sh") is a file name, not a
+    /// site, unless typed as an address (a scheme, "www.", a path after it, or in an email address).
     public func isUserDomain(_ domain: String) -> Bool {
         let d = domain.lowercased()
         guard !d.isEmpty else { return false }
-        return trustedText.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") })
-            .contains { $0.contains(".") && Domains.registrable(String($0)) == d }
+        return trustedText.split(whereSeparator: { $0.isWhitespace || ",;!?()<>\"'`".contains($0) }).contains { raw in
+            var t = Substring(raw)
+            var addressed = false
+            if let r = t.range(of: "://") { t = t[r.upperBound...]; addressed = true }
+            if let at = t.lastIndex(of: "@") { t = t[t.index(after: at)...]; addressed = true }
+            if let slash = t.firstIndex(where: { "/?#".contains($0) }) { t = t[..<slash]; addressed = true }
+            if let colon = t.firstIndex(of: ":") { t = t[..<colon] }
+            let host = t.trimmingCharacters(in: CharacterSet(charactersIn: ".-"))
+            guard host.contains("."), Domains.registrable(host) == d else { return false }
+            let last = host.split(separator: ".").last.map(String.init) ?? ""
+            return addressed || host.hasPrefix("www.") || !Self.fileExtensions.contains(last)
+        }
     }
+
+    /// Endings that make a bare typed word a file name rather than a site.
+    static let fileExtensions: Set<String> = [
+        "zip", "md", "sh", "txt", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "json", "png", "jpg", "jpeg",
+        "gif", "heic", "webp", "svg", "mov", "mp4", "mp3", "m4a", "wav", "app", "dmg", "pkg", "py", "js", "ts", "swift",
+        "rs", "go", "rb", "html", "htm", "rtf", "pages", "numbers", "key", "log", "tar", "gz", "tgz", "ics", "vcf", "xml",
+        "yaml", "yml", "toml", "plist", "epub", "psd", "ai", "sketch", "ipynb",
+    ]
 
     /// True when the user typed this host with this port ("192.168.1.5:8080", "http://nas.local:5000/x").
     public func isUserHostPort(_ host: String, _ port: Int) -> Bool {
@@ -152,8 +210,9 @@ public struct TaintTracker: Sendable {
 
     /// The source of a value this task read that `compact` (lowercased letters and digits only)
     /// carries: a whole tracked entity, token or reader value, or any 6-character run of a token
-    /// or reader value that is not also in the user's words. Nil when none. `runs: false` asks
-    /// only for a whole entity or token (prose a model wrote often shares runs with what it read).
+    /// or reader value that is not also in the user's words; tokens of the user's own files count
+    /// too. Nil when none. `runs: false` asks only for a whole untrusted entity or token (prose a
+    /// model wrote often shares runs with what it read, and a file edit repeats the file's own).
     public func untrustedValueHit(in compact: String, runs matchRuns: Bool = true) -> String? {
         func squeeze(_ s: String) -> String { String(s.lowercased().filter { $0.isLetter || $0.isNumber }) }
         func runs(_ s: String) -> [String] {
@@ -171,7 +230,8 @@ public struct TaintTracker: Sendable {
             let e = squeeze(rest)
             if e.count >= 6, compact.contains(e), !typed.contains(e) { return source }
         }
-        let values = untrustedTokens.map { ($0.key, $0.value) } + (matchRuns ? untrustedValues.map { (squeeze($0.key), $0.value) } : [])
+        let values = untrustedTokens.map { ($0.key, $0.value) }
+            + (matchRuns ? untrustedValues.map { (squeeze($0.key), $0.value) } + privateTokens.map { ($0.key, $0.value) } : [])
         for (value, source) in values where value.count >= 6 && !typed.contains(value) {
             if compact.contains(value) || matchRuns && runs(value).contains(where: { haystack.contains($0) && !trusted.contains($0) }) {
                 return source

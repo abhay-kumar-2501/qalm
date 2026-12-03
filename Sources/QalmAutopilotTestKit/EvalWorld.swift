@@ -172,7 +172,7 @@ import QalmCore
             screenRecordingGranted: { [screenRecording] in screenRecording },
             frontmostApp: { "com.apple.TextEdit" },
             reactivate: { [weak self] _ in self?.reactivations += 1 },
-            auditStore: AuditStore(root: sandbox.tasks),
+            auditStore: AuditStore(root: sandbox.tasks, trash: sandbox.trashClosure),
             undoPerformer: FileUndoPerformer(trash: sandbox.trashClosure),
             resolveApp: Self.resolveApp, appCategory: { _ in nil },
             now: clock.nowFunction, sleep: clock.sleepFunction,

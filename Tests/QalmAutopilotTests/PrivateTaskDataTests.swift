@@ -57,6 +57,60 @@ private func hasBackupExclusion(_ url: URL) -> Bool {
         #expect(mode(root) == 0o700)
     }
 
+    @Test func aSymlinkedLogIsNeverChmoddedOrWrittenThrough() throws {
+        let dir = TempDir()
+        let target = dir.file("elsewhere/target.txt", "keep")
+        chmod(target.path, 0o644)
+        let folder = dir.folder("tasks/\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("log.jsonl"), withDestinationURL: target)
+        let log = AuditLog(directory: folder)
+        log.write("instruction", ["instruction": "x"])
+        #expect(mode(target) == 0o644)
+        #expect(try String(contentsOf: target, encoding: .utf8) == "keep")
+
+        // A symlinked task folder: nothing is written through it either.
+        let outside = dir.folder("outside")
+        chmod(outside.path, 0o755)
+        let linked = dir.url.appendingPathComponent("tasks/\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: outside)
+        AuditLog(directory: linked).write("instruction", ["instruction": "x"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
+        #expect(mode(outside) == 0o755)
+
+        // A loose log.jsonl behind a symlinked task folder is not tightened through the link.
+        let behind = dir.file("outside/log.jsonl", "")
+        chmod(behind.path, 0o644)
+        _ = AuditLog(directory: linked)
+        #expect(mode(behind) == 0o644)
+    }
+
+    @Test func aLooseExistingLogIsTightenedOnOpen() throws {
+        let dir = TempDir()
+        let log = dir.file("task/log.jsonl", "")
+        chmod(log.path, 0o644)
+        _ = AuditLog(directory: log.deletingLastPathComponent())
+        #expect(mode(log) == 0o600)
+    }
+
+    @Test func atomicWritesNeverFollowALinkAndAreOwnerOnly() throws {
+        let dir = TempDir()
+        let target = dir.file("elsewhere/target.txt", "keep")
+        let url = dir.url.appendingPathComponent("task/task.json")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: AtomicFile.partialURL(for: url), withDestinationURL: target)
+        #expect(throws: (any Error).self) { try AtomicFile.write(Data("new".utf8), to: url) }
+        #expect(try String(contentsOf: target, encoding: .utf8) == "keep")
+
+        let journal = dir.url.appendingPathComponent("task/journal.jsonl")
+        try FileManager.default.createSymbolicLink(at: journal, withDestinationURL: target)
+        AtomicFile.append(Data("line\n".utf8), to: journal)
+        #expect(try String(contentsOf: target, encoding: .utf8) == "keep")
+
+        let plain = dir.url.appendingPathComponent("task/blackboard.json")
+        try AtomicFile.write(Data("{}".utf8), to: plain)
+        #expect(mode(plain) == 0o600)
+    }
+
     @Test func aSymlinkIsNeverTakenForAPrivateFolder() throws {
         let dir = TempDir()
         let target = dir.folder("elsewhere")
@@ -79,7 +133,7 @@ private func hasBackupExclusion(_ url: URL) -> Bool {
         let name = log.saveScreenshot(Data([0xFF, 0xD8]), index: 1)
         let files = try FileManager.default.contentsOfDirectory(atPath: store.directory(for: id).path)
         #expect(!files.contains { $0.hasSuffix(".jpg") })
-        #expect(!name.hasSuffix(".jpg"))
+        #expect(name == nil)
         #expect(SettingKey<Bool>.autopilotSaveScreenshotEvidence.defaultValue == false)
     }
 
@@ -87,7 +141,7 @@ private func hasBackupExclusion(_ url: URL) -> Bool {
         let dir = TempDir()
         let store = AuditStore(root: dir.folder("tasks"))
         let id = TaskID()
-        let name = store.log(for: id, savesScreenshots: true).saveScreenshot(Data([0xFF, 0xD8]), index: 1)
+        let name = try #require(store.log(for: id, savesScreenshots: true).saveScreenshot(Data([0xFF, 0xD8]), index: 1))
         let file = store.directory(for: id).appendingPathComponent(name)
         #expect(try Data(contentsOf: file) == Data([0xFF, 0xD8]))
         #expect(mode(file) == 0o600)
@@ -122,6 +176,45 @@ private func hasBackupExclusion(_ url: URL) -> Bool {
         #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(recent.rawValue).path))
         #expect(FileManager.default.fileExists(atPath: notes.path), "a non-task folder is left alone")
         #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).isEmpty)
+    }
+
+    /// A folder whose journal holds an Undo backup (`.modifiedFile`) is never evicted for size, and
+    /// when it expires it goes to the Trash, not away for good.
+    @Test func anUndoBackupSurvivesSizeEvictionAndExpiresToTheTrash() throws {
+        let dir = TempDir()
+        let root = dir.folder("tasks")
+        let trashed = Mutex<[String]>([])
+        let store = AuditStore(root: root, trash: { url in trashed.withLock { $0.append(url.lastPathComponent) }; try fakeTrash(dir)(url) })
+        let mb = 1024 * 1024
+        func task(daysAgo: Double, backup: Bool) throws -> String {
+            let id = TaskID()
+            store.log(for: id).write("instruction")
+            let folder = root.appendingPathComponent(id.rawValue)
+            try Data(count: mb).write(to: folder.appendingPathComponent("blob"))
+            if backup {
+                let copy = folder.appendingPathComponent("backups/1-notes.txt")
+                try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("old text".utf8).write(to: copy)
+                UndoJournal(fileURL: store.journalURL(for: id)).record(.modifiedFile(original: dir.url.appendingPathComponent("notes.txt"), backup: copy))
+            }
+            try age(folder, to: now.addingTimeInterval(-daysAgo * 24 * 3600))
+            return id.rawValue
+        }
+        let oldWithBackup = try task(daysAgo: 3, backup: true)
+        let middle = try task(daysAgo: 2, backup: false)
+        let newest = try task(daysAgo: 1, backup: false)
+        let sized = AuditStore.Retention(maxAge: 30 * 24 * 3600, maxBytes: Int64(2 * mb + mb / 2))
+        #expect(store.prune(now: now, retention: sized) == [middle])
+        #expect(Set(store.taskDirectories().map(\.lastPathComponent)) == [oldWithBackup, newest])
+        #expect(trashed.withLock { $0 }.isEmpty)
+
+        // Expired: the backup folder goes to the Trash, the other is deleted.
+        let expired = AuditStore.Retention(maxAge: 12 * 3600, maxBytes: Int64(100 * mb))
+        #expect(Set(store.prune(now: now, retention: expired)) == [oldWithBackup, newest])
+        #expect(trashed.withLock { $0 } == [oldWithBackup])
+        #expect(store.taskDirectories().isEmpty)
+        let inTrash = try FileManager.default.contentsOfDirectory(atPath: dir.folder(".Trash-test").path)
+        #expect(inTrash.count == 1 && inTrash[0].hasSuffix(oldWithBackup))
     }
 
     @Test func aSymlinkedTaskEntryIsUnlinkedNotFollowed() throws {
