@@ -258,8 +258,10 @@ import QalmCore
         r.snapshot.elapsed = r.activeAccumulated
     }
 
-    func finalize(_ r: TaskRecord, _ outcome: AutopilotOutcome, summary: String, links: [String] = [], pumpNext: Bool = true) {
-        guard !r.state.isFinished else { return }
+    /// `flipped`: Stop all already set the state; this writes the rest.
+    func finalize(_ r: TaskRecord, _ outcome: AutopilotOutcome, summary: String, links: [String] = [], pumpNext: Bool = true,
+                  flipped: Bool = false) {
+        guard flipped || !r.state.isFinished else { return }
         stopActiveClock(r)
         r.snapshot.pending = nil
         r.snapshot.summary = summary
@@ -335,7 +337,7 @@ import QalmCore
             if r.stopped { c.resume(returning: .decline) } else { r.waiter = c }
         }
         r.askTimer?.cancel()
-        if let mark = r.yieldMark { r.yieldMark = nil; _ = await retakeLeases(r, since: mark) }
+        if let mark = r.yieldMark { r.yieldMark = nil; r.handedBack = await retakeLeases(r, since: mark) || r.handedBack }
         r.snapshot.pending = nil
         r.log.write("answer", ["answer": .string(Self.describe(answer)), "stopped": .bool(r.stopped)])
         if !r.stopped { setActive(r) }

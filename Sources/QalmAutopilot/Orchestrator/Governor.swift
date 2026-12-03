@@ -2,14 +2,12 @@ import Foundation
 import IOKit.ps
 import QalmCore
 
-/// Fewer task slots while the Mac is short of power, cool or memory (Phase 4 §4.4), with the
-/// reason in words for the task row.
+/// Fewer task slots while the Mac is short of power, cool or memory (§4.4), the reason in words.
 public struct GovernorLimit: Sendable, Equatable {
     public var slots: Int, reason: AutopilotHoldReason, detail: String
 }
 
-/// Observes only between `start` and `stop`, which the engine calls with its first live task and
-/// after its last, so an idle Autopilot has no observer.
+/// Observes only between `start` and `stop` (first live task to last), so idle has no observer.
 @MainActor public protocol GovernorSensing: AnyObject {
     var limit: GovernorLimit? { get }
     func start(onChange: @escaping @MainActor () -> Void)

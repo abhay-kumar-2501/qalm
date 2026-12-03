@@ -97,16 +97,14 @@ import QalmCore
     var originApp: AutopilotTaskOrigin?
     var reactivatedOnce = false
 
-    // Phase 4a (AutopilotEngine+Parallel.swift).
-    /// The leases of the step running now.
+    // Phase 4a (AutopilotEngine+Parallel.swift): the step's leases, waiting for a slot since, a steer
+    // not yet applied, the 120 s lease yield of a question, and a hand-back during a call's preparation.
     var stepKeys: [ResourceKey: LeaseMode] = [:]
-    /// Approved and waiting for a slot since then.
     var slotSince: Date?
-    /// The user's new words, applied at the next action boundary.
     var steerText: String?
-    /// A long question gave the step's leases back; they are taken again on the answer.
     var askTimer: Task<Void, Never>?
     var yieldMark: Int?
+    var handedBack = false
 
     init(id: TaskID, instruction: String, journal: UndoJournal, log: AuditLog,
          maxRounds: Int, maxActiveSeconds: Double, maxUSD: Double) {

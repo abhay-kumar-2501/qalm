@@ -1,17 +1,16 @@
 import Foundation
 import QalmCore
 
-/// Several tasks at once (Phase 4 §4.1–4.7): slots through `TaskScheduler`, step and call leases
-/// through `ResourceLocks`, governor holds, steering and Stop all. A task never waits while it
-/// holds a lease; every wait is a parked continuation a grant resumes with true, Stop or Pause with false.
+/// Several tasks at once (Phase 4 §4.1–4.7). A task waits while holding leases only for `ax` or
+/// `pasteboard` (last in key order, held for one call), so leases cannot deadlock; a parked wait
+/// resumes with true on a grant, false on Stop or Pause.
 extension AutopilotEngine {
     static let handBackNote = "Operator note: another task used %@ in the meantime; re-read before acting."
 
     var maxSlots: Int { env.settings.get(.autopilotParallelMaxTasks).clamped(to: AutopilotSettingRanges.parallelTasks) }
-    var slots: Int { min(maxSlots, env.governor?.limit?.slots ?? maxSlots) }
+    var slots: Int { min(maxSlots, max(1, env.governor?.limit?.slots ?? maxSlots)) }  // never 0: the last task runs
 
-    /// Starts planning (up to 3 at once; with one slot only when nothing is active, as before) and
-    /// gives free slots to approved tasks in scheduler order.
+    /// Starts planning (up to 3; with one slot only when idle, as before), then grants free slots.
     func pump() {
         guard records.contains(where: { !$0.state.isFinished }) else { return uninstallLifecycle() }
         installLifecycle()
@@ -47,8 +46,7 @@ extension AutopilotEngine {
         return false
     }
 
-    /// Before a step: over the governor's slots, the excess (unattended first, then newest) gives
-    /// its slot back and waits; then the step's leases. False when the task stopped.
+    /// Before a step: over the slots, the excess (unattended, then newest) waits; then the step's leases.
     func enterStep(_ r: TaskRecord, _ index: Int) async -> Bool {
         let newest = records.filter { slotted.contains($0.id) }.reversed()
         let order = newest.filter { $0.submission.entry == .job } + newest.filter { $0.submission.entry != .job }
@@ -63,9 +61,19 @@ extension AutopilotEngine {
         var keys: [ResourceKey: LeaseMode] = [:]
         if let app = step.app { keys[.app(app)] = mode }
         if let site = step.site { keys[.site(site)] = mode }
-        if keys.isEmpty { for f in r.plan?.scope.folders ?? [] { keys[.folder(f.standardizedFileURL.path)] = mode } }
+        if mode == .exclusive { for path in Self.writePaths(step.postcondition) { keys[.folder(path)] = .exclusive } }
         r.stepKeys = keys
         return await acquire(r, keys)
+    }
+
+    /// The paths a changing step's post-condition names: the files and folders it writes.
+    static func writePaths(_ condition: Postcondition?) -> [String] {
+        switch condition {
+        case .fileExists(let p, _, _)?, .fileAbsent(let p)?, .folderContains(let p, _)?:
+            [URL(fileURLWithPath: (p as NSString).expandingTildeInPath).standardizedFileURL.path]
+        case .all(let list)?, .any(let list)?: list.flatMap { writePaths($0) }
+        default: []
+        }
     }
 
     /// Takes `wants` all at once, waiting (holding nothing) while another task has them.
@@ -81,7 +89,6 @@ extension AutopilotEngine {
         }
         return false
     }
-
     @discardableResult private func park(_ r: TaskRecord, _ hold: AutopilotHoldReason, _ detail: String) async -> Bool {
         stopActiveClock(r)
         r.snapshot.holdDetail = detail
@@ -91,25 +98,18 @@ extension AutopilotEngine {
             if r.stopped { c.resume(returning: false) } else { parked[r.id] = c }
         }
     }
-
     func describe(_ key: ResourceKey) -> String {
-        switch key {
-        case .app(let id): appName(id)
-        case .site(let s): s
-        case .folder(let p): (p as NSString).lastPathComponent
-        case .ax: "the screen"
-        case .pasteboard: "the clipboard"
-        }
+        if case .app(let id) = key { return appName(id) }
+        if case .site(let s) = key { return s }
+        if case .folder(let p) = key { return (p as NSString).lastPathComponent }
+        return key == .ax ? "the screen" : "the clipboard"
     }
-
     func releaseLeases(_ r: TaskRecord, keys: Set<ResourceKey>? = nil) {
         for id in locks.release(r.id, keys: keys) { parked.removeValue(forKey: id)?.resume(returning: true) }
     }
-
-    /// Cancels a parked wait (Pause, Stop).
     func unpark(_ r: TaskRecord) {
-        locks.cancel(r.id)
         parked.removeValue(forKey: r.id)?.resume(returning: false)
+        for id in locks.cancel(r.id) { parked.removeValue(forKey: id)?.resume(returning: true) }
     }
 
     /// Pause, a long question, Stop: the leases go back. Returns the grant count when it held any.
@@ -120,10 +120,10 @@ extension AutopilotEngine {
         return mark
     }
 
-    /// Takes the step's leases back. True when another task was granted a lease meanwhile: the
-    /// step is then told to re-read before acting.
+    /// Takes the step's leases back; true (and a re-read note) when another task took an overlapping key.
     func retakeLeases(_ r: TaskRecord, since mark: Int) async -> Bool {
-        guard await acquire(r, r.stepKeys), locks.grants > mark + 1, let convo = r.conversation else { return false }
+        guard await acquire(r, r.stepKeys), locks.grantedToOthers(overlapping: r.stepKeys.keys, since: mark, except: r.id),
+              let convo = r.conversation else { return false }
         let note = String(format: Self.handBackNote, r.stepKeys.keys.sorted().map(describe).joined(separator: ", "))
         r.log.write("hand_back_note")
         if convo.messages.last?["role"]?.stringValue == "user" {
@@ -151,44 +151,53 @@ extension AutopilotEngine {
         r.askTimer?.cancel()
         yieldLeases(r)
     }
-
     enum CallLease { case held(Set<ResourceKey>), halt, notRun(String) }
-
-    /// Just before a call: `ax` for AX and vision tools, `pasteboard` for a tool writing it, an app
-    /// the step did not declare. A busy late lease is never awaited while holding: the step's
-    /// leases go back, the task queues for the union, and the call does not run.
+    static let pausedNotRun = "Not run: the task was paused. Re-read before acting, then call again."
+    /// Before a call: waits for `ax`/`pasteboard` keeping the step's leases. A busy undeclared app (or a
+    /// write under a shared step lease) is never awaited while holding: the task gives everything back,
+    /// queues for the union, and the call does not run.
     func takeCallLeases(_ r: TaskRecord, _ ready: ReadyCall) async -> CallLease {
-        var wants: [ResourceKey: LeaseMode] = [:]
-        if ready.tool.tier == .accessibility || ready.tool.tier == .vision { wants[.ax] = .exclusive }
-        if ready.call.name.contains("clipboard") { wants[.pasteboard] = .exclusive }
-        for app in ready.apps where r.stepKeys[.app(app)] == nil { wants[.app(app)] = ready.effect == .read ? .shared : .exclusive }
-        guard !ready.simulate, !wants.isEmpty, locks.tryAcquire(wants, for: r.id) != .granted else { return .held(Set(wants.keys)) }
-        let names = wants.keys.sorted().map(describe).joined(separator: ", ")
+        guard !ready.simulate else { return .held([]) }
+        var call: [ResourceKey: LeaseMode] = [:]
+        if ready.tool.tier == .accessibility || ready.tool.tier == .vision { call[.ax] = .exclusive }
+        if ready.call.name.contains("clipboard") { call[.pasteboard] = .exclusive }
+        while !call.isEmpty, !r.stopped, case .busy(let key) = locks.tryAcquire(call, for: r.id) {
+            locks.enqueue(call, for: r.id)
+            if await park(r, .resourceBusy, describe(key)) { setActive(r); break }
+            if await holdIfPaused(r) { return .notRun(Self.pausedNotRun) }
+        }
+        if r.stopped { return .halt }
+        let mode: LeaseMode = ready.effect == .read ? .shared : .exclusive
+        var apps: [ResourceKey: LeaseMode] = [:]
+        for app in ready.apps.map({ ResourceKey.app($0) }) where r.stepKeys[app] == nil || (mode == .exclusive && r.stepKeys[app] == .shared) {
+            apps[app] = mode
+        }
+        let extra = Set(apps.keys).subtracting(r.stepKeys.keys)
+        defer { for key in apps.keys where r.stepKeys[key] != nil { r.stepKeys[key] = .exclusive } }
+        guard !apps.isEmpty, locks.tryAcquire(apps, for: r.id) != .granted else { return .held(Set(call.keys).union(extra)) }
+        let names = apps.keys.sorted().map(describe).joined(separator: ", ")
         r.log.write("late_lease", ["tool": .string(ready.call.name), "busy": .string(names)])
         releaseLeases(r)
-        guard await acquire(r, r.stepKeys.merging(wants) { a, _ in a }) else { return .halt }
-        releaseLeases(r, keys: Set(wants.keys))
+        guard await acquire(r, r.stepKeys.merging(apps) { $1 }) else { return .halt }
+        releaseLeases(r, keys: extra)
         return .notRun("Not run: \(names) was in use by another task. " + String(format: Self.handBackNote, names) + " Then call again.")
     }
-
-    // MARK: - Steer and Stop all
 
     public func steer(_ id: TaskID, text: String) {
         guard let r = record(id), !r.state.isFinished, !text.isEmpty else { return }
         foremost = id
         r.log.write("steer", ["text": .string(text)])
         if r.state == .awaitingStart { return revisePlan(id, instruction: r.snapshot.instruction + "\n" + text) }
-        if r.approved {
-            r.steerText = [r.steerText, text].compactMap { $0 }.joined(separator: "\n")
-        } else {
+        if r.state == .queued {
             r.taint.trust(text)
             r.snapshot.instruction += "\n" + text
+        } else {
+            r.steerText = [r.steerText, text].compactMap { $0 }.joined(separator: "\n")
         }
         publish()
     }
 
-    /// At an action boundary: re-plans from the verified steps with the user's revision (one of the
-    /// task's re-plans); a plan that needs more access asks first (`replan`).
+    /// At an action boundary: re-plans from the verified steps with the user's revision (`replan`).
     func applySteer(_ r: TaskRecord, _ convo: StepConversation) async -> StepConversation.End? {
         guard let text = r.steerText else { return nil }
         r.steerText = nil
@@ -206,26 +215,38 @@ extension AutopilotEngine {
         }
     }
 
-    /// Every unfinished task is `stopped` in one synchronous pass, publishing once.
+    /// One synchronous pass with no file I/O (states, cancels, waits, leases, one publish); logs and
+    /// checkpoints follow on the next main-actor turn, off the measured path.
     public func stopAll() {
         let started = env.now()
         let live = records.filter { !$0.state.isFinished }
+        locks.releaseAll()
         for r in live {
             r.stopped = true
             r.runner?.cancel()
+            leave(r)
+            stopActiveClock(r)
+            r.snapshot.pending = nil
+            r.snapshot.summary = "Stopped by you (Stop all)."
+            r.snapshot.state = .done(.stopped)
+            if let w = r.waiter { r.waiter = nil; w.resume(returning: .decline) }
+            if let w = r.pauseWaiter { r.pauseWaiter = nil; w.resume() }
         }
-        locks.releaseAll()
-        publishHeld = true
-        for r in live { finalize(r, .stopped, summary: "Stopped by you (Stop all).", pumpNext: false) }
-        publishHeld = false
-        let ms = env.now().timeIntervalSince(started) * 1000
-        for r in live { r.log.write("stop_latency", ["ms": .double(ms), "all": true]) }
         publish()
         pump()
+        let ms = env.now().timeIntervalSince(started) * 1000
+        Task { @MainActor in
+            publishHeld = true
+            for r in live {
+                finalize(r, .stopped, summary: "Stopped by you (Stop all).", pumpNext: false, flipped: true)
+                r.log.write("stop_latency", ["ms": .double(ms), "all": true])
+            }
+            publishHeld = false
+            publish()
+        }
     }
 
-    /// Queue positions, and the task shown first: the one asking, else the last started or
-    /// steered, else the oldest running.
+    /// Queue positions; foreground: the one asking, else the last started or steered, else the oldest.
     func decorate(_ list: [AutopilotTaskSnapshot]) -> [AutopilotTaskSnapshot] {
         let order = records.filter { $0.state == .queued || $0.slotSince != nil }.map(\.id)
         let live = list.filter { !$0.state.isFinished && $0.state != .queued }
