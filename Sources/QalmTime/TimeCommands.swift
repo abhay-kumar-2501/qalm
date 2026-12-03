@@ -122,7 +122,7 @@ import QalmCore
         let controller = controller
         if argument.isEmpty {
             return [CommandItem(id: "\(id):timer", title: "Start a timer",
-                                subtitle: "Type a length: 5m, 25:00, 1h30m, 10s or 90 (minutes), then a name",
+                                subtitle: "Type a length: 5m, 1:30 (min:sec), 1h30m, 10s or 90 (minutes), then a name",
                                 icon: .symbol("timer"), score: 0.95, action: { _ in .keepOpen },
                                 secondary: [openInPanel(.timers)])]
         }

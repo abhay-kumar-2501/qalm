@@ -55,7 +55,7 @@ struct SoundModule: View {
             }
             .toggleStyle(.button)
             .controlSize(.small)
-            .help("Mute (M)")
+            .help("Mute output (Space)")
             .controlFocus(model.focus == .mute)
             .accessibilityLabel("Mute output")
         }
@@ -79,12 +79,6 @@ struct SoundModule: View {
                     Image(systemName: "checkmark")
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(Color.accentColor)
-                }
-                if index < 9 {
-                    Text("\(index + 1)")
-                        .font(NativeType.meta)
-                        .foregroundStyle(.tertiary)
-                        .frame(width: 12)
                 }
             }
             .padding(.horizontal, 4)
@@ -122,7 +116,7 @@ struct SoundModule: View {
             }
             .toggleStyle(.button)
             .controlSize(.small)
-            .help("Mute microphone (⇧M)")
+            .help("Mute microphone (Space)")
             .controlFocus(model.focus == .micMute)
             .accessibilityLabel("Mute microphone")
         }

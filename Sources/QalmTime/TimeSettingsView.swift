@@ -50,7 +50,13 @@ struct TimeSettingsView: View {
 
     var body: some View {
         Form {
-            Section("Timer sound") { soundRow }
+            Section {
+                soundRow
+            } header: {
+                Text("Timer sound")
+            } footer: {
+                Text("When the Island is off, a finished timer sends a macOS notification. If notifications are turned off for qalm, it shows a notice in qalm and plays a sound instead.")
+            }
             Section {
                 stepperRow("Focus", value: $focus, range: 1...240, unit: "min") { settings.set(.pomodoroFocusMinutes, $0) }
                 stepperRow("Short break", value: $shortBreak, range: 1...120, unit: "min") { settings.set(.pomodoroShortBreakMinutes, $0) }
