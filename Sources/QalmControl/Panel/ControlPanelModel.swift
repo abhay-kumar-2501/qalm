@@ -29,7 +29,7 @@ import SwiftUI
 @MainActor @Observable final class ControlPanelModel {
     enum Focus: Hashable, Sendable {
         case volume, mute, output(String), input, micMute
-        case keepAwake, duration, displayToo
+        case keepAwake, duration, untilTime, displayToo
         case dim(UInt32)
         case system(SystemAction)
     }
@@ -58,9 +58,11 @@ import SwiftUI
     private(set) var micMuted = false
     private(set) var transport: String?
     private(set) var keepAwake: KeepAwakeController.State = .off
-    private(set) var displayToo = false
+    private(set) var displayToo = true
     /// The selected duration segment; "Until off" until the user picks another.
-    private(set) var durationIndex = KeepAwakeDurations.options.count - 1
+    private(set) var durationIndex = KeepAwakeDurations.untilOffIndex
+    /// The time of day the "Until…" segment holds to (its hour and minute are what count).
+    private(set) var untilTime = Date()
     private(set) var dimRows: [DimRow] = []
     private(set) var isDark = false
     private(set) var status: ActionBarStatus?
@@ -99,9 +101,8 @@ import SwiftUI
             }
         }
         reload()
-        if case .on(_, let until?) = keepAwake {
-            durationIndex = KeepAwakeDurations.nearest(remaining: until.timeIntervalSince(services.now()))
-        }
+        if case .on(_, let until?) = keepAwake { followHold(until: until) }
+        if durationIndex != Self.atTimeIndex { untilTime = Self.defaultUntilTime(after: services.now()) }
         let order = focusOrder
         focus = part.flatMap { p in order.first { Self.part(of: $0) == p } } ?? order.first
     }
@@ -109,7 +110,7 @@ import SwiftUI
     static func part(of focus: Focus) -> ControlPart {
         switch focus {
         case .volume, .mute, .output, .input, .micMute: .audio
-        case .keepAwake, .duration, .displayToo: .keepAwake
+        case .keepAwake, .duration, .untilTime, .displayToo: .keepAwake
         case .dim: .dim
         case .system: .system
         }
@@ -151,7 +152,12 @@ import SwiftUI
         switch keepAwake {
         case .on(let display, let until):
             displayToo = display
-            if until == nil { durationIndex = KeepAwakeDurations.options.count - 1 }
+            if let until {
+                // A timed hold started elsewhere while "Until off" is showing: follow it.
+                if durationIndex == KeepAwakeDurations.untilOffIndex { followHold(until: until) }
+            } else {
+                durationIndex = KeepAwakeDurations.untilOffIndex
+            }
         case .off:
             displayToo = services.settings.get(.controlKeepAwakeDisplay)
         }
@@ -188,9 +194,15 @@ import SwiftUI
 
     // MARK: Keep awake
 
+    /// The panel's segments: the shared durations plus "Until…" (a time of day).
+    static let durationOptions = KeepAwakeDurations.options + ["Until…"]
+    static let atTimeIndex = KeepAwakeDurations.options.count
+    /// How far ←/→ move the "Until…" time.
+    static let untilTimeStep: TimeInterval = 15 * 60
+
     func setKeepAwake(_ on: Bool) {
         if on {
-            start(display: displayToo, until: KeepAwakeDurations.until(durationIndex, from: services.now()))
+            start(display: displayToo, until: endDate(for: durationIndex))
         } else {
             services.keepAwake.release(.user)
             reloadAfterWrite(failed: false)
@@ -198,9 +210,39 @@ import SwiftUI
     }
 
     func pickDuration(_ index: Int) {
-        guard KeepAwakeDurations.options.indices.contains(index) else { return }
+        guard Self.durationOptions.indices.contains(index) else { return }
         durationIndex = index
-        start(display: displayToo, until: KeepAwakeDurations.until(index, from: services.now()))
+        start(display: displayToo, until: endDate(for: index))
+    }
+
+    /// The "Until…" time changed: hold to its next occurrence (later today, else tomorrow).
+    func setUntilTime(_ time: Date) {
+        untilTime = time
+        durationIndex = Self.atTimeIndex
+        start(display: displayToo, until: endDate(for: Self.atTimeIndex))
+    }
+
+    /// The end date segment `index` asks for now; nil holds until turned off.
+    func endDate(for index: Int) -> Date? {
+        guard index == Self.atTimeIndex else { return KeepAwakeDurations.until(index, from: services.now()) }
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: untilTime)
+        return DurationParser.nextOccurrence(hour: parts.hour ?? 0, minute: parts.minute ?? 0, after: services.now())
+    }
+
+    /// Picks the segment for a timed hold: "15 min" or "1 h" when it fits, else "Until…" at its end.
+    private func followHold(until: Date) {
+        if let index = KeepAwakeDurations.timedOption(remaining: until.timeIntervalSince(services.now())) {
+            durationIndex = index
+        } else {
+            durationIndex = Self.atTimeIndex
+            untilTime = until
+        }
+    }
+
+    /// The next whole hour at least 30 minutes away: a sensible first "Until…" time.
+    static func defaultUntilTime(after now: Date, calendar: Calendar = .current) -> Date {
+        calendar.nextDate(after: now.addingTimeInterval(30 * 60), matching: DateComponents(minute: 0, second: 0),
+                          matchingPolicy: .nextTime) ?? now.addingTimeInterval(3600)
     }
 
     /// Writes qalm's own `control.keepAwake.display` setting; a running hold is restarted with it.
@@ -218,8 +260,8 @@ import SwiftUI
         switch services.keepAwake.start(display: display, until: until) {
         case .started: message = nil
         case .alreadyPast: message = quietPast ? nil : "That time has already passed"
-        case .batteryLow(let percent): message = "Battery at \(percent)%: at or below the keep-awake floor"
-        case .failed: message = "macOS refused the power assertion"
+        case .batteryLow(let percent): message = "Battery at \(percent)%: keep awake stops at this level"
+        case .failed: message = "macOS would not keep the Mac awake"
         }
         if let message { fail(message) }
         reloadAfterWrite(failed: message != nil)
@@ -286,7 +328,9 @@ import SwiftUI
                 order += outputs.map { .output($0.uid) }
                 if !inputs.isEmpty { order += [.input, .micMute] }
             case .keepAwake:
-                order += [.keepAwake, .duration, .displayToo]
+                order += [.keepAwake, .duration]
+                if durationIndex == Self.atTimeIndex { order.append(.untilTime) }
+                order.append(.displayToo)
             case .dim:
                 order += dimRows.map { .dim($0.id) }
             case .system:
@@ -328,8 +372,10 @@ import SwiftUI
             setDim(CommandInlineControl.adjusted(Double(row.level), by: Double(steps), step: Double(DimmingFeature.step),
                                                  in: 0...100), on: row.display)
         case .duration:
-            let next = min(max(durationIndex + steps.signum(), 0), KeepAwakeDurations.options.count - 1)
+            let next = min(max(durationIndex + steps.signum(), 0), Self.durationOptions.count - 1)
             if next != durationIndex { pickDuration(next) }
+        case .untilTime:
+            setUntilTime(untilTime.addingTimeInterval(Double(steps.signum()) * Self.untilTimeStep))
         case .input:
             guard let index = inputs.firstIndex(where: { $0.id == currentInput }) ?? inputs.indices.first else { return }
             let next = min(max(index + steps.signum(), 0), inputs.count - 1)
@@ -350,6 +396,7 @@ import SwiftUI
         case .micMute: setMicMuted(!micMuted)
         case .keepAwake: setKeepAwake(!keepAwake.isOn)
         case .duration: pickDuration(durationIndex)
+        case .untilTime: setUntilTime(untilTime)
         case .displayToo: setDisplayToo(!displayToo)
         case .dim(let id):
             guard let row = dimRows.first(where: { $0.id == id }) else { return nil }
@@ -372,7 +419,8 @@ import SwiftUI
         case .micMute: "Sound · Mute microphone"
         case .keepAwake: "Keep awake"
         case .duration: "Keep awake · Duration"
-        case .displayToo: "Keep awake · Display too"
+        case .untilTime: "Keep awake · Until"
+        case .displayToo: "Keep awake · Screen on too"
         case .dim(let id): "Dimming · \(dimRows.first { $0.id == id }?.display.name ?? "Display")"
         case .system(let action): action == .toggleDarkMode ? "Dark mode" : SystemModule.label(action)
         case nil: nil
@@ -382,7 +430,7 @@ import SwiftUI
     var focusHints: [KeyHint] {
         let esc = KeyHint(keys: ["esc"], action: "Close")
         switch focus {
-        case .volume, .dim, .duration, .input: return [KeyHint(keys: ["←", "→"], action: "Adjust"), esc]
+        case .volume, .dim, .duration, .untilTime, .input: return [KeyHint(keys: ["←", "→"], action: "Adjust"), esc]
         case .system, .output: return [KeyHint(keys: ["↩"], action: "Press"), esc]
         case .mute, .micMute, .keepAwake, .displayToo: return [KeyHint(keys: ["Space"], action: "Toggle"), esc]
         case nil: return [esc]

@@ -610,7 +610,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             })
         }
         verbAction("time.startTimer", "5 min", "timer", ["duration": .duration(seconds: IslandConstants.quickTimerSeconds)])
-        verbAction("control.keepAwake", "Keep awake", "cup.and.saucer", [:])
+        verbAction("control.toggleKeepAwake", "Keep awake", "cup.and.saucer", [:])
         let navigator = context.navigator
         actions.append(IslandQuickAction(id: "island.settings", title: "Settings", symbol: "slider.horizontal.3") {
             navigator.openSettings(.island)

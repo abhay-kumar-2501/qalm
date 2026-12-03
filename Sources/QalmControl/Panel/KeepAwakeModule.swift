@@ -1,7 +1,8 @@
 import QalmCore
 import SwiftUI
 
-/// Keep awake: the switch, the duration segments, "Display too" and the countdown.
+/// Keep awake: the switch, how long ("15 min", "1 h", "Until off", "Until…" a time), "Screen on
+/// too" and what is left.
 struct KeepAwakeModule: View {
     let model: ControlPanelModel
 
@@ -15,16 +16,23 @@ struct KeepAwakeModule: View {
                     .controlSize(.small)
                     .controlFocus(model.focus == .keepAwake, cornerRadius: 10)
             }
-            Picker("Duration", selection: Binding(get: { model.durationIndex }, set: { model.pickDuration($0) })) {
-                ForEach(Array(KeepAwakeDurations.options.enumerated()), id: \.offset) { index, title in
+            Picker("How long", selection: Binding(get: { model.durationIndex }, set: { model.pickDuration($0) })) {
+                ForEach(Array(ControlPanelModel.durationOptions.enumerated()), id: \.offset) { index, title in
                     Text(title).tag(index)
                 }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .controlFocus(model.focus == .duration)
+            if model.durationIndex == ControlPanelModel.atTimeIndex {
+                DatePicker("Until", selection: Binding(get: { model.untilTime }, set: { model.setUntilTime($0) }),
+                           displayedComponents: .hourAndMinute)
+                    .datePickerStyle(.field)
+                    .controlSize(.small)
+                    .controlFocus(model.focus == .untilTime)
+            }
             HStack(spacing: 8) {
-                Toggle("Display too", isOn: Binding(get: { model.displayToo }, set: { model.setDisplayToo($0) }))
+                Toggle("Screen on too", isOn: Binding(get: { model.displayToo }, set: { model.setDisplayToo($0) }))
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .controlFocus(model.focus == .displayToo, cornerRadius: 10)
@@ -36,19 +44,22 @@ struct KeepAwakeModule: View {
     }
 
     @ViewBuilder private var remaining: some View {
-        if case .on(_, let until) = model.keepAwake {
-            if let until, until > Date() {
-                HStack(spacing: 0) {
-                    Text("Until \(until.formatted(date: .omitted, time: .shortened)) · ")
-                    Text(timerInterval: Date()...until, countsDown: true)
-                }
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .accessibilityElement(children: .combine)
-            } else {
-                Text("Until turned off")
-                    .foregroundStyle(.secondary)
+        switch model.keepAwake {
+        case .on(_, let until?) where until > Date():
+            HStack(spacing: 0) {
+                Text("Until \(until.formatted(date: .omitted, time: .shortened)) · ")
+                Text(timerInterval: Date()...until, countsDown: true)
+                Text(" left")
             }
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
+        case .on:
+            Text("On until you turn it off")
+                .foregroundStyle(.secondary)
+        case .off:
+            Text("Off")
+                .foregroundStyle(.secondary)
         }
     }
 }
