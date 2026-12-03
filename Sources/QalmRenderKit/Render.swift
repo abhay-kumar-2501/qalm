@@ -96,9 +96,14 @@ public enum RenderError: Error, CustomStringConvertible {
     /// False when `QALM_RENDER_ONLY` excludes the surface.
     public nonisolated static func wants(_ id: SurfaceID) -> Bool { list("QALM_RENDER_ONLY")?.contains(id.rawValue) ?? true }
 
-    /// Applies a theme and variant to a view before it is rendered. P0 has no themes, so this is
-    /// the identity; the token phase (P1) installs one that injects `\.qTheme`.
-    public static var applyTheme: (_ theme: String, _ variant: Variant, _ view: AnyView) -> AnyView = { _, _, view in view }
+    /// Applies a theme and variant to a view before it is rendered.
+    public typealias ThemeInjector = @MainActor (_ theme: String, _ variant: Variant, _ view: AnyView) -> AnyView
+
+    /// The default injector, immutable so no suite can change it for another (suites interleave
+    /// on the main actor while a render spins the run loop). P0 has no themes, so it is the
+    /// identity; the token phase replaces this constant with one that injects `\.qTheme`.
+    /// A suite that needs something else passes `theme:` to `png`.
+    public static let defaultTheme: ThemeInjector = { _, _, view in view }
 
     /// Pixels per point of every render.
     public static let scale: CGFloat = 2
@@ -118,12 +123,13 @@ public enum RenderError: Error, CustomStringConvertible {
                                     themes: [String]? = nil, variants: Set<Variant>? = nil,
                                     backdrop: Backdrop = .dusk, frame: RenderFrame = .glass(cornerRadius: 16),
                                     margin: CGFloat = 24, settle: TimeInterval = 0.2,
-                                    minColours: Int = 8, maxBytes: Int = Render.maxBytes) throws -> [URL] {
+                                    minColours: Int = 8, maxBytes: Int = Render.maxBytes,
+                                    theme: ThemeInjector = Render.defaultTheme) throws -> [URL] {
         guard let root = outputRoot, wants(id) else { return [] }
         var written: [URL] = []
         for entry in RenderMatrix.entries(id, state: state, themes: themes, variants: variants) {
             let url = root.appendingPathComponent(entry.path)
-            let themed = applyTheme(entry.theme, entry.variant, AnyView(view))
+            let themed = theme(entry.theme, entry.variant, AnyView(view))
             try write(themed, to: url, size: size, variant: entry.variant, backdrop: backdrop, frame: frame,
                       margin: margin, settle: settle, minColours: minColours, maxBytes: maxBytes)
             written.append(url)
