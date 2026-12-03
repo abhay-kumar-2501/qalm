@@ -24,6 +24,9 @@ import UniformTypeIdentifiers
     private weak var observedControl: (any AutopilotControlling)?
     private var menuTargets: [AutopilotMenuAction] = []
     private var isRunning = false
+    /// Seconds since the last key or mouse event, read when a notice is decided. The shell sets it
+    /// (this target never touches input APIs); nil means unknown.
+    public static var idleSeconds: () -> TimeInterval? = { nil }
     /// Tests inject a recorder; the real one posts through `UNUserNotificationCenter`.
     var notifier: any AutopilotNotifying = AutopilotSystemNotifier()
     /// Tests: no panel is built or shown.
@@ -134,12 +137,13 @@ import UniformTypeIdentifiers
                 approvePlan: { [weak model] id in model?.start(id) },
                 undo: { [weak model] id in model?.undo(id) },
                 open: { [weak self] id in self?.showPanel(selecting: id) },
-                stopAll: { [weak self] in self?.stopAll() }, pauseAll: { [weak model] in model?.pauseAll() }),
+                stopAll: { [weak self] in self?.stopAll() }, pauseAll: { [weak model] in model?.pauseAll() },
+                resumeAll: { [weak model] in model?.resumeAll() }),
             skipPlanCard: { settings.get(.autopilotSkipPlanCard) },
             showDoneCard: { settings.get(AutopilotSettingKeys.showDoneCard) },
             taskPanelIsOpen: { [weak panels] in panels?.taskPanelIsVisible == true },
             appName: { AutopilotText.appName($0) },
-            notifier: notifier, islandIsOn: { settings.get(.featureEnabled(.island)) })
+            notifier: notifier, islandIsOn: { settings.get(.featureEnabled(.island)) }, idleSeconds: { Self.idleSeconds() })
         (notifier as? AutopilotSystemNotifier)?.onOpen = { [weak self] in self?.showPanel() }
         observation = control.observe { [weak self] tasks in self?.tasksChanged(tasks) }
         tasksChanged(control.tasks)

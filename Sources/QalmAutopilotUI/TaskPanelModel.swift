@@ -97,6 +97,7 @@ import QalmCore
     /// One line typed in a task's row: the user's words, re-planned from the verified steps.
     public func steer(_ id: TaskID, text: String) { control.steer(id, text: text) }
     public func stopAll() { control.stopAll() }
+    public func resumeAll() { for task in tasks where task.state == .paused { control.resume(task.id) } }
     public func pauseAll() {
         for task in tasks where task.state == .running || task.state == .planning || AutopilotIslandContent.isHeld(task) { control.pause(task.id) }
     }
@@ -107,7 +108,7 @@ import QalmCore
 
     public func togglePause(_ id: TaskID) {
         switch tasks.first(where: { $0.id == id })?.state {
-        case .running?: control.pause(id)
+        case .running?, .waiting?: control.pause(id)
         case .paused?: control.resume(id)
         default: break
         }

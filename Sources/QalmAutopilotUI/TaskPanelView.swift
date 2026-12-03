@@ -12,7 +12,7 @@ struct TaskPanelView: View {
 
     var body: some View {
         let sections = model.sections
-        NativePanel(title: "Autopilot", badge: badge(sections), captions: captions(sections),
+        NativePanel(title: "Autopilot", badge: badge(sections), captions: sections.captions,
                     footer: PanelFooter(context: "Local log · 30 days", keyHints: hints)) {
             HStack(spacing: 0) {
                 TaskList(model: model, sections: sections)
@@ -36,10 +36,6 @@ struct TaskPanelView: View {
         if !sections.waiting.isEmpty { return PanelBadge("Needs you", state: .caution) }
         if sections.running.contains(where: { $0.state == .running }) { return PanelBadge("Running", state: .normal) }
         return PanelBadge(sections.isEmpty ? "Idle" : "Standby", state: .normal)
-    }
-
-    private func captions(_ sections: TaskSections) -> [String] {
-        ["\(sections.running.count) running", "\(sections.waiting.count) waiting", "\(sections.queued.count) queued"]
     }
 
     /// Keyboard shortcuts, as hidden buttons so they work wherever focus is inside the panel.

@@ -22,6 +22,9 @@ import QalmCore
     private let appName: (String) -> String
     private let notifier: (any AutopilotNotifying)?
     private let islandIsOn: () -> Bool
+    private let idleSeconds: () -> TimeInterval?
+    /// The Mac was held for heat or memory and the user was told; cleared when the hold ends.
+    private var heldTold = false
 
     /// FIFO by first appearance (request IDs, plan-ready task IDs): the head stays until answered or stopped.
     private var requestQueue: [String] = []
@@ -37,7 +40,8 @@ import QalmCore
 
     init(activities: any ActivityPosting, actions: Actions, handlers: AutopilotIslandContent.Handlers,
          skipPlanCard: @escaping () -> Bool, showDoneCard: @escaping () -> Bool, taskPanelIsOpen: @escaping () -> Bool,
-         appName: @escaping (String) -> String, notifier: (any AutopilotNotifying)? = nil, islandIsOn: @escaping () -> Bool = { true }) {
+         appName: @escaping (String) -> String, notifier: (any AutopilotNotifying)? = nil, islandIsOn: @escaping () -> Bool = { true },
+         idleSeconds: @escaping () -> TimeInterval? = { nil }) {
         self.activities = activities
         self.actions = actions
         self.handlers = handlers
@@ -47,6 +51,7 @@ import QalmCore
         self.appName = appName
         self.notifier = notifier
         self.islandIsOn = islandIsOn
+        self.idleSeconds = idleSeconds
     }
 
     func didSubmit(_ id: TaskID) { submitted.insert(id) }
@@ -97,7 +102,13 @@ import QalmCore
     // MARK: Notifications (only with the Island off and the panel closed)
 
     private func notify(_ tasks: [AutopilotTaskSnapshot], newRequests: Bool) {
-        guard let notifier, !islandIsOn(), !taskPanelIsOpen() else { return }
+        // Only the critical holds; serious heat or memory warnings just slow tasks down. Tracked on every sync so it re-arms.
+        let hot = tasks.contains { task in task.state == .waiting(.thermal) && ["Mac is too hot", "memory is very low"].contains { $0 == task.holdDetail } }
+        let wasTold = heldTold
+        heldTold = hot
+        // Away: the Island is off, or the user has not touched the Mac for two minutes (idle, or locked).
+        guard let notifier, !islandIsOn() || (idleSeconds() ?? 0) >= 120, !taskPanelIsOpen() else { return }
+        if hot && !wasTold { notifier.post(.paused, count: 1) }
         if newRequests { notifier.post(.needsYou, count: requestQueue.count) }
         let finished = tasks.filter {
             guard case .done(let outcome) = $0.state, outcome != .stopped else { return false }
@@ -122,7 +133,7 @@ import QalmCore
     private func syncIsland(_ tasks: [AutopilotTaskSnapshot]) {
         let waiting = head(tasks, planFor: false)
         let planReady = head(tasks, planFor: true)
-        let running = tasks.first { $0.state == .planning || $0.state == .running || $0.state == .paused }
+        let running = tasks.first { $0.state == .planning || $0.state == .running || $0.state == .paused || AutopilotIslandContent.isHeld($0) }
         // Every task that holds or waits for a place, so a question being asked or answered never flips the payload.
         let live = tasks.filter { AutopilotIslandContent.isLive($0.state) }
         if let waiting, let pending = waiting.pending {

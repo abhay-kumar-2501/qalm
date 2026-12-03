@@ -83,10 +83,11 @@ public struct TaskSections: Equatable, Sendable {
         }
         waiting = tasks.filter { needsUser($0.state) }
         running = tasks.filter { $0.state != .queued && !$0.state.isFinished && !needsUser($0.state) }
-        queued = Array(tasks.filter { $0.state == .queued }.prefix(5))
+        queued = Array(tasks.filter { $0.state == .queued }.prefix(10))   // the engine's maxQueued; QalmAutopilot is not importable here
         finished = Array(tasks.filter { $0.state.isFinished }.prefix(50))
     }
 
+    public var captions: [String] { ["\(running.count) running", "\(waiting.count) needs you", "\(queued.count) queued"] }
     public var isEmpty: Bool { running.isEmpty && waiting.isEmpty && queued.isEmpty && finished.isEmpty }
     public var all: [AutopilotTaskSnapshot] { running + waiting + queued + finished }
     /// The task that should be shown first: the one needing the user, else the running one.
@@ -110,12 +111,14 @@ public enum AutopilotIslandContent {
         public var open: @MainActor @Sendable (TaskID) -> Void
         public var stopAll: @MainActor @Sendable () -> Void
         public var pauseAll: @MainActor @Sendable () -> Void
+        public var resumeAll: @MainActor @Sendable () -> Void
 
         public init(pauseOrResume: @escaping @MainActor @Sendable (TaskID) -> Void, stop: @escaping @MainActor @Sendable (TaskID) -> Void,
                     answer: @escaping @MainActor @Sendable (AutopilotAnswer, TaskID) -> Void,
                     approvePlan: @escaping @MainActor @Sendable (TaskID) -> Void, undo: @escaping @MainActor @Sendable (TaskID) -> Void,
                     open: @escaping @MainActor @Sendable (TaskID) -> Void,
-                    stopAll: @escaping @MainActor @Sendable () -> Void = {}, pauseAll: @escaping @MainActor @Sendable () -> Void = {}) {
+                    stopAll: @escaping @MainActor @Sendable () -> Void = {}, pauseAll: @escaping @MainActor @Sendable () -> Void = {},
+                    resumeAll: @escaping @MainActor @Sendable () -> Void = {}) {
             self.pauseOrResume = pauseOrResume
             self.stop = stop
             self.answer = answer
@@ -124,6 +127,7 @@ public enum AutopilotIslandContent {
             self.open = open
             self.stopAll = stopAll
             self.pauseAll = pauseAll
+            self.resumeAll = resumeAll
         }
     }
 
@@ -143,6 +147,8 @@ public enum AutopilotIslandContent {
             progress = min(1, Double(max(0, current - 1)) / Double(steps))
         } else if task.state == .planning { readout = "PLAN" }
         if paused { readout = "PAUSED" }
+        let held = isHeld(task)
+        if held { readout = "WAIT" }
         var rows: [(label: String, value: String)] = [("Task", shortInstruction(task.instruction))]
         if let activity = task.currentActivity { rows.append(("Step", activity)) }
         if let app = task.app { rows.append(("App", appName(app))) }
@@ -152,8 +158,8 @@ public enum AutopilotIslandContent {
         let id = task.id
         return Activity(
             id: runningID, kind: .autopilot, lifetime: .ongoing,
-            glyph: ActivityGlyph(symbol: "airplane", tint: paused ? .muted : .accent, progress: progress),
-            readout: .text(readout), title: paused ? "Paused" : "Autopilot", subtitle: shortInstruction(task.instruction), rows: rows,
+            glyph: ActivityGlyph(symbol: "airplane", tint: paused || held ? .muted : .accent, progress: progress),
+            readout: .text(readout), title: paused ? "Paused" : (held ? AutopilotText.stateWords(task) : "Autopilot"), subtitle: shortInstruction(task.instruction), rows: rows,
             actions: [
                 ActivityAction(id: "pause", title: paused ? "Resume" : "Pause", symbol: paused ? "play.fill" : "pause.fill") { handlers.pauseOrResume(id) },
                 ActivityAction(id: "stop", title: "Stop", symbol: "stop.fill") { handlers.stop(id) },
@@ -173,6 +179,8 @@ public enum AutopilotIslandContent {
         if let one = held.first {
             parts.append(held.count == 1 ? "1 \(AutopilotText.stateWords(one).prefix(1).lowercased() + AutopilotText.stateWords(one).dropFirst())" : "\(held.count) waiting")
         }
+        let placed = live.filter { $0.state != .queued }
+        let allPaused = !placed.isEmpty && placed.allSatisfy { $0.state == .paused }
         let steps = front.plan?.steps.count ?? 0
         let progress = front.currentStep.map { min(1, Double(max(0, $0 - 1)) / Double(max(1, steps))) }
         let id = front.id
@@ -183,7 +191,8 @@ public enum AutopilotIslandContent {
             rows: ([front] + others).prefix(3).map { (shortInstruction($0.instruction, limit: 24), $0.state == .running ? ($0.currentActivity ?? "Running") : AutopilotText.stateWords($0)) },
             // Same slots as one task (Pause, Stop, Open), so a button never changes meaning under the pointer.
             actions: [
-                ActivityAction(id: "pause", title: "Pause all", symbol: "pause.fill") { handlers.pauseAll() },
+                allPaused ? ActivityAction(id: "pause", title: "Resume all", symbol: "play.fill") { handlers.resumeAll() }
+                          : ActivityAction(id: "pause", title: "Pause all", symbol: "pause.fill") { handlers.pauseAll() },
                 ActivityAction(id: "stop", title: "Stop all", symbol: "stop.fill") { handlers.stopAll() },
                 ActivityAction(id: "open", title: "Open", symbol: "rectangle.stack") { handlers.open(id) },
             ])

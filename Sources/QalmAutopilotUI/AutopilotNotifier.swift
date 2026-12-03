@@ -3,7 +3,7 @@ import UserNotifications
 
 /// Fixed-text notifications (spec 4.8): Open only, counts the only variable, one thread per kind.
 enum AutopilotNotice: String, CaseIterable {
-    case needsYou, finished
+    case needsYou, finished, paused
 
     /// The delegate is app-wide; only our own notices are ours to open.
     static func isOurs(_ identifier: String) -> Bool { identifier.hasPrefix("qalm.autopilot.") }
@@ -11,6 +11,7 @@ enum AutopilotNotice: String, CaseIterable {
     func text(count: Int) -> (title: String, body: String) {
         switch self {
         case .needsYou: ("A task needs you", count == 1 ? "1 task is waiting for an answer." : "\(count) tasks are waiting for an answer.")
+        case .paused: ("Tasks paused", "Your Mac is too hot or low on memory. They'll continue when it recovers.")
         case .finished: (count == 1 ? "A task finished" : "\(count) tasks finished", "Open qalm for the receipt.")
         }
     }
