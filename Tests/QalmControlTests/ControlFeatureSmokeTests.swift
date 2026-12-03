@@ -247,18 +247,35 @@ import Testing
         #expect(!h.feature.keepAwake.isOn)
     }
 
+    /// The cheat sheet tells people to type these words: some real provider must answer to each.
+    @Test func everyControlHotkeyHasACommandBarWordAProviderAnswers() async throws {
+        let h = ControlHarness()
+        h.feature.start()
+        defer { h.feature.stop() }
+        for descriptor in h.hotkeys.descriptors {
+            let word = try #require(CheatSheet.commandBarWord(for: descriptor.id))
+            var found = false
+            for provider in h.feature.commandProviders {
+                for await items in provider.results(for: CommandQuery(text: word, sequence: 1)) where !items.isEmpty {
+                    found = true
+                }
+            }
+            #expect(found, "\(descriptor.id): \(word)")
+        }
+    }
+
     @Test func menuItems() {
         let h = ControlHarness()
         #expect(h.feature.menuItems().isEmpty)          // not running
         h.feature.start()
         var items = h.feature.menuItems()
-        #expect(items.map(\.title) == ["Keep Awake"])
-        #expect(items.first?.state == .off)
+        #expect(items.map(\.title) == ["Controls…", "Keep Awake"])
+        #expect(items.last?.state == .off)
         h.feature.keepAwake.start(display: false, until: nil)
         _ = h.feature.dimming.set(30, on: h.gamma.displayList[0])
         items = h.feature.menuItems()
-        #expect(items.map(\.title) == ["Keep Awake", "Dim Off"])
-        #expect(items.first?.state == .on)
+        #expect(items.map(\.title) == ["Controls…", "Keep Awake", "Dim Off"])
+        #expect(items[1].state == .on)
     }
 
     @Test func settingsViewExists() {

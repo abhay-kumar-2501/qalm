@@ -162,7 +162,25 @@ import SwiftUI
                                     preview: { [weak self] layout in self?.layoutPreview(layout).first }))
     }
 
-    public func menuItems() -> [NSMenuItem] { [] }
+    public func menuItems() -> [NSMenuItem] {
+        guard running else { return [] }
+        let arrange = WindowsMenuAction { [weak self] in self?.openPicker(targetPID: nil) }
+        let restore = WindowsMenuAction { [weak self] in self?.run(.restore) }
+        menuTargets = [arrange, restore]
+        let rows: [(WindowsMenuAction, String, String, HotkeyID)] = [
+            (arrange, "Arrange Window…", "rectangle.3.group", Self.pickerID),
+            (restore, "Restore Window", "arrow.uturn.backward.square", Self.restoreID),
+        ]
+        return rows.map { action, title, symbol, hotkey in
+            let item = NSMenuItem(title: title, action: #selector(WindowsMenuAction.run), keyEquivalent: "")
+            item.target = action
+            item.representedObject = action
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            MenuShortcut.decorate(item, hotkey: hotkey, registry: context.hotkeys)
+            return item
+        }
+    }
+    private var menuTargets: [WindowsMenuAction] = []
 
     private func configureSwitcher() {
         let settings = context.settings
@@ -581,4 +599,11 @@ extension SwitcherKey {
             return .text(name.lowercased())
         }
     }
+}
+
+/// Target object for status-menu items (NSMenuItem holds its target weakly).
+@MainActor final class WindowsMenuAction: NSObject {
+    private let handler: () -> Void
+    init(_ handler: @escaping () -> Void) { self.handler = handler }
+    @objc func run() { handler() }
 }
