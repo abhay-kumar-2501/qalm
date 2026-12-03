@@ -14,13 +14,33 @@ import SwiftUI
 /// crowded the item out; an occluded item still in place, or the shared `MenuBarPresence` signal,
 /// means the menu bar is hidden (full screen), which freezes the ladder (round 2 A).
 @MainActor final class MenuBarReadoutController: NSObject, NSMenuDelegate {
-    /// Full readout text while the ladder is at `.island`; nil when it leaves that level. The
-    /// Island shows it in its right wing.
-    var onIslandFallback: (@MainActor (String?) -> Void)?
+    /// The readout as the Island shows it while the ladder is at `.island`: the full text (the
+    /// wings, the menu row), and the text without the fields the Island's battery face already
+    /// shows, for the expanded Island under that face (V7).
+    struct IslandFallback: Equatable {
+        var full: String
+        var withoutBattery: String
+    }
+
+    /// The readout's Island text while the ladder is at `.island`; nil when it leaves that level.
+    var onIslandFallback: (@MainActor (IslandFallback?) -> Void)?
+
+    /// Metrics the Island's battery face shows (percent, time, adapter, draw, cycles, health).
+    static let batteryFaceMetrics: Set<MetricID> = [IslandController.batteryPercent, IslandController.timeRemaining,
+                                                     IslandController.adapterWatts, IslandController.systemLoad,
+                                                     IslandController.cycles, IslandController.health]
+
+    /// `fields` less those whose metric (or charging substitute) the battery face shows.
+    static func withoutBatteryFields(_ fields: [ReadoutPin]) -> [ReadoutPin] {
+        fields.filter { field in
+            !batteryFaceMetrics.contains(field.metric)
+                && !(field.chargingSubstitute.map { batteryFaceMetrics.contains($0) } ?? false)
+        }
+    }
 
     /// The full readout as the first row of the app's own menu while at `.island`, else empty.
     var fallbackMenuItems: [NSMenuItem] {
-        guard let text = islandText else { return [] }
+        guard let text = islandText?.full else { return [] }
         let row = NSMenuItem(title: text, action: nil, keyEquivalent: "")
         row.isEnabled = false
         row.toolTip = "Menu bar readout"
@@ -47,7 +67,7 @@ import SwiftUI
     private var ladder = ReadoutLadder(fieldCount: 0)
     private var lastDisplay: Display?
     private var lastEvaluation: Date?
-    private var islandText: String?
+    private var islandText: IslandFallback?
 
     /// What is on the button; the string is rebuilt only when this changes.
     private struct Display: Equatable {
@@ -204,7 +224,8 @@ import SwiftUI
 
     // MARK: Rendering
 
-    private func output(level: ReadoutLadder.Level) -> ReadoutOutput {
+    private func output(level: ReadoutLadder.Level, fields: [ReadoutPin]? = nil) -> ReadoutOutput {
+        let fields = fields ?? self.fields
         let hub = context.sensors
         var descriptors: [MetricID: MetricDescriptor] = [:]
         var values: [MetricID: MetricValue] = [:]
@@ -270,10 +291,12 @@ import SwiftUI
     private func updateIslandState(level: ReadoutLadder.Level, fullText: String?) {
         if level == .island, let fullText {
             let entering = islandText == nil
-            guard fullText != islandText else { return }
-            islandText = fullText
+            let without = Self.withoutBatteryFields(fields)
+            let next = IslandFallback(full: fullText, withoutBattery: without.isEmpty ? "" : output(level: .full, fields: without).text)
+            guard next != islandText else { return }
+            islandText = next
             if entering { showFullNoticeOnce() }
-            onIslandFallback?(fullText)
+            onIslandFallback?(next)
         } else if islandText != nil {
             islandText = nil
             onIslandFallback?(nil)
@@ -317,17 +340,20 @@ import SwiftUI
         guard let button = statusItem?.button, !fields.isEmpty else { return }
         lastEvaluation = now()
         let window = button.window
-        // The display whose menu bar holds the item: the notched built-in one, else the primary
-        // (`NSScreen.screens.first`). Not `window.screen`: an item pushed onto another display is
-        // crowded out, not visible there.
-        let screen = NSScreen.screens.first { ScreenGeometry.notch(of: $0) != nil } ?? NSScreen.screens.first
+        // The display whose menu bar holds the item, whichever it is (B1): with separate Spaces
+        // every display has a menu bar (the item shows on the active one, maybe an external
+        // display); without, only the primary one does. Its own notch and its own hidden-bar
+        // signal decide; an item on no menu bar is crowded out.
+        let separate = NSScreen.screensHaveSeparateSpaces
+        let screens = NSScreen.screens.filter { separate || $0.frame.origin == .zero }
+            .map { ReadoutVisibility.Screen(frame: $0.frame, notch: ScreenGeometry.notch(of: $0)) }
+        let presence = self.presence
         let state = ReadoutVisibility.state(
             windowExists: window != nil,
             occlusionVisible: window?.occlusionState.contains(.visible) ?? false,
             frame: window?.frame ?? .zero,
-            notch: screen.flatMap { ScreenGeometry.notch(of: $0) },
-            menuBarScreen: screen?.frame,
-            menuBarHidden: screen.map { presence.isMenuBarHidden(displayFrame: $0.frame) } ?? false)
+            screens: screens,
+            menuBarHidden: { presence.isMenuBarHidden(displayFrame: $0) })
         holdToken = nil
         let changed: Bool
         switch state {
@@ -364,6 +390,7 @@ import SwiftUI
             guard let descriptor = hub.descriptor(metric) ?? hub.descriptor(field.metric) else { continue }
             let value = hub.latest(descriptor.id).map { HUDFormat.reading($0.value, descriptor: descriptor) } ?? "--"
             let row = NSMenuItem(title: "\(descriptor.title) \(value)", action: nil, keyEquivalent: "")
+            row.attributedTitle = Self.menuRow(title: descriptor.title, value: value)
             row.isEnabled = true   // plain text, not greyed
             menu.addItem(row)
         }
@@ -379,6 +406,18 @@ import SwiftUI
         let choose = NSMenuItem(title: "Choose Fields…", action: #selector(chooseFields), keyEquivalent: "")
         choose.target = self
         menu.addItem(choose)
+    }
+
+    /// A reading as a menu row: the title left and the value right-aligned at one tab stop, in
+    /// the menu's font with monospaced digits.
+    static func menuRow(title: String, value: String, width: CGFloat = 220) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.tabStops = [NSTextTab(textAlignment: .right, location: width)]
+        let font = NSFont.menuFont(ofSize: 0)
+        let digits = NSFont.monospacedDigitSystemFont(ofSize: font.pointSize, weight: .regular)
+        let row = NSMutableAttributedString(string: title + "\t", attributes: [.font: font, .paragraphStyle: paragraph])
+        row.append(NSAttributedString(string: value, attributes: [.font: digits, .paragraphStyle: paragraph]))
+        return row
     }
 
     /// The Telemetry dashboard's hotkey (declared by the Telemetry feature).

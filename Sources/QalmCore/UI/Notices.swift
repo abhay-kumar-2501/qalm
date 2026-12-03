@@ -72,6 +72,14 @@ public struct Notice: Sendable, Identifiable {
     /// "Once" is the caller's job (a setting such as `hotkeys.inputSourceNoticeShown`).
     func show(_ notice: Notice)
     func dismiss(id: String)
+    /// The role of the action `actionID` of the notice the Island shows as the activity
+    /// `activityID` (the Island draws the primary one filled); nil when it is not one of them.
+    /// Default: nil.
+    func islandRole(ofAction actionID: String, activityID: String) -> Notice.Action.Role?
+}
+
+public extension NoticePresenting {
+    func islandRole(ofAction actionID: String, activityID: String) -> Notice.Action.Role? { nil }
 }
 
 /// Records notices; shows nothing. For tests and previews.
@@ -93,7 +101,8 @@ public struct Notice: Sendable, Identifiable {
     private let activities: any ActivityPosting
     private let islandIsListening: @MainActor () -> Bool
     private var panels: [String: FloatingPanel] = [:]
-    private var onIsland: Set<String> = []
+    /// The notices on the Island, by id.
+    private var onIsland: [String: Notice] = [:]
 
     public init(activities: any ActivityPosting, islandIsListening: (@MainActor () -> Bool)? = nil) {
         self.activities = activities
@@ -105,7 +114,7 @@ public struct Notice: Sendable, Identifiable {
     public func show(_ notice: Notice) {
         dismiss(id: notice.id)
         if islandIsListening() {
-            onIsland.insert(notice.id)
+            onIsland[notice.id] = notice
             activities.post(Self.activity(for: notice) { [weak self] in self?.dismiss(id: notice.id) })
         } else {
             showPanel(notice)
@@ -113,7 +122,7 @@ public struct Notice: Sendable, Identifiable {
     }
 
     public func dismiss(id: String) {
-        if onIsland.remove(id) != nil { activities.end(id: Self.activityID(id)) }
+        if onIsland.removeValue(forKey: id) != nil { activities.end(id: Self.activityID(id)) }
         if let panel = panels.removeValue(forKey: id) {
             panel.onClose = nil
             panel.close()
@@ -121,6 +130,11 @@ public struct Notice: Sendable, Identifiable {
     }
 
     static func activityID(_ noticeID: String) -> String { "notice.\(noticeID)" }
+
+    public func islandRole(ofAction actionID: String, activityID: String) -> Notice.Action.Role? {
+        guard let notice = onIsland.values.first(where: { Self.activityID($0.id) == activityID }) else { return nil }
+        return notice.islandActions.first(where: { $0.id == actionID })?.role
+    }
 
     /// How long a notice lives on the Island: informational ones end by themselves after the
     /// arbiter's 8 s echo, urgent ones expire so they cannot hold the Island forever, and a

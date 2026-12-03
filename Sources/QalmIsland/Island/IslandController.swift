@@ -75,9 +75,14 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// Each display's menu bar, from the shared `MenuBarPresence` signal: shown, auto-hidden on a
     /// desktop (everything but idle faces) or full screen (live activities only).
     private var menuBarStates: [UInt32: MenuBarState] = [:]
-    /// One re-read of the window list 0.5 s after a Space change: the full-screen transition may
-    /// still be animating at the first read. Cancelled by the next system event; never repeats.
+    /// One re-read of the window list 0.5 s after a Space change or an app activation: the
+    /// full-screen transition may still be animating at the first read. Each of those events
+    /// re-arms it (S3); a display change, suspend or stop cancels it; it never repeats.
     private var occupancyRecheck: ObservationToken?
+    /// The frontmost app's focused window is in full screen (`AXFullScreen`), read on events
+    /// while the menu bar auto-hides; nil without Accessibility (N1).
+    private var frontmostFullScreen: Bool?
+    private var fullScreenReadGeneration = 0
     private var spans: [UInt32: (left: CGFloat?, right: CGFloat?)] = [:]
     private var menuEdge: IslandMenuEdge?
     private var menuReadGeneration = 0
@@ -105,6 +110,16 @@ public struct IslandDiagnostics: Sendable, Equatable {
         }
     }
 
+    /// The readout's text without the fields the battery face shows (V7), for the expanded Island.
+    var fallbackWithoutBattery: String? {
+        get { content.fallbackWithoutBattery }
+        set {
+            guard newValue != content.fallbackWithoutBattery else { return }
+            content.fallbackWithoutBattery = newValue
+            if isRunning { render() }
+        }
+    }
+
     // MARK: Lifecycle
 
     func start() {
@@ -113,6 +128,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let settings = context.settings
         content.rendering = context.hud.rendering
         content.onActionRun = { [weak self] notice in self?.actionRan(endingNotice: notice) }
+        content.noticeActionRole = { [weak self] activityID, actionID in
+            self?.context.notices.islandRole(ofAction: actionID, activityID: activityID)
+        }
         arbiter = IslandArbiter(config: makeConfig())
         observeSettings()
         hudToken = context.hud.observe { [weak self] rendering in self?.content.rendering = rendering }
@@ -169,8 +187,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
         arbiter.forgetEchoes()   // switched off, not suspended: a notice may show again next time
         content.presentation = .idle
         content.onActionRun = nil
+        content.noticeActionRole = nil
         menuBarStates.removeAll()
         occupancyRecheck = nil
+        frontmostFullScreen = nil
+        fullScreenReadGeneration += 1
         spans.removeAll()
         notifiedUrgent.removeAll()
         widestValue.removeAll()
@@ -195,13 +216,13 @@ public struct IslandDiagnostics: Sendable, Equatable {
         isRunning && !isSuspended && !displays.isEmpty
     }
 
-    /// Whether `id` is drawn now: everywhere while the menu bar shows; where it is hidden only
-    /// for a live activity (a transient, an urgent one, a timer), never an idle face (A4, A5).
+    /// Whether `id` is drawn now: everywhere while the menu bar shows or auto-hides (there the
+    /// idle Island stays the bare notch, so it can still be hovered, S2); in full screen only for
+    /// a live activity (a transient, an urgent one, a timer), never an idle face (A4, A5).
     private func isVisible(_ id: UInt32) -> Bool {
         guard !isSuspended else { return false }
         switch menuBarStates[id] ?? .shown {
-        case .shown: return true
-        case .autoHidden: return content.presentation.primary != nil && !content.collapsedFaceIsIdle
+        case .shown, .autoHidden: return true
         case .fullScreen: return showsLiveActivity
         }
     }
@@ -361,13 +382,6 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let collapsed = collapsedMode(id, model: model)
         let mode: IslandMode
         if expanded {
-            let face = content.expandedFace
-            var lines = 1
-            if let face, face.isNotice, let message = face.subtitle {
-                let shapeWidth = geometry.rect(for: .expanded(height: IslandConstants.expandedMinHeight)).width
-                lines = IslandText.lines(message, width: IslandGeometry.messageWidth(shapeWidth: shapeWidth))
-            }
-            let readoutLine = content.idleReadout != nil
             // Inside the band the open shape keeps the collapsed shape's reach, so a pointer
             // resting on a wing is still inside after it opens (no open-close loop).
             var neck = IslandNeck.notch
@@ -375,11 +389,10 @@ public struct IslandDiagnostics: Sendable, Equatable {
                 let wings = geometry.rect(for: collapsed)
                 neck = IslandNeck(left: notch.minX - wings.minX, right: wings.maxX - notch.maxX)
             }
-            mode = .expanded(height: IslandGeometry.expandedHeight(
-                notchHeight: geometry.notch.map { max($0.height, geometry.bandHeight) } ?? 0,
-                subtitle: face?.subtitle != nil, bar: face?.level != nil, actions: !content.actions.isEmpty,
-                extraLine: face?.extraLine != nil, subtitleLines: lines, trayRows: content.trayRows.count,
-                readoutLine: readoutLine), neck: neck)
+            // The height of the rows the view draws, from the same layout it draws them with (V4).
+            let layout = content.expandedLayout(topInset: geometry.expandedTopInset, shapeWidth: geometry.expandedShapeWidth,
+                                                ear: geometry.expandedEar)
+            mode = .expanded(height: layout.height, neck: neck)
         } else {
             mode = collapsed
         }
@@ -389,17 +402,19 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let shown = !geometry.usesPill || !mode.isClosed || context.settings.get(.islandPillWhenIdle)
         let visible = isVisible(id)
         entry.surface.apply(IslandSurfaceState(visible: visible, mode: mode, shown: shown,
-                                               hideWhileSharing: context.settings.get(.islandHideWhileSharing)))
+                                               hideWhileSharing: context.settings.get(.islandHideWhileSharing),
+                                               geometry: geometry))
     }
 
     /// The shape the closed Island takes on this display: wings (or, for a live activity only, the
     /// strip under the notch) for the primary or the idle readout; otherwise exactly the notch. The
     /// no-notch pill shows live activities only, never the idle readout (B7).
     private func collapsedMode(_ id: UInt32, model: IslandDisplayModel) -> IslandMode {
-        guard let face = content.collapsedFace else { return .closed }
+        guard var wanted = content.wingContent else { return .closed }
         let geometry = model.geometry
         guard let notch = geometry.notch else { return content.collapsedFaceIsIdle ? .closed : .below(ear: 0) }
-        var wanted = IslandText.wingContent(face, badges: content.privacyBadges.count)
+        // An auto-hidden bar: the idle Island is the bare notch (hoverable), never an idle face.
+        if menuBarStates[id] == .autoHidden, content.collapsedFaceIsIdle { return .closed }
         let key = content.presentation.primary?.id ?? "idle"
         wanted.right = max(wanted.right, widestValue[key] ?? 0)
         wanted.compactRight = min(wanted.compactRight, wanted.right)
@@ -488,23 +503,15 @@ public struct IslandDiagnostics: Sendable, Equatable {
     private func refreshOccupancy(readMenu: Bool) {
         let system = deps.system
         let windows = system.windowList()
-        let primaryHeight = system.primaryScreenHeight
-        let items = MenuBarOccupancy.statusItemRects(windows, primaryHeight: primaryHeight)
-        let front = system.frontmostPID
+        let items = MenuBarOccupancy.statusItemRects(windows, primaryHeight: system.primaryScreenHeight)
         for id in displayOrder {
-            guard let model = displays[id]?.model else { continue }
-            let geometry = model.geometry
-            if let notch = geometry.notch {
-                let right = MenuBarOccupancy.rightSpan(notch: notch, band: geometry.band, statusItems: items)
-                spans[id] = (leftSpan(for: geometry), right)
-            }
-            let displayCG = MenuBarOccupancy.cgRect(fromAppKit: geometry.frame, primaryHeight: primaryHeight)
-            let state = MenuBarPresence.state(windows: windows, displayCG: displayCG, frontmostPID: front,
-                                              autoHides: system.menuBarAutoHides)
-            // Entering full screen closes an open Island; an auto-hidden bar leaves it alone.
-            if state == .fullScreen, menuBarStates[id] != .fullScreen { displays[id]?.pointer.reset() }
-            menuBarStates[id] = state
+            guard let geometry = displays[id]?.model.geometry, let notch = geometry.notch else { continue }
+            let right = MenuBarOccupancy.rightSpan(notch: notch, band: geometry.band, statusItems: items)
+            spans[id] = (leftSpan(for: geometry), right)
         }
+        updateMenuBarStates(windows: windows)
+        let front = system.frontmostPID
+        readFrontmostFullScreen(pid: front)
         guard readMenu, let pid = front else { return }
         menuReadGeneration += 1
         let generation = menuReadGeneration
@@ -519,6 +526,42 @@ public struct IslandDiagnostics: Sendable, Equatable {
         }
     }
 
+    /// Each display's menu bar state from one window list (the shared signal).
+    private func updateMenuBarStates(windows: [IslandWindowInfo]) {
+        let system = deps.system
+        for id in displayOrder {
+            guard let geometry = displays[id]?.model.geometry else { continue }
+            let displayCG = MenuBarOccupancy.cgRect(fromAppKit: geometry.frame, primaryHeight: system.primaryScreenHeight)
+            // Without separate Spaces only the primary display (at the origin) has a menu bar (N2).
+            let hasMenuBar = system.screensHaveSeparateSpaces || geometry.frame.origin == .zero
+            let state = MenuBarPresence.state(windows: windows, displayCG: displayCG, frontmostPID: system.frontmostPID,
+                                              autoHides: system.menuBarAutoHides, hasMenuBar: hasMenuBar,
+                                              focusedWindowFullScreen: frontmostFullScreen)
+            // Entering full screen closes an open Island; an auto-hidden bar leaves it alone.
+            if state == .fullScreen, menuBarStates[id] != .fullScreen { displays[id]?.pointer.reset() }
+            menuBarStates[id] = state
+        }
+    }
+
+    /// While the bar auto-hides, asks Accessibility whether the frontmost app's focused window is
+    /// in full screen (a zoomed window fills the display too, N1). Off the main thread; when the
+    /// answer changes the states are read again.
+    private func readFrontmostFullScreen(pid: Int32?) {
+        fullScreenReadGeneration += 1
+        guard deps.system.menuBarAutoHides, let pid else {
+            frontmostFullScreen = nil
+            return
+        }
+        let generation = fullScreenReadGeneration
+        deps.system.readFocusedWindowFullScreen(pid: pid) { [weak self] fullScreen in
+            guard let self, self.isRunning, generation == self.fullScreenReadGeneration,
+                  fullScreen != self.frontmostFullScreen else { return }
+            self.frontmostFullScreen = fullScreen
+            self.updateMenuBarStates(windows: self.deps.system.windowList())
+            self.render()
+        }
+    }
+
     private func leftSpan(for geometry: IslandGeometry) -> CGFloat? {
         guard let notch = geometry.notch, let edge = menuEdge else { return nil }
         let y = deps.system.primaryScreenHeight - edge.cgY - 1
@@ -529,9 +572,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
 
     private func systemEvent(_ event: IslandSystemEvent) {
         guard isRunning else { return }
-        occupancyRecheck = nil
         switch event {
         case .screensChanged:
+            occupancyRecheck = nil
             rebuildDisplays()
             refreshOccupancy(readMenu: false)
         case .appActivated:
@@ -540,20 +583,28 @@ public struct IslandDiagnostics: Sendable, Equatable {
             // while no notched display is active, follow it (B20). Unchanged displays stay.
             rebuildDisplays()
             refreshOccupancy(readMenu: true)
+            // Switching to a full-screen app animates as a Space change does (and the activation
+            // may land after the Space change, which must not cancel its settle read, S3).
+            scheduleOccupancyRecheck()
         case .spaceChanged:
             displays.values.forEach { $0.pointer.spaceChanged() }
             refreshOccupancy(readMenu: false)
-            // The full-screen animation may still be running: read once more when it has settled.
-            occupancyRecheck = deps.scheduler.schedule(after: IslandConstants.spaceSettle) { [weak self] in
-                guard let self, self.isRunning else { return }
-                self.occupancyRecheck = nil
-                self.refreshOccupancy(readMenu: false)
-                self.render()
-            }
+            scheduleOccupancyRecheck()
         case .appsChanged:
-            refreshOccupancy(readMenu: false)
+            refreshOccupancy(readMenu: false)   // a pending settle read stays as it is
         }
         render()
+    }
+
+    /// One more window-list read when a full-screen animation has settled; re-armed by the next
+    /// Space change or activation, never repeating.
+    private func scheduleOccupancyRecheck() {
+        occupancyRecheck = deps.scheduler.schedule(after: IslandConstants.spaceSettle) { [weak self] in
+            guard let self, self.isRunning else { return }
+            self.occupancyRecheck = nil
+            self.refreshOccupancy(readMenu: false)
+            self.render()
+        }
     }
 
     // MARK: Lock and sleep
@@ -584,7 +635,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
                 entry.pointer.reset()
                 entry.model.mode = .closed
                 entry.surface.apply(IslandSurfaceState(visible: false, mode: .closed, shown: false,
-                                                       hideWhileSharing: context.settings.get(.islandHideWhileSharing)))
+                                                       hideWhileSharing: context.settings.get(.islandHideWhileSharing),
+                                                       geometry: entry.model.geometry))
             }
             content.presentation = arbiter.presentation()
         } else if !locked, isSuspended {
@@ -715,37 +767,43 @@ public struct IslandDiagnostics: Sendable, Equatable {
 
     /// The keep-awake activity's id (`KeepAwakeController.activityID`): while it is posted, keep
     /// awake is on.
-    static let keepAwakeActivityID = "control.keepAwake"
+    static let keepAwakeActivityID = IslandContentModel.keepAwakeID
+
+    /// The quick timer's name: the button and the timer it starts read the same.
+    static let quickTimerTitle = "5-min timer"
 
     /// Registered verbs offered under the tray (only those that exist), plus Settings (B9): the
-    /// timer says what it starts; keep awake is a toggle that shows its state. Re-read while open,
-    /// and only written when something changed.
+    /// timer says what it starts (and names the timer the same); keep awake is a toggle whose
+    /// state is its fill (V5). Re-read while open, and only written when something changed.
     private func refreshQuickActions() {
         let verbs = context.verbs
         var actions: [IslandQuickAction] = []
         func verbAction(_ id: String, _ title: String, _ symbol: String, _ params: [String: VerbValue],
-                        actionID: String? = nil) {
+                        actionID: String? = nil, isOn: Bool? = nil) {
             guard verbs.verb(id) != nil else { return }
-            actions.append(IslandQuickAction(id: actionID ?? id, title: title, symbol: symbol) { [weak self] in
+            actions.append(IslandQuickAction(id: actionID ?? id, title: title, symbol: symbol, isOn: isOn) { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     _ = await self.context.verbs.run(id, params, context: VerbContext(initiator: .user))
                 }
             })
         }
-        verbAction("time.startTimer", "5-min timer", "timer",
-                   ["duration": .duration(seconds: IslandConstants.quickTimerSeconds)])
+        verbAction("time.startTimer", Self.quickTimerTitle, "timer",
+                   ["duration": .duration(seconds: IslandConstants.quickTimerSeconds), "name": .text(Self.quickTimerTitle)])
         let awake = context.activities.current.contains { $0.id == Self.keepAwakeActivityID }
         if awake, verbs.verb("control.keepAwakeOff") != nil {
-            verbAction("control.keepAwakeOff", "Keep awake: On", "cup.and.saucer.fill", [:], actionID: "control.keepAwake")
+            verbAction("control.keepAwakeOff", "Keep awake", "cup.and.saucer.fill", [:], actionID: "control.keepAwake",
+                       isOn: true)
         } else if !awake {
-            verbAction("control.keepAwake", "Keep awake: Off", "cup.and.saucer", [:])
+            verbAction("control.keepAwake", "Keep awake", "cup.and.saucer", [:], isOn: false)
         }
         let navigator = context.navigator
         actions.append(IslandQuickAction(id: "island.settings", title: "Settings", symbol: "slider.horizontal.3") {
             navigator.openSettings(.island)
         })
-        let key = { (list: [IslandQuickAction]) in list.map { "\($0.id)|\($0.title)|\($0.symbol)" } }
+        let key = { (list: [IslandQuickAction]) in
+            list.map { "\($0.id)|\($0.title)|\($0.symbol ?? "")|\(String(describing: $0.isOn))" }
+        }
         guard key(actions) != key(content.quickActions) else { return }
         content.quickActions = actions
     }

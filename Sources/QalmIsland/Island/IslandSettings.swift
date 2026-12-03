@@ -98,7 +98,7 @@ enum IslandKinds {
         case .bluetooth: "Bluetooth"
         case .calendar: "Calendar"
         case .focus: "Focus"
-        case .keepAwake: "Keep awake and controls"
+        case .keepAwake: "Quick controls"
         case .network: "Network"
         case .notice: "Notices"
         }

@@ -91,7 +91,7 @@ import Testing
         #expect(face?.title == "Charger connected")
         #expect(face?.sparks == true)                     // one spark on plug-in
         let wing = IslandText.wingContent(face!)
-        #expect(wing.left == IslandConstants.batteryGlyphWidth)
+        #expect(wing.left == IslandSymbolView.width(battery: true))
     }
 
     // MARK: Live in the controller

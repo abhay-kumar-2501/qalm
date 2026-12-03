@@ -184,17 +184,20 @@ import Testing
         #expect(face.title == "Readout moved to the Island")
         #expect(face.subtitle == Self.message)
         #expect(face.value == .none)                             // never the big trailing value
-        let width = IslandGeometry.messageWidth(shapeWidth: 419)
+        let width = IslandExpandedLayout.messageWidth(shapeWidth: 419, ear: 12)
         let lines = IslandText.lines(Self.message, width: width)
         #expect(lines == 2)                                      // wraps, not one truncated line
         #expect(IslandText.lines("Claude answered.", width: width) == 1)
         #expect(IslandText.lines(String(repeating: Self.message + " ", count: 4), width: width)
             == IslandConstants.maxMessageLines)                  // capped
-        let oneLine = IslandGeometry.expandedHeight(notchHeight: 32, subtitle: true, bar: false, actions: true)
-        let wrapped = IslandGeometry.expandedHeight(notchHeight: 32, subtitle: true, bar: false, actions: true,
-                                                    subtitleLines: lines)
-        #expect(wrapped > oneLine)                               // the Island grows for the message
-        #expect(wrapped <= IslandConstants.expandedMaxHeight)
+        var short = face
+        short.subtitle = "Claude answered."
+        let oneLine = IslandText.expandedLayout(face: short, readout: false, trayRows: 0, actions: true, topInset: 32,
+                                                shapeWidth: 419, ear: 12)
+        let wrapped = IslandText.expandedLayout(face: face, readout: false, trayRows: 0, actions: true, topInset: 32,
+                                                shapeWidth: 419, ear: 12)
+        #expect(wrapped.height > oneLine.height)                 // the Island grows for the message
+        #expect(wrapped.height <= IslandConstants.expandedMaxHeight)
     }
 
     @Test func theExpandedIslandGrowsForALongNotice() throws {
@@ -209,10 +212,15 @@ import Testing
             Issue.record("the notice should open the Island")
             return
         }
+        let layout = controller.content.expandedLayout(topInset: 33, shapeWidth: 419, ear: 12)
+        #expect(height == layout.height)                         // the rows the view draws
         // The same layout with a one-line message (no quick actions under a notice, C12).
-        let plain = IslandGeometry.expandedHeight(notchHeight: 33, subtitle: true, bar: false,
-                                                  actions: !controller.content.actions.isEmpty)
-        #expect(height > plain)
+        var short = try #require(controller.content.expandedFace)
+        short.subtitle = "Claude answered."
+        let plain = IslandText.expandedLayout(face: short, readout: false, trayRows: 0,
+                                              actions: !controller.content.actions.isEmpty, topInset: 33,
+                                              shapeWidth: 419, ear: 12)
+        #expect(height > plain.height)
         #expect(controller.content.expandedFace?.value == IslandFace.Value.none)
         controller.stop()
     }

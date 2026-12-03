@@ -50,8 +50,9 @@ import Testing
     }
 
     @Test func freeRoomIsTheSpanMinusTheMarginAndUnknownCountsAs44() {
-        #expect(IslandPlanner.available(200) == 192)
-        #expect(IslandPlanner.available(nil) == 36)
+        #expect(IslandConstants.occupancyMargin == 12)
+        #expect(IslandPlanner.available(200) == 188)
+        #expect(IslandPlanner.available(nil) == 32)
         #expect(IslandPlanner.available(5) == 0)
     }
 
@@ -69,14 +70,18 @@ import Testing
     @Test func equalWingsWhileBothSidesHaveRoomThenUnequalThenTheStripUnderTheNotch() {
         let content = IslandWingContent(left: 18, right: 40, bar: true)
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 200, rightSpan: 200) == .wings(wing: 52, strip: 6))
-        // 52 + the 7 pt ear = 59 fits the narrower side (span − 8): still equal.
-        #expect(IslandPlanner.collapsedMode(content, leftSpan: 67, rightSpan: 300) == .wings(wing: 52, strip: 6))
+        // 52 + the 7 pt ear = 59 fits the narrower side (span − 12): still equal.
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 71, rightSpan: 300) == .wings(wing: 52, strip: 6))
         // One point less on the left: the left wing keeps to the symbol, the right one to the value.
-        #expect(IslandPlanner.collapsedMode(content, leftSpan: 66, rightSpan: 300)
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 70, rightSpan: 300)
                 == .wings(IslandWings(left: 30, right: 52, strip: 6)))
-        // A menu title right at the notch (no room even for the ear): the strip, ears shrunk to fit.
-        #expect(IslandPlanner.collapsedMode(content, leftSpan: 12, rightSpan: 300) == .below(ear: 4))
-        #expect(IslandPlanner.collapsedMode(content, leftSpan: 0, rightSpan: 300) == .below(ear: 0))
+        // V2: a menu title right at the notch (no room even for the ear) no longer sends it under
+        // the notch: everything goes to the right wing and the left side keeps the bare notch edge.
+        let oneSided = IslandMode.wings(IslandWings(left: 0, right: 75, strip: 6, layout: .right, leftEar: 0))
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 12, rightSpan: 300) == oneSided)
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 0, rightSpan: 300) == oneSided)
+        // Only both sides tight: the strip, ears shrunk to fit.
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 12, rightSpan: 12) == .below(ear: 0))
         let noBar = IslandWingContent(left: 18, right: 10, bar: false)
         #expect(IslandPlanner.collapsedMode(noBar, leftSpan: 100, rightSpan: 100) == .wings(wing: 30, strip: 0))
     }
@@ -112,7 +117,7 @@ import Testing
             #expect(!wings.compact)                                 // room for the full-size text
             let rect = geometry.rect(for: mode)
             #expect(rect.height == notch.height)                    // along the bezel, nothing hangs below
-            #expect(rect.maxX - notch.maxX <= 112)                  // clear of the status items (120 − 8)
+            #expect(rect.maxX - notch.maxX <= 108)                  // clear of the status items (120 − 12)
             if leftSpan == nil { #expect(wings.layout == .right) }   // unread menus: nothing but the ear on the left
         }
     }
@@ -120,7 +125,7 @@ import Testing
     @Test func textShrinksBeforeTheLayoutFallsBack() {
         // 70 pt of value at 13 pt, 58 at 11 pt. Right room 80: 70 + 12 + 7 = 89 does not fit, 58 + 12 + 7 does.
         let content = IslandWingContent(left: 16, right: 70, compactRight: 58, bar: false)
-        let mode = IslandPlanner.collapsedMode(content, leftSpan: 300, rightSpan: 88)
+        let mode = IslandPlanner.collapsedMode(content, leftSpan: 300, rightSpan: 92)
         // Still equal wings (70 each), only the text is smaller.
         #expect(mode == .wings(IslandWings(left: 70, right: 70, strip: 0, layout: .split, compact: true)))
         if case .wings(let wings) = mode { #expect(wings.fontSize == IslandConstants.minimumFontSize) }
@@ -128,21 +133,49 @@ import Testing
 
     @Test func oneSidedWingsWhenOnlyOneSideHasRoom() {
         let content = IslandWingContent(left: 16, right: 30, bar: false)
-        // Left room 10 (ear only): symbol and value share the right wing.
+        // Left room 6: symbol and value share the right wing; the left ear takes the 6 pt it has.
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 18, rightSpan: 300)
-                == .wings(IslandWings(left: 0, right: 63, strip: 0, layout: .right)))
-        // Right room 10: both on the left.
+                == .wings(IslandWings(left: 0, right: 63, strip: 0, layout: .right, leftEar: 6)))
+        // Right room 6: both on the left.
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 300, rightSpan: 18)
-                == .wings(IslandWings(left: 63, right: 0, strip: 0, layout: .left)))
+                == .wings(IslandWings(left: 63, right: 0, strip: 0, layout: .left, rightEar: 6)))
+    }
+
+    /// V2, the render "L10 / R200": a side under 15 pt used to need a full ear and the 8 pt margin
+    /// even with no wing there, so a live activity fell back to the black tab under the notch. Now
+    /// a side without a wing only takes the ear it has room for; the tab is for both sides tight.
+    @Test func oneTightSideNeverSendsALiveActivityUnderTheNotch() {
+        let content = IslandWingContent(left: 18, right: 36, bar: false)
+        for tight: CGFloat in [0, 8, 10, 12, 13, 14] {
+            let left = IslandPlanner.collapsedMode(content, leftSpan: tight, rightSpan: 200)
+            guard case .wings(let wings) = left else {
+                Issue.record("left \(tight): \(left)")
+                continue
+            }
+            #expect(wings.left == 0 && wings.layout == .right)
+            #expect(wings.leftEar == min(IslandConstants.peekTopRadius, IslandPlanner.available(tight)))
+            let right = IslandPlanner.collapsedMode(content, leftSpan: 200, rightSpan: tight)
+            guard case .wings(let mirrored) = right else {
+                Issue.record("right \(tight): \(right)")
+                continue
+            }
+            #expect(mirrored.right == 0 && mirrored.layout == .left)
+            #expect(mirrored.rightEar == min(IslandConstants.peekTopRadius, IslandPlanner.available(tight)))
+            // An idle face may use one side too, never the tab.
+            if case .below = IslandPlanner.collapsedMode(content, leftSpan: tight, rightSpan: 200, idle: true) {
+                Issue.record("idle face under the notch")
+            }
+        }
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 10, rightSpan: 10) == .below(ear: 0))
     }
 
     @Test func theSymbolAloneBeforeTheStripAndNeverTheStripForAnIdleFace() {
         let content = IslandWingContent(left: 16, right: 60, bar: false)
         // Room for a 28 pt symbol wing (+7) on the left, not for the value anywhere.
-        let live = IslandPlanner.collapsedMode(content, leftSpan: 44, rightSpan: 28)
+        let live = IslandPlanner.collapsedMode(content, leftSpan: 48, rightSpan: 28)
         #expect(live == .wings(IslandWings(left: 28, right: 0, strip: 0, layout: .symbol(onLeft: true))))
         // An idle face (menu bar readout, pinned metric) is useless as a bare symbol: closed.
-        #expect(IslandPlanner.collapsedMode(content, leftSpan: 44, rightSpan: 28, idle: true) == .closed)
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 48, rightSpan: 28, idle: true) == .closed)
         // Not even the symbol fits: the strip for a live activity, closed for an idle face.
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 30, rightSpan: 30) == .below(ear: 7))
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 30, rightSpan: 30, idle: true) == .closed)
@@ -175,8 +208,52 @@ import Testing
         #expect(MenuBarPresence.state(windows: [window], displayCG: display, frontmostPID: 77, autoHides: false) == .fullScreen)
         // Auto-hide on, but the frontmost app fills the display (under the notch band): full screen.
         #expect(MenuBarPresence.state(windows: [filling], displayCG: display, frontmostPID: 77, autoHides: true) == .fullScreen)
+        // S2: with auto-hide on, the bar's momentary reveal (the pointer at the top) is not a
+        // change: still auto-hidden, so idle faces do not flash in and out.
         #expect(MenuBarPresence.state(windows: [statusItem(x: 1001), window], displayCG: display, frontmostPID: 77,
-                                      autoHides: true) == .shown)
+                                      autoHides: true) == .autoHidden)
+        #expect(MenuBarPresence.state(windows: [statusItem(x: 1001), window], displayCG: display, frontmostPID: 77,
+                                      autoHides: false) == .shown)
+    }
+
+    /// N1: a zoomed window fills the display like a full-screen one. Accessibility tells them
+    /// apart; without it, the desktop (the Dock's wallpaper window) is on screen only beside a
+    /// zoomed window, not in a full-screen Space.
+    @Test func aZoomedWindowIsNotAFullScreenSpace() {
+        let display = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        let filling = IslandWindowInfo(number: 21, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 923),
+                                       ownerPID: 77, ownerName: "Safari")
+        let wallpaper = IslandWindowInfo(number: 2, layer: -2_147_483_624, bounds: display, ownerPID: 90, ownerName: "Dock")
+        func state(_ windows: [IslandWindowInfo], ax: Bool?) -> MenuBarState {
+            MenuBarPresence.state(windows: windows, displayCG: display, frontmostPID: 77, autoHides: true,
+                                  focusedWindowFullScreen: ax)
+        }
+        #expect(state([filling], ax: true) == .fullScreen)
+        #expect(state([filling, wallpaper], ax: false) == .autoHidden)      // zoomed, Accessibility says so
+        #expect(state([filling, wallpaper], ax: nil) == .autoHidden)        // zoomed: the desktop is there
+        #expect(state([filling], ax: nil) == .fullScreen)                   // a full-screen Space: no desktop
+        // A wallpaper window of another display does not count for this one.
+        let other = IslandWindowInfo(number: 3, layer: -2_147_483_624, bounds: CGRect(x: 1470, y: 0, width: 1920, height: 1080),
+                                     ownerPID: 90, ownerName: "Dock")
+        #expect(state([filling, other], ax: nil) == .fullScreen)
+    }
+
+    /// N2: with "Displays have separate Spaces" off only the primary display has a menu bar; a
+    /// secondary display never shows one, which is not full screen.
+    @Test func aDisplayWithoutAMenuBarIsShown() {
+        let external = CGRect(x: 1470, y: 0, width: 1920, height: 1080)
+        let window = IslandWindowInfo(number: 20, layer: 0, bounds: CGRect(x: 1600, y: 100, width: 900, height: 600),
+                                      ownerPID: 77, ownerName: "Notes")
+        #expect(MenuBarPresence.state(windows: [window], displayCG: external, frontmostPID: 77, autoHides: false)
+                == .fullScreen)                                             // the old reading
+        #expect(MenuBarPresence.state(windows: [window], displayCG: external, frontmostPID: 77, autoHides: false,
+                                      hasMenuBar: false) == .shown)
+        #expect(MenuBarPresence.state(windows: [window], displayCG: external, frontmostPID: 77, autoHides: true,
+                                      hasMenuBar: false) == .shown)
+        // A game covering it is still full screen.
+        let game = IslandWindowInfo(number: 10, layer: 0, bounds: external, ownerPID: 77, ownerName: "Game")
+        #expect(MenuBarPresence.state(windows: [game], displayCG: external, frontmostPID: 77, autoHides: false,
+                                      hasMenuBar: false) == .fullScreen)
     }
 
     @Test func theMenuBarHiddenSignalIsSharedAndNeverGuesses() {

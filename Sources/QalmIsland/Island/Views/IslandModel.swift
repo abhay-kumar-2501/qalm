@@ -13,8 +13,27 @@ struct IslandMetricGlyph: Sendable, Equatable {
 struct IslandQuickAction: Identifiable {
     let id: String
     let title: String
-    let symbol: String
+    /// Drawn before the title; nil: the title alone (a notice's buttons have no symbol, V3).
+    let symbol: String?
+    /// Drawn filled: a notice's primary action (V3).
+    var prominent: Bool
+    /// A toggle's state (keep awake): filled while on, and read out as On or Off (V5); nil for a
+    /// plain button.
+    var isOn: Bool?
     let run: @MainActor () -> Void
+
+    init(id: String, title: String, symbol: String?, prominent: Bool = false, isOn: Bool? = nil,
+         run: @escaping @MainActor () -> Void) {
+        self.id = id
+        self.title = title
+        self.symbol = symbol.flatMap { $0.isEmpty ? nil : $0 }
+        self.prominent = prominent
+        self.isOn = isOn
+        self.run = run
+    }
+
+    /// Filled: the primary action, or a toggle that is on.
+    var isFilled: Bool { prominent || isOn == true }
 }
 
 /// The color role of a symbol: white unless it carries a meaning macOS also gives it.
@@ -66,6 +85,9 @@ struct IslandFace: Sendable, Equatable {
     /// A notice: the title is the primary line and the subtitle a message that wraps (up to
     /// `IslandConstants.maxMessageLines` lines) instead of a value.
     var isNotice = false
+    /// The value is a device's name (the output device): a wing shows it without its owner, or
+    /// only the symbol when even that is too long (V6).
+    var valueIsName = false
 
     init(symbol: String, tone: IslandTone, value: Value, level: Double? = nil, progress: Double? = nil,
          title: String, subtitle: String? = nil) {
@@ -133,6 +155,7 @@ struct IslandFace: Sendable, Equatable {
             level = nil
             // A name (output device, Bluetooth device) reads as the value.
             value = subtitle.map { .text($0) } ?? .none
+            valueIsName = subtitle != nil
             self.subtitle = subtitle == nil ? firstRow : activity.rows.dropFirst().first.map { "\($0.label) \($0.value)" }
         }
     }
@@ -140,27 +163,38 @@ struct IslandFace: Sendable, Equatable {
     /// "62%": no space, as macOS writes a level.
     static func percent(_ fraction: Double) -> String { "\(Int((fraction * 100).rounded()))%" }
 
-    /// This face as a wing shows it: a text value cut to a few characters, in sentence case.
+    /// This face as a wing shows it: a text value cut to a few characters, in sentence case. A
+    /// device name drops its owner ("Abhay's AirPods Pro" reads "AirPods"), and when even its
+    /// first word would be cut the wing shows the symbol alone (V6).
     func compactForWings() -> IslandFace {
         guard case .text(let text) = value else { return self }
-        let short = IslandText.wingText(text)
+        var short = IslandText.wingText(valueIsName ? IslandText.withoutOwner(text) : text)
+        if valueIsName, short.hasSuffix("…") { short = "" }
         guard short != text else { return self }
         var face = self
         face.fullValue = text
-        face.value = .text(short)
+        face.value = short.isEmpty ? .none : .text(short)
         return face
     }
 
     /// The text the pill draws as its value: the full one when there is room.
     var pillValue: Value { fullValue.map { .text($0) } ?? value }
 
-    /// The pill's label beside the value, only when it says something the value does not (B7).
-    var pillTitle: String? {
-        let shown: String? = {
-            if case .text(let text) = pillValue { return text }
-            return nil
-        }()
-        return title.isEmpty || title == shown ? nil : title
+    /// The pill's label beside the value, only when it says something the value does not (B7):
+    /// never the same word twice ("Keeping awake" over "Awake"), and none when the two would not
+    /// fit the pill together, so the value is never cut (V6).
+    @MainActor func pillTitle(width: CGFloat = IslandConstants.pillWidth) -> String? {
+        guard !title.isEmpty else { return nil }
+        if case .text(let text) = pillValue {
+            let a = title.lowercased(), b = text.lowercased()
+            if a.contains(b) || b.contains(a) { return nil }
+        }
+        // The pill's row: padding, the symbol, then title, spacer (4) and value, 8 pt apart.
+        var used = 2 * 12 + IslandSymbolView.width(battery: battery != nil) + 3 * 8 + 4
+        used += IslandText.width(title, size: IslandConstants.minimumFontSize)
+        used += IslandText.valueWidth(pillValue)
+        if let detail { used += 8 + IslandText.width(detail, size: IslandConstants.minimumFontSize) }
+        return used <= width ? title : nil
     }
 }
 
@@ -178,6 +212,11 @@ struct IslandTrayRow: Identifiable {
     var pinnedMetric: IslandMetricGlyph?
     /// The menu bar readout's full text while it has moved to the Island (8.2 step 4).
     var fallbackText: String?
+    /// The same readout without the fields the battery face already shows (V7); nil when not
+    /// known (the full text is used).
+    var fallbackWithoutBattery: String?
+    /// The role of a notice's action (`.primary` is drawn filled, V3), from the notice center.
+    @ObservationIgnored var noticeActionRole: (@MainActor (_ activityID: String, _ actionID: String) -> Notice.Action.Role?)?
     /// The battery, kept live from read-only metrics and the system's power state.
     var battery = IslandBatteryState()
     var quickActions: [IslandQuickAction] = []
@@ -199,6 +238,35 @@ struct IslandTrayRow: Identifiable {
     /// The idle readout (menu bar readout text, else the pinned metric), shown as a line in the
     /// expanded Island so it is reachable when the wings had no room for it.
     var idleReadout: String? { fallbackText ?? pinnedMetric?.text }
+
+    /// The readout line the expanded Island draws (V7): never inside a notice; under the battery
+    /// face without the fields that face already shows (none left: no line); figure-space padding
+    /// (a menu bar alignment aid) removed.
+    var expandedReadout: String? {
+        if let primary = presentation.primary, primary.rank.isNotice || primary.activity.kind == .notice { return nil }
+        var text = idleReadout
+        if fallbackText != nil, expandedFace?.battery != nil, let without = fallbackWithoutBattery { text = without }
+        guard let cleaned = text?.replacingOccurrences(of: "\u{2007}", with: "").trimmingCharacters(in: .whitespaces),
+              !cleaned.isEmpty else { return nil }
+        return cleaned
+    }
+
+    /// The wing pieces of the collapsed face and their widths (V1): what the controller plans the
+    /// wings from and what the wings view frames each piece at.
+    var wingContent: IslandWingContent? {
+        collapsedFace.map { IslandText.wingContent($0, badges: privacyBadges.count) }
+    }
+
+    /// The expanded Island's rows (V4): the controller sizes the shape from it, the view lays out
+    /// from it.
+    func expandedLayout(topInset: CGFloat, shapeWidth: CGFloat, ear: CGFloat) -> IslandExpandedLayout {
+        IslandText.expandedLayout(face: expandedFace, readout: expandedReadout != nil, trayRows: trayRows.count,
+                                  actions: !actions.isEmpty, topInset: topInset, shapeWidth: shapeWidth, ear: ear)
+    }
+
+    /// The keep-awake activity's id (`KeepAwakeController.activityID`): while it is posted, keep
+    /// awake is on.
+    static let keepAwakeID = "control.keepAwake"
 
     /// The face of the primary, or of the idle readout (fallback text, pinned metric); nil while
     /// nothing is happening. Full length (the wings use `collapsedFace`).
@@ -245,13 +313,18 @@ struct IslandTrayRow: Identifiable {
     /// The expanded actions: the primary's own, else the quick actions; three at most. Never the
     /// quick actions under a notice (C12): a notice without actions gets its own Dismiss from the
     /// notice center. Every action collapses the Island after it runs (B9).
+    /// The keep-awake button is left out while keep awake shows as the primary or a tray row,
+    /// which carry their own Stop (V5).
     var actions: [IslandQuickAction] {
         let primary = presentation.primary
         let own = primary.map { entry in entry.activity.actions.map { wrap($0, of: entry) } } ?? []
         if !own.isEmpty { return Array(own.prefix(IslandConstants.maxActions)) }
         if let primary, primary.rank.isNotice || primary.activity.kind == .notice { return [] }
-        return Array(quickActions.prefix(IslandConstants.maxActions)).map { action in
-            IslandQuickAction(id: action.id, title: action.title, symbol: action.symbol) { [weak self] in
+        let keepAwakeShown = primary?.id == Self.keepAwakeID || presentation.trayRows.contains { $0.id == Self.keepAwakeID }
+        let offered = quickActions.filter { !(keepAwakeShown && $0.id == Self.keepAwakeID) }
+        return Array(offered.prefix(IslandConstants.maxActions)).map { action in
+            IslandQuickAction(id: action.id, title: action.title, symbol: action.symbol, prominent: action.prominent,
+                              isOn: action.isOn) { [weak self] in
                 action.run()
                 self?.onActionRun?(nil)
             }
@@ -267,9 +340,12 @@ struct IslandTrayRow: Identifiable {
         }
     }
 
+    /// An activity's action as a button: its own symbol or none (never a stand-in, V3); a
+    /// notice's primary action filled.
     private func wrap(_ action: ActivityAction, of entry: IslandEntry) -> IslandQuickAction {
         let notice = entry.rank.isNotice || entry.activity.kind == .notice ? entry.id : nil
-        return IslandQuickAction(id: action.id, title: action.title, symbol: action.symbol.isEmpty ? "circle" : action.symbol) {
+        let prominent = notice != nil && noticeActionRole?(entry.id, action.id) == .primary
+        return IslandQuickAction(id: action.id, title: action.title, symbol: action.symbol, prominent: prominent) {
             [weak self] in
             action.run()
             self?.onActionRun?(notice)

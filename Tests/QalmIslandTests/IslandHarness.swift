@@ -33,6 +33,9 @@ import QalmCore
     var windows: [IslandWindowInfo] = []
     var frontmostPID: Int32? = 77
     var menuBarAutoHides = false
+    var screensHaveSeparateSpaces = true
+    /// What Accessibility says about the frontmost app's focused window (nil: not granted).
+    var focusedWindowFullScreen: Bool?
     var menuEdge: IslandMenuEdge?
     private(set) var menuReads = 0
     private var handlers: [Int: @MainActor (IslandSystemEvent) -> Void] = [:]
@@ -45,6 +48,10 @@ import QalmCore
     func readMenuEdge(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuEdge?) -> Void) {
         menuReads += 1
         completion(menuEdge)
+    }
+
+    func readFocusedWindowFullScreen(pid: Int32, _ completion: @escaping @MainActor @Sendable (Bool?) -> Void) {
+        completion(focusedWindowFullScreen)
     }
 
     func observe(_ handler: @escaping @MainActor (IslandSystemEvent) -> Void) -> ObservationToken {

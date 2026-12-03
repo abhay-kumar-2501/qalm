@@ -109,6 +109,9 @@ struct IslandBatteryGlyph: View {
         }
     }
 
+    /// The glyph's whole width at `height`: the body, the gap and the terminal nub, as drawn.
+    nonisolated static func width(height: CGFloat) -> CGFloat { height * (2.05 + 0.07 + 0.13) }
+
     var body: some View {
         let bodyWidth = height * 2.05
         let nub = CGSize(width: height * 0.13, height: height * 0.38)

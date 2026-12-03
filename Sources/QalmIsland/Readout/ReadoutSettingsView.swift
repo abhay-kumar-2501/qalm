@@ -38,6 +38,9 @@ import SwiftUI
     /// With sensors off the catalogue is empty and there is nothing to pick.
     var sensorsOff: Bool { catalog.isEmpty }
 
+    /// The field list and options apply only while the readout is on (V9): dimmed otherwise.
+    var optionsEnabled: Bool { enabled }
+
     /// The list shown: the stored fields, or the defaults while none are stored.
     var fields: [ReadoutPin] {
         ReadoutDefaults.effectiveFields(stored: stored, available: Set(catalog.map(\.id)))
@@ -84,8 +87,10 @@ import SwiftUI
 enum ReadoutSettingsCopy {
     static let header = "Menu bar readout"
     static let showToggle = "Show the readout in the menu bar"
-    static let compactToggle = "Compact (no space before the unit)"
-    static let colorToggle = "Color by state (orange and red at caution and warning)"
+    static let compactToggle = "Compact"
+    static let colorToggle = "Color by state"
+    /// What the two options do, under the section (not in parentheses in the toggles).
+    static let footer = "Compact leaves out the space before each unit. Color by state shows a caution value in orange and a warning value in red."
     static let sensorsOff = "Sensors are off. Turn them on in the Sensors pane to choose readout fields."
 }
 
@@ -109,18 +114,22 @@ struct ReadoutSettingsSection: View {
                 Text(ReadoutSettingsCopy.sensorsOff)
                     .foregroundStyle(.secondary)
             } else {
-                fieldList
-                LabeledContent("\(model.fields.count) of \(ReadoutDefaults.maxFields) fields") {
-                    HStack(spacing: 8) {
-                        addMenu
-                        if !model.usesDefaults {
-                            Button("Reset to Defaults") { model.resetToDefaults() }
+                // Everything under the switch applies only while the readout is on (V9).
+                Group {
+                    fieldList
+                    LabeledContent("\(model.fields.count) of \(ReadoutDefaults.maxFields) fields") {
+                        HStack(spacing: 8) {
+                            addMenu
+                            if !model.usesDefaults {
+                                Button("Reset to Defaults") { model.resetToDefaults() }
+                            }
                         }
                     }
+                    Toggle(ReadoutSettingsCopy.compactToggle, isOn: Binding(get: { model.compact }, set: { model.setCompact($0) }))
+                    Toggle(ReadoutSettingsCopy.colorToggle,
+                           isOn: Binding(get: { model.colorByState }, set: { model.setColorByState($0) }))
                 }
-                Toggle(ReadoutSettingsCopy.compactToggle, isOn: Binding(get: { model.compact }, set: { model.setCompact($0) }))
-                Toggle(ReadoutSettingsCopy.colorToggle,
-                       isOn: Binding(get: { model.colorByState }, set: { model.setColorByState($0) }))
+                .disabled(!model.optionsEnabled)
             }
         }
     }

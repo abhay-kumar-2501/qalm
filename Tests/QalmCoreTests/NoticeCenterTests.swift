@@ -29,6 +29,22 @@ import Testing
         #expect(activities.current.isEmpty)
     }
 
+    /// V3: the Island draws a notice's primary action filled; the center says which it is.
+    @Test func theIslandCanAskAnActionsRole() {
+        let (center, activities, listener) = makeCenter()
+        defer { withExtendedLifetime(listener) {} }
+        center.show(Notice(id: "full", title: "T", message: "M",
+                           actions: [Notice.Action(id: "choose", title: "Choose", role: .primary),
+                                     Notice.Action(id: "ok", title: "OK", role: .cancel)]))
+        #expect(activities.current.first?.actions.map(\.symbol) == ["", ""])   // no stand-in symbols
+        #expect(center.islandRole(ofAction: "choose", activityID: "notice.full") == .primary)
+        #expect(center.islandRole(ofAction: "ok", activityID: "notice.full") == .cancel)
+        #expect(center.islandRole(ofAction: "choose", activityID: "notice.other") == nil)
+        center.dismiss(id: "full")
+        #expect(center.islandRole(ofAction: "choose", activityID: "notice.full") == nil)
+        #expect(RecordingNoticePresenter().islandRole(ofAction: "choose", activityID: "notice.full") == nil)
+    }
+
     @Test func aNoticeWithActionsKeepsThemAndStaysUntilAnswered() {
         let (center, activities, listener) = makeCenter()
         defer { withExtendedLifetime(listener) {} }

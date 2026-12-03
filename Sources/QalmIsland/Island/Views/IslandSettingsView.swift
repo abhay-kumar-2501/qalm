@@ -15,12 +15,17 @@ import SwiftUI
     private(set) var kinds: [ActivityKind: Bool] = [:]
     /// `system.focus` exists (open point 5); otherwise "Quiet in Focus" and the Focus switch are hidden.
     private(set) var focusAvailable: Bool
+    /// Whether qalm may post notifications (alerts and automations fall back to them when the
+    /// Island cannot be seen); nil until read, or without a notifier.
+    private(set) var notifications: IslandNotificationAccess?
 
     @ObservationIgnored private let context: AppContext
+    @ObservationIgnored private let notifier: (any IslandNotifying)?
     @ObservationIgnored private var tokens: [ObservationToken] = []
 
-    init(context: AppContext) {
+    init(context: AppContext, notifier: (any IslandNotifying)? = nil) {
         self.context = context
+        self.notifier = notifier
         let s = context.settings
         visible = s.get(.islandVisible)
         display = s.get(.islandDisplay)
@@ -72,6 +77,20 @@ import SwiftUI
     func setQuietInFocus(_ on: Bool) { context.settings.set(.islandQuietInFocus, on) }
     func isEnabled(_ kind: ActivityKind) -> Bool { kinds[kind] ?? true }
     func setEnabled(_ kind: ActivityKind, _ on: Bool) { context.settings.set(.islandKindEnabled(kind), on) }
+
+    /// Reads whether notifications are allowed.
+    func refreshNotifications() async {
+        guard let notifier else { return }
+        notifications = await notifier.access()
+    }
+
+    /// Shows macOS's permission prompt (the user clicked "Allow notifications", N6), so an
+    /// automation's alert is not stuck waiting for a verb the user runs by hand.
+    func allowNotifications() async {
+        guard let notifier else { return }
+        _ = await notifier.requestAccess()
+        notifications = await notifier.access()
+    }
 }
 
 /// Settings > Island & Menu Bar: native grouped form sections for the Island, then the menu bar
@@ -81,10 +100,10 @@ struct IslandMenuBarSettingsView: View {
     let readoutSection: AnyView
     @State private var model: IslandSettingsModel
 
-    init(context: AppContext, readoutSection: AnyView) {
+    init(context: AppContext, readoutSection: AnyView, notifier: (any IslandNotifying)? = nil) {
         self.context = context
         self.readoutSection = readoutSection
-        _model = State(initialValue: IslandSettingsModel(context: context))
+        _model = State(initialValue: IslandSettingsModel(context: context, notifier: notifier))
     }
 
     var body: some View {
@@ -126,24 +145,62 @@ struct IslandMenuBarSettingsView: View {
                     ForEach(model.activityKinds, id: \.self, content: kindToggle)
                 }
 
-                Section("Behavior") {
-                    Toggle("Ask screen sharing to leave out the Island (some apps ignore this)",
+                Section {
+                    Toggle("Hide the Island from screen sharing",
                            isOn: binding(model.hideWhileSharing, model.setHideWhileSharing))
                     if model.focusAvailable {
-                        Toggle("Quiet in Focus (no clipboard or snap activities)",
-                               isOn: binding(model.quietInFocus, model.setQuietInFocus))
+                        Toggle("Quiet in Focus", isOn: binding(model.quietInFocus, model.setQuietInFocus))
                     }
                     Toggle("Keep the pill on screen while idle on displays without a notch",
                            isOn: binding(model.pillWhenIdle, model.setPillWhenIdle))
+                } header: {
+                    Text("Behavior")
+                } footer: {
+                    Text(behaviorFooter)
+                }
+
+                if let access = model.notifications {
+                    Section {
+                        LabeledContent("Notifications") {
+                            switch access {
+                            case .allowed:
+                                Text("Allowed").foregroundStyle(.secondary)
+                            case .notAsked:
+                                Button("Allow notifications") { Task { await model.allowNotifications() } }
+                            case .denied:
+                                Text("Off").foregroundStyle(.secondary)
+                            }
+                        }
+                    } header: {
+                        Text("Notifications")
+                    } footer: {
+                        Text(Self.notificationsFooter(access))
+                    }
                 }
             }
 
-            Section("Menu bar readout") {
+            Section {
                 readoutSection
+            } header: {
+                Text(ReadoutSettingsCopy.header)
+            } footer: {
+                Text(ReadoutSettingsCopy.footer)
             }
         }
         .formStyle(.grouped)
         .hudEnvironment(context.hud)
+        .task { await model.refreshNotifications() }
+    }
+
+    /// What the behavior switches do, under the section (not in parentheses in the switches).
+    private var behaviorFooter: String {
+        let sharing = "Screen sharing apps are asked to leave the Island out; some ignore this."
+        return model.focusAvailable ? sharing + " In a Focus, clipboard and window snap activities stay quiet." : sharing
+    }
+
+    static func notificationsFooter(_ access: IslandNotificationAccess) -> String {
+        let why = "Alerts and automations notify you when the Island can't be seen."
+        return access == .denied ? why + " Turn notifications on for qalm in System Settings > Notifications." : why
     }
 
     private func kindToggle(_ kind: ActivityKind) -> some View {

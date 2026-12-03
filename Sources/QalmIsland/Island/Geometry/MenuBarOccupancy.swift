@@ -88,39 +88,76 @@ enum MenuBarState: Sendable, Equatable {
 ///
 /// The menu bar is hidden on a display when no menu bar window (layer 24) and no status item
 /// (layer 25) is on screen along the display's top edge, or when the frontmost app covers the
-/// whole display. An empty window list (nothing could be read) never counts as hidden. A hidden bar
-/// is "auto-hidden" when the user set it to hide and the frontmost app is not filling the display;
-/// otherwise it is full screen.
+/// whole display. An empty window list (nothing could be read) never counts as hidden.
+///
+/// With "automatically hide the menu bar" on, the bar's momentary reveal (the pointer at the top
+/// edge) is not a state change (S2): the display is auto-hidden, or full screen when the frontmost
+/// app is in a full-screen Space. A display that never has a menu bar (displays share one set of
+/// Spaces and it is not the primary one, N2) is shown unless a window covers it.
 enum MenuBarPresence {
     /// `CGWindowLevelForKey(.mainMenuWindow)`: the menu bar itself.
     static let menuBarLayer = 24
+    /// Every desktop-level window (the wallpaper, Finder's desktop icons) sits below this layer.
+    static let desktopLayerCeiling = -2_147_483_000
 
+    /// - Parameters:
+    ///   - hasMenuBar: false for a display that never shows a menu bar (N2).
+    ///   - focusedWindowFullScreen: the frontmost app's focused window's `AXFullScreen`, nil
+    ///     without Accessibility (N1): tells a full-screen Space from a zoomed window.
     static func state(windows: [IslandWindowInfo], displayCG: CGRect, frontmostPID: Int32?,
-                      autoHides: Bool) -> MenuBarState {
+                      autoHides: Bool, hasMenuBar: Bool = true, focusedWindowFullScreen: Bool? = nil) -> MenuBarState {
         guard !windows.isEmpty else { return .shown }
         if MenuBarOccupancy.coversDisplay(windows, frontmostPID: frontmostPID, displayCG: displayCG) { return .fullScreen }
-        let topEdge = CGRect(x: displayCG.minX, y: displayCG.minY, width: displayCG.width, height: 2)
-        let barShown = windows.contains { window in
-            (window.layer == menuBarLayer || window.layer == MenuBarOccupancy.statusItemLayer)
-                && !window.bounds.isEmpty && window.bounds.intersects(topEdge)
+        guard hasMenuBar else { return .shown }
+        if autoHides {
+            let fullScreen = fullScreenSpace(windows, frontmostPID: frontmostPID, displayCG: displayCG,
+                                             focusedWindowFullScreen: focusedWindowFullScreen)
+            return fullScreen ? .fullScreen : .autoHidden
         }
-        if barShown { return .shown }
-        if autoHides, !frontmostFills(windows, frontmostPID: frontmostPID, displayCG: displayCG) { return .autoHidden }
-        return .fullScreen
+        return barOnScreen(windows, displayCG: displayCG) ? .shown : .fullScreen
     }
 
     static func isHidden(windows: [IslandWindowInfo], displayCG: CGRect, frontmostPID: Int32?) -> Bool {
         state(windows: windows, displayCG: displayCG, frontmostPID: frontmostPID, autoHides: false).isHidden
     }
 
+    /// The menu bar or a status item is on screen along the display's top edge right now.
+    static func barOnScreen(_ windows: [IslandWindowInfo], displayCG: CGRect) -> Bool {
+        let topEdge = CGRect(x: displayCG.minX, y: displayCG.minY, width: displayCG.width, height: 2)
+        return windows.contains { window in
+            (window.layer == menuBarLayer || window.layer == MenuBarOccupancy.statusItemLayer)
+                && !window.bounds.isEmpty && window.bounds.intersects(topEdge)
+        }
+    }
+
+    /// The frontmost app is in a full-screen Space on this display, not merely zoomed (N1): its
+    /// focused window reports `AXFullScreen` when Accessibility can say; otherwise a window
+    /// filling the display and no desktop (the Dock's wallpaper window) on it.
+    static func fullScreenSpace(_ windows: [IslandWindowInfo], frontmostPID: Int32?, displayCG: CGRect,
+                                focusedWindowFullScreen: Bool?) -> Bool {
+        let fills = frontmostFills(windows, frontmostPID: frontmostPID, displayCG: displayCG)
+        if let focusedWindowFullScreen { return focusedWindowFullScreen && fills }
+        return fills && !desktopOnScreen(windows, displayCG: displayCG)
+    }
+
     /// The frontmost app has a window spanning the display's width and (but for a notch band at
-    /// most) its height: what a full-screen app looks like on the notch display.
+    /// most) its height: what a full-screen app, or a zoomed one, looks like on the notch display.
     static func frontmostFills(_ windows: [IslandWindowInfo], frontmostPID: Int32?, displayCG: CGRect) -> Bool {
         guard let pid = frontmostPID else { return false }
         return windows.contains { window in
             window.layer == 0 && window.ownerPID == pid
                 && window.bounds.minX <= displayCG.minX + 0.5 && window.bounds.maxX >= displayCG.maxX - 0.5
                 && window.bounds.maxY >= displayCG.maxY - 0.5 && window.bounds.height >= displayCG.height - 40
+        }
+    }
+
+    /// The Dock's wallpaper window covers this display: it is on screen on a desktop Space (a
+    /// zoomed window leaves it there) and absent from a full-screen Space.
+    static func desktopOnScreen(_ windows: [IslandWindowInfo], displayCG: CGRect) -> Bool {
+        windows.contains { window in
+            window.ownerName == "Dock" && window.layer < desktopLayerCeiling
+                && abs(window.bounds.minX - displayCG.minX) <= 1 && abs(window.bounds.minY - displayCG.minY) <= 1
+                && abs(window.bounds.width - displayCG.width) <= 1 && abs(window.bounds.height - displayCG.height) <= 1
         }
     }
 
@@ -141,28 +178,51 @@ enum MenuBarPresence {
 @MainActor final class LiveMenuBarPresence: MenuBarPresenceReading {
     private let system = LiveIslandSystem()
 
+    /// Whether the bar is off screen right now: the readout asks about its own item, so an
+    /// auto-hidden bar that is showing counts as shown (the item can be crowded then).
     func isMenuBarHidden(displayFrame: CGRect) -> Bool {
         let displayCG = MenuBarOccupancy.cgRect(fromAppKit: displayFrame, primaryHeight: system.primaryScreenHeight)
         return MenuBarPresence.state(windows: system.windowList(), displayCG: displayCG, frontmostPID: system.frontmostPID,
-                                     autoHides: system.menuBarAutoHides).isHidden
+                                     autoHides: false).isHidden
     }
 }
 
-/// What the collapsed Island wants to show beside the notch, measured with the font it is drawn
-/// in: the symbol (`left`), the value with its detail and badges at the wing size (`right`) and at
-/// the smallest size (`compactRight`), and whether a level bar goes under the notch.
+/// One piece of a collapsed face (round 2 H, V1): what a wing draws. The seam the per-activity
+/// faces plug into: a face names its leading and trailing piece and each piece's laid-out width
+/// (`IslandWingContent`); the planner sizes the wings from those widths and `IslandWingsContent`
+/// frames each piece at exactly that width, so a piece never outgrows the wing planned for it.
+/// A new face (live level bars, a charge ring with text, a privacy dot and app name, a timer
+/// ring) is a new case, its width and its view; the planner does not change.
+enum IslandWingPiece: Sendable, Equatable {
+    /// The face's SF Symbol, battery glyph or app icon (`IslandSymbolView`).
+    case glyph
+    /// The face's value, its detail under it and the privacy dots after it.
+    case value
+}
+
+/// What the collapsed Island wants to show beside the notch, measured with what draws it: the
+/// leading piece (`left`), the trailing piece at the wing size (`right`) and at the smallest size
+/// (`compactRight`), and whether a level bar goes under the notch.
 struct IslandWingContent: Sendable, Equatable {
+    var leading: IslandWingPiece = .glyph
+    var trailing: IslandWingPiece = .value
     var left: CGFloat
     var right: CGFloat
     var compactRight: CGFloat
     var bar: Bool
 
-    init(left: CGFloat, right: CGFloat, compactRight: CGFloat? = nil, bar: Bool) {
+    init(left: CGFloat, right: CGFloat, compactRight: CGFloat? = nil, bar: Bool,
+         leading: IslandWingPiece = .glyph, trailing: IslandWingPiece = .value) {
+        self.leading = leading
+        self.trailing = trailing
         self.left = left
         self.right = right
         self.compactRight = min(compactRight ?? right, right)
         self.bar = bar
     }
+
+    /// The trailing piece's width at the wings' text size.
+    func trailingWidth(compact: Bool) -> CGFloat { compact ? compactRight : right }
 }
 
 /// The wings of a collapsed Island: each side's width (content plus padding; 0 = only the ear),
@@ -184,13 +244,20 @@ struct IslandWings: Sendable, Equatable {
     var strip: CGFloat
     var layout: Layout
     var compact: Bool
+    /// Each side's concave ear. A side with no wing takes only the room it has, down to none (the
+    /// bare notch edge), so a menu title close to the notch never pushes the content under it (V2).
+    var leftEar: CGFloat
+    var rightEar: CGFloat
 
-    init(left: CGFloat, right: CGFloat, strip: CGFloat, layout: Layout = .split, compact: Bool = false) {
+    init(left: CGFloat, right: CGFloat, strip: CGFloat, layout: Layout = .split, compact: Bool = false,
+         leftEar: CGFloat = IslandConstants.peekTopRadius, rightEar: CGFloat = IslandConstants.peekTopRadius) {
         self.left = left
         self.right = right
         self.strip = strip
         self.layout = layout
         self.compact = compact
+        self.leftEar = leftEar
+        self.rightEar = rightEar
     }
 
     /// Value font size for this layout.
@@ -198,9 +265,10 @@ struct IslandWings: Sendable, Equatable {
 }
 
 /// Picks the collapsed mode (spec 6.2 drop rules, round 2 H): compact wings along the bezel first
-/// (equal while both sides have room, asymmetric when one side has less), the text shrunk before anything falls back; the strip
-/// under the notch only when not even the symbol alone fits, and never for an idle face (the menu
-/// bar readout or a pinned metric), which stays closed and shows in the expanded Island instead.
+/// (equal while both sides have room, asymmetric when one side has less), the text shrunk before
+/// anything falls back; the strip under the notch only when not even the symbol alone fits on
+/// either side, and never for an idle face (the menu bar readout or a pinned metric), which stays
+/// closed and shows in the expanded Island instead.
 enum IslandPlanner {
     /// A wing's width for `content` points of content: plus padding, whole points, at least the
     /// minimum wing. Never capped here: a wing wider than `maximumWing` is not a candidate at all,
@@ -209,8 +277,8 @@ enum IslandPlanner {
         max((content + 2 * IslandConstants.wingPadding).rounded(.up), IslandConstants.minimumWing)
     }
 
-    /// Free room one side of the notch: `span − 8`. An unknown span counts as 44 pt: room for a
-    /// symbol, never for text (the controller resolves an unknown right span from the display).
+    /// Free room one side of the notch: the span less the margin. An unknown span counts as 44 pt:
+    /// room for a symbol, never for text (the controller resolves an unknown right span from the display).
     static func available(_ span: CGFloat?) -> CGFloat {
         max(0, (span ?? IslandConstants.unknownSpan) - IslandConstants.occupancyMargin)
     }
@@ -221,9 +289,22 @@ enum IslandPlanner {
         let leftRoom = available(leftSpan)
         let rightRoom = available(rightSpan)
         let strip = content.bar ? IslandConstants.barStrip : 0
-        func fits(_ left: CGFloat, _ right: CGFloat) -> Bool {
-            left <= IslandConstants.maximumWing && right <= IslandConstants.maximumWing
-                && left + ear <= leftRoom && right + ear <= rightRoom
+        // A side with a wing needs the wing and a full ear; a side without one only the ear it
+        // has room for (V2), so one tight side never sends the content under the notch.
+        func ears(_ wings: IslandWings) -> IslandWings? {
+            var wings = wings
+            guard wings.left <= IslandConstants.maximumWing, wings.right <= IslandConstants.maximumWing else { return nil }
+            if wings.left > 0 {
+                guard wings.left + ear <= leftRoom else { return nil }
+            } else {
+                wings.leftEar = min(ear, leftRoom).rounded(.down)
+            }
+            if wings.right > 0 {
+                guard wings.right + ear <= rightRoom else { return nil }
+            } else {
+                wings.rightEar = min(ear, rightRoom).rounded(.down)
+            }
+            return wings
         }
         let gap = IslandConstants.symbolGap
         var candidates: [IslandWings] = []
@@ -233,7 +314,7 @@ enum IslandPlanner {
             var right: [IslandWings] = []
             var left: [IslandWings] = []
             for compact in [false, true] {
-                let value = compact ? content.compactRight : content.right
+                let value = content.trailingWidth(compact: compact)
                 // Equal wings when both sides have room for the wider one; else each its own width.
                 let equal = wing(max(content.left, value))
                 split.append(IslandWings(left: equal, right: equal, strip: strip, layout: .split, compact: compact))
@@ -251,7 +332,9 @@ enum IslandPlanner {
             candidates.append(IslandWings(left: wing(content.left), right: 0, strip: strip, layout: .symbol(onLeft: true)))
             candidates.append(IslandWings(left: 0, right: wing(content.left), strip: strip, layout: .symbol(onLeft: false)))
         }
-        if let pick = candidates.first(where: { fits($0.left, $0.right) }) { return .wings(pick) }
+        for candidate in candidates {
+            if let pick = ears(candidate) { return .wings(pick) }
+        }
         if idle { return .closed }
         return .below(ear: min(ear, leftRoom, rightRoom).rounded(.down))
     }

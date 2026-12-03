@@ -16,6 +16,10 @@ struct IslandSurfaceState: Equatable {
     var shown: Bool
     /// `island.hideWhileSharing`: `sharingType = .none`.
     var hideWhileSharing: Bool
+    /// The display's geometry the state was laid out for. Part of the state so an in-place
+    /// change (the Dock or an auto-hidden bar moving the band, a new pill position) is applied
+    /// even when the mode is the same (N3).
+    var geometry: IslandGeometry
 }
 
 /// Pointer events from one display's panel.
@@ -147,6 +151,11 @@ final class IslandRootView: NSView {
     var neck: CGRect? {
         didSet { if neck != oldValue { updateTrackingAreas() } }
     }
+    /// Where the expanded shape's shadow starts (the bottom of the band, in the shape's
+    /// coordinates, origin top-left); nil without a shadow. Below it the panel draws the shadow, so
+    /// a click there lands on the panel and is taken (and does nothing), as `interactiveRects`
+    /// says; above it, beside the neck, nothing is drawn and nothing is taken (nit 7).
+    var shadowTop: CGFloat?
 
     /// The shape's rectangle in this view's coordinates (origin bottom-left).
     var shapeRect: CGRect {
@@ -164,11 +173,14 @@ final class IslandRootView: NSView {
         return [neckRect, body]
     }
 
-    /// Clicks outside the shape (the band beside the neck, the shadow room) are not the Island's.
+    /// Clicks on the shape go to its controls. The band beside the neck is not the Island's: nil,
+    /// and nothing is drawn there, so the click reaches the menu bar. The shadow room below the
+    /// band is the panel's: taken, with no effect.
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = superview.map { convert(point, from: $0) } ?? point
-        guard trackedRects.contains(where: { $0.contains(local) }) else { return nil }
-        return super.hitTest(point)
+        if trackedRects.contains(where: { $0.contains(local) }) { return super.hitTest(point) }
+        if let shadowTop, bounds.contains(local), local.y < bounds.height - shadowTop { return self }
+        return nil
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -263,7 +275,7 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
         generation += 1
         pendingShrink?.cancel()
         pendingShrink = nil
-        let geometry = display.geometry
+        let geometry = state.geometry
         let shape = geometry.shape(for: state.mode)
 
         guard state.visible else {
@@ -313,6 +325,7 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
         stage.present(mode: mode, shape: shape, shown: shown, animation: animation)
         root.shapeSize = shown && last?.visible != false ? shape.size : .zero
         root.neck = shape.neck
+        root.shadowTop = shown && shape.shadow ? shape.shadowTop : nil
         root.shapeOffset = shape.centerOffset - stage.panelOffset
     }
 

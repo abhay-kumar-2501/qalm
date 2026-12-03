@@ -124,16 +124,27 @@ import Testing
         controller.stop()
     }
 
-    @Test func withoutRoomBesideTheNotchTheContentGoesUnderIt() {
+    /// V2: a menu title right at the notch puts everything in the other wing, with the bare notch
+    /// edge on its side; only with both sides tight does it go under the notch.
+    @Test func withoutRoomOnOneSideTheContentGoesToTheOther() throws {
         h.system.menuEdge = IslandMenuEdge(maxX: 640, cgY: 0)   // a menu title right at the notch
         let controller = h.makeController()
         controller.start()
         h.activities.post(islandActivity("power.plug", .power, .transient(seconds: 4), readout: .text("67 W")))
+        guard case .wings(let wings) = surface.display.mode else {
+            Issue.record("expected wings, got \(surface.display.mode)")
+            return
+        }
+        #expect(wings.layout == .right && wings.leftEar == 0)
+        #expect(surface.display.visualState == .live)
+        let rect = surface.display.geometry.rect(for: surface.display.mode)
+        #expect(rect.minX == notch.minX)                          // clear of the menu title
+        #expect(rect.height == notch.height && rect.maxY == 956)  // along the bezel
+        // Both sides tight: the strip under the notch.
+        h.system.addStatusItem(x: 830)
+        h.system.send(.appsChanged)
         #expect(surface.display.mode == .below(ear: 0))
         #expect(surface.display.visualState == .peek)
-        let rect = surface.display.geometry.rect(for: surface.display.mode)
-        #expect(rect.minX == notch.minX && rect.maxX == notch.maxX)   // clear of the menu title
-        #expect(rect.maxY == 956)
         controller.stop()
     }
 
@@ -179,7 +190,7 @@ import Testing
             return
         }
         h.system.windows.removeAll()
-        h.system.addStatusItem(x: 850)                   // 25 pt free: 17 pt after the margin
+        h.system.addStatusItem(x: 850)                   // 25 pt free: 13 pt after the margin
         h.system.send(.appsChanged)
         // Round 2 H: no strip under the notch; symbol and value share the left wing, clear of the item.
         guard case .wings(let wings) = surface.display.mode else {
@@ -188,7 +199,7 @@ import Testing
         }
         #expect(wings.layout == .left)
         let rect = surface.display.geometry.rect(for: surface.display.mode)
-        #expect(rect.maxX - notch.maxX <= 17)
+        #expect(rect.maxX - notch.maxX <= 13)
         #expect(rect.height == notch.height)
         // Not even the symbol fits on either side: only then the strip under the notch.
         h.system.menuEdge = IslandMenuEdge(maxX: 620, cgY: 0)
@@ -198,19 +209,19 @@ import Testing
     }
 
     @Test func leftRoomComesFromTheFrontmostAppsMenuEdge() {
-        h.system.menuEdge = IslandMenuEdge(maxX: 620, cgY: 0)   // 26 pt free: 18 after the margin
+        h.system.menuEdge = IslandMenuEdge(maxX: 620, cgY: 0)   // 26 pt free: 14 after the margin
         h.system.addStatusItem(x: 1001)
         let controller = h.makeController()
         controller.start()
         #expect(h.system.menuReads == 1)
         h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
-        // 18 pt: room for the left ear only, so symbol and value share the right wing.
+        // 14 pt: room for the left ear only, so symbol and value share the right wing.
         guard case .wings(let narrow) = surface.display.mode else {
             Issue.record("expected wings, got \(surface.display.mode)")
             return
         }
         #expect(narrow.layout == .right)
-        #expect(notch.minX - surface.display.geometry.rect(for: surface.display.mode).minX <= 18)
+        #expect(notch.minX - surface.display.geometry.rect(for: surface.display.mode).minX <= 14)
         h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
         h.system.send(.appActivated)
         #expect(h.system.menuReads == 2)
@@ -275,7 +286,7 @@ import Testing
 
     @Test func anIdleFaceWithoutRoomStaysClosedAndShowsWhenExpanded() {
         h.system.menuEdge = IslandMenuEdge(maxX: 640, cgY: 0)   // a menu title right at the notch
-        h.system.addStatusItem(x: 850)                            // 17 pt of room on the right
+        h.system.addStatusItem(x: 850)                            // 13 pt of room on the right
         let controller = h.makeController()
         controller.start()
         controller.fallbackText = "21.6W 41°C 82%"
@@ -431,10 +442,12 @@ import Testing
         controller.start()
         surface.events.clicked()
         let off = try #require(controller.content.quickActions.first { $0.id == "control.keepAwake" })
-        #expect(off.title == "Keep awake: Off")
+        #expect(off.title == "Keep awake" && off.isOn == false && !off.isFilled)   // V5: the fill is the state
         h.activities.post(islandActivity("control.keepAwake", .keepAwake, .ongoing, readout: .text("Awake")))
         let on = try #require(controller.content.quickActions.first { $0.id == "control.keepAwake" })
-        #expect(on.title == "Keep awake: On")
+        #expect(on.title == "Keep awake" && on.isOn == true && on.isFilled)
+        // Keep awake is the primary now, with its own face: no second keep-awake button.
+        #expect(!controller.content.actions.contains { $0.id == "control.keepAwake" })
         // Running a quick action collapses the Island.
         #expect(surface.last?.mode.isExpanded == true)
         let action = try #require(controller.content.actions.first ?? controller.content.quickActions.first)
@@ -477,8 +490,10 @@ import Testing
             Issue.record("expected expanded")
             return
         }
-        let without = IslandGeometry.expandedHeight(notchHeight: 33, subtitle: true, bar: false, actions: true)
-        #expect(height > without)                                 // room for the rows
+        var layout = controller.content.expandedLayout(topInset: 33, shapeWidth: 419, ear: 12)
+        #expect(height == layout.height)                          // the layout the view draws
+        layout.trayRows = 0
+        #expect(height > layout.height)                           // room for the rows
         controller.stop()
     }
 
@@ -546,8 +561,15 @@ import Testing
                                              ownerPID: 77, ownerName: "Notes")]
         let controller = h.makeController()
         controller.start()
+        #expect(surface.last?.visible == true)                   // S2: the bare notch stays, so it can be hovered
+        #expect(surface.last?.mode == .closed)
         controller.fallbackText = "21.6W 41°C 82%"
-        #expect(surface.last?.visible == false)                  // an idle face hides with the bar
+        #expect(surface.last?.visible == true)
+        #expect(surface.last?.mode == .closed)                   // an idle face hides with the bar
+        // The bar slides in (the pointer at the top edge): still auto-hidden, nothing flashes in.
+        h.system.addStatusItem(x: 1150)
+        h.system.send(.appsChanged)
+        #expect(surface.last?.mode == .closed)
         h.activities.post(islandActivity("control.keepAwake", .keepAwake, .ongoing, readout: .text("Awake")))
         #expect(surface.last?.visible == true)                   // keep awake is not live, but shows here
         surface.events.entered()
@@ -585,10 +607,109 @@ import Testing
         h.scheduler.advance(by: 0.01)
         #expect(surface.last?.visible == false)                  // now seen as full screen
         #expect(controller.diagnostics.oneShotsPending == 0)     // and nothing repeats
-        // A newer event cancels a pending re-read.
+        // S3: an app launching or quitting leaves a pending re-read alone; a display change cancels it.
         h.system.send(.spaceChanged)
         h.system.send(.appsChanged)
+        #expect(controller.diagnostics.oneShotsPending == 1)
+        h.system.send(.screensChanged)
         #expect(controller.diagnostics.oneShotsPending == 0)
+        controller.stop()
+    }
+
+    /// S3: switching to a full-screen app sends the Space change and then the activation; the
+    /// activation used to cancel the settle read, so the half-way reading stuck. Both re-arm it.
+    @Test func anActivationAfterASpaceChangeStillReadsWhenTheAnimationSettles() {
+        h.system.addStatusItem(x: 1150)
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(islandActivity("claude.streaming", .claude, .ongoing))
+        h.system.send(.spaceChanged)
+        h.scheduler.advance(by: 0.2)
+        h.system.send(.appActivated)                             // the app comes forward mid-animation
+        #expect(controller.diagnostics.oneShotsPending == 1)
+        h.system.windows = [IslandWindowInfo(number: 42, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 923),
+                                             ownerPID: 77, ownerName: "Keynote")]
+        h.scheduler.advance(by: 0.49)
+        #expect(surface.last?.visible == true)
+        h.scheduler.advance(by: 0.01)
+        #expect(surface.last?.visible == false)                  // full screen, seen once it settled
+        #expect(controller.diagnostics.oneShotsPending == 0)
+        // Suspending cancels it too.
+        h.system.send(.appActivated)
+        h.power.isScreenAsleepOrLocked = true
+        #expect(controller.diagnostics.oneShotsPending == 0)
+        controller.stop()
+    }
+
+    /// N1: with the bar set to hide, a zoomed window fills the display like a full-screen app;
+    /// Accessibility tells them apart, so a zoomed window keeps the Island (and hover).
+    @Test func aZoomedWindowWithAnAutoHiddenBarKeepsTheIsland() {
+        h.system.menuBarAutoHides = true
+        h.system.windows = [IslandWindowInfo(number: 41, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 923),
+                                             ownerPID: 77, ownerName: "Safari")]
+        h.system.focusedWindowFullScreen = false
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(islandActivity("claude.streaming", .claude, .ongoing))
+        #expect(surface.last?.visible == true)
+        h.system.focusedWindowFullScreen = true                  // now really full screen
+        h.system.send(.spaceChanged)
+        #expect(surface.last?.visible == false)
+        controller.stop()
+    }
+
+    /// N2: without separate Spaces a secondary display never has a menu bar; that is not full
+    /// screen, so its Island shows what the others show.
+    @Test func aDisplayWithoutAMenuBarIsNotFullScreen() {
+        let external = plainScreen(CGRect(x: 1470, y: 0, width: 1920, height: 1080), id: 7)
+        h.system.screens = [defaultBuiltIn, external]
+        h.system.screensHaveSeparateSpaces = false
+        h.settings.set(.islandDisplay, .all)
+        h.system.addStatusItem(x: 1150)                          // the built-in display's bar
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(islandActivity("claude.streaming", .claude, .ongoing))
+        #expect(h.surfaces.live.count == 2)
+        #expect(h.surfaces.live.allSatisfy { $0.last?.visible == true })
+        controller.stop()
+    }
+
+    /// N3: an in-place geometry change (the menu bar auto-hiding moves the pill's display band)
+    /// reaches the panel even when the mode is the same: the state carries the geometry.
+    @Test func anInPlaceGeometryChangeReachesThePanel() throws {
+        var screen = plainScreen(CGRect(x: 0, y: 0, width: 1920, height: 1080), id: 7, isMain: true)
+        h.system.screens = [screen]
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(islandActivity("claude.streaming", .claude, .ongoing))
+        let before = try #require(surface.last)
+        screen.visibleFrame = screen.frame                       // the bar auto-hides: no band reserved
+        h.system.screens = [screen]
+        h.system.send(.screensChanged)
+        let after = try #require(surface.last)
+        #expect(after.mode == before.mode)
+        #expect(after != before)                                 // a live panel would apply it
+        #expect(after.geometry == IslandGeometry(screen: screen))
+        #expect(after.geometry.rect(for: after.mode).maxY > before.geometry.rect(for: before.mode).maxY)   // the pill moved up
+        controller.stop()
+    }
+
+    /// Nit: the quick timer names the timer it starts as the button reads, "5-min timer".
+    @Test func theQuickTimerNamesItsTimer() async throws {
+        let received = ParamsBox()
+        h.verbs.register(Verb(id: "time.startTimer", title: "Timer", feature: .time,
+                              parameters: [VerbParameter(name: "duration", title: "Duration", kind: .duration),
+                                           VerbParameter(name: "name", title: "Name", kind: .text, isRequired: false)],
+                              effect: .benign, describe: { _ in "" },
+                              run: { params, _ in received.params = params; return .done(nil) }))
+        let controller = h.makeController()
+        controller.start()
+        surface.events.clicked()
+        let timer = try #require(controller.content.quickActions.first { $0.id == "time.startTimer" })
+        #expect(timer.title == "5-min timer")
+        timer.run()
+        for _ in 0..<200 where received.params == nil { try await Task.sleep(nanoseconds: 5_000_000) }
+        #expect(received.params?["name"] == .text("5-min timer"))
         controller.stop()
     }
 
@@ -651,8 +772,16 @@ import Testing
             Issue.record("expected expanded")
             return
         }
-        let without = IslandGeometry.expandedHeight(notchHeight: 33, subtitle: false, bar: false, actions: true)
-        #expect(height > without)                                // room for the readout line
+        var layout = controller.content.expandedLayout(topInset: 33, shapeWidth: 419, ear: 12)
+        #expect(layout.readoutLine != nil)
+        #expect(height == layout.height)
+        layout.readoutLine = nil
+        #expect(height > layout.height)                          // room for the readout line
         controller.stop()
     }
+}
+
+/// What a fake verb received.
+@MainActor final class ParamsBox {
+    var params: [String: VerbValue]?
 }

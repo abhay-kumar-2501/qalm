@@ -65,8 +65,8 @@ import Foundation
         let attributed = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: size)])
         let bounds = attributed.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
                                              options: [.usesLineFragmentOrigin, .usesFontLeading])
-        let lineHeight = NSLayoutManager().defaultLineHeight(for: NSFont.systemFont(ofSize: size))
-        let count = Int((ceil(bounds.height) / max(lineHeight, 1)).rounded(.up))
+        let line = NSLayoutManager().defaultLineHeight(for: NSFont.systemFont(ofSize: size))
+        let count = Int((ceil(bounds.height) / max(line, 1)).rounded(.up))
         return min(max(count, 1), IslandConstants.maxMessageLines)
     }
 
@@ -75,7 +75,52 @@ import Foundation
     /// Gap between a value and its secondary detail.
     static let detailGap: CGFloat = 4
 
-    /// What the wings must hold for `face`, with `badges` privacy dots after the value.
+    /// A device name without its owner (V6): "Abhay's AirPods Pro" reads "AirPods Pro", as the
+    /// wing has room for one short word and the owner is the least useful one. Unchanged when the
+    /// first word is not a possessive or nothing would be left.
+    nonisolated static func withoutOwner(_ name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard let space = trimmed.firstIndex(of: " ") else { return trimmed }
+        let first = trimmed[..<space]
+        let rest = trimmed[space...].trimmingCharacters(in: .whitespaces)
+        let possessive = ["'s", "\u{2019}s", "s'", "s\u{2019}"].contains { first.count > $0.count && first.hasSuffix($0) }
+        return possessive && !rest.isEmpty ? rest : trimmed
+    }
+
+    /// Line height of `font` as text is laid out in it (what a SwiftUI `Text` takes per line).
+    static func lineHeight(_ font: NSFont) -> CGFloat {
+        ceil(NSLayoutManager().defaultLineHeight(for: font))
+    }
+
+    /// The expanded Island's fonts (`IslandExpandedContent` draws with exactly these).
+    static let titleFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    static let subtitleFont = NSFont.systemFont(ofSize: IslandConstants.minimumFontSize)
+    static let messageFont = NSFont.systemFont(ofSize: IslandConstants.messageFontSize)
+    static let lineFont = NSFont.monospacedDigitSystemFont(ofSize: IslandConstants.minimumFontSize, weight: .regular)
+
+    /// The expanded Island's rows for what it shows (V4), measured with the fonts that draw them.
+    /// `shapeWidth` and `ear`: the expanded shape's width and its top ear (0 for the pill), which
+    /// set the width a notice's message wraps in.
+    static func expandedLayout(face: IslandFace?, readout: Bool, trayRows: Int, actions: Bool,
+                               topInset: CGFloat, shapeWidth: CGFloat, ear: CGFloat) -> IslandExpandedLayout {
+        var text = lineHeight(titleFont)
+        if let subtitle = face?.subtitle {
+            if face?.isNotice == true {
+                let width = IslandExpandedLayout.messageWidth(shapeWidth: shapeWidth, ear: ear)
+                text += 2 + CGFloat(lines(subtitle, width: width)) * lineHeight(messageFont)
+            } else {
+                text += 2 + lineHeight(subtitleFont)
+            }
+        }
+        let line = lineHeight(lineFont)
+        return IslandExpandedLayout(topInset: topInset, header: max(IslandConstants.expandedSymbolFrame, text),
+                                    extraLine: face?.extraLine == nil ? nil : line, bar: face?.level != nil,
+                                    readoutLine: readout ? line : nil, trayRows: trayRows, actions: actions,
+                                    isNotice: face?.isNotice == true)
+    }
+
+    /// What the wings must hold for `face`, with `badges` privacy dots after the value: each
+    /// piece's width as it is drawn (V1), the symbol's from `IslandSymbolView` itself.
     static func wingContent(_ face: IslandFace, badges: Int = 0) -> IslandWingContent {
         func measure(_ size: CGFloat) -> CGFloat {
             var value = valueWidth(face.value, size: size)
@@ -87,7 +132,7 @@ import Foundation
             }
             return value + CGFloat(badges) * badgeSlot
         }
-        let left = face.battery == nil ? IslandConstants.symbolWidth : IslandConstants.batteryGlyphWidth
+        let left = IslandSymbolView.width(battery: face.battery != nil)
         let hasValue = face.value != .none || badges > 0
         return IslandWingContent(left: left, right: hasValue ? measure(IslandConstants.wingFontSize) : 0,
                                  compactRight: hasValue ? measure(IslandConstants.minimumFontSize) : 0,

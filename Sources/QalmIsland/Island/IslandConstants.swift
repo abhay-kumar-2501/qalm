@@ -26,7 +26,7 @@ enum IslandConstants {
     /// The strip under the notch when the wings have no room.
     static let belowStrip: CGFloat = 22
     /// Kept clear between a wing and the nearest menu title or status item.
-    static let occupancyMargin: CGFloat = 8
+    static let occupancyMargin: CGFloat = 12
     /// A left span that cannot be read (no Accessibility) counts as this wide: room for a symbol
     /// beside the notch, never for text. An unread right span means no status item is there.
     static let unknownSpan: CGFloat = 44
@@ -37,12 +37,8 @@ enum IslandConstants {
     static let maxWingCharacters = 8
     /// The smallest text the Island draws.
     static let minimumFontSize: CGFloat = 11
-    /// Width of the battery glyph (body and terminal nub) in a wing.
-    static let batteryGlyphWidth: CGFloat = 26
     /// Text size of the collapsed readouts (13 pt medium, like the menu bar; round 2 E#14).
     static let wingFontSize: CGFloat = 13
-    /// Width reserved for an SF Symbol in a wing.
-    static let symbolWidth: CGFloat = 16
 
     // MARK: Expanded
 
@@ -51,9 +47,13 @@ enum IslandConstants {
     static let expandedMinHeight: CGFloat = 130
     /// Room for the primary, its actions and three tray rows (B8).
     static let expandedMaxHeight: CGFloat = 240
+    /// Side and bottom inset of the expanded content.
     static let expandedPadding: CGFloat = 14
-    static let expandedHeaderHeight: CGFloat = 34
-    static let expandedSubtitleHeight: CGFloat = 15
+    /// Space between the bottom of the menu bar band and the first row (V4: the same for every face).
+    static let expandedTopPadding: CGFloat = 8
+    /// The symbol's circle in the expanded header, and the gap after it (tray rows align with it).
+    static let expandedSymbolFrame: CGFloat = 32
+    static let expandedSymbolSpacing: CGFloat = 10
     static let expandedBarHeight: CGFloat = 10
     static let expandedActionsHeight: CGFloat = 26
     static let expandedGap: CGFloat = 6

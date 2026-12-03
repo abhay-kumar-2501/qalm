@@ -149,6 +149,10 @@ import UserNotifications
         #expect(!model.isEnabled(.clipboard))
         model.setDisplay(.all)
         #expect(model.display == .all)
+        // Nit: a concrete name for the keep-awake switch, and explanations in footers.
+        #expect(IslandKinds.title(.keepAwake) == "Quick controls")
+        #expect(!IslandMenuBarSettingsView.notificationsFooter(.denied).contains("("))
+        #expect(IslandMenuBarSettingsView.notificationsFooter(.denied).contains("System Settings > Notifications"))
     }
 
     @Test func aPinnedMetricShowsUnderItsTitleAndCanBeUnpinned() {
@@ -211,6 +215,23 @@ import UserNotifications
         notifier.state = .notAsked
         notifier.grantsOnRequest = false
         #expect(await alerts().post(title: "qalm", body: "Hi", initiator: .user) == IslandAlerts.notificationsOffMessage)
+    }
+
+    /// N6: Island Settings offers "Allow notifications" while macOS has not asked, so an
+    /// automation's alert is not stuck until the user happens to run a verb by hand.
+    @Test func settingsCanAskForNotifications() async {
+        let h = IslandHarness()
+        h.notifier.state = .notAsked
+        let model = IslandSettingsModel(context: h.context, notifier: h.notifier)
+        await model.refreshNotifications()
+        #expect(model.notifications == .notAsked)
+        await model.allowNotifications()
+        #expect(h.notifier.requests == 1)
+        #expect(model.notifications == .allowed)
+        // Without a notifier there is nothing to show.
+        let bare = IslandSettingsModel(context: h.context)
+        await bare.refreshNotifications()
+        #expect(bare.notifications == nil)
     }
 
     @Test func systemStatusesMapToAccess() {

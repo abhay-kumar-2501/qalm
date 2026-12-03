@@ -21,10 +21,36 @@ enum ReadoutVisibility {
         case barHidden
     }
 
-    /// `menuBarScreen`: the frame of the display that has the menu bar the item lives in (the
-    /// notched built-in display, else the primary one), not the item window's own screen: an item
-    /// macOS pushed onto another display, or off every display, is crowded out. The displaced-frame
-    /// test runs first, so a bar that hides itself (auto-hide set to Always) never masks crowding.
+    /// A display that has a menu bar, as the readout sees it.
+    struct Screen: Equatable {
+        var frame: CGRect
+        var notch: NotchInfo?
+    }
+
+    /// The display whose menu bar holds an item with this frame (B1): its frame's top edge is in
+    /// that display's top band (in place, or just above it while an auto-hidden bar is away) and
+    /// its middle is within the display's width. Nil: on no menu bar at all.
+    static func screen(holding frame: CGRect, among screens: [Screen]) -> Screen? {
+        screens.first { screen in
+            frame.minY >= screen.frame.maxY - 50 && frame.minY <= screen.frame.maxY + 1
+                && screen.frame.minX <= frame.midX && frame.midX <= screen.frame.maxX
+        }
+    }
+
+    /// The item against the menu bar it is on (B1): `screens` are the displays that have a menu
+    /// bar (every display with separate Spaces, else the primary one). On none of them: crowded;
+    /// on one: crowded when displaced there (under its notch, past its edge), else visible or, with
+    /// that display's bar hidden (`menuBarHidden(frame)`), a hidden bar.
+    static func state(windowExists: Bool, occlusionVisible: Bool, frame: CGRect, screens: [Screen],
+                      menuBarHidden: (CGRect) -> Bool) -> State {
+        guard windowExists, let screen = screen(holding: frame, among: screens) else { return .crowded }
+        return state(windowExists: true, occlusionVisible: occlusionVisible, frame: frame, notch: screen.notch,
+                     menuBarScreen: screen.frame, menuBarHidden: menuBarHidden(screen.frame))
+    }
+
+    /// `menuBarScreen`: the frame of the display whose menu bar the item lives in: an item past
+    /// its edges is crowded out. The displaced-frame test runs first, so a bar that hides itself
+    /// (auto-hide set to Always) never masks crowding.
     static func state(windowExists: Bool, occlusionVisible: Bool, frame: CGRect, notch: NotchInfo?,
                       menuBarScreen: CGRect? = nil, menuBarHidden: Bool = false) -> State {
         guard windowExists else { return .crowded }

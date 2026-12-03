@@ -63,6 +63,37 @@ import Testing
         #expect(state(CGRect(x: -300, y: 1055, width: 120, height: 25), notch: notch, menuBarScreen: builtIn) == .crowded)
     }
 
+    /// B1: the item is judged against the menu bar it is on. With an external display that has
+    /// its own menu bar (separate Spaces), an item on that bar is visible, not crowded off the
+    /// built-in one; the external display's own hidden-bar signal counts, not the built-in's.
+    @Test func anItemOnTheExternalDisplaysMenuBarIsVisible() {
+        let builtIn = ReadoutVisibility.Screen(frame: CGRect(x: 0, y: 0, width: 1470, height: 956), notch: notch)
+        let external = ReadoutVisibility.Screen(frame: CGRect(x: 1470, y: 0, width: 1920, height: 1080), notch: nil)
+        let onExternal = CGRect(x: 2800, y: 1055, width: 100, height: 25)
+        var asked: [CGRect] = []
+        let hidden: (CGRect) -> Bool = { asked.append($0); return false }
+        #expect(ReadoutVisibility.state(windowExists: true, occlusionVisible: true, frame: onExternal,
+                                        screens: [builtIn, external], menuBarHidden: hidden) == .visible)
+        #expect(asked == [external.frame])                       // that display's bar, not the built-in's
+        #expect(ReadoutVisibility.state(windowExists: true, occlusionVisible: false, frame: onExternal,
+                                        screens: [builtIn, external], menuBarHidden: { $0 == external.frame }) == .barHidden)
+        // The same item when only the built-in display has a menu bar: on no menu bar, crowded.
+        #expect(ReadoutVisibility.state(windowExists: true, occlusionVisible: true, frame: onExternal,
+                                        screens: [builtIn], menuBarHidden: { _ in false }) == .crowded)
+        // Crowded out of the built-in bar (macOS moved it far left) or under its notch: crowded.
+        #expect(ReadoutVisibility.state(windowExists: true, occlusionVisible: false,
+                                        frame: CGRect(x: -715, y: 923, width: 1716, height: 33),
+                                        screens: [builtIn, external], menuBarHidden: { _ in false }) == .crowded)
+        #expect(ReadoutVisibility.state(windowExists: true, occlusionVisible: true,
+                                        frame: CGRect(x: 700, y: 923, width: 100, height: 33),
+                                        screens: [builtIn, external], menuBarHidden: { _ in false }) == .crowded)
+        #expect(ReadoutVisibility.state(windowExists: true, occlusionVisible: true,
+                                        frame: CGRect(x: 900, y: 923, width: 100, height: 33),
+                                        screens: [builtIn, external], menuBarHidden: { _ in false }) == .visible)
+        #expect(ReadoutVisibility.state(windowExists: false, occlusionVisible: true, frame: onExternal,
+                                        screens: [builtIn, external], menuBarHidden: { _ in false }) == .crowded)
+    }
+
     @Test func notchEdgeIsInclusiveOfTheRightEdge() {
         #expect(state(CGRect(x: 825, y: 923, width: 100, height: 33), notch: notch) == .visible)
         #expect(state(CGRect(x: 824.5, y: 923, width: 100, height: 33), notch: notch) == .crowded)

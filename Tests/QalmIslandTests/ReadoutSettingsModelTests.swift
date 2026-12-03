@@ -55,6 +55,32 @@ import Testing
         #expect(!model.enabled && !model.compact && !model.colorByState)
     }
 
+    /// V9: the options under "Show the readout in the menu bar" are dimmed while it is off.
+    @Test func theOptionsFollowTheReadoutSwitch() {
+        let harness = ReadoutContextHarness()
+        let model = ReadoutSettingsModel(context: harness.context)
+        model.setEnabled(true)
+        #expect(model.optionsEnabled)
+        model.setEnabled(false)
+        #expect(!model.optionsEnabled)
+    }
+
+    /// V7: the Island's expanded readout line leaves out what its battery face shows.
+    @Test func theIslandTextWithoutBatteryLeavesOutTheBatteryFields() {
+        let fields = ReadoutDefaults.fields(available: Set(defaultDescriptors().keys))
+        let kept = MenuBarReadoutController.withoutBatteryFields(fields)
+        #expect(!kept.contains { $0.metric == "battery.percent" || $0.metric == "power.systemLoad" })
+        #expect(kept.map(\.metric) == fields.map(\.metric).filter { $0 == "thermal.soc.max" })
+    }
+
+    /// Nit: a readout menu row is the title, a tab and the value right-aligned at the tab stop.
+    @Test func menuRowsAlignTheValueRight() throws {
+        let row = MenuBarReadoutController.menuRow(title: "Battery", value: "68%")
+        #expect(row.string == "Battery\t68%")
+        let style = try #require(row.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(style.tabStops.first?.alignment == .right)
+    }
+
     @Test func followsSettingChangesMadeElsewhere() {
         let harness = ReadoutContextHarness()
         let model = ReadoutSettingsModel(context: harness.context)
@@ -119,7 +145,9 @@ import Testing
 @Suite struct ReadoutSettingsCopyTests {
     @Test func copyIsPlainAndAmerican() {
         let all = [ReadoutSettingsCopy.header, ReadoutSettingsCopy.showToggle, ReadoutSettingsCopy.compactToggle,
-                   ReadoutSettingsCopy.colorToggle, ReadoutSettingsCopy.sensorsOff]
+                   ReadoutSettingsCopy.colorToggle, ReadoutSettingsCopy.sensorsOff, ReadoutSettingsCopy.footer]
+        // Explanations live in the section footer, not in parentheses in the toggles.
+        #expect(!all.contains { $0.contains("(") })
         #expect(!all.joined(separator: " ").lowercased().contains("colour"))
         #expect(ReadoutSettingsCopy.colorToggle.hasPrefix("Color by state"))
         // The header is a normal sentence-case title; the old inner header was drawn lowercase.
