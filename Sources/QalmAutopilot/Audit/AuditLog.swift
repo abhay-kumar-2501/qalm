@@ -190,22 +190,23 @@ public struct AuditStore: Sendable {
     public func prune(now: Date = Date(), keep: Set<String> = [], retention: Retention = Retention(),
                       isLive: @Sendable (String) -> Bool = { _ in false }) -> [String] {
         let fm = FileManager.default
-        var dirs = taskDirectories().compactMap { dir -> (URL, Date, Int64)? in
+        var dirs = taskDirectories().compactMap { dir -> (URL, Date, Int64, Bool)? in
             guard !keep.contains(dir.lastPathComponent) else { return nil }
-            return (dir, lastModified(dir), size(of: dir, fm: fm))
+            return (dir, lastModified(dir), size(of: dir, fm: fm), Self.holdsUndoBackup(dir))
         }.sorted { $0.1 < $1.1 }
-        var total = dirs.reduce(Int64(0)) { $0 + $1.2 } + keep.reduce(Int64(0)) { $0 + size(of: root.appendingPathComponent($1), fm: fm) }
+        // A task holding a live Undo backup is never evicted for size, so it does not count against
+        // the size limit either: one large backup must not push every other log out.
+        var total = dirs.reduce(Int64(0)) { $0 + ($1.3 ? 0 : $1.2) }
+            + keep.reduce(Int64(0)) { $0 + size(of: root.appendingPathComponent($1), fm: fm) }
         var pruned: [String] = []
-        while let (dir, date, bytes) = dirs.first {
+        while let (dir, date, bytes, backup) = dirs.first {
             let expired = now.timeIntervalSince(date) > retention.maxAge
             guard expired || total > retention.maxBytes else { break }
             dirs.removeFirst()
-            let backup = Self.holdsUndoBackup(dir)
-            // An Undo backup is never evicted for size: it keeps counting, so the next oldest goes.
             if backup && !expired { continue }
             // A log that stays (live, or its removal was refused) no longer counts against the size
             // limit in this pass, so newer logs are not removed to make up for it.
-            total -= bytes
+            if !backup { total -= bytes }
             guard !isLive(dir.lastPathComponent) else { continue }
             do {
                 try (backup ? trash : remove)(dir)

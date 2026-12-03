@@ -203,7 +203,10 @@ private func hasBackupExclusion(_ url: URL) -> Bool {
         let oldWithBackup = try task(daysAgo: 3, backup: true)
         let middle = try task(daysAgo: 2, backup: false)
         let newest = try task(daysAgo: 1, backup: false)
-        let sized = AuditStore.Retention(maxAge: 30 * 24 * 3600, maxBytes: Int64(2 * mb + mb / 2))
+        // The backup's own size does not count: the other two (2 MB) fit under 2.5 MB.
+        let roomy = AuditStore.Retention(maxAge: 30 * 24 * 3600, maxBytes: Int64(2 * mb + mb / 2))
+        #expect(store.prune(now: now, retention: roomy).isEmpty)
+        let sized = AuditStore.Retention(maxAge: 30 * 24 * 3600, maxBytes: Int64(mb + mb / 2))
         #expect(store.prune(now: now, retention: sized) == [middle])
         #expect(Set(store.taskDirectories().map(\.lastPathComponent)) == [oldWithBackup, newest])
         #expect(trashed.withLock { $0 }.isEmpty)

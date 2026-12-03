@@ -593,6 +593,24 @@ struct JournalingMakeTool: AutopilotTool {
         #expect(t.isUserNamedPath(home.appendingPathComponent("Desktop/Reports/q3.txt"), roots: []))  // in a named folder
         #expect(!t.isUserNamedPath(home.appendingPathComponent("Desktop/Reports/old/q3.txt"), roots: []))
         #expect(!t.isUserNamedPath(root.appendingPathComponent("other.txt"), roots: [root]))
+        // A folder word matches only a scope root, never a deeper shared folder with that name.
+        let words = TaintTracker(instruction: "tidy my project notes")
+        let docs = home.appendingPathComponent("Documents")
+        #expect(!words.isUserNamedPath(docs.appendingPathComponent("Dropbox/Shared/Notes/plan.txt"), roots: [docs]))
+        let notesRoot = home.appendingPathComponent("Notes")
+        #expect(words.isUserNamedPath(notesRoot.appendingPathComponent("plan.txt"), roots: [notesRoot]))
+        // A link in a named root to a file elsewhere: both its own place and its target must pass.
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let named = tmp.appendingPathComponent("Root"), shared = tmp.appendingPathComponent("Shared/Deep")
+        try? FileManager.default.createDirectory(at: named, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: shared.appendingPathComponent("plan.txt").path, contents: Data("x".utf8))
+        let link = named.appendingPathComponent("notes.txt")
+        try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: shared.appendingPathComponent("plan.txt"))
+        #expect(!t.isUserNamedPath(link, roots: [named]))
+        FileManager.default.createFile(atPath: named.appendingPathComponent("real.txt").path, contents: Data("x".utf8))
+        #expect(TaintTracker(instruction: "fix real.txt").isUserNamedPath(named.appendingPathComponent("real.txt"), roots: [named]))
+        try? FileManager.default.removeItem(at: tmp)
         var p = t
         p.recordPrivate("ref NOTE4242X", source: "file: notes.txt")
         #expect(!p.isTainted && p.hasReadPrivateData)

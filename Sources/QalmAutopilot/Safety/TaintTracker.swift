@@ -137,10 +137,19 @@ public struct TaintTracker: Sendable {
     }
 
     /// True when the user's words name this file: its full or `~` path; or it sits directly in a
-    /// folder they named (by path, or by a name without an extension as whole words, "Desktop");
-    /// or they typed its bare name ("notes.txt") and it sits directly in a scope root. A bare name
-    /// alone never matches a same-named file deeper in the scope.
+    /// folder they named by path; or directly in a scope root they named by a word ("Desktop"); or
+    /// they typed its bare name ("notes.txt") and it sits directly in a scope root. A folder word
+    /// never matches a deeper folder ("notes" is not `~/Dropbox/Shared/Notes`), and a bare name
+    /// never matches a same-named file deeper in the scope. Both the file's own location and,
+    /// through symlinks, its target's must pass.
     public func isUserNamedPath(_ url: URL, roots: [URL] = []) -> Bool {
+        let own = url.standardizedFileURL, resolved = own.resolvingSymlinksInPath()
+        // The system's own /var, /tmp → /private links do not count as a different place.
+        let same = resolved.path == own.path || resolved.path == "/private" + own.path
+        return namesPath(own, roots: roots) && (same || namesPath(resolved, roots: roots))
+    }
+
+    private func namesPath(_ url: URL, roots: [URL]) -> Bool {
         let tokens = trustedText.split(whereSeparator: { $0.isWhitespace || ",;!?()\"'`".contains($0) })
             .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: ".:/")) }
         func norm(_ u: URL) -> String { u.standardizedFileURL.resolvingSymlinksInPath().path.lowercased() }
@@ -152,10 +161,11 @@ public struct TaintTracker: Sendable {
         }
         let parent = url.deletingLastPathComponent()
         let parentName = parent.lastPathComponent.lowercased()
-        if byPath(url) || byPath(parent) || (!parentName.contains(".") && isUserText(parentName)) { return true }
+        let parentIsRoot = roots.contains { norm($0) == norm(parent) }
+        if byPath(url) || byPath(parent) || (parentIsRoot && !parentName.contains(".") && isUserText(parentName)) { return true }
         let name = url.lastPathComponent.lowercased()
         let typed = name.contains(".") ? tokens.contains(name) : isUserText(name)
-        return typed && roots.contains { norm($0) == norm(parent) }
+        return typed && parentIsRoot
     }
 
     /// True when the user's words hold a host whose registrable domain is `domain` ("open
