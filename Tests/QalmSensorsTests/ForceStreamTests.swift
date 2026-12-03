@@ -1,5 +1,6 @@
 import Foundation
 import QalmCore
+import Synchronization
 import Testing
 @testable import QalmSensors
 
@@ -569,4 +570,28 @@ private final class QuarantineCounter: @unchecked Sendable {
     private var count = 0
     func bump() { lock.withLock { count += 1 } }
     var value: Int { lock.withLock { count } }
+}
+
+// MARK: - Frame gate
+
+/// A frame already past the registry lookup when `stop()` runs is dropped: the stop closes the
+/// entry's gate first, and `dispatch` checks it before delivering.
+@Suite struct ContactFrameGateTests {
+    @Test func aClosedGateDropsFramesAndAnOpenOneDelivers() {
+        let delivered = Mutex(0)
+        let key = UInt.max - 2_000_000 - UInt.random(in: 0..<1_000_000)
+        let device = UnsafeMutableRawPointer(bitPattern: key)!
+        let gate = FrameGate()
+        ContactFrameRegistry.set(key, .init(layout: .mtTouch96, onFrame: { _ in delivered.withLock { $0 += 1 } },
+                                            gate: gate))
+        defer { ContactFrameRegistry.set(key, nil) }
+
+        ContactFrameRegistry.dispatch(device: device, touches: nil, count: 0, timestamp: 1)
+        #expect(delivered.withLock { $0 } == 1)
+
+        gate.close()
+        ContactFrameRegistry.dispatch(device: device, touches: nil, count: 0, timestamp: 2)
+        #expect(delivered.withLock { $0 } == 1)
+        #expect(!gate.isOpen)
+    }
 }

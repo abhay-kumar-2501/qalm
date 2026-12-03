@@ -49,6 +49,9 @@ enum ContactFrameRegistry {
     struct Entry: Sendable {
         let layout: ContactLayout
         let onFrame: @Sendable (ForceFrame) -> Void
+        /// Closed by `stop()` before anything else, so a frame already past the registry lookup
+        /// on MultitouchSupport's thread is dropped instead of delivered after the stop.
+        var gate = FrameGate()
     }
 
     private static let entries = Mutex<[UInt: Entry]>([:])
@@ -75,10 +78,18 @@ enum ContactFrameRegistry {
         } else {
             return
         }
-        if let frame = ContactFrameParser.parse(bytes, count: n, timestamp: timestamp, layout: entry.layout) {
+        if let frame = ContactFrameParser.parse(bytes, count: n, timestamp: timestamp, layout: entry.layout),
+           entry.gate.isOpen {
             entry.onFrame(frame)
         }
     }
+}
+
+/// Open while a start's frames may be delivered; `close()` is final.
+final class FrameGate: Sendable {
+    private let open = Mutex(true)
+    var isOpen: Bool { open.withLock { $0 } }
+    func close() { open.withLock { $0 = false } }
 }
 
 /// One C function for every device; registered and unregistered by the same pointer.
@@ -105,7 +116,14 @@ let contactFrameCallback: MTContactFrameCallback = { device, touches, count, tim
     private var symbols: Symbols?
     private var layout: ContactLayout?
     /// The list from `MTDeviceCreateList`, kept retained so the device pointer stays valid.
+    ///
+    /// It is kept after `stop()` until the next start re-enumerates: whether MultitouchSupport's
+    /// callback thread holds its own reference to the device is unknown, so the device stays alive
+    /// past the stop. While it is alive no new device can take its address, so `registeredDevice`
+    /// can only match the very device it was registered on.
     private var deviceList: CFArray?
+    /// The gate of the running start's registry entry.
+    private var gate: FrameGate?
     private var device: UnsafeMutableRawPointer?
     /// The device the callback is registered on (its pointer bit pattern), if any.
     private var registeredDevice: UInt?
@@ -174,19 +192,27 @@ let contactFrameCallback: MTContactFrameCallback = { device, touches, count, tim
         }
         surface = TrackpadSurface(isBuiltIn: true, widthMillimeters: Double(width) / 100, heightMillimeters: Double(height) / 100)
         self.layout = layout
-        deviceList = list
+        adopt(list, chosen: chosen)
         device = chosen
         return .started
     }
 
-    /// Drops the device pointer and the list that keeps it valid. The registration record goes
-    /// too once the callback is unregistered; without the unregister symbol it stays, so the same
-    /// pointer is never registered twice (that would double every frame). `deviceFamilyID` and
-    /// `surface` stay readable until the next `start`.
+    /// Drops the device pointer; the list that keeps the device alive stays until the next
+    /// enumeration replaces it. The registration record goes once the callback is unregistered;
+    /// without the unregister symbol it stays, so the same live device is never registered twice
+    /// (that would double every frame). `deviceFamilyID` and `surface` stay readable until the
+    /// next `start`.
     private func releaseDevice() {
         unregisterIfPossible()
         device = nil
-        deviceList = nil
+    }
+
+    /// Replaces the retained list. Once the old list is released its devices may be freed and a
+    /// new device could reuse an address, so a registration record kept for the old list
+    /// (unregister symbol missing) is forgotten with it unless the same device is still chosen.
+    private func adopt(_ list: CFArray, chosen: UnsafeMutableRawPointer) {
+        if registeredDevice != UInt(bitPattern: chosen) { registeredDevice = nil }
+        deviceList = list
     }
 
     func start(_ onFrame: @escaping @Sendable (ForceFrame) -> Void) -> ForceStartResult {
@@ -195,7 +221,8 @@ let contactFrameCallback: MTContactFrameCallback = { device, touches, count, tim
         guard resolved == .started else { return resolved }
         guard let symbols, let device, let layout else { return .unsupported }
         let key = UInt(bitPattern: device)
-        ContactFrameRegistry.set(key, .init(layout: layout, onFrame: onFrame))
+        let gate = FrameGate()
+        ContactFrameRegistry.set(key, .init(layout: layout, onFrame: onFrame, gate: gate))
         // Without the unregister symbol a second registration on the same device would double
         // every frame, so register only on a device that isn't registered yet.
         if registeredDevice != key {
@@ -203,16 +230,20 @@ let contactFrameCallback: MTContactFrameCallback = { device, touches, count, tim
             registeredDevice = key
         }
         guard symbols.start(device, 0) == 0 else {
+            gate.close()
             ContactFrameRegistry.set(key, nil)
             releaseDevice()
             return .startFailed
         }
+        self.gate = gate
         isRunning = true
         return .started
     }
 
     func stop() {
         guard isRunning, let symbols, let device else { return }
+        gate?.close()
+        gate = nil
         ContactFrameRegistry.set(UInt(bitPattern: device), nil)
         unregisterIfPossible()
         _ = symbols.stop(device)
