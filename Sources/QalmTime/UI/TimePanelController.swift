@@ -23,26 +23,29 @@ import SwiftUI
 
     var isVisible: Bool { panel?.isVisible ?? false }
 
+    /// The hotkey: closes the panel only when it is on screen and has the keys; a panel that
+    /// is open behind another window comes back to the front instead.
     func toggle() {
-        if isVisible { close() } else { show() }
+        if let panel, panel.isVisible { panel.toggle() } else { show() }
     }
 
     /// Shows the panel, on `tab` when given (otherwise the last tab).
     func show(tab: TimePanelTab? = nil) {
         if let panel, panel.isVisible {
             if let tab { model?.tab = tab }
-            panel.makeKeyAndOrderFront(nil)
+            panel.orderFrontFading()
             return
         }
         let model = TimePanelModel(controller: controller)
         if let tab { model.tab = tab }
         model.copy = { [weak self] text in self?.copy(text) }
         model.openSettings = { [weak self] in self?.context.navigator.openSettings(.time) }
+        model.close = { [weak self] in self?.panel?.dismiss() }
         model.attach()
         self.model = model
 
         let size = NSSize(width: TimePanelView.panelSize.width, height: TimePanelView.panelSize.height)
-        let panel = FloatingPanel(size: size, resizable: true)
+        let panel = FloatingPanel(size: size, resizable: true, title: "Plan & time")
         panel.closesOnResignKey = false
         panel.contentMinSize = NSSize(width: TimePanelView.minimumSize.width, height: TimePanelView.minimumSize.height)
         panel.setContent(TimePanelView(model: model))
