@@ -55,14 +55,17 @@ struct ClipboardDetailView: View {
                 HeroValuePreview(value: detail?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? item.preview,
                                  flavor: item.resolvedFlavor)
             case .code:
-                CodePreview(code: detail?.text ?? item.preview, language: item.language)
+                CodePreview(code: detail?.text ?? item.preview, language: item.language, prepared: detail?.code)
             case .path, .files:
                 FilesPreview(files: detail?.files ?? [])
             case .text:
                 TextPreview(text: detail?.text ?? item.preview, expanded: model.expandedTextID == item.id,
-                            onShowAll: { model.expandedTextID = item.id })
+                            onShowAll: { model.expandedTextID = item.id },
+                            collapsed: detail.map { (text: $0.visibleText ?? $0.text ?? item.preview, truncated: $0.isTruncated) })
             case .richText:
-                RichTextPreview(rtf: detail?.rtf, plain: detail?.text ?? item.preview, showsPlain: $model.showsPlainRichText)
+                RichTextPreview(attributed: detail?.attributed,
+                                plain: detail.map { $0.visibleText ?? $0.text ?? item.preview } ?? item.preview,
+                                showsPlain: $model.showsPlainRichText)
             case .image:
                 ImagePreview(image: detail?.image, pixelWidth: item.pixelWidth, pixelHeight: item.pixelHeight)
             }

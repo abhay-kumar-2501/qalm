@@ -557,7 +557,7 @@ struct ClipboardKeyMapTests {
 
     @Test func everyPreviewRenders() {
         #expect(renders(TextPreview(text: "Hello\nworld", expanded: false, onShowAll: {})))
-        #expect(renders(RichTextPreview(rtf: Data("{\\rtf1 {\\b bold} plain}".utf8), plain: "bold plain", showsPlain: .constant(false))))
+        #expect(renders(RichTextPreview(attributed: RichTextPreview.attributed(Data("{\\rtf1 {\\b bold} plain}".utf8)), plain: "bold plain", showsPlain: .constant(false))))
         #expect(renders(CodePreview(code: ClassifierTests.swiftFunction, language: "swift")))
         #expect(renders(ColorPreview(color: RGBAColor(r: 0.3, g: 0.6, b: 0.5, a: 0.6)) { _ in }))
         #expect(renders(LinkPreview(url: URL(string: "https://apple.com/macos?x=1")!, info: LinkInfo(title: "macOS", icon: nil), linkIconsOn: true)))
