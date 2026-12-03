@@ -64,7 +64,7 @@ import Testing
                      MetricReading(id: "power.adapter.watts", value: .number(67))])
         let plug = try #require(log.posts("power.plug").last)
         #expect(plug.readout == .text(HUDFormat.value(67, unit: .watts)))
-        #expect(plug.lifetime == .transient(seconds: 4))
+        #expect(plug.lifetime == .transient(seconds: IslandConstants.plugSeconds))
         #expect(plug.glyph.symbol == "bolt.fill")
         hub.publish("power.source", .text("Battery"))
         #expect(log.posts("power.plug").last?.readout == .text("Battery"))

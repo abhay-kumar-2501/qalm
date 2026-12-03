@@ -68,9 +68,9 @@ struct IslandView: View {
         case .wings(let wings):
             if let face = content.collapsedFace, let pieces = content.wingContent, let notch = geometry.notch {
                 IslandWingsContent(face: face, pieces: pieces, badges: content.privacyBadges, wings: wings,
-                                   notch: notch.size, glyphs: glyphs)
+                                   notch: notch.size, glyphs: glyphs, meter: content.meter)
                     .id("wings." + faceKey)
-                    .transition(.islandContent(reduceMotion: reduceMotion))
+                    .transition(contentTransition)
             }
         case .below:
             if let face = content.collapsedFace {
@@ -83,7 +83,7 @@ struct IslandView: View {
                     }
                 }
                 .id("below." + faceKey)
-                .transition(.islandContent(reduceMotion: reduceMotion))
+                .transition(contentTransition)
             }
         case .expanded:
             IslandExpandedContent(face: content.expandedFace, actions: content.actions, trayRows: content.trayRows,
@@ -93,8 +93,15 @@ struct IslandView: View {
                                                                  ear: geometry.expandedEar),
                                   ear: geometry.expandedEar, width: geometry.expandedShapeWidth, glyphs: glyphs)
                 .id("expanded." + faceKey)
-                .transition(.islandContent(reduceMotion: reduceMotion))
+                .transition(contentTransition)
         }
+    }
+
+    /// The content's entrance: the blur fade (a cross-fade under Reduce Motion) when the shape
+    /// morphs with an animation; none when it was put back without one (after unlock or wake an
+    /// unchanged state does not play its entrance again).
+    private var contentTransition: AnyTransition {
+        stage.animatesContent ? .islandContent(reduceMotion: reduceMotion) : .identity
     }
 
     private var accessibilityText: String {
@@ -153,6 +160,7 @@ struct IslandWingsContent: View {
     let wings: IslandWings
     let notch: CGSize
     let glyphs: Namespace.ID?
+    var meter: AudioLevelMeter?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -191,6 +199,12 @@ struct IslandWingsContent: View {
             IslandSymbolView(face: face).islandGlyph(glyphs).frame(width: width)
         case .value:
             value.fixedSize(horizontal: true, vertical: false).frame(width: width, alignment: .trailing)
+        case .waveform:
+            HStack(spacing: IslandText.detailGap) {
+                IslandWaveformView(meter: meter, bundleID: face.appBundleID)
+                ForEach(badges) { badge in IslandBadgeDot(tone: IslandFace(badge.activity).tone) }
+            }
+            .frame(width: width, alignment: .trailing)
         }
     }
 

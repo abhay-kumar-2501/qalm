@@ -1,0 +1,303 @@
+import CoreGraphics
+import Foundation
+import QalmCore
+import SwiftUI
+import Testing
+@testable import QalmIsland
+
+/// The live transitions (round 2 H): the charger connect and disconnect transient and the music
+/// face's waveform. Debounced, never replayed on wake, cross-faded under Reduce Motion, wings only
+/// in full screen, and no work while idle.
+@MainActor @Suite struct IslandTransitionTests {
+    let h = IslandHarness()
+    var surface: FakeSurface { h.surfaces.live[0] }
+
+    static let spotify = Activity(id: IslandMediaSource.activityID(bundleID: "com.spotify.client"), kind: .nowPlaying,
+                                  lifetime: .ongoing, glyph: ActivityGlyph(symbol: "play.fill"), readout: .text("Playing"),
+                                  title: "Spotify")
+
+    func onBattery(_ percent: Double = 64) {
+        h.hub.publish("battery.percent", .number(percent))
+        h.hub.publish("power.source", .text("Battery"))
+        h.hub.publish("battery.isCharging", .flag(false))
+    }
+
+    func plug(_ on: Bool) {
+        h.hub.publish([MetricReading(id: "power.source", value: .text(on ? "AC" : "Battery")),
+                       MetricReading(id: "battery.isCharging", value: .flag(on))])
+    }
+
+    func enterFullScreen() {
+        h.system.windows.append(IslandWindowInfo(number: 9, layer: 0, bounds: CGRect(x: 0, y: 0, width: 1470, height: 956),
+                                                 ownerPID: 77, ownerName: "Game"))
+        h.system.send(.spaceChanged)
+    }
+
+    // MARK: Debounce
+
+    @Test func aFastPlugUnplugShowsOnceForTheSettledStateOrNotAtAll() {
+        let scheduler = ManualScheduler()
+        let hub = FakeSensorHub(catalog: islandDescriptors())
+        let log = ActivityLog(scheduler: scheduler)
+        let sources = IslandSystemSources(environment: .init(hub: hub, activities: log.center, verbs: VerbRegistry(),
+                                                             appName: { $0 }, scheduler: scheduler))
+        hub.publish("power.source", .text("Battery"))
+        sources.update(enabled: [.power], needsFocusState: false)
+        // In and out again within the debounce: it ended where it started, nothing to say.
+        hub.publish("power.source", .text("AC"))
+        scheduler.advance(by: 0.1)
+        hub.publish("power.source", .text("Battery"))
+        scheduler.advance(by: 1)
+        #expect(log.posts("power.plug").isEmpty)
+        #expect(sources.pendingOneShots == 0)
+        // In, out, in: one transient, for where it settled, after the last change held 0.3 s.
+        hub.publish("power.source", .text("AC"))
+        scheduler.advance(by: 0.1)
+        hub.publish("power.source", .text("Battery"))
+        scheduler.advance(by: 0.1)
+        hub.publish("power.source", .text("AC"))
+        scheduler.advance(by: IslandConstants.plugDebounce - 0.01)
+        #expect(log.posts("power.plug").isEmpty)
+        scheduler.advance(by: 0.02)
+        #expect(log.posts("power.plug").count == 1)
+        #expect(log.posts("power.plug").last.map(IslandPowerSource.isConnect) == true)
+        #expect(sources.pendingOneShots == 0)
+        sources.stop()
+    }
+
+    @Test func chargingWaitsForThePlugToSettleAndSitsUnderTheTransient() {
+        let scheduler = ManualScheduler()
+        let hub = FakeSensorHub(catalog: islandDescriptors())
+        let log = ActivityLog(scheduler: scheduler)
+        let sources = IslandSystemSources(environment: .init(hub: hub, activities: log.center, verbs: VerbRegistry(),
+                                                             appName: { $0 }, scheduler: scheduler))
+        hub.publish("battery.percent", .number(64))
+        hub.publish("power.source", .text("Battery"))
+        hub.publish("battery.isCharging", .flag(false))
+        sources.update(enabled: [.power], needsFocusState: false)
+        hub.publish([MetricReading(id: "power.source", value: .text("AC")),
+                     MetricReading(id: "battery.isCharging", value: .flag(true))])
+        #expect(log.posts("power.charging").isEmpty)              // no charging wings before the sweep
+        scheduler.advance(by: IslandConstants.plugDebounce)
+        #expect(log.posted.map(\.id).filter { $0.hasPrefix("power.") } == ["power.plug", "power.charging"])
+        // Unplugged: charging holds until the change settles, then ends with the unplug transient.
+        hub.publish([MetricReading(id: "power.source", value: .text("Battery")),
+                     MetricReading(id: "battery.isCharging", value: .flag(false))])
+        #expect(!log.ended.contains("power.charging"))
+        scheduler.advance(by: IslandConstants.plugDebounce)
+        #expect(log.ended.contains("power.charging"))
+        #expect(log.posts("power.plug").last.map(IslandPowerSource.isConnect) == false)
+        sources.stop()
+    }
+
+    // MARK: Transient, then settle (fake clock)
+
+    @Test func connectSweepsThenSettlesIntoTheChargingWingsAndUnplugFadesThenCollapses() {
+        onBattery()
+        let controller = h.makeController()
+        controller.start()
+        #expect(controller.content.presentation.isIdle)
+        plug(true)
+        #expect(controller.content.presentation.isIdle)           // settling: nothing yet, no flicker
+        h.scheduler.advance(by: IslandConstants.plugDebounce)
+        #expect(controller.content.presentation.primary?.id == "power.plug")
+        let connect = controller.content.collapsedFace
+        #expect(connect?.batteryEntrance == .charge)
+        #expect(connect?.battery?.tint == .green)
+        #expect(connect?.value == .text("64%"))
+        guard case .wings = surface.display.mode else {
+            Issue.record("expected wings, got \(surface.display.mode)")
+            return
+        }
+        h.scheduler.advance(by: IslandConstants.plugSeconds)
+        #expect(controller.content.presentation.primary?.id == "power.charging")
+        #expect(controller.content.collapsedFace?.batteryEntrance == IslandBatteryEntrance.none)
+        #expect(controller.content.collapsedFace?.battery?.overlay == .bolt)
+
+        plug(false)
+        #expect(controller.content.presentation.primary?.id == "power.charging")   // held while settling
+        #expect(controller.content.collapsedFace?.battery?.tint == .green)
+        h.scheduler.advance(by: IslandConstants.plugDebounce)
+        #expect(controller.content.presentation.primary?.id == "power.plug")
+        let unplug = controller.content.collapsedFace
+        #expect(unplug?.batteryEntrance == .unplug)
+        #expect(unplug?.battery?.tint == .white)
+        #expect(unplug?.battery?.overlay == IslandBatteryState.Overlay.none)
+        #expect(unplug?.detail == nil)                             // no estimate yet: no time shown
+        h.scheduler.advance(by: IslandConstants.plugSeconds)
+        #expect(controller.content.presentation.isIdle)
+        #expect(surface.display.mode == .closed)
+        #expect(controller.diagnostics.oneShotsPending == 0)
+        controller.stop()
+    }
+
+    @Test func unplugShowsTheTimeLeftOnlyWhenMacOSHasAnEstimate() {
+        let unplugged = Activity(id: "power.plug", kind: .power, lifetime: .transient(seconds: IslandConstants.plugSeconds),
+                                 glyph: ActivityGlyph(symbol: "battery.75percent"), readout: .text("Battery"),
+                                 title: "On battery")
+        var state = IslandBatteryState(percent: 80, charging: true, onAC: true)
+        state.timeRemaining = 4 * 3600 + 10 * 60
+        let face = IslandContentModel.batteryWingFace(state, primary: unplugged)
+        #expect(face.detail == "4 h 10 min left")
+        #expect(face.battery?.onAC == false && face.battery?.charging == false)
+        state.timeEstimating = true
+        state.timeRemaining = nil
+        #expect(IslandContentModel.batteryWingFace(state, primary: unplugged).detail == nil)
+    }
+
+    // MARK: Wake and unlock
+
+    @Test func unlockPutsBackWhatShowedWithoutReplayingIt() throws {
+        h.hub.publish("battery.percent", .number(64))
+        h.hub.publish("power.source", .text("AC"))
+        h.hub.publish("battery.isCharging", .flag(true))
+        let controller = h.makeController()
+        controller.start()
+        #expect(controller.content.presentation.primary?.id == "power.charging")
+        h.power.isScreenAsleepOrLocked = true
+        #expect(surface.last?.visible == false)
+        let before = surface.states.count
+        plug(true)                                                 // the same values delivered again on wake
+        h.power.isScreenAsleepOrLocked = false
+        h.scheduler.advance(by: 1)
+        #expect(controller.content.presentation.primary?.id == "power.charging")   // no plug transient
+        let firstVisible = surface.states[before...].first { $0.visible }
+        let back = try #require(firstVisible)
+        #expect(!back.animated)                                    // no grow, no entrance
+        #expect(back.mode == surface.last?.mode)
+        controller.stop()
+    }
+
+    // MARK: Reduce Motion
+
+    @Test func reduceMotionCrossFadesInsteadOfGrowingOrSweeping() {
+        #expect(IslandEntranceMotion.of(.charge, reduceMotion: true) == .still)
+        #expect(IslandEntranceMotion.of(.unplug, reduceMotion: true) == .still)
+        #expect(IslandEntranceMotion.of(.charge, reduceMotion: false).sweep)
+        #expect(IslandEntranceMotion.of(.charge, reduceMotion: false).fillFromEmpty)
+        #expect(IslandEntranceMotion.of(.unplug, reduceMotion: false).fadeBolt)
+        #expect(IslandWaveformView.mode(nil, reduceMotion: true) == .ambient(animated: false))
+        #expect(IslandWaveformView.mode(.needsPermission, reduceMotion: false) == .ambient(animated: true))
+        #expect(IslandWaveformView.mode(.live, reduceMotion: true) == .live)
+        // The wings growing out is a cross-fade too.
+        #expect(IslandStage.animation(from: .closed, to: .below(ear: 0), reduceMotion: true)
+            == .easeInOut(duration: IslandConstants.crossFade))
+    }
+
+    // MARK: Full screen
+
+    @Test func fullScreenShowsTheTransientInWingsOnlyAndNeverOpens() {
+        onBattery()
+        let controller = h.makeController()
+        controller.start()
+        enterFullScreen()
+        plug(true)
+        h.scheduler.advance(by: IslandConstants.plugDebounce)
+        #expect(controller.content.presentation.primary?.id == "power.plug")
+        #expect(surface.last?.visible == true)
+        guard case .wings = surface.last?.mode else {
+            Issue.record("expected wings, got \(String(describing: surface.last?.mode))")
+            return
+        }
+        surface.events.entered()                                   // a pointer resting at the top
+        h.scheduler.advance(by: 1)
+        #expect(surface.last?.mode.isExpanded == false)
+        controller.stop()
+    }
+
+    /// Seen on device: with many menus (PowerPoint) macOS puts the last titles right of the
+    /// notch, and the right wing covered "Window". That side now has no room.
+    @Test func menusRunningPastTheNotchKeepTheWingOffThem() {
+        h.system.menuEdge = IslandMenuEdge(maxX: 900, cgY: 0)     // the last title ends right of the notch
+        onBattery()
+        let controller = h.makeController()
+        controller.start()
+        plug(true)
+        h.scheduler.advance(by: IslandConstants.plugDebounce)
+        let rect = surface.display.geometry.rect(for: surface.display.mode)
+        #expect(rect.maxX <= 825 || rect.minY < 924)              // no wing right of the notch in the band
+        if case .wings = surface.display.mode { Issue.record("a wing would cover the menu title") }
+        controller.stop()
+    }
+
+    // MARK: Music
+
+    @Test func theMusicFaceDrawsTheWaveformAndTheMeterRunsOnlyWhileItShowsOnAVisibleIsland() {
+        h.settings.set(.islandAudioCapturePermission, .granted)
+        h.settings.set(.islandLiveMusicWaveform, true)
+        let controller = h.makeController()
+        controller.start()
+        // Idle: no tap, no tick, no Core Audio call, no one-shot.
+        #expect(h.tapBackend.totalCalls == 0)
+        #expect(h.ticker.active == 0)
+        #expect(controller.diagnostics.oneShotsPending == 0)
+
+        h.activities.post(Self.spotify)
+        #expect(controller.content.collapsedFace?.waveform == true)
+        #expect(controller.content.wingContent?.trailing == .waveform)
+        #expect(controller.content.wingContent?.right == IslandWaveformView.width)
+        #expect(h.tapBackend.live != nil)
+        #expect(h.ticker.active == 1)
+        #expect(controller.meter?.state == .live)
+        #expect(controller.content.expandedFace?.subtitle == "Live waveform")
+
+        h.power.isScreenAsleepOrLocked = true                      // locked: torn down
+        #expect(h.tapBackend.live == nil && h.ticker.active == 0)
+        h.power.isScreenAsleepOrLocked = false
+        #expect(h.tapBackend.live != nil)
+
+        enterFullScreen()                                          // the ongoing music face hides there
+        #expect(surface.last?.visible == false)
+        #expect(h.tapBackend.live == nil && h.ticker.active == 0)
+        h.system.windows.removeAll()
+        h.system.send(.appActivated)
+        #expect(h.tapBackend.live != nil)
+
+        h.activities.end(id: Self.spotify.id)                      // stopped: idle again
+        #expect(h.tapBackend.live == nil && h.ticker.active == 0)
+        #expect(controller.meter?.isObservingSystem == false)
+        controller.stop()
+        #expect(controller.meter == nil)
+    }
+
+    @Test func withoutTheSwitchTheWaveformIsAmbientAndSaysSo() {
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.spotify)
+        #expect(h.tapBackend.totalCalls == 0)
+        #expect(controller.meter?.state == .off)
+        #expect(controller.content.expandedFace?.subtitle == "Ambient animation, not live")
+        #expect(IslandWaveformView.mode(controller.meter?.state, reduceMotion: false) == .ambient(animated: true))
+        controller.stop()
+    }
+
+    @Test func turningTheSwitchOnIsTheAskAndItHappensWhenMusicNextShows() {
+        let controller = h.makeController()
+        controller.start()
+        h.settings.set(.islandLiveMusicWaveform, true)
+        #expect(h.tapBackend.totalCalls == 0)                       // nothing playing: nothing asked yet
+        h.activities.post(Self.spotify)
+        #expect(h.tapBackend.starts == 1)                           // this first tap prompts
+        #expect(controller.meter?.isAwaitingPermission == true)
+        #expect(controller.content.expandedFace?.subtitle == "Waiting for permission…")
+        controller.stop()
+    }
+
+    @Test func theThemeColorIsTheIconsDominantColor() throws {
+        // Mostly green pixels with a little grey: green.
+        var pixels: [UInt8] = []
+        for i in 0..<100 { pixels += i < 70 ? [30, 215, 96, 255] : [128, 128, 128, 255] }
+        let color = try #require(IslandAppIcon.dominantColor(rgba: pixels))
+        #expect(color.g > color.r && color.g > color.b)
+        // A grey icon has none: the accent color is used.
+        #expect(IslandAppIcon.dominantColor(rgba: [UInt8](repeating: 128, count: 400)) == nil)
+    }
+
+    @Test func liveBarsFollowTheLevel() {
+        let quiet = IslandWaveformView.barHeights(level: 0, peak: 0)
+        let loud = IslandWaveformView.barHeights(level: 1, peak: 1)
+        #expect(quiet.allSatisfy { $0 == IslandWaveformView.minHeight })
+        #expect(zip(quiet, loud).allSatisfy { $0 < $1 })
+        #expect(loud.allSatisfy { $0 <= IslandWaveformView.maxHeight })
+    }
+}

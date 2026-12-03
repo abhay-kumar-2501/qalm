@@ -19,9 +19,10 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
 ///   visible Island with the switch on, so a sleeping or locked Mac can resume the tap.
 /// - While a tap runs, one 30 Hz main-actor tick copies the sink's levels into `levels`.
 /// - Permission: macOS has no public way to read the System Audio Recording state, so the meter
-///   never asks at launch and never guesses. With no verdict yet it shows `.needsPermission` and
-///   creates no tap until `requestPermission()` (the user's tap on the one-line why); the first
-///   tap prompts. Real signal through the tap proves it granted; only exact silence for
+///   never asks at launch and never guesses. Turning the switch on is the user's consent: with no
+///   verdict yet, the next tap (when music next shows) prompts. Otherwise, with no verdict it
+///   shows `.needsPermission` and creates no tap until `requestPermission()` (the Allow button);
+///   the first tap prompts. Real signal through the tap proves it granted; only exact silence for
 ///   `permissionVerdictSeconds` after asking means denied (the face then offers Settings).
 @MainActor @Observable final class AudioLevelMeter {
     enum State: Equatable, Sendable {
@@ -148,7 +149,9 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
     private func switchChanged(_ on: Bool) {
         guard on != enabled else { return }
         enabled = on
-        if !on { permissionRequested = false }
+        // On: the user's consent; asked lazily, when a tap is next needed (never at launch, and
+        // never again by itself after a denial: that takes "Try again").
+        permissionRequested = on && settings.get(.islandAudioCapturePermission) == .undetermined
         evaluate()
     }
 

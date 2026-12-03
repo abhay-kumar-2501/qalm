@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import Observation
@@ -75,8 +76,11 @@ struct IslandFace: Sendable, Equatable {
     var extraLine: String?
     /// Drawn as the custom battery instead of an SF Symbol.
     var battery: IslandBatteryState?
-    /// The battery's bolt sparks once when this face appears (plug-in).
-    var sparks = false
+    /// How the battery enters when this face appears: the charge sweep on connect, the unplug
+    /// fade on disconnect (`IslandEntranceMotion` decides what plays, Reduce Motion included).
+    var batteryEntrance: IslandBatteryEntrance = .none
+    /// The wings draw a level waveform in `appBundleID`'s color instead of the value (music).
+    var waveform = false
     /// Drawn as this app's icon instead of the SF Symbol (the app playing audio).
     var appBundleID: String?
     /// The value before it was shortened for a wing (`IslandText.wingText`): the pill, which has
@@ -102,14 +106,14 @@ struct IslandFace: Sendable, Equatable {
 
     /// The battery face: custom glyph, exact percentage, time to full or remaining, state.
     /// `compact` (the closed Island beside the notch): one short value, "96%", and no second line.
-    static func battery(_ state: IslandBatteryState, title: String, sparks: Bool = false,
+    static func battery(_ state: IslandBatteryState, title: String, entrance: IslandBatteryEntrance = .none,
                         compact: Bool = false) -> IslandFace {
         var face = IslandFace(symbol: "battery.100percent", tone: .plain, value: .text(state.percentText ?? "--"),
                               title: title, subtitle: state.stateText)
         face.detail = compact ? nil : state.timeText
         face.extraLine = state.detailLine
         face.battery = state
-        face.sparks = sparks
+        face.batteryEntrance = entrance
         return face
     }
 
@@ -119,6 +123,7 @@ struct IslandFace: Sendable, Equatable {
         progress = activity.glyph.progress
         title = activity.title
         appBundleID = IslandMediaSource.bundleID(fromActivityID: activity.id)
+        waveform = activity.kind == .nowPlaying
         if activity.readout == .none, activity.kind == .notice || IslandRanking.isNoticeID(activity.id) {
             // A notice with a message and no value (NoticeCenter's form): never in the value slot
             // (that holds short values such as "96%"); the title, then the message wrapped.
@@ -269,6 +274,10 @@ struct IslandTrayRow: Identifiable {
     /// awake is on.
     static let keepAwakeID = "control.keepAwake"
 
+    /// The live music waveform's meter (`IslandController` owns it). Only the waveform view reads
+    /// its levels; nothing else observes it through this model.
+    @ObservationIgnored var meter: AudioLevelMeter?
+
     /// The face of the primary, or of the idle readout (fallback text, pinned metric); nil while
     /// nothing is happening. Full length (the wings use `collapsedFace`).
     private var wingFace: IslandFace? {
@@ -276,8 +285,7 @@ struct IslandTrayRow: Identifiable {
         // Island: the readout reads in the wings like any ongoing item. Keep awake still shows.
         if let primary = presentation.primary, !(primary.rank.isNotice && primary.rank.badgeOnly && fallbackText != nil) {
             if Self.isBatteryActivity(primary.id), battery.percent != nil {
-                return .battery(battery, title: primary.activity.title, sparks: primary.id == "power.plug" && battery.onAC,
-                                compact: true)
+                return Self.batteryWingFace(battery, primary: primary.activity)
             }
             return IslandFace(primary.activity)
         }
@@ -296,9 +304,52 @@ struct IslandTrayRow: Identifiable {
     var expandedFace: IslandFace? {
         if let primary = presentation.primary {
             if Self.isBatteryActivity(primary.id), battery.percent != nil { return .battery(battery, title: "Battery") }
-            return IslandFace(primary.activity)
+            var face = IslandFace(primary.activity)
+            if face.waveform {
+                face.subtitle = Self.waveformStatus(face.appBundleID == nil ? nil : meter?.state,
+                                                    awaiting: meter?.isAwaitingPermission ?? false,
+                                                    enabled: meter?.liveWaveformEnabled ?? false)
+            }
+            return face
         }
         return battery.percent == nil ? nil : .battery(battery, title: "Battery")
+    }
+
+    /// The closed Island's battery face. The plug transient states its own direction (the battery
+    /// metrics may land a moment after it): connect plays the charge sweep in the state color and
+    /// shows the percentage; disconnect fades the bolt, turns the battery white and adds the time
+    /// left, only when macOS has an estimate (never a stale time to full, never "Estimating").
+    static func batteryWingFace(_ battery: IslandBatteryState, primary: Activity) -> IslandFace {
+        if primary.id == "power.charging" {
+            // The activity is the settled statement (held while a plug change settles): green
+            // with the bolt until it ends, even if the raw charging flag has already moved.
+            var state = battery
+            state.onAC = true
+            state.charging = true
+            return .battery(state, title: primary.title, compact: true)
+        }
+        guard primary.id == "power.plug" else { return .battery(battery, title: primary.title, compact: true) }
+        var state = battery
+        let connect = IslandPowerSource.isConnect(primary)
+        state.onAC = connect
+        if !connect { state.charging = false }
+        var face = IslandFace.battery(state, title: primary.title, entrance: connect ? .charge : .unplug, compact: true)
+        if !connect, !state.timeEstimating, let seconds = state.timeRemaining, seconds.isFinite, seconds > 0 {
+            face.detail = HUDFormat.durationText(seconds: seconds) + " left"
+        }
+        return face
+    }
+
+    /// The expanded face's line about the waveform (music): live, or what the ambient animation
+    /// stands for, so it never passes for live.
+    static func waveformStatus(_ state: AudioLevelMeter.State?, awaiting: Bool, enabled: Bool) -> String {
+        guard enabled else { return "Ambient animation, not live" }
+        switch state ?? .off {
+        case .live: return "Live waveform"
+        case .needsPermission: return awaiting ? "Waiting for permission…" : "Ambient animation · Allow live levels"
+        case .denied: return "Ambient animation · Allow in System Settings"
+        case .off, .unavailable: return "Ambient animation, not live"
+        }
     }
 
     /// Power activities draw the battery: plug and unplug, charging, Low Power Mode, critical.
@@ -321,14 +372,39 @@ struct IslandTrayRow: Identifiable {
         let own = primary.map { entry in entry.activity.actions.map { wrap($0, of: entry) } } ?? []
         if !own.isEmpty { return Array(own.prefix(IslandConstants.maxActions)) }
         if let primary, primary.rank.isNotice || primary.activity.kind == .notice { return [] }
+        var meterActions: [IslandQuickAction] = []
+        if let primary, primary.activity.kind == .nowPlaying, IslandMediaSource.bundleID(fromActivityID: primary.id) != nil,
+           let meter {
+            meterActions = Self.waveformActions(meter)
+        }
         let keepAwakeShown = primary?.id == Self.keepAwakeID || presentation.trayRows.contains { $0.id == Self.keepAwakeID }
-        let offered = quickActions.filter { !(keepAwakeShown && $0.id == Self.keepAwakeID) }
+        let offered = meterActions + quickActions.filter { !(keepAwakeShown && $0.id == Self.keepAwakeID) }
         return Array(offered.prefix(IslandConstants.maxActions)).map { action in
             IslandQuickAction(id: action.id, title: action.title, symbol: action.symbol, prominent: action.prominent,
                               isOn: action.isOn) { [weak self] in
                 action.run()
                 self?.onActionRun?(nil)
             }
+        }
+    }
+
+    /// The waveform's own buttons under the music face: "Allow live levels" before the first ask
+    /// (the system prompt follows), "Open Settings" and "Try again" after a denial; none otherwise.
+    static func waveformActions(_ meter: AudioLevelMeter) -> [IslandQuickAction] {
+        switch meter.state {
+        case .needsPermission where !meter.isAwaitingPermission:
+            return [IslandQuickAction(id: "island.waveform.allow", title: "Allow live levels", symbol: "waveform") {
+                meter.requestPermission()
+            }]
+        case .denied:
+            return [
+                IslandQuickAction(id: "island.waveform.settings", title: "Open Settings", symbol: nil) {
+                    NSWorkspace.shared.open(AudioLevelMeter.privacySettingsURL)
+                },
+                IslandQuickAction(id: "island.waveform.retry", title: "Try again", symbol: nil) { meter.requestPermission() },
+            ]
+        default:
+            return []
         }
     }
 

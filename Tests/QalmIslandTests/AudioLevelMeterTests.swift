@@ -163,14 +163,27 @@ import Testing
     }
 
     @Test func neverAsksAtLaunchOrWithoutConsent() {
+        // Launched with the switch already on and no verdict: no tap, so no system prompt.
         settings.set(.islandLiveMusicWaveform, true)
-        meter.setIslandVisible(true)
-        meter.start(for: spotify)
-        #expect(meter.state == .needsPermission)
-        #expect(backend.starts == 0)                                   // no tap, so no system prompt
+        let ticker = self.ticker
+        let launched = AudioLevelMeter(settings: settings, backend: backend, ticker: { ticker.make($0, $1) })
+        launched.setIslandVisible(true)
+        launched.start(for: spotify)
+        #expect(launched.state == .needsPermission)
+        #expect(backend.starts == 0)
         #expect(backend.processLookups == 0)
         #expect(ticker.created == 0)
-        #expect(!meter.isAwaitingPermission)
+        #expect(!launched.isAwaitingPermission)
+        launched.stop()
+    }
+
+    @Test func turningTheSwitchOnIsTheConsentAndAsksWhenMusicShows() {
+        settings.set(.islandLiveMusicWaveform, true)                   // the user's switch
+        #expect(backend.totalCalls == 0)                               // nothing playing: nothing asked
+        meter.setIslandVisible(true)
+        meter.start(for: spotify)
+        #expect(backend.starts == 1)                                   // this tap prompts
+        #expect(meter.isAwaitingPermission)
     }
 
     // MARK: Starting
@@ -405,7 +418,7 @@ import Testing
         expectIdle()
         settings.set(.islandLiveMusicWaveform, true)
         #expect(meter.state == .needsPermission)
-        #expect(backend.starts == 1)                                   // asks again only on a new tap of Allow
+        #expect(backend.starts == 2)                                   // switching on again is the ask
     }
 
     @Test func grantedButSilentTapIsUnavailableNotDenied() {

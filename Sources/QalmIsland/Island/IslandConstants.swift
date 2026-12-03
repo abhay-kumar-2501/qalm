@@ -126,7 +126,15 @@ enum IslandConstants {
 
     // MARK: System sources (6.4 table)
 
-    static let plugSeconds: Double = 4
+    /// The charger connect or disconnect transient: the charge sweep (or the unplug fade) plays,
+    /// then the Island settles into what is primary (the compact charging wings, or nothing).
+    static let plugSeconds: Double = 2.5
+    /// A plug change must hold this long before it is announced: a fast plug-unplug shows once,
+    /// for the state it settled in, or not at all when it ended where it started.
+    static let plugDebounce: Double = 0.3
+    /// The charge sweep across the battery on connect, and the unplug fade.
+    static let chargeSweepSeconds: Double = 0.9
+    static let unplugFadeSeconds: Double = 0.6
     static let lowPowerSeconds: Double = 3
     static let criticalSeconds: Double = 8
     /// Volume and brightness readouts stay this long after the last change.

@@ -12,6 +12,8 @@ import SwiftUI
     private(set) var pillWhenIdle: Bool
     private(set) var hideWhileSharing: Bool
     private(set) var quietInFocus: Bool
+    /// `island.liveMusicWaveform`, default off.
+    private(set) var liveMusicWaveform: Bool
     private(set) var kinds: [ActivityKind: Bool] = [:]
     /// `system.focus` exists (open point 5); otherwise "Quiet in Focus" and the Focus switch are hidden.
     private(set) var focusAvailable: Bool
@@ -34,6 +36,7 @@ import SwiftUI
         pillWhenIdle = s.get(.islandPillWhenIdle)
         hideWhileSharing = s.get(.islandHideWhileSharing)
         quietInFocus = s.get(.islandQuietInFocus)
+        liveMusicWaveform = s.get(.islandLiveMusicWaveform)
         focusAvailable = context.sensors.descriptor(IslandFocusSource.metric) != nil
         for kind in ActivityKind.allCases { kinds[kind] = s.get(.islandKindEnabled(kind)) }
         tokens = [
@@ -44,6 +47,7 @@ import SwiftUI
             s.observe(.islandPillWhenIdle) { [weak self] in self?.pillWhenIdle = $0 },
             s.observe(.islandHideWhileSharing) { [weak self] in self?.hideWhileSharing = $0 },
             s.observe(.islandQuietInFocus) { [weak self] in self?.quietInFocus = $0 },
+            s.observe(.islandLiveMusicWaveform) { [weak self] in self?.liveMusicWaveform = $0 },
             context.sensors.observeCatalog { [weak self] in
                 guard let self else { return }
                 self.focusAvailable = self.context.sensors.descriptor(IslandFocusSource.metric) != nil
@@ -75,6 +79,8 @@ import SwiftUI
     func setPillWhenIdle(_ on: Bool) { context.settings.set(.islandPillWhenIdle, on) }
     func setHideWhileSharing(_ on: Bool) { context.settings.set(.islandHideWhileSharing, on) }
     func setQuietInFocus(_ on: Bool) { context.settings.set(.islandQuietInFocus, on) }
+    /// On is the consent: macOS asks for System Audio Recording when music next plays.
+    func setLiveMusicWaveform(_ on: Bool) { context.settings.set(.islandLiveMusicWaveform, on) }
     func isEnabled(_ kind: ActivityKind) -> Bool { kinds[kind] ?? true }
     func setEnabled(_ kind: ActivityKind, _ on: Bool) { context.settings.set(.islandKindEnabled(kind), on) }
 
@@ -146,6 +152,13 @@ struct IslandMenuBarSettingsView: View {
                 }
 
                 Section {
+                    Toggle("Live music waveform", isOn: binding(model.liveMusicWaveform, model.setLiveMusicWaveform))
+                        .disabled(!model.isEnabled(.nowPlaying))
+                } footer: {
+                    Text(Self.waveformFooter)
+                }
+
+                Section {
                     Toggle("Hide the Island from screen sharing",
                            isOn: binding(model.hideWhileSharing, model.setHideWhileSharing))
                     if model.focusAvailable {
@@ -197,6 +210,9 @@ struct IslandMenuBarSettingsView: View {
         let sharing = "Screen sharing apps are asked to leave the Island out; some ignore this."
         return model.focusAvailable ? sharing + " In a Focus, clipboard and window snap activities stay quiet." : sharing
     }
+
+    /// The one-line why of the live waveform switch.
+    static let waveformFooter = "Moves with the music's real loudness. macOS asks for System Audio Recording once; qalm only measures the level on this Mac and never records. Off: a gentle ambient animation."
 
     static func notificationsFooter(_ access: IslandNotificationAccess) -> String {
         let why = "Alerts and automations notify you when the Island can't be seen."

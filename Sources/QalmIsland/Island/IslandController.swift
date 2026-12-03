@@ -27,6 +27,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
         var notifier: any IslandNotifying
         var system: any IslandSystemProviding
         var surfaces: any IslandSurfaceMaking
+        /// The live music waveform's meter, made when the Island starts (tests pass a fake backend).
+        var makeMeter: @MainActor (any SettingsStoring) -> AudioLevelMeter = { AudioLevelMeter(settings: $0) }
     }
 
     private struct DisplayEntry {
@@ -89,6 +91,16 @@ public struct IslandDiagnostics: Sendable, Equatable {
     private var notifiedUrgent: Set<String> = []
     /// Widest value seen per activity while it shows, so a readout never narrows (no jitter).
     private var widestValue: [String: CGFloat] = [:]
+    /// The live music waveform's meter, while the Island runs: started for the music face, told
+    /// on every show and hide whether the Island is visible, so a tap exists only while music
+    /// shows on a visible Island (and the switch and permission allow it).
+    private(set) var meter: AudioLevelMeter?
+    /// The next layout puts back what was showing without the morph or entrance (after unlock or
+    /// wake an unchanged state never replays its animation).
+    private var quietNextLayout = false
+    #if QALM_ISLAND_DEMO
+    private var demoToken: NSObjectProtocol?
+    #endif
 
     init(context: AppContext, dependencies: Dependencies) {
         self.context = context
@@ -132,6 +144,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
             self?.context.notices.islandRole(ofAction: actionID, activityID: activityID)
         }
         arbiter = IslandArbiter(config: makeConfig())
+        let meter = deps.makeMeter(settings)
+        self.meter = meter
+        content.meter = meter
         observeSettings()
         hudToken = context.hud.observe { [weak self] rendering in self?.content.rendering = rendering }
 
@@ -157,11 +172,23 @@ public struct IslandDiagnostics: Sendable, Equatable {
         rebuildDisplays()
         refreshOccupancy(readMenu: true)
         render()
+        #if QALM_ISLAND_DEMO
+        installDemoHook()
+        #endif
     }
 
     func stop() {
         guard isRunning else { return }
         isRunning = false
+        #if QALM_ISLAND_DEMO
+        if let demoToken { DistributedNotificationCenter.default().removeObserver(demoToken) }
+        demoToken = nil
+        #endif
+        meter?.stop()
+        meter?.setIslandVisible(false)
+        meter = nil
+        content.meter = nil
+        quietNextLayout = false
         settingTokens.removeAll()
         activityToken = nil
         catalogToken = nil
@@ -368,8 +395,28 @@ public struct IslandDiagnostics: Sendable, Equatable {
         refreshBattery(rerender: false)
         if displays.values.contains(where: { $0.pointer.isExpanded }) { refreshQuickActions() }
         for id in displayOrder { layout(id) }
+        quietNextLayout = false
+        syncMeter()
         updateBatteryDetails()
         scheduleDeadline()
+    }
+
+    /// The music face shows (as the primary, beside the notch or open) for an app with its own
+    /// process: the meter runs for it; anything else stops it. Visible: some display draws the
+    /// Island open or in wings now. Called on every render and on suspend.
+    private func syncMeter() {
+        guard let meter else { return }
+        let visible = !isSuspended && displayOrder.contains { id in
+            isVisible(id) && displays[id].map { !$0.model.mode.isClosed } == true
+        }
+        if let primary = content.presentation.primary, primary.activity.kind == .nowPlaying, visible,
+           let bundleID = IslandMediaSource.bundleID(fromActivityID: primary.id) {
+            meter.start(for: AudioPlayerTarget(bundleID: bundleID))
+            meter.setIslandVisible(true)
+        } else {
+            meter.setIslandVisible(visible)
+            meter.stop()
+        }
     }
 
     /// The mode of one display's shape: expanded while open; wings (or, for a live activity only,
@@ -378,7 +425,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
         guard let entry = displays[id] else { return }
         let model = entry.model
         let geometry = model.geometry
-        let expanded = entry.pointer.isExpanded && !isSuspended
+        // Full screen: wings only, never the open Island (no auto-open, and no stats dump under a
+        // pointer resting at the top of a game or a video).
+        let expanded = entry.pointer.isExpanded && !isSuspended && !isFullScreen(id)
         let collapsed = collapsedMode(id, model: model)
         let mode: IslandMode
         if expanded {
@@ -403,7 +452,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let visible = isVisible(id)
         entry.surface.apply(IslandSurfaceState(visible: visible, mode: mode, shown: shown,
                                                hideWhileSharing: context.settings.get(.islandHideWhileSharing),
-                                               geometry: geometry))
+                                               geometry: geometry, animated: !quietNextLayout))
     }
 
     /// The shape the closed Island takes on this display: wings (or, for a live activity only, the
@@ -422,7 +471,10 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let span = spans[id] ?? (nil, nil)
         // No status item read right of the notch means nothing is there: the room runs to the
         // display's edge (an unread span never counts as crowding).
-        let right = span.right ?? max(0, geometry.frame.maxX - notch.maxX)
+        var right = span.right ?? max(0, geometry.frame.maxX - notch.maxX)
+        // The frontmost app's menus run past the notch (macOS puts the overflow on its right):
+        // a wing there would cover a menu title, so that side has no room.
+        if menuTitlesPassNotch(geometry) { right = 0 }
         return IslandPlanner.collapsedMode(wanted, leftSpan: span.left, rightSpan: right, idle: content.collapsedFaceIsIdle)
     }
 
@@ -562,6 +614,15 @@ public struct IslandDiagnostics: Sendable, Equatable {
         }
     }
 
+    /// The frontmost app's last menu title ends right of the notch on this display.
+    private func menuTitlesPassNotch(_ geometry: IslandGeometry) -> Bool {
+        guard let notch = geometry.notch, let edge = menuEdge else { return false }
+        let y = deps.system.primaryScreenHeight - edge.cgY - 1
+        guard geometry.frame.minX <= edge.maxX, edge.maxX <= geometry.frame.maxX,
+              geometry.frame.minY <= y, y <= geometry.frame.maxY else { return false }
+        return edge.maxX > notch.maxX
+    }
+
     private func leftSpan(for geometry: IslandGeometry) -> CGFloat? {
         guard let notch = geometry.notch, let edge = menuEdge else { return nil }
         let y = deps.system.primaryScreenHeight - edge.cgY - 1
@@ -639,8 +700,12 @@ public struct IslandDiagnostics: Sendable, Equatable {
                                                        geometry: entry.model.geometry))
             }
             content.presentation = arbiter.presentation()
+            syncMeter()
         } else if !locked, isSuspended {
             isSuspended = false
+            // What was showing before comes back as it was: the first layout after this has no
+            // grow and no entrance (an unchanged state never replays its animation).
+            quietNextLayout = true
             // Rebuild from the bus: ongoing activities only (transients were discarded).
             arbiter.reset()
             let now = deps.clock()
@@ -654,6 +719,19 @@ public struct IslandDiagnostics: Sendable, Equatable {
             render()
         }
     }
+
+    #if QALM_ISLAND_DEMO
+    /// On-device check only, compiled in with `-DQALM_ISLAND_DEMO` (never in a release or CI
+    /// build): `dev.qalm.islandDemo` distributed notifications with object "plug", "unplug",
+    /// "play <bundle id>" or "stop" drive the power and media sources as their sensors would.
+    private func installDemoHook() {
+        demoToken = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("dev.qalm.islandDemo"), object: nil, queue: .main) { [weak self] note in
+            let command = note.object as? String ?? ""
+            MainActor.assumeIsolated { self?.sources.demo(command) }
+        }
+    }
+    #endif
 
     // MARK: Pinned metric and battery
 

@@ -133,6 +133,11 @@ import Foundation
             return value + CGFloat(badges) * badgeSlot
         }
         let left = IslandSymbolView.width(battery: face.battery != nil)
+        if face.waveform {
+            // A declared width (the bars are drawn at exactly this size), whatever the value says.
+            let width = IslandWaveformView.width + CGFloat(badges) * badgeSlot
+            return IslandWingContent(left: left, right: width, compactRight: width, bar: false, trailing: .waveform)
+        }
         let hasValue = face.value != .none || badges > 0
         return IslandWingContent(left: left, right: hasValue ? measure(IslandConstants.wingFontSize) : 0,
                                  compactRight: hasValue ? measure(IslandConstants.minimumFontSize) : 0,

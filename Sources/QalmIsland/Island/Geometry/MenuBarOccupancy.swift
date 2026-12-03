@@ -198,6 +198,9 @@ enum IslandWingPiece: Sendable, Equatable {
     case glyph
     /// The face's value, its detail under it and the privacy dots after it.
     case value
+    /// The music face's level waveform in the player's color (`IslandWaveformView`), live from
+    /// the audio meter or a labelled ambient animation, then the privacy dots.
+    case waveform
 }
 
 /// What the collapsed Island wants to show beside the notch, measured with what draws it: the

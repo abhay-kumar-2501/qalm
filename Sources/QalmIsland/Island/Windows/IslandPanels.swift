@@ -20,6 +20,9 @@ struct IslandSurfaceState: Equatable {
     /// change (the Dock or an auto-hidden bar moving the band, a new pill position) is applied
     /// even when the mode is the same (N3).
     var geometry: IslandGeometry
+    /// False for the first state after unlock or wake: the shape and its content are put back as
+    /// they were, without the morph or the entrance (an unchanged state never replays).
+    var animated = true
 }
 
 /// Pointer events from one display's panel.
@@ -52,6 +55,9 @@ struct IslandSurfaceEvents {
     private(set) var shown: Bool
     /// Bumped on every present; keys the cross-fade under Reduce Motion.
     private(set) var revision = 0
+    /// The last present morphed with an animation: the content plays its entrance. False when the
+    /// state was put back without one (unlock, wake), so nothing replays.
+    private(set) var animatesContent = true
     /// The panel's center less the notch's center, set (without animation) whenever the panel
     /// moves, so a shape with unequal wings stays put on screen while the panel resizes.
     private(set) var panelOffset: CGFloat = 0
@@ -90,6 +96,7 @@ struct IslandSurfaceEvents {
             self.shape = shape
             self.shown = shown
             self.revision += 1
+            self.animatesContent = animation != nil
         }
         if let animation { withAnimation(animation, apply) } else {
             var transaction = Transaction()
@@ -283,7 +290,8 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
             present(mode: state.mode, shape: shape, shown: state.shown, animation: nil)
             return
         }
-        let animation = IslandStage.animation(from: stage.mode, to: state.mode, reduceMotion: reduceMotion)
+        let animation = state.animated ? IslandStage.animation(from: stage.mode, to: state.mode, reduceMotion: reduceMotion)
+            : nil
         guard state.shown else {
             // Fade away, then leave (the idle pill).
             present(mode: state.mode, shape: shape, shown: false, animation: panel.isVisible ? animation : nil)
@@ -291,6 +299,13 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
             return
         }
         let target = geometry.panelFrame(for: state.mode)
+        if !panel.isVisible || previous?.visible == false, !state.animated {
+            // Back after unlock or wake: the shape as it is, at once.
+            place(target)
+            present(mode: state.mode, shape: shape, shown: true, animation: nil)
+            panel.orderFrontRegardless()
+            return
+        }
         if !panel.isVisible || previous?.visible == false {
             // Appear: place the panel, show the current shape, then morph on the next turn.
             let appearing = !panel.isVisible && geometry.usesPill

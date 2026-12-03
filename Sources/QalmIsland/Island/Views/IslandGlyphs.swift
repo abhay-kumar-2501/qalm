@@ -44,7 +44,7 @@ struct IslandSymbolView: View {
 
     var body: some View {
         if let battery = face.battery {
-            IslandBatteryGlyph(state: battery, height: Self.batteryHeight(size), sparkOnAppear: face.sparks)
+            IslandBatteryGlyph(state: battery, height: Self.batteryHeight(size), entrance: face.batteryEntrance)
         } else if let bundleID = face.appBundleID, let icon = IslandAppIcon.image(for: bundleID) {
             Image(nsImage: icon)
                 .resizable()

@@ -109,7 +109,20 @@ import QalmCore
         shownBundleID = nil
     }
 
-    private var current: Set<String> { Self.playing(value(Self.clients), ownBundleID: env.ownBundleID) }
+    private var current: Set<String> {
+        #if QALM_ISLAND_DEMO
+        if let demoPlaying { return demoPlaying }
+        #endif
+        return Self.playing(value(Self.clients), ownBundleID: env.ownBundleID)
+    }
+
+    #if QALM_ISLAND_DEMO
+    private var demoPlaying: Set<String>?
+    func demo(playing: Set<String>) {
+        demoPlaying = playing
+        evaluate()
+    }
+    #endif
 
     private func evaluate() {
         let now = current
