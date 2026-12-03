@@ -223,23 +223,20 @@ import Testing
 
     // MARK: Keys
 
-    @Test func letterKeys() async {
+    @Test func digitsPickAndLettersNeverAct() async {
         let h = ControlHarness()
         let model = h.openPanel()
         model.handle(.pickOutput(1))
         #expect(model.currentOutput == 3)
         model.handle(.pickOutput(7))            // no 8th device: ignored
         #expect(h.audio.writes.filter { $0.hasPrefix("default") }.count == 1)
-        model.handle(.mute)
-        #expect(model.outputMuted)
-        model.handle(.micMute)
-        #expect(model.micMuted)
-        model.handle(.keepAwake)
-        #expect(model.keepAwake.isOn)
-        await model.handle(.darkMode)?.value
-        #expect(h.scripts.ran == [SystemActions.darkModeScript])
-        await model.handle(.lock)?.value
-        #expect(h.keys.posted == [.lockScreen])
+        // Letters hand off to the command bar; nothing runs without ↩ or Space on a row.
+        var handed: [String] = []
+        model.onHandOff = { handed.append($0) }
+        for letter in ["l", "d", "m", "M", "a"] { model.handle(.handOff(letter)) }
+        #expect(handed == ["l", "d", "m", "M", "a"])
+        #expect(!model.outputMuted && !model.micMuted && !model.keepAwake.isOn)
+        #expect(h.scripts.ran.isEmpty && h.keys.posted.isEmpty)
     }
 
     @Test func arrowsMoveFocusAndAdjust() {

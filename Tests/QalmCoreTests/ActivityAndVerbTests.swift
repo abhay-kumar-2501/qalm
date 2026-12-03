@@ -269,3 +269,14 @@ import Testing
         #expect(recording.telemetryDashboardRequests == 1 && recording.settingsRequests.isEmpty)
     }
 }
+
+@MainActor struct OneShotToleranceTests {
+    @Test func toleranceIsTenPercentButNeverMoreThanHalfASecond() {
+        #expect(RunLoopScheduler.tolerance(for: 0) == 0.05)
+        #expect(RunLoopScheduler.tolerance(for: 3) == 0.3)
+        #expect(RunLoopScheduler.tolerance(for: 60) == 0.5)
+        // A 1 h timer used to ring up to 6 minutes late.
+        #expect(RunLoopScheduler.tolerance(for: 3600) == 0.5)
+        #expect(RunLoopScheduler.tolerance(for: 86_400) == RunLoopScheduler.maxTolerance)
+    }
+}

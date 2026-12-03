@@ -7,16 +7,24 @@ import Foundation
     func schedule(after seconds: Double, _ body: @escaping @MainActor () -> Void) -> ObservationToken
 }
 
-/// Main-run-loop one-shot timers with 10% tolerance. Not counted in `ActiveTimers` (which counts
+/// Main-run-loop one-shot timers with 10% tolerance, capped at half a second so a long timer
+/// (an hour) never rings minutes late. Not counted in `ActiveTimers` (which counts
 /// repeating timers only).
 @MainActor public final class RunLoopScheduler: OneShotScheduling {
     public init() {}
+
+    /// Largest slack a one-shot may take: still lets the system coalesce wake-ups.
+    public static let maxTolerance = 0.5
+
+    public static func tolerance(for seconds: Double) -> Double {
+        min(max(0.05, seconds * 0.1), maxTolerance)
+    }
 
     public func schedule(after seconds: Double, _ body: @escaping @MainActor () -> Void) -> ObservationToken {
         let timer = Timer(timeInterval: max(0, seconds), repeats: false) { _ in
             MainActor.assumeIsolated { body() }
         }
-        timer.tolerance = max(0.05, seconds * 0.1)
+        timer.tolerance = Self.tolerance(for: seconds)
         RunLoop.main.add(timer, forMode: .common)
         nonisolated(unsafe) let unsafeTimer = timer
         return ObservationToken {

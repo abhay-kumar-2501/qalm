@@ -255,6 +255,18 @@ struct DurationParserTests {
         #expect(row.title == "Keep awake, display too, for 1 hour")
     }
 
+    @Test func displaySettingAppliesToARunningKeepAwake() {
+        let h = ControlHarness()
+        h.feature.start()
+        h.feature.keepAwake.start(display: false, until: nil)
+        #expect(h.assertions.held == false)
+        h.settings.set(.controlKeepAwakeDisplay, true)
+        #expect(h.assertions.held == true)
+        #expect(h.feature.keepAwake.state == .on(display: true, until: nil))
+        h.settings.set(.controlKeepAwakeDisplay, false)
+        #expect(h.assertions.held == false)
+    }
+
     @Test func batteryLowStartIsReportedAsANotice() async throws {
         let h = ControlHarness()
         h.battery.isOnBattery = true

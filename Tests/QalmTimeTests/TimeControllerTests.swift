@@ -124,6 +124,25 @@ import Testing
         #expect(h.sound.played == ["Glass"])
     }
 
+    @Test func deniedNotificationsFallBackToAnInAppNoticeAndASound() throws {
+        let h = TimeHarness(listening: false)
+        h.notifier.deliverable = false
+        h.settings.set(.timeSound, "")                      // "None": the fallback adds a sound
+        _ = h.controller.startTimer(name: "tea", seconds: 60)
+        h.advanceAndFire(60)
+        let notice = try #require(h.notices.shown.last)
+        #expect(notice.title == "tea")
+        #expect(notice.message == "Time is up")
+        #expect(h.sound.played == [TimeController.fallbackSound])
+    }
+
+    @Test func deliverableNotificationsShowNoExtraNotice() throws {
+        let h = TimeHarness(listening: false)
+        _ = h.controller.startTimer(name: "tea", seconds: 60)
+        h.advanceAndFire(60)
+        #expect(h.notices.shown.isEmpty)
+    }
+
     @Test func aListenerThatLeavesStopsTheNotificationBeingSkipped() throws {
         let h = TimeHarness()
         _ = h.controller.startTimer(name: "a", seconds: 60)

@@ -164,6 +164,56 @@ import Testing
         #expect(try #require(await rows(provider, "unmute mic").first).title == "Unmute microphone")
     }
 
+    @Test func aRefusedAudioCommandIsSurfacedNotSilent() async throws {
+        let h = ControlHarness()
+        h.feature.start()
+        h.audio.defaults[.input] = 2
+        h.audio.state[FakeAudio.key(2, .input)] = .init(volume: nil, muted: nil)   // no mute, no gain
+        let provider = h.provider("control.audio")
+        let mic = try #require(await rows(provider, "mute mic").first)
+        _ = await mic.action(h.commandContext())
+        #expect(h.notices.shown.last?.message == "This microphone can't be muted from qalm")
+        h.audio.state[FakeAudio.key(1, .output)]?.muteSettable = false
+        let mute = try #require(await rows(provider, "mute").first)
+        _ = await mute.action(h.commandContext())
+        #expect(h.notices.shown.last?.message == "This output can't be muted from qalm")
+    }
+
+    @Test func micGainIsRestoredAtNextLaunchAfterACrash() {
+        let store = InMemoryMicGainStore()
+        let audio = FakeAudio.standard()
+        audio.defaults[.input] = 2
+        let first = AudioController(audio: audio, activities: RecordingActivities(), gainStore: store)
+        _ = first.setMicMuted(true)
+        #expect(audio.state[FakeAudio.key(2, .input)]?.volume == 0)
+        #expect(store.load()?.uid == "usb")
+        // Crash: `first` never restores. A new run recovers.
+        let second = AudioController(audio: audio, activities: RecordingActivities(), gainStore: store)
+        second.recoverMicGain()
+        #expect(audio.state[FakeAudio.key(2, .input)]?.volume == 0.6)
+        #expect(store.load() == nil)
+    }
+
+    @Test func recoveryLeavesALevelTheUserSetSince() {
+        let store = InMemoryMicGainStore()
+        let audio = FakeAudio.standard()
+        store.save(uid: "usb", gain: 0.6)
+        audio.state[FakeAudio.key(2, .input)]?.volume = 0.3
+        AudioController(audio: audio, activities: RecordingActivities(), gainStore: store).recoverMicGain()
+        #expect(audio.state[FakeAudio.key(2, .input)]?.volume == 0.3)
+        #expect(store.load() == nil)
+    }
+
+    @Test func unmuteClearsTheSavedGain() {
+        let store = InMemoryMicGainStore()
+        let audio = FakeAudio.standard()
+        audio.defaults[.input] = 2
+        let c = AudioController(audio: audio, activities: RecordingActivities(), gainStore: store)
+        _ = c.setMicMuted(true)
+        _ = c.setMicMuted(false)
+        #expect(store.load() == nil)
+    }
+
     @Test func fuzzyRowsScoreInTheCommandBand() async {
         let h = ControlHarness()
         let items = await rows(h.provider("control.audio"), "micro")

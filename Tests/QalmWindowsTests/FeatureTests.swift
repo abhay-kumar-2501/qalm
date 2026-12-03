@@ -120,6 +120,85 @@ import Testing
         #expect(switchable.allSatisfy { $0.focusCount == 0 })
     }
 
+    @Test func snapHotkeysAreSuspendedWhileTheSwitcherIsOpen() {
+        let feature = makeFeature()
+        feature.start()
+        harness.hotkeys.fire("windows.switcher")
+        #expect(presenter.showCount == 1)
+        let before = window.current
+        // ⌃⌥← / ⌃⌥C / ⌃⌥Return belong to the switcher now: nothing snaps behind the open list.
+        harness.hotkeys.fire("windows.leftHalf")
+        harness.hotkeys.fire("windows.maximize")
+        harness.hotkeys.fire("windows.restore")
+        #expect(window.calls.isEmpty)
+        #expect(window.current == before)
+        #expect(beeps.count == 0)
+    }
+
+    @Test func centerHotkeyTypesACInTheSwitcherFilter() {
+        let feature = makeFeature()
+        feature.start()
+        harness.hotkeys.fire("windows.switcher")
+        harness.hotkeys.fire("windows.center")
+        #expect(presenter.lastModel?.session?.filter == "c")
+        #expect(window.calls.isEmpty)
+    }
+
+    @Test func snapHotkeysWorkAgainAfterTheSwitcherCloses() {
+        let feature = makeFeature()
+        feature.start()
+        harness.hotkeys.fire("windows.switcher")
+        feature.stop()
+        feature.start()
+        harness.hotkeys.fire("windows.leftHalf")
+        #expect(window.current == rect(0, 37, 735, 849))
+    }
+
+    @Test func aRefusedSnapSaysWhyInPlainWords() throws {
+        let feature = makeFeature()
+        feature.start()
+        window.isFullScreen = true
+        harness.hotkeys.fire("windows.leftHalf")
+        let notice = try #require(harness.notices.shown.last)
+        #expect(notice.message == "Full-screen windows can't be moved. Leave full screen first.")
+        window.isFullScreen = false
+        window.canSetSize = false
+        window.canSetPosition = false
+        harness.hotkeys.fire("windows.leftHalf")
+        #expect(harness.notices.shown.last?.message == "This window can't be resized.")
+    }
+
+    @Test func everyRefusalReadsAsASentenceWithNoCodeWord() {
+        let all: [SnapRefusal] = [.noFocusedWindow, .fullScreen, .notSettable, .noScreen, .singleDisplay, .noRestoreFrame]
+        for reason in all {
+            #expect(reason.message.hasSuffix("."))
+            #expect(!reason.message.contains("notSettable") && !reason.message.contains("Could not"))
+        }
+    }
+
+    @Test func verbRefusalUsesThePlainSentence() {
+        let feature = makeFeature()
+        feature.start()
+        window.isFullScreen = true
+        #expect(feature.snapVerb(choice: "leftHalf")
+                == .failed("Full-screen windows can't be moved. Leave full screen first."))
+    }
+
+    @Test func withoutAccessibilityTheNoticeAppearsOnceWithAnOpenSettingsButton() throws {
+        harness.permissions.accessibility = .denied
+        let feature = makeFeature()
+        feature.start()
+        harness.hotkeys.fire("windows.leftHalf")
+        harness.hotkeys.fire("windows.leftHalf")
+        harness.hotkeys.fire("windows.leftHalf")
+        #expect(harness.notices.shown.count == 1)
+        let notice = try #require(harness.notices.shown.first)
+        #expect(notice.message == "qalm needs Accessibility to move windows.")
+        #expect(notice.actions.map(\.title) == ["Open Settings"])
+        notice.actions[0].run()
+        #expect(harness.permissions.settingsOpened == [.accessibility])
+    }
+
     @Test func publicSurface() {
         let feature = makeFeature()
         #expect(WindowsFeature.id == .windows)

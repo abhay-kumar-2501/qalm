@@ -305,17 +305,6 @@ import SwiftUI
         case .pickOutput(let index):
             guard parts.contains(.audio), outputs.indices.contains(index) else { return nil }
             selectOutput(outputs[index])
-        case .mute:
-            guard parts.contains(.audio) else { return nil }
-            setOutputMuted(!outputMuted)
-        case .micMute:
-            guard parts.contains(.audio) else { return nil }
-            setMicMuted(!micMuted)
-        case .keepAwake:
-            guard parts.contains(.keepAwake) else { return nil }
-            setKeepAwake(!keepAwake.isOn)
-        case .darkMode: return Task { await perform(.toggleDarkMode) }
-        case .lock: return Task { await perform(.lock) }
         case .close: onRequestClose?()
         case .handOff(let text): onHandOff?(text)
         }

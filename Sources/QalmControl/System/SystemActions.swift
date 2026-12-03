@@ -60,7 +60,8 @@ enum ScriptOutcome: Equatable, Sendable {
 }
 
 @MainActor protocol ScriptRunning: AnyObject {
-    func run(_ source: String) -> ScriptOutcome
+    /// Runs off the main thread: an Apple event can block for seconds (a dialog, a slow app).
+    func run(_ source: String) async -> ScriptOutcome
 }
 
 @MainActor protocol ProcessLaunching: AnyObject {
@@ -135,7 +136,7 @@ enum SystemResult: Equatable, Sendable {
         switch action {
         case .lock: return await lock()
         case .sleep: return sleep()
-        case .toggleDarkMode: return toggleDarkMode()
+        case .toggleDarkMode: return await toggleDarkMode()
         case .emptyTrash: return await emptyTrash(confirm: confirmDestructive)
         }
     }
@@ -170,9 +171,9 @@ enum SystemResult: Equatable, Sendable {
     static let trashCountScript = #"tell application "Finder" to count items of trash"#
     static let emptyTrashScript = #"tell application "Finder" to empty trash"#
 
-    private func toggleDarkMode() -> SystemResult {
+    private func toggleDarkMode() async -> SystemResult {
         if permissions.status(.automationSystemEvents) == .denied { return denied(.automationSystemEvents, "System Events", "toggle dark mode") }
-        switch scripts.run(Self.darkModeScript) {
+        switch await scripts.run(Self.darkModeScript) {
         case .ok: return .done
         case .notPermitted: return denied(.automationSystemEvents, "System Events", "toggle dark mode")
         case .failed(let message): return .failed(title: "Could not toggle dark mode", message: message, permission: nil)
@@ -182,7 +183,7 @@ enum SystemResult: Equatable, Sendable {
     private func emptyTrash(confirm: Bool) async -> SystemResult {
         if permissions.status(.automationFinder) == .denied { return denied(.automationFinder, "Finder", "empty the Trash") }
         let count: Int
-        switch scripts.run(Self.trashCountScript) {
+        switch await scripts.run(Self.trashCountScript) {
         case .ok(let text): count = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         case .notPermitted: return denied(.automationFinder, "Finder", "empty the Trash")
         case .failed(let message): return .failed(title: "Could not read the Trash", message: message, permission: nil)
@@ -198,7 +199,7 @@ enum SystemResult: Equatable, Sendable {
                 style: .destructive)
             guard await confirmer.confirm(request) else { return .cancelled }
         }
-        switch scripts.run(Self.emptyTrashScript) {
+        switch await scripts.run(Self.emptyTrashScript) {
         case .ok: return .done
         case .notPermitted: return denied(.automationFinder, "Finder", "empty the Trash")
         case .failed(let message): return .failed(title: "Could not empty the Trash", message: message, permission: nil)
@@ -217,7 +218,17 @@ enum SystemResult: Equatable, Sendable {
 @MainActor final class AppleScriptRunner: ScriptRunning {
     init() {}
 
-    func run(_ source: String) -> ScriptOutcome {
+    /// One serial background queue: NSAppleScript is never used by two threads at once, and the
+    /// main thread stays free while Finder or System Events answer.
+    private static let queue = DispatchQueue(label: "qalm.control.applescript", qos: .userInitiated)
+
+    func run(_ source: String) async -> ScriptOutcome {
+        await withCheckedContinuation { continuation in
+            Self.queue.async { continuation.resume(returning: Self.execute(source)) }
+        }
+    }
+
+    nonisolated private static func execute(_ source: String) -> ScriptOutcome {
         guard let script = NSAppleScript(source: source) else { return .failed("The script could not be created.") }
         var error: NSDictionary?
         let descriptor = script.executeAndReturnError(&error)

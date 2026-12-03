@@ -33,14 +33,23 @@ struct ControlPanelKeyMapTests {
     }
 
     @Test func letters() {
-        #expect(Self.key(KeyCode.m, "m") == .mute)
-        #expect(Self.key(KeyCode.m, "M", shift: true) == .micMute)
-        #expect(Self.key(KeyCode.a, "a") == .keepAwake)
-        #expect(Self.key(KeyCode.d, "d") == .darkMode)
-        #expect(Self.key(KeyCode.l, "l") == .lock)
+        // Bare letters only ever search: no letter locks, mutes or flips a setting.
+        #expect(Self.key(KeyCode.m, "m") == .handOff("m"))
+        #expect(Self.key(KeyCode.m, "M", shift: true) == .handOff("M"))
+        #expect(Self.key(KeyCode.a, "a") == .handOff("a"))
+        #expect(Self.key(KeyCode.d, "d") == .handOff("d"))
+        #expect(Self.key(KeyCode.l, "l") == .handOff("l"))
         #expect(Self.key(KeyCode.w, "w") == .handOff("w"))
         #expect(Self.key(KeyCode.a, "A", shift: true) == .handOff("A"))
         #expect(Self.key(KeyCode.v, "v") == .handOff("v"))
+    }
+
+    @Test func everyBareLetterIsASearchNeverAnAction() {
+        for scalar in "abcdefghijklmnopqrstuvwxyz".unicodeScalars {
+            let lower = String(scalar), upper = lower.uppercased()
+            #expect(Self.key(0, lower) == .handOff(lower))
+            #expect(Self.key(0, upper, shift: true) == .handOff(upper))
+        }
     }
 
     @Test func commandKeysAndOthersPassThrough() {

@@ -50,6 +50,8 @@ enum ControlPart: String, CaseIterable, Sendable {
     var isDarkMode: @MainActor () -> Bool = systemIsDarkMode
     /// Builds the panel window; tests pass a fake so no window opens.
     var makePanel: @MainActor (ControlPanelModel) -> any ControlPanelPresenting = { ControlPanelController(model: $0) }
+    /// Survives a crash: the mic gain to restore when qalm muted by gain.
+    var micGainStore: any MicGainStoring = InMemoryMicGainStore()
     var statusSleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
     static func live(_ context: AppContext) -> ControlDependencies {
@@ -64,7 +66,8 @@ enum ControlPart: String, CaseIterable, Sendable {
             notifier: nil,
             now: { Date() },
             notificationCenter: .default,
-            workspaceCenter: NSWorkspace.shared.notificationCenter)
+            workspaceCenter: NSWorkspace.shared.notificationCenter,
+            micGainStore: DefaultsMicGainStore())
     }
 }
 
@@ -104,7 +107,7 @@ enum ControlPart: String, CaseIterable, Sendable {
                                         activities: context.activities, scheduler: deps.scheduler,
                                         now: deps.now,
                                         batteryFloor: { settings.get(.controlKeepAwakeBatteryFloor) })
-        audio = AudioController(audio: deps.audio, activities: context.activities)
+        audio = AudioController(audio: deps.audio, activities: context.activities, gainStore: deps.micGainStore)
         dimming = DimmingController(gamma: deps.gamma, activities: context.activities,
                                     center: deps.notificationCenter, workspaceCenter: deps.workspaceCenter)
         keepAwake.onChange = { [weak self] in self?.keepAwakeChanged() }
@@ -128,6 +131,10 @@ enum ControlPart: String, CaseIterable, Sendable {
         tokens.append(context.settings.observe(.controlKeepAwakeBatteryFloor) { [weak self] _ in
             self?.keepAwake.reevaluate()
         })
+        tokens.append(context.settings.observe(.controlKeepAwakeDisplay) { [weak self] display in
+            self?.applyKeepAwakeDisplay(display)
+        })
+        audio.recoverMicGain()
         wakeToken = deps.workspaceCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil,
                                                      queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.keepAwake.reevaluate() }
@@ -218,8 +225,10 @@ enum ControlPart: String, CaseIterable, Sendable {
                               isEnabled: isOn(.keepAwake), now: deps.now,
                               report: { [weak self] result in self?.reportKeepAwake(result) },
                               batteryFloor: { settings.get(.controlKeepAwakeBatteryFloor) }),
-            AudioProvider(controller: audio, isEnabled: isOn(.audio), sensors: { context.sensors }),
-            DimProvider(controller: dimming, isEnabled: isOn(.dim)),
+            AudioProvider(controller: audio, isEnabled: isOn(.audio), sensors: { context.sensors },
+                          report: { [weak self] in self?.notice("control.audio.failed", "Sound", $0) }),
+            DimProvider(controller: dimming, isEnabled: isOn(.dim),
+                        report: { [weak self] in self?.notice("control.dim.failed", "Dimming", $0) }),
             ControlPanelProvider(isEnabled: { [weak self] part in self?.isEnabled(part) ?? false },
                                  open: { [weak self] part in self?.showPanel(.centered, part: part) }),
         ]
@@ -296,6 +305,13 @@ enum ControlPart: String, CaseIterable, Sendable {
                 action(self)
             }
         }
+    }
+
+    /// "Keep the display on too" changed while keep-awake is running: restart the hold with the
+    /// new flag and the same end time, so the switch takes effect now, not at the next start.
+    func applyKeepAwakeDisplay(_ display: Bool) {
+        guard isEnabled(.keepAwake), case .on(let current, let until) = keepAwake.state, current != display else { return }
+        reportKeepAwake(keepAwake.start(display: display, until: until))
     }
 
     func toggleKeepAwake() {

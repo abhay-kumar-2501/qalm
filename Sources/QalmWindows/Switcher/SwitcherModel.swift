@@ -38,6 +38,8 @@ struct SwitcherRow: Identifiable, Equatable, Sendable {
     var windowNumber: UInt32? = nil
     /// The owning app's bundle path, for its icon.
     var bundlePath: String? = nil
+    /// The owning app is hidden (⌘H), so its windows are off screen on this Space too.
+    var isAppHidden: Bool = false
 }
 
 enum SwitcherOrdering {
@@ -121,7 +123,7 @@ enum SwitcherSections {
     static func badgeLabels(_ row: SwitcherRow, displayName: String?) -> [String] {
         var labels: [String] = []
         if row.isMinimized { labels.append("Minimized") }
-        if !row.isOnScreen && !row.isMinimized { labels.append("On another Space") }
+        if !row.isOnScreen && !row.isMinimized { labels.append(row.isAppHidden ? "Hidden" : "On another Space") }
         if let displayName { labels.append("On \(displayName)") }
         return labels
     }

@@ -174,8 +174,11 @@ import SwiftUI
         case 51: return .deleteBackward
         default: break
         }
-        guard flags.isDisjoint(with: [.command, .control]),
-              let chars = event.characters, !chars.isEmpty,
+        // The switcher opens with ⌃⌥ held: typing must work with them still down, so ⌃ and ⌥ do
+        // not block text (only ⌘ does) and the key's own letter is read, not the ⌥ glyph.
+        guard !flags.contains(.command),
+              let chars = flags.isDisjoint(with: [.control, .option]) ? event.characters : event.charactersIgnoringModifiers,
+              !chars.isEmpty,
               chars.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) && $0.value < 0xF700 })
         else { return nil }
         return .text(chars)
@@ -335,8 +338,8 @@ struct SwitcherView: View {
                 Image(systemName: "minus.circle")
                     .accessibilityLabel("Minimized")
             } else if !row.isOnScreen {
-                Image(systemName: "rectangle.on.rectangle.slash")
-                    .accessibilityLabel("On another Space")
+                Image(systemName: row.isAppHidden ? "eye.slash" : "rectangle.on.rectangle.slash")
+                    .accessibilityLabel(row.isAppHidden ? "Hidden" : "On another Space")
             }
             if let display {
                 Text(display)

@@ -116,11 +116,14 @@ import SwiftUI
             context.hotkeys.declare(
                 HotkeyDescriptor(id: action.hotkeyID, title: action.title, feature: .windows,
                                  defaultCombo: action.defaultCombo)
-            ) { [weak self] in self?.snap(action) }
+            ) { [weak self] in self?.snapHotkey(action) }
         }
         context.hotkeys.declare(
             HotkeyDescriptor(id: Self.restoreID, title: "Restore Window", feature: .windows, defaultCombo: nil)
-        ) { [weak self] in self?.run(.restore) }
+        ) { [weak self] in
+            guard let self, !self.switcher.isOpen else { return }
+            self.run(.restore)
+        }
         // Ships unbound (design spec 0: thirteen default keys); a command-bar command too.
         context.hotkeys.declare(
             HotkeyDescriptor(id: Self.pickerID, title: "Arrange Window", feature: .windows, defaultCombo: nil)
@@ -173,6 +176,26 @@ import SwiftUI
     @discardableResult
     func snap(_ action: SnapAction) -> SnapOutcome? { run(.snap(action)) }
 
+    /// A snap hotkey fired. While the window switcher is open the snap keys are suspended: they
+    /// share ⌃⌥ with the switcher, and snapping a window behind the open list is never meant.
+    /// The key still belongs to the switcher, so it is handed on: arrows move the selection,
+    /// ⌃⌥↩ switches and ⌃⌥C types a "c" into the filter.
+    func snapHotkey(_ action: SnapAction) {
+        guard switcher.isOpen else {
+            snap(action)
+            return
+        }
+        switch action {
+        case .leftHalf: _ = switcher.handle(.left)
+        case .rightHalf: _ = switcher.handle(.right)
+        case .topHalf: _ = switcher.handle(.up)
+        case .bottomHalf: _ = switcher.handle(.down)
+        case .maximize: _ = switcher.handle(.commit)
+        case .center: _ = switcher.handle(.text("c"))
+        default: break
+        }
+    }
+
     /// A hotkey or a command: needs Accessibility, beeps and logs on a refusal, posts the activity.
     @discardableResult
     func run(_ command: WindowCommand, pid: pid_t? = nil) -> SnapOutcome? {
@@ -180,6 +203,7 @@ import SwiftUI
         let outcome = execute(command, pid: pid)
         if case .refused(let reason) = outcome {
             beep()
+            showRefusal(reason)
             context.log.info("window \(command.title) refused: \(reason)", category: "windows")
         }
         return outcome
@@ -212,6 +236,15 @@ import SwiftUI
             title: command.title, subtitle: "\(width) x \(height) pt"))
     }
 
+    static let refusalNoticeID = "windows.refused"
+    static let accessibilityNoticeID = "windows.needsAccessibility"
+
+    /// Says why a window could not be placed, in a plain sentence (replaces an earlier one).
+    private func showRefusal(_ reason: SnapRefusal) {
+        context.notices.show(Notice(id: Self.refusalNoticeID, title: "Window not moved", message: reason.message,
+                                    symbol: "macwindow"))
+    }
+
     func switcherPressed(forward: Bool) {
         guard running, ensureAccessibility() else { return }
         if !switcher.hotkeyPressed(forward: forward) { beep() }
@@ -223,10 +256,20 @@ import SwiftUI
     private func ensureAccessibility() -> Bool {
         if accessibilityGranted { return true }
         guard !accessibilityPrompted else {
+            // The first press explained itself; a later one only beeps, so a held key never
+            // buries the screen in notices.
             beep()
             return false
         }
         accessibilityPrompted = true
+        let permissions = context.permissions
+        context.notices.show(Notice(
+            id: Self.accessibilityNoticeID, title: "Windows needs Accessibility",
+            message: "qalm needs Accessibility to move windows.",
+            symbol: "hand.raised",
+            actions: [Notice.Action(id: "open", title: "Open Settings", role: .primary) {
+                permissions.openSystemSettings(for: .accessibility)
+            }]))
         context.navigator.openOnboarding(at: .accessibility)
         return false
     }
@@ -250,7 +293,7 @@ import SwiftUI
             perform: { [weak self] command, pid in self?.run(command, pid: pid) },
             revert: { [weak self] window, frame in self?.revertWindow(window, to: frame) },
             layoutNames: { store.layouts.map(\.name) },
-            applyLayout: { [weak self] name in self?.applyLayout(named: name) },
+            applyLayout: { [weak self] name in self?.applyLayoutFromPicker(name) ?? [] },
             captureLayout: { applier.capture(name: "") },
             saveLayout: { store.save($0) },
             suggestedLayoutName: { store.suggestedName() },
@@ -289,8 +332,21 @@ import SwiftUI
     /// Applies a saved layout. Returns nil when it does not exist.
     @discardableResult
     func applyLayoutNow(named name: String) -> LayoutApplyResult? {
+        applyLayoutRecording(named: name)?.result
+    }
+
+    /// The picker's number keys: the layout is applied and every moved window is returned so Esc
+    /// can put all of them back.
+    private func applyLayoutFromPicker(_ name: String) -> [(window: any SnappableWindow, from: CGRect)] {
+        guard running, let applied = applyLayoutRecording(named: name) else { return [] }
+        if applied.result.moved == 0 { beep() }
+        return applied.windows
+    }
+
+    private func applyLayoutRecording(named name: String)
+        -> (result: LayoutApplyResult, windows: [(window: any SnappableWindow, from: CGRect)])? {
         guard let layout = layoutStore.layout(named: name) else { return nil }
-        let (result, moves) = layoutApplier.applyRecordingMoves(layout)
+        let (result, moves, windows) = layoutApplier.applyRecordingMoves(layout)
         context.activities.post(Activity(
             id: Self.layoutActivityID, kind: .windowSnap, lifetime: .transient(seconds: Self.activitySeconds),
             glyph: ActivityGlyph(symbol: "rectangle.3.group", tint: .accent),
@@ -299,7 +355,7 @@ import SwiftUI
         if context.settings.get(.windowsSnapGhost), !moves.isEmpty {
             ghost.showMany(moves)
         }
-        return result
+        return (result, windows)
     }
 
     /// Mini screens of a layout, apps not running dimmed.
@@ -345,7 +401,7 @@ import SwiftUI
 
     func applyLayoutVerb(name: String) -> VerbOutcome {
         guard running else { return .failed("Windows is off") }
-        guard accessibilityGranted else { return .failed("Accessibility permission is needed to move windows") }
+        guard accessibilityGranted else { return .failed("qalm needs Accessibility to move windows. Allow it in System Settings > Privacy & Security > Accessibility.") }
         guard let result = applyLayoutNow(named: name) else { return .failed("No window layout named \(name)") }
         return .done("Moved \(result.moved) \(result.moved == 1 ? "window" : "windows")"
                      + (result.skipped == 0 ? "" : ", skipped \(result.skipped)"))
@@ -353,7 +409,7 @@ import SwiftUI
 
     func snapVerb(choice: String) -> VerbOutcome {
         guard running else { return .failed("Windows is off") }
-        guard accessibilityGranted else { return .failed("Accessibility permission is needed to move windows") }
+        guard accessibilityGranted else { return .failed("qalm needs Accessibility to move windows. Allow it in System Settings > Privacy & Security > Accessibility.") }
         let command: WindowCommand
         if choice == "restore" {
             command = .restore
@@ -366,7 +422,7 @@ import SwiftUI
         case .placed(let frame, _):
             return .done("\(command.title): \(Int(frame.width.rounded())) x \(Int(frame.height.rounded())) pt")
         case .refused(let reason):
-            return .failed("Could not place the window: \(reason)")
+            return .failed(reason.message)
         }
     }
 }
