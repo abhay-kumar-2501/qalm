@@ -3,6 +3,9 @@ import SwiftUI
 
 /// Attributed strings for inline Markdown and tinted code, cached by their source text so a
 /// streaming flush renders only the block that changed (spec 3.4, 3.9).
+///
+/// Only settled text is stored: the still-streaming tail changes on every 50 ms flush, so caching
+/// it would leave one dead entry per flush. The cache is emptied when the chat panel closes.
 @MainActor final class MarkdownRenderCache {
     static let shared = MarkdownRenderCache()
     /// Entries kept per cache before it is cleared (a long conversation stays bounded).
@@ -11,9 +14,19 @@ import SwiftUI
     private var inline: [String: AttributedString] = [:]
     private var code: [String: AttributedString] = [:]
 
+    /// Entries currently held (inline + code).
+    var count: Int { inline.count + code.count }
+
+    /// Drops every entry (the chat panel closed).
+    func removeAll() {
+        inline.removeAll()
+        code.removeAll()
+    }
+
     /// Inline Markdown (emphasis, links, inline code) with whitespace kept. Inline code gets the
-    /// monospaced font on a quaternary run; links take the accent colour.
-    func inline(_ text: String) -> AttributedString {
+    /// monospaced font on a quaternary run; links take the accent colour. `settled` false (the
+    /// streaming tail) renders without storing the result.
+    func inline(_ text: String, settled: Bool = true) -> AttributedString {
         if let hit = inline[text] { return hit }
         var value = (try? AttributedString(
             markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
@@ -26,17 +39,20 @@ import SwiftUI
                 value[run.range].foregroundColor = .accentColor
             }
         }
+        guard settled else { return value }
         if inline.count >= Self.capacity { inline.removeAll(keepingCapacity: true) }
         inline[text] = value
         return value
     }
 
     /// Code with light token tinting for the languages `CodeTint` knows; plain otherwise.
-    /// `tint` false (an open block still streaming) skips the scanner.
+    /// `tint` false (an open block still streaming) skips the scanner and the cache: plain text
+    /// is cheap to build and the open block changes on every flush.
     func code(_ text: String, language: String?, tint: Bool) -> AttributedString {
-        let key = (tint ? "1" : "0") + (language ?? "") + "\u{0}" + text
+        guard tint else { return AttributedString(text) }
+        let key = (language ?? "") + "\u{0}" + text
         if let hit = code[key] { return hit }
-        let value = Self.tinted(text, language: tint ? CodeTint.language(for: language) : nil)
+        let value = Self.tinted(text, language: CodeTint.language(for: language))
         if code.count >= Self.capacity { code.removeAll(keepingCapacity: true) }
         code[key] = value
         return value
@@ -121,7 +137,8 @@ struct MarkdownBlockView: View {
         case .list:
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(block.items.enumerated()), id: \.offset) { offset, item in
-                    ListItemRow(item: item, text: cache.inline(item.text),
+                    ListItemRow(item: item,
+                                text: cache.inline(item.text, settled: !(showsDot && offset == block.items.count - 1)),
                                 showsDot: showsDot && offset == block.items.count - 1)
                 }
             }
@@ -139,7 +156,7 @@ struct MarkdownBlockView: View {
     }
 
     private func inlineText(_ text: String) -> Text {
-        let base = Text(cache.inline(text))
+        let base = Text(cache.inline(text, settled: !showsDot))
         return showsDot ? base + StreamingDot.text : base
     }
 

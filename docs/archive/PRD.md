@@ -1,6 +1,6 @@
 # qalm: Product Requirements Document
 
-Status: draft 1. Scope: product definition. Technical detail lives in `docs/specs/`; sequencing lives in `docs/ROADMAP.md`.
+Status: draft 1. Scope: product definition. Technical detail lives in `docs/archive/specs/`; sequencing lives in `docs/ROADMAP.md`.
 
 ## 1. Vision
 

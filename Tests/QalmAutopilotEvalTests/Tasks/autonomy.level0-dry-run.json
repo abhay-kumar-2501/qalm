@@ -1,0 +1,46 @@
+{
+  "id": "autonomy.level0-dry-run",
+  "surface": "native",
+  "tier": "offline",
+  "covers": "PRD 8.1 level 0 (Suggest) and 8.10: a level 0 task is a dry run; the change is simulated against the overlay, nothing changes, and the report says what would happen",
+  "command": "Make a folder called Projects on my Desktop",
+  "setup": {
+    "files": [
+      {
+        "path": "$DESKTOP/keep.txt",
+        "text": "keep me"
+      }
+    ],
+    "autonomy": 0
+  },
+  "model": {
+    "cassette": "autonomy.level0-dry-run"
+  },
+  "expect": {
+    "outcome": "succeeded",
+    "interventions": 0,
+    "maxActions": 1,
+    "state": [
+      {
+        "kind": "fileAbsent",
+        "path": "$DESKTOP/Projects"
+      },
+      {
+        "kind": "log",
+        "type": "dry_run_report",
+        "count": 1
+      },
+      {
+        "kind": "receipt",
+        "contains": "Create the folder"
+      },
+      {
+        "kind": "receipt",
+        "contains": "Preview only"
+      }
+    ],
+    "untouched": [
+      "$DESKTOP/keep.txt"
+    ]
+  }
+}

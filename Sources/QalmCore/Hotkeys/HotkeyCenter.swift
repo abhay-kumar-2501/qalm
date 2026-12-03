@@ -101,8 +101,7 @@ public extension SettingKey where Value == [String: [String]] {
             // Hotkey IDs are global. A second feature reusing another feature's ID would
             // silently take over its handler, so the first declaration wins and this is logged.
             guard existing.descriptor.feature == descriptor.feature else {
-                log.error("Hotkey ID \(descriptor.id.rawValue) is already declared by \(existing.descriptor.feature.rawValue); "
-                          + "ignoring the declaration from \(descriptor.feature.rawValue)", category: "hotkeys")
+                log.error("Hotkey ID \(public: descriptor.id.rawValue) is already declared by \(public: existing.descriptor.feature.rawValue); ignoring the declaration from \(public: descriptor.feature.rawValue)", category: "hotkeys")
                 return
             }
             existing.descriptor = descriptor
@@ -142,7 +141,7 @@ public extension SettingKey where Value == [String: [String]] {
         guard let entry = entries[id] else { return .unbound }
         if let combo {
             if let conflict = validate(combo, for: id) {
-                log.info("Refused \(combo.displayString) for \(id.rawValue): \(conflict.message)", category: "hotkeys")
+                log.info("Refused \(combo.displayString) for \(public: id.rawValue): \(conflict.message)", category: "hotkeys")
                 return .conflict(combo, conflict)
             }
         }
@@ -241,7 +240,7 @@ public extension SettingKey where Value == [String: [String]] {
             entries[id] = entry
             if changed {
                 if case .conflict(let combo, let conflict) = newState {
-                    log.error("Hotkey \(id.rawValue) \(combo.displayString): \(conflict.message)", category: "hotkeys")
+                    log.error("Hotkey \(public: id.rawValue) \(combo.displayString): \(conflict.message)", category: "hotkeys")
                 }
                 stateObservers.all.forEach { $0(id, newState) }
             }

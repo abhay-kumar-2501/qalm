@@ -2,19 +2,22 @@
 
 [![CI](https://github.com/abhay-kumar-2501/qalm/actions/workflows/ci.yml/badge.svg)](https://github.com/abhay-kumar-2501/qalm/actions/workflows/ci.yml)
 
-qalm is a macOS menu bar app that adds four things to your Mac: a command bar, Claude, keyboard window snapping with a window switcher, and clipboard history. It adds to macOS and replaces nothing: it changes no system setting, and ⌘Tab, ⌘Space, Mission Control and macOS window tiling work as before. Each feature has its own switch.
+qalm is a macOS menu bar app where you press one key and tell your Mac what you need; it finds it, answers it, or does it in the background, and shows you what it did. See [`docs/PRODUCT.md`](docs/PRODUCT.md) for the product brief: the three bars, the everyday jobs and the standing rules.
 
-Requires macOS 15 or later on Apple silicon. Swift 6.2 with the Command Line Tools is enough to build it; Xcode is not needed.
+This is an early build, made for developers for now. Today it ships a command bar, Claude chat and actions on selected text, clipboard history, window snapping and a window switcher, plus early background tasks (Autopilot) with a small set of native tools. It also includes an instruments suite (telemetry, sensors, readout). It adds to macOS and replaces nothing: it changes no system setting, and ⌘Tab, ⌘Space, Mission Control and macOS window tiling work as before. Each feature has its own switch.
+
+Requires macOS 26 or later on Apple silicon (the package manifest still declares macOS 15 and is due to be raised). Swift 6.2 with the Command Line Tools is enough to build it; Xcode is not needed.
 
 ## Install
 
 ```sh
-scripts/build-app.sh            # builds and signs build/qalm.app
-scripts/build-app.sh --install  # also copies it to /Applications (quits a running copy first)
+scripts/make-signing-identity.sh  # once: creates the local "qalm Local Signing" identity (optional)
+scripts/build-app.sh              # builds and signs build/qalm.app
+scripts/build-app.sh --install    # also copies it to /Applications (quits a running copy first)
 open build/qalm.app
 ```
 
-The app is signed ad hoc by default. With ad-hoc signing, every rebuild looks like a new app to macOS, so it asks again for Accessibility and Screen Recording and the Keychain asks again for the API key. If you rebuild often, create a self-signed code-signing certificate once in Keychain Access and build with `QALM_SIGN_IDENTITY="Your Certificate Name" scripts/build-app.sh`; grants then survive rebuilds.
+The app is always signed with the hardened runtime and the entitlements in `scripts/qalm.entitlements`. `scripts/build-app.sh` signs with the "qalm Local Signing" identity when your keychain has it, and ad hoc otherwise. With ad-hoc signing, every rebuild looks like a new app to macOS, so it asks again for Accessibility, Screen Recording and Automation, and the Keychain asks again for the API key. Run `scripts/make-signing-identity.sh` once to keep permissions across rebuilds (macOS may ask for your login password). To sign with another identity, such as a Developer ID, set `QALM_SIGN_IDENTITY="Identity Name"`.
 
 On first launch an onboarding window explains the permissions, offers to save an API key and lists your shortcuts. Every step can be skipped, and you can reopen it from Settings > General > Show Setup Guide.
 
@@ -26,18 +29,18 @@ All of them can be changed in Settings > Shortcuts. qalm refuses a combination m
 
 | Shortcut | Action |
 |---|---|
-| ⌃⌥⌘Space | Command bar |
-| ⌃⌥⌘C | Claude chat |
-| ⌃⌥⌘A | Claude actions on selected text |
-| ⌃⌥⌘V | Clipboard history |
+| ⌃⌥Space | Command bar |
+| ⌃⌥V | Clipboard history |
+| ⌃⌥A | Claude: actions on selected text, or chat when nothing is selected |
 | ⌃⌥Tab / ⌃⌥⇧Tab | Window switcher, forward and backward |
-| ⌃⌥← → ↑ ↓ | Snap to left, right, top, bottom half (repeat to cycle 1/2, 2/3, 1/3) |
-| ⌃⌥U I J K | Snap to the four quarters |
-| ⌃⌥D F G | Snap to first, centre, last third |
+| ⌃⌥← → ↑ ↓ | Snap to left, right, top, bottom half (left and right cycle 1/2, 2/3, 1/3 on repeat) |
 | ⌃⌥Return | Maximize to the visible frame |
 | ⌃⌥C | Centre the window |
+| ⌃⌥P | Autopilot task panel |
+| ⌃⌥D | Telemetry dashboard |
+| ⌃⌥S | Trackpad scale |
 
-The full list, including moving a window to another display, is in Settings > Shortcuts. If a terminal or Emacs-style editor needs ⌃⌥ keys for itself, add it to the excluded apps list in the same tab; qalm releases all its shortcuts while that app is in front.
+Other actions (quarters, thirds, moving a window to another display, text from screen, colour picker, snippets, Claude chat on its own, and more) have no default key. Run them from the command bar or bind them in Settings > Shortcuts. If a terminal or Emacs-style editor needs ⌃⌥ keys for itself, add it to the excluded apps list in the same tab; qalm releases all its shortcuts while that app is in front.
 
 A shortcut that cannot be registered is shown in the menu bar menu ("Shortcut conflicts") and in Settings. qalm never picks a substitute by itself.
 

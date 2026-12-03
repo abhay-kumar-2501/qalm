@@ -58,6 +58,7 @@ enum ToolCatalog {
             FilesCopyTool(),
             FilesZipTool(services: files),
             FilesTrashTool(services: files),
+            FilesWriteTextTool(),
             AppsOpenTool(workspace: deps.workspace),
             DocumentsOpenTool(workspace: deps.workspace),
             URLsOpenTool(workspace: deps.workspace),
@@ -66,6 +67,8 @@ enum ToolCatalog {
             MailFindTool(apps: deps.appleEvents),
             MailCreateDraftTool(apps: deps.appleEvents, options: deps.mailDrafts),
             MailCreateReplyDraftTool(apps: deps.appleEvents, options: deps.mailDrafts),
+            MailReadThreadTool(apps: deps.appleEvents),
+            MailSendTool(apps: deps.appleEvents),
             MessagesCreateDraftTool(workspace: deps.workspace),
             NotesCreateTool(apps: deps.appleEvents),
             SafariTabsTool(apps: deps.appleEvents),
@@ -90,9 +93,12 @@ enum ToolCatalog {
 
 extension ToolCatalog {
     /// The post-condition evaluators for EventKit and Mail.
+    /// The contacts as the engine's trusted store (PRD 8.5).
+    static func trustedDirectory(_ deps: ToolDependencies) -> any TrustedDirectory { ContactsDirectory(contacts: deps.contacts) }
+
     static func evaluators(_ deps: ToolDependencies) -> [any PostconditionEvaluating] {
         [EventKitPostconditions(calendar: deps.calendar, reminders: deps.reminders),
-         MailDraftPostconditions(apps: deps.appleEvents)]
+         MailDraftPostconditions(apps: deps.appleEvents), MailSentPostconditions(apps: deps.appleEvents)]
     }
 }
 
@@ -129,6 +135,7 @@ extension ToolCatalog {
         }
         // Post-condition kinds only this target can read (r3, PRD 6.1).
         for evaluator in ToolCatalog.evaluators(deps) { context.autopilotTools.registerEvaluator(evaluator) }
+        context.autopilotTools.registerTrustedDirectory(ToolCatalog.trustedDirectory(deps))
     }
 
     public func stop() {

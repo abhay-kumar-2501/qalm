@@ -75,9 +75,9 @@ struct FakeSecrets: SecretStoring {
     static let expectedOrder = [
         "calendar_find", "calendar_create_event", "reminders_find", "reminders_create_list", "reminders_create",
         "files_list", "files_search", "files_stat", "files_read_text",
-        "files_make_folder", "files_move", "files_rename", "files_copy", "files_zip", "files_trash",
+        "files_make_folder", "files_move", "files_rename", "files_copy", "files_zip", "files_trash", "files_write_text",
         "apps_open", "documents_open", "urls_open", "finder_selection", "frontmost_document",
-        "mail_find", "mail_create_draft", "mail_create_reply_draft", "messages_create_draft", "notes_create",
+        "mail_find", "mail_create_draft", "mail_create_reply_draft", "mail_read_thread", "mail_send", "messages_create_draft", "notes_create",
         "safari_tabs", "safari_tab_text", "music_play_playlist", "music_pause",
         "verbs_list", "verb_run", "shortcuts_run", "contacts_find", "places_resolve", "places_remember",
     ]
@@ -129,6 +129,7 @@ struct FakeSecrets: SecretStoring {
             "apps_open": .localReversible, "documents_open": .localReversible, "urls_open": .localReversible,
             "finder_selection": .read, "frontmost_document": .read,
             "mail_find": .read, "mail_create_draft": .localReversible, "mail_create_reply_draft": .localReversible,
+            "mail_read_thread": .read, "mail_send": .outward, "files_write_text": .localReversible,
             "messages_create_draft": .localReversible, "notes_create": .localReversible,
             "safari_tabs": .read, "safari_tab_text": .read,
             "music_play_playlist": .localReversible, "music_pause": .localReversible,
@@ -139,10 +140,11 @@ struct FakeSecrets: SecretStoring {
         #expect(Set(expected.keys) == Set(h.tools.map(\.name)))
     }
 
-    @Test func noToolIsBlockedOrSendsAnything() {
+    @Test func noToolIsBlockedAndOnlyMailSendSends() {
         for tool in h.tools {
             #expect(tool.effect != .blocked)
-            #expect(!tool.name.contains("send") && !tool.name.contains("post") && !tool.name.contains("submit"))
+            #expect(!tool.name.contains("post") && !tool.name.contains("submit"))
+            if tool.name.contains("send") { #expect(tool.name == "mail_send" && tool.effect == .outward) }
         }
     }
 

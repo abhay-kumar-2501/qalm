@@ -379,7 +379,8 @@ private final class LookupReminders: RemindersStoring {
     }
 
     @Test func theCatalogueToolsWithoutAPostconditionKeepTheDefaults() {
-        let withConditions: Set<String> = ["calendar_create_event", "reminders_create", "mail_create_draft", "files_zip", "files_trash"]
+        let withConditions: Set<String> = ["calendar_create_event", "reminders_create", "mail_create_draft", "files_zip", "files_trash",
+                                           "files_write_text", "mail_send"]
         for tool in h.tools where !withConditions.contains(tool.name) {
             #expect(tool.postcondition(input: [:], output: AutopilotToolOutput(content: "{}", evidence: ["id": "x", "path": "/x"])) == nil,
                     "\(tool.name)")
@@ -396,15 +397,16 @@ private final class LookupReminders: RemindersStoring {
         #expect(context.autopilotTools.evaluators.isEmpty)
         feature.start()
         let kinds = context.autopilotTools.evaluators.map(\.kinds)
-        #expect(kinds.count == 2)
+        #expect(kinds.count == 3)
         let all = kinds.reduce(into: Set<String>()) { $0.formUnion($1) }
-        #expect(all == ["eventExists", "reminderExists", "mailDraftExists"])
+        #expect(all == ["eventExists", "reminderExists", "mailDraftExists", "mailInSent"])
+        #expect(context.autopilotTools.trustedDirectory != nil)
         #expect(context.autopilotTools.evaluators.contains { $0.kinds.contains("eventExists") })
         #expect(context.autopilotTools.evaluators.contains { $0.kinds.contains("reminderExists") })
         #expect(context.autopilotTools.evaluators.contains { $0.kinds.contains("mailDraftExists") })
         // Starting twice replaces rather than duplicates.
         feature.start()
-        #expect(context.autopilotTools.evaluators.count == 2)
+        #expect(context.autopilotTools.evaluators.count == 3)
     }
 
     @Test func theRegisteredEvaluatorsReadTheFakeStores() async throws {
