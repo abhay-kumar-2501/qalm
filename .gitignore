@@ -3,3 +3,21 @@ build/
 .DS_Store
 .swiftpm/
 .claude/
+
+# Secrets and signing material
+.env
+.env.*
+!.env.example
+*.p12
+*.cer
+*.pem
+*.key
+*.mobileprovision
+*.provisionprofile
+*.xcconfig.local
+*.keychain
+*.keychain-db
+
+# qalm-eval --record output
+cassettes-recorded/
+.build/cassettes/

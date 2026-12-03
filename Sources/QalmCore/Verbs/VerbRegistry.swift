@@ -34,8 +34,7 @@ import Foundation
     public func register(_ verb: Verb) {
         if let existing = verbs[verb.id] {
             guard existing.feature == verb.feature else {
-                log.error("Verb \(verb.id) is already registered by \(existing.feature.rawValue); "
-                          + "ignoring the registration from \(verb.feature.rawValue)", category: "verbs")
+                log.error("Verb \(public: verb.id) is already registered by \(public: existing.feature.rawValue); ignoring the registration from \(public: verb.feature.rawValue)", category: "verbs")
                 return
             }
         } else {

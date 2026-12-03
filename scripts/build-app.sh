@@ -11,6 +11,8 @@
 #                        every rebuild has a new identity, so macOS drops the TCC grants (Accessibility,
 #                        Screen Recording, Automation...) and Keychain "Always Allow" on each rebuild.
 #   QALM_VERSION         CFBundleShortVersionString, default 0.1.0
+#   QALM_SWIFT_FLAGS     extra flags for `swift build`; default "-Xswiftc -warnings-as-errors". CI's build step
+#                        passes the same flags, so this step reuses its release build instead of redoing it.
 #   QALM_BUILD           CFBundleVersion, default the git commit count (or 1)
 set -eu
 
@@ -30,14 +32,20 @@ VERSION="${QALM_VERSION:-0.1.0}"
 BUILD="${QALM_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 
 echo "Building release binary (arm64)..."
-swift build -c release --arch arm64
-BIN="$(swift build -c release --arch arm64 --show-bin-path)/qalm"
+# Same flags as the CI build step (.github/workflows/ci.yml): any difference rebuilds every module.
+FLAGS="${QALM_SWIFT_FLAGS--Xswiftc -warnings-as-errors}"
+# shellcheck disable=SC2086
+swift build -c release --arch arm64 $FLAGS
+# shellcheck disable=SC2086
+BIN="$(swift build -c release --arch arm64 $FLAGS --show-bin-path)/qalm"
 [ -x "$BIN" ] || { echo "Build product not found: $BIN" >&2; exit 1; }
 
 echo "Assembling $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/qalm"
+# Drop local symbols before signing (31.5 MB -> 13.7 MB); signing after keeps the signature valid.
+strip -x "$APP/Contents/MacOS/qalm"
 [ -f "$ROOT/assets/AppIcon.icns" ] || { echo "Missing assets/AppIcon.icns (run scripts/make-icon.sh)" >&2; exit 1; }
 cp "$ROOT/assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
