@@ -7,6 +7,13 @@ import Testing
 @Suite struct NetworkStoreWatcherLifecycleTests {
     private final class Sentinel: Sendable {}
 
+    /// SystemConfiguration frees the store and callback box on its own queue shortly after `stop`.
+    private func waitUntilFreed(_ isFreed: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(1)
+        while !isFreed(), Date() < deadline { usleep(5_000) }
+        return isFreed()
+    }
+
     @Test func createAndReleaseWithoutStartingIsSafe() {
         var watcher: NetworkStoreWatcher? = NetworkStoreWatcher(keys: ["State:/Network/Global/IPv4"])
         #expect(watcher?.isRunning == false)
@@ -33,7 +40,8 @@ import Testing
             watcher.start { _ = sentinel }
         }
         watcher.stop()
-        #expect(weakSentinel == nil)
+        #expect(!watcher.isRunning)
+        #expect(waitUntilFreed { weakSentinel == nil })
     }
 
     @Test func releasingARunningWatcherRemovesItsRegistration() {
@@ -48,7 +56,7 @@ import Testing
             #expect(watcher.isRunning)
         }
         #expect(weakWatcher == nil)
-        #expect(weakSentinel == nil)  // the store, and with it the callback box, is gone
+        #expect(waitUntilFreed { weakSentinel == nil })  // the store, and with it the callback box, is gone
     }
 
     @Test func restartReplacesTheOldHandler() {
@@ -60,7 +68,7 @@ import Testing
             watcher.start { _ = s }
         }
         watcher.start {}
-        #expect(first == nil)
+        #expect(waitUntilFreed { first == nil })
         watcher.stop()
     }
 }

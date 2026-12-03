@@ -202,7 +202,9 @@ private func text(_ chars: [CChar]) -> String {
 ///
 /// The callback context is a box the store itself retains (`retain`/`release` in the context), so a
 /// callback can never reach a freed box, even if this watcher is released while the store is still
-/// registered. `deinit` stops the watcher, which detaches the store from its queue and drops it.
+/// registered. `deinit` stops the watcher, which detaches the store from its queue and drops OUR
+/// reference to it; SystemConfiguration frees the store and box a moment later on its own queue.
+/// Callers must serialise `start`/`stop` (the probes call them from one place).
 final class NetworkStoreWatcher: @unchecked Sendable {
     private final class Box { let handler: @Sendable () -> Void; init(_ h: @escaping @Sendable () -> Void) { handler = h } }
 
@@ -210,6 +212,7 @@ final class NetworkStoreWatcher: @unchecked Sendable {
     private let patterns: [String]
     private let queue = DispatchQueue(label: "qalm.network.store", qos: .utility)
     private let lock = NSLock()
+    private static let queueKey = DispatchSpecificKey<Void>()
     private var store: SCDynamicStore?
 
     /// True between a successful `start` and `stop`. Internal for tests.
@@ -218,6 +221,7 @@ final class NetworkStoreWatcher: @unchecked Sendable {
     init(keys: [String], patterns: [String] = []) {
         self.keys = keys
         self.patterns = patterns
+        queue.setSpecific(key: Self.queueKey, value: ())
     }
 
     deinit { stop() }
@@ -249,6 +253,7 @@ final class NetworkStoreWatcher: @unchecked Sendable {
         lock.unlock()
         guard let store else { return }
         SCDynamicStoreSetDispatchQueue(store, nil)
-        queue.sync {}  // drain a callback that may be running
+        // Drain a callback that may be running, unless we ARE that callback (a deinit during it).
+        if DispatchQueue.getSpecific(key: Self.queueKey) == nil { queue.sync {} }
     }
 }

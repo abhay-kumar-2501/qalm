@@ -70,7 +70,7 @@ import Carbon
 
     /// Removes every hotkey and the event handler, then releases the handler's context.
     /// Safe to call repeatedly; the next `register` installs a fresh handler.
-    public func teardown() {
+    func teardown() {
         for ref in refs.values { UnregisterEventHotKey(ref) }
         refs.removeAll()
         if let handlerRef { RemoveEventHandler(handlerRef) }

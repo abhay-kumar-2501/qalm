@@ -128,15 +128,19 @@ final class PowerSourcesProbe: SensorProbe, @unchecked Sendable {
 
     func stopEvents() {
         if let rls = runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), rls, .commonModes)
+            CFRunLoopSourceInvalidate(rls)  // thread-safe; no new callback after this
             runLoopSource = nil
         }
         if let observer = lowPowerObserver {
             NotificationCenter.default.removeObserver(observer)
             lowPowerObserver = nil
         }
-        emitBox?.release()
-        emitBox = nil
+        // The callback runs on the main run loop and may be mid-flight, so release the box on main,
+        // after it has returned (same pattern as PowerSourceNotification).
+        if let box = emitBox {
+            emitBox = nil
+            if Thread.isMainThread { box.release() } else { DispatchQueue.main.async { box.release() } }
+        }
     }
 
     // MARK: Reads
