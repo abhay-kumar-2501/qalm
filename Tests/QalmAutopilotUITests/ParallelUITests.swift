@@ -11,12 +11,23 @@ import Testing
     var fields: [String] { posts.flatMap { [$0.notice.text(count: $0.count).title, $0.notice.text(count: $0.count).body, $0.notice.rawValue] } }
 }
 
+/// A clock the test drives: `wake` records the request and waits until `fire()`.
+@MainActor final class FakeWake {
+    private(set) var requested: [Duration] = []
+    private var waiting: [CheckedContinuation<Void, Error>] = []
+    func sleep(_ d: Duration) async throws {
+        requested.append(d)
+        try await withCheckedThrowingContinuation { waiting.append($0) }
+    }
+    func fire() async { waiting.forEach { $0.resume() }; waiting = []; for _ in 0..<5 { await Task.yield() } }
+}
+
 @MainActor @Suite struct ParallelIslandTests {
     final class Presence { var idle: TimeInterval? }
     final class Calls { var stopAll = 0, pauseAll = 0, resumeAll = 0, panels = 0 }
 
     private func make(islandOn: Bool = true, panelOpen: Bool = false, idle: TimeInterval? = nil,
-                      idleProvider: (() -> TimeInterval?)? = nil) -> (AutopilotSurfaces, RecordingActivities, RecordingNotifier, Calls, [TaskID]) {
+                      idleProvider: (() -> TimeInterval?)? = nil, wake: FakeWake? = nil) -> (AutopilotSurfaces, RecordingActivities, RecordingNotifier, Calls, [TaskID]) {
         let activities = RecordingActivities(), notifier = RecordingNotifier(), calls = Calls()
         let surfaces = AutopilotSurfaces(
             activities: activities,
@@ -24,7 +35,8 @@ import Testing
             handlers: .init(pauseOrResume: { _ in }, stop: { _ in }, answer: { _, _ in }, approvePlan: { _ in }, undo: { _ in }, open: { _ in },
                             stopAll: { calls.stopAll += 1 }, pauseAll: { calls.pauseAll += 1 }, resumeAll: { calls.resumeAll += 1 }),
             skipPlanCard: { false }, showDoneCard: { true }, taskPanelIsOpen: { panelOpen }, appName: { $0 },
-            notifier: notifier, islandIsOn: { islandOn }, idleSeconds: idleProvider ?? { idle })
+            notifier: notifier, islandIsOn: { islandOn }, idleSeconds: idleProvider ?? { idle },
+            wake: { d in if let wake { try await wake.sleep(d) } else { try await Task.sleep(for: .seconds(86_400)) } })
         return (surfaces, activities, notifier, calls, (0..<4).map { _ in TaskID() })
     }
 
@@ -186,7 +198,7 @@ import Testing
     @Test func theHeatNoticeReArmsEvenIfTheHoldClearedWhileTheUserWasPresent() {
         let present = ParallelIslandTests.Presence()
         let (surfaces, _, notifier, _, ids) = make(islandOn: true, idleProvider: { present.idle })
-        var critical = Snap.task(.waiting(.thermal), id: ids[0]); critical.holdDetail = "Mac is too hot"
+        var critical = Snap.task(.waiting(.critical), id: ids[0]); critical.holdDetail = "Mac is too hot"
         present.idle = 300
         surfaces.sync([critical])
         #expect(notifier.posts.count == 1)
@@ -195,6 +207,41 @@ import Testing
         present.idle = 300                                 // away again; it gets hot again
         surfaces.sync([critical])
         #expect(notifier.posts.count == 2)
+    }
+
+    @Test func aQuestionAskedWhilePresentIsNotifiedOnceWhenTheUserGoesIdle() {
+        let present = ParallelIslandTests.Presence()
+        let (surfaces, _, notifier, _, ids) = make(islandOn: true, idleProvider: { present.idle })
+        let asking = [Snap.task(.awaitingUser(.question), id: ids[0], pending: AutopilotPendingRequest(reason: .question, prompt: "x"))]
+        present.idle = 5
+        surfaces.sync(asking)
+        #expect(notifier.posts.isEmpty)
+        present.idle = 300
+        surfaces.sync(asking); surfaces.sync(asking)
+        #expect(notifier.posts.map(\.notice) == [.needsYou])
+    }
+
+    @Test func aQuestionAskedWhilePresentWakesOnceWhenTheClockPassesIdle() async {
+        let present = ParallelIslandTests.Presence(), clock = FakeWake()
+        let (surfaces, _, notifier, _, ids) = make(islandOn: true, idleProvider: { present.idle }, wake: clock)
+        surfaces.sync([Snap.task(.running, id: ids[0])])
+        await Task.yield()
+        #expect(clock.requested.isEmpty)                    // no question, no timer
+        present.idle = 5
+        surfaces.sync([Snap.task(.awaitingUser(.question), id: ids[0], pending: AutopilotPendingRequest(reason: .question, prompt: "x"))])
+        await Task.yield()
+        #expect(clock.requested == [.seconds(115)] && notifier.posts.isEmpty)
+        present.idle = 120                                  // nothing else publishes
+        await clock.fire()
+        #expect(notifier.posts.map(\.notice) == [.needsYou])
+        await clock.fire()
+        #expect(notifier.posts.count == 1 && clock.requested.count == 1)
+    }
+
+    @Test func resumeAllAlsoShowsWhenTheRestAreHeld() {
+        let (surfaces, activities, _, _, ids) = make()
+        surfaces.sync([Snap.task(.paused, id: ids[0]), Snap.task(.waiting(.resourceBusy), id: ids[1])])
+        #expect(activities.activity("autopilot.running")?.actions[0].title == "Resume all")
     }
 
     @Test func awayMeansTheIslandIsOffOrTheUserHasBeenIdle() {
@@ -211,14 +258,14 @@ import Testing
         var serious = Snap.task(.waiting(.thermal), id: ids[0]); serious.holdDetail = "Mac is hot"
         surfaces.sync([serious])
         #expect(notifier.posts.isEmpty)
-        var critical = Snap.task(.waiting(.thermal), id: ids[0]); critical.holdDetail = "Mac is too hot"
+        var critical = Snap.task(.waiting(.critical), id: ids[0]); critical.holdDetail = "Mac is too hot"
         #expect(AutopilotText.stateWords(critical) == "Paused: Mac is too hot")
         let hot = [critical, Snap.task(.running, id: ids[1])]
         surfaces.sync(hot); surfaces.sync(hot)
         #expect(notifier.posts.map(\.notice) == [.paused])
         #expect(notifier.posts[0].notice.text(count: 1) == ("Tasks paused", "Your Mac is too hot or low on memory. They'll continue when it recovers."))
         surfaces.sync([Snap.task(.running, id: ids[0])])
-        var memory = Snap.task(.waiting(.thermal), id: ids[0]); memory.holdDetail = "memory is very low"
+        var memory = Snap.task(.waiting(.critical), id: ids[0]); memory.holdDetail = "memory is very low"
         surfaces.sync([memory])
         #expect(notifier.posts.count == 2)
     }

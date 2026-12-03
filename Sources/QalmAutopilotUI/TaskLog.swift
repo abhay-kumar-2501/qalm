@@ -120,7 +120,7 @@ public enum AutopilotText {
         guard case .waiting(let hold) = task.state else { return stateTitle(task.state) }
         switch hold {
         case .resourceBusy: return task.holdDetail.map { $0 == "a free slot" ? "Waiting its turn" : "Waiting for \($0)" } ?? "Waiting its turn"
-        case .battery, .thermal: return "Paused: \(task.holdDetail ?? holdTitle(hold))"
+        case .battery, .thermal, .critical: return "Paused: \(task.holdDetail ?? holdTitle(hold))"
         case .courtesy:
             guard let app = task.holdDetail ?? task.app.map({ appName($0) }) else { return "Waiting until you're done" }
             return "Waiting until you leave \(app)"

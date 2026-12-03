@@ -25,6 +25,12 @@ import QalmCore
     private let idleSeconds: () -> TimeInterval?
     /// The Mac was held for heat or memory and the user was told; cleared when the hold ends.
     private var heldTold = false
+    /// One one-shot, only while a question waits and the user is present; no timer otherwise.
+    private let wake: @Sendable (Duration) async throws -> Void
+    private var wakeTask: Task<Void, Never>?
+    private var latest: [AutopilotTaskSnapshot] = []
+    /// Requests already notified, so one is never notified twice.
+    private var toldRequests: Set<String> = []
 
     /// FIFO by first appearance (request IDs, plan-ready task IDs): the head stays until answered or stopped.
     private var requestQueue: [String] = []
@@ -41,7 +47,8 @@ import QalmCore
     init(activities: any ActivityPosting, actions: Actions, handlers: AutopilotIslandContent.Handlers,
          skipPlanCard: @escaping () -> Bool, showDoneCard: @escaping () -> Bool, taskPanelIsOpen: @escaping () -> Bool,
          appName: @escaping (String) -> String, notifier: (any AutopilotNotifying)? = nil, islandIsOn: @escaping () -> Bool = { true },
-         idleSeconds: @escaping () -> TimeInterval? = { nil }) {
+         idleSeconds: @escaping () -> TimeInterval? = { nil },
+         wake: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.activities = activities
         self.actions = actions
         self.handlers = handlers
@@ -52,6 +59,7 @@ import QalmCore
         self.notifier = notifier
         self.islandIsOn = islandIsOn
         self.idleSeconds = idleSeconds
+        self.wake = wake
     }
 
     func didSubmit(_ id: TaskID) { submitted.insert(id) }
@@ -64,13 +72,14 @@ import QalmCore
 
     func sync(_ tasks: [AutopilotTaskSnapshot]) {
         let before = requestQueue
+        latest = tasks
         Self.fifo(&requestQueue, tasks.compactMap { if case .awaitingUser = $0.state { $0.pending?.id } else { nil } })
         Self.fifo(&planQueue, tasks.filter { $0.state == .awaitingStart && $0.plan != nil }.map(\.id.rawValue))
         syncIsland(tasks)
         syncSheets(tasks)
         syncDone(tasks)
         if !before.isEmpty && requestQueue.isEmpty { notifier?.clear([.needsYou]) }
-        notify(tasks, newRequests: requestQueue.contains { !before.contains($0) })
+        notify(tasks)
         lastStates = Dictionary(tasks.map { ($0.id, $0.state) }, uniquingKeysWith: { _, last in last })
         let ids = Set(tasks.map(\.id))
         autoApproved.formIntersection(ids)
@@ -79,6 +88,8 @@ import QalmCore
 
     /// Ends every post and hides every sheet (the feature is stopping).
     func clear() {
+        wakeTask?.cancel()
+        wakeTask = nil
         for id in posted { activities.end(id: id) }
         posted = []
         actions.hidePlanCard()
@@ -101,21 +112,46 @@ import QalmCore
 
     // MARK: Notifications (only with the Island off and the panel closed)
 
-    private func notify(_ tasks: [AutopilotTaskSnapshot], newRequests: Bool) {
-        // Only the critical holds; serious heat or memory warnings just slow tasks down. Tracked on every sync so it re-arms.
-        let hot = tasks.contains { task in task.state == .waiting(.thermal) && ["Mac is too hot", "memory is very low"].contains { $0 == task.holdDetail } }
+    private func notify(_ tasks: [AutopilotTaskSnapshot]) {
+        // Only the critical holds; serious heat or memory warnings stay `.thermal` and just slow tasks down. Tracked on every sync so it re-arms.
+        let hot = tasks.contains { $0.state == .waiting(.critical) }
+        toldRequests.formIntersection(requestQueue)
         let wasTold = heldTold
         heldTold = hot
         // Away: the Island is off, or the user has not touched the Mac for two minutes (idle, or locked).
-        guard let notifier, !islandIsOn() || (idleSeconds() ?? 0) >= 120, !taskPanelIsOpen() else { return }
+        let idle = idleSeconds()
+        guard let notifier, !islandIsOn() || (idle ?? 0) >= 120, !taskPanelIsOpen() else {
+            // Present with a question nobody was told about: look again when the user would count as idle.
+            let waiting = notifier != nil && islandIsOn() && !taskPanelIsOpen() && !toldRequests.isSuperset(of: requestQueue)
+            rearm(waiting ? idle.map { max(1, 120 - $0) } : nil)
+            return
+        }
+        rearm(nil)
         if hot && !wasTold { notifier.post(.paused, count: 1) }
-        if newRequests { notifier.post(.needsYou, count: requestQueue.count) }
+        // Once per request, whenever the user is first away with it open: a question asked while they were
+        // present is notified when they go idle, with no timer (read on each sync).
+        if !toldRequests.isSuperset(of: requestQueue) {
+            notifier.post(.needsYou, count: requestQueue.count)
+            toldRequests.formUnion(requestQueue)
+        }
         let finished = tasks.filter {
             guard case .done(let outcome) = $0.state, outcome != .stopped else { return false }
             return lastStates[$0.id].map { !$0.isFinished } ?? false
         }.count
         undelivered += finished
         if finished > 0 { notifier.post(.finished, count: undelivered) }
+    }
+
+    private func rearm(_ seconds: TimeInterval?) {
+        wakeTask?.cancel()
+        wakeTask = nil
+        guard let seconds else { return }
+        wakeTask = Task { [weak self, wake] in
+            do { try await wake(.seconds(seconds)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.wakeTask = nil
+            self.notify(self.latest)
+        }
     }
 
     // MARK: Island

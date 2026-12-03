@@ -180,7 +180,8 @@ public enum AutopilotIslandContent {
             parts.append(held.count == 1 ? "1 \(AutopilotText.stateWords(one).prefix(1).lowercased() + AutopilotText.stateWords(one).dropFirst())" : "\(held.count) waiting")
         }
         let placed = live.filter { $0.state != .queued }
-        let allPaused = !placed.isEmpty && placed.allSatisfy { $0.state == .paused }
+        // Resume all when nothing is moving: every placed task is paused or held, and one is paused.
+        let allPaused = placed.contains { $0.state == .paused } && placed.allSatisfy { $0.state == .paused || isHeld($0) }
         let steps = front.plan?.steps.count ?? 0
         let progress = front.currentStep.map { min(1, Double(max(0, $0 - 1)) / Double(max(1, steps))) }
         let id = front.id
