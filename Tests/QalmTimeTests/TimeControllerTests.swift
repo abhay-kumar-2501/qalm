@@ -136,6 +136,14 @@ import Testing
         #expect(h.sound.played == [TimeController.fallbackSound])
     }
 
+    @Test func severalTimersFinishingTogetherPlayOneSound() throws {
+        let h = TimeHarness()
+        _ = h.controller.startTimer(name: "a", seconds: 60)
+        _ = h.controller.startTimer(name: "b", seconds: 60)
+        h.advanceAndFire(60)
+        #expect(h.sound.played == ["Glass"])
+    }
+
     @Test func deliverableNotificationsShowNoExtraNotice() throws {
         let h = TimeHarness(listening: false)
         _ = h.controller.startTimer(name: "tea", seconds: 60)

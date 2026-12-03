@@ -218,26 +218,41 @@ enum SystemResult: Equatable, Sendable {
 @MainActor final class AppleScriptRunner: ScriptRunning {
     init() {}
 
-    /// One serial background queue: NSAppleScript is never used by two threads at once, and the
-    /// main thread stays free while Finder or System Events answer.
-    private static let queue = DispatchQueue(label: "qalm.control.applescript", qos: .userInitiated)
-
+    /// Scripts run in `/usr/bin/osascript` as a child process and are awaited without blocking:
+    /// `NSAppleScript` is not thread-safe off the main thread (Apple), and on the main thread an
+    /// Automation consent dialog or a slow Finder froze the whole app. As qalm's child, the
+    /// process is attributed to qalm for Automation consent (the responsible process).
     func run(_ source: String) async -> ScriptOutcome {
         await withCheckedContinuation { continuation in
-            Self.queue.async { continuation.resume(returning: Self.execute(source)) }
+            Self.launch(source) { continuation.resume(returning: $0) }
         }
     }
 
-    nonisolated private static func execute(_ source: String) -> ScriptOutcome {
-        guard let script = NSAppleScript(source: source) else { return .failed("The script could not be created.") }
-        var error: NSDictionary?
-        let descriptor = script.executeAndReturnError(&error)
-        if let error {
-            let number = (error[NSAppleScript.errorNumber] as? Int) ?? 0
-            if number == -1743 { return .notPermitted }
-            return .failed((error[NSAppleScript.errorMessage] as? String) ?? "Apple event failed (\(number)).")
+    nonisolated private static func launch(_ source: String, completion: @escaping @Sendable (ScriptOutcome) -> Void) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", source]
+        let out = Pipe(), err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        process.terminationHandler = { finished in
+            let stdout = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            let stderr = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            completion(outcome(status: finished.terminationStatus, stdout: stdout, stderr: stderr))
         }
-        return .ok(descriptor.stringValue ?? "")
+        do {
+            try process.run()
+        } catch {
+            completion(.failed("The script could not be started."))
+        }
+    }
+
+    /// Maps osascript's result: -1743 is "not allowed to send Apple events" (Automation denied).
+    nonisolated static func outcome(status: Int32, stdout: String, stderr: String) -> ScriptOutcome {
+        if status == 0 { return .ok(stdout.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        if stderr.contains("(-1743)") { return .notPermitted }
+        let message = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .failed(message.isEmpty ? "The script failed (code \(status))." : message)
     }
 }
 

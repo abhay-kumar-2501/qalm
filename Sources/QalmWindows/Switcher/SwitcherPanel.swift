@@ -175,9 +175,11 @@ import SwiftUI
         default: break
         }
         // The switcher opens with ⌃⌥ held: typing must work with them still down, so ⌃ and ⌥ do
-        // not block text (only ⌘ does) and the key's own letter is read, not the ⌥ glyph.
+        // not block text (only ⌘ does). ⌃ turns a key into a control character, so then the key's
+        // own letter is read; otherwise `characters` is used, so what ⌥ really types on a
+        // non-US layout (⌥7 is | on a German keyboard) arrives as typed.
         guard !flags.contains(.command),
-              let chars = flags.isDisjoint(with: [.control, .option]) ? event.characters : event.charactersIgnoringModifiers,
+              let chars = flags.contains(.control) ? event.charactersIgnoringModifiers : event.characters,
               !chars.isEmpty,
               chars.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) && $0.value < 0xF700 })
         else { return nil }

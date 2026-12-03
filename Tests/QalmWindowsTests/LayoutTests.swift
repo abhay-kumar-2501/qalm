@@ -223,11 +223,35 @@ private let externalOnly = [Layouts.externalRight]
         #expect(only.current == rect(0, 37, 735, 849))
     }
 
-    @Test func captureRecordsTitleAndWindowNumber() {
-        enumerator.add("com.a", rect(0, 37, 735, 849), title: "Doc", number: 7)
+    @Test func captureSavesATitleOnlyWhenTheAppHasSeveralWindows() {
+        enumerator.add("com.solo", rect(0, 37, 735, 849), title: "Private doc", number: 7)
+        enumerator.add("com.a", order: 0, rect(0, 37, 735, 849), title: "One", number: 8)
+        enumerator.add("com.a", order: 1, rect(735, 37, 735, 849), title: "Two", number: 9)
         let saved = applier().capture(name: "X")
-        #expect(saved.windows.first?.title == "Doc")
-        #expect(saved.windows.first?.windowNumber == 7)
+        #expect(saved.windows.first { $0.bundleID == "com.solo" }?.title == nil)
+        #expect(saved.windows.first { $0.bundleID == "com.solo" }?.windowNumber == 7)
+        #expect(saved.windows.filter { $0.bundleID == "com.a" }.map(\.title) == ["One", "Two"])
+    }
+
+    @Test func aWindowNumberAloneIsNotTrustedAfterARebootReusedIt() {
+        // Number 11 now belongs to "B", but the entry saved 11 for "A": A is found by title.
+        let b = enumerator.add("com.a", order: 0, rect(300, 300, 400, 300), title: "B", number: 11)
+        let a = enumerator.add("com.a", order: 1, rect(320, 320, 400, 300), title: "A", number: 50)
+        applier().apply(layout([titled("com.a", order: 0, title: "A", number: 11, x: 0)]))
+        #expect(a.current == rect(0, 37, 735, 849))
+        #expect(b.current == rect(300, 300, 400, 300))
+    }
+
+    @Test func aSureMatchIsNotStolenByAnEarlierEntrysGuess() {
+        // Entry 0 has no number or title (order fallback would take window 0); entry 1 matches
+        // window 0 exactly by number and title, so it wins it in the first pass.
+        let w0 = enumerator.add("com.a", order: 0, rect(300, 300, 400, 300), title: "A", number: 21)
+        let w1 = enumerator.add("com.a", order: 1, rect(320, 320, 400, 300), title: "Z", number: 22)
+        var guess = entry("com.a", order: 0, LayoutFrame(x: 0, y: 0, width: 0.5, height: 1))
+        guess.title = nil
+        applier().apply(layout([guess, titled("com.a", order: 1, title: "A", number: 21, x: 0.5)]))
+        #expect(w0.current == rect(735, 37, 735, 849))
+        #expect(w1.current == rect(0, 37, 735, 849))
     }
 
     @Test func applyRecordingMovesReturnsEveryMovedWindowWithItsOldFrame() {

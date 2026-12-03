@@ -101,18 +101,24 @@ struct AudioDevice: Equatable, Sendable, Identifiable {
         self.gainStore = gainStore
     }
 
-    /// Launch recovery: if a previous run muted the mic by gain and never restored it (crash,
-    /// force quit), put the saved gain back, but only while the gain is still 0, so a level the
-    /// user set since is left alone.
+    /// True while a saved gain record waits for its device (unplugged since the crash).
+    var hasPendingGainRecovery: Bool { gainStore.load() != nil && micMutedByQalm == nil }
+
+    /// Recovery after a crash: qalm muted a mic by gain and never put the level back. If that mic
+    /// is still at gain 0, qalm takes the mute over again (`micMutedByQalm`, badge and Unmute work,
+    /// and the old level returns on unmute or quit), so nothing changes silently mid-call. If the
+    /// user has set a level since, the record is dropped. A device that is not attached keeps its
+    /// record; call again when one appears.
     func recoverMicGain() {
-        guard let saved = gainStore.load() else { return }
-        guard let device = audio.devices().first(where: { $0.uid == saved.uid && $0.hasInput }) else {
-            return          // unplugged: keep the record for when it returns
+        guard micMutedByQalm == nil, let saved = gainStore.load() else { return }
+        guard let device = audio.devices().first(where: { $0.uid == saved.uid && $0.hasInput }) else { return }
+        guard let now = audio.volume(of: device.id, .input), now < 0.01 else {
+            gainStore.clear()
+            return
         }
-        if let now = audio.volume(of: device.id, .input), now < 0.01 {
-            _ = audio.setVolume(saved.gain, of: device.id, .input)
-        }
-        gainStore.clear()
+        micMutedByQalm = .gain(device: device.id, previous: saved.gain)
+        postMicActivity()
+        onChange?()
     }
 
     // MARK: Devices
@@ -261,10 +267,12 @@ struct AudioDevice: Equatable, Sendable, Identifiable {
     /// Undoes qalm's own mic mute (feature switched off, quit). Leaves a mute made elsewhere.
     func restoreMic() {
         guard micMutedByQalm != nil else { return }
-        _ = unmuteMic()
-        // Even if the device vanished, never leave the badge lit for a mute we no longer track.
+        let restored: Bool
+        if case .done = unmuteMic() { restored = true } else { restored = false }
+        // Even if the device vanished, never leave the badge lit for a mute we no longer track;
+        // but keep the saved gain unless it was put back, so the next launch can try again.
         micMutedByQalm = nil
-        gainStore.clear()
+        if restored { gainStore.clear() }
         activities.end(id: Self.micActivityID)
     }
 

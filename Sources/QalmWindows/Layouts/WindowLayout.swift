@@ -149,27 +149,51 @@ struct LayoutWindowInfo: Equatable, Sendable {
     var windowNumber: Int? = nil
 }
 
-/// Which live window a saved layout entry means. Pure.
+/// Which live window each saved layout entry means. Pure.
 enum LayoutMatcher {
-    /// The index in `live` of the window for `entry`, never one already in `claimed`. Order of
-    /// preference: the same window number; the same title (the nearest to `savedFrame` among
-    /// equals); the same position among the app's windows. nil when the app has no such window.
-    static func match(_ entry: LayoutWindow, savedFrame: (LayoutWindow) -> CGRect?, in live: [LayoutWindowInfo],
-                      claimed: Set<Int>) -> Int? {
-        let candidates = live.indices.filter { live[$0].bundleID == entry.bundleID && !claimed.contains($0) }
-        if let number = entry.windowNumber,
-           let hit = candidates.first(where: { live[$0].windowNumber == number }) {
-            return hit
+    /// For every entry, the index in `live` of its window (nil when the app has none), no window
+    /// used twice. All entries are matched in a pass before the next, looser pass starts, so a
+    /// sure match is never taken by an earlier entry's guess:
+    /// 1. the same window number and the same title (an empty title on either side counts as the
+    ///    same: numbers reset after a reboot, so a number alone is not trusted);
+    /// 2. the same title (the nearest to the entry's saved frame among equals);
+    /// 3. the same position among the app's windows, a last resort.
+    static func assign(_ entries: [LayoutWindow], savedFrame: (LayoutWindow) -> CGRect?,
+                       in live: [LayoutWindowInfo]) -> [Int?] {
+        var result = [Int?](repeating: nil, count: entries.count)
+        var claimed = Set<Int>()
+        func free(_ entry: LayoutWindow) -> [Int] {
+            live.indices.filter { live[$0].bundleID == entry.bundleID && !claimed.contains($0) }
         }
-        if let title = entry.title, !title.isEmpty {
-            let sameTitle = candidates.filter { live[$0].title == title }
-            if sameTitle.count == 1 { return sameTitle[0] }
-            if sameTitle.count > 1 {
-                guard let saved = savedFrame(entry) else { return sameTitle[0] }
-                return sameTitle.min { distance(live[$0].frame, saved) < distance(live[$1].frame, saved) }
+        func take(_ index: Int, for entryIndex: Int) {
+            result[entryIndex] = index
+            claimed.insert(index)
+        }
+        func titlesAgree(_ entry: LayoutWindow, _ window: LayoutWindowInfo) -> Bool {
+            let saved = entry.title ?? ""
+            return saved.isEmpty || window.title.isEmpty || saved == window.title
+        }
+        for (i, entry) in entries.enumerated() {
+            guard let number = entry.windowNumber else { continue }
+            if let hit = free(entry).first(where: { live[$0].windowNumber == number && titlesAgree(entry, live[$0]) }) {
+                take(hit, for: i)
             }
         }
-        return candidates.first { live[$0].order == entry.order }
+        for (i, entry) in entries.enumerated() where result[i] == nil {
+            guard let title = entry.title, !title.isEmpty else { continue }
+            let same = free(entry).filter { live[$0].title == title }
+            guard !same.isEmpty else { continue }
+            if same.count == 1 || savedFrame(entry) == nil {
+                take(same[0], for: i)
+            } else if let saved = savedFrame(entry),
+                      let best = same.min(by: { distance(live[$0].frame, saved) < distance(live[$1].frame, saved) }) {
+                take(best, for: i)
+            }
+        }
+        for (i, entry) in entries.enumerated() where result[i] == nil {
+            if let hit = free(entry).first(where: { live[$0].order == entry.order }) { take(hit, for: i) }
+        }
+        return result
     }
 
     /// Where the entry's frame lands on the display it names (for comparing against live frames).
@@ -196,13 +220,16 @@ enum LayoutCapture {
     static func capture(name: String, windows: [LayoutWindowInfo], screens: [AXScreen], now: Date = Date()) -> WindowLayout {
         let roles = LayoutMath.roles(for: screens)
         var entries: [LayoutWindow] = []
+        let counts = Dictionary(grouping: windows.filter { $0.isOnScreen && !$0.isMinimized }, by: \.bundleID).mapValues(\.count)
         for window in windows where window.isOnScreen && !window.isMinimized {
             guard let frame = window.frame, let index = ScreenGeometry.screenIndex(for: frame, in: screens) else {
                 continue
             }
             entries.append(LayoutWindow(bundleID: window.bundleID, order: window.order, display: roles[index],
                                         frame: LayoutMath.fractions(of: frame, in: screens[index].visibleFrame),
-                                        title: window.title.isEmpty ? nil : window.title,
+                                        // A title can be private (a document name): it is saved only where it is needed, to tell
+                                        // an app's several windows apart.
+                                        title: (counts[window.bundleID] ?? 0) > 1 && !window.title.isEmpty ? window.title : nil,
                                         windowNumber: window.windowNumber))
         }
         return WindowLayout(name: name, signature: LayoutMath.signature(screens), windows: entries, savedAt: now)
@@ -247,24 +274,23 @@ struct LayoutApplyResult: Equatable, Sendable {
         -> (result: LayoutApplyResult, moves: [WindowMove], windows: [(window: any SnappableWindow, from: CGRect)]) {
         var moves: [WindowMove] = []
         var touched: [(window: any SnappableWindow, from: CGRect)] = []
-        var claimed = Set<Int>()
         var result = LayoutApplyResult()
         let axScreens = currentScreens()
         let roles = LayoutMath.roles(for: axScreens)
         result.arrangementChanged = LayoutMath.signature(axScreens) != layout.signature
         let live = enumerator.enumerateForLayout()
         let infos = live.map(\.info)
-        for entry in layout.windows {
+        let assigned = LayoutMatcher.assign(layout.windows, savedFrame: { e in
+            LayoutMatcher.screenIndexFrame(e, roles: roles, screens: axScreens)
+        }, in: infos)
+        for (entryIndex, entry) in layout.windows.enumerated() {
             guard let screenIndex = LayoutMath.screenIndex(for: entry.display, roles: roles),
-                  let matched = LayoutMatcher.match(entry, savedFrame: { e in
-                      LayoutMatcher.screenIndexFrame(e, roles: roles, screens: axScreens)
-                  }, in: infos, claimed: claimed),
+                  let matched = assigned[entryIndex],
                   let current = live[matched].window.frame()
             else {
                 result.skipped += 1
                 continue
             }
-            claimed.insert(matched)
             let window = live[matched].window
             let visible = axScreens[screenIndex].visibleFrame
             let target = LayoutMath.frame(entry.frame, in: visible)

@@ -134,6 +134,7 @@ enum ScheduleAccess: Equatable {
     func reconcile(missed: Bool = false, refetchCalendar: Bool = false) {
         guard isRunning else { return }
         let t = now()
+        soundedThisPass = false
         var changed = false
         let due = book.popDue(at: t)
         if !due.isEmpty {
@@ -174,7 +175,7 @@ enum ScheduleAccess: Equatable {
         wake?.cancel()
         wake = nil
         guard isRunning, let at = nextWake(t) else { return }
-        wake = deps.scheduler.schedule(after: max(0, at.timeIntervalSince(t))) { [weak self] in
+        wake = deps.scheduler.schedule(after: max(0, at.timeIntervalSince(t)), tolerance: .precise) { [weak self] in
             self?.tick()
         }
     }
@@ -394,7 +395,12 @@ enum ScheduleAccess: Equatable {
     /// Played by the fallback when the user chose "None": the notice alone is easy to miss.
     static let fallbackSound = "Glass"
 
+    /// Timers (and a Pomodoro phase) that finish together share one sound.
+    private var soundedThisPass = false
+
     private func playSound() {
+        guard !soundedThisPass else { return }
+        soundedThisPass = true
         let name = context.settings.get(.timeSound)
         if !name.isEmpty { deps.sound.play(named: name) }
     }

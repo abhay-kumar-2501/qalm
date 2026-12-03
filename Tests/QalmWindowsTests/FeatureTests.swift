@@ -104,7 +104,8 @@ import Testing
         #expect(harness.navigator.onboardingRequests == [.accessibility])
         #expect(harness.navigator.settingsRequests.isEmpty)
         #expect(harness.confirm.requests.isEmpty)
-        #expect(beeps.count == 2)                       // later presses beep instead of prompting again
+        #expect(beeps.count == 1)                       // press 2 shows the notice, press 3 only beeps
+        #expect(harness.notices.shown.count == 1)
         #expect(window.calls.isEmpty)
         #expect(presenter.showCount == 0)
     }
@@ -133,6 +134,27 @@ import Testing
         #expect(window.calls.isEmpty)
         #expect(window.current == before)
         #expect(beeps.count == 0)
+    }
+
+    @Test func reboundHotkeysForwardByTheirKey() {
+        let feature = makeFeature()
+        feature.start()
+        harness.hotkeys.states["windows.topLeft"] = .active(KeyCombo(keyCode: KeyCode.j, modifiers: [.control, .option]))
+        harness.hotkeys.fire("windows.switcher")
+        harness.hotkeys.fire("windows.topLeft")
+        #expect(presenter.lastModel?.session?.filter == "j")
+        #expect(window.calls.isEmpty)
+    }
+
+    @Test func refusalNoticesLeaveByThemselves() async throws {
+        let feature = makeFeature()
+        feature.noticeSleep = { _ in }
+        feature.start()
+        window.isFullScreen = true
+        harness.hotkeys.fire("windows.leftHalf")
+        for _ in 0..<10 { await Task.yield() }
+        #expect(harness.notices.shown.count == 1)
+        #expect(harness.notices.dismissed.contains("windows.refused"))
     }
 
     @Test func centerHotkeyTypesACInTheSwitcherFilter() {
@@ -189,6 +211,8 @@ import Testing
         let feature = makeFeature()
         feature.start()
         harness.hotkeys.fire("windows.leftHalf")
+        #expect(harness.notices.shown.isEmpty)          // the first press opens onboarding only
+        #expect(harness.navigator.onboardingRequests == [.accessibility])
         harness.hotkeys.fire("windows.leftHalf")
         harness.hotkeys.fire("windows.leftHalf")
         #expect(harness.notices.shown.count == 1)

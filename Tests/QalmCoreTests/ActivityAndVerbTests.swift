@@ -271,12 +271,23 @@ import Testing
 }
 
 @MainActor struct OneShotToleranceTests {
-    @Test func toleranceIsTenPercentButNeverMoreThanHalfASecond() {
-        #expect(RunLoopScheduler.tolerance(for: 0) == 0.05)
-        #expect(RunLoopScheduler.tolerance(for: 3) == 0.3)
-        #expect(RunLoopScheduler.tolerance(for: 60) == 0.5)
+    @Test func preciseToleranceIsCappedAtHalfASecond() {
+        #expect(RunLoopScheduler.tolerance(for: 0, .precise) == 0.05)
+        #expect(RunLoopScheduler.tolerance(for: 3, .precise) == 0.3)
+        #expect(RunLoopScheduler.tolerance(for: 60, .precise) == 0.5)
         // A 1 h timer used to ring up to 6 minutes late.
-        #expect(RunLoopScheduler.tolerance(for: 3600) == 0.5)
-        #expect(RunLoopScheduler.tolerance(for: 86_400) == RunLoopScheduler.maxTolerance)
+        #expect(RunLoopScheduler.tolerance(for: 3600, .precise) == 0.5)
+        #expect(RunLoopScheduler.tolerance(for: 86_400, .precise) == RunLoopScheduler.maxPreciseTolerance)
+    }
+
+    @Test func relaxedToleranceStaysTenPercent() {
+        #expect(RunLoopScheduler.tolerance(for: 3600, .relaxed) == 360)
+        #expect(RunLoopScheduler.tolerance(for: 1, .relaxed) == 0.1 || RunLoopScheduler.tolerance(for: 1, .relaxed) == 0.05)
+    }
+
+    @Test func schedulersWithoutAToleranceStillFire() {
+        let manual = ManualScheduler()
+        _ = manual.schedule(after: 5, tolerance: .precise) {}
+        #expect(manual.scheduledCount == 1)
     }
 }

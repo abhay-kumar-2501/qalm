@@ -9,8 +9,6 @@ enum ControlPanelKey: Equatable, Sendable {
     case adjust(Int)
     /// Space or Return: toggle or press the focused control.
     case activate
-    /// 1…9: pick the nth output device (0-based).
-    case pickOutput(Int)
     case close
     /// Any letter: close and open the command bar with it (letters only ever search; an action
     /// needs ↩ or Space on a focused row).
@@ -41,7 +39,6 @@ enum ControlPanelKeyMap {
         default: break
         }
         guard input.characters.count == 1, let scalar = input.characters.unicodeScalars.first else { return nil }
-        if !input.shift, let digit = Int(input.characters), (1...9).contains(digit) { return .pickOutput(digit - 1) }
         guard CharacterSet.letters.contains(scalar) else { return nil }
         return .handOff(input.characters)
     }

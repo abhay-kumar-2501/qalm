@@ -41,6 +41,7 @@ import SwiftUI
     private var provider: WindowCommandsProvider?
     private var running = false
     private var accessibilityPrompted = false
+    private var accessibilityNoticed = false
     /// The arrangement captured by "Save window layout…", held until it is named in the bar.
     private(set) var pendingLayout: WindowLayout?
     /// The open picker's controller.
@@ -121,8 +122,12 @@ import SwiftUI
         context.hotkeys.declare(
             HotkeyDescriptor(id: Self.restoreID, title: "Restore Window", feature: .windows, defaultCombo: nil)
         ) { [weak self] in
-            guard let self, !self.switcher.isOpen else { return }
-            self.run(.restore)
+            guard let self else { return }
+            if self.switcher.isOpen {
+                self.forwardToSwitcher(Self.restoreID, fallback: nil)
+            } else {
+                self.run(.restore)
+            }
         }
         // Ships unbound (design spec 0: thirteen default keys); a command-bar command too.
         context.hotkeys.declare(
@@ -146,6 +151,7 @@ import SwiftUI
         closePicker()
         ghost.hide()
         pendingLayout = nil
+        refusalDismissal?.cancel()
         snapper.reset()
     }
 
@@ -178,22 +184,20 @@ import SwiftUI
 
     /// A snap hotkey fired. While the window switcher is open the snap keys are suspended: they
     /// share ⌃⌥ with the switcher, and snapping a window behind the open list is never meant.
-    /// The key still belongs to the switcher, so it is handed on: arrows move the selection,
-    /// ⌃⌥↩ switches and ⌃⌥C types a "c" into the filter.
+    /// The key still belongs to the switcher, so what was actually pressed is handed on (by the
+    /// combo's key, so a rebound key behaves too): arrows move, Return switches, a letter types.
     func snapHotkey(_ action: SnapAction) {
         guard switcher.isOpen else {
             snap(action)
             return
         }
-        switch action {
-        case .leftHalf: _ = switcher.handle(.left)
-        case .rightHalf: _ = switcher.handle(.right)
-        case .topHalf: _ = switcher.handle(.up)
-        case .bottomHalf: _ = switcher.handle(.down)
-        case .maximize: _ = switcher.handle(.commit)
-        case .center: _ = switcher.handle(.text("c"))
-        default: break
-        }
+        forwardToSwitcher(action.hotkeyID, fallback: action.defaultCombo)
+    }
+
+    private func forwardToSwitcher(_ id: HotkeyID, fallback: KeyCombo?) {
+        let combo = context.hotkeys.state(of: id).combo ?? fallback
+        guard let combo, let key = SwitcherKey.forHotkey(combo) else { return }
+        _ = switcher.handle(key)
     }
 
     /// A hotkey or a command: needs Accessibility, beeps and logs on a refusal, posts the activity.
@@ -241,9 +245,23 @@ import SwiftUI
 
     /// Says why a window could not be placed, in a plain sentence (replaces an earlier one).
     private func showRefusal(_ reason: SnapRefusal) {
-        context.notices.show(Notice(id: Self.refusalNoticeID, title: "Window not moved", message: reason.message,
-                                    symbol: "macwindow"))
+        let notices = context.notices
+        notices.show(Notice(id: Self.refusalNoticeID, title: "Window not moved", message: reason.message,
+                            symbol: "macwindow"))
+        // A refusal is a passing remark: it leaves by itself and never lingers on screen.
+        refusalDismissal?.cancel()
+        let sleep = noticeSleep
+        refusalDismissal = Task { @MainActor in
+            try? await sleep(Self.refusalNoticeDuration)
+            guard !Task.isCancelled else { return }
+            notices.dismiss(id: Self.refusalNoticeID)
+        }
     }
+
+    static let refusalNoticeDuration: Duration = .seconds(4)
+    /// How long a refusal notice stays; tests pass one that returns at once.
+    var noticeSleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    private var refusalDismissal: Task<Void, Never>?
 
     func switcherPressed(forward: Bool) {
         guard running, ensureAccessibility() else { return }
@@ -256,20 +274,25 @@ import SwiftUI
     private func ensureAccessibility() -> Bool {
         if accessibilityGranted { return true }
         guard !accessibilityPrompted else {
-            // The first press explained itself; a later one only beeps, so a held key never
-            // buries the screen in notices.
-            beep()
+            // The first press opened onboarding. The second says it in a notice with a button
+            // (once, never together with onboarding); later ones only beep, so a held key never
+            // buries the screen.
+            if !accessibilityNoticed {
+                accessibilityNoticed = true
+                let permissions = context.permissions
+                context.notices.show(Notice(
+                    id: Self.accessibilityNoticeID, title: "Windows needs Accessibility",
+                    message: "qalm needs Accessibility to move windows.",
+                    symbol: "hand.raised",
+                    actions: [Notice.Action(id: "open", title: "Open Settings", role: .primary) {
+                        permissions.openSystemSettings(for: .accessibility)
+                    }]))
+            } else {
+                beep()
+            }
             return false
         }
         accessibilityPrompted = true
-        let permissions = context.permissions
-        context.notices.show(Notice(
-            id: Self.accessibilityNoticeID, title: "Windows needs Accessibility",
-            message: "qalm needs Accessibility to move windows.",
-            symbol: "hand.raised",
-            actions: [Notice.Action(id: "open", title: "Open Settings", role: .primary) {
-                permissions.openSystemSettings(for: .accessibility)
-            }]))
         context.navigator.openOnboarding(at: .accessibility)
         return false
     }
@@ -537,4 +560,25 @@ extension WindowsFeature: WindowCommandPerforming {
     func details() -> [ScreenDetails] { provider.screens.map { _ in ScreenDetails() } }
     func onScreenWindows() -> [CGWindowEntry] { [] }
     func bundlePath(for pid: pid_t) -> String? { nil }
+}
+
+extension SwitcherKey {
+    /// The switcher key for a hotkey that fired while the switcher was open: what the user's
+    /// finger pressed, by key code. nil for keys the switcher has no use for.
+    static func forHotkey(_ combo: KeyCombo) -> SwitcherKey? {
+        switch combo.keyCode {
+        case KeyCode.upArrow: return .up
+        case KeyCode.downArrow: return .down
+        case KeyCode.leftArrow: return .left
+        case KeyCode.rightArrow: return .right
+        case KeyCode.returnKey, 76: return .commit
+        case KeyCode.escape: return .cancel
+        case KeyCode.tab: return .tab(backward: combo.modifiers.contains(.shift))
+        case KeyCode.delete: return .deleteBackward
+        case KeyCode.space: return .text(" ")
+        default:
+            guard let name = KeyCode.name(for: combo.keyCode), name.count == 1 else { return nil }
+            return .text(name.lowercased())
+        }
+    }
 }

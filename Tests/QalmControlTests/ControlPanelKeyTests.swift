@@ -25,11 +25,10 @@ struct ControlPanelKeyMapTests {
         #expect(Self.key(KeyCode.escape, "\u{1b}") == .close)
     }
 
-    @Test func digitsPickOutputs() {
-        #expect(Self.key(18, "1") == .pickOutput(0))
-        #expect(Self.key(25, "9") == .pickOutput(8))
-        #expect(Self.key(29, "0") == nil)
-        #expect(Self.key(18, "!", shift: true) == nil)
+    @Test func digitsSearchAndNeverSwitchAudio() {
+        // A digit must not move the call audio: it is typed into the command bar like a letter.
+        #expect(Self.key(18, "1") == .handOff("1"))
+        #expect(Self.key(25, "9") == .handOff("9"))
     }
 
     @Test func letters() {

@@ -85,6 +85,7 @@ enum ControlPart: String, CaseIterable, Sendable {
     private(set) var isRunning = false
     private var tokens: [ObservationToken] = []
     private var wakeToken: (any NSObjectProtocol)?
+    private var micRecoveryToken: ObservationToken?
     let model = ControlSettingsModel()
     /// The control panel's model and window, built on first open and dropped on `stop()` or
     /// when every part is off.
@@ -134,7 +135,7 @@ enum ControlPart: String, CaseIterable, Sendable {
         tokens.append(context.settings.observe(.controlKeepAwakeDisplay) { [weak self] display in
             self?.applyKeepAwakeDisplay(display)
         })
-        audio.recoverMicGain()
+        recoverMicGain()
         wakeToken = deps.workspaceCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil,
                                                      queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.keepAwake.reevaluate() }
@@ -148,6 +149,8 @@ enum ControlPart: String, CaseIterable, Sendable {
         isRunning = false
         tokens.forEach { $0.cancel() }
         tokens.removeAll()
+        micRecoveryToken?.cancel()
+        micRecoveryToken = nil
         if let wakeToken { deps.workspaceCenter.removeObserver(wakeToken) }
         wakeToken = nil
         context.verbs.unregisterAll(for: .control)
@@ -226,9 +229,9 @@ enum ControlPart: String, CaseIterable, Sendable {
                               report: { [weak self] result in self?.reportKeepAwake(result) },
                               batteryFloor: { settings.get(.controlKeepAwakeBatteryFloor) }),
             AudioProvider(controller: audio, isEnabled: isOn(.audio), sensors: { context.sensors },
-                          report: { [weak self] in self?.notice("control.audio.failed", "Sound", $0) }),
+                          report: { [weak self] in self?.briefNotice("control.audio.failed", "Sound", $0) }),
             DimProvider(controller: dimming, isEnabled: isOn(.dim),
-                        report: { [weak self] in self?.notice("control.dim.failed", "Dimming", $0) }),
+                        report: { [weak self] in self?.briefNotice("control.dim.failed", "Dimming", $0) }),
             ControlPanelProvider(isEnabled: { [weak self] part in self?.isEnabled(part) ?? false },
                                  open: { [weak self] part in self?.showPanel(.centered, part: part) }),
         ]
@@ -311,7 +314,24 @@ enum ControlPart: String, CaseIterable, Sendable {
     /// new flag and the same end time, so the switch takes effect now, not at the next start.
     func applyKeepAwakeDisplay(_ display: Bool) {
         guard isEnabled(.keepAwake), case .on(let current, let until) = keepAwake.state, current != display else { return }
-        reportKeepAwake(keepAwake.start(display: display, until: until))
+        // Toggled in the hold's last second: it is about to end anyway, so there is nothing to say.
+        let result = keepAwake.start(display: display, until: until)
+        if result != .alreadyPast { reportKeepAwake(result) }
+    }
+
+    /// Puts back a mic level left at 0 by a crash. When the mic is not attached yet, waits for an
+    /// input device to appear (an event, no polling) and drops the subscription once done.
+    private func recoverMicGain() {
+        audio.recoverMicGain()
+        guard audio.hasPendingGainRecovery, micRecoveryToken == nil, isEnabled(.audio) else { return }
+        micRecoveryToken = context.sensors.subscribe(["audio.input.device"], demand: .live) { [weak self] _ in
+            guard let self else { return }
+            self.audio.recoverMicGain()
+            if !self.audio.hasPendingGainRecovery {
+                self.micRecoveryToken?.cancel()
+                self.micRecoveryToken = nil
+            }
+        }
     }
 
     func toggleKeepAwake() {
@@ -323,7 +343,7 @@ enum ControlPart: String, CaseIterable, Sendable {
 
     func toggleMic() {
         guard isEnabled(.audio) else { return }
-        if case .failed(let message) = audio.toggleMic() { notice("control.audio.failed", "Microphone", message) }
+        if case .failed(let message) = audio.toggleMic() { briefNotice("control.audio.failed", "Microphone", message) }
     }
 
     func chooseOutput() {
@@ -337,7 +357,7 @@ enum ControlPart: String, CaseIterable, Sendable {
             dimming.off()
         } else if let display = dimming.resolve(nil),
                   case .failed(let message) = dimming.set(dimming.lastLevel, on: display) {
-            notice("control.dim.failed", "Dimming", message)
+            briefNotice("control.dim.failed", "Dimming", message)
         }
     }
 
@@ -483,6 +503,21 @@ enum ControlPart: String, CaseIterable, Sendable {
         case .failed: notice("control.keepAwake.failed", "Keep awake", "macOS refused the power assertion.")
         }
     }
+
+    /// A refusal from a key or a row: shown for a few seconds, then gone on its own.
+    private func briefNotice(_ id: String, _ title: String, _ message: String) {
+        notice(id, title, message)
+        briefTasks[id]?.cancel()
+        let notices = context.notices
+        let sleep = deps.statusSleep
+        briefTasks[id] = Task { @MainActor in
+            try? await sleep(ControlPanelModel.failureDuration)
+            guard !Task.isCancelled else { return }
+            notices.dismiss(id: id)
+        }
+    }
+
+    private var briefTasks: [String: Task<Void, Never>] = [:]
 
     private func notice(_ id: String, _ title: String, _ message: String) {
         context.notices.show(Notice(id: id, title: title, message: message))

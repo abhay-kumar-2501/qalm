@@ -179,29 +179,61 @@ import Testing
         #expect(h.notices.shown.last?.message == "This output can't be muted from qalm")
     }
 
-    @Test func micGainIsRestoredAtNextLaunchAfterACrash() {
+    @Test func micMutedByAGainCrashIsReownedAtNextLaunchNotSilentlyUnmuted() {
         let store = InMemoryMicGainStore()
         let audio = FakeAudio.standard()
         audio.defaults[.input] = 2
         let first = AudioController(audio: audio, activities: RecordingActivities(), gainStore: store)
         _ = first.setMicMuted(true)
-        #expect(audio.state[FakeAudio.key(2, .input)]?.volume == 0)
-        #expect(store.load()?.uid == "usb")
-        // Crash: `first` never restores. A new run recovers.
-        let second = AudioController(audio: audio, activities: RecordingActivities(), gainStore: store)
+        // Crash: `first` never restores. A new run takes the mute over, so the badge and Unmute work.
+        let activities = RecordingActivities()
+        let second = AudioController(audio: audio, activities: activities, gainStore: store)
         second.recoverMicGain()
+        #expect(audio.state[FakeAudio.key(2, .input)]?.volume == 0)         // nothing changed mid-call
+        #expect(second.micMutedByQalm == .gain(device: 2, previous: 0.6))
+        #expect(activities.isLive("control.micMuted"))
+        #expect(second.setMicMuted(false) == .done("Mic unmuted"))
         #expect(audio.state[FakeAudio.key(2, .input)]?.volume == 0.6)
         #expect(store.load() == nil)
     }
 
-    @Test func recoveryLeavesALevelTheUserSetSince() {
+    @Test func recoveryDropsTheRecordWhenTheUserSetALevelSince() {
         let store = InMemoryMicGainStore()
         let audio = FakeAudio.standard()
         store.save(uid: "usb", gain: 0.6)
         audio.state[FakeAudio.key(2, .input)]?.volume = 0.3
-        AudioController(audio: audio, activities: RecordingActivities(), gainStore: store).recoverMicGain()
+        let c = AudioController(audio: audio, activities: RecordingActivities(), gainStore: store)
+        c.recoverMicGain()
         #expect(audio.state[FakeAudio.key(2, .input)]?.volume == 0.3)
+        #expect(c.micMutedByQalm == nil)
         #expect(store.load() == nil)
+    }
+
+    @Test func recordSurvivesAnUnpluggedMicAndRecoversWhenItReturns() {
+        let store = InMemoryMicGainStore()
+        let audio = FakeAudio.standard()
+        let usb = audio.deviceList.remove(at: 1)
+        store.save(uid: "usb", gain: 0.6)
+        audio.state[FakeAudio.key(2, .input)]?.volume = 0
+        let c = AudioController(audio: audio, activities: RecordingActivities(), gainStore: store)
+        c.recoverMicGain()
+        #expect(store.load() != nil)
+        #expect(c.hasPendingGainRecovery)
+        audio.deviceList.append(usb)                 // plugged in during the session
+        c.recoverMicGain()
+        #expect(c.micMutedByQalm == .gain(device: 2, previous: 0.6))
+        #expect(!c.hasPendingGainRecovery)
+    }
+
+    @Test func aFailedRestoreKeepsTheSavedGain() {
+        let store = InMemoryMicGainStore()
+        let audio = FakeAudio.standard()
+        audio.defaults[.input] = 2
+        let c = AudioController(audio: audio, activities: RecordingActivities(), gainStore: store)
+        _ = c.setMicMuted(true)
+        audio.state[FakeAudio.key(2, .input)]?.volumeSettable = false
+        c.restoreMic()
+        #expect(store.load()?.uid == "usb")
     }
 
     @Test func unmuteClearsTheSavedGain() {
