@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import QalmCore
+import QalmRenderKit
 import SwiftUI
 import Testing
 @testable import QalmClipboard
@@ -8,7 +9,10 @@ import Testing
 /// Renders the real history panel over a glass-like backdrop to PNG files for design review
 /// (`QALM_COMMANDBAR_SNAPSHOTS=<dir> scripts/test.sh --filter ClipboardSnapshotRenders`).
 /// Off unless the variable is set; it asserts nothing about pixels. Fake history only.
-@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["QALM_COMMANDBAR_SNAPSHOTS"] != nil))
+/// `scripts/render.sh --baseline` also runs it, writing `baseline/clipboard/clipboard-<name>-<variant>.png`
+/// through the render kit (offscreen `NSHostingView`, so the real list draws).
+@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["QALM_COMMANDBAR_SNAPSHOTS"] != nil
+                           || Render.baselineEnabled))
 struct ClipboardSnapshotRenders {
     typealias F = TimelineFixture
 
@@ -87,8 +91,7 @@ struct ClipboardSnapshotRenders {
     }
 
     func render(_ name: String, select key: String, configure: (ClipboardPanelModel) -> Void = { _ in }) throws {
-        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["QALM_COMMANDBAR_SNAPSHOTS"] ?? ".")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let legacyDir = ProcessInfo.processInfo.environment["QALM_COMMANDBAR_SNAPSHOTS"].map { URL(fileURLWithPath: $0) }
         let fixture = Self.makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let model = ClipboardPanelModel(store: fixture.store, now: { F.now }, calendar: F.calendar)
@@ -101,6 +104,10 @@ struct ClipboardSnapshotRenders {
         }
         configure(model)
         let size = ClipboardPanelView.defaultSize
+        try Render.baseline(ClipboardPanelView(model: model), id: .clipboard, state: name, size: size,
+                            frame: .todayGlass(cornerRadius: NativeMetrics.panelCornerRadius), maxBytes: 1_000_000)
+        guard let dir = legacyDir else { model.tearDown(); return }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let view = ZStack {
             // A flat desktop colour (a gradient's dithering doubles the PNG size).
             Color(red: 0.55, green: 0.60, blue: 0.70)

@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import QalmCore
+import QalmRenderKit
 import SwiftUI
 import Testing
 @testable import QalmClaude
@@ -9,11 +10,25 @@ import Testing
 /// (`QALM_CLAUDE_SNAPSHOTS=<dir> scripts/test.sh --filter ClaudeSnapshotRenders`). Off unless the
 /// variable is set; it asserts nothing about pixels. The window background stands in for the
 /// Liquid Glass the panel draws on screen (glass does not render offscreen).
-@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["QALM_CLAUDE_SNAPSHOTS"] != nil), .serialized)
+/// `scripts/render.sh --baseline` also runs it, writing `baseline/claude/...` and
+/// `baseline/selection/...` through the render kit (both appearances from each light call).
+@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["QALM_CLAUDE_SNAPSHOTS"] != nil
+                           || Render.baselineEnabled), .serialized)
 struct ClaudeSnapshotRenders {
-    var dir: URL { URL(fileURLWithPath: ProcessInfo.processInfo.environment["QALM_CLAUDE_SNAPSHOTS"] ?? ".") }
+    /// Legacy file name to baseline surface and state; names not listed have no baseline.
+    static let baselineStates: [String: (SurfaceID, String)] = [
+        "chat-empty": (.claude, "empty"), "chat-conversation": (.claude, "conversation"),
+        "chat-streaming": (.claude, "streaming"), "chat-key-prompt": (.claude, "no-key"),
+        "chat-cut-off": (.claude, "cut-off"), "usage-popover": (.claude, "usage"),
+        "selection-choosing": (.selection, "choosing"), "selection-changes": (.selection, "changes"),
+    ]
 
     func render<V: View>(_ view: V, size: CGSize, name: String, dark: Bool = false) async throws {
+        if !dark, let (id, state) = Self.baselineStates[name] {
+            try Render.baseline(view, id: id, state: state, size: size, settle: 0.4, maxBytes: 600_000)
+        }
+        guard let path = ProcessInfo.processInfo.environment["QALM_CLAUDE_SNAPSHOTS"] else { return }
+        let dir = URL(fileURLWithPath: path)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let root = view
             .frame(width: size.width, height: size.height)

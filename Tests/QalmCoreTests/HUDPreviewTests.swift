@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import QalmRenderKit
 import SwiftUI
 import Testing
 @testable import QalmCore
@@ -75,17 +76,10 @@ import Testing
         }
     }
 
+    /// Through the render kit's offscreen `NSHostingView` (the toggle and buttons draw for real).
     private func render<V: View>(_ view: V, dark: Bool, name: String, dir: URL, size: CGSize) throws {
-        let framed = view
-            .frame(width: size.width, height: size.height)
-            .background(Color(nsColor: .windowBackgroundColor))
-            .environment(\.colorScheme, dark ? .dark : .light)
-        let renderer = ImageRenderer(content: framed)
-        renderer.scale = 2
-        guard let image = renderer.cgImage else { Issue.record("render failed: \(name)"); return }
-        let rep = NSBitmapImageRep(cgImage: image)
-        let data = try #require(rep.representation(using: .png, properties: [:]))
-        try data.write(to: dir.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
+        try Render.write(view, to: dir.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"), size: size,
+                         variant: dark ? .dark : .light, backdrop: .flat, frame: .window(cornerRadius: 0), margin: 0)
     }
 
     @Test func renderPreviews() throws {

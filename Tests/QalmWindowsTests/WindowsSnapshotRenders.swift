@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import QalmCore
+import QalmRenderKit
 import SwiftUI
 import Testing
 @testable import QalmWindows
@@ -8,8 +9,10 @@ import Testing
 /// Renders the Windows surfaces' real views to PNG files for design review
 /// (`QALM_COMMANDBAR_SNAPSHOTS=<dir> scripts/test.sh --filter WindowsSnapshotRenders`). Off unless
 /// the variable is set; it asserts nothing about pixels. Glass does not render offscreen, so a
-/// soft gradient and a translucent rounded fill stand in for it.
-@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["QALM_COMMANDBAR_SNAPSHOTS"] != nil))
+/// soft gradient and a translucent rounded fill stand in for it. `scripts/render.sh --baseline`
+/// also runs it, writing `baseline/windows/windows-<name>-<variant>.png` through the render kit.
+@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["QALM_COMMANDBAR_SNAPSHOTS"] != nil
+                           || Render.baselineEnabled))
 struct WindowsSnapshotRenders {
     let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["QALM_COMMANDBAR_SNAPSHOTS"] ?? ".")
 
@@ -41,7 +44,17 @@ struct WindowsSnapshotRenders {
         .environment(\.colorScheme, .light)
     }
 
+    /// The legacy file (when its variable is set) and the baseline render (under render.sh --baseline).
+    func emit<Content: View>(_ size: CGSize, _ name: String, scale: CGFloat, window: Bool = false,
+                             @ViewBuilder _ content: () -> Content) throws {
+        try Render.baseline(content(), id: .windows, state: name, size: size,
+                            frame: window ? .window(cornerRadius: 10) : .todayGlass(cornerRadius: 16))
+        guard ProcessInfo.processInfo.environment["QALM_COMMANDBAR_SNAPSHOTS"] != nil else { return }
+        try write(backdrop(size, content), name, scale: scale)
+    }
+
     func write<V: View>(_ view: V, _ name: String, scale: CGFloat = 2) throws {
+        guard ProcessInfo.processInfo.environment["QALM_COMMANDBAR_SNAPSHOTS"] != nil else { return }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let renderer = ImageRenderer(content: view)
         renderer.scale = scale
@@ -77,8 +90,7 @@ struct WindowsSnapshotRenders {
         state.hoverGhost = MiniScreenSpec.unitRect(rect(0, 37, 735, 849), in: rect(0, 0, 1470, 956))
         state.layouts = ["Desk", "Writing", "Review"]
         state.status = "860 × 620 at 140, 120"
-        let view = backdrop(SnapPickerView.size) { SnapPickerView(state: state, staticLayout: true) }
-        try write(view, "picker", scale: 1.75)
+        try emit(SnapPickerView.size, "picker", scale: 1.75) { SnapPickerView(state: state, staticLayout: true) }
     }
 
     func switcherRows() -> [SwitcherRow] {
@@ -108,11 +120,10 @@ struct WindowsSnapshotRenders {
         let rows = model.session!.visible
         let height = SwitcherPanelPresenter.listHeight(rows: rows.count, sections: SwitcherSections.sections(rows).count)
         let size = CGSize(width: SwitcherPanelPresenter.width, height: height)
-        let view = backdrop(size) {
+        try emit(size, "switcher-list", scale: 1.5) {
             SwitcherView(model: model, screens: Layouts.sideBySide, displayNames: ["Built-in", "Studio Display"],
                          icon: { row in icon(Int(row.pid)) }, onClick: { _ in }, staticLayout: true)
         }
-        try write(view, "switcher-list", scale: 1.5)
     }
 
     @Test func renderSwitcherGrid() throws {
@@ -127,11 +138,10 @@ struct WindowsSnapshotRenders {
         let size = CGSize(width: SwitcherGridView.width(count: count),
                           height: SwitcherPanelPresenter.filterHeight + SwitcherGridView.height(count: count)
                               + NativeKitMetrics.actionBarHeight)
-        let view = backdrop(size) {
+        try emit(size, "switcher-grid", scale: 1.25) {
             SwitcherView(model: model, screens: Layouts.sideBySide, displayNames: [],
                          icon: { row in icon(Int(row.pid)) }, onClick: { _ in }, staticLayout: true)
         }
-        try write(view, "switcher-grid", scale: 1.25)
     }
 
     @Test func renderSettingsLayouts() throws {

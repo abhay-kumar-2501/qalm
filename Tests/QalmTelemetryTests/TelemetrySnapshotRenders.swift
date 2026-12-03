@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import QalmCore
+import QalmRenderKit
 import SwiftUI
 import Testing
 @testable import QalmTelemetry
@@ -8,14 +9,19 @@ import Testing
 /// Renders the dashboard and the kit views with plausible fixture data to PNG files for design
 /// review (`QALM_TELEMETRY_SNAPSHOTS=<dir> scripts/test.sh --filter TelemetrySnapshotRenders`).
 /// Off unless the variable is set; it asserts nothing about pixels. Files are drawn at 1x so
-/// each stays small enough to commit.
-@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["QALM_TELEMETRY_SNAPSHOTS"] != nil))
+/// each stays small enough to commit. `scripts/render.sh --baseline` also runs `renderPages`,
+/// writing `baseline/telemetry/telemetry-<page>-<variant>.png` through the render kit at 2x.
+@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["QALM_TELEMETRY_SNAPSHOTS"] != nil
+                           || Render.baselineEnabled))
 struct TelemetrySnapshotRenders {
     var directory: URL {
         URL(fileURLWithPath: ProcessInfo.processInfo.environment["QALM_TELEMETRY_SNAPSHOTS"] ?? ".")
     }
 
+    static var legacy: Bool { ProcessInfo.processInfo.environment["QALM_TELEMETRY_SNAPSHOTS"] != nil }
+
     func write(_ rep: NSBitmapImageRep?, _ name: String) throws {
+        guard Self.legacy else { return }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         guard let png = rep?.representation(using: .png, properties: [:]) else {
             Issue.record("render failed: \(name)")
@@ -43,7 +49,9 @@ struct TelemetrySnapshotRenders {
             model.select(page: page)
             KitFixtures.fillTrails(h.hub)
             model.select(page.category == .power ? "battery.power" : nil)
-            for dark in appearances {
+            try Render.baseline(TelemetryRootView(model: model), id: .telemetry, state: name,
+                                size: CGSize(width: 1040, height: height), maxBytes: 1_200_000)
+            for dark in appearances where Self.legacy {
                 let rep = KitFixtures.draw(TelemetryRootView(model: model), size: CGSize(width: 1040, height: height), dark: dark)
                 try write(rep, "\(name)-\(dark ? "dark" : "light")")
             }
@@ -52,6 +60,7 @@ struct TelemetrySnapshotRenders {
     }
 
     @Test func renderKitViews() throws {
+        guard Self.legacy else { return }
         let (h, model) = rig()
         model.select(page: .category(.compute))
         KitFixtures.fillTrails(h.hub)

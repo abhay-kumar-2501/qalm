@@ -1,52 +1,42 @@
 import AppKit
 import Foundation
 import SwiftUI
+import QalmRenderKit
 import Testing
 @testable import QalmCore
 
-/// Renders the real command bar views to PNG files for design review
-/// (`QALM_COMMANDBAR_SNAPSHOTS=<dir> scripts/test.sh --filter CommandBarSnapshotRenders`).
-/// Off unless the variable is set; it asserts nothing about pixels. Glass does not render
-/// offscreen, so the panel sits on a soft gradient with a translucent rounded fill.
-@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["QALM_COMMANDBAR_SNAPSHOTS"] != nil), .serialized)
+/// Renders the real command bar views to PNG files for design review, through the render kit
+/// (offscreen `NSHostingView`, so the real list and controls draw). Two outputs, each off unless
+/// its variable is set; neither asserts anything beyond the kit's own checks:
+///   QALM_COMMANDBAR_SNAPSHOTS=<dir> scripts/test.sh --filter CommandBarSnapshotRenders
+///     the legacy files `commandbar-<name>.png` (kept until P10)
+///   scripts/render.sh --baseline
+///     today's command bar as `baseline/commandbar/commandbar-<state>-<variant>.png`
+@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["QALM_COMMANDBAR_SNAPSHOTS"] != nil
+                           || Render.baselineEnabled), .serialized)
 struct CommandBarSnapshotRenders {
-    var dir: URL { URL(fileURLWithPath: ProcessInfo.processInfo.environment["QALM_COMMANDBAR_SNAPSHOTS"] ?? ".") }
-
-    func write(_ name: String, model: CommandBarModel, dark: Bool = false, scale: CGFloat = 2) throws {
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let height = CommandBarLayout.height(model.sections, emojiGrid: model.emojiGridActive, detailOpen: model.detailOpen)
-        let margin: CGFloat = 20
-        let view = ZStack {
-            // Flat (a gradient makes the PNGs several MB); the tint reads as a desktop behind glass.
-            (dark ? Color(red: 0.12, green: 0.14, blue: 0.2) : Color(red: 0.82, green: 0.86, blue: 0.93))
-            CommandBarView(model: model)
-                .environment(\.commandBarOffscreen, true)
-                .frame(width: CommandBarLayout.width, height: height)
-                .background(
-                    RoundedRectangle(cornerRadius: CommandBarLayout.cornerRadius, style: .continuous)
-                        .fill(dark ? Color(white: 0.17).opacity(0.86) : Color(white: 0.985).opacity(0.84)))
-                .overlay(RoundedRectangle(cornerRadius: CommandBarLayout.cornerRadius, style: .continuous)
-                    .strokeBorder(Color.white.opacity(dark ? 0.12 : 0.6), lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: CommandBarLayout.cornerRadius, style: .continuous))
-        }
-        .frame(width: CommandBarLayout.width + 2 * margin, height: height + 2 * margin)
-        .environment(\.colorScheme, dark ? .dark : .light)
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = scale
-        guard let image = renderer.cgImage else { Issue.record("no image for \(name)"); return }
-        try Self.writeOpaquePNG(image, to: dir.appendingPathComponent("commandbar-\(name).png"))
+    var legacyDir: URL? {
+        ProcessInfo.processInfo.environment["QALM_COMMANDBAR_SNAPSHOTS"].map { URL(fileURLWithPath: $0) }
     }
 
-    /// PNG without an alpha channel (the backdrop is opaque), which keeps files under 300 KB.
-    static func writeOpaquePNG(_ image: CGImage, to url: URL) throws {
-        let context = try #require(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
-                                             bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        let opaque = try #require(context.makeImage())
-        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
-        CGImageDestinationAddImage(destination, opaque, nil)
-        #expect(CGImageDestinationFinalize(destination))
+    /// Legacy name to baseline state (PRD 10.4 pairs use these states).
+    static let states = ["suggestions": "suggestions", "answer-units": "answer", "sections-file-preview": "results-detail",
+                         "window-miniscreen": "window-miniscreen", "action-panel": "action-panel",
+                         "inline-slider": "inline-slider", "emoji-grid": "emoji"]
+
+    func write(_ name: String, model: CommandBarModel, dark: Bool = false) throws {
+        let height = CommandBarLayout.height(model.sections, emojiGrid: model.emojiGridActive, detailOpen: model.detailOpen)
+        let size = CGSize(width: CommandBarLayout.width, height: height)
+        let view = CommandBarView(model: model)
+        let frame = RenderFrame.todayGlass(cornerRadius: CommandBarLayout.cornerRadius)
+        if let dir = legacyDir {
+            try Render.write(view, to: dir.appendingPathComponent("commandbar-\(name).png"), size: size,
+                             variant: dark ? .dark : .light, backdrop: .flat, frame: frame, margin: 20)
+        }
+        // The baseline renders both appearances from the light call; the "-dark" duplicate is skipped.
+        if !dark, let state = Self.states[name] {
+            try Render.baseline(view, id: .commandbar, state: state, size: size, frame: frame)
+        }
     }
 
     func model(_ items: [CommandItem], query: String, selection: Int = 0, selecting id: String? = nil,

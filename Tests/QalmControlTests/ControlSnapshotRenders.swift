@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import QalmCore
+import QalmRenderKit
 import SwiftUI
 import Testing
 @testable import QalmControl
@@ -10,7 +11,10 @@ import Testing
 /// the variable is set; it asserts nothing about pixels. The native Slider, Toggle and Picker are
 /// AppKit-backed, which `ImageRenderer` cannot draw, so the view is drawn through an offscreen
 /// `NSHostingView` (`cacheDisplay`), over a backdrop imitating the panel glass.
-@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["QALM_COMMANDBAR_SNAPSHOTS"] != nil))
+/// `scripts/render.sh --baseline` also runs it, writing `baseline/control/control-<state>-<variant>.png`
+/// through the render kit.
+@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["QALM_COMMANDBAR_SNAPSHOTS"] != nil
+                           || Render.baselineEnabled))
 struct ControlSnapshotRenders {
     /// 62% volume, three outputs, keep awake on with a countdown, two displays dimming.
     func fakeState() -> (ControlHarness, ControlPanelModel) {
@@ -29,15 +33,23 @@ struct ControlSnapshotRenders {
     }
 
     @Test func renderControlPanel() throws {
-        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["QALM_COMMANDBAR_SNAPSHOTS"] ?? ".")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = ProcessInfo.processInfo.environment["QALM_COMMANDBAR_SNAPSHOTS"].map { URL(fileURLWithPath: $0) }
+        if let dir { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
 
         let (h, model) = fakeState()
-        try write(model, to: dir.appendingPathComponent("control-panel.png"))
+        if let dir { try write(model, to: dir.appendingPathComponent("control-panel.png")) }
+        try baseline(model, state: "main")
 
         h.audio.state[FakeAudio.key(1, .output)]?.volumeSettable = false
         model.handle(.adjust(1))                       // refused: springs back, red status
-        try write(model, to: dir.appendingPathComponent("control-panel-failure.png"))
+        if let dir { try write(model, to: dir.appendingPathComponent("control-panel-failure.png")) }
+        try baseline(model, state: "failure")
+    }
+
+    private func baseline(_ model: ControlPanelModel, state: String) throws {
+        let view = ControlPanelView(model: model)
+        try Render.baseline(view, id: .control, state: state, size: Render.fittingSize(view),
+                            frame: .todayGlass(cornerRadius: NativeMetrics.panelCornerRadius))
     }
 
     private func write(_ model: ControlPanelModel, to url: URL) throws {

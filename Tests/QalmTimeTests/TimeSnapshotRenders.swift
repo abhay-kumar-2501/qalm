@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import QalmCore
+import QalmRenderKit
 import SwiftUI
 import Testing
 @testable import QalmTime
@@ -8,8 +9,10 @@ import Testing
 /// Renders the Plan & time panel in each tab to PNG files for design review
 /// (`QALM_TIME_SNAPSHOTS=<dir> scripts/test.sh --filter TimeSnapshotRenders`). Off unless the
 /// variable is set; it asserts nothing about pixels. Hands are drawn at their pose for the
-/// moment of the render (offscreen, nothing animates).
-@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["QALM_TIME_SNAPSHOTS"] != nil))
+/// moment of the render (offscreen, nothing animates). `scripts/render.sh --baseline` also runs
+/// it, writing `baseline/time/time-<name>-<variant>.png` through the render kit.
+@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["QALM_TIME_SNAPSHOTS"] != nil
+                           || Render.baselineEnabled))
 struct TimeSnapshotRenders {
     var dir: URL { URL(fileURLWithPath: ProcessInfo.processInfo.environment["QALM_TIME_SNAPSHOTS"] ?? ".") }
 
@@ -21,9 +24,13 @@ struct TimeSnapshotRenders {
     }
 
     func write(_ model: TimePanelModel, _ name: String, dark: Bool = false) throws {
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let view = TimePanelView(model: model)
             .environment(\.windowActivity, false)
+        if !dark {
+            try Render.baseline(view, id: .time, state: name, size: TimePanelView.panelSize, maxBytes: 600_000)
+        }
+        guard ProcessInfo.processInfo.environment["QALM_TIME_SNAPSHOTS"] != nil else { return }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         guard let rep = renderOffscreen(view, size: TimePanelView.panelSize, dark: dark, scale: 2),
               let png = rep.representation(using: .png, properties: [:]) else {
             Issue.record("render failed: \(name)")

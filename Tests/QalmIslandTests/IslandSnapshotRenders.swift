@@ -1,14 +1,18 @@
 import AppKit
 import Foundation
 import QalmCore
+import QalmRenderKit
 import SwiftUI
 import Testing
 @testable import QalmIsland
 
 /// Renders the Island's real views in each mode to PNG files, over a drawn menu bar and notch,
 /// for design review (`QALM_ISLAND_SNAPSHOTS=<dir> scripts/test.sh --filter IslandSnapshotRenders`).
-/// Off unless the variable is set; it asserts nothing about pixels.
-@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["QALM_ISLAND_SNAPSHOTS"] != nil))
+/// Off unless the variable is set; it asserts nothing about pixels. `scripts/render.sh --baseline`
+/// also runs it, writing each mode as `baseline/island/island-<mode>-<variant>.png` through the
+/// render kit (over the kit's dusk wallpaper; the Island itself is always dark).
+@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["QALM_ISLAND_SNAPSHOTS"] != nil
+                           || Render.baselineEnabled))
 struct IslandSnapshotRenders {
     let h = IslandHarness()
     let canvas = CGSize(width: 640, height: 230)
@@ -25,8 +29,8 @@ struct IslandSnapshotRenders {
     }
 
     @Test func renderEveryMode() throws {
-        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["QALM_ISLAND_SNAPSHOTS"] ?? ".")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let legacyDir = ProcessInfo.processInfo.environment["QALM_ISLAND_SNAPSHOTS"].map { URL(fileURLWithPath: $0) }
+        if let legacyDir { try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true) }
         let volume = Activity(id: "audio.volume", kind: .audio, lifetime: .transient(seconds: 1.5),
                               glyph: ActivityGlyph(symbol: "speaker.wave.2.fill", tint: .primary), readout: .level(0.62),
                               title: "Volume", subtitle: "62%", rows: [("Device", "MacBook Air Speakers")])
@@ -82,14 +86,20 @@ struct IslandSnapshotRenders {
             let display = IslandDisplayModel(content: content, screen: screen)
             display.mode = mode
             let stage = IslandStage(mode: mode, shape: display.geometry.shape(for: mode), shown: true)
-            let view = ZStack(alignment: .top) {
-                LinearGradient(colors: [Color(red: 0.35, green: 0.45, blue: 0.62), Color(red: 0.62, green: 0.5, blue: 0.55)],
-                               startPoint: .top, endPoint: .bottom)
+            let stageView = ZStack(alignment: .top) {
                 menuBar
                 // The hardware notch.
                 UnevenRoundedRectangle(bottomLeadingRadius: 9, bottomTrailingRadius: 9).fill(.black)
                     .frame(width: 179, height: 32)
                 IslandView(display: display, stage: stage).islandEnvironment(h.context.hud)
+            }
+            .frame(width: canvas.width, height: canvas.height, alignment: .top)
+            try Render.baseline(stageView, id: .island, state: name, size: canvas, frame: .bare, margin: 0)
+            guard let legacyDir else { continue }
+            let view = ZStack(alignment: .top) {
+                LinearGradient(colors: [Color(red: 0.35, green: 0.45, blue: 0.62), Color(red: 0.62, green: 0.5, blue: 0.55)],
+                               startPoint: .top, endPoint: .bottom)
+                stageView
             }
             .frame(width: canvas.width, height: canvas.height)
             let renderer = ImageRenderer(content: view)
@@ -99,7 +109,7 @@ struct IslandSnapshotRenders {
                 Issue.record("render failed: \(name)")
                 continue
             }
-            try png.write(to: dir.appendingPathComponent("island-\(name).png"))
+            try png.write(to: legacyDir.appendingPathComponent("island-\(name).png"))
         }
     }
 
