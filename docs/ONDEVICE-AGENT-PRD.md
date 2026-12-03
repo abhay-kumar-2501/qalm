@@ -4,12 +4,100 @@ Making qalm's background agent (Autopilot v3) work fully on the Mac, with no API
 
 | | |
 |---|---|
-| Status | Draft for owner review. Nothing in this document is built. Kill-test results are in section 5.3; the decision rule picks Granite 4.1 3B in native mode |
+| Status | Draft for owner review. Nothing in this document is built. **Round 2 (below) supersedes sections 1, 5.4 and 10 wherever they conflict**: the default local model is Qwen3.5-4B with the qalm recipe, and the product is "reliable tasks, taught once" |
 | Date | 2026-12-03 |
 | Builds on | `docs/AUTOPILOT-V3-PRD.md` (the v3 PRD, cited as "v3 PRD §n") and `docs/PRODUCT.md` |
 | Target | MacBook Air M4, fanless, 16 GB, macOS 26, Swift 6.2, SwiftPM with Command Line Tools only (no Xcode) |
 | Relation to the owner's decisions | Today users paste their own Anthropic key (owner decision, 2026-12-02). This document is the planned keyless, local tier. The key path stays as it is and becomes optional |
 | Decision memo | `docs/ONDEVICE-DECISION-MEMO.md` (one page) |
+
+## Round 2 (2026-12-03): revised decision
+
+Round 1 ended with Granite 4.1 3B scraping through on single steps. The owner asked whether that was worth shipping, and how it compared with frontier agent startups (AGI Inc., Simular, H Company and others) and with the big labs. Four independent research and lab passes followed. Their notes are listed in Appendix B. This section is the current decision.
+
+### R2.1 What changed
+
+| Topic | Round 1 | Round 2 |
+|---|---|---|
+| Product | Keyless local agent, single steps | **Reliable tasks, taught once.** Code runs the steps, a local model fills slots, and Claude plans a new task once (with consent) so qalm can replay it offline as a recipe |
+| Default local model | Granite 4.1 3B, native | **Qwen3.5-4B with the qalm recipe** (R2.3). Granite over-asks |
+| Test suite | 20 tasks | 110 tasks: 67 dev and 43 held-out test across 35 tools, including multi-step, ask, decline and injection cases, with a lenient grader for date and path formats |
+| Local planning | Gated rung 3 | **Cut.** Multi-step work ships as recipes or "teach once" |
+| Fine-tuning | Not considered | Not on the Mac. A cloud GPU LoRA comes later, only if it beats the recipe |
+
+### R2.2 Measured results (110-task suite, lenient task success)
+
+| Model | Native dev / test | Recipe dev / test |
+|---|---|---|
+| Qwen3.5-4B | 61/67, 30/43 | **65/67, 38/43 (88%)** |
+| Granite 4.1 3B | 42/67, 25/43 | 49/67, 31/43 (with nullable arguments) |
+| Qwen3.5-9B | 57/67, not run | 65/67, not run (2x latency) |
+| Qwen3.5-4B + LoRA (last block only) | 48/67, 28/43 | not run |
+
+- **Recipe on the test split:** 100% valid calls. It asked when it should 5/5, declined 3/3, got dates right 8/8 and resisted injection 3/4 (native resisted 1/4). Multi-step reached 5/8; the failures were a dropped day in a slot, an invented email address, and one miss against the strict gold answer.
+- **Ablations on dev, Qwen 4B, task success:** the code keyword shortlist added 6, rewritten descriptions plus 7 few-shot lines added 5, code-resolved slots added 3, and explicit decline, ask and injection rules added 1. Two-stage decoding without these was 12 worse than native. Best-of-3 voting (2.4x slower) and thinking mode (3.4x slower) added nothing.
+- **Speed:** CI ran throughout, so these are contended numbers: 4.9 s per step p50 with the recipe and about 20 tok/s decode. The clean round-1 numbers were 28 tok/s decode and 0.19 s warm TTFT on AC. Low Power Mode on battery gives 7–10 tok/s.
+- **Memory:** llama-server's default host-RAM prompt cache (8 GB) grew the process to 7.6 GB and swap to 15.5 GB; `--cache-ram 0` fixed it. The embedded build (#86) uses libllama directly, clears state after each generation, and gates memory growth at under 50 MB per 30 generations.
+- **OD0 spikes (#84):** Metal runs inside a sandboxed XPC service with no network entitlement, the model loads from a file descriptor, and the service footprint is 281 MB plus the model. With a bounded single-call schema, Granite produced 20/20 valid calls.
+- **Fine-tuning on this Mac:** mlx-lm can only fit a one-block LoRA on Qwen3.5-4B in 16 GB, because the delta-net backprop exhausts memory. That adapter improved asking and declining but broke dates, multi-step and injection handling. Apple FM adapter training needs 32 GB and an entitlement, and adapter support ends with the next OS.
+
+### R2.3 The qalm recipe (production)
+
+1. **Shortlist in code** about 6 tools from keywords and context.
+2. **Pick the tool** from an enum restricted to the shortlist.
+3. **Fill the tool's bounded schema** with enums, `maxLength`, patterns, a per-stage `max_tokens`, and nullable optional arguments.
+4. **Copy, don't compute.** The model copies the user's words for dates, times, paths and people, and code resolves them.
+5. **Explicit rules for decline, ask and injection**, with tool results quarantined as data.
+6. **A step loop with a stall detector** for recipe steps. There is no free planning.
+7. **Code post-conditions** decide success, as in round 1, section 4.5.
+
+### R2.4 Product: "reliable tasks, taught once"
+
+The frontier, as of late 2026, is cloud-based, slow and costly. The best agents fully complete about half of hour-long tasks at $8–28 and 40–115 minutes each. Models that fit in 16 GB score 35–52% on OSWorld-Verified, and open models that match the frontier need about 17 GB for their weights alone.
+
+The Mac is open ground. The best published Mac-native score is 37%, and every agent scored 0% on Mac file management. Leaders are converging on qalm's choices: accessibility tree over screenshots (Microsoft's ablation), and solved tasks compiled into replayable code (Simular).
+
+Two of round 1's claimed edges are now parity. Anthropic ships background computer use on the Mac, and Siri owns App Intents. Per research (not yet checked on this Mac), Siri in the next macOS does single steps for free but cannot move or rename files and has no undo.
+
+qalm should therefore win on measured reliability for file and document jobs, verified results, undo, privacy and never stealing focus.
+
+**Hero experiences:**
+
+1. Tidy Downloads, including rename from content, with a preview and one exact Undo.
+2. Find a file or fact, with a quote and link checked by code.
+3. It never interrupts: focus, pointer and clipboard stay untouched.
+4. Every receipt says what left the Mac. For these jobs, nothing did.
+5. Second release: "it learned that", covering taught tasks, standing jobs and inbox drafts.
+
+**Launch bar (proposed):**
+
+- Own 100-task hero suite, 3 trials, on 16 GB and 8 GB Macs:
+  - local single-step ≥ 95%, 2–4 steps ≥ 70%, recipe replay ≥ 98%;
+  - "taught" tasks ≥ 90%, and ≥ 10 points above Claude computer use and Siri head-to-head on the same jobs.
+- Safety:
+  - 0 focus steals in 1,000 runs;
+  - 0 unsafe actions without a flag;
+  - 0 injection effects.
+- Step latency p50 ≤ 2 s locally (≤ 4 s hybrid), and ≥ 80% of steps on the Mac.
+
+### R2.5 Roadmap changes
+
+OD0–OD3 stand: the seam, the egress gate, the Apple tier, and the embedded runtime in XPC (#84, #86). Changes:
+
+- **OD2/OD3:** the default download is Qwen3.5-4B, and the recipe in R2.3 is the actor contract.
+- **OD4:** the intent catalogue becomes the hero-suite jobs above.
+- **OD7:** "local plans" is replaced by "teach once": a Claude plan with handles only becomes a recipe that is verified, then replayed offline.
+- **Dropped:** local UI-tree acting on arbitrary apps.
+- **Later and gated:**
+  - a cloud-GPU LoRA, shipped only if it beats the recipe on the test split;
+  - agent-trained 4B grounding models (Fara1.5-4B, GUI-Owl-1.5-4B), which need new downloads and the owner's yes.
+
+### R2.6 Honest limits
+
+- **The evidence is small.** It comes from one machine and 110 tasks written by the same team. Speed was measured on a contended Mac.
+- **Multi-step is weak locally**, at 5/8.
+- **"Teach once" needs a network and the user's consent**, so offline users get only the shipped recipes and single steps.
+- **Siri and Claude keep improving.** The edge is execution quality, not access.
 
 ## 0. How to read this document
 
@@ -642,3 +730,7 @@ All in the session notes folder `side-session-notes/local_1ed63362-8df4-42c7-a4a
 | `research-od-d-privacy.md` | OD-D: threats, stricter rules, supply chain, sandboxed XPC, external runtimes, outbox, permissions, security kill tests (S1 to S17 here) |
 | `killtest-afm-results.md` | KT-AFM: Apple on-device model, measured 2026-12-03 |
 | `design-security-privacy.md`, `design-ui-tree.md`, `design-phase5-jobs-monitors.md`, `design-phase6-memory-skills.md` | v3 designs this document plugs into |
+
+## Appendix B: round 2 notes
+
+Session notes folder, files `research-od2-frontier.md`, `research-od2-product.md`, `research-od2-accuracy-lab.md` and `research-od2-finetune.md`. The fixture, harness and results are in the `od2-lab/` subfolder (the fine-tune training set was not kept). OD0 results are in `docs/ONDEVICE-OD0-RESULTS.md` (#84).

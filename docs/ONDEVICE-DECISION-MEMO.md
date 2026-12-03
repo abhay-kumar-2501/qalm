@@ -1,61 +1,51 @@
-# Decision memo: on-device agent
+# Decision memo: on-device agent (round 2)
 
-2026-12-03. Details: `docs/ONDEVICE-AGENT-PRD.md`.
+2026-12-03. Details: `docs/ONDEVICE-AGENT-PRD.md`, starting with its "Round 2" section, which takes precedence over the rest of that document.
 
 ## The decision
 
-A local, keyless tier for qalm's background agent, in three layers:
+Ship **"reliable tasks, taught once"**, not "a small local agent that tries anything."
 
-1. **Deterministic first**: recipes, a catalogue of everyday intents, and macOS frameworks; zero or one model call.
-2. **Apple's on-device model as free tier 0**: intent choice, slot filling, short reads, an independent verifier. Never the planner, never unattended.
-3. **One downloadable open model as the local actor**, on **llama.cpp embedded in qalm** in a **sandboxed XPC service with no network access**. Default Granite 4.1 3B (Apache-2.0, 2.10 GB), chosen by the rule below.
+1. **Reliability first, on the Mac.** Code runs the steps: recipes, App Intents and system frameworks. A local model only classifies, extracts and fills slots. Every write is previewed, has a receipt and can be undone. For hero jobs nothing leaves the Mac, and the receipt says so.
+2. **Local model: Qwen3.5-4B with the qalm recipe** (replaces Granite). It runs on llama.cpp in the sandboxed, no-network XPC service. Apple's model stays the zero-download tier for classify and read.
+3. **Teach once, run here.** For a task no recipe covers, Claude works out the steps once, per task and with consent, using handles and never file contents. qalm then saves the result as a recipe that replays offline. This "cloud plans once, Mac replays" pattern is the best-fit hybrid among frontier agents (Simular, Microsoft).
+4. **Not doing:** local multi-step planning in free form, local UI-tree acting on arbitrary apps, or on-Mac fine-tuning.
 
-Not MLX for now: it needs the Metal compiler, absent without Xcode. The cloud (the user's key) stays per task, with consent, never an automatic fallback.
+## Why
 
-## Five reasons
+1. **The recipe lifts a 4B model to 88% on held-out tasks.** On 110 new tasks, task success went from 30/43 to 38/43 on the test split and from 61/67 to 65/67 on dev. The gains came from a code shortlist (+6), better descriptions and few-shot examples (+5), code-resolved dates and paths (+3), and explicit rules (+1). Calls were 100% valid; ask 5/5, decline 3/3, dates 8/8, injection resisted 3/4.
+2. **A bigger or tuned model doesn't beat it.** Qwen3.5-9B with the recipe scores the same as the 4B (65/67) at twice the latency. A LoRA adapter trained on this Mac didn't help; only one layer fits in 16 GB. Granite over-asks (31/43 at best).
+3. **The frontier is cloud-based, slow and costly.** The best agents complete about half of hour-long tasks at $8–28 each. Nothing that fits in 16 GB comes close on open-ended computer use. On the Mac the field is open: the best published Mac-native score is 37%, and agents scored 0% on file management.
+4. **Siri covers simple single steps for free.** Per research, Siri in the next macOS does single steps but can't move or rename files and has no undo. qalm wins on file and document jobs, verified results, undo and never stealing focus.
+5. **The engineering already passed its spikes.** OD0 confirmed that Metal runs inside a no-network sandboxed XPC service, with a 281 MB service footprint plus the model.
 
-1. **Small models are poor agents and good narrow functions.** Apple's model picked from a five-tool enum 9/10 times but failed as a general tool caller.
-2. **The v3 engine already holds the scaffolding** (plan as data, post-conditions, verifier, stall detector, recipes). This is a provider seam and a router, not a rewrite.
-3. **llama.cpp is the only serious runtime that builds in this toolchain**, with grammar-constrained decoding and embeddings.
-4. **Privacy is checkable**: inference cannot open a socket.
-5. **Mass-market fit**: offline, one download.
+## Numbers (110-task suite, lenient task success)
 
-## The numbers
+| Model | Native dev / test | With recipe dev / test |
+|---|---|---|
+| Qwen3.5-4B | 61/67, 30/43 | **65/67, 38/43 (88%)** |
+| Granite 4.1 3B | 42/67, 25/43 | 49/67, 31/43 |
+| Qwen3.5-9B | 57/67 | 65/67 |
+| Qwen 4B + LoRA (one layer) | 48/67, 28/43 | not run |
 
-20 tasks, one trial, strict grader. Native / constrained.
+Speed was measured with CI running throughout: 4.9 s per step with the recipe. On a quiet Mac the earlier round measured 28 tok/s decode. In Low Power Mode on battery, decode drops to 7–10 tok/s.
 
-| | Apple model | Qwen3.5-4B | Granite 4.1 3B |
-|---|---|---|---|
-| Valid calls | n/a | 17 / 19 | 20 / 18 |
-| Right tool | 10 / 15 | 17 / 18 | 18 / 18 |
-| Right args | 6 / 10 | 17 / 12 | 16 / 14 |
-| Refuse or clarify (of 3) | 0 / 1 | 0 / 3 | 3 / 3 |
-| Decode, AC | ~33 tok/s | 28 tok/s | 32 tok/s |
-| Memory loaded | ~0 (OS) | 3.5 GB | 2.6 GB |
+## Risks and limits
 
-Qwen in Low Power Mode: 7–10 tok/s (a floor). LFM3 was weakest. No model completed both multi-step tasks.
+- **Multi-step is still the weak spot:** 5/8 on test. Multi-step jobs ship as recipes or as "teach once", not as free local planning.
+- **The evidence is thin:** 110 tasks, one machine, and a fixture written by the same team. Launch needs a 100-task hero suite, 3 trials, and 8 GB Macs too.
+- **Prompt cache:** llama.cpp's default 8 GB prompt cache must stay off. The embedded build (#86) clears state and gates memory growth at under 50 MB per 30 generations.
+- **Apple's adapters are closed.** Training needs 32 GB, and adapter support ends with the next OS.
 
-**Decision rule.** Qwen is the default if, constrained: validity 20/20, tool ≥ 18/20, args ≥ 16/20, refuse/clarify ≥ 2/3, warm step ≤ 3 s, memory ≤ 4 GB. Else Granite on the same bar; else LFM3 if licensed. Native mode may ship if native validity is 20/20. Failing all, a 15/20 model ships for single steps only.
+## Owner decisions
 
-**Outcome.** Qwen fails (validity 19/20, args 12/20). Granite fails constrained but passes every number natively, so the rule picks **Granite 4.1 3B, native mode**: a bare pass, for single steps with a confirm line before writes and no local planning. Constrained failures were runaway free-text arguments; retest.
+Accepted 2026-12-03 and still standing: no LFM3; XPC from day one; external runtimes for development only; a 4 GB loaded-model budget (0 when idle); the reader on Apple's model; the local tier as the keyless first run. The build waits until after P2.
 
-## Risks
+Round 2 changes the default model to Qwen3.5-4B and adds "teach once." The manager picked these under the owner's standing "pick the recommended option" rule; the owner can reverse them.
 
-- Hard, multi-step and long-text tasks still need the cloud; Apple's model changes with OS updates.
-- 2.6 GB loaded exceeds the v3 PRD's 1.5 GB ceiling; budget 4 GB.
-- Low Power Mode is slow; local tasks there run in the background only.
-- Build spikes pending (xcframework, XPC, Metal in sandbox); fallback: bundled sandboxed `llama-server`.
-- Small models obey injected text; evidence is thin (20 tasks, one trial).
+Open for the owner:
 
-## Owner decisions, 2026-12-03: accepted
-
-The owner accepted all six recommendations:
-
-1. LFM3's licence (free only under US$10M revenue) as a default: no LFM3 as a default.
-2. Sandboxed XPC inference from the first weights phase: yes, from day one.
-3. External runtimes (Ollama, LM Studio): development only: yes.
-4. A 4 GB budget for a loaded model, 0 idle: yes.
-5. Reader on Apple's model, embedded fallback: yes.
-6. Local tier as the keyless first-run path: yes.
-
-The build waits until after P2.
+1. **Teach once.** Use Claude per task with consent. Recommended yes, with a per-kind "always allow" toggle that is off by default.
+2. **Rename "Autopilot".** Recommended: the UI says "tasks", with Preview, Receipt, Undo, "On this Mac" and "Learned".
+3. **Agent-trained 4B models.** Testing Fara1.5-4B and GUI-Owl-1.5-4B for UI grounding needs new downloads, so it waits for the owner's yes.
+4. **Cloud fine-tune.** Run one later on a rented GPU with 5–15K verified examples, shipped only if it beats the recipe.
