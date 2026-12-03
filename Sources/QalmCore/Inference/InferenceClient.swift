@@ -45,9 +45,12 @@ public struct IOKitInferencePowerAssertions: InferencePowerAssertions {
 /// An observation that stops when `end()` is called or the object is released.
 public final class InferenceObservation: @unchecked Sendable {
     private let lock = NSLock()
-    private var onEnd: (() -> Void)?
+    private var onEnd: (@Sendable () -> Void)?
 
-    public init(_ onEnd: @escaping () -> Void) { self.onEnd = onEnd }
+    /// `@Sendable` so a closure made in a main-actor method (the sleep sources) is not inferred
+    /// main-actor isolated: `end()` runs on the client actor or in `deinit`, and Swift 6 traps
+    /// (SIGTRAP) when an isolated closure is called off its actor.
+    public init(_ onEnd: @escaping @Sendable () -> Void) { self.onEnd = onEnd }
     deinit { end() }
 
     public func end() {
@@ -65,16 +68,21 @@ public protocol InferenceSleepSource: Sendable {
     @MainActor func observeWillSleep(_ handler: @escaping @Sendable () -> Void) -> InferenceObservation
 }
 
+private final class ObserverToken: @unchecked Sendable {
+    let value: any NSObjectProtocol
+    init(_ value: any NSObjectProtocol) { self.value = value }
+}
+
 /// `NSWorkspace.willSleepNotification`.
 public struct WorkspaceSleepSource: InferenceSleepSource {
     public init() {}
 
     @MainActor public func observeWillSleep(_ handler: @escaping @Sendable () -> Void) -> InferenceObservation {
         let center = NSWorkspace.shared.notificationCenter
-        let token = center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { _ in
+        let token = ObserverToken(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { _ in
             handler()
-        }
-        return InferenceObservation { center.removeObserver(token) }
+        })
+        return InferenceObservation { center.removeObserver(token.value) }
     }
 }
 

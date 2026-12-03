@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import QalmInferenceProtocol
 import QalmInferenceService
@@ -142,7 +143,10 @@ import Testing
         // A character device, a directory, a non-GGUF file, a file too short, and a writable handle.
         let devNull = try #require(FileHandle(forReadingAtPath: "/dev/null"))
         #expect(try await load(devNull) == .badModelHandle("not a regular file"))
-        let dir = try #require(FileHandle(forReadingAtPath: NSTemporaryDirectory()))
+        // FileHandle(forReadingAtPath:) does not open directories, so take the descriptor with open(2).
+        let dirFD = open(NSTemporaryDirectory(), O_RDONLY | O_DIRECTORY)
+        try #require(dirFD >= 0)
+        let dir = FileHandle(fileDescriptor: dirFD, closeOnDealloc: true)
         #expect(try await load(dir) == .badModelHandle("not a regular file"))
         let (notGGUF, url1) = try makeFakeGGUF(contents: Data(repeating: 0x41, count: 64))
         defer { try? FileManager.default.removeItem(at: url1) }
