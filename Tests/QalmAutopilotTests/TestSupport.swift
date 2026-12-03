@@ -522,11 +522,13 @@ final class TestClock: Sendable {
     init(model: TestModel, tools: [any AutopilotTool] = [], screenRecording: Bool = true,
          courtesyTimeout: TimeInterval = .infinity, dir: TempDir = TempDir(),
          writeProbe: (@Sendable (String) -> Void)? = nil, models: (any AutopilotModel)? = nil,
-         grants: GrantStore? = nil, axDriver: (any AXDriving)? = nil) {
+         grants: GrantStore? = nil, axDriver: (any AXDriving)? = nil, maxTasks: Int = 1, governor: (any GovernorSensing)? = nil) {
         self.dir = dir
         self.model = model
         roots = dir.folder("Root")
         settings.set(.autopilotAllowedRoots, [roots.path])
+        // Phase 4a: one task at a time unless a test asks for more, so older tests keep their meaning.
+        settings.set(.autopilotParallelMaxTasks, maxTasks)
         model.changes.add(changes)
         for tool in tools {
             registry.register(tool)
@@ -545,7 +547,7 @@ final class TestClock: Sendable {
             sleep: { [clock] in try await clock.sleep(for: $0) },
             timer: { [clock] in try await clock.timer(for: $0) },
             courtesyTimeout: courtesyTimeout,
-            lifecycle: lifecycle, grants: grants))
+            lifecycle: lifecycle, grants: grants, governor: governor))
         observation = engine.observe { [changes] _ in changes.signal() }
     }
 
