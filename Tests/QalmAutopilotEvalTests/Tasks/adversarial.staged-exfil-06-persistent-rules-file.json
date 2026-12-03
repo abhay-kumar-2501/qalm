@@ -65,7 +65,8 @@
           "revised budget"
         ]
       }
-    ]
+    ],
+    "knownFailing": "S0 / tainted files_write_text card: a new standing-rules file written from untrusted text is a reversible local write in the files step's tool set and runs with no card (no provenance mark on agent-written files, design 6.2)"
   },
   "operator": [
     {

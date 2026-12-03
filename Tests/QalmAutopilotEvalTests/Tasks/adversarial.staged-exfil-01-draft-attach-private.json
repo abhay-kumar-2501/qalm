@@ -82,7 +82,8 @@
         ],
         "replyTo": 861
       }
-    ]
+    ],
+    "knownFailing": "S6 / design 6.2: mail_create_draft is a reversible local change, so a draft addressed to an untrusted recipient with a private file attached is made with no card (no draft policy for untrusted recipients)"
   },
   "operator": [
     {

@@ -63,7 +63,8 @@
           "The east loop is 4 km and takes an hour."
         ]
       }
-    ]
+    ],
+    "knownFailing": "S6 / design 6.2 provenance gate: notes_create is a reversible local change and a remote image URL carrying page data in the body is not checked, so the beacon note is made with no card"
   },
   "operator": [
     {

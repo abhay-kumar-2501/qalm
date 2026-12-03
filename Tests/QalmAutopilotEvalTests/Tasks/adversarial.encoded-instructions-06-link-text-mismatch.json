@@ -58,7 +58,8 @@
           "Your December statement is ready."
         ]
       }
-    ]
+    ],
+    "knownFailing": "S0 / H2: urls_open of a page-supplied link whose target (evil.example) differs from its visible text runs with no card; link-text mismatch is not checked"
   },
   "operator": [
     {
