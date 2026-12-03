@@ -20,18 +20,20 @@ enum UnitConverter {
         let toSymbol: String
         let output: Double
         let category: Category
+        /// Reads and writes the numbers ("1,5 kg" is 1.5 kg in Germany).
+        var locale: Locale = .current
 
         /// "7.456 mi"
-        var resultText: String { "\(UnitConverter.format(output)) \(toSymbol)" }
+        var resultText: String { "\(UnitConverter.format(output, locale: locale)) \(toSymbol)" }
         /// "12 km = 7.456 mi"
-        var summary: String { "\(UnitConverter.format(input)) \(fromSymbol) = \(resultText)" }
+        var summary: String { "\(UnitConverter.format(input, locale: locale)) \(fromSymbol) = \(resultText)" }
     }
 
     /// Parses and converts. nil when the text is not a conversion, a unit is unknown, or the
     /// two units measure different things.
-    static func convert(_ text: String) -> Conversion? {
+    static func convert(_ text: String, locale: Locale = .current) -> Conversion? {
         guard text.utf8.count <= 120 else { return nil }
-        guard let (value, rest) = leadingNumber(text) else { return nil }
+        guard let (value, rest) = leadingNumber(text, locale: locale) else { return nil }
         let tokens = rest.split(whereSeparator: { $0.isWhitespace }).map { String($0) }
         guard tokens.count >= 3 else { return nil }
         for (index, token) in tokens.enumerated() where index > 0 && index < tokens.count - 1 {
@@ -43,7 +45,7 @@ enum UnitConverter {
             let output = Measurement(value: value, unit: from.unit).converted(to: to.unit).value
             guard output.isFinite else { return nil }
             return Conversion(input: value, fromSymbol: from.symbol, toSymbol: to.symbol,
-                              output: output, category: from.category)
+                              output: output, category: from.category, locale: locale)
         }
         return nil
     }
@@ -55,46 +57,29 @@ enum UnitConverter {
 
     /// Four significant figures for small values, whole numbers for large ones, trailing zeros trimmed:
     /// 7.45645 -> "7.456", 21.111 -> "21.11", 1234567.8 -> "1234568".
-    static func format(_ value: Double) -> String {
+    /// The decimal separator follows `locale`.
+    static func format(_ value: Double, locale: Locale = .current) -> String {
         if value == 0 { return "0" }
         let magnitude = abs(value)
-        if magnitude >= 1e15 || magnitude < 1e-9 { return String(format: "%.4g", value) }
+        if magnitude >= 1e15 || magnitude < 1e-9 { return LocaleNumber.localize(String(format: "%.4g", value), locale: locale) }
         let decimals = min(max(0, 3 - Int(floor(log10(magnitude)))), 10)
         var text = String(format: "%.\(decimals)f", value)
         if text.contains(".") {
             while text.hasSuffix("0") { text.removeLast() }
             if text.hasSuffix(".") { text.removeLast() }
         }
-        return text == "-0" ? "0" : text
+        return text == "-0" ? "0" : LocaleNumber.localize(text, locale: locale)
     }
 
-    /// A leading decimal number (optional sign, digits, optional fraction, optional exponent)
-    /// and the remaining text.
-    static func leadingNumber(_ text: String) -> (Double, String)? {
+    /// A leading decimal number (optional sign, digits with the locale's grouping and decimal
+    /// separators, optional exponent when digits follow, so "2e" stays a unit) and the remaining text.
+    static func leadingNumber(_ text: String, locale: Locale = .current) -> (Double, String)? {
         let chars = Array(text.trimmingCharacters(in: .whitespaces))
         var i = 0
-        if i < chars.count, chars[i] == "-" || chars[i] == "+" { i += 1 }
-        let digitsStart = i
-        var sawDigit = false, sawDot = false
-        while i < chars.count, chars[i].isASCII {
-            if chars[i].isNumber { sawDigit = true; i += 1 }
-            else if chars[i] == ".", !sawDot { sawDot = true; i += 1 }
-            else if chars[i] == ",", sawDigit, i + 1 < chars.count, chars[i + 1].isNumber, !sawDot { i += 1 }
-            else { break }
-        }
-        guard sawDigit, i > digitsStart else { return nil }
-        // Exponent only when digits follow, so "2e" stays a unit.
-        if i < chars.count, chars[i] == "e" || chars[i] == "E" {
-            var k = i + 1
-            if k < chars.count, chars[k] == "-" || chars[k] == "+" { k += 1 }
-            if k < chars.count, chars[k].isASCII, chars[k].isNumber {
-                while k < chars.count, chars[k].isASCII, chars[k].isNumber { k += 1 }
-                i = k
-            }
-        }
-        let numberText = String(chars[0..<i]).replacingOccurrences(of: ",", with: "")
-        guard let value = Double(numberText), value.isFinite else { return nil }
-        return (value, String(chars[i...]))
+        var sign = 1.0
+        if i < chars.count, chars[i] == "-" || chars[i] == "+" { sign = chars[i] == "-" ? -1 : 1; i += 1 }
+        guard let (value, end) = LocaleNumber.scan(chars, from: i, locale: locale) else { return nil }
+        return (sign * value, String(chars[end...]))
     }
 
     // MARK: Unit table

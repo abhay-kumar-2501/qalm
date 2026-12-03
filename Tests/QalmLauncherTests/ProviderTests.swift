@@ -211,6 +211,28 @@ struct RankingTests {
         }
     }
 
+    /// "2024-12-03" used to show 2009 as the top hit.
+    @Test func calculatorIgnoresDatesAndPhoneNumbers() async throws {
+        let provider = CalculatorProvider(pasteboardGuard: PasteboardGuard(), history: CalcHistoryStore(settings: FakeSettings()),
+                                          locale: Locale(identifier: "en_US"))
+        for text in ["2024-12-03", "=2024-12-03", "03.12.2024", "555-123-4567"] {
+            #expect(await collect(provider, text).isEmpty, "\(text)")
+        }
+        #expect(try #require(await collect(provider, "2024-12").first?.first).title == "2012")
+        #expect(try #require(await collect(provider, "100 + 10%").first?.first).title == "110")
+    }
+
+    @Test func rowsUseTheLocaleDecimalSeparator() async throws {
+        let de = Locale(identifier: "de_DE")
+        let calculator = CalculatorProvider(pasteboardGuard: PasteboardGuard(), history: CalcHistoryStore(settings: FakeSettings()),
+                                            locale: de)
+        #expect(try #require(await collect(calculator, "1,5 * 3").first?.first).title == "4,5")
+        let units = UnitsProvider(pasteboardGuard: PasteboardGuard(), history: CalcHistoryStore(settings: FakeSettings()), locale: de)
+        let kg = try #require(await collect(units, "1,5 kg in lb").first?.first)
+        #expect(kg.title == "3,307 lb")
+        #expect(kg.subtitle == "1,5 kg = 3,307 lb")
+    }
+
     @Test func unitsRow() async throws {
         let provider = UnitsProvider(pasteboardGuard: PasteboardGuard(), history: CalcHistoryStore(settings: FakeSettings()))
         let km = try #require(await collect(provider, "12 km in mi").first?.first)

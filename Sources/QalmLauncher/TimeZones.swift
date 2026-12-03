@@ -271,23 +271,28 @@ enum TimeZoneParser {
 
 enum TimeZoneAnswers {
     /// Cards for a parsed query: one per place combination, at most three.
-    static func answers(for query: TimeZoneQuery, now: Date, local: TimeZone) -> [TimeZoneAnswer] {
+    static func answers(for query: TimeZoneQuery, now: Date, local: TimeZone, locale: Locale = .current) -> [TimeZoneAnswer] {
         let localPlace = TimePlace(name: localName(local), identifier: local.identifier)
         let froms = query.from ?? [localPlace]
         let tos = query.to ?? [localPlace]
         var result: [TimeZoneAnswer] = []
         for from in froms {
             for to in tos where result.count < TimeZoneParser.maxPlaceOptions {
-                result.append(answer(time: query.time, from: from, to: to, now: now))
+                result.append(answer(time: query.time, from: from, to: to, now: now, locale: locale))
             }
         }
         return result
     }
 
-    static func answer(time: TimeZoneQuery.Time, from: TimePlace, to: TimePlace, now: Date) -> TimeZoneAnswer {
+    static func answer(time: TimeZoneQuery.Time, from: TimePlace, to: TimePlace, now: Date,
+                       locale: Locale = .current) -> TimeZoneAnswer {
         let fromZone = from.zone, toZone = to.zone
         let instant = self.instant(time, in: fromZone, now: now)
-        let left = clock(instant, in: fromZone), right = clock(instant, in: toZone)
+        let left = clock(instant, in: fromZone, locale: locale), right = clock(instant, in: toZone, locale: locale)
+        // The other clock style as an alternate: 24-hour for 12-hour regions and the reverse.
+        let otherClock = uses24HourClock(locale)
+            ? CommandFact("12-hour", clock(instant, in: toZone))
+            : CommandFact("24-hour", clock24(instant, in: toZone))
         let fromAbbreviation = abbreviation(fromZone, at: instant)
         let toAbbreviation = abbreviation(toZone, at: instant)
         let offset = dayOffsetText(dayDifference(instant, from: fromZone, to: toZone))
@@ -296,7 +301,7 @@ enum TimeZoneAnswers {
             rightValue: right, rightCaption: "\(to.name) · \(toAbbreviation) · \(offset)",
             footnotes: ["\(from.name) \(utcOffset(fromZone, at: instant))", "\(to.name) \(utcOffset(toZone, at: instant))"],
             alternates: [
-                CommandFact("24-hour", clock24(instant, in: toZone)),
+                otherClock,
                 CommandFact("ISO 8601", iso8601(instant, in: toZone)),
                 CommandFact("Both times", "\(weekday(instant, in: fromZone)) \(left) \(fromAbbreviation) / \(right) \(toAbbreviation)"),
             ])
@@ -336,6 +341,17 @@ enum TimeZoneAnswers {
         case -1: "yesterday"
         default: days > 0 ? "+\(days) days" : "\(days) days"
         }
+    }
+
+    /// "3:00 pm", or "15:00" where `locale` uses a 24-hour clock.
+    static func clock(_ date: Date, in zone: TimeZone, locale: Locale) -> String {
+        uses24HourClock(locale) ? clock24(date, in: zone) : clock(date, in: zone)
+    }
+
+    /// Whether `locale` writes times on a 24-hour clock (Germany, the UK, also a Mac set to 24-hour time).
+    static func uses24HourClock(_ locale: Locale) -> Bool {
+        let pattern = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: locale) ?? "h a"
+        return pattern.contains("H") || pattern.contains("k")
     }
 
     /// "3:00 pm".
@@ -445,17 +461,19 @@ enum TimeZoneAnswers {
     private let paster: ResultPaster?
     private let now: @MainActor () -> Date
     private let localZone: @MainActor () -> TimeZone
+    private let locale: Locale
     private var index: TimePlaceIndex?
 
     init(pasteboardGuard: PasteboardGuard, pasteboardName: NSPasteboard.Name = .general, paster: ResultPaster? = nil,
          now: @escaping @MainActor () -> Date = { Date() },
          localZone: @escaping @MainActor () -> TimeZone = { TimeZone.current },
-         index: TimePlaceIndex? = nil) {
+         index: TimePlaceIndex? = nil, locale: Locale = .current) {
         self.pasteboardGuard = pasteboardGuard
         self.pasteboardName = pasteboardName
         self.paster = paster
         self.now = now
         self.localZone = localZone
+        self.locale = locale
         self.index = index
     }
 
@@ -469,7 +487,7 @@ enum TimeZoneAnswers {
               TimeZoneParser.couldBeTimeQuery(tokens) else { return [] }
         let index = placeIndex()
         guard let query = TimeZoneParser.parse(text, index: index) else { return [] }
-        let answers = TimeZoneAnswers.answers(for: query, now: now(), local: localZone())
+        let answers = TimeZoneAnswers.answers(for: query, now: now(), local: localZone(), locale: locale)
         let pasteboardGuard = pasteboardGuard, pasteboardName = pasteboardName
         return answers.enumerated().map { offset, answer in
             let copy = answer.copyText

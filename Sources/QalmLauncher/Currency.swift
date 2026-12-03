@@ -74,7 +74,7 @@ enum CurrencyParser {
     /// `<number> <code|name|symbol> (in|to) <code|name|symbol>`; a symbol may also lead the
     /// number (`$100 in eur`). Codes come from the ECB list here; the provider then requires
     /// them in the rate table.
-    static func parse(_ text: String) -> CurrencyQuery? {
+    static func parse(_ text: String, locale: Locale = .current) -> CurrencyQuery? {
         guard text.utf8.count <= maxLength else { return nil }
         var rest = text.trimmingCharacters(in: .whitespaces).lowercased()
         var leadingCode: String?
@@ -83,7 +83,7 @@ enum CurrencyParser {
             rest = String(rest.dropFirst(symbol.count))
             break
         }
-        guard let (amount, afterNumber) = UnitConverter.leadingNumber(rest), amount.isFinite, amount >= 0 else { return nil }
+        guard let (amount, afterNumber) = UnitConverter.leadingNumber(rest, locale: locale), amount.isFinite, amount >= 0 else { return nil }
         // "100usd" and "100 usd" both work: split a glued symbol or code off the number.
         let words = afterNumber.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         guard let separator = words.firstIndex(where: { $0 == "in" || $0 == "to" }), separator < words.count - 1 else {
@@ -270,31 +270,32 @@ struct ECBRateFetcher: CurrencyRateFetching {
 }
 
 enum CurrencyAnswers {
-    /// "92.31 EUR". Two decimals, none for currencies without minor units in practice.
-    static func format(_ amount: Double, code: String) -> String {
+    /// "92.31 EUR" ("92,31 EUR" in Germany). Two decimals, none for currencies without minor units in practice.
+    static func format(_ amount: Double, code: String, locale: Locale = .current) -> String {
         let whole: Set<String> = ["JPY", "KRW", "HUF", "ISK", "IDR"]
         let decimals = whole.contains(code) && abs(amount) >= 1 ? 0 : (abs(amount) < 0.01 && amount != 0 ? 4 : 2)
-        return String(format: "%.\(decimals)f \(code)", amount)
+        return LocaleNumber.localize(String(format: "%.\(decimals)f", amount), locale: locale) + " \(code)"
     }
 
-    static func card(for query: CurrencyQuery, rates: CurrencyRates, offline: Bool, pinned: [String]) -> AnswerCard? {
+    static func card(for query: CurrencyQuery, rates: CurrencyRates, offline: Bool, pinned: [String],
+                     locale: Locale = .current) -> AnswerCard? {
         guard let result = rates.convert(query.amount, from: query.from, to: query.to),
               let unit = rates.convert(1, from: query.from, to: query.to) else { return nil }
         let source = offline ? "Rates from \(rates.shortDate) (offline)" : "ECB reference rate, \(rates.shortDate)"
         var alternates: [CommandFact] = []
         for code in pinned where code != query.from && code != query.to {
             guard let value = rates.convert(query.amount, from: query.from, to: code) else { continue }
-            alternates.append(CommandFact(CurrencyCatalog.name(of: code), format(value, code: code)))
+            alternates.append(CommandFact(CurrencyCatalog.name(of: code), format(value, code: code, locale: locale)))
         }
         return AnswerCard(
-            leftValue: format(query.amount, code: query.from), leftCaption: CurrencyCatalog.name(of: query.from),
-            rightValue: format(result, code: query.to), rightCaption: CurrencyCatalog.name(of: query.to),
-            footnotes: [source, "1 \(query.from) = \(rateText(unit)) \(query.to)"],
+            leftValue: format(query.amount, code: query.from, locale: locale), leftCaption: CurrencyCatalog.name(of: query.from),
+            rightValue: format(result, code: query.to, locale: locale), rightCaption: CurrencyCatalog.name(of: query.to),
+            footnotes: [source, "1 \(query.from) = \(rateText(unit, locale: locale)) \(query.to)"],
             alternates: alternates)
     }
 
     /// Four significant digits for the unit rate: 0.9231, 83.47, 157.2.
-    static func rateText(_ rate: Double) -> String { UnitConverter.format(rate) }
+    static func rateText(_ rate: Double, locale: Locale = .current) -> String { UnitConverter.format(rate, locale: locale) }
 
     static func status(rates: CurrencyRates, offline: Bool) -> String {
         offline ? "Rates from \(rates.shortDate) (offline)" : "ECB reference rate, \(rates.shortDate)"
@@ -315,21 +316,23 @@ enum CurrencyAnswers {
     private let pasteboardName: NSPasteboard.Name
     private let paster: ResultPaster?
     private let debounce: Duration
+    private let locale: Locale
 
     init(settings: any SettingsStoring, store: CurrencyRateStore, pasteboardGuard: PasteboardGuard,
          pasteboardName: NSPasteboard.Name = .general, paster: ResultPaster? = nil,
-         debounce: Duration = .milliseconds(250)) {
+         debounce: Duration = .milliseconds(250), locale: Locale = .current) {
         self.settings = settings
         self.store = store
         self.pasteboardGuard = pasteboardGuard
         self.pasteboardName = pasteboardName
         self.paster = paster
         self.debounce = debounce
+        self.locale = locale
     }
 
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
         let text = query.text
-        guard !isReservedPrefixQuery(text), let parsed = CurrencyParser.parse(text) else { return singleSnapshot([]) }
+        guard !isReservedPrefixQuery(text), let parsed = CurrencyParser.parse(text, locale: locale) else { return singleSnapshot([]) }
         guard settings.get(.launcherCurrencyEnabled) else { return singleSnapshot([optInItem(text)]) }
         let cached = store.current
         if !store.needsRefresh {
@@ -357,7 +360,7 @@ enum CurrencyAnswers {
     func items(_ query: CurrencyQuery, rates: CurrencyRates, offline: Bool) -> [CommandItem] {
         guard rates.has(query.from), rates.has(query.to),
               let card = CurrencyAnswers.card(for: query, rates: rates, offline: offline,
-                                              pinned: settings.get(.launcherCurrencyPinned)) else { return [] }
+                                              pinned: settings.get(.launcherCurrencyPinned), locale: locale) else { return [] }
         let copy = card.rightValue
         let pasteboardGuard = pasteboardGuard, pasteboardName = pasteboardName
         var secondary: [(title: String, action: CommandAction)] = []
