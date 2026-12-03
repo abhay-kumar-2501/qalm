@@ -61,6 +61,9 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
     public let settingsDirectory: URL
     /// Default nil; the Launcher installs itself while it runs. Addition to 3.2.
     public var scriptResolver: (any ScriptResolving)?
+    /// The one paste-back path every feature shares (emoji, answers, snippets, Claude Replace),
+    /// so a paste soon after another still restores the user's own clipboard.
+    public private(set) lazy var pasteBack: PasteBack = PasteBack(context: self)
 
     public init(hotkeys: any HotkeyRegistering,
                 settings: any SettingsStoring,

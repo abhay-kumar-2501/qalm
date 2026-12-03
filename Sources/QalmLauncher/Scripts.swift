@@ -37,6 +37,8 @@ struct ScriptDanger: Equatable, Sendable {
 /// Shows the output panel of a run. Tests inject a recorder.
 @MainActor protocol ScriptOutputPresenting: AnyObject {
     func show(_ model: ScriptRunModel)
+    /// Shows the panel without taking focus (a slow inline script with the Island off).
+    func showInBackground(_ model: ScriptRunModel)
     func closeAll()
 }
 
@@ -55,13 +57,28 @@ struct ScriptDanger: Equatable, Sendable {
     /// First output line of the last inline run, by path, shown in the row.
     private(set) var inlineResults: [String: String] = [:]
     private var running: [UUID: Task<ScriptRunResult, Never>] = [:]
+    /// Runs with a model (output and inline scripts), by script path: the command bar row of a
+    /// running script stops it.
+    private var runningModels: [String: ScriptRunModel] = [:]
+    /// Whether the Island shows activities (with it off, a posted activity is dropped).
+    private let islandIsListening: @MainActor () -> Bool
+    /// An inline script that is still running after this long gets the output panel, so there is
+    /// a visible "Running…" state and a Stop button. Quick scripts never show it.
+    private let inlineRevealDelay: Duration
 
     init(catalog: ScriptCatalog, runner: any ScriptProcessRunning, settings: any SettingsStoring,
          confirm: any ConfirmationPresenting, activities: any ActivityPosting,
          presenter: any ScriptOutputPresenting, pasteboardGuard: PasteboardGuard,
          pasteboardName: NSPasteboard.Name = .general,
          environment: [String: String] = ProcessInfo.processInfo.environment,
+         inlineRevealDelay: Duration = .milliseconds(600),
+         islandIsListening: (@MainActor () -> Bool)? = nil,
          inspect: @escaping (URL) -> ScriptEntry = { ScriptInspector.inspect($0) }) {
+        self.inlineRevealDelay = inlineRevealDelay
+        self.islandIsListening = islandIsListening ?? { [weak activities] in
+            guard let center = activities as? ActivityCenter else { return true }
+            return center.observerCount > 0
+        }
         self.catalog = catalog
         self.runner = runner
         self.settings = settings
@@ -99,7 +116,16 @@ struct ScriptDanger: Equatable, Sendable {
             presenter.show(model)
             return await execute(model)
         case .inline:
-            let result = await runTracked(request(for: entry, arguments: arguments))
+            let model = ScriptRunModel(entry: entry, arguments: arguments)
+            wire(model)
+            let delay = inlineRevealDelay
+            let reveal = Task { @MainActor [weak self, weak model] in
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let self, let model, model.isRunning else { return }
+                self.showRunning(model)
+            }
+            let result = await execute(model)
+            reveal.cancel()
             inlineResults[entry.url.path] = result.succeeded ? result.firstLine : result.statusText
             return result
         case .silent:
@@ -142,7 +168,46 @@ struct ScriptDanger: Equatable, Sendable {
             guard let self, let model, !model.isRunning else { return }
             Task { @MainActor in _ = await self.rerun(model) }
         }
-        model.onStop = { [weak model] in model?.task?.cancel() }
+        model.onStop = { [weak model] in model?.stop() }
+        model.onPanelClosed = { [weak self, weak model] in
+            // Closed while running: it keeps running, and the Island (or the command bar row)
+            // can still stop it.
+            guard let self, let model, model.isRunning, self.islandIsListening() else { return }
+            self.postRunning(model)
+        }
+    }
+
+    static func runningActivityID(_ entry: ScriptEntry) -> String { "\(entry.activityID).running" }
+
+    /// A run that is taking a while, shown without taking focus: an Island activity with Stop
+    /// and Show output, or (Island off) the output panel ordered front but not key.
+    private func showRunning(_ model: ScriptRunModel) {
+        if islandIsListening() {
+            postRunning(model)
+        } else {
+            presenter.showInBackground(model)
+        }
+    }
+
+    private func postRunning(_ model: ScriptRunModel) {
+        let presenter = presenter
+        activities.post(Activity(
+            id: Self.runningActivityID(model.entry), kind: .notice, lifetime: .ongoing,
+            glyph: ActivityGlyph(symbol: "terminal", tint: .accent), readout: .text("…"),
+            title: model.entry.title, subtitle: "Running…",
+            actions: [
+                ActivityAction(id: "stop", title: "Stop", symbol: "stop.fill") { [weak model] in model?.stop() },
+                ActivityAction(id: "show", title: "Show output", symbol: "text.alignleft") { [weak model] in
+                    guard let model else { return }
+                    model.panelClosed = false
+                    presenter.show(model)
+                },
+            ]))
+    }
+
+    /// The model of a script that is running now, for its command bar row.
+    func runningModel(for entry: ScriptEntry) -> ScriptRunModel? {
+        runningModels[entry.url.path].flatMap { $0.isRunning ? $0 : nil }
     }
 
     /// Re-run from the panel: the same confirmation rules as a first run.
@@ -163,8 +228,16 @@ struct ScriptDanger: Equatable, Sendable {
         let runner = runner
         let task = Task { await runner.run(request) }
         model.task = task
+        let id = UUID()
+        running[id] = task
+        runningModels[model.entry.url.path] = model
         let result = await task.value
+        running[id] = nil
+        if runningModels[model.entry.url.path] === model { runningModels[model.entry.url.path] = nil }
+        activities.end(id: Self.runningActivityID(model.entry))
         model.finish(result)
+        // The panel was closed while the script ran: it kept running, so say how it ended.
+        if model.panelClosed { postActivity(for: model.entry, result: result) }
         return result
     }
 
@@ -269,6 +342,15 @@ struct ScriptDanger: Equatable, Sendable {
                                secondary: reveal,
                                accessory: .tag("Refused", .warning), preview: preview,
                                secondaryInfo: [Actions.revealInfo])
+        }
+        if let running = controller.runningModel(for: entry) {
+            // A script that is running now (its panel may be closed): Return stops it.
+            return CommandItem(
+                id: rowID, title: entry.title, subtitle: running.isStopping ? "Stopping…" : "Running… · Return stops it",
+                icon: .symbol("stop.circle"), score: score,
+                action: { [weak running] _ in running?.stop(); return .keepOpen },
+                secondary: reveal, accessory: .tag("Running", .caution), preview: preview,
+                secondaryInfo: [Actions.revealInfo])
         }
         let arguments = ArgumentSplitter.split(argumentText)
         var subtitle: String

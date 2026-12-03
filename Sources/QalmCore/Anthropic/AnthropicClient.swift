@@ -27,7 +27,14 @@ public actor AnthropicClient {
         self.sleeper = sleeper
     }
 
-    /// Ephemeral session: no cookies, no cache, 600 s resource timeout.
+    /// How long a request may wait with no data before it fails. Streams carry pings, so a
+    /// silent minute means the connection or the service is stuck, not that Claude is thinking.
+    public static let idleTimeout: TimeInterval = 60
+    /// The `.network` message for a request that timed out (the UI words it plainly).
+    public static let timeoutMessage = "The request timed out."
+
+    /// Ephemeral session: no cookies, no cache, a 60 s idle timeout (`idleTimeout`) and a
+    /// 600 s cap on the whole response.
     public nonisolated static func makeSession(protocolClasses: [AnyClass]? = nil) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
@@ -36,7 +43,7 @@ public actor AnthropicClient {
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForResource = 600
-        config.timeoutIntervalForRequest = 600
+        config.timeoutIntervalForRequest = idleTimeout
         if let protocolClasses { config.protocolClasses = protocolClasses }
         return URLSession(configuration: config)
     }
@@ -115,6 +122,10 @@ public actor AnthropicClient {
             } catch is CancellationError {
                 return
             } catch let error as URLError where error.code == .cancelled {
+                return
+            } catch let error as URLError where error.code == .timedOut {
+                if Task.isCancelled { return }
+                continuation.yield(.failed(.network(Self.timeoutMessage)))
                 return
             } catch {
                 if Task.isCancelled { return }

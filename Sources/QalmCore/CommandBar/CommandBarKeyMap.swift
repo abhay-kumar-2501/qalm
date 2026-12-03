@@ -54,10 +54,14 @@ public struct CommandBarKeyState: Equatable, Sendable {
     public var escClearsFirst = true
     public var selectedHasControl = false
     public var selectedHasCompletion = false
+    /// An input method (Chinese, Japanese, Korean…) is composing text in the field: every key,
+    /// Return and Esc included, belongs to the input method until it commits.
+    public var composing = false
 
     public init(actionPanelOpen: Bool = false, controlFocused: Bool = false, emojiGrid: Bool = false,
                 fieldEmpty: Bool = true, fieldHasSelection: Bool = false, escClearsFirst: Bool = true,
-                selectedHasControl: Bool = false, selectedHasCompletion: Bool = false) {
+                selectedHasControl: Bool = false, selectedHasCompletion: Bool = false, composing: Bool = false) {
+        self.composing = composing
         self.actionPanelOpen = actionPanelOpen
         self.controlFocused = controlFocused
         self.emojiGrid = emojiGrid
@@ -80,6 +84,9 @@ public enum CommandBarKeyMap {
         let mods = modifiers.intersection([.command, .option, .control, .shift])
         let code = UInt32(keyCode)
         let isReturn = code == KeyCode.returnKey || keyCode == keypadEnter
+
+        // 0. Marked text: Return picks the input method's candidate, not the top result.
+        if state.composing { return .passThrough }
 
         // 1. The ⌘K panel takes every key while open.
         if state.actionPanelOpen {

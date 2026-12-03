@@ -65,6 +65,21 @@ struct UnitsTests {
         #expect(UnitConverter.format(-0.00001) == "-0.00001")
     }
 
+    @Test func decimalCommaFollowsTheLocale() throws {
+        let de = Locale(identifier: "de_DE"), us = Locale(identifier: "en_US")
+        let kg = try #require(UnitConverter.convert("1,5 kg in lb", locale: de))
+        #expect(kg.input == 1.5)
+        #expect(kg.resultText == "3,307 lb")
+        #expect(kg.summary == "1,5 kg = 3,307 lb")
+        #expect(UnitConverter.convert("1.500 m in km", locale: de)?.resultText == "1,5 km")
+        #expect(UnitConverter.leadingNumber("1.000,5 m", locale: de)?.0 == 1000.5)
+        #expect(UnitConverter.convert("1,5 kg in lb", locale: us) == nil)      // not 15 kg
+        #expect(UnitConverter.convert("1,000 m to km", locale: us)?.resultText == "1 km")
+        #expect(UnitConverter.convert("1.5 kg in lb", locale: us)?.resultText == "3.307 lb")
+        #expect(UnitConverter.format(7.45645, locale: de) == "7,456")
+        #expect(UnitConverter.leadingNumber("-1,5 km", locale: de)?.0 == -1.5)
+    }
+
     @Test func leadingNumber() throws {
         let (value, rest) = try #require(UnitConverter.leadingNumber("12.5km in mi"))
         #expect(value == 12.5)

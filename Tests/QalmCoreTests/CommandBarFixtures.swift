@@ -24,6 +24,16 @@ let kmCard = AnswerCard(leftValue: "12 km", leftCaption: "Kilometres", rightValu
     let feature: FeatureID = .launcher
     var items: [CommandItem]
     var table: [String: [CommandItem]] = [:]
+    /// Queries this provider is still working on: it yields nothing and does not finish (a slow
+    /// file search).
+    var pending: Set<String> = []
+    private var held: [AsyncStream<[CommandItem]>.Continuation] = []
+
+    /// A pending query finally answers.
+    func answer(_ items: [CommandItem]) {
+        held.forEach { $0.yield(items); $0.finish() }
+        held = []
+    }
     private(set) var queries: [String] = []
 
     init(id: String, items: [CommandItem] = []) {
@@ -34,6 +44,11 @@ let kmCard = AnswerCard(leftValue: "12 km", leftCaption: "Kilometres", rightValu
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
         queries.append(query.text)
         let rows = table[query.text] ?? items
+        if pending.contains(query.text) {
+            let (stream, continuation) = AsyncStream<[CommandItem]>.makeStream()
+            held.append(continuation)   // kept open: the provider never answers
+            return stream
+        }
         return AsyncStream { continuation in
             continuation.yield(rows)
             continuation.finish()

@@ -65,6 +65,17 @@ struct CurrencyParserTests {
         #expect(CurrencyParser.parse(text) == nil, "\(text)")
     }
 
+    @Test func decimalCommaFollowsTheLocale() {
+        let de = Locale(identifier: "de_DE"), us = Locale(identifier: "en_US")
+        #expect(CurrencyParser.parse("1,50 eur in usd", locale: de) == CurrencyQuery(amount: 1.5, from: "EUR", to: "USD"))
+        #expect(CurrencyParser.parse("1.000,50 € in usd", locale: de) == CurrencyQuery(amount: 1000.5, from: "EUR", to: "USD"))
+        #expect(CurrencyParser.parse("€1.000,50 in usd", locale: de) == CurrencyQuery(amount: 1000.5, from: "EUR", to: "USD"))
+        #expect(CurrencyParser.parse("1,000 yen in usd", locale: us) == CurrencyQuery(amount: 1000, from: "JPY", to: "USD"))
+        #expect(CurrencyParser.parse("1,50 eur in usd", locale: us) == nil)   // not 150
+        #expect(CurrencyAnswers.format(92.3077, code: "EUR", locale: de) == "92,31 EUR")
+        #expect(CurrencyAnswers.format(92.3077, code: "EUR", locale: us) == "92.31 EUR")
+    }
+
     @Test func catalogCoversTheECBList() {
         #expect(CurrencyCatalog.names.count == 31)
         #expect(CurrencyCatalog.code(for: "€") == "EUR")
