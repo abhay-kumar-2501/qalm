@@ -9,7 +9,9 @@ public enum AppDataRemoval {
         public var folderRemoved: Bool
         public var temporaryRemoved: Bool
         public var keysNotRemoved: [String]
-        public var isComplete: Bool { folderRemoved && temporaryRemoved && keysNotRemoved.isEmpty }
+        /// qalm's login item could not be unregistered, so qalm may still open at login. Set by the caller.
+        public var loginItemNotRemoved = false
+        public var isComplete: Bool { folderRemoved && temporaryRemoved && keysNotRemoved.isEmpty && !loginItemNotRemoved }
     }
 
     /// The temporary folder the clipboard panel writes drag files into.

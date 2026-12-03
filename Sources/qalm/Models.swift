@@ -117,7 +117,10 @@ import ServiceManagement
     func refresh() { status = SMAppService.mainApp.status }
 
     /// "Remove All qalm Data": qalm must not start again at login once its data is gone.
-    static func unregisterForRemoval() { try? SMAppService.mainApp.unregister() }
+    /// Returns false when macOS refused.
+    static func unregisterForRemoval() -> Bool {
+        do { try SMAppService.mainApp.unregister(); return true } catch { return SMAppService.mainApp.status == .notRegistered || SMAppService.mainApp.status == .notFound }
+    }
 
     func setEnabled(_ on: Bool) {
         do {
@@ -151,8 +154,9 @@ import ServiceManagement
     }
 
     static func perform(env: ShellEnvironment) {
-        LoginItemModel.unregisterForRemoval()
-        let outcome = AppDataRemoval.removeAll(directory: env.context.settingsDirectory, secrets: env.context.secrets)
+        let loginItemRemoved = LoginItemModel.unregisterForRemoval()
+        var outcome = AppDataRemoval.removeAll(directory: env.context.settingsDirectory, secrets: env.context.secrets)
+        outcome.loginItemNotRemoved = !loginItemRemoved
         // Only a deleted folder makes it safe to forget settings in memory (so the save-on-quit does
         // not write the file back). Otherwise they are saved as usual and nothing is half-wiped.
         if outcome.folderRemoved { (env.context.settings as? SettingsStore)?.discardAllWithoutSaving() }
@@ -170,8 +174,12 @@ import ServiceManagement
         if !outcome.keysNotRemoved.isEmpty {
             lines.append("Your API key could not be removed. Open Keychain Access, search for dev.qalm.qalm and delete it.")
         }
+        if outcome.loginItemNotRemoved {
+            lines.append("qalm could not be removed from your login items, so it may still open at login. Turn it off in System Settings > General > Login Items.")
+        }
         alert.informativeText = lines.joined(separator: "\n\n") + "\n\nqalm is quitting."
         alert.addButton(withTitle: "Quit")
+        NSApp.activate()   // the app is quitting in the background; make sure the alert is seen
         alert.runModal()
     }
 }

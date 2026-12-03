@@ -429,7 +429,7 @@ struct AboutPane: View {
                 Text("Puts options, shortcuts and switches back to their defaults. Kept: your API key, clipboard history and its privacy choices, quicklinks, calculator history, recent emoji and colours, timers, and scale calibration.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Remove All qalm Data…", role: .destructive) { confirmRemove = true }
-                Text("Deletes qalm's settings, history and saved API key from this Mac, then quits qalm. To fully uninstall, also turn off Open at login (General) and drag qalm to the Trash.")
+                Text("Deletes qalm's settings, history and saved API key from this Mac, then quits qalm. To fully uninstall, also drag qalm to the Trash.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
