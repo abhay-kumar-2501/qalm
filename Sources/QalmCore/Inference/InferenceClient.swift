@@ -1,16 +1,24 @@
+import AppKit
 import Foundation
 import IOKit.pwr_mgt
 import QalmInferenceProtocol
 
-/// Sleeps for the idle timer and the per-call watchdog. Injectable so tests drive time by hand.
+/// Sleeps for the idle timer or a per-call watchdog. Injectable so tests drive time by hand.
 public protocol InferenceClientClock: Sendable {
     /// Returns after `duration`, or throws `CancellationError` when the task is cancelled.
     func sleep(for duration: Duration) async throws
 }
 
-public struct SystemInferenceClientClock: InferenceClientClock {
+/// Wall-clock time, sleep included: the idle timer (a Mac that slept past it unloads on wake).
+public struct ContinuousInferenceClientClock: InferenceClientClock {
     public init() {}
-    public func sleep(for duration: Duration) async throws { try await Task.sleep(for: duration) }
+    public func sleep(for duration: Duration) async throws { try await Task.sleep(for: duration, clock: .continuous) }
+}
+
+/// Time the Mac was awake: the per-call watchdog, so lid-closed time never counts against a call.
+public struct SuspendingInferenceClientClock: InferenceClientClock {
+    public init() {}
+    public func sleep(for duration: Duration) async throws { try await Task.sleep(for: duration, clock: .suspending) }
 }
 
 /// Prevents idle sleep while a generation runs (ONDEVICE-AGENT-PRD 8.4), and only then.
@@ -34,35 +42,89 @@ public struct IOKitInferencePowerAssertions: InferencePowerAssertions {
     public func end(_ id: UInt32) { IOPMAssertionRelease(id) }
 }
 
+/// An observation that stops when `end()` is called or the object is released.
+public final class InferenceObservation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var onEnd: (() -> Void)?
+
+    public init(_ onEnd: @escaping () -> Void) { self.onEnd = onEnd }
+    deinit { end() }
+
+    public func end() {
+        let action = lock.withLock { () -> (() -> Void)? in
+            defer { onEnd = nil }
+            return onEnd
+        }
+        action?()
+    }
+}
+
+/// Tells the client the Mac is about to sleep. Injectable so tests can fire it.
+public protocol InferenceSleepSource: Sendable {
+    /// Calls `handler` (on any thread) before each system sleep until the observation ends.
+    @MainActor func observeWillSleep(_ handler: @escaping @Sendable () -> Void) -> InferenceObservation
+}
+
+/// `NSWorkspace.willSleepNotification`.
+public struct WorkspaceSleepSource: InferenceSleepSource {
+    public init() {}
+
+    @MainActor public func observeWillSleep(_ handler: @escaping @Sendable () -> Void) -> InferenceObservation {
+        let center = NSWorkspace.shared.notificationCenter
+        let token = center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { _ in
+            handler()
+        }
+        return InferenceObservation { center.removeObserver(token) }
+    }
+}
+
 /// qalm's side of the sandboxed inference service (ONDEVICE-AGENT-PRD 4.9, 8.2, 8.4). Not linked
 /// against llama.cpp: it only speaks `QalmInferenceXPC`.
 ///
-/// - Lazy: constructing a client creates no connection, timer, task or process. The connection
-///   is made on the first call, and launchd starts the service on its first message.
-/// - Idle exit: `idleTimeout` after the last call ends (default 3 minutes), the client sends
-///   `unload` and closes the connection, so the service process and its memory go away.
-/// - Interruption and invalidation (service crash, kill, Mac sleep and wake): calls in flight fail
-///   at once with `.interrupted` or `.serviceUnavailable`, never hang; the next call makes one new
-///   connection. The service's model is gone after an interruption, so the caller loads it again
-///   (a call that needs it gets `.modelNotLoaded`).
-/// - A wall-clock watchdog per call: past its budget the call fails with `.timedOut` and the
-///   connection is closed, which ends the service and any runaway generation.
+/// - Lazy: constructing a client creates no connection, timer, task, observer or process. The
+///   connection is made on the first call, and launchd starts the service on its first message.
+/// - Idle unload: `idleTimeout` after the last call ends (default 60 s, clamped to 30...300 s,
+///   PRD 8.2), the client sends `unload` and closes the connection, so the service process and its
+///   memory go away.
+/// - Sleep: XPC services survive sleep and wake. A generation running when the Mac goes to sleep is
+///   stopped and fails with `.suspendedForSleep` (retry after wake; the model stays loaded). The
+///   watchdog counts only awake time.
+/// - Crash or kill of the service: calls in flight fail at once with `.interrupted` (or
+///   `.serviceUnavailable` on invalidation), never hang. The next call makes one new connection;
+///   idempotent calls (`loadModel`, `tokenCount`) retry once on `.interrupted`. The model is gone
+///   after a crash, so a call that needs it gets `.modelNotLoaded` and the caller loads it again.
+/// - A watchdog per call: past its budget the call fails with `.timedOut`. For `loadModel`,
+///   `generate` and `unload` the connection is also closed, which ends the service and any runaway
+///   work; a timed-out `tokenCount` fails alone.
+/// - After a cancel (or sleep), later calls wait until the service has actually stopped, so they
+///   reach it instead of getting `.busy`.
 /// - A power assertion is held only while `generate` runs.
 ///
 /// Not wired into Autopilot yet: the provider adapter lands with the provider seam (PR #83).
 public actor InferenceClient {
     public struct Configuration: Sendable {
-        public var idleTimeout: Duration
+        public static let idleTimeoutRange: ClosedRange<Duration> = Duration.seconds(30)...Duration.seconds(300)
+
+        private var idle: Duration
+        /// Clamped to `idleTimeoutRange`.
+        public var idleTimeout: Duration {
+            get { idle }
+            set { idle = Self.clampIdle(newValue) }
+        }
         public var loadTimeout: Duration
         public var generateTimeout: Duration
         public var callTimeout: Duration
 
-        public init(idleTimeout: Duration = .seconds(180), loadTimeout: Duration = .seconds(120),
+        public init(idleTimeout: Duration = .seconds(60), loadTimeout: Duration = .seconds(120),
                     generateTimeout: Duration = .seconds(300), callTimeout: Duration = .seconds(30)) {
-            self.idleTimeout = idleTimeout
+            self.idle = Self.clampIdle(idleTimeout)
             self.loadTimeout = loadTimeout
             self.generateTimeout = generateTimeout
             self.callTimeout = callTimeout
+        }
+
+        private static func clampIdle(_ value: Duration) -> Duration {
+            min(max(value, idleTimeoutRange.lowerBound), idleTimeoutRange.upperBound)
         }
     }
 
@@ -70,16 +132,32 @@ public actor InferenceClient {
 
     /// The embedded service, by name. Tests pass a factory for an in-process listener instead.
     public static let serviceConnection: ConnectionFactory = {
-        NSXPCConnection(serviceName: QalmInferenceService.serviceName)
+        NSXPCConnection(serviceName: QalmInferenceXPCService.serviceName)
     }
 
     /// Replies are a generated text plus a few numbers; anything larger is malformed.
     private static let maxReplyBytes = 8 * 1024 * 1024
 
+    private enum CallKind: Sendable {
+        case load, generation, query, unload
+        var dropsOnTimeout: Bool { self != .query }
+        var retriesOnInterrupt: Bool { self == .load || self == .query }
+    }
+
+    private struct Pending {
+        let generation: Int
+        let kind: CallKind
+        let result: OneShot<Result<Data, InferenceError>>
+        /// Set when the service answered (or can no longer answer: connection dropped, watchdog).
+        let serviceDone: OneShot<Void>
+    }
+
     private let configuration: Configuration
     private let makeConnection: ConnectionFactory
-    private let clock: any InferenceClientClock
+    private let idleClock: any InferenceClientClock
+    private let watchdogClock: any InferenceClientClock
     private let power: any InferencePowerAssertions
+    private let sleepSource: any InferenceSleepSource
     private let limits: InferenceLimits
 
     private var connection: NSXPCConnection?
@@ -90,25 +168,29 @@ public actor InferenceClient {
     private var inFlight = 0
     private var idleTask: Task<Void, Never>?
     private var unloadTask: Task<Void, Never>?
+    /// Completes when the service has answered every call that was answered locally (cancel, sleep).
+    private var draining: Task<Void, Never>?
+    private var sleepObservation: InferenceObservation?
+    private var registeringSleep = false
 
     /// Connections made so far (diagnostics and tests).
     public private(set) var connectionsMade = 0
     public var isConnected: Bool { connection != nil }
-
-    private struct Pending {
-        let generation: Int
-        let result: OneShot<Result<Data, InferenceError>>
-    }
+    public var isObservingSleep: Bool { sleepObservation != nil }
 
     public init(configuration: Configuration = .init(),
                 connectionFactory: @escaping ConnectionFactory = InferenceClient.serviceConnection,
-                clock: any InferenceClientClock = SystemInferenceClientClock(),
+                idleClock: any InferenceClientClock = ContinuousInferenceClientClock(),
+                watchdogClock: any InferenceClientClock = SuspendingInferenceClientClock(),
                 power: any InferencePowerAssertions = IOKitInferencePowerAssertions(),
+                sleepSource: any InferenceSleepSource = WorkspaceSleepSource(),
                 limits: InferenceLimits = .service) {
         self.configuration = configuration
         self.makeConnection = connectionFactory
-        self.clock = clock
+        self.idleClock = idleClock
+        self.watchdogClock = watchdogClock
         self.power = power
+        self.sleepSource = sleepSource
         self.limits = limits
     }
 
@@ -119,9 +201,9 @@ public actor InferenceClient {
     public func loadModel(_ weights: FileHandle, params: InferenceLoadParams = .init()) async throws(InferenceError) -> InferenceModelInfo {
         try params.validate(limits: limits)
         // Refuse a bad handle here too, so it never starts the service.
-        try InferenceServiceHandler.validateWeights(fileDescriptor: weights.fileDescriptor)
+        try InferenceWeightsCheck.validate(fileDescriptor: weights.fileDescriptor, limits: limits)
         let body = InferenceCodec.encode(params)
-        return try await call(InferenceModelInfo.self, timeout: configuration.loadTimeout) { proxy, reply in
+        return try await call(InferenceModelInfo.self, kind: .load, timeout: configuration.loadTimeout) { proxy, reply in
             proxy.loadModel(weights, params: body, reply: reply)
         }
     }
@@ -131,18 +213,18 @@ public actor InferenceClient {
         let body = InferenceCodec.encode(request)
         let assertion = power.begin(reason: "qalm is running an on-device model")
         defer { if let assertion { power.end(assertion) } }
-        return try await call(InferenceGenerateResult.self, timeout: configuration.generateTimeout,
-                              cancelsGeneration: true) { proxy, reply in
+        return try await call(InferenceGenerateResult.self, kind: .generation, timeout: configuration.generateTimeout) { proxy, reply in
             proxy.generate(body, reply: reply)
         }
     }
 
+    /// Replies `.busy` while a load or generation runs.
     public func tokenCount(_ text: String) async throws(InferenceError) -> Int {
         guard text.utf8.count <= limits.maxPromptBytes else {
             throw .promptTooLong(tokens: nil, limit: limits.maxPromptTokens)
         }
         let body = InferenceCodec.encode(InferenceTokenCountRequest(text: text))
-        return try await call(Int.self, timeout: configuration.callTimeout) { proxy, reply in
+        return try await call(Int.self, kind: .query, timeout: configuration.callTimeout) { proxy, reply in
             proxy.tokenCount(body, reply: reply)
         }
     }
@@ -174,7 +256,7 @@ public actor InferenceClient {
         guard connection != nil else { return }      // dropped meanwhile: nothing to stop
         let current = generation
         // The service may exit before its reply arrives; every outcome means the same here.
-        _ = try? await send(InferenceEmpty.self, timeout: configuration.callTimeout) { proxy, reply in
+        _ = await send(InferenceEmpty.self, kind: .unload, timeout: configuration.callTimeout) { proxy, reply in
             proxy.unload(reply: reply)
         }
         dropConnection(generation: current, failing: .cancelled)
@@ -183,7 +265,7 @@ public actor InferenceClient {
     private func activeConnection() -> (NSXPCConnection, Int) {
         if let connection { return (connection, generation) }
         let made = makeConnection()
-        made.remoteObjectInterface = QalmInferenceService.makeInterface()
+        made.remoteObjectInterface = QalmInferenceXPCService.makeInterface()
         generation += 1
         let current = generation
         // @Sendable: NSXPC calls these on its own queue (OD0 gotcha G2).
@@ -207,19 +289,48 @@ public actor InferenceClient {
         generation += 1
         idleTask?.cancel()
         idleTask = nil
+        sleepObservation?.end()
+        sleepObservation = nil
         for call in pending.values where call.generation == dropped {
+            call.serviceDone.resolve(())
             call.result.resolve(.failure(error))
         }
         old.invalidate()
     }
 
-    /// One call with the idle timer paused, waiting for a running `unload` first.
+    /// Starts watching for system sleep while the client is in use (ended when the connection drops).
+    private func observeSleepIfNeeded() async {
+        guard sleepObservation == nil, !registeringSleep else { return }
+        registeringSleep = true
+        let source = sleepSource
+        let observation = await MainActor.run { () -> InferenceObservation in
+            source.observeWillSleep { [weak self] in
+                Task { await self?.willSleep() }
+            }
+        }
+        registeringSleep = false
+        sleepObservation = observation
+    }
+
+    /// Stops a running generation before the Mac sleeps (PRD 8.4).
+    private func willSleep() {
+        var stopped = false
+        for call in pending.values where call.kind == .generation && !call.serviceDone.isResolved {
+            if call.result.resolve(.failure(.suspendedForSleep)) { stopped = true }
+        }
+        if stopped { cancel() }
+    }
+
+    /// One call: waits for a running unload and for a cancelled call to drain, pauses the idle
+    /// timer, and retries an idempotent call once on `.interrupted`.
     private func call<T: Codable & Sendable>(
-        _ type: T.Type, timeout: Duration, cancelsGeneration: Bool = false,
+        _ type: T.Type, kind: CallKind, timeout: Duration,
         _ body: (QalmInferenceXPC, @escaping @Sendable (Data) -> Void) -> Void
     ) async throws(InferenceError) -> T {
         if let unloadTask { await unloadTask.value }
+        if let draining { await draining.value }
         if Task.isCancelled { throw .cancelled }
+        await observeSleepIfNeeded()
         idleTask?.cancel()
         idleTask = nil
         inFlight += 1
@@ -227,48 +338,95 @@ public actor InferenceClient {
             inFlight -= 1
             if inFlight == 0 { scheduleIdleExit() }
         }
-        return try await send(type, timeout: timeout, cancelsGeneration: cancelsGeneration, body)
+        let first = await send(type, kind: kind, timeout: timeout, body)
+        if case .failure(.interrupted) = first.result, kind.retriesOnInterrupt, !Task.isCancelled {
+            // The service died under an idempotent call (for example just as it exited after an
+            // idle unload): one retry on a fresh connection.
+            dropConnection(generation: first.generation, failing: .interrupted)
+            let retried = await send(type, kind: kind, timeout: timeout, body)
+            return try Self.unwrap(retried.result)
+        }
+        return try Self.unwrap(first.result)
+    }
+
+    private static func unwrap<T>(_ result: Result<T, InferenceError>) throws(InferenceError) -> T {
+        switch result {
+        case .success(let value): return value
+        case .failure(let error): throw error
+        }
     }
 
     private func send<T: Codable & Sendable>(
-        _ type: T.Type, timeout: Duration, cancelsGeneration: Bool = false,
+        _ type: T.Type, kind: CallKind, timeout: Duration,
         _ body: (QalmInferenceXPC, @escaping @Sendable (Data) -> Void) -> Void
-    ) async throws(InferenceError) -> T {
+    ) async -> (result: Result<T, InferenceError>, generation: Int) {
         let (conn, current) = activeConnection()
         let id = nextCallID
         nextCallID += 1
         let result = OneShot<Result<Data, InferenceError>>()
-        pending[id] = Pending(generation: current, result: result)
-        defer { pending[id] = nil }
+        let serviceDone = OneShot<Void>()
+        pending[id] = Pending(generation: current, kind: kind, result: result, serviceDone: serviceDone)
 
-        let clock = self.clock
+        let clock = watchdogClock
+        let seconds = timeout.seconds
         let watchdog = Task { [weak self] in
             do { try await clock.sleep(for: timeout) } catch { return }
-            if result.resolve(.failure(.timedOut(seconds: timeout.seconds))) {
-                await self?.dropConnection(generation: current, failing: .timedOut(seconds: timeout.seconds))
+            result.resolve(.failure(.timedOut(seconds: seconds)))
+            // Only if the service has not answered; then stop it, unless this was a plain query.
+            if serviceDone.resolve(()), kind.dropsOnTimeout {
+                await self?.dropConnection(generation: current, failing: .timedOut(seconds: seconds))
             }
         }
-        defer { watchdog.cancel() }
 
         if let proxy = conn.remoteObjectProxyWithErrorHandler({ @Sendable error in
+            serviceDone.resolve(())
             result.resolve(.failure(Self.map(error)))
         }) as? QalmInferenceXPC {
-            body(proxy) { @Sendable data in result.resolve(.success(data)) }
+            body(proxy) { @Sendable data in
+                serviceDone.resolve(())
+                result.resolve(.success(data))
+            }
         } else {
+            serviceDone.resolve(())
             result.resolve(.failure(.serviceUnavailable))
         }
 
+        let stopsService = kind == .generation
         let outcome = await withTaskCancellationHandler {
             await result.wait()
         } onCancel: { [weak self] in
-            if result.resolve(.failure(.cancelled)), cancelsGeneration {
+            if result.resolve(.failure(.cancelled)), stopsService {
                 Task { await self?.cancel() }
             }
         }
-        let data = try outcome.get()
-        switch try InferenceCodec.decode(InferenceOutcome<T>.self, from: data, limit: Self.maxReplyBytes) {
-        case .success(let value): return value
-        case .failure(let error): throw error
+
+        if serviceDone.isResolved {
+            watchdog.cancel()
+            pending[id] = nil
+        } else {
+            // Answered here (caller cancelled, Mac going to sleep) while the service is still
+            // finishing. Later calls wait for its reply, a dropped connection or the watchdog.
+            let previous = draining
+            draining = Task {
+                await previous?.value
+                await serviceDone.wait()
+                watchdog.cancel()
+                self.pending[id] = nil
+            }
+        }
+
+        switch outcome {
+        case .failure(let error):
+            return (.failure(error), current)
+        case .success(let data):
+            do throws(InferenceError) {
+                switch try InferenceCodec.decode(InferenceOutcome<T>.self, from: data, limit: Self.maxReplyBytes) {
+                case .success(let value): return (.success(value), current)
+                case .failure(let error): return (.failure(error), current)
+                }
+            } catch {
+                return (.failure(error), current)
+            }
         }
     }
 
@@ -277,7 +435,7 @@ public actor InferenceClient {
         idleTask = nil
         guard connection != nil else { return }
         let current = generation
-        let clock = self.clock
+        let clock = idleClock
         let timeout = configuration.idleTimeout
         idleTask = Task { [weak self] in
             do { try await clock.sleep(for: timeout) } catch { return }
@@ -298,21 +456,24 @@ public actor InferenceClient {
     }
 }
 
-/// A value set once, awaited once; later sets are ignored. Resolving before `wait` is fine.
+/// A value set once, awaited by any number of waiters; later sets are ignored. Resolving before
+/// `wait` is fine.
 final class OneShot<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var value: Value?
-    private var continuation: CheckedContinuation<Value, Never>?
+    private var waiters: [CheckedContinuation<Value, Never>] = []
+
+    var isResolved: Bool { lock.withLock { value != nil } }
 
     /// True if this call set the value.
     @discardableResult func resolve(_ newValue: Value) -> Bool {
         lock.lock()
         guard value == nil else { lock.unlock(); return false }
         value = newValue
-        let waiting = continuation
-        continuation = nil
+        let waiting = waiters
+        waiters = []
         lock.unlock()
-        waiting?.resume(returning: newValue)
+        waiting.forEach { $0.resume(returning: newValue) }
         return true
     }
 
@@ -323,7 +484,7 @@ final class OneShot<Value: Sendable>: @unchecked Sendable {
                 lock.unlock()
                 continuation.resume(returning: value)
             } else {
-                self.continuation = continuation
+                waiters.append(continuation)
                 lock.unlock()
             }
         }

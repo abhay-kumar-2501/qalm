@@ -5,48 +5,40 @@
 // Apple-event entitlements. The weights arrive as a read-only file handle the host opened; this
 // process never opens a path and never touches the network (scripts/build-app.sh checks its
 // entitlements and its undefined symbols; scripts/check-isolation.sh checks its sources).
-// launchd starts it on the first message. It exits when qalm's connection goes away and on
-// `unload`, which is the only way to return its Metal memory (OD0 spike).
+// launchd starts it on the first message. It exits shortly after qalm's last connection goes away
+// (InferenceServiceLifetime) and after `unload`, which is the only way to return its Metal memory (OD0 spike).
 import Darwin
 import Foundation
 import QalmInferenceProtocol
+import QalmInferenceService
 import llama
 import os
 
 /// llama.cpp logs to stderr, which goes nowhere in an XPC service (OD0 gotcha G7); forward it.
 enum ServiceLog {
-    static let logger = Logger(subsystem: QalmInferenceService.serviceName, category: "llama")
+    static let logger = Logger(subsystem: QalmInferenceXPCService.serviceName, category: "llama")
 }
 
-/// Accepts qalm's connections (launchd only lets the containing app connect) and ends the process
-/// when the last one is invalidated: qalm quit, crashed, or its client went idle.
+/// Accepts qalm's connections (launchd only lets the containing app connect) and reports each
+/// one's end to `InferenceServiceLifetime`, which ends the process once none is left.
 final class ListenerDelegate: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     private let handler: InferenceServiceHandler
-    private let lock = NSLock()
-    private var open = 0
+    private let lifetime: InferenceServiceLifetime
 
-    init(handler: InferenceServiceHandler) {
+    init(handler: InferenceServiceHandler, lifetime: InferenceServiceLifetime) {
         self.handler = handler
+        self.lifetime = lifetime
     }
 
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
-        connection.exportedInterface = QalmInferenceService.makeInterface()
+        connection.exportedInterface = QalmInferenceXPCService.makeInterface()
         connection.exportedObject = handler
-        lock.withLock { open += 1 }
+        lifetime.connectionOpened()
         // @Sendable: NSXPC calls this on its own queue (OD0 gotcha G2).
-        connection.invalidationHandler = { @Sendable [weak self] in self?.connectionEnded() }
+        let lifetime = self.lifetime
+        connection.invalidationHandler = { @Sendable in lifetime.connectionClosed() }
         connection.resume()
         return true
-    }
-
-    private func connectionEnded() {
-        let remaining = lock.withLock { () -> Int in
-            open -= 1
-            return open
-        }
-        // _exit, not exit: a generation may still be running on the work queue, and C++ static
-        // destructors must not run under it.
-        if remaining <= 0 { _exit(0) }
     }
 }
 
@@ -63,7 +55,9 @@ llama_log_set({ level, text, _ in
 }, nil)
 llama_backend_init()
 
-let delegate = ListenerDelegate(handler: InferenceServiceHandler(engine: LlamaEngine(), exitProcess: { _exit(0) }))
+// _exit, not exit: a generation may still be running, and C++ static destructors must not run under it.
+let delegate = ListenerDelegate(handler: InferenceServiceHandler(engine: LlamaEngine(), exitProcess: { _exit(0) }),
+                                lifetime: InferenceServiceLifetime(exitProcess: { _exit(0) }))
 let listener = NSXPCListener.service()
 listener.delegate = delegate
 listener.resume()   // never returns

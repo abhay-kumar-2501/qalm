@@ -167,13 +167,19 @@ esac
 # accepts the bundle (docs/RELEASE-CHECK.md). Never cs.disable-library-validation (PRD 7.3).
 SVC_ENTITLEMENTS="$ROOT/scripts/qalm-inference.entitlements"
 plutil -lint "$SVC_ENTITLEMENTS" >/dev/null
+# The Team ID is read from a real signature (codesign -dv TeamIdentifier=), not guessed from the
+# identity's name: sign a scratch copy of the service binary and look.
+TEAM_PROBE="$(mktemp -d)/team-probe"
+cp "$XPC/Contents/MacOS/qalm-inference" "$TEAM_PROBE"
+codesign --force --sign "$IDENTITY" --timestamp=none "$TEAM_PROBE" >/dev/null 2>&1 \
+  || { echo "Cannot sign with identity $IDENTITY" >&2; exit 1; }
+TEAM_ID="$(codesign -dv "$TEAM_PROBE" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+rm -rf "$(dirname "$TEAM_PROBE")"
 SVC_RUNTIME=""
 SVC_RUNTIME_NOTE="no hardened runtime: the identity has no Team ID"
-case "$IDENTITY" in
-  -) ;;
-  *) if security find-identity -p codesigning 2>/dev/null | grep -F "$IDENTITY" | grep -Eq '\([A-Z0-9]{10}\)"'; then
-       SVC_RUNTIME="--options runtime"; SVC_RUNTIME_NOTE="hardened runtime: Team ID identity"
-     fi ;;
+case "$TEAM_ID" in
+  ""|"not set") TEAM_ID="" ;;
+  *) SVC_RUNTIME="--options runtime"; SVC_RUNTIME_NOTE="hardened runtime: Team ID $TEAM_ID" ;;
 esac
 echo "Signing the inference service ($SVC_RUNTIME_NOTE)"
 # shellcheck disable=SC2086
@@ -215,13 +221,22 @@ if [ -n "$SVC_RUNTIME" ]; then
   codesign -dv "$XPC" 2>&1 | grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' \
     || { echo "Inference service lacks the hardened runtime under a Team ID identity" >&2; exit 1; }
 fi
+# Framework, service and app carry the same Team ID (or none), or library validation fails.
+for signed in "$LLAMA_FW" "$XPC" "$APP"; do
+  SIGNED_TEAM="$(codesign -dv "$signed" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+  [ "$SIGNED_TEAM" = "not set" ] && SIGNED_TEAM=""
+  [ "$SIGNED_TEAM" = "$TEAM_ID" ] \
+    || { echo "$signed has Team ID '$SIGNED_TEAM', expected '$TEAM_ID'" >&2; exit 1; }
+done
 # The app never links llama.
 if otool -L "$APP/Contents/MacOS/qalm" | grep -qi llama; then
   echo "The qalm app binary links llama; only the inference service may" >&2; exit 1
 fi
-# No socket or resolver symbols, and no networking library, in the service or llama.framework.
+# No socket, resolver or Network.framework symbols, and no networking library, in the service or
+# llama.framework. ADVISORY: a binary can reach these indirectly (dlsym, a system framework), so
+# the control is the sandbox entitlement check above; this catches accidental direct use early.
 for bin in "$XPC/Contents/MacOS/qalm-inference" "$LLAMA_BIN"; do
-  NET_SYMBOLS="$(nm -u "$bin" | grep -Ex '_(socket|connect|getaddrinfo)' || true)"
+  NET_SYMBOLS="$(nm -u "$bin" | grep -E '^_(socket|connect|connectx|sendto|sendmsg|getaddrinfo|gethostbyname|gethostbyname2)$|^_nw_|^_CFSocket|^_CFStreamCreatePairWithSocket' || true)"
   [ -z "$NET_SYMBOLS" ] || { echo "$bin imports network symbols:" >&2; echo "$NET_SYMBOLS" >&2; exit 1; }
   if otool -L "$bin" | grep -Eq 'CFNetwork\.framework|/Network\.framework|libcurl'; then
     echo "$bin links a networking library:" >&2; otool -L "$bin" >&2; exit 1

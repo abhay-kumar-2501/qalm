@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 // Messages exchanged between qalm and the sandboxed inference service (ONDEVICE-AGENT-PRD 4.9).
@@ -28,9 +29,16 @@ public struct InferenceLimits: Sendable, Equatable {
     public var maxRequestBytes: Int
     /// Allowed context lengths for `loadModel`.
     public var contextLengthRange: ClosedRange<Int>
+    /// Deepest nesting of groups in a GBNF grammar; llama's grammar parser recurses per level.
+    public var maxGrammarDepth: Int
+    /// Largest model file accepted by `loadModel`, in bytes.
+    public var maxModelBytes: Int64
 
     public init(maxPromptTokens: Int, maxOutputTokens: Int, maxPromptBytes: Int, maxGrammarBytes: Int,
-                maxStopSequences: Int, maxStopBytes: Int, maxRequestBytes: Int, contextLengthRange: ClosedRange<Int>) {
+                maxStopSequences: Int, maxStopBytes: Int, maxRequestBytes: Int, contextLengthRange: ClosedRange<Int>,
+                maxGrammarDepth: Int = 64, maxModelBytes: Int64 = 8 * 1024 * 1024 * 1024) {
+        self.maxGrammarDepth = maxGrammarDepth
+        self.maxModelBytes = maxModelBytes
         self.maxPromptTokens = maxPromptTokens
         self.maxOutputTokens = maxOutputTokens
         self.maxPromptBytes = maxPromptBytes
@@ -138,6 +146,9 @@ public struct InferenceGenerateRequest: Codable, Sendable, Equatable {
             guard !grammar.isEmpty, grammar.utf8.count <= limits.maxGrammarBytes else {
                 throw .invalidParameter("grammar must be 1...\(limits.maxGrammarBytes) bytes")
             }
+            guard InferenceGrammarCheck.nestingDepth(of: grammar) <= limits.maxGrammarDepth else {
+                throw .invalidParameter("grammar nests groups deeper than \(limits.maxGrammarDepth) levels")
+            }
         }
     }
 }
@@ -214,6 +225,9 @@ public enum InferenceError: Error, Codable, Sendable, Equatable {
     case timedOut(seconds: Double)
     /// The client is shutting down or the caller's task was cancelled.
     case cancelled
+    /// The Mac is going to sleep, so the running generation was stopped (PRD 8.4). The model stays
+    /// loaded; retry after wake.
+    case suspendedForSleep
 }
 
 /// Result envelope carried over XPC: a success value or a typed error.
@@ -243,6 +257,90 @@ public enum InferenceStopMatcher {
             start += 1
         }
         return nil
+    }
+}
+
+/// Cheap structural checks on a GBNF grammar before it reaches llama's recursive parser.
+public enum InferenceGrammarCheck {
+    /// Deepest nesting of `(...)` groups, ignoring brackets inside `"..."` literals, `[...]`
+    /// character classes and `#` comments.
+    public static func nestingDepth(of grammar: String) -> Int {
+        var depth = 0
+        var deepest = 0
+        var inString = false
+        var inClass = false
+        var inComment = false
+        var escaped = false
+        for byte in grammar.utf8 {
+            if inComment {
+                if byte == UInt8(ascii: "\n") { inComment = false }
+                continue
+            }
+            if escaped { escaped = false; continue }
+            if (inString || inClass) && byte == UInt8(ascii: "\\") { escaped = true; continue }
+            if inString {
+                if byte == UInt8(ascii: "\"") { inString = false }
+                continue
+            }
+            if inClass {
+                if byte == UInt8(ascii: "]") { inClass = false }
+                continue
+            }
+            switch byte {
+            case UInt8(ascii: "\""): inString = true
+            case UInt8(ascii: "["): inClass = true
+            case UInt8(ascii: "#"): inComment = true
+            case UInt8(ascii: "("):
+                depth += 1
+                deepest = max(deepest, depth)
+            case UInt8(ascii: ")"): depth = max(0, depth - 1)
+            default: break
+            }
+        }
+        return deepest
+    }
+}
+
+public enum InferenceUTF8 {
+    /// Drops a trailing, incomplete UTF-8 sequence (a multi-byte character cut by a stop sequence,
+    /// `maxTokens` or a cancel), so the returned text never ends in a replacement character.
+    public static func trimIncompleteTail(_ bytes: [UInt8]) -> [UInt8] {
+        var index = bytes.count - 1
+        var continuation = 0
+        while index >= 0, continuation < 4, bytes[index] & 0xC0 == 0x80 {
+            continuation += 1
+            index -= 1
+        }
+        guard index >= 0 else { return bytes }
+        let lead = bytes[index]
+        let expected: Int
+        switch lead {
+        case 0x00...0x7F: expected = 1
+        case 0xC0...0xDF: expected = 2
+        case 0xE0...0xEF: expected = 3
+        case 0xF0...0xF7: expected = 4
+        default: return bytes            // not a lead byte: invalid, leave it to the decoder
+        }
+        return continuation + 1 < expected ? Array(bytes[..<index]) : bytes
+    }
+}
+
+/// The weights handle must be an open, read-only, regular file of at most `maxModelBytes` that
+/// starts with the GGUF magic. Uses only `fstat`, `fcntl` and `pread` on the descriptor, never a
+/// path. The client checks before connecting; the service checks again.
+public enum InferenceWeightsCheck {
+    public static func validate(fileDescriptor fd: Int32, limits: InferenceLimits = .service) throws(InferenceError) {
+        guard fd >= 0 else { throw .badModelHandle("no file descriptor") }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw .badModelHandle("the handle is not open") }
+        guard (info.st_mode & S_IFMT) == S_IFREG else { throw .badModelHandle("not a regular file") }
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, (flags & O_ACCMODE) == O_RDONLY else { throw .badModelHandle("the handle must be read-only") }
+        guard info.st_size >= 32 else { throw .badModelHandle("file too small for a GGUF model") }
+        guard Int64(info.st_size) <= limits.maxModelBytes else { throw .badModelHandle("model file too large") }
+        var magic = [UInt8](repeating: 0, count: 4)
+        let read = magic.withUnsafeMutableBytes { pread(fd, $0.baseAddress, 4, 0) }
+        guard read == 4, magic == Array("GGUF".utf8) else { throw .badModelHandle("not a GGUF file") }
     }
 }
 

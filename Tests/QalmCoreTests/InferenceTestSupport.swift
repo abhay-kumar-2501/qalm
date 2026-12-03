@@ -1,5 +1,6 @@
 import Foundation
 import QalmInferenceProtocol
+import QalmInferenceService
 @testable import QalmCore
 
 // Test doubles for the on-device inference service. No real model is ever loaded in tests (none is
@@ -14,7 +15,9 @@ final class StubEngine: InferenceEngine, @unchecked Sendable {
     private var loaded = false
     private var context = 1_024
     private var hold = false
+    private var holdTokens = false
     private var running = false
+    private var tokenizing = false
     private var unloadCalls = 0
 
     var isLoaded: Bool { lock.withLock { loaded } }
@@ -25,6 +28,12 @@ final class StubEngine: InferenceEngine, @unchecked Sendable {
         set { lock.withLock { hold = newValue } }
     }
     var unloads: Int { lock.withLock { unloadCalls } }
+    var isTokenizing: Bool { lock.withLock { tokenizing } }
+    /// While set, `tokenize` blocks (to hold a token count in flight).
+    var holdTokenize: Bool {
+        get { lock.withLock { holdTokens } }
+        set { lock.withLock { holdTokens = newValue } }
+    }
 
     func load(fileDescriptor: Int32, params: InferenceLoadParams) throws(InferenceError) -> InferenceModelInfo {
         lock.withLock {
@@ -36,7 +45,10 @@ final class StubEngine: InferenceEngine, @unchecked Sendable {
     }
 
     func tokenize(_ text: String) throws(InferenceError) -> [Int32] {
-        [1] + text.split(whereSeparator: \.isWhitespace).map { _ in Int32(7) }
+        lock.withLock { tokenizing = true }
+        defer { lock.withLock { tokenizing = false } }
+        while holdTokenize { usleep(1_000) }
+        return [1] + text.split(whereSeparator: \.isWhitespace).map { _ in Int32(7) }
     }
 
     func generate(promptTokens: [Int32], request: InferenceGenerateRequest,
@@ -88,7 +100,7 @@ final class InProcessInferenceService: NSObject, NSXPCListenerDelegate, @uncheck
     deinit { listener.invalidate() }
 
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
-        connection.exportedInterface = QalmInferenceService.makeInterface()
+        connection.exportedInterface = QalmInferenceXPCService.makeInterface()
         connection.exportedObject = handler
         connection.resume()
         return true
@@ -159,6 +171,35 @@ final class ManualClock: InferenceClientClock, @unchecked Sendable {
         sleepers.removeAll { $0.deadline <= now }
         lock.unlock()
         due.forEach { $0.continuation.resume() }
+    }
+}
+
+/// A sleep source the test fires by hand.
+final class FakeSleepSource: InferenceSleepSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var handlers: [Int: @Sendable () -> Void] = [:]
+    private var nextID = 0
+    private var registered = 0
+
+    var registrations: Int { lock.withLock { registered } }
+    var activeObservers: Int { lock.withLock { handlers.count } }
+
+    @MainActor func observeWillSleep(_ handler: @escaping @Sendable () -> Void) -> InferenceObservation {
+        let id = lock.withLock { () -> Int in
+            nextID += 1
+            registered += 1
+            handlers[nextID] = handler
+            return nextID
+        }
+        return InferenceObservation { [weak self] in
+            guard let self else { return }
+            _ = self.lock.withLock { self.handlers.removeValue(forKey: id) }
+        }
+    }
+
+    func fireWillSleep() {
+        let all = lock.withLock { Array(handlers.values) }
+        all.forEach { $0() }
     }
 }
 

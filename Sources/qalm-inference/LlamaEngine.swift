@@ -1,13 +1,14 @@
 import Darwin
 import Foundation
 import QalmInferenceProtocol
+import QalmInferenceService
 import llama
 
 /// llama.cpp (pinned b12939) behind `InferenceEngine`. Model-agnostic: any GGUF that llama.cpp
 /// loads. Weights are memory-mapped from the descriptor the host passed and all layers go to Metal
 /// by default. Nothing is written to disk: no KV, prompt or session cache is ever saved, and the
 /// KV memory is cleared before and after every generation, so no two requests share context.
-/// Used only on `InferenceServiceHandler`'s serial work queue.
+/// Used only on `InferenceServiceHandler`'s work thread.
 final class LlamaEngine: InferenceEngine {
     private var model: OpaquePointer?
     private var context: OpaquePointer?
@@ -117,7 +118,9 @@ final class LlamaEngine: InferenceEngine {
         func elapsed(since t: UInt64) -> Double { Double(DispatchTime.now().uptimeNanoseconds - t) / 1e9 }
         func result(_ bytes: [UInt8], _ reason: InferenceStopReason, _ generated: Int,
                     prompt: Double, generation: Double) -> InferenceGenerateResult {
-            InferenceGenerateResult(text: String(decoding: bytes, as: UTF8.self), stopReason: reason,
+            // A stop, maxTokens or cancel can cut a multi-byte character; drop the partial bytes.
+            InferenceGenerateResult(text: String(decoding: InferenceUTF8.trimIncompleteTail(bytes), as: UTF8.self),
+                                    stopReason: reason,
                                     promptTokens: promptTokens.count, generatedTokens: generated,
                                     promptSeconds: prompt, generationSeconds: generation)
         }

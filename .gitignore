@@ -21,3 +21,6 @@ build/
 # qalm-eval --record output
 cassettes-recorded/
 .build/cassettes/
+
+# Model weights are never committed (ONDEVICE-AGENT-PRD 7.3)
+*.gguf

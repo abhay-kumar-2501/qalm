@@ -25,7 +25,7 @@ let package = Package(
         .executableTarget(name: "qalm", dependencies:
             ["QalmCore", "QalmLauncher", "QalmClaude", "QalmWindows", "QalmClipboard"]
             + v2Targets.map { .target(name: $0) }),
-        .testTarget(name: "QalmCoreTests",      dependencies: ["QalmCore", "QalmInferenceProtocol"]),
+        .testTarget(name: "QalmCoreTests",      dependencies: ["QalmCore", "QalmInferenceProtocol", "QalmInferenceService"]),
         .testTarget(name: "QalmLauncherTests",  dependencies: ["QalmLauncher"]),
         .testTarget(name: "QalmClaudeTests",    dependencies: ["QalmClaude"]),
         .testTarget(name: "QalmWindowsTests",   dependencies: ["QalmWindows"]),
@@ -38,14 +38,17 @@ let package = Package(
                     exclude: ["Tasks", "Fixtures"]),
         // On-device inference (ONDEVICE-AGENT-PRD 4.9, OD3). llama.cpp is pinned by URL and checksum
         // and is linked ONLY by the sandboxed XPC service `qalm-inference`; build-app.sh fails the
-        // build if the qalm app binary links it. QalmInferenceProtocol has no dependencies: the XPC
-        // protocol, the Codable messages, the request caps and the engine-agnostic request handler.
+        // build if the qalm app binary links it. QalmInferenceProtocol (no dependencies) is what the
+        // app ships: the XPC protocol, the Codable messages and the request caps. QalmInferenceService
+        // (the engine-agnostic request handler, work thread and process lifetime) is service-side
+        // only: qalm-inference and tests depend on it, never the app (check-isolation.sh).
         .binaryTarget(
             name: "llama",
             url: "https://github.com/ggml-org/llama.cpp/releases/download/b12939/llama-b12939-xcframework.zip",
             checksum: "1c4054d74c44ab9749efe86671a3b61c8cf15507ea21a3c57071fd97e8b106f5"),
         .target(name: "QalmInferenceProtocol"),
-        .executableTarget(name: "qalm-inference", dependencies: ["llama", "QalmInferenceProtocol"],
+        .target(name: "QalmInferenceService", dependencies: ["QalmInferenceProtocol"]),
+        .executableTarget(name: "qalm-inference", dependencies: ["llama", "QalmInferenceProtocol", "QalmInferenceService"],
                           linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@loader_path/../Frameworks"])]),
     ]
     + v2Targets.map { .target(name: $0, dependencies: ["QalmCore"]) }

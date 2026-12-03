@@ -1,5 +1,6 @@
 import Foundation
 import QalmInferenceProtocol
+import QalmInferenceService
 import Testing
 
 /// Service-side request validation and caps, driven on `InferenceServiceHandler` directly with raw
@@ -117,6 +118,9 @@ import Testing
         let first = Task { try await reply(InferenceGenerateResult.self) { handler.generate(body, reply: $0) } }
         #expect(await eventually { engine.isGenerating })
         #expect(error(try await generate(handler, InferenceGenerateRequest(prompt: "again", maxTokens: 4))) == .busy)
+        // A token count does not queue behind the generation either.
+        let count = InferenceCodec.encode(InferenceTokenCountRequest(text: "hi"))
+        #expect(error(try await reply(Int.self) { handler.tokenCount(count, reply: $0) }) == .busy)
 
         _ = try await reply(InferenceEmpty.self) { handler.cancelGeneration(reply: $0) }
         guard case .success(let result) = try await first.value else { Issue.record("cancelled run failed"); return }
@@ -151,7 +155,7 @@ import Testing
         let writable = try FileHandle(forUpdating: url3)
         #expect(try await load(writable) == .badModelHandle("the handle must be read-only"))
         #expect(throws: InferenceError.badModelHandle("no file descriptor")) {
-            try InferenceServiceHandler.validateWeights(fileDescriptor: -1)
+            try InferenceWeightsCheck.validate(fileDescriptor: -1)
         }
         // Bad load parameters.
         let (good, url4) = try makeFakeGGUF()
@@ -181,6 +185,74 @@ import Testing
         _ = try await reply(Int.self) { other.tokenCount(count, reply: $0) }
         try await Task.sleep(for: .milliseconds(300))
         #expect(exits.value == 1)
+    }
+
+    @Test func refusesAModelOverTheSizeCap() throws {
+        var limits = InferenceLimits.service
+        limits.maxModelBytes = 63
+        let (handle, url) = try makeFakeGGUF()                     // 64 bytes
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(throws: InferenceError.badModelHandle("model file too large")) {
+            try InferenceWeightsCheck.validate(fileDescriptor: handle.fileDescriptor, limits: limits)
+        }
+        #expect(InferenceLimits.service.maxModelBytes == 8 * 1024 * 1024 * 1024)
+    }
+
+    @Test func grammarNestingDepthIgnoresLiteralsClassesAndComments() throws {
+        #expect(InferenceGrammarCheck.nestingDepth(of: #"root ::= "a""#) == 0)
+        #expect(InferenceGrammarCheck.nestingDepth(of: #"root ::= ("a" ("b" | "c"))*"#) == 2)
+        #expect(InferenceGrammarCheck.nestingDepth(of: #"root ::= "((((" [(((] ""(""#) == 0)
+        #expect(InferenceGrammarCheck.nestingDepth(of: "# (((( comment
+root ::= ("x")") == 1)
+        let ok = "root ::= " + String(repeating: "(", count: 64) + ""a"" + String(repeating: ")", count: 64)
+        #expect(throws: Never.self) { try InferenceGenerateRequest(prompt: "p", maxTokens: 1, grammar: ok).validate() }
+        let deep = "root ::= " + String(repeating: "(", count: 65) + "\"a\"" + String(repeating: ")", count: 65)
+        #expect(throws: InferenceError.invalidParameter("grammar nests groups deeper than 64 levels")) {
+            try InferenceGenerateRequest(prompt: "p", maxTokens: 1, grammar: deep).validate()
+        }
+    }
+
+    @Test func trimsAnIncompleteUTF8Tail() {
+        let euro = Array("€".utf8)                                   // E2 82 AC
+        #expect(InferenceUTF8.trimIncompleteTail(Array("ab".utf8) + euro) == Array("ab".utf8) + euro)
+        #expect(InferenceUTF8.trimIncompleteTail(Array("ab".utf8) + euro.prefix(2)) == Array("ab".utf8))
+        #expect(InferenceUTF8.trimIncompleteTail(Array("ab".utf8) + euro.prefix(1)) == Array("ab".utf8))
+        let emoji = Array("🙂".utf8)                                 // 4 bytes
+        #expect(InferenceUTF8.trimIncompleteTail(emoji.dropLast().map { $0 }) == [])
+        #expect(InferenceUTF8.trimIncompleteTail(emoji) == emoji)
+        #expect(InferenceUTF8.trimIncompleteTail([]) == [])
+        #expect(InferenceUTF8.trimIncompleteTail(Array("plain".utf8)) == Array("plain".utf8))
+    }
+
+    @Test func lifetimeExitsAfterTheGraceDelayOnlyWhenNoConnectionIsLeft() async {
+        let exits = Counter()
+        let lifetime = InferenceServiceLifetime(graceDelay: .milliseconds(100), exitProcess: { exits.increment() })
+        lifetime.connectionOpened()
+        lifetime.connectionOpened()
+        lifetime.connectionClosed()                                  // one left: no exit
+        try? await Task.sleep(for: .milliseconds(250))
+        #expect(exits.value == 0)
+
+        lifetime.connectionClosed()                                  // none left: exit after the grace delay
+        #expect(exits.value == 0)
+        #expect(await eventually { exits.value == 1 })
+
+        // A connection that opens during the grace delay keeps the process alive.
+        let other = Counter()
+        let busy = InferenceServiceLifetime(graceDelay: .milliseconds(150), exitProcess: { other.increment() })
+        busy.connectionOpened()
+        busy.connectionClosed()
+        busy.connectionOpened()                                      // a call right after an idle unload
+        try? await Task.sleep(for: .milliseconds(400))
+        #expect(other.value == 0)
+        #expect(busy.openConnections == 1)
+        // Close, reopen, close: the first pending exit is void, the second one fires, once.
+        busy.connectionClosed()
+        busy.connectionOpened()
+        busy.connectionClosed()
+        #expect(await eventually { other.value == 1 })
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(other.value == 1)
     }
 
     @Test func stopMatcherFindsStopsAcrossPieces() {

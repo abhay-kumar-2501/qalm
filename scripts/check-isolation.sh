@@ -149,10 +149,13 @@ run_checks() {
     '(^|[[:space:]])import[[:space:]]+llama([[:space:]]|$)' outside Sources/qalm-inference
   check "network API in the inference service" \
     'URLSession|URLRequest|NWConnection|NWListener|NWBrowser|NWPathMonitor|WKWebView|CFSocket|CFStreamCreatePairWith|CFNetwork|(^|[[:space:]])import[[:space:]]+Network([[:space:]]|$)|(^|[^A-Za-z0-9_])(socket|connect|getaddrinfo|gethostbyname)\(' \
-    inside Sources/qalm-inference Sources/QalmInferenceProtocol
+    inside Sources/qalm-inference Sources/QalmInferenceProtocol Sources/QalmInferenceService
   check "path-based file access in the inference service (use the passed handle)" \
-    '(^|[^A-Za-z0-9_])(fopen|open|opendir)\(|FileManager|contentsOfFile|FileHandle\(for|fileURLWithPath|llama_model_load_from_file\(|llama_model_load_from_splits|llama_state_save|llama_state_seq_save|llama_model_save' \
-    inside Sources/qalm-inference Sources/QalmInferenceProtocol
+    '(^|[^A-Za-z0-9_])(fopen|open|opendir)\(|FileManager|contentsOfFile|(Data|String|NSData|NSString)\(contentsOf|FileHandle\(for|fileURLWithPath|URL\(filePath:|llama_model_load_from_file\(|llama_model_load_from_splits|llama_state_save|llama_state_seq_save|llama_model_save' \
+    inside Sources/qalm-inference Sources/QalmInferenceProtocol Sources/QalmInferenceService
+  # The service-side handler ships only inside the service: the app links the protocol alone.
+  check "QalmInferenceService imported outside Sources/qalm-inference" \
+    '(^|[[:space:]])import[[:space:]]+QalmInferenceService([[:space:]]|$)' outside Sources/qalm-inference
 
   rc=0
   if [ -s "$OUT" ]; then
@@ -305,12 +308,14 @@ expect_fail "llama imported by the app" Sources/qalm/Planted.swift 'import llama
 expect_fail "llama imported by core" Sources/QalmCore/Planted.swift '@preconcurrency import llama'
 expect_pass "llama imported by the service" Sources/qalm-inference/Planted.swift 'import llama'
 expect_pass "llamaKit-like name is not llama" Sources/QalmCore/Planted.swift 'import llamaKit'
-for t in qalm-inference QalmInferenceProtocol; do
+for t in qalm-inference QalmInferenceProtocol QalmInferenceService; do
   for tok in 'let s = URLSession.shared' 'let c = NWConnection(host: h, port: p, using: .tcp)' 'import Network' \
              'let fd = socket(AF_INET, SOCK_STREAM, 0)' 'let r = connect(fd, a, l)' 'getaddrinfo(h, nil, nil, &r)' \
              'let f = fopen(path, "rb")' 'let fd = open(path, O_RDONLY)' 'let d = FileManager.default' \
              'let h = FileHandle(forReadingAtPath: p)' 'let u = URL(fileURLWithPath: p)' \
-             'let m = llama_model_load_from_file(path, params)' 'llama_state_save_file(ctx, p, t, n)'; do
+             'let m = llama_model_load_from_file(path, params)' 'llama_state_save_file(ctx, p, t, n)' \
+             'let d = try Data(contentsOf: u)' 'let s = try String(contentsOf: u, encoding: .utf8)' \
+             'let u = URL(filePath: p)' 'let u = URL(fileURLWithPath: p)'; do
     expect_fail "inference:$tok in $t" "Sources/$t/Planted.swift" "$tok"
   done
   expect_pass "inference: fdopen on the passed descriptor in $t" "Sources/$t/Planted.swift" 'let f = fdopen(fd, "rb")'
@@ -318,6 +323,11 @@ for t in qalm-inference QalmInferenceProtocol; do
   expect_pass "inference: load from the handle in $t" "Sources/$t/Planted.swift" 'let m = llama_model_load_from_file_ptr(f, params)'
 done
 expect_pass "URLSession allowed outside the service" Sources/QalmCore/Planted.swift 'let s = URLSession.shared'
+expect_fail "service handler imported by the app" Sources/qalm/Planted.swift 'import QalmInferenceService'
+expect_fail "service handler imported by core" Sources/QalmCore/Planted.swift 'import QalmInferenceService'
+expect_pass "append(contentsOf:) is not file access" Sources/QalmInferenceService/Planted.swift 'out.append(contentsOf: bytes)'
+expect_pass "service handler imported by the service" Sources/qalm-inference/Planted.swift 'import QalmInferenceService'
+expect_pass "protocol imported by core" Sources/QalmCore/Planted.swift 'import QalmInferenceProtocol'
 # Comments
 expect_pass "comment //" Sources/QalmCore/Planted.swift '// No CGEventTap and no dlopen here'
 expect_pass "comment ///" Sources/QalmCore/Planted.swift '    /// Never calls CGEventPost'

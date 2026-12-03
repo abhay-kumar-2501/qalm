@@ -32,7 +32,7 @@ import Foundation
     func unload(reply: @escaping @Sendable (Data) -> Void)
 }
 
-public enum QalmInferenceService {
+public enum QalmInferenceXPCService {
     /// The service's bundle identifier, also its XPC service name.
     public static let serviceName = "dev.qalm.qalm.inference"
 
