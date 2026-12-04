@@ -47,7 +47,7 @@ struct KeepAwakeModule: View {
         switch model.keepAwake {
         case .on(_, let until?) where until > Date():
             HStack(spacing: 0) {
-                Text("Until \(until.formatted(date: .omitted, time: .shortened)) · ")
+                Text("\(model.endText(until)) · ")
                 Text(timerInterval: Date()...until, countsDown: true)
                 Text(" left")
             }

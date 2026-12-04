@@ -63,6 +63,9 @@ import SwiftUI
     private(set) var durationIndex = KeepAwakeDurations.untilOffIndex
     /// The time of day the "Until…" segment holds to (its hour and minute are what count).
     private(set) var untilTime = Date()
+    /// The end of the last "15 min" / "1 h" hold this panel started; any other timed hold shows
+    /// as "Until…" at its real end.
+    @ObservationIgnored private var panelTimedEnd: Date?
     private(set) var dimRows: [DimRow] = []
     private(set) var isDark = false
     private(set) var status: ActionBarStatus?
@@ -101,7 +104,6 @@ import SwiftUI
             }
         }
         reload()
-        if case .on(_, let until?) = keepAwake { followHold(until: until) }
         if durationIndex != Self.atTimeIndex { untilTime = Self.defaultUntilTime(after: services.now()) }
         let order = focusOrder
         focus = part.flatMap { p in order.first { Self.part(of: $0) == p } } ?? order.first
@@ -153,8 +155,11 @@ import SwiftUI
         case .on(let display, let until):
             displayToo = display
             if let until {
-                // A timed hold started elsewhere while "Until off" is showing: follow it.
-                if durationIndex == KeepAwakeDurations.untilOffIndex { followHold(until: until) }
+                // Keep "15 min" / "1 h" only for the hold this panel started with it.
+                if until != panelTimedEnd || durationIndex >= KeepAwakeDurations.untilOffIndex {
+                    durationIndex = Self.atTimeIndex
+                    untilTime = until
+                }
             } else {
                 durationIndex = KeepAwakeDurations.untilOffIndex
             }
@@ -202,7 +207,9 @@ import SwiftUI
 
     func setKeepAwake(_ on: Bool) {
         if on {
-            start(display: displayToo, until: endDate(for: durationIndex))
+            let end = endDate(for: durationIndex)
+            panelTimedEnd = durationIndex < KeepAwakeDurations.untilOffIndex ? end : nil
+            start(display: displayToo, until: end)
         } else {
             services.keepAwake.release(.user)
             reloadAfterWrite(failed: false)
@@ -212,13 +219,16 @@ import SwiftUI
     func pickDuration(_ index: Int) {
         guard Self.durationOptions.indices.contains(index) else { return }
         durationIndex = index
-        start(display: displayToo, until: endDate(for: index))
+        let end = endDate(for: index)
+        panelTimedEnd = index < KeepAwakeDurations.untilOffIndex ? end : nil
+        start(display: displayToo, until: end)
     }
 
     /// The "Until…" time changed: hold to its next occurrence (later today, else tomorrow).
     func setUntilTime(_ time: Date) {
         untilTime = time
         durationIndex = Self.atTimeIndex
+        panelTimedEnd = nil
         start(display: displayToo, until: endDate(for: Self.atTimeIndex))
     }
 
@@ -229,14 +239,23 @@ import SwiftUI
         return DurationParser.nextOccurrence(hour: parts.hour ?? 0, minute: parts.minute ?? 0, after: services.now())
     }
 
-    /// Picks the segment for a timed hold: "15 min" or "1 h" when it fits, else "Until…" at its end.
-    private func followHold(until: Date) {
-        if let index = KeepAwakeDurations.timedOption(remaining: until.timeIntervalSince(services.now())) {
-            durationIndex = index
-        } else {
-            durationIndex = Self.atTimeIndex
-            untilTime = until
+    /// "Until 17:00", or "Until 17:00 tomorrow" when the end is not today.
+    func endText(_ until: Date) -> String {
+        let time = until.formatted(date: .omitted, time: .shortened)
+        return Calendar.current.isDate(until, inSameDayAs: services.now()) ? "Until \(time)" : "Until \(time) tomorrow"
+    }
+
+    /// ←/→ on the "Until…" time: 15 minutes per press; ← stops at the first step after now
+    /// instead of wrapping round to tomorrow.
+    private func stepUntilTime(_ steps: Int) {
+        let now = services.now()
+        guard let current = endDate(for: Self.atTimeIndex) else { return }
+        var next = current.addingTimeInterval(Double(steps.signum()) * Self.untilTimeStep)
+        if next <= now {
+            let step = Self.untilTimeStep
+            next = Date(timeIntervalSinceReferenceDate: (now.timeIntervalSinceReferenceDate / step).rounded(.down) * step + step)
         }
+        if next != current { setUntilTime(next) }
     }
 
     /// The next whole hour at least 30 minutes away: a sensible first "Until…" time.
@@ -375,7 +394,7 @@ import SwiftUI
             let next = min(max(durationIndex + steps.signum(), 0), Self.durationOptions.count - 1)
             if next != durationIndex { pickDuration(next) }
         case .untilTime:
-            setUntilTime(untilTime.addingTimeInterval(Double(steps.signum()) * Self.untilTimeStep))
+            stepUntilTime(steps)
         case .input:
             guard let index = inputs.firstIndex(where: { $0.id == currentInput }) ?? inputs.indices.first else { return }
             let next = min(max(index + steps.signum(), 0), inputs.count - 1)

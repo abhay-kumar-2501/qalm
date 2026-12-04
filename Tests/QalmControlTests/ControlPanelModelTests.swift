@@ -104,14 +104,12 @@ import Testing
     }
 
     @Test func durationSegmentFollowsAHoldStartedElsewhere() {
-        #expect(KeepAwakeDurations.timedOption(remaining: 600) == 0)
-        #expect(KeepAwakeDurations.timedOption(remaining: 900) == 0)
-        #expect(KeepAwakeDurations.timedOption(remaining: 3500) == 1)
-        #expect(KeepAwakeDurations.timedOption(remaining: 5000) == nil)
         let h = ControlHarness()
         h.feature.start()
-        h.feature.keepAwake.start(display: false, until: h.clock.now.addingTimeInterval(3000))
-        #expect(h.openPanel().durationIndex == 1)
+        let soon = h.clock.now.addingTimeInterval(600)             // e.g. `awake 10m`: not "15 min"
+        h.feature.keepAwake.start(display: false, until: soon)
+        #expect(h.openPanel().durationIndex == ControlPanelModel.atTimeIndex)
+        #expect(h.openPanel().untilTime == soon)
         // A hold to a time of day (from `awake until 17:00`) shows "Until…" at that time.
         let later = h.clock.now.addingTimeInterval(5 * 3600)
         h.feature.keepAwake.start(display: false, until: later)

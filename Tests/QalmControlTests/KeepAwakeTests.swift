@@ -487,3 +487,58 @@ struct DurationParserTests {
         #expect(model.keepAwake == .on(display: true, until: first.addingTimeInterval(15 * 60)))
     }
 }
+
+@MainActor struct KeepAwakeReviewTests {
+    @Test func previewFollowsTheScreenSettingAndFlagsABadTime() async throws {
+        let h = ControlHarness()
+        h.feature.start()
+        let verb = try #require(h.verbs.verb("control.keepAwake"))
+        h.settings.set(.controlKeepAwakeDisplay, false)
+        #expect(await verb.describe([:]) == "Keep awake until turned off, screen can turn off")
+        #expect(await verb.describe(["until": .text("teatime")]) == "\"teatime\" is not a time of day (try 17:00 or 5pm)")
+    }
+
+    @Test func steppingTheUntilTimeBackStopsAfterNow() throws {
+        let h = ControlHarness()
+        let model = h.openPanel()
+        let step = ControlPanelModel.untilTimeStep
+        // A time 10 minutes ahead, on a 15-minute boundary from now's step.
+        let base = (h.clock.now.timeIntervalSinceReferenceDate / step).rounded(.down) * step
+        let firstStep = Date(timeIntervalSinceReferenceDate: base + step)
+        model.setUntilTime(firstStep.addingTimeInterval(step))
+        model.focus = .untilTime
+        model.handle(.adjust(-1))
+        #expect(model.keepAwake == .on(display: true, until: firstStep))
+        model.handle(.adjust(-1))                                  // would be in the past: stays
+        #expect(model.keepAwake == .on(display: true, until: firstStep))
+    }
+
+    @Test func aTimeThatMeansTomorrowSaysSo() throws {
+        let h = ControlHarness()
+        let model = h.openPanel()
+        model.setUntilTime(h.clock.now)                            // the current minute: tomorrow
+        guard case .on(_, let until?) = model.keepAwake else { Issue.record("not on"); return }
+        #expect(until > h.clock.now.addingTimeInterval(23 * 3600))
+        #expect(model.endText(until).hasSuffix("tomorrow"))
+        #expect(!model.endText(h.clock.now.addingTimeInterval(60)).hasSuffix("tomorrow")
+                || !Calendar.current.isDate(h.clock.now.addingTimeInterval(60), inSameDayAs: h.clock.now))
+    }
+
+    @Test func aHoldStartedElsewhereShowsItsRealEndAndOpeningNeverRestarts() {
+        let h = ControlHarness()
+        let model = h.openPanel()
+        model.pickDuration(1)                                      // the panel's own 1 h
+        #expect(model.durationIndex == 1)
+        let end = h.clock.now.addingTimeInterval(40 * 60)          // `awake until …` from the command bar
+        h.feature.keepAwake.start(display: true, until: end)
+        #expect(model.durationIndex == ControlPanelModel.atTimeIndex)
+        #expect(model.untilTime == end)
+        let count = h.assertions.acquireCount
+        model.close()
+        _ = h.openPanel()
+        model.handle(.move(1))
+        model.handle(.move(1))
+        #expect(h.assertions.acquireCount == count)
+        #expect(h.feature.keepAwake.state == .on(display: true, until: end))
+    }
+}

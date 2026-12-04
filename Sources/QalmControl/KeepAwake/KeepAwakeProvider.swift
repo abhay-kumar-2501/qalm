@@ -16,12 +16,6 @@ enum KeepAwakeDurations {
         return now.addingTimeInterval(s)
     }
 
-    /// The timed option a hold with `remaining` seconds left matches (within a minute of its
-    /// length, or less), else nil: a hold to a time of day.
-    static func timedOption(remaining: TimeInterval) -> Int? {
-        seconds.firstIndex { s in s.map { remaining <= $0 + 1 } ?? false }
-    }
-
     /// The option matching the state: "Until off" for an open-ended hold, nil otherwise.
     static func selected(for state: KeepAwakeController.State) -> Int? {
         if case .on(_, nil) = state { return untilOffIndex }

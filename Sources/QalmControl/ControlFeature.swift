@@ -420,14 +420,13 @@ enum ControlPart: String, CaseIterable, Sendable {
                               VerbParameter(name: "until", title: "Until (a time such as 17:00 or 5pm)", kind: .text,
                                             isRequired: false)],
                  effect: .benign, affects: affects,
-                 describe: { params in
-                     let display = params["display"]?.flag ?? true
-                     return (Self.awakeSpan(params) ?? .indefinite).title(display: display)
+                 describe: { [weak self] params in
+                     guard let span = Self.awakeSpan(params) else { return Self.notATime(params) }
+                     let display = params["display"]?.flag ?? self?.context.settings.get(.controlKeepAwakeDisplay) ?? true
+                     return span.title(display: display)
                  },
                  run: { feature, params in
-                     guard let span = Self.awakeSpan(params) else {
-                         return .failed("\"\(params["until"]?.text ?? "")\" is not a time of day (try 17:00 or 5pm)")
-                     }
+                     guard let span = Self.awakeSpan(params) else { return .failed(Self.notATime(params)) }
                      let display = params["display"]?.flag ?? feature.context.settings.get(.controlKeepAwakeDisplay)
                      return Self.outcome(feature.keepAwake.start(display: display, until: span.endDate(from: feature.deps.now())),
                                          span: span, display: display)
@@ -456,6 +455,10 @@ enum ControlPart: String, CaseIterable, Sendable {
         }
         if let seconds = params["duration"]?.seconds, seconds > 0 { return .duration(seconds) }
         return .indefinite
+    }
+
+    private static func notATime(_ params: [String: VerbValue]) -> String {
+        "\"\(params["until"]?.text ?? "")\" is not a time of day (try 17:00 or 5pm)"
     }
 
     private static func outcome(_ result: KeepAwakeController.StartResult, span: AwakeSpan, display: Bool) -> VerbOutcome {
