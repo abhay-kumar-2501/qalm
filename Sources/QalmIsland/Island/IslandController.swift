@@ -519,13 +519,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// The free menu bar spans beside the notch the planner may use: the left from Accessibility
     /// (nil, no room, without it), the right from the status items.
     /// While the bar is hidden nothing visible can be covered: the last spans measured while it
-    /// showed, or the whole side when a side was never measured.
+    /// showed; a side never measured has no room (covering a menu is never acceptable, and the bar
+    /// slides in under the wings when the pointer reaches the top).
     private func measuredSpans(_ id: UInt32, geometry: IslandGeometry) -> (left: CGFloat?, right: CGFloat) {
         let span = spans[id] ?? (nil, nil)
-        if barHidden(id), let notch = geometry.notch {
-            return (span.left ?? max(0, notch.minX - geometry.frame.minX),
-                    span.right ?? max(0, geometry.frame.maxX - notch.maxX))
-        }
+        if barHidden(id) { return (span.left, span.right ?? 0) }
         // No status item read right of the notch (the list failed, or the items are not placed
         // yet) is unknown, not free: no room, so a wing never lands on a status item.
         var right = span.right ?? 0

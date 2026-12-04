@@ -256,25 +256,40 @@ import Testing
         controller.stop()
     }
 
-    @Test func fullScreenNeverMeasuredUsesTheWholeSide() {
+    @Test func aNeverMeasuredSideGetsNoWingInFullScreenAndAutoHide() {
+        // Full screen from the start: nothing was ever measured, so no room on either side.
         h.system.windows = [Self.fullScreenGame]
         let controller = h.makeController()
         controller.start()
         h.activities.post(Self.timer)
-        #expect(surface.last?.visible == true)
-        #expect(shape.maxX > notch.maxX + 0.5, "\(surface.display.mode)")
+        #expect(shape.minX >= notch.minX - 0.5, "full screen: \(surface.display.mode)")
+        #expect(shape.maxX <= notch.maxX + 0.5, "full screen: \(surface.display.mode)")
         controller.stop()
     }
 
-    @Test func anAutoHiddenBarGivesWingsBesideTheNotch() {
+    @Test func anAutoHiddenBarNeverMeasuredGetsNoWing() {
         h.system.menuBarAutoHides = true
-        h.system.windows = [IslandWindowInfo(number: 40, layer: 0, bounds: CGRect(x: 100, y: 80, width: 900, height: 600),
-                                             ownerPID: 77, ownerName: "Notes")]
         let controller = h.makeController()
         controller.start()
         h.activities.post(Self.music)
+        #expect(shape.minX >= notch.minX - 0.5, "\(surface.display.mode)")
+        #expect(shape.maxX <= notch.maxX + 0.5, "\(surface.display.mode)")
+        controller.stop()
+    }
+
+    @Test func anAutoHiddenBarKeepsTheRightSpanMeasuredWhileItShowed() {
+        h.system.addStatusItem(x: 825 + 120)
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.music)
+        #expect(shape.maxX > notch.maxX + 0.5, "shown: \(surface.display.mode)")
+        h.system.menuBarAutoHides = true
+        h.system.windows = [IslandWindowInfo(number: 40, layer: 0, bounds: CGRect(x: 100, y: 80, width: 900, height: 600),
+                                             ownerPID: 77, ownerName: "Notes")]
+        h.system.send(.spaceChanged)
         #expect(surface.last?.visible == true)
-        #expect(shape.maxX > notch.maxX + 0.5, "\(surface.display.mode)")
+        #expect(shape.maxX > notch.maxX + 0.5, "auto-hidden: \(surface.display.mode)")
+        #expect(shape.minX >= notch.minX - 0.5, "left stays clear: \(surface.display.mode)")
         controller.stop()
     }
 
