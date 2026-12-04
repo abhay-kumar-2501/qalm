@@ -1,5 +1,6 @@
 import Foundation
 import QalmCore
+import Synchronization
 import Testing
 @testable import QalmSensors
 
@@ -97,16 +98,29 @@ struct ForceParserTests {
         #expect(abs(touch.angle - 1.2986) < 0.001 && abs(touch.majorAxis - 8.31) < 0.01 && abs(touch.minorAxis - 7.23) < 0.01)
     }
 
-    @Test func sumsOnlyTouchingContacts() {
+    @Test func weighsSettledContactsAndCountsPresence() {
         let bytes = ContactBytes.frame([ContactBytes(state: 4, pressure: 58),
                                         ContactBytes(state: 2, pressure: 5),      // hovering: ignored
                                         ContactBytes(state: 3, pressure: 12),     // making
                                         ContactBytes(state: 5, pressure: 10),     // breaking
                                         ContactBytes(state: 7, pressure: 3)])     // leaving: ignored
         let frame = parse(bytes, count: 5)
-        #expect(frame?.grams == 80)
-        #expect(frame?.contacts == 3)
-        #expect(frame?.normalized == 80.0 / ContactFrameParser.fullScale)
+        // Only the settled (state 4) contact weighs; making and breaking still count as present.
+        #expect(frame?.grams == 58)
+        #expect(frame?.contacts == 3 && frame?.touches.count == 3)
+        #expect(frame?.normalized == 58.0 / ContactFrameParser.fullScale)
+    }
+
+    @Test func makingAndBreakingOnlyWeighNothing() {
+        let frame = parse(ContactBytes.frame([ContactBytes(state: 3, pressure: 12), ContactBytes(state: 5, pressure: 10)]), count: 2)
+        #expect(frame?.grams == 0 && frame?.contacts == 2)
+    }
+
+    @Test func largePressureIsClampedNotDropped() {
+        let max = ContactFrameParser.maxContactPressure
+        let frame = parse(ContactBytes.frame([ContactBytes(state: 4, pressure: 1e6)]), count: 1)
+        #expect(frame?.grams == max && frame?.touches.first?.pressure == max && frame?.contacts == 1)
+        #expect(parse(ContactBytes.frame([ContactBytes(state: 4, pressure: Float(max) + 1)]), count: 1)?.grams == max)
     }
 
     @Test func emptyFrameMeansLifted() {
@@ -125,7 +139,6 @@ struct ForceParserTests {
         #expect(parse(ContactBytes.frame([good]), count: 1) != nil)
         #expect(parse(ContactBytes.frame([ContactBytes(state: 4, pressure: .nan)]), count: 1) == nil)
         #expect(parse(ContactBytes.frame([ContactBytes(state: 4, pressure: -1)]), count: 1) == nil)
-        #expect(parse(ContactBytes.frame([ContactBytes(state: 4, pressure: 1e6)]), count: 1) == nil)
         #expect(parse(ContactBytes.frame([ContactBytes(state: 4, pressure: .infinity)]), count: 1) == nil)
         #expect(parse(ContactBytes.frame([ContactBytes(state: 9, pressure: 30)]), count: 1) == nil)
         #expect(parse(ContactBytes.frame([ContactBytes(state: 4, pressure: 30, zTotal: .nan)]), count: 1) == nil)
@@ -210,21 +223,27 @@ struct ForceParserTests {
 @MainActor private final class FakeForceBackend: ForceDeviceBackend {
     var starts = 0
     var stops = 0
-    var startResult = true
+    var startResult: ForceStartResult = .started
     var running = false
     var onFrame: (@Sendable (ForceFrame) -> Void)?
+    /// Uses the real `ContactFrameRegistry` like the real backend: an entry under this key from a
+    /// successful start until the stop. A key no real device pointer can have.
+    let registryKey = UInt.max - UInt.random(in: 0..<1_000_000)
+    var registry: Bool { ContactFrameRegistry.contains(registryKey) }
 
-    func start(_ onFrame: @escaping @Sendable (ForceFrame) -> Void) -> Bool {
+    func start(_ onFrame: @escaping @Sendable (ForceFrame) -> Void) -> ForceStartResult {
         starts += 1
-        guard startResult else { return false }
+        guard startResult == .started else { return startResult }
         running = true
+        ContactFrameRegistry.set(registryKey, .init(layout: .mtTouch96, onFrame: onFrame))
         self.onFrame = onFrame
-        return true
+        return .started
     }
 
     func stop() {
         stops += 1
         running = false
+        ContactFrameRegistry.set(registryKey, nil)
     }
 
     /// Delivers a frame from a background thread, like MultitouchSupport, then lets main run.
@@ -391,18 +410,79 @@ private func tempQuarantine(build: String = "TEST1") -> Quarantine {
         #expect(force.isAvailable)
     }
 
-    @Test func failedStartMakesItUnavailable() {
+    @Test func unsupportedStartMakesItUnavailableForTheSession() {
         let backend = FakeForceBackend()
-        backend.startResult = false
+        backend.startResult = .unsupported
+        let clock = TestClock()
         let quarantine = tempQuarantine()
-        let force = LiveTrackpadForce(enabled: true, quarantine: { quarantine }, backend: backend)
+        let force = LiveTrackpadForce(enabled: true, quarantine: { quarantine }, backend: backend, clock: { clock.now })
         #expect(force.isAvailable)                // optimistic until the first start
         let token = force.start { _ in }
         #expect(!force.isAvailable)
         #expect(force.subscriberCount == 0)
         #expect(quarantine.state(LiveTrackpadForce.probeID) == nil)   // graceful failure clears inflight
+        clock.now += 60
+        #expect(!force.isAvailable)
         _ = force.start { _ in }
         #expect(backend.starts == 1)              // no retry this session
+        token.cancel()
+    }
+
+    /// No device, or a start error, may pass (wake, a device that appears): the next start after
+    /// a short back-off retries, with no setting toggled.
+    @Test(arguments: [ForceStartResult.noDevice, .startFailed])
+    func aTransientFailureIsRetriedAfterTheBackoff(failure: ForceStartResult) {
+        let backend = FakeForceBackend()
+        backend.startResult = failure
+        let clock = TestClock()
+        let quarantine = tempQuarantine()
+        let force = LiveTrackpadForce(enabled: true, quarantine: { quarantine }, backend: backend, clock: { clock.now })
+        _ = force.start { _ in }
+        #expect(backend.starts == 1 && force.subscriberCount == 0)
+        #expect(!force.isAvailable)               // the caller sees this failure
+        #expect(quarantine.state(LiveTrackpadForce.probeID) == nil)
+        // Within the back-off nothing touches the device.
+        clock.now += LiveTrackpadForce.retryDelay - 0.5
+        _ = force.start { _ in }
+        #expect(backend.starts == 1)
+        // After it, a start retries; still failing, it backs off again.
+        clock.now += 0.5
+        #expect(force.isAvailable)
+        _ = force.start { _ in }
+        #expect(backend.starts == 2 && !force.isAvailable)
+        // And once the device works, the stream runs.
+        clock.now += LiveTrackpadForce.retryDelay
+        backend.startResult = .started
+        let token = force.start { _ in }
+        #expect(backend.starts == 3 && force.isRunning && force.subscriberCount == 1 && force.isAvailable)
+        token.cancel()
+    }
+
+    @Test func unsupportedStartIsRetriedAfterReEnabling() {
+        let backend = FakeForceBackend()
+        backend.startResult = .unsupported
+        let force = LiveTrackpadForce(enabled: true, quarantine: { nil }, backend: backend)
+        _ = force.start { _ in }
+        #expect(!force.isAvailable && backend.starts == 1)
+        backend.startResult = .started
+        force.setEnabled(false)
+        force.setEnabled(true)
+        #expect(force.isAvailable)
+        let token = force.start { _ in }
+        #expect(backend.starts == 2 && force.isRunning && backend.registry && force.subscriberCount == 1)
+        token.cancel()
+    }
+
+    /// The real `ContactFrameRegistry` holds the entry while running and drops it on the stop.
+    /// Checked by key, because other tests may register entries at the same time.
+    @Test func stopClearsTheRegistry() {
+        let backend = FakeForceBackend()
+        let force = LiveTrackpadForce(enabled: true, quarantine: { nil }, backend: backend)
+        #expect(!ContactFrameRegistry.contains(backend.registryKey))
+        let token = force.start { _ in }
+        #expect(ContactFrameRegistry.contains(backend.registryKey))
+        force.stopAll()
+        #expect(!ContactFrameRegistry.contains(backend.registryKey) && !backend.running)
         token.cancel()
     }
 
@@ -483,9 +563,35 @@ private func tempQuarantine(build: String = "TEST1") -> Quarantine {
     }
 }
 
+@MainActor private final class TestClock { var now: TimeInterval = 1000 }
+
 private final class QuarantineCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
     func bump() { lock.withLock { count += 1 } }
     var value: Int { lock.withLock { count } }
+}
+
+// MARK: - Frame gate
+
+/// A frame already past the registry lookup when `stop()` runs is dropped: the stop closes the
+/// entry's gate first, and `dispatch` checks it before delivering.
+@Suite struct ContactFrameGateTests {
+    @Test func aClosedGateDropsFramesAndAnOpenOneDelivers() {
+        let delivered = Mutex(0)
+        let key = UInt.max - 2_000_000 - UInt.random(in: 0..<1_000_000)
+        let device = UnsafeMutableRawPointer(bitPattern: key)!
+        let gate = FrameGate()
+        ContactFrameRegistry.set(key, .init(layout: .mtTouch96, onFrame: { _ in delivered.withLock { $0 += 1 } },
+                                            gate: gate))
+        defer { ContactFrameRegistry.set(key, nil) }
+
+        ContactFrameRegistry.dispatch(device: device, touches: nil, count: 0, timestamp: 1)
+        #expect(delivered.withLock { $0 } == 1)
+
+        gate.close()
+        ContactFrameRegistry.dispatch(device: device, touches: nil, count: 0, timestamp: 2)
+        #expect(delivered.withLock { $0 } == 1)
+        #expect(!gate.isOpen)
+    }
 }

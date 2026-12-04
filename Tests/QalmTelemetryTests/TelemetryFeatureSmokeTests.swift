@@ -128,7 +128,7 @@ import Testing
     @Test func windowLevelMapsToAppKit() {
         #expect(TelemetryWindowLevel.floating.windowLevel == .floating)
         #expect(TelemetryWindowLevel.normal.windowLevel == .normal)
-        #expect(MemorySettings().get(.telemetryLevel) == .floating)
+        #expect(MemorySettings().get(.telemetryLevel) == .normal)
         #expect(MemorySettings().get(.telemetryFrame).isEmpty)
     }
 }

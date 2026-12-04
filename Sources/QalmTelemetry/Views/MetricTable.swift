@@ -104,7 +104,7 @@ struct MetricTable: View {
     private func minMax(_ m: MetricModel) -> String {
         guard m.hasTrend, let stats = m.stats else { return "" }
         let d = m.descriptor
-        func f(_ v: Double) -> String { HUDFormat.value(v, unit: d.unit, fractionDigits: d.fractionDigits, signed: MetricPresentation.isSigned(d)) }
+        func f(_ v: Double) -> String { TelemetryFormat.value(v, unit: d.unit, fractionDigits: d.fractionDigits, signed: MetricPresentation.isSigned(d)) }
         return "\(f(stats.min)) – \(f(stats.max))"
     }
 }

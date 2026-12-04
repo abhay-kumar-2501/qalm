@@ -27,6 +27,14 @@ import Testing
         #expect(h.power.observerCount == 0)
     }
 
+    @Test func theCheatSheetWordForPlanAndTimeFindsIt() throws {
+        let h = TimeHarness()
+        let id = try #require(h.hotkeys.declared.first?.id)
+        let word = try #require(CheatSheet.commandBarWord(for: id))
+        let provider = try #require(h.feature.commandProviders.first as? TimeCommandProvider)
+        #expect(!provider.items(for: word).isEmpty)
+    }
+
     @Test func menuItemsOpenThePanelThenListRunningTimers() {
         let h = TimeHarness()
         #expect(h.feature.menuItems().map(\.title) == ["Plan & Time"])

@@ -77,7 +77,7 @@ enum InspectorChartGeometry {
 
     /// The descriptor's thresholds that fall inside `domain` (others would only squash the line).
     static func thresholds(_ d: MetricDescriptor, in domain: ClosedRange<Double>) -> [Threshold] {
-        func f(_ v: Double) -> String { HUDFormat.value(v, unit: d.unit, fractionDigits: d.fractionDigits) }
+        func f(_ v: Double) -> String { TelemetryFormat.value(v, unit: d.unit, fractionDigits: d.fractionDigits) }
         var all: [Threshold] = []
         if let v = d.warnAbove { all.append(Threshold(value: v, state: .caution, label: "Caution \(f(v))")) }
         if let v = d.criticalAbove { all.append(Threshold(value: v, state: .warning, label: "Warning \(f(v))")) }
@@ -191,7 +191,7 @@ struct InspectorChart: View {
                 AxisGridLine().foregroundStyle(Color(nsColor: .separatorColor))
                 AxisValueLabel {
                     if let v = value.as(Double.self) {
-                        Text(HUDFormat.value(v, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits))
+                        Text(TelemetryFormat.value(v, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits))
                             .font(.caption2).monospacedDigit().foregroundStyle(.tertiary)
                     }
                 }
@@ -217,7 +217,7 @@ struct InspectorChart: View {
     }
 
     private func format(_ v: Double) -> String {
-        HUDFormat.value(v, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits,
+        TelemetryFormat.value(v, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits,
                         signed: MetricPresentation.isSigned(descriptor))
     }
 

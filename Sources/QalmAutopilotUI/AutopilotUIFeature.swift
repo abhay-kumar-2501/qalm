@@ -98,6 +98,7 @@ import UniformTypeIdentifiers
         item.target = open
         item.representedObject = open
         item.image = NSImage(systemSymbolName: "airplane", accessibilityDescription: nil)
+        MenuShortcut.decorate(item, hotkey: Self.panelHotkey, registry: context.hotkeys)
         let stopItem = NSMenuItem(title: "Stop all tasks", action: #selector(AutopilotMenuAction.run), keyEquivalent: "")
         stopItem.target = stop
         stopItem.representedObject = stop
