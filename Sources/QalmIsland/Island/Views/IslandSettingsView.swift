@@ -14,6 +14,8 @@ import SwiftUI
     private(set) var pillWhenIdle: Bool
     private(set) var hideWhileSharing: Bool
     private(set) var quietInFocus: Bool
+    /// `island.readoutInIsland`, default on.
+    private(set) var readoutInIsland: Bool
     /// `island.liveMusicWaveform`, default off.
     private(set) var liveMusicWaveform: Bool
     /// qalm may read other apps' menus (Accessibility), so wings never cover a menu title.
@@ -44,6 +46,7 @@ import SwiftUI
         pillWhenIdle = s.get(.islandPillWhenIdle)
         hideWhileSharing = s.get(.islandHideWhileSharing)
         quietInFocus = s.get(.islandQuietInFocus)
+        readoutInIsland = s.get(.islandReadoutInIsland)
         liveMusicWaveform = s.get(.islandLiveMusicWaveform)
         focusAvailable = context.sensors.descriptor(IslandFocusSource.metric) != nil
         for kind in ActivityKind.allCases { kinds[kind] = s.get(.islandKindEnabled(kind)) }
@@ -55,6 +58,7 @@ import SwiftUI
             s.observe(.islandPillWhenIdle) { [weak self] in self?.pillWhenIdle = $0 },
             s.observe(.islandHideWhileSharing) { [weak self] in self?.hideWhileSharing = $0 },
             s.observe(.islandQuietInFocus) { [weak self] in self?.quietInFocus = $0 },
+            s.observe(.islandReadoutInIsland) { [weak self] in self?.readoutInIsland = $0 },
             s.observe(.islandLiveMusicWaveform) { [weak self] in self?.liveMusicWaveform = $0 },
             context.sensors.observeCatalog { [weak self] in
                 guard let self else { return }
@@ -102,6 +106,7 @@ import SwiftUI
     func unpinMetric() { context.settings.set(.islandRightGlyph, .none) }
     func setPillWhenIdle(_ on: Bool) { context.settings.set(.islandPillWhenIdle, on) }
     func setHideWhileSharing(_ on: Bool) { context.settings.set(.islandHideWhileSharing, on) }
+    func setReadoutInIsland(_ on: Bool) { context.settings.set(.islandReadoutInIsland, on) }
     func setQuietInFocus(_ on: Bool) { context.settings.set(.islandQuietInFocus, on) }
     /// On is the consent: macOS asks for System Audio Recording when music next plays.
     func setLiveMusicWaveform(_ on: Bool) { context.settings.set(.islandLiveMusicWaveform, on) }
@@ -161,6 +166,15 @@ struct IslandMenuBarSettingsView: View {
                 Text("Island")
             } footer: {
                 Text("While nothing is happening the Island is exactly the notch. It never takes a click meant for the menu bar and never takes focus from your app.")
+            }
+
+            if model.visible {
+                Section {
+                    Toggle("Show the readout in the Island",
+                           isOn: binding(model.readoutInIsland, model.setReadoutInIsland))
+                } footer: {
+                    Text(Self.readoutInIslandFooter)
+                }
             }
 
             LevelsCompanionSettingsSection(settings: context.settings)
@@ -254,6 +268,8 @@ struct IslandMenuBarSettingsView: View {
 
     /// The one-line why of the live waveform switch.
     static let waveformFooter = "Moves with the music's real loudness. macOS asks for System Audio Recording once, and shows its recording indicator while live levels are on; qalm still only measures the level on this Mac and never records. Off: a gentle ambient animation."
+
+    static let readoutInIslandFooter = "Frees the space beside the notch for live activities."
 
     static func notificationsFooter(_ access: IslandNotificationAccess) -> String {
         let why = "Alerts and automations notify you when the Island can't be seen."

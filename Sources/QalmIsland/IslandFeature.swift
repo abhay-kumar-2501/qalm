@@ -64,6 +64,7 @@ import SwiftUI
                 self?.island?.fallbackWithoutBattery = text?.withoutBattery
                 self?.island?.fallbackText = text?.full
             }
+            readout.onPlacementChanged = { [weak self] in self?.island?.remeasureStatusItems() }
             readout.start()
             self.readout = readout
         }
@@ -86,6 +87,7 @@ import SwiftUI
         levels = nil
         stopIsland()
         readout?.onIslandFallback = nil
+        readout?.onPlacementChanged = nil
         readout?.stop()
         readout = nil
         fallback = nil

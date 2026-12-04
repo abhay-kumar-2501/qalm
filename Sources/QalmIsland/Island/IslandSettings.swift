@@ -47,6 +47,10 @@ extension SettingKey where Value == Bool {
     /// `island.visible`, default on. Off hides the Island (no windows, listeners or sources)
     /// while the menu bar readout, which shares the feature switch, keeps running.
     static var islandVisible: SettingKey<Bool> { SettingKey("island.visible", default: true) }
+    /// `island.readoutInIsland`, default on: the menu bar readout's status item hides and its
+    /// values show in the Island (expanded line and idle right wing), so the right side of the
+    /// notch has room. Only while the Island is shown; anyone who set it keeps their choice.
+    static var islandReadoutInIsland: SettingKey<Bool> { SettingKey("island.readoutInIsland", default: true) }
     /// `island.quietInFocus`, default on: ranks 7 and 8 are suppressed while a Focus is on.
     static var islandQuietInFocus: SettingKey<Bool> { SettingKey("island.quietInFocus", default: true) }
     /// `island.pillWhenIdle`, default off: the no-notch pill stays on screen while idle.

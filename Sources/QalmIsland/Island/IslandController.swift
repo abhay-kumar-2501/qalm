@@ -740,6 +740,13 @@ public struct IslandDiagnostics: Sendable, Equatable {
         render()
     }
 
+    /// The menu bar's status items changed outside any window event (the readout hid or came
+    /// back): measure the spans again once things settle.
+    func remeasureStatusItems() {
+        guard isRunning else { return }
+        scheduleStatusItemsRemeasure()
+    }
+
     /// Re-arms the one-shot: a burst of status item moves or resizes is one window-list read.
     private func scheduleStatusItemsRemeasure() {
         guard !isSuspended else { return }
