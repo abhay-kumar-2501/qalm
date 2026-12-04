@@ -115,7 +115,7 @@ public enum StatusMenuLayout {
     /// the shell adds their shortcut by title.
     public static let hotkeyByTitle: [String: HotkeyID] = [
         "Clipboard History…": "clipboard.history",
-        "Telemetry Dashboard": "telemetry.dashboard",
+        "Mac Stats": "telemetry.dashboard",
         "Network Test": "telemetry.networkTest",
         "Spec Card…": "telemetry.specCard",
     ]

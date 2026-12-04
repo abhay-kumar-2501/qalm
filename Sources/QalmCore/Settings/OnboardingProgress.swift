@@ -37,3 +37,24 @@ public enum SettingsDamageNotice {
                } ?? [])
     }
 }
+
+/// Words the welcome guide shows that depend on the user's real shortcuts.
+public enum OnboardingText {
+    public static let welcomeIntro = "qalm adds a few things to your Mac, all switchable: a command bar, Claude, keyboard window snapping with a window switcher, clipboard history, and live readouts of what your Mac is doing."
+
+    /// The shortcut `id` has right now, as keys ("⌃⌥D"), or nil when it has none or cannot be used
+    /// (cleared, or clashing with something else). Follows rebinding, so help text never lies.
+    @MainActor public static func shortcut(_ id: HotkeyID, in registry: any HotkeyRegistering) -> String? {
+        switch registry.state(of: id) {
+        case .active(let combo), .suspended(let combo): combo.displayString
+        default: nil
+        }
+    }
+
+    /// The "Your instruments" opening line; a shortcut is mentioned only when one is set.
+    public static func instrumentsIntro(dashboardShortcut: String?, scaleShortcut: String?) -> String {
+        let dashboard = dashboardShortcut.map { " (\($0))" } ?? ""
+        let scale = scaleShortcut.map { " (\($0))" } ?? ""
+        return "qalm can show what your Mac is doing: an Island around the notch, a readout in the menu bar, a Mac Stats dashboard\(dashboard) and a trackpad scale\(scale). Each has its own switch in Settings."
+    }
+}

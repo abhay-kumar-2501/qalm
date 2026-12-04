@@ -165,6 +165,13 @@ import Testing
 }
 
 @MainActor @Suite struct ClaudeFeatureV2Tests {
+    @Test func theSettingsIntroNamesTheRealShortcutOrTheCommandBar() {
+        let bound = ClaudeSettingsView.introText(shortcut: "⌘⇧K")
+        #expect(bound.contains("press ⌘⇧K") && !bound.contains("⌃⌥A"))
+        let unbound = ClaudeSettingsView.introText(shortcut: nil)
+        #expect(unbound.contains("command bar") && !unbound.contains("press "))
+    }
+
     @Test func settingsPaneListsWhatLeavesTheMacIncludingTelemetry() {
         let text = ClaudeSettingsView.whatLeavesTheMac
         #expect(text.contains("sensor readings"))

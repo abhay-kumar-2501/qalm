@@ -22,9 +22,6 @@ struct SettingsRoot: View {
         .autopilot, .automations,
     ]
 
-    /// v1 feature views are bare rows the shell wraps in a form; v2 feature views are whole panes.
-    private static let v1Features: Set<FeatureID> = [.launcher, .windows, .clipboard]
-
     /// The panes shown in the sidebar: the shell's own, and every feature pane that has a view
     /// (Telemetry always, for the shell's history switch). A feature whose pane arrives later
     /// (for example Island & Menu Bar, Time) appears as soon as its module returns a view.
@@ -69,12 +66,9 @@ struct SettingsRoot: View {
         default:
             if let id = pane.feature {
                 FeaturePaneFrame(id: id, env: env, switches: switches) {
+                    // Every feature pane is already one grouped Form; nothing wraps it again.
                     if let view = paneHost.pane(for: id) {
-                        if Self.v1Features.contains(id) {
-                            Form { view }.formStyle(.grouped)
-                        } else {
-                            view
-                        }
+                        view
                     } else {
                         Form { Text("This feature has no other settings yet.").foregroundStyle(.secondary) }
                             .formStyle(.grouped)
@@ -235,6 +229,9 @@ struct GeneralPane: View {
 
     var body: some View {
         Form {
+            Section("Instruments") {
+                InstrumentsToggle(settings: env.context.settings, switches: switches)
+            }
             Section("Startup") {
                 LoginItemToggle(model: loginItem)
             }
@@ -265,6 +262,34 @@ struct GeneralPane: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// "Show instruments": hides or brings back Mac Stats, Sensors, Trackpad Scale and the menu bar
+/// readout in one step. The Island is not part of it.
+struct InstrumentsToggle: View {
+    let settings: any SettingsStoring
+    let switches: FeatureSwitchWatcher
+    @State private var shown: Bool
+
+    init(settings: any SettingsStoring, switches: FeatureSwitchWatcher) {
+        self.settings = settings
+        self.switches = switches
+        _shown = State(initialValue: Instruments.isShown(settings))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle("Show instruments", isOn: Binding(get: { shown }, set: { new in
+                shown = new
+                Instruments.setShown(new, settings: settings)
+            }))
+            Text("Mac Stats, Sensors, Trackpad Scale and the menu bar readout. Turning this off hides them all; turning it on brings back exactly what you had. The Island is not affected.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onChange(of: switches.revision(.telemetry)) { _, _ in shown = Instruments.isShown(settings) }
+        .onChange(of: switches.revision(.sensors)) { _, _ in shown = Instruments.isShown(settings) }
+        .onChange(of: switches.revision(.scale)) { _, _ in shown = Instruments.isShown(settings) }
     }
 }
 
@@ -426,7 +451,7 @@ struct AboutPane: View {
             }
             Section("Start over or remove") {
                 Button("Reset All Settings…") { confirmReset = true }
-                Text("Puts options, shortcuts and switches back to their defaults. Kept: your API key, clipboard history and its privacy choices, quicklinks, calculator history, recent emoji and colours, timers, and scale calibration.")
+                Text("Puts options, shortcuts and switches back to their defaults. Kept: your API key, clipboard history, its privacy choices and its pause, quicklinks, calculator history, recent emoji and colours, timers, scale calibration, and the Automations pause.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Remove All qalm Data…", role: .destructive) { confirmRemove = true }
                 Text("Deletes qalm's settings, history and saved API key from this Mac, then quits qalm. To fully uninstall, also drag qalm to the Trash.")
@@ -438,7 +463,7 @@ struct AboutPane: View {
             Button("Reset All Settings", role: .destructive, action: resetAll)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Options, shortcuts and switches go back to their defaults. Your API key, clipboard history and its privacy choices, quicklinks, calculator history, recent emoji and colours, timers and scale calibration are kept.")
+            Text("Options, shortcuts and switches go back to their defaults. Your API key, clipboard history, its privacy choices and its pause, quicklinks, calculator history, recent emoji and colours, timers, scale calibration and the Automations pause are kept.")
         }
         .confirmationDialog("Remove all qalm data?", isPresented: $confirmRemove) {
             Button("Remove Data and Quit", role: .destructive, action: removeAll)

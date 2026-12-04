@@ -44,7 +44,7 @@ struct TelemetryCardView: View {
                         .buttonStyle(.link)
                 }
                 Spacer()
-                Button("Open Telemetry") { openTelemetry() }.buttonStyle(.link)
+                Button("Open Mac Stats") { openTelemetry() }.buttonStyle(.link)
             }
             .font(.caption)
         }
