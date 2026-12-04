@@ -379,6 +379,22 @@ import QalmCore
         #expect(bodies[0]["messages"] == bodies[1]["messages"])
     }
 
+    /// A refusal after Retry must not undo what the failed run already added: the transcript
+    /// still shows the message and its tool steps, so the history has to keep them too.
+    @Test func refusalAfterRetryKeepsWhatTheFailedRunAdded() async throws {
+        let log = RunLog()
+        let (engine, _, _) = engine([streamResponse(Transcripts.oneTool()),
+                                     .init(status: 500, body: Data(#"{"type":"error","error":{"type":"api_error","message":"boom"}}"#.utf8)),
+                                     streamResponse(Transcripts.refusal())], tools: [StubOpenApp(log: log)])
+        guard case .failed = await engine.send(userContent: hi, model: .opus) else { Issue.record("expected failure"); return }
+        #expect(engine.messages.map { $0["role"] } == ["user", "assistant", "user"])   // message, tool_use, result
+        #expect(await engine.retry(model: .opus) == .refused)
+        #expect(engine.messages.map { $0["role"] } == ["user", "assistant", "user"])
+        // Rolling back the message itself still works after a normal send.
+        engine.reset()
+        #expect(engine.messages.isEmpty)
+    }
+
     @Test func midStreamErrorFails() async {
         let (engine, _, _) = engine([streamResponse(Transcripts.midStreamError())], tools: [])
         #expect(await engine.send(userContent: hi, model: .opus) == .failed(.api(status: nil, type: "overloaded_error", message: "Overloaded")))

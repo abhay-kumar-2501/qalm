@@ -60,7 +60,8 @@ enum EngineEvent: Equatable, Sendable {
     private(set) var messages: [JSON] = []
     /// Tool results not yet sent (after the round limit). Prepended to the next user message.
     private(set) var pendingUserBlocks: [JSON] = []
-    /// History before the current user message, restored on refusal.
+    /// History to go back to on refusal: before the current user message, or, for a retry, as it
+    /// stood when the retry began (the transcript keeps everything up to that point).
     private var checkpoint: (messages: [JSON], pending: [JSON])?
     private var lastModel: ClaudeModel = .opus
 
@@ -95,8 +96,11 @@ enum EngineEvent: Equatable, Sendable {
     }
 
     /// Re-runs the request after a failure. The history still ends with the user's message.
+    /// A refusal now goes back to this history, not to the one before the original message:
+    /// whatever the failed run already added (tool rounds) stays in the transcript, so it stays here.
     func retry(model: ClaudeModel) async -> EngineOutcome {
-        await runLoop(model: model)
+        checkpoint = (messages, pendingUserBlocks)
+        return await runLoop(model: model)
     }
 
     /// After `.cutOff`: asks Claude to continue.
