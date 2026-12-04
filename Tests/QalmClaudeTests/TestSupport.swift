@@ -101,6 +101,8 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
         var status: Int
         var headers: [String: String] = [:]
         var body: Data
+        /// When set, the request fails with this error instead of answering.
+        var failure: URLError.Code? = nil
     }
 
     final class Script: Sendable {
@@ -137,6 +139,10 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
         let response = script.queue.withLock { q -> Response? in q.isEmpty ? nil : q.removeFirst() }
         guard let response else {
             client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+            return
+        }
+        if let failure = response.failure {
+            client?.urlProtocol(self, didFailWithError: URLError(failure))
             return
         }
         let http = HTTPURLResponse(url: url, statusCode: response.status, httpVersion: "HTTP/1.1",
@@ -293,12 +299,12 @@ func collect(_ stream: AsyncThrowingStream<StreamEvent, Error>) async -> [Stream
     let notices = RecordingNoticePresenter()
     let activities = ActivityCenter()
 
-    init(confirmer: FakeConfirmer = FakeConfirmer(), key: String? = "sk-test-key") {
+    init(confirmer: FakeConfirmer = FakeConfirmer(), key: String? = "sk-test-key", secrets: (any SecretStoring)? = nil) {
         self.confirmer = confirmer
         fileSearch = FakeFileSearch()
         settings = FakeSettings()
         hotkeys = FakeHotkeys()
-        context = AppContext(hotkeys: hotkeys, settings: settings, secrets: FakeSecrets(key: key),
+        context = AppContext(hotkeys: hotkeys, settings: settings, secrets: secrets ?? FakeSecrets(key: key),
                              permissions: FakePermissions(), commandBar: FakeCommandBar(), confirm: confirmer,
                              keystrokes: FakeKeystrokes(), pasteboardGuard: PasteboardGuard(), fileSearch: fileSearch,
                              power: FakePower(), log: Log(), activities: activities, notices: notices)

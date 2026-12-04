@@ -78,8 +78,14 @@ import SwiftUI
         cachedHasKey = nil
         secretObserver = NotificationCenter.default.addObserver(
             forName: .secretStoreDidChange, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.cachedHasKey = nil }
+        ) { [weak self] note in
+            let account = note.userInfo?["account"] as? String
+            MainActor.assumeIsolated {
+                self?.cachedHasKey = nil
+                // A key fixed in Settings clears the chat's "key rejected" screen (only for
+                // qalm's own Anthropic key, not other secrets).
+                self?.chatModel?.keyDidChange(account: account)
+            }
         }
         registerVerbs()
     }

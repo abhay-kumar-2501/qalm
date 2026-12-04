@@ -15,6 +15,17 @@ import SwiftUI
     private var providers: [any CommandProvider] = []
     private var tasks: [String: Task<Void, Never>] = [:]
     private var snapshots: [String: [CommandItem]] = [:]
+    /// Providers whose snapshot is from an earlier query (they have not answered this one yet).
+    /// Their rows stay on screen briefly so the list does not flash, but Return and clicks never
+    /// run them, and they are dropped after `staleGrace`.
+    private var staleProviderIDs: Set<String> = []
+    private var staleTask: Task<Void, Never>?
+    /// Return (or a click) on a row from the previous query: run once fresh rows are in.
+    private var queuedRun: (row: Int, secondary: Int?)?
+    /// How long rows from the previous query may stay on screen (async providers: files).
+    static let staleGrace: Duration = .milliseconds(150)
+    /// `staleGrace`, adjustable by tests so they do not depend on timing.
+    var staleGraceDuration: Duration = CommandBarController.staleGrace
     private var sequence: UInt64 = 0
     private var currentQuery = CommandQuery(text: "", sequence: 0)
     private var targetApp: NSRunningApplication?
@@ -59,6 +70,9 @@ import SwiftUI
     /// Pastes text into the target app (⇧↩ on an answer). The shell hides the bar, copies with
     /// the own-write mark, waits and posts ⌘V; without it the bar copies instead.
     public var pasteText: (@MainActor (String) async -> Void)?
+
+    /// The app that was in front when the bar opened (nil when that was qalm itself).
+    public var targetApplication: NSRunningApplication? { targetApp }
 
     /// Marks the bar's own pasteboard writes (⌘C, "Copy as …").
     public var pasteboardGuard: PasteboardGuard?
@@ -153,8 +167,41 @@ import SwiftUI
         model.actionPanel.close()
         model.footerKeys = model.queryIsEmpty ? emptyQueryKeys() : []
         suggestions = model.queryIsEmpty ? makeSuggestions() : []
+        queuedRun = nil
+        markSnapshotsStale()
         rebuild()
         for provider in providers { start(provider, for: currentQuery) }
+    }
+
+    private func markSnapshotsStale() {
+        staleProviderIDs = Set(snapshots.compactMap { $0.value.isEmpty ? nil : $0.key })
+        staleTask?.cancel()
+        staleTask = nil
+        guard !staleProviderIDs.isEmpty else { return }
+        let grace = staleGraceDuration
+        staleTask = Task { [weak self] in
+            try? await Task.sleep(for: grace)
+            guard let self, !Task.isCancelled else { return }
+            self.dropStaleSnapshots()
+        }
+    }
+
+    /// Providers that still have not answered the current query lose their old rows.
+    func dropStaleSnapshots() {
+        staleTask?.cancel()
+        staleTask = nil
+        guard !staleProviderIDs.isEmpty else { return }
+        for id in staleProviderIDs { snapshots[id] = [] }
+        staleProviderIDs = []
+        rebuild()
+    }
+
+    /// True when `item` is shown only because of an earlier query.
+    func isStale(_ item: CommandItem) -> Bool {
+        guard !staleProviderIDs.isEmpty else { return false }
+        let inStale = staleProviderIDs.contains { snapshots[$0]?.contains { $0.id == item.id } ?? false }
+        guard inStale else { return false }
+        return !snapshots.contains { !staleProviderIDs.contains($0.key) && $0.value.contains { $0.id == item.id } }
     }
 
     private func start(_ provider: any CommandProvider, for query: CommandQuery) {
@@ -166,11 +213,13 @@ import SwiftUI
             for await items in stream {
                 guard let self, !Task.isCancelled, self.currentQuery.sequence == query.sequence else { break }
                 yielded = true
+                self.staleProviderIDs.remove(id)
                 self.snapshots[id] = items
                 self.scheduleRebuild()
             }
             // A provider that finished without yielding has nothing for this query.
             if !yielded, !Task.isCancelled, let self, self.currentQuery.sequence == query.sequence {
+                self.staleProviderIDs.remove(id)
                 self.snapshots[id] = []
                 self.scheduleRebuild()
             }
@@ -228,12 +277,22 @@ import SwiftUI
         }
         if model.selectedItem?.id != previousID { selectionDidChange() } else { updateDetail() }
         resizePanel()
+        // A Return pressed on a stale row runs now that every provider has answered (or the
+        // grace period dropped the ones that did not).
+        if let queued = queuedRun, staleProviderIDs.isEmpty {
+            queuedRun = nil
+            run(row: queued.row, secondary: queued.secondary)
+        }
     }
 
     private func didClose() {
         tasks.values.forEach { $0.cancel() }
         tasks.removeAll()
         snapshots.removeAll()
+        staleTask?.cancel()
+        staleTask = nil
+        staleProviderIDs = []
+        queuedRun = nil
         [dwellTask, resizeTask, toastTask].forEach { $0?.cancel() }
         dwellTask = nil
         resizeTask = nil
@@ -402,6 +461,12 @@ import SwiftUI
     func run(row: Int, secondary: Int?) {
         guard model.rows.indices.contains(row) else { NSSound.beep(); return }
         let item = model.rows[row]
+        // A row left from the previous query is not what the user asked for: never run it.
+        // The press is queued and runs on the fresh rows, within `staleGrace` at most.
+        guard !isStale(item) else {
+            queuedRun = (row, secondary)
+            return
+        }
         let action: CommandAction
         if let secondary {
             guard item.secondary.indices.contains(secondary) else { NSSound.beep(); return }
@@ -586,13 +651,27 @@ import SwiftUI
             fieldHasSelection: (field?.currentEditor()?.selectedRange.length ?? 0) > 0,
             escClearsFirst: settings?.get(.launcherEscClearsFirst) ?? true,
             selectedHasControl: item?.control != nil,
-            selectedHasCompletion: item?.completion != nil)
+            selectedHasCompletion: item?.completion != nil,
+            composing: CommandBarPanel.isComposing(field?.currentEditor()))
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
         let action = CommandBarKeyMap.action(keyCode: event.keyCode, modifiers: event.modifierFlags,
                                              characters: event.characters, state: keyState)
         return handle(action)
+    }
+
+    /// A ⌘-key offered before the main menu: handled only when the key map names a concrete
+    /// action, so menu items (⌘Q, ⌘W, ⌘,) and text editing are never swallowed.
+    func handleKeyEquivalent(_ event: NSEvent) -> Bool {
+        let action = CommandBarKeyMap.action(keyCode: event.keyCode, modifiers: event.modifierFlags,
+                                             characters: event.characters, state: keyState)
+        guard Self.claimsKeyEquivalent(action) else { return false }
+        return handle(action)
+    }
+
+    static func claimsKeyEquivalent(_ action: CommandBarKeyAction) -> Bool {
+        action != .passThrough && action != .consume
     }
 
     /// Performs a key action; false when the field should get the key.
@@ -650,6 +729,7 @@ import SwiftUI
         if let panel { return panel }
         let panel = CommandBarPanel()
         panel.keyHandler = { [weak self] event in self?.handleKey(event) ?? false }
+        panel.keyEquivalentHandler = { [weak self] event in self?.handleKeyEquivalent(event) ?? false }
         panel.flagsHandler = { [weak self] flags in self?.flagsChanged(flags) }
         panel.closesOnEscape = false   // the Esc ladder is ours
         panel.onClose = { [weak self] in self?.didClose() }

@@ -161,13 +161,16 @@ import QalmCore
     private let pasteboardName: NSPasteboard.Name
     private let history: CalcHistoryStore
     private let paster: ResultPaster?
+    /// Reads and writes numbers ("1,5" is one and a half in Germany).
+    private let locale: Locale
 
     init(pasteboardGuard: PasteboardGuard, history: CalcHistoryStore, pasteboardName: NSPasteboard.Name = .general,
-         paster: ResultPaster? = nil) {
+         paster: ResultPaster? = nil, locale: Locale = .autoupdatingCurrent) {
         self.pasteboardGuard = pasteboardGuard
         self.history = history
         self.pasteboardName = pasteboardName
         self.paster = paster
+        self.locale = locale
     }
 
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
@@ -181,8 +184,8 @@ import QalmCore
         // "=2+2" is a calculation too.
         let expression = text.hasPrefix("=") ? String(text.dropFirst()).trimmingCharacters(in: .whitespaces) : text
         let ans = history.lastValue
-        guard let value = Calculator.evaluate(expression, ans: ans) else { return [] }
-        let result = Calculator.format(value)
+        guard let value = Calculator.evaluate(expression, ans: ans, locale: locale) else { return [] }
+        let result = Calculator.format(value, locale: locale)
         let pasteboardGuard = pasteboardGuard
         let pasteboardName = pasteboardName
         let history = history
@@ -243,13 +246,16 @@ import QalmCore
     private let pasteboardName: NSPasteboard.Name
     private let history: CalcHistoryStore
     private let paster: ResultPaster?
+    /// Reads and writes numbers ("1,5" is one and a half in Germany).
+    private let locale: Locale
 
     init(pasteboardGuard: PasteboardGuard, history: CalcHistoryStore, pasteboardName: NSPasteboard.Name = .general,
-         paster: ResultPaster? = nil) {
+         paster: ResultPaster? = nil, locale: Locale = .autoupdatingCurrent) {
         self.pasteboardGuard = pasteboardGuard
         self.history = history
         self.pasteboardName = pasteboardName
         self.paster = paster
+        self.locale = locale
     }
 
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
@@ -258,7 +264,7 @@ import QalmCore
 
     func items(for rawText: String) -> [CommandItem] {
         let text = rawText.trimmingCharacters(in: .whitespaces)
-        guard !isReservedPrefixQuery(text), let conversion = UnitConverter.convert(text) else { return [] }
+        guard !isReservedPrefixQuery(text), let conversion = UnitConverter.convert(text, locale: locale) else { return [] }
         let pasteboardGuard = pasteboardGuard
         let pasteboardName = pasteboardName
         let history = history

@@ -65,10 +65,12 @@ enum SelectionFailure: Error, Equatable {
 
     enum ReplaceResult: Equatable { case replacedInPlace, pasted, failed(String) }
 
-    /// Sets `kAXSelectedTextAttribute` when it is settable; otherwise writes the pasteboard
-    /// (marked as qalm' own write) and posts ⌘V. Call only from a user click, after qalm' panel
-    /// has been closed so the target app's window is key again.
-    static func replace(_ selection: CapturedSelection, with text: String, context: AppContext) async -> ReplaceResult {
+    /// Sets `kAXSelectedTextAttribute` when it is settable; otherwise pastes through `PasteBack`
+    /// (which waits for the target app, posts ⌘V, puts the user's clipboard back, and shows a
+    /// notice when it could not paste). Call only from a user click, after qalm's panel has been
+    /// closed so the target app's window is key again.
+    static func replace(_ selection: CapturedSelection, with text: String, context: AppContext,
+                        pasteBack: PasteBack? = nil) async -> ReplaceResult {
         if let element = selection.element {
             var settable = DarwinBoolean(false)
             if AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &settable) == .success,
@@ -77,16 +79,12 @@ enum SelectionFailure: Error, Equatable {
                 return .replacedInPlace
             }
         }
-        selection.targetApp?.activate()
-        PasteboardWriter.write(text, guard: context.pasteboardGuard)
-        try? await Task.sleep(for: .milliseconds(80))
-        do {
-            try context.keystrokes.post(.paste)
-            return .pasted
-        } catch KeystrokeError.accessibilityNotGranted {
-            return .failed("The result is on the clipboard. Grant Accessibility to paste it automatically.")
-        } catch {
-            return .failed("The result is on the clipboard; paste it with ⌘V.")
+        let paster = pasteBack ?? context.pasteBack
+        switch await paster.paste(.text(text), into: selection.targetApp?.processIdentifier, what: "The result") {
+        case .pasted: return .pasted
+        case .needsAccessibility: return .failed("The result is on the clipboard. Grant Accessibility to paste it automatically.")
+        case .targetNotFrontmost, .keystrokeFailed: return .failed("The result is on the clipboard; paste it with ⌘V.")
+        case .clipboardChanged: return .failed("Something else was copied first, so the result was not pasted.")
         }
     }
 }
@@ -95,9 +93,7 @@ enum SelectionFailure: Error, Equatable {
 /// on the general pasteboard, posts ⌘C, waits up to 300 ms, reads the string, then restores the
 /// snapshot and marks the restore as qalm' own write. Clipboard recording is suspended throughout.
 @MainActor enum CopyFallback {
-    static let maxSnapshotBytes = 20 * 1024 * 1024
-    static let promiseTypes: Set<String> = ["com.apple.NSFilePromiseItemMetaData", "com.apple.pasteboard.promised-file-url",
-                                            "com.apple.pasteboard.promised-file-content-type", "NSPromiseContentsPboardType"]
+    static let maxSnapshotBytes = PasteboardSnapshot.maxBytes
 
     enum Failure: Error, Equatable {
         case tooLarge, filePromise, accessibilityNotGranted, noChange, noText
@@ -112,42 +108,18 @@ enum SelectionFailure: Error, Equatable {
         }
     }
 
-    typealias Snapshot = [[(NSPasteboard.PasteboardType, Data)]]
-
-    static func snapshot(_ pasteboard: NSPasteboard) -> Result<Snapshot, Failure> {
-        var total = 0
-        var items: Snapshot = []
-        for item in pasteboard.pasteboardItems ?? [] {
-            var entries: [(NSPasteboard.PasteboardType, Data)] = []
-            for type in item.types {
-                if promiseTypes.contains(type.rawValue) { return .failure(.filePromise) }
-                guard let data = item.data(forType: type) else { continue }
-                total += data.count
-                if total > maxSnapshotBytes { return .failure(.tooLarge) }
-                entries.append((type, data))
-            }
-            items.append(entries)
+    static func snapshot(_ pasteboard: NSPasteboard) -> Result<PasteboardSnapshot, Failure> {
+        switch PasteboardSnapshot.capture(pasteboard, maxBytes: maxSnapshotBytes) {
+        case .success(let snapshot): return .success(snapshot)
+        case .failure(.tooLarge): return .failure(.tooLarge)
+        case .failure(.filePromise): return .failure(.filePromise)
         }
-        return .success(items)
-    }
-
-    static func restore(_ snapshot: Snapshot, to pasteboard: NSPasteboard, guard pasteboardGuard: PasteboardGuard) {
-        let items: [NSPasteboardItem] = snapshot.map { entries in
-            let item = NSPasteboardItem()
-            for (type, data) in entries { item.setData(data, forType: type) }
-            return item
-        }
-        // The user's own earlier content, put back faithfully: not local-only (that would end its
-        // Universal Clipboard hand-off), but transient and auto-generated so managers do not record
-        // a duplicate of something they already hold.
-        pasteboardGuard.markOwnWrite(changeCount: LocalPasteboard.write(items: items, to: pasteboard,
-                                                                         options: [.transient, .autoGenerated]))
     }
 
     static func run(context: AppContext, pasteboard: NSPasteboard = .general) async -> Result<String, Failure> {
         let token = context.pasteboardGuard.suspendRecording()
         defer { token.cancel() }
-        let saved: Snapshot
+        let saved: PasteboardSnapshot
         switch snapshot(pasteboard) {
         case .success(let s): saved = s
         case .failure(let f): return .failure(f)
@@ -160,7 +132,7 @@ enum SelectionFailure: Error, Equatable {
         }
         guard pasteboard.changeCount != before else { return .failure(.noChange) }
         let text = pasteboard.string(forType: .string)
-        restore(saved, to: pasteboard, guard: context.pasteboardGuard)
+        saved.restore(to: pasteboard, guard: context.pasteboardGuard)
         guard let text, !text.isEmpty else { return .failure(.noText) }
         return .success(text)
     }

@@ -226,6 +226,135 @@ enum SnapshotFixture {
     }
 }
 
+// MARK: - Chat error recovery
+
+@MainActor @Suite struct ChatRecoveryTests {
+    private func chat(_ responses: [MockURLProtocol.Response], secrets: (any SecretStoring)? = nil)
+        -> (ChatModel, MockURLProtocol.Script) {
+        let env = TestEnvironment(secrets: secrets)
+        let (endpoint, script) = MockURLProtocol.register(responses)
+        let session = AnthropicClient.makeSession(protocolClasses: [MockURLProtocol.self])
+        let client = AnthropicClient(secrets: secrets ?? FakeSecrets(key: "sk-test-key"), session: session,
+                                     endpoint: endpoint, sleeper: SleepRecorder().sleeper)
+        let model = ChatModel(engine: ChatEngine(client: client, toolBox: nil), context: env.context, model: .opus,
+                              scheduler: ManualScheduler())
+        model.refreshState()
+        return (model, script)
+    }
+
+    private func apiError(_ status: Int, _ type: String, _ message: String) -> MockURLProtocol.Response {
+        MockURLProtocol.Response(status: status, body: Data(#"{"type":"error","error":{"type":"\#(type)","message":"\#(message)"}}"#.utf8))
+    }
+
+    @Test func aFailedMessageGoesBackIntoTheComposer() async {
+        let (model, script) = chat([apiError(500, "api_error", "Internal server error"), streamResponse(Transcripts.plainText(["Hi"]))])
+        model.input = "What is using the battery?"
+        model.send()
+        await waitUntil { !model.isBusy }
+        #expect(model.input == "What is using the battery?")
+        #expect(!model.entries.contains { $0.role == .user })
+        #expect(model.pending == .retry)
+        // Retry sends it once: the history does not hold a second copy.
+        model.retry()
+        await waitUntil { !model.isBusy && model.entries.contains { $0.role == .assistant } }
+        #expect(model.input.isEmpty)
+        #expect(model.entries.filter { $0.role == .user }.map(\.text) == ["What is using the battery?"])
+        let last = script.bodyJSON.last?["messages"]?.arrayValue ?? []
+        #expect(last.count == 1)
+    }
+
+    @Test func aFailureKeepsTheMessageWhenSomethingNewIsTyped() async {
+        let (model, script) = chat([apiError(500, "api_error", "Internal server error"), streamResponse(Transcripts.plainText(["Hi"]))])
+        model.input = "First question"
+        model.send()
+        model.input = "A second thought"                 // typed while the first was sending
+        await waitUntil { !model.isBusy }
+        #expect(model.input == "A second thought")       // not overwritten
+        #expect(model.entries.first { $0.role == .user }?.text == "First question")
+        #expect(model.pending == .retry)
+        model.retry()                                    // re-sends the kept message
+        await waitUntil { !model.isBusy && model.entries.contains { $0.role == .assistant } }
+        #expect(model.input == "A second thought")
+        let sent = script.bodyJSON.last?["messages"]?.arrayValue ?? []
+        #expect(sent.count == 1)
+    }
+
+    @Test func aTooLongChatOffersANewChatAndKeepsTheMessage() async {
+        let (model, _) = chat([apiError(400, "invalid_request_error", "prompt is too long: 210000 tokens > 200000 maximum")])
+        model.input = "One more question"
+        model.send()
+        await waitUntil { !model.isBusy }
+        #expect(model.pending == .startNewChat)
+        #expect(model.entries.last?.text == ChatModel.tooLongMessage)
+        #expect(!(model.entries.last?.text.contains("prompt is too long") ?? true))
+        #expect(model.input == "One more question")
+        model.newChat()
+        #expect(model.entries.isEmpty)
+        #expect(model.pending == .none)
+        #expect(model.input == "One more question")
+    }
+
+    @Test func tooLongIsRecognised() {
+        #expect(ChatModel.isTooLong(.api(status: 400, type: "invalid_request_error", message: "prompt is too long: 1 tokens > 0 maximum")))
+        #expect(ChatModel.isTooLong(.api(status: 413, type: "request_too_large", message: "Request exceeds the maximum size")))
+        #expect(!ChatModel.isTooLong(.api(status: 400, type: "invalid_request_error", message: "messages: field required")))
+        #expect(!ChatModel.isTooLong(.network("x")))
+    }
+
+    @Test func aTimeoutSaysSoPlainlyAndOffersRetry() async {
+        let (model, _) = chat([MockURLProtocol.Response(status: 0, body: Data(), failure: .timedOut)])
+        model.input = "Hello"
+        model.send()
+        await waitUntil { !model.isBusy }
+        #expect(model.pending == .retry)
+        #expect(model.entries.last?.text == "Claude did not answer in time. Check your connection and try again.")
+        #expect(model.input == "Hello")
+    }
+
+    @Test func requestsGiveUpAfterAMinuteOfSilence() {
+        #expect(AnthropicClient.makeSession().configuration.timeoutIntervalForRequest == AnthropicClient.idleTimeout)
+        #expect(AnthropicClient.idleTimeout <= 120)
+    }
+
+    @Test func aFixedKeyClearsTheRejectedScreen() async {
+        let secrets = CountingSecrets(key: "sk-bad")
+        let (model, _) = chat([MockURLProtocol.Response(status: 401,
+                                                       body: Data(#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#.utf8))],
+                              secrets: secrets)
+        model.input = "Hello"
+        model.send()
+        await waitUntil { !model.isBusy }
+        #expect(model.keyState == .rejected)
+        #expect(model.input == "Hello")
+        model.refreshState()
+        #expect(model.keyState == .rejected)          // reopening alone does not hide the problem
+        secrets.key.withLock { $0 = "sk-good" }
+        model.keyDidChange(account: "some.other.secret")
+        #expect(model.keyState == .rejected)          // another secret changed: not ours
+        model.keyDidChange()                          // the Keychain reported a change
+        #expect(model.keyState == .present)
+        #expect(model.canSend)
+        secrets.key.withLock { $0 = nil }
+        model.keyDidChange()
+        #expect(model.keyState == .missing)
+    }
+
+    @Test func shiftReturnInsertsTheNewlineAtTheCaret() {
+        let text = "Hello world"
+        let caret = text.index(text.startIndex, offsetBy: 5)
+        let edit = ComposerEditing.insertingNewline(into: text, at: TextSelection(insertionPoint: caret))
+        #expect(edit.text == "Hello\n world")
+        if case .selection(let range) = edit.selection.indices {
+            #expect(edit.text.distance(from: edit.text.startIndex, to: range.lowerBound) == 6)
+        } else {
+            Issue.record("expected a caret")
+        }
+        let selected = TextSelection(range: text.index(text.startIndex, offsetBy: 5)..<text.endIndex)
+        #expect(ComposerEditing.insertingNewline(into: text, at: selected).text == "Hello\n")
+        #expect(ComposerEditing.insertingNewline(into: text, at: nil).text == "Hello world\n")
+    }
+}
+
 // MARK: - Delta coalescing (E5)
 
 @MainActor @Suite struct CoalescingTests {
@@ -490,6 +619,47 @@ enum SnapshotFixture {
         #expect(model.costCaption == "Haiku · < $0.0001")
         let explained = await run(.explain)
         #expect(!explained.offersChangeView)
+    }
+
+    private func runWith(_ events: [String], _ action: SelectionAction = .fixGrammar) async -> SelectionModel {
+        let env = TestEnvironment()
+        let (client, _) = makeClient([streamResponse(events)])
+        let model = SelectionModel(client: client, context: env.context, defaultModel: { .opus })
+        model.load(.success(CapturedSelection(text: "They're going home.", source: .clipboard, element: nil, targetApp: nil)),
+                   hasKey: true)
+        model.run(action)
+        await waitUntil { model.phase != .streaming }
+        return model
+    }
+
+    @Test func onlyAFinishedReplyOffersReplace() async {
+        let finished = await run(.fixGrammar)
+        #expect(finished.canReplace)
+        let cutOff = await runWith([Transcripts.messageStart()] + Transcripts.textBlock(0, ["Half a sent"])
+                                   + [Transcripts.messageDelta("max_tokens"), Transcripts.messageStop])
+        #expect(cutOff.phase == .done)
+        #expect(!cutOff.result.isEmpty)
+        #expect(!cutOff.canReplace)
+        #expect(cutOff.status?.contains("Replace is off") == true)
+    }
+
+    @Test func aStoppedRewriteDoesNotOfferReplace() async {
+        let env = TestEnvironment()
+        let (client, _) = makeClient([streamResponse(Transcripts.plainText(["Their going ", "home."]))])
+        let model = SelectionModel(client: client, context: env.context, defaultModel: { .opus })
+        model.load(.success(CapturedSelection(text: "They're going home.", source: .clipboard, element: nil, targetApp: nil)),
+                   hasKey: true)
+        model.run(.rewrite)
+        model.handle(.textDelta("Their go"))   // part of a reply has arrived
+        model.stop()
+        #expect(model.phase == .done)
+        #expect(!model.result.isEmpty)
+        #expect(!model.canReplace)
+        #expect(model.status == SelectionModel.stoppedStatus)
+        var closed = false
+        model.closePanel = { closed = true }
+        model.replace()                        // a stray click does nothing
+        #expect(!closed)
     }
 
     @Test func captionAndHeights() {

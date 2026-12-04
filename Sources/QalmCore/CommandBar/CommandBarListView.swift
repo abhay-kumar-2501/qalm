@@ -100,8 +100,7 @@ struct CommandBarListView: View {
             CommandBarHeroView(card: card)
                 .padding(CommandBarLayout.listInset)
                 .contentShape(Rectangle())
-                .onTapGesture(count: 2) { model.onRun?(index) }
-                .onTapGesture { model.onSelect?(index) }
+                .onTapGesture { CommandBarClick.handle(index, model: model) }
                 .id(item.id)
                 .accessibilityAddTraits(selected ? .isSelected : [])
         } else {
@@ -115,8 +114,7 @@ struct CommandBarListView: View {
                 onControlValue: model.onControlValue, onChoice: model.onChoice)
             .anchorPreference(key: CommandRowFrameKey.self, value: .bounds) { [item.id: $0] }
             .contentShape(Rectangle())
-            .onTapGesture(count: 2) { model.onRun?(index) }
-            .onTapGesture { model.onSelect?(index) }
+            .onTapGesture { CommandBarClick.handle(index, model: model) }
             .id(item.id)
             .accessibilityAddTraits(selected ? .isSelected : [])
         }
@@ -144,8 +142,7 @@ struct CommandBarListView: View {
                     .frame(width: CommandBarLayout.emojiCell, height: CommandBarLayout.emojiCell)
                     .anchorPreference(key: CommandRowFrameKey.self, value: .bounds) { [item.id: $0] }
                     .contentShape(Rectangle())
-                    .onTapGesture(count: 2) { model.onRun?(index) }
-                    .onTapGesture { model.onSelect?(index) }
+                    .onTapGesture { CommandBarClick.handle(index, model: model) }
                     .id(item.id)
                     .accessibilityLabel(CommandBarRules.emojiName(item))
                     .accessibilityAddTraits(model.selection == index ? .isSelected : [])
@@ -366,5 +363,38 @@ struct CommandInlineControlView: View {
             .frame(height: geometry.size.height)
         }
         .frame(height: 18)
+    }
+}
+
+/// Clicks on a result, the same everywhere in the bar (rows, the answer card, the emoji grid),
+/// as in Spotlight: a click selects, a double click opens (so does Return).
+///
+/// One tap gesture reads the click count of the event. Two stacked tap gestures (count 2, then
+/// count 1) made SwiftUI hold every single click until the double-click interval had passed, so
+/// a click seemed to do nothing.
+@MainActor enum CommandBarClick {
+    enum Effect: Equatable { case select, open }
+
+    static func effect(clickCount: Int) -> Effect { clickCount == 2 ? .open : .select }
+
+    /// The click count of the current event, read only from a mouse event (`clickCount` raises
+    /// an exception on any other kind).
+    static func currentClickCount() -> Int {
+        guard let event = NSApp?.currentEvent else { return 1 }
+        switch event.type {
+        case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp:
+            return event.clickCount
+        default:
+            return 1
+        }
+    }
+
+    static func handle(_ index: Int, model: CommandBarModel, clickCount: Int? = nil) {
+        switch effect(clickCount: clickCount ?? currentClickCount()) {
+        case .select: model.onSelect?(index)
+        case .open:
+            model.onSelect?(index)
+            model.onRun?(index)
+        }
     }
 }

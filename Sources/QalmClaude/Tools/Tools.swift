@@ -356,18 +356,26 @@ struct CreateNoteTool: ClaudeTool {
 
     @MainActor func run(input: [String: JSON], context: AppContext) async -> ToolOutput {
         let source = Self.script(title: input["title"]?.stringValue ?? "", body: input["body"]?.stringValue ?? "")
-        guard let script = NSAppleScript(source: source) else { return .error("Could not prepare the Notes command.") }
-        var errorInfo: NSDictionary?
-        script.executeAndReturnError(&errorInfo)
-        if let errorInfo {
-            let number = errorInfo[NSAppleScript.errorNumber] as? Int ?? 0
+        switch await AppleScriptLane.run(source, timeout: Self.timeout) {
+        case .couldNotCompile:
+            return .error("Could not prepare the Notes command.")
+        case .cancelled:
+            return .error("Cancelled by the user.")
+        case .failed(AppleScriptLane.timeoutErrorNumber):
+            return .error("Notes did not respond in time.")
+        case .failed(let number):
             if number == -1743 {
                 return .error("qalm is not allowed to control Notes. The user can allow it in System Settings > Privacy & Security > Automation.")
             }
             return .error("Notes reported an error (\(number)).")
+        case .succeeded:
+            break
         }
         return .ok("Created the note \u{201C}\(input["title"]?.stringValue ?? "")\u{201D}.")
     }
+
+    /// Notes may need launching (or the Automation prompt may be up); after this the user is told.
+    static let timeout = 30
 
     static func appleScriptString(_ text: String) -> String {
         "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
