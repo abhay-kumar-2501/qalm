@@ -141,8 +141,8 @@ import QalmCore
     func stop() {
         guard !stopped else { return }
         stopped = true
-        nonisolated(unsafe) let procID = procID
-        nonisolated(unsafe) let sink = retainedSink
+        let procID = procID
+        let sink = retainedSink
         let aggregateID = aggregateID, tapID = tapID, started = started
         self.procID = nil
         self.aggregateID = AudioObjectID(kAudioObjectUnknown)
