@@ -310,13 +310,22 @@ private struct PasteBackNoSecrets: SecretStoring {
     @Test func stoppingTheCallerReturnsAtOnce() async {
         // A script that is still running on the lane (a semaphore stands in for "delay 1"): Stop must not wait for it.
         let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
-        let task = Task { await AppleScriptLane.run("delay 1", timeout: 5) { _ in started.signal(); release.wait(); return .succeeded("1") } }
-        #expect(await Task.detached { started.wait(timeout: .now() + 10) }.value == .success)
+        let blocking = Self.blockingScript(started: started, release: release)
+        let task = Task { await AppleScriptLane.run("delay 1", timeout: 5, execute: blocking) }
+        #expect(await Task.detached { Self.waitSync(started, seconds: 10) }.value)
         let start = ContinuousClock.now
         task.cancel()
         #expect(await task.value == .cancelled)
         #expect(ContinuousClock.now - start < .milliseconds(500))
         release.signal()
+    }
+
+    private static func blockingScript(started: DispatchSemaphore, release: DispatchSemaphore) -> @Sendable (String) -> AppleScriptLane.Outcome {
+        { _ in started.signal(); release.wait(); return .succeeded("1") }
+    }
+
+    private static func waitSync(_ semaphore: DispatchSemaphore, seconds: Double) -> Bool {
+        semaphore.wait(timeout: .now() + seconds) == .success
     }
 
     @Test func aScriptCancelledBeforeItsTurnNeverRuns() async {
