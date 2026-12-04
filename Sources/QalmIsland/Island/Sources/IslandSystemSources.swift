@@ -25,6 +25,10 @@ import QalmCore
         var scheduler: (any OneShotScheduling)?
         /// qalm's own bundle ID: its own sounds are never "playing".
         var ownBundleID: String? = Bundle.main.bundleIdentifier
+        /// True while the exact levels show next to the system pop-up (`LevelsCompanion`): the
+        /// Island then leaves its volume, output and brightness readouts to that pill, so one
+        /// key press never shows two qalm readouts. Keep this rule when merging #92/#94.
+        var levelsBesideHUD: @MainActor () -> Bool = { false }
     }
 
     private let env: Environment
@@ -445,13 +449,14 @@ import QalmCore
     }
 
     override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
+        if changed(Self.inputMuted, batch, previous) { postMicMute() }
+        guard !env.levelsBesideHUD() else { return }   // the pill beside the system pop-up shows these
         if changed(Self.device, batch, previous) {
             // A new device brings its own volume in the same batch: that is not a volume change.
             postRoute()
         } else if changed(Self.volume, batch, previous) || changed(Self.muted, batch, previous) {
             postVolume()
         }
-        if changed(Self.inputMuted, batch, previous) { postMicMute() }
     }
 
     private func formatText() -> String? {
@@ -522,27 +527,37 @@ import QalmCore
     override var metrics: (event: Set<MetricID>, passive: Set<MetricID>) { ([Self.events], []) }
 
     override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
+        guard !env.levelsBesideHUD() else { return }   // the pill beside the system pop-up shows it
         guard changed(Self.events, batch, previous), let reading = batch[Self.events] else { return }
-        guard let (nits, slider) = Self.decode(reading) else { return }
-        let level = slider.map { $0 / 100 } ?? min(nits / Self.referenceNits, 1)
+        guard let event = BrightnessEvent.decode(reading) else { return }
+        let slider = event.percent
+        let level = slider.map { $0 / 100 } ?? min(event.nits / Self.referenceNits, 1)
         var rows: [(label: String, value: String)] = []
-        if let slider { rows.append(("Brightness", IslandFace.percent(slider / 100))) }
+        let subtitle: String
+        if event.estimated, let slider {
+            // An estimate is never shown as a plain number: the level, then "≈ N nits".
+            subtitle = IslandFace.percent(slider / 100)
+            rows.append(("Luminance", Self.nitsText(event.nits, estimated: true)))
+        } else {
+            subtitle = Self.nitsText(event.nits)
+            if let slider { rows.append(("Brightness", IslandFace.percent(slider / 100))) }
+        }
         post(Activity(id: "display.brightness", kind: .brightness,
                       lifetime: .transient(seconds: IslandConstants.brightnessSeconds),
                       glyph: ActivityGlyph(symbol: level < 0.5 ? "sun.min.fill" : "sun.max.fill", tint: .primary),
                       readout: .level(min(max(level, 0), 1)), title: "Brightness",
-                      subtitle: Self.nitsText(nits), rows: rows))
+                      subtitle: subtitle, rows: rows))
     }
 
-    /// `[nits]` or `[nits, slider %]`.
+    /// `[nits]`, `[nits, slider %]` or `[nits, slider %, estimated]`.
     static func decode(_ value: MetricValue) -> (nits: Double, slider: Double?)? {
-        if let number = value.number { return (number, nil) }
-        guard let vector = value.vector, let nits = vector.first else { return nil }
-        return (nits, vector.count > 1 ? vector[1] : nil)
+        BrightnessEvent.decode(value).map { ($0.nits, $0.percent) }
     }
 
-    /// "412 nits".
-    static func nitsText(_ nits: Double) -> String { "\(Int(nits.rounded())) nits" }
+    /// "412 nits", or "≈ 412 nits" for an estimate.
+    static func nitsText(_ nits: Double, estimated: Bool = false) -> String {
+        (estimated ? "≈ " : "") + "\(Int(nits.rounded())) nits"
+    }
 }
 
 // MARK: - Privacy

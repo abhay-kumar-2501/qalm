@@ -163,6 +163,8 @@ struct IslandMenuBarSettingsView: View {
                 Text("While nothing is happening the Island is exactly the notch. It never takes a click meant for the menu bar and never takes focus from your app.")
             }
 
+            LevelsCompanionSettingsSection(settings: context.settings)
+
             if model.visible {
                 Section {
                     ForEach(IslandSettingsModel.readoutKinds, id: \.self, content: kindToggle)
