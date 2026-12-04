@@ -1,8 +1,9 @@
 import Foundation
 import QalmCore
 
-/// Keep awake (spec 10.2): one power assertion, released on toggle, on expiry, on `stop()`
-/// (quit), when the battery falls to the floor while on battery, and by the kernel if qalm dies.
+/// Keep awake (spec 10.2): a system-sleep assertion, plus a display-sleep one when the screen
+/// should stay on; released on toggle, on expiry, on `stop()` (quit), when the battery falls to
+/// the floor while on battery, and by the kernel if qalm dies.
 /// Expiry is one one-shot timer to the end date; the battery floor is checked on power
 /// notifications only.
 @MainActor final class KeepAwakeController {
@@ -134,17 +135,22 @@ import QalmCore
 
     private func postActivity() {
         guard case .on(let display, let until) = state else { return }
-        var subtitle = display ? "System and display" : "System only; the display may sleep"
-        if until == nil { subtitle += " · until turned off" }
         let activity = Activity(
             id: Self.activityID, kind: .keepAwake, lifetime: .ongoing,
             glyph: ActivityGlyph(symbol: display ? "sun.max" : "cup.and.saucer", tint: .accent),
             readout: until.map { .countdown(until: $0) } ?? .text("Awake"),
-            title: "Keeping awake",
-            subtitle: subtitle,
-            actions: [ActivityAction(id: "control.keepAwake.off", title: "Stop", symbol: "xmark") { [weak self] in
+            title: "Keep awake is on",
+            subtitle: Self.describe(display: display, until: until),
+            actions: [ActivityAction(id: "control.keepAwake.off", title: "Turn off", symbol: "xmark") { [weak self] in
                 self?.release(.user)
             }])
         activities.post(activity)
+    }
+
+    /// "Screen stays on · until 17:00", "Screen can turn off · until you turn it off".
+    static func describe(display: Bool, until: Date?) -> String {
+        let screen = display ? "Screen stays on" : "Screen can turn off"
+        let end = until.map { "until \($0.formatted(date: .omitted, time: .shortened))" } ?? "until you turn it off"
+        return "\(screen) · \(end)"
     }
 }

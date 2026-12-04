@@ -119,22 +119,24 @@ import Testing
             Issue.record("no choices")
             return
         }
-        #expect(options == ["30 min", "1 h", "2 h", "Until off"])
+        #expect(options == ["15 min", "1 h", "Until off"])
         #expect(selected == nil)
-        #expect(facts(row) == [CommandFact("State", "Off"), CommandFact("Display too", "No"),
-                               CommandFact("Battery floor", "15%")])
+        #expect(facts(row) == [CommandFact("Keep awake", "Off"), CommandFact("Screen", "Stays on"),
+                               CommandFact("Stops on battery at", "15%")])
         pick(1)
-        #expect(h.feature.keepAwake.state == .on(display: false, until: h.clock.now.addingTimeInterval(3600)))
+        #expect(h.feature.keepAwake.state == .on(display: true, until: h.clock.now.addingTimeInterval(3600)))
         #expect(h.assertions.acquireCount == 1)
 
         let held = try #require(await rows(provider, "awake").first)
-        #expect(held.title == "Stop keeping awake")
+        #expect(held.title == "Turn off keep awake")
+        #expect(held.subtitle?.hasSuffix("· 1 h left") == true)
         #expect(held.accessory == .countdown(h.clock.now.addingTimeInterval(3600)))
-        pick(3)
-        #expect(h.feature.keepAwake.state == .on(display: false, until: nil))
+        #expect(facts(held)?.contains(CommandFact("Time left", "1 h left")) == true)
+        pick(2)
+        #expect(h.feature.keepAwake.state == .on(display: true, until: nil))
         let open = try #require(await rows(provider, "caffeinate").first)
         #expect(open.accessory == .toggle(true))
-        if case .choices(_, let selected, _) = open.control { #expect(selected == 3) } else { Issue.record("no choices") }
+        if case .choices(_, let selected, _) = open.control { #expect(selected == 2) } else { Issue.record("no choices") }
         // Rows with explicit arguments stay plain.
         #expect(await rows(provider, "awake 1h").first?.control == nil)
     }

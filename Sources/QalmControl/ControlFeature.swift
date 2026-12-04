@@ -6,8 +6,10 @@ public extension SettingKey where Value == Bool {
     /// System commands: lock, sleep, dark mode, empty Trash.
     static let controlSystemEnabled = SettingKey<Bool>("control.system.enabled", default: true)
     static let controlKeepAwakeEnabled = SettingKey<Bool>("control.keepAwake.enabled", default: true)
-    /// Whether `awake` (with no `display` word) and the hotkey keep the display on too.
-    static let controlKeepAwakeDisplay = SettingKey<Bool>("control.keepAwake.display", default: false)
+    /// Whether keep awake also keeps the screen on ("Keep the screen on too"). On by default:
+    /// with it off only idle system sleep is held, which changes nothing a person can see on a Mac
+    /// set never to sleep on power, while the screen still goes dark.
+    static let controlKeepAwakeDisplay = SettingKey<Bool>("control.keepAwake.display", default: true)
     static let controlAudioEnabled = SettingKey<Bool>("control.audio.enabled", default: true)
     /// On only when open point 19 is verified (`DimmingFeature.isVerified`).
     static let controlDimEnabled = SettingKey<Bool>("control.dim.enabled", default: DimmingFeature.isVerified)
@@ -182,7 +184,7 @@ enum ControlPart: String, CaseIterable, Sendable {
             items.append(panel)
         }
         if isEnabled(.keepAwake) {
-            let item = ClosureMenuItem(title: "Keep Awake") { [weak self] in self?.toggleKeepAwake() }
+            let item = ClosureMenuItem(title: keepAwakeMenuTitle) { [weak self] in self?.toggleKeepAwake() }
             MenuShortcut.decorate(item, hotkey: "control.keepAwake", registry: context.hotkeys)
             item.state = keepAwake.isOn ? .on : .off
             items.append(item)
@@ -191,6 +193,12 @@ enum ControlPart: String, CaseIterable, Sendable {
             items.append(ClosureMenuItem(title: "Dim Off") { [weak self] in self?.dimming.off() })
         }
         return items
+    }
+
+    /// "Keep Awake", or "Keep Awake (until 17:00)" while a timed hold runs.
+    var keepAwakeMenuTitle: String {
+        guard case .on(_, let until?) = keepAwake.state else { return "Keep Awake" }
+        return "Keep Awake (until \(until.formatted(date: .omitted, time: .shortened)))"
     }
 
     // MARK: Parts
@@ -408,32 +416,58 @@ enum ControlPart: String, CaseIterable, Sendable {
         return [
             verb("control.keepAwake", "Keep awake", part: .keepAwake,
                  parameters: [VerbParameter(name: "duration", title: "Duration", kind: .duration, isRequired: false),
-                              VerbParameter(name: "display", title: "Display too", kind: .flag, isRequired: false)],
+                              VerbParameter(name: "display", title: "Keep the screen on", kind: .flag, isRequired: false),
+                              VerbParameter(name: "until", title: "Until (a time such as 17:00 or 5pm)", kind: .text,
+                                            isRequired: false)],
                  effect: .benign, affects: affects,
-                 describe: { params in
-                     let span: AwakeSpan = params["duration"]?.seconds.map { $0 > 0 ? .duration($0) : .indefinite } ?? .indefinite
-                     return span.title(display: params["display"]?.flag ?? false)
+                 describe: { [weak self] params in
+                     guard let span = Self.awakeSpan(params) else { return Self.notATime(params) }
+                     let display = params["display"]?.flag ?? self?.context.settings.get(.controlKeepAwakeDisplay) ?? true
+                     return span.title(display: display)
                  },
                  run: { feature, params in
-                     let seconds = params["duration"]?.seconds ?? 0
+                     guard let span = Self.awakeSpan(params) else { return .failed(Self.notATime(params)) }
                      let display = params["display"]?.flag ?? feature.context.settings.get(.controlKeepAwakeDisplay)
-                     let until = seconds > 0 ? feature.deps.now().addingTimeInterval(seconds) : nil
-                     switch feature.keepAwake.start(display: display, until: until) {
-                     case .started:
-                         let span: AwakeSpan = seconds > 0 ? .duration(seconds) : .indefinite
-                         return .done(span.title(display: display))
-                     case .alreadyPast: return .failed("The end time has passed")
-                     case .batteryLow(let p): return .failed("Battery at \(p)%: keep awake stops at the battery floor")
-                     case .failed: return .failed("macOS refused the power assertion")
-                     }
+                     return Self.outcome(feature.keepAwake.start(display: display, until: span.endDate(from: feature.deps.now())),
+                                         span: span, display: display)
                  }),
-            verb("control.keepAwakeOff", "Stop keeping awake", part: .keepAwake, effect: .benign, affects: affects,
-                 describe: { _ in "Release the keep-awake power assertion" },
+            verb("control.toggleKeepAwake", "Keep awake on or off", part: .keepAwake, effect: .benign, affects: affects,
+                 describe: { _ in "Turn keep awake on until you turn it off, or off if it is on" },
+                 run: { feature, _ in
+                     let display = feature.context.settings.get(.controlKeepAwakeDisplay)
+                     guard let result = feature.keepAwake.toggle(display: display) else { return .done("Keep awake off") }
+                     return Self.outcome(result, span: .indefinite, display: display)
+                 }),
+            verb("control.keepAwakeOff", "Turn off keep awake", part: .keepAwake, effect: .benign, affects: affects,
+                 describe: { _ in "Let the Mac and its screen sleep as usual again" },
                  run: { feature, _ in
                      feature.keepAwake.release(.user)
                      return .done("Keep awake off")
                  }),
         ]
+    }
+
+    /// The span a `control.keepAwake` call asks for: `until` (a time of day) wins over
+    /// `duration`; neither holds until turned off. nil when `until` is not a time.
+    private static func awakeSpan(_ params: [String: VerbValue]) -> AwakeSpan? {
+        if let text = params["until"]?.text?.trimmingCharacters(in: .whitespaces), !text.isEmpty {
+            return DurationParser.clockTime(text).map { .until(hour: $0.hour, minute: $0.minute) }
+        }
+        if let seconds = params["duration"]?.seconds, seconds > 0 { return .duration(seconds) }
+        return .indefinite
+    }
+
+    private static func notATime(_ params: [String: VerbValue]) -> String {
+        "\"\(params["until"]?.text ?? "")\" is not a time of day (try 17:00 or 5pm)"
+    }
+
+    private static func outcome(_ result: KeepAwakeController.StartResult, span: AwakeSpan, display: Bool) -> VerbOutcome {
+        switch result {
+        case .started: return .done(span.title(display: display))
+        case .alreadyPast: return .failed("That time has already passed")
+        case .batteryLow(let p): return .failed("The battery is at \(p)%, at or below where keep awake stops")
+        case .failed: return .failed("macOS would not keep the Mac awake")
+        }
     }
 
     private func audioVerbs() -> [Verb] {
@@ -507,7 +541,7 @@ enum ControlPart: String, CaseIterable, Sendable {
         case .batteryLow(let p):
             notice("control.keepAwake.failed", "Keep awake not started",
                    "The battery is at \(p)%, at or below the \(context.settings.get(.controlKeepAwakeBatteryFloor))% floor.")
-        case .failed: notice("control.keepAwake.failed", "Keep awake", "macOS refused the power assertion.")
+        case .failed: notice("control.keepAwake.failed", "Keep awake", "macOS would not keep the Mac awake. Try again.")
         }
     }
 
