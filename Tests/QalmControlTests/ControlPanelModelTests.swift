@@ -85,33 +85,37 @@ import Testing
     @Test func keepAwakeControls() {
         let h = ControlHarness()
         let model = h.openPanel()
+        #expect(model.displayToo)                 // the screen stays on by default
         model.setKeepAwake(true)
         #expect(h.assertions.acquireCount == 1)
-        #expect(model.keepAwake == .on(display: false, until: nil))
+        #expect(model.keepAwake == .on(display: true, until: nil))
         model.pickDuration(1)
         #expect(h.assertions.acquireCount == 2)
-        #expect(model.keepAwake == .on(display: false, until: h.clock.now.addingTimeInterval(3600)))
-        #expect(model.durationIndex == 1)
-        model.setDisplayToo(true)
-        #expect(h.settings.get(.controlKeepAwakeDisplay))
-        #expect(h.assertions.held == true)
         #expect(model.keepAwake == .on(display: true, until: h.clock.now.addingTimeInterval(3600)))
+        #expect(model.durationIndex == 1)
+        model.setDisplayToo(false)
+        #expect(!h.settings.get(.controlKeepAwakeDisplay))
+        #expect(h.assertions.held == false)
+        #expect(model.keepAwake == .on(display: false, until: h.clock.now.addingTimeInterval(3600)))
         model.setKeepAwake(false)
         #expect(!h.assertions.isHeld)
         #expect(model.keepAwake == .off)
-        #expect(model.displayToo)                 // the setting, while off
+        #expect(!model.displayToo)                // the setting, while off
     }
 
     @Test func durationSegmentFollowsAHoldStartedElsewhere() {
-        #expect(KeepAwakeDurations.nearest(remaining: 1200) == 0)
-        #expect(KeepAwakeDurations.nearest(remaining: 1800) == 0)
-        #expect(KeepAwakeDurations.nearest(remaining: 3500) == 1)
-        #expect(KeepAwakeDurations.nearest(remaining: 5000) == 2)
-        #expect(KeepAwakeDurations.nearest(remaining: 20000) == 2)
         let h = ControlHarness()
         h.feature.start()
-        h.feature.keepAwake.start(display: false, until: h.clock.now.addingTimeInterval(3000))
-        #expect(h.openPanel().durationIndex == 1)
+        let soon = h.clock.now.addingTimeInterval(600)             // e.g. `awake 10m`: not "15 min"
+        h.feature.keepAwake.start(display: false, until: soon)
+        #expect(h.openPanel().durationIndex == ControlPanelModel.atTimeIndex)
+        #expect(h.openPanel().untilTime == soon)
+        // A hold to a time of day (from `awake until 17:00`) shows "Until…" at that time.
+        let later = h.clock.now.addingTimeInterval(5 * 3600)
+        h.feature.keepAwake.start(display: false, until: later)
+        let model = h.openPanel()
+        #expect(model.durationIndex == ControlPanelModel.atTimeIndex)
+        #expect(model.untilTime == later)
     }
 
     @Test func dimControls() throws {
@@ -170,7 +174,7 @@ import Testing
         h.assertions.refuse = true
         model.setKeepAwake(true)
         #expect(model.keepAwake == .off)
-        #expect(model.status?.text == "macOS refused the power assertion")
+        #expect(model.status?.text == "macOS would not keep the Mac awake")
         h.gamma.refuse = true
         model.setDim(60, on: try #require(model.dimRows.first).display)
         #expect(model.dimRows.map(\.level) == [0, 0])
@@ -269,8 +273,8 @@ import Testing
 
         model.focus = .duration
         model.handle(.adjust(-1))
-        #expect(model.durationIndex == 2)
-        #expect(model.keepAwake == .on(display: false, until: h.clock.now.addingTimeInterval(7200)))
+        #expect(model.durationIndex == 1)
+        #expect(model.keepAwake == .on(display: true, until: h.clock.now.addingTimeInterval(3600)))
 
         model.focus = .system(.toggleDarkMode)
         model.handle(.adjust(1))

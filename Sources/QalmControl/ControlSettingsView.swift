@@ -29,20 +29,20 @@ struct ControlSettingsView: View {
 
             Section {
                 SettingToggle("Keep awake commands", key: .controlKeepAwakeEnabled, settings: settings)
-                SettingToggle("Keep the display on too", key: .controlKeepAwakeDisplay, settings: settings)
+                SettingToggle("Keep the screen on too", key: .controlKeepAwakeDisplay, settings: settings)
                 BatteryFloorStepper(settings: settings)
                 if model.keepAwakeOn {
                     LabeledContent {
-                        Button("Stop") { keepAwakeOff() }
+                        Button("Turn Off") { keepAwakeOff() }
                     } label: {
-                        Label("Awake", systemImage: "cup.and.saucer")
+                        Label("Keep awake is on", systemImage: "cup.and.saucer")
                             .foregroundStyle(Color.accentColor)
                     }
                 }
             } header: {
                 Text("Keep awake")
             } footer: {
-                Text("awake, awake 1h, awake until 17:00, awake display, awake off. A power assertion, not a setting: released on quit, and by macOS if qalm dies. Closing the lid still sleeps.")
+                Text("Stops your Mac from going to sleep on its own. With \u{201C}Keep the screen on too\u{201D} off, the Mac stays awake but the screen can still turn off. Closing the lid still puts the Mac to sleep, unless it is plugged in with an external screen. Turns off when qalm quits. In the command bar: awake, awake 15m, awake until 17:00, awake off.")
             }
 
             Section {

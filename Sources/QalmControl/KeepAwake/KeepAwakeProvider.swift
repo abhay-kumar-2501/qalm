@@ -2,11 +2,13 @@ import Foundation
 import QalmCore
 
 /// The keep-awake durations offered by the row's choices and the panel's segmented picker
-/// (spec 3.9, 5.1). Pure.
+/// (spec 3.9, 5.1). The panel adds one more segment, "Until…", for a time of day. Pure.
 enum KeepAwakeDurations {
-    static let options = ["30 min", "1 h", "2 h", "Until off"]
+    static let options = ["15 min", "1 h", "Until off"]
     /// Seconds per option; nil holds until switched off.
-    static let seconds: [TimeInterval?] = [1800, 3600, 7200, nil]
+    static let seconds: [TimeInterval?] = [900, 3600, nil]
+    /// The index of "Until off".
+    static let untilOffIndex = 2
 
     /// End date of option `index` from `now` (nil: until switched off, or an index out of range).
     static func until(_ index: Int, from now: Date) -> Date? {
@@ -14,31 +16,40 @@ enum KeepAwakeDurations {
         return now.addingTimeInterval(s)
     }
 
-    /// The segment to show for a hold with `remaining` seconds left: the shortest option that
-    /// covers it, else the longest timed one.
-    static func nearest(remaining: TimeInterval) -> Int {
-        seconds.firstIndex { ($0 ?? 0) >= remaining - 1 } ?? seconds.count - 2
-    }
-
     /// The option matching the state: "Until off" for an open-ended hold, nil otherwise.
     static func selected(for state: KeepAwakeController.State) -> Int? {
-        if case .on(_, nil) = state { return options.count - 1 }
+        if case .on(_, nil) = state { return untilOffIndex }
         return nil
     }
 
-    /// Facts for the preview: state, end, display too, battery floor.
-    static func facts(state: KeepAwakeController.State, displayByDefault: Bool, batteryFloor: Int) -> [CommandFact] {
+    /// `1 h 5 min left`, `12 min left`, `under a minute left`.
+    static func remainingText(until: Date, now: Date) -> String {
+        let minutes = Int((until.timeIntervalSince(now) / 60).rounded(.up))
+        if minutes <= 1 { return until > now ? "under a minute left" : "ending now" }
+        let h = minutes / 60, m = minutes % 60
+        if h == 0 { return "\(m) min left" }
+        return m == 0 ? "\(h) h left" : "\(h) h \(m) min left"
+    }
+
+    /// Facts for the preview: state, end, time left, screen, battery floor.
+    static func facts(state: KeepAwakeController.State, displayByDefault: Bool, batteryFloor: Int,
+                      now: Date = Date()) -> [CommandFact] {
         var rows: [CommandFact] = []
         switch state {
         case .off:
-            rows.append(CommandFact("State", "Off"))
-            rows.append(CommandFact("Display too", displayByDefault ? "Yes" : "No"))
+            rows.append(CommandFact("Keep awake", "Off"))
+            rows.append(CommandFact("Screen", displayByDefault ? "Stays on" : "Can turn off"))
         case .on(let display, let until):
-            rows.append(CommandFact("State", "On"))
-            rows.append(CommandFact("Until", until.map { $0.formatted(date: .omitted, time: .shortened) } ?? "Turned off"))
-            rows.append(CommandFact("Display too", display ? "Yes" : "No"))
+            rows.append(CommandFact("Keep awake", "On"))
+            if let until {
+                rows.append(CommandFact("Until", until.formatted(date: .omitted, time: .shortened)))
+                rows.append(CommandFact("Time left", remainingText(until: until, now: now)))
+            } else {
+                rows.append(CommandFact("Until", "You turn it off"))
+            }
+            rows.append(CommandFact("Screen", display ? "Stays on" : "Can turn off"))
         }
-        rows.append(CommandFact("Battery floor", "\(batteryFloor)%"))
+        rows.append(CommandFact("Stops on battery at", "\(batteryFloor)%"))
         return rows
     }
 }
@@ -58,7 +69,7 @@ enum KeepAwakeDurations {
     static let keywords = ["keep awake", "awake", "caffeinate", "prevent sleep", "no sleep", "amphetamine"]
 
     init(controller: KeepAwakeController,
-         displayByDefault: @escaping @MainActor () -> Bool = { false },
+         displayByDefault: @escaping @MainActor () -> Bool = { true },
          isEnabled: @escaping @MainActor () -> Bool = { true },
          now: @escaping @MainActor () -> Date = { Date() },
          report: @escaping @MainActor (KeepAwakeController.StartResult) -> Void = { _ in },
@@ -93,18 +104,19 @@ enum KeepAwakeDurations {
         let now = now
         switch command {
         case .off:
-            return CommandItem(id: "\(id):off", title: "Stop keeping awake",
-                               subtitle: controller.isOn ? "Release the power assertion" : "Keep awake is off",
+            return CommandItem(id: "\(id):off", title: "Turn off keep awake",
+                               subtitle: controller.isOn ? Self.onText(controller.state, now: now()) : "Keep awake is already off",
                                icon: .symbol("moon.zzz"), score: score,
                                action: { _ in controller.release(.user); return .dismiss })
         case .hold(.indefinite, _) where controller.isOn && !explicit:
             // Plain `awake` while held is the toggle.
-            return decorated(CommandItem(id: "\(id):toggle", title: "Stop keeping awake",
-                                         subtitle: "Keep awake is on", icon: .symbol("moon.zzz"), score: score,
+            return decorated(CommandItem(id: "\(id):toggle", title: "Turn off keep awake",
+                                         subtitle: Self.onText(controller.state, now: now()),
+                                         icon: .symbol("moon.zzz"), score: score,
                                          action: { _ in controller.release(.user); return .dismiss }))
         case .hold(let span, let explicitDisplay):
             let display = explicitDisplay || displayByDefault()
-            var subtitle = display ? "Prevents system and display sleep" : "Prevents idle system sleep; the display may sleep"
+            var subtitle = display ? "Your Mac and its screen stay on" : "Your Mac stays awake; the screen can turn off"
             if case .until(let h, let m) = span, let end = span.endDate(from: now()),
                !Calendar.current.isDate(end, inSameDayAs: now()) {
                 subtitle += " · \(DurationParser.clockText(hour: h, minute: m)) tomorrow"
@@ -142,7 +154,14 @@ enum KeepAwakeDurations {
                                })
         row.preview = .facts(title: "Keep awake", symbol: controller.isOn ? "cup.and.saucer.fill" : "cup.and.saucer",
                              rows: KeepAwakeDurations.facts(state: controller.state, displayByDefault: displayByDefault(),
-                                                            batteryFloor: batteryFloor()))
+                                                            batteryFloor: batteryFloor(), now: now()))
         return row
+    }
+
+    /// "On until 17:00 · 42 min left", "On until you turn it off".
+    static func onText(_ state: KeepAwakeController.State, now: Date) -> String {
+        guard case .on(_, let until) = state else { return "Keep awake is off" }
+        guard let until else { return "On until you turn it off" }
+        return "On until \(until.formatted(date: .omitted, time: .shortened)) · \(KeepAwakeDurations.remainingText(until: until, now: now))"
     }
 }

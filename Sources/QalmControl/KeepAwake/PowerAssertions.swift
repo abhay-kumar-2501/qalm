@@ -3,38 +3,82 @@ import IOKit.ps
 import IOKit.pwr_mgt
 import QalmCore
 
-/// Holds at most one power assertion (spec 10.2). An assertion, not a setting: the kernel drops
-/// it if the process dies.
+/// Holds qalm's keep-awake power assertions (spec 10.2). Assertions, not settings: the kernel
+/// drops them if the process dies.
 @MainActor protocol PowerAssertionHolding: AnyObject {
-    /// Takes `PreventUserIdleDisplaySleep` when `display` is true, else
-    /// `PreventUserIdleSystemSleep`, replacing any assertion already held. False on failure.
+    /// Holds `PreventUserIdleSystemSleep`, plus `PreventUserIdleDisplaySleep` when `display` is
+    /// true (released when false). Calling it again switches the display part without letting go
+    /// of the system part. False on failure, with nothing held.
     func acquire(display: Bool, reason: String) -> Bool
     func release()
     var isHeld: Bool { get }
 }
 
-@MainActor final class IOPMPowerAssertion: PowerAssertionHolding {
-    private var assertionID: IOPMAssertionID?
+/// The two IOKit calls the assertion holder needs, so tests can stand in for the kernel.
+@MainActor protocol PowerAssertionAPI: AnyObject {
+    /// The new assertion's ID, or nil when macOS refuses it.
+    func create(type: String, name: String) -> UInt32?
+    func release(_ id: UInt32)
+}
 
+@MainActor final class IOKitPowerAssertionAPI: PowerAssertionAPI {
     init() {}
 
-    var isHeld: Bool { assertionID != nil }
-
-    func acquire(display: Bool, reason: String) -> Bool {
-        release()
-        let type = display ? kIOPMAssertionTypePreventUserIdleDisplaySleep : kIOPMAssertionTypePreventUserIdleSystemSleep
+    func create(type: String, name: String) -> UInt32? {
         var id = IOPMAssertionID(0)
         let result = IOPMAssertionCreateWithName(type as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                                                 reason as CFString, &id)
-        guard result == kIOReturnSuccess else { return false }
-        assertionID = id
+                                                 name as CFString, &id)
+        return result == kIOReturnSuccess ? id : nil
+    }
+
+    func release(_ id: UInt32) {
+        IOPMAssertionRelease(id)
+    }
+}
+
+/// Keeps the IDs of the assertions it created until it releases them (an assertion lives until
+/// its ID is released, so the IDs must outlive the call that made them).
+@MainActor final class IOPMPowerAssertion: PowerAssertionHolding {
+    static let systemType = kIOPMAssertionTypePreventUserIdleSystemSleep as String
+    static let displayType = kIOPMAssertionTypePreventUserIdleDisplaySleep as String
+
+    private let api: any PowerAssertionAPI
+    private var systemID: UInt32?
+    private var displayID: UInt32?
+
+    init(api: any PowerAssertionAPI = IOKitPowerAssertionAPI()) {
+        self.api = api
+    }
+
+    var isHeld: Bool { systemID != nil || displayID != nil }
+    var holdsDisplay: Bool { displayID != nil }
+
+    func acquire(display: Bool, reason: String) -> Bool {
+        if systemID == nil {
+            guard let id = api.create(type: Self.systemType, name: reason) else {
+                release()
+                return false
+            }
+            systemID = id
+        }
+        if display, displayID == nil {
+            guard let id = api.create(type: Self.displayType, name: reason) else {
+                release()
+                return false
+            }
+            displayID = id
+        } else if !display, let id = displayID {
+            api.release(id)
+            displayID = nil
+        }
         return true
     }
 
     func release() {
-        guard let id = assertionID else { return }
-        IOPMAssertionRelease(id)
-        assertionID = nil
+        if let id = displayID { api.release(id) }
+        if let id = systemID { api.release(id) }
+        displayID = nil
+        systemID = nil
     }
 }
 

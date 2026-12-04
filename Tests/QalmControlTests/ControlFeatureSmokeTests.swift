@@ -78,7 +78,7 @@ import Testing
 @MainActor struct ControlFeatureTests {
     static let allVerbs = [
         "control.lock", "control.sleep", "control.toggleDarkMode", "control.emptyTrash",
-        "control.keepAwake", "control.keepAwakeOff",
+        "control.keepAwake", "control.toggleKeepAwake", "control.keepAwakeOff",
         "control.setVolume", "control.setMute", "control.setMicMute", "control.setOutputDevice", "control.setInputDevice",
         "control.setDim",
     ]
@@ -126,9 +126,12 @@ import Testing
 
         #expect(await h.verbs.run("control.keepAwake", ["duration": .duration(seconds: 600)], context: user)
                 == .done("Keep awake for 10 minutes"))
-        #expect(h.feature.keepAwake.state == .on(display: false, until: h.clock.now.addingTimeInterval(600)))
+        #expect(h.feature.keepAwake.state == .on(display: true, until: h.clock.now.addingTimeInterval(600)))
+        #expect(await h.verbs.run("control.keepAwake", ["display": .flag(false)], context: user)
+                == .done("Keep awake until turned off, screen can turn off"))
+        #expect(h.assertions.held == false)
         #expect(await h.verbs.run("control.keepAwake", ["display": .flag(true)], context: user)
-                == .done("Keep awake, display too, until turned off"))
+                == .done("Keep awake until turned off"))
         #expect(h.assertions.held == true)
         #expect(await h.verbs.run("control.keepAwakeOff", [:], context: user) == .done("Keep awake off"))
         #expect(!h.assertions.isHeld)

@@ -104,7 +104,7 @@ enum AwakeCommand: Equatable, Sendable {
     case off
 
     /// Parses the arguments after the word `awake`: empty, `off`/`stop`, `display`/`screen`
-    /// anywhere, `until <time>`, `for <duration>` or `<duration>`. nil when they do not parse.
+    /// anywhere (keep the screen on even when Settings says it may turn off), `until <time>`, `for <duration>` or `<duration>`. nil when they do not parse.
     static func parse(arguments: String) -> AwakeCommand? {
         var words = arguments.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         if words == ["off"] || words == ["stop"] { return .off }
@@ -141,13 +141,15 @@ enum AwakeSpan: Equatable, Sendable {
         }
     }
 
-    /// Row title: `Keep awake for 1 hour`, `Keep awake until 17:00`, `Keep awake until turned off`.
+    /// Row title: `Keep awake for 1 hour`, `Keep awake until 17:00`, `Keep awake until turned off`;
+    /// with `display` false, `…, screen can turn off`.
     func title(display: Bool) -> String {
-        let base = display ? "Keep awake, display too," : "Keep awake"
+        let base: String
         switch self {
-        case .indefinite: return "\(base) until turned off"
-        case .duration(let s): return "\(base) for \(DurationParser.describe(s))"
-        case .until(let h, let m): return "\(base) until \(DurationParser.clockText(hour: h, minute: m))"
+        case .indefinite: base = "Keep awake until turned off"
+        case .duration(let s): base = "Keep awake for \(DurationParser.describe(s))"
+        case .until(let h, let m): base = "Keep awake until \(DurationParser.clockText(hour: h, minute: m))"
         }
+        return display ? base : "\(base), screen can turn off"
     }
 }
