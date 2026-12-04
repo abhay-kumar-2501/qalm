@@ -250,6 +250,7 @@ import Testing
         #expect(surface.last?.visible == false)
         #expect(h.tapBackend.live == nil && h.ticker.active == 0)
         h.system.windows.removeAll()
+        h.system.addStatusItem(x: 1400, width: 70)                 // the clock: the right room is measured
         h.system.send(.appActivated)
         #expect(h.tapBackend.live != nil)
 
@@ -339,14 +340,15 @@ import Testing
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 10, rightSpan: 10, allowsBelow: false) == .closed)
     }
 
-    /// 2b(iii): an unknown left room no longer hands the right side the win before a balanced split.
-    @Test func anUnknownLeftRoomStillTriesTheBalancedSplitFirst() {
+    /// An unknown left room (no Accessibility) is no room: no left wing, not even a small one.
+    @Test func anUnknownLeftRoomGetsNoWing() {
         let content = IslandWingContent(left: 10, right: 30, bar: false)
         guard case .wings(let wings) = IslandPlanner.collapsedMode(content, leftSpan: nil, rightSpan: 300) else {
             Issue.record("expected wings")
             return
         }
-        #expect(wings.layout == .split)
+        #expect(wings.layout == .right)
+        #expect(wings.left == 0 && wings.leftEar == 0)
     }
 
     /// 2b(i): the menu edge is read again when an activation settles (menus built late).
@@ -360,20 +362,15 @@ import Testing
         controller.stop()
     }
 
-    /// 2b(ii): without Accessibility, one notice, once ever.
-    @Test func theAccessibilityHintShowsOnceEver() {
+    /// Without Accessibility the Island posts no notice at all: the hint lives in Settings > Island only.
+    @Test func theAccessibilityHintNeverPostsANotice() {
         h.system.accessibilityTrusted = false
         let controller = h.makeController()
         controller.start()
         controller.stop()
         controller.start()
-        #expect(h.base.notices.shown.filter { $0.id == IslandAccessibility.noticeID }.count == 1)
+        #expect(h.base.notices.shown.isEmpty)
         controller.stop()
-        let trusted = IslandHarness()
-        let other = trusted.makeController()
-        other.start()
-        #expect(trusted.base.notices.shown.isEmpty)
-        other.stop()
     }
 
     /// 5: the ambient bars run as Core Animation layer animations (none under Reduce Motion).

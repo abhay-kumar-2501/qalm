@@ -113,6 +113,7 @@ public extension NoticePresenting {
 
     public func show(_ notice: Notice) {
         dismiss(id: notice.id)
+        pruneIsland()
         if islandIsListening() {
             onIsland[notice.id] = notice
             activities.post(Self.activity(for: notice) { [weak self] in self?.dismiss(id: notice.id) })
@@ -131,7 +132,20 @@ public extension NoticePresenting {
 
     static func activityID(_ noticeID: String) -> String { "notice.\(noticeID)" }
 
+    /// The ids of the notices on the Island now (those the bus ended or let expire are gone).
+    var islandNoticeIDs: Set<String> {
+        pruneIsland()
+        return Set(onIsland.keys)
+    }
+
+    /// Forgets notices whose activity is no longer on the bus (ended or expired there).
+    private func pruneIsland() {
+        let live = Set(activities.current.map(\.id))
+        onIsland = onIsland.filter { live.contains(Self.activityID($0.key)) }
+    }
+
     public func islandRole(ofAction actionID: String, activityID: String) -> Notice.Action.Role? {
+        pruneIsland()
         guard let notice = onIsland.values.first(where: { Self.activityID($0.id) == activityID }) else { return nil }
         return notice.islandActions.first(where: { $0.id == actionID })?.role
     }

@@ -86,6 +86,8 @@ struct IslandArbiter {
     private var urgents: [String: Urgent] = [:]
     private var showing: Transient?
     private var queue: [Transient] = []
+    /// An urgent item held the queue at the last evaluation: queued notices do not age meanwhile.
+    private var heldByUrgent = false
     /// Start of the current rate-limit window per rate-limited ID.
     private var rateWindows: [String: Date] = [:]
     /// Notice IDs whose transient has run (or is running), so a re-post does not repeat it.
@@ -350,6 +352,13 @@ struct IslandArbiter {
     /// Applies expiry, aging, dwell and promotion until stable.
     private mutating func evaluate(now: Date) {
         urgents = urgents.filter { $0.value.expires.map { $0 > now } ?? true }
+        // A notice waiting behind an urgent item is not lost to aging: its 5 s run from when the
+        // urgent item lets the queue go (also the evaluation in which it goes).
+        let wasHeld = heldByUrgent
+        heldByUrgent = !urgents.isEmpty
+        if wasHeld || heldByUrgent {
+            for index in queue.indices where queue[index].rank.isNotice { queue[index].lastPosted = now }
+        }
         queue.removeAll { now.timeIntervalSince($0.lastPosted) >= IslandConstants.queueMaxAge }   // rule 6 aging
         if let current = showing, let expires = current.expires, expires <= now {
             showing = nil

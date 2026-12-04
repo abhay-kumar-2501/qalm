@@ -490,7 +490,7 @@ func at(_ seconds: Double) -> Date { t0.addingTimeInterval(seconds) }
         #expect(IslandRanking.rank(of: islandActivity("control.micMuted", .audio, .ongoing)).badgeOnly)
         #expect(IslandRanking.rank(of: islandActivity("control.dim", .brightness, .ongoing)).badgeOnly)
         #expect(IslandRanking.rank(of: islandActivity("automation.paused", .automation, .ongoing)).badgeOnly)
-        #expect(IslandRanking.rank(of: islandActivity("autopilot.plan", .autopilot, .ongoing)).islandClass == .urgent)
+        #expect(IslandRanking.rank(of: islandActivity("autopilot.plan", .autopilot, .ongoing)).islandClass == .ongoing)
         #expect(IslandRanking.rank(of: islandActivity("windows.layout", .windowSnap, .transient(seconds: 1))).rank == 8)
         #expect(IslandRanking.rank(of: islandActivity("claude.ask", .claude, .transient(seconds: 15))).rank == 6)
     }

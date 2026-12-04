@@ -30,7 +30,9 @@ import QalmCore
 @MainActor final class FakeIslandSystem: IslandSystemProviding {
     var screens: [IslandScreen] = [defaultBuiltIn]
     var primaryScreenHeight: CGFloat = 956
-    var windows: [IslandWindowInfo] = []
+    /// The clock's status item at the far right, as on every Mac: the right room is measured, not unknown.
+    var windows: [IslandWindowInfo] = [IslandWindowInfo(number: 99, layer: 25, bounds: CGRect(x: 1400, y: 0, width: 70, height: 33),
+                                                        ownerPID: 400, ownerName: "Control Center")]
     var frontmostPID: Int32? = 77
     var menuBarAutoHides = false
     var screensHaveSeparateSpaces = true

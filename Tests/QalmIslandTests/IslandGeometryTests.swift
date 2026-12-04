@@ -182,9 +182,10 @@ let everyMode: [IslandMode] = [
         let beside = CGPoint(x: collapsed.maxX + 20, y: notch.midY)
         #expect(!geometry.acceptsMouse(beside, mode: open))
         #expect(geometry.acceptsMouse(CGPoint(x: collapsed.maxX + 20, y: geometry.bandBottom - 20), mode: open))
-        // Opened from the bare notch: the neck is the notch and its ears.
+        // Opened from the bare notch with no reach given: exactly the notch (the controller adds
+        // the ears only where the measured room allows).
         let plainNeck = try #require(geometry.expandedNeck(.expanded(height: 160)))
-        #expect(plainNeck.width == notch.width + 2 * IslandConstants.openTopRadius)
+        #expect(plainNeck.width == notch.width)
     }
 
     /// For every point of a 1 pt grid across the menu bar band, `acceptsMouse` is true only inside

@@ -13,6 +13,8 @@ enum IslandSystemEvent: Sendable, Equatable {
     case spaceChanged
     /// An app launched or quit (status items may have come or gone).
     case appsChanged
+    /// One of qalm's own status item windows (the menu bar readout) moved or changed width.
+    case statusItemsChanged
 }
 
 /// The frontmost app's last menu title, read through Accessibility.
@@ -174,6 +176,15 @@ struct IslandMenuEdge: Sendable, Equatable {
         add(workspace, NSWorkspace.activeSpaceDidChangeNotification, .spaceChanged)
         add(workspace, NSWorkspace.didLaunchApplicationNotification, .appsChanged)
         add(workspace, NSWorkspace.didTerminateApplicationNotification, .appsChanged)
+        // The readout widening or narrowing moves every status item left of it: re-measure.
+        for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification] {
+            let token = center.addObserver(forName: name, object: nil, queue: .main) { note in
+                guard let object = note.object as? NSObject,
+                      NSStringFromClass(type(of: object)).contains("StatusBarWindow") else { return }
+                MainActor.assumeIsolated { handler(.statusItemsChanged) }
+            }
+            entries.append((center, token))
+        }
         observerCount += entries.count
         let count = entries.count
         nonisolated(unsafe) let installed = entries
