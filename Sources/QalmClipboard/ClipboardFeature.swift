@@ -82,6 +82,7 @@ import SwiftUI
         controller.isPaused = { settings.get(Self.pausedKey) }
         controller.setPaused = { [weak self] paused in self?.setPaused(paused) }
         monitor.setPaused(settings.get(Self.pausedKey))
+        monitor.onTooLarge = { [weak controller] in controller?.noteTooLarge() }
         let provider = ClipboardCommandProvider(
             open: { [weak controller, weak monitor, weak store] target in
                 monitor?.tick()
@@ -121,7 +122,7 @@ import SwiftUI
 
     public func menuItems() -> [NSMenuItem] {
         guard store != nil else { return [] }
-        let open = ActionMenuItem(title: "Clipboard History…") { [weak self] in
+        let open = ActionMenuItem(title: "Clipboard History") { [weak self] in
             self?.monitor?.tick()
             self?.store?.pruneExpired()
             self?.controller?.show()

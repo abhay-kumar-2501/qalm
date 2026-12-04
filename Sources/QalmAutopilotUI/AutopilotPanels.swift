@@ -30,7 +30,7 @@ import SwiftUI
             panel = FloatingPanel(size: NSSize(width: 820, height: 560), resizable: true)
             panel.closesOnResignKey = false
             panel.minSize = NSSize(width: 640, height: 420)
-            panel.setContent(TaskPanelView(model: model, onExport: onExport, onClose: { [weak panel] in panel?.close() }))
+            panel.setContent(TaskPanelView(model: model, onExport: onExport, onClose: { [weak panel] in panel?.dismiss() }))
             taskPanel = panel
             panel.position(.centeredOnMouseScreen)
         }
@@ -38,7 +38,7 @@ import SwiftUI
     }
 
     func toggleTaskPanel(model: TaskPanelModel, onExport: @escaping (TaskID) -> Void) {
-        if taskPanelIsVisible, taskPanelIsKey { taskPanel?.close() } else { showTaskPanel(model: model, onExport: onExport) }
+        if taskPanelIsVisible, taskPanelIsKey { taskPanel?.dismiss() } else { showTaskPanel(model: model, onExport: onExport) }
     }
 
     // MARK: Quiet panels

@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-import QalmCore
+@testable import QalmCore
 import SwiftUI
 import Testing
 @testable import QalmTelemetry
@@ -72,6 +72,18 @@ import Testing
         #expect(!model.isFiltering && closed == 0)
         model.escape()
         #expect(closed == 1)
+    }
+
+    /// The ✕, Close and Esc all go through the model, and the model closes like a user does (fade, focus back).
+    @Test func theModelCloseFadesThePanelOutLikeAUserClose() throws {
+        let rig = ModelTests.Rig()
+        let controller = TelemetryWindowController(context: rig.harness.context, makeModel: { rig.model })
+        controller.show()
+        defer { controller.tearDown() }
+        let panel = try #require(controller.panel)
+        panel.animatesFades = true
+        rig.model.close()
+        #expect(panel.isDismissing)
     }
 
     @Test func thePanelRoutesEscToTheModelWhateverHasFocus() {

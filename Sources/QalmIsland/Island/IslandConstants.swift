@@ -32,9 +32,6 @@ enum IslandConstants {
     static let belowStrip: CGFloat = 22
     /// Kept clear between a wing and the nearest menu title or status item.
     static let occupancyMargin: CGFloat = 12
-    /// A left span that cannot be read (no Accessibility) counts as this wide: room for a symbol
-    /// beside the notch, never for text. An unread right span means no status item is there.
-    static let unknownSpan: CGFloat = 44
     /// Gap between the symbol and the value when both share one wing.
     static let symbolGap: CGFloat = 5
     /// Longest text a wing shows (round 2 E#9): longer values are cut at the source, a multi-field
@@ -99,6 +96,9 @@ enum IslandConstants {
     /// After a Space change the window list is read once more this much later (full-screen
     /// transitions animate); a one-shot, cancelled by the next event.
     static let spaceSettle: Double = 0.5
+    /// Status item moves and resizes (the readout's width changes on ticks) are re-measured once,
+    /// this long after the last one: a trailing one-shot, cancelled on suspend and stop.
+    static let statusItemsSettle: Double = 0.15
 
     // MARK: Motion
 

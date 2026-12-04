@@ -1,0 +1,335 @@
+import CoreGraphics
+import Foundation
+import QalmCore
+import Testing
+@testable import QalmIsland
+
+/// The wings go only where the free menu bar space is certain: never over a menu title (no
+/// Accessibility: the left is unknown) and never over a status item (missing, stale or
+/// straddling reads of the right).
+@MainActor @Suite struct IslandNeverCoverTests {
+    let h = IslandHarness()
+    var surface: FakeSurface { h.surfaces.live[0] }
+    let notch = CGRect(x: 646, y: 924, width: 179, height: 32)
+
+    var shape: CGRect { surface.display.geometry.rect(for: surface.display.mode) }
+
+    static let music = Activity(id: IslandMediaSource.activityID(bundleID: "com.spotify.client"), kind: .nowPlaying,
+                                lifetime: .ongoing, glyph: ActivityGlyph(symbol: "play.fill"), readout: .text("Playing"),
+                                title: "Spotify")
+
+    func plug(_ on: Bool) {
+        h.hub.publish([MetricReading(id: "battery.percent", value: .number(64)),
+                       MetricReading(id: "power.source", value: .text(on ? "AC" : "Battery")),
+                       MetricReading(id: "battery.isCharging", value: .flag(on))])
+    }
+
+    // MARK: (a) no Accessibility: never a left wing
+
+    @Test func noAccessibilityNeverPutsAWingOverTheMenus() {
+        h.system.accessibilityTrusted = false
+        h.system.menuEdge = nil
+        h.system.addStatusItem(x: 825 + 20)            // little room on the right: the tight wing step runs
+        let controller = h.makeController()
+        controller.start()
+        func check(_ label: String) {
+            #expect(shape.minX >= notch.minX - 0.5, "\(label): \(surface.display.mode) reaches over the menus")
+            #expect(shape.maxX <= 825 + 20 - IslandConstants.occupancyMargin + 0.5, "\(label): over a status item")
+        }
+        check("idle")
+        h.activities.post(islandActivity("keepAwake.active", .keepAwake, .ongoing, readout: .text("1:00")))
+        check("keep awake")
+        h.activities.post(Self.music)
+        check("music")
+        plug(true)
+        check("plug transient")
+        h.scheduler.advance(by: IslandConstants.plugSeconds + 0.1)
+        check("charging")
+        controller.stop()
+    }
+
+    @Test func anUnknownLeftTakesNoWingInAnyPlannerStep() {
+        let contents = [IslandWingContent(left: 18, right: 40, bar: false),
+                        IslandWingContent(left: 18, right: 0, bar: false, smallLeft: 10),
+                        IslandWingContent(left: 14, right: 30, compactRight: 24, bar: true, smallLeft: 10)]
+        for content in contents {
+            for right: CGFloat? in [nil, 0, 20, 30, 43, 300] {
+                for idle in [false, true] {
+                    for allowsBelow in [false, true] {
+                        let mode = IslandPlanner.collapsedMode(content, leftSpan: nil, rightSpan: right, idle: idle,
+                                                               allowsBelow: allowsBelow)
+                        switch mode {
+                        case .wings(let wings):
+                            #expect(wings.left == 0 && wings.leftEar == 0, "\(content) right \(String(describing: right)): \(wings)")
+                            if right == nil { #expect(wings.right == 0 && wings.rightEar == 0) }
+                        case .below(let ear): #expect(ear == 0)
+                        default: break
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: (b) the right side: missing or crowded reads give no room
+
+    @Test func noStatusItemReadMeansNoRightWing() {
+        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)   // plenty of room on the left
+        h.system.windows = []
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.music)
+        #expect(shape.maxX <= notch.maxX + 0.5, "\(surface.display.mode)")
+        controller.stop()
+    }
+
+    @Test func aStatusItemStraddlingTheNotchEdgeLeavesNoRightRoom() {
+        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.windows = []
+        h.system.addStatusItem(x: 825 - 6, width: 200)        // the readout, partly behind the notch
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.music)
+        #expect(shape.maxX <= notch.maxX + 0.5, "\(surface.display.mode)")
+        controller.stop()
+    }
+
+    @Test func theReadoutWideningIsMeasuredAgain() {
+        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.music)
+        h.system.addStatusItem(x: 825 + 8, width: 179)        // qalm's readout grows into the free span
+        h.system.send(.statusItemsChanged)
+        h.scheduler.advance(by: IslandConstants.statusItemsSettle)
+        #expect(shape.maxX <= notch.maxX + 0.5, "\(surface.display.mode)")
+        controller.stop()
+    }
+
+    // MARK: (c) the right span from CoreGraphics window entries
+
+    /// Window entries as `CGWindowListCopyWindowInfo` reported them on a MacBook Air M4 (1470 x 956
+    /// points, notch 646 to 825): the Island's own layer-26 window over the notch, qalm's readout
+    /// and the Control Center items at layer 25, the menu bar at 24; top-left origin.
+    @Test func theRightSpanComesFromCGEntriesOnANotchedDisplay() {
+        let geometry = IslandGeometry(screen: defaultBuiltIn)
+        let cg: [(Int, CGFloat, CGFloat)] = [(26, 646, 179), (25, 859, 179), (25, 1038, 38), (25, 1076, 33),
+                                             (25, 1326, 146), (24, 0, 1470)]
+        let windows = cg.enumerated().map { index, entry in
+            IslandWindowInfo(number: index, layer: entry.0, bounds: CGRect(x: entry.1, y: 0, width: entry.2, height: 33),
+                             ownerPID: 1, ownerName: nil)
+        }
+        let items = MenuBarOccupancy.statusItemRects(windows, primaryHeight: 956)
+        #expect(items.allSatisfy { $0.minY == 923 && $0.maxY == 956 })   // flipped into the band
+        let gotNotch = geometry.notch ?? .null
+        #expect(MenuBarOccupancy.rightSpan(notch: gotNotch, band: geometry.band, statusItems: items) == 34)
+        // An item at the bottom of the screen in CG terms (y near 956) is not in the menu bar band.
+        let low = MenuBarOccupancy.statusItemRects(
+            [IslandWindowInfo(number: 9, layer: 25, bounds: CGRect(x: 840, y: 923, width: 30, height: 33), ownerPID: 1)],
+            primaryHeight: 956)
+        #expect(MenuBarOccupancy.rightSpan(notch: gotNotch, band: geometry.band, statusItems: low) == nil)
+        // An item straddling the notch's right edge leaves no room; one wholly behind the notch is ignored.
+        #expect(MenuBarOccupancy.rightSpan(notch: gotNotch, band: geometry.band,
+                                           statusItems: [CGRect(x: 800, y: 923, width: 60, height: 33)]) == 0)
+        #expect(MenuBarOccupancy.rightSpan(notch: gotNotch, band: geometry.band,
+                                           statusItems: [CGRect(x: 700, y: 923, width: 60, height: 33)]) == nil)
+    }
+
+    // MARK: The fixture from a screenshot: 1000 pt wide, menus up to the notch, status items right
+
+    /// A MacBook Air M4 at 2000 px (1000 pt): the frontmost app's menus end 9 pt left of the notch,
+    /// the first status item 14 pt right of it, the clock at the right edge. Neither side has room
+    /// past the margin, so nothing may be drawn in the menu bar band beside the notch, closed or open.
+    @Test func aCrowdedMenuBarKeepsTheIslandToTheNotchClosedAndExpanded() throws {
+        let screen = notchedScreen(width: 1000, height: 650, notchMinX: 439, notchWidth: 122, safeTop: 22, band: 24)
+        h.system.screens = [screen]
+        h.system.primaryScreenHeight = 650
+        h.system.menuEdge = IslandMenuEdge(maxX: 430, cgY: 0)
+        h.system.windows = []
+        for (x, width) in [(575.0, 40.0), (615, 34), (649, 30), (679, 120), (799, 32), (831, 38), (869, 61), (930, 70)] {
+            h.system.windows.append(IslandWindowInfo(number: Int(x), layer: 25, bounds: CGRect(x: x, y: 0, width: width, height: 24),
+                                                     ownerPID: 400, ownerName: "Control Center"))
+        }
+        let controller = h.makeController()
+        controller.start()
+        let geometry = surface.display.geometry
+        let notch = try #require(geometry.notch)
+        let band = geometry.band
+        func check(_ label: String) {
+            for rect in geometry.visibleRects(for: surface.display.mode) {
+                let part = rect.intersection(band)
+                guard !part.isNull, part.height > 0.5 else { continue }
+                #expect(part.minX >= notch.minX - 0.5, "\(label): \(part) over the menus")
+                #expect(part.maxX <= notch.maxX + IslandPlanner.available(14) + 0.5, "\(label): \(part) over a status item")
+            }
+        }
+        h.activities.post(Self.music)
+        check("music, closed")
+        plug(true)
+        check("plug, closed")
+        surface.events.clicked()
+        #expect(surface.display.mode.isExpanded)
+        check("expanded")
+        controller.stop()
+    }
+
+    // MARK: Release audit: urgent items, lock, Accessibility grant
+
+    @Test func anAutopilotPlanIsNotUrgent() {
+        let plan = islandActivity("autopilot.plan.1", .autopilot, .ongoing)
+        #expect(IslandRanking.rank(of: plan).islandClass != .urgent)
+    }
+
+    @Test func aNoticeWaitingBehindAnUrgentItemShowsWhenItClears() {
+        var arbiter = IslandArbiter()
+        let needsYou = islandActivity("autopilot.needsYou", .autopilot, .ongoing, urgency: .urgent)
+        let notice = islandActivity("notice.saved", .notice, .transient(seconds: 8))
+        arbiter.post(needsYou, now: at(0))
+        arbiter.post(notice, now: at(1))
+        arbiter.advance(now: at(20))
+        arbiter.end(id: "autopilot.needsYou", now: at(20))
+        #expect(arbiter.presentation().primary?.id == "notice.saved")
+    }
+
+    @Test func anUrgentItemOpensInFullScreen() {
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(islandActivity("autopilot.needsYou", .autopilot, .ongoing, urgency: .urgent))
+        h.system.windows.append(IslandWindowInfo(number: 9, layer: 0, bounds: CGRect(x: 0, y: 0, width: 1470, height: 956),
+                                                 ownerPID: 77, ownerName: "Game"))
+        h.system.send(.spaceChanged)
+        surface.events.clicked()
+        #expect(surface.display.mode.isExpanded)
+        controller.stop()
+    }
+
+    @Test func aNoticeStillLiveAtUnlockShowsWithWorkingActions() throws {
+        let controller = h.makeController()
+        controller.start()
+        h.power.isScreenAsleepOrLocked = true
+        let answered = AnswerCount()
+        h.activities.post(Activity(id: "notice.saved", kind: .notice, lifetime: .transient(seconds: 60),
+                                   glyph: ActivityGlyph(symbol: "checkmark"), title: "Saved",
+                                   actions: [ActivityAction(id: "d", title: "Dismiss", symbol: "") { answered.value += 1 }]))
+        h.scheduler.advance(by: 30)
+        h.power.isScreenAsleepOrLocked = false
+        #expect(controller.content.presentation.primary?.id == "notice.saved")
+        let dismiss = try #require(controller.content.actions.first)
+        dismiss.run()
+        #expect(answered.value == 1)
+        controller.stop()
+    }
+
+    /// A notice does not outlive its lifetime: one the bus expired during the lock is not replayed
+    /// (its actions would do nothing).
+    @Test func aNoticeThatExpiredDuringTheLockIsNotReplayed() {
+        let controller = h.makeController()
+        controller.start()
+        h.power.isScreenAsleepOrLocked = true
+        h.activities.post(islandActivity("notice.saved", .notice, .transient(seconds: 8)))
+        h.scheduler.advance(by: 30)
+        #expect(h.activities.current.isEmpty)
+        h.power.isScreenAsleepOrLocked = false
+        #expect(controller.content.presentation.primary?.id != "notice.saved")
+        #expect(controller.content.presentation.queued.isEmpty)
+        controller.stop()
+    }
+
+    // MARK: A hidden menu bar: nothing visible to cover
+
+    static let timer = islandActivity("timer.tea", .timer, .ongoing, readout: .text("4:59"))
+    static let fullScreenGame = IslandWindowInfo(number: 9, layer: 0, bounds: CGRect(x: 0, y: 0, width: 1470, height: 956),
+                                                 ownerPID: 77, ownerName: "Game")
+
+    @Test func fullScreenKeepsTheSpanMeasuredWhileTheBarShowed() {
+        h.system.addStatusItem(x: 825 + 120)
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.timer)
+        #expect(shape.maxX > notch.maxX + 0.5, "shown: \(surface.display.mode)")
+        h.system.windows = [Self.fullScreenGame]                  // no menu bar, no status items
+        h.system.send(.spaceChanged)
+        h.activities.post(islandActivity("timer.tea", .timer, .ongoing, readout: .text("4:58")))
+        #expect(surface.last?.visible == true)
+        #expect(shape.maxX > notch.maxX + 0.5, "full screen: \(surface.display.mode)")
+        #expect(shape.maxX <= 825 + 120 - IslandConstants.occupancyMargin + 0.5)
+        controller.stop()
+    }
+
+    @Test func aNeverMeasuredSideGetsNoWingInFullScreenAndAutoHide() {
+        // Full screen from the start: nothing was ever measured, so no room on either side.
+        h.system.windows = [Self.fullScreenGame]
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.timer)
+        #expect(shape.minX >= notch.minX - 0.5, "full screen: \(surface.display.mode)")
+        #expect(shape.maxX <= notch.maxX + 0.5, "full screen: \(surface.display.mode)")
+        controller.stop()
+    }
+
+    @Test func anAutoHiddenBarNeverMeasuredGetsNoWing() {
+        h.system.menuBarAutoHides = true
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.music)
+        #expect(shape.minX >= notch.minX - 0.5, "\(surface.display.mode)")
+        #expect(shape.maxX <= notch.maxX + 0.5, "\(surface.display.mode)")
+        controller.stop()
+    }
+
+    @Test func anAutoHiddenBarKeepsTheRightSpanMeasuredWhileItShowed() {
+        h.system.addStatusItem(x: 825 + 120)
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.music)
+        #expect(shape.maxX > notch.maxX + 0.5, "shown: \(surface.display.mode)")
+        h.system.menuBarAutoHides = true
+        h.system.windows = [IslandWindowInfo(number: 40, layer: 0, bounds: CGRect(x: 100, y: 80, width: 900, height: 600),
+                                             ownerPID: 77, ownerName: "Notes")]
+        h.system.send(.spaceChanged)
+        #expect(surface.last?.visible == true)
+        #expect(shape.maxX > notch.maxX + 0.5, "auto-hidden: \(surface.display.mode)")
+        #expect(shape.minX >= notch.minX - 0.5, "left stays clear: \(surface.display.mode)")
+        controller.stop()
+    }
+
+    // MARK: Status item moves and resizes are coalesced
+
+    @Test func aBurstOfStatusItemChangesIsOneReMeasure() {
+        let controller = h.makeController()
+        controller.start()
+        let before = h.system.windowReads
+        for _ in 0..<20 {
+            h.system.send(.statusItemsChanged)
+            h.scheduler.advance(by: 0.01)
+        }
+        #expect(h.system.windowReads == before)
+        h.scheduler.advance(by: IslandConstants.statusItemsSettle)
+        #expect(h.system.windowReads == before + 1)
+        #expect(controller.diagnostics.oneShotsPending == 0)
+        controller.stop()
+    }
+
+    @Test func anUrgentItemHoldingTheQueueKeepsThePostOrder() {
+        var arbiter = IslandArbiter()
+        arbiter.post(islandActivity("autopilot.needsYou", .autopilot, .ongoing, urgency: .urgent), now: at(0))
+        arbiter.post(islandActivity("notice.first", .notice, .transient(seconds: 8)), now: at(1))
+        arbiter.post(islandActivity("notice.second", .notice, .transient(seconds: 8)), now: at(2))
+        for second in 3...20 { arbiter.advance(now: at(Double(second))) }
+        arbiter.end(id: "autopilot.needsYou", now: at(21))
+        // Recency within a rank (rule 2): the later notice first, the earlier one still waiting.
+        #expect(arbiter.presentation().primary?.id == "notice.second")
+        #expect(arbiter.presentation().queued.map(\.id) == ["notice.first"])
+    }
+
+    @Test func theMenusRowAsksThroughThePermissionCenterAndFollowsTheGrant() {
+        let model = IslandSettingsModel(context: h.context, isTrusted: { false })
+        #expect(model.accessibilityTrusted == false)
+        model.allowAccessibility()
+        #expect(h.base.permissions.requests == [.accessibility])
+        h.base.permissions.send(.accessibility, .granted)
+        #expect(model.accessibilityTrusted)
+    }
+}
+
+@MainActor final class AnswerCount { var value = 0 }

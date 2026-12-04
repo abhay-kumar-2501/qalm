@@ -186,6 +186,36 @@ private final class Gate: @unchecked Sendable {
         #expect(pasteboard.string(forType: .string) == "x")
     }
 
+    @Test func aSecureFieldKeepsTheTextOnTheClipboardAndSaysSo() async {
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString("old", forType: .string)
+        let notices = RecordingNoticePresenter()
+        let gate = Gate()
+        let (paster, keys) = make(gate: gate, notices: notices)
+        keys.error = KeystrokeError.secureInputActive
+        #expect(await paster.paste(.text("hunter2"), into: 42) == .secureField)
+        #expect(keys.posted.isEmpty)
+        #expect(notices.shown.first?.title == "Copied — paste it yourself (secure field)")
+        #expect(pasteboard.string(forType: .string) == "hunter2")   // left there, not restored
+        #expect(gate.waiting == 0)
+    }
+
+    @Test @MainActor func thePosterSendsNothingWhileSecureInputIsOn() {
+        let secure = KeystrokePoster(isSecureInput: { true })
+        #expect(throws: KeystrokeError.secureInputActive) { try secure.post(.paste) }
+    }
+
+    @Test func secureInputElsewhereDoesNotBlockPasting() {
+        // Terminal's Secure Keyboard Entry is on, but the paste goes to another app.
+        #expect(!SecureInput.blocksPaste(systemEnabled: true, ownerPID: 100, frontmostPID: 200, focusedIsSecureField: false))
+        #expect(!SecureInput.blocksPaste(systemEnabled: true, ownerPID: nil, frontmostPID: 200, focusedIsSecureField: false))
+        #expect(!SecureInput.blocksPaste(systemEnabled: false, ownerPID: 200, frontmostPID: 200, focusedIsSecureField: true))
+        // The app in front owns it, or the focused field is a password field.
+        #expect(SecureInput.blocksPaste(systemEnabled: true, ownerPID: 200, frontmostPID: 200, focusedIsSecureField: false))
+        #expect(SecureInput.blocksPaste(systemEnabled: true, ownerPID: nil, frontmostPID: 200, focusedIsSecureField: true))
+    }
+
     @Test func twoQuickPastesStillRestoreTheUsersClipboard() async {
         defer { pasteboard.releaseGlobally() }
         pasteboard.clearContents()

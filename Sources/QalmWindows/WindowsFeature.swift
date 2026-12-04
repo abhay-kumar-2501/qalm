@@ -168,7 +168,7 @@ import SwiftUI
         let restore = WindowsMenuAction { [weak self] in self?.run(.restore) }
         menuTargets = [arrange, restore]
         let rows: [(WindowsMenuAction, String, String, HotkeyID)] = [
-            (arrange, "Arrange Window…", "rectangle.3.group", Self.pickerID),
+            (arrange, "Arrange Window", "rectangle.3.group", Self.pickerID),
             (restore, "Restore Window", "arrow.uturn.backward.square", Self.restoreID),
         ]
         return rows.map { action, title, symbol, hotkey in

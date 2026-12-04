@@ -14,12 +14,11 @@ struct ControlPanelView: View {
         VStack(spacing: 0) {
             VStack(spacing: NativeMetrics.spacing) {
                 ForEach(model.parts, id: \.self) { part in
-                    switch part {
-                    case .audio: SoundModule(model: model)
-                    case .keepAwake: KeepAwakeModule(model: model)
-                    case .dim: DimmingModule(model: model)
-                    case .system: SystemModule(model: model)
-                    }
+                    module(part)
+                        // ✕ inline in the first module's title row; like Esc: fade out, focus back.
+                        .overlay(alignment: .topTrailing) {
+                            if part == model.parts.first { PanelCloseButton().padding(.trailing, 6).padding(.top, 2) }
+                        }
                 }
             }
             .padding(NativeMetrics.padding)
@@ -33,6 +32,17 @@ struct ControlPanelView: View {
         .nativeAnimation(NativeMotion.settle, value: model.springBack)
         .nativeAnimation(NativeMotion.fade, value: model.status)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { onSize($0) }
+    }
+}
+
+extension ControlPanelView {
+    @ViewBuilder fileprivate func module(_ part: ControlPart) -> some View {
+        switch part {
+        case .audio: SoundModule(model: model)
+        case .keepAwake: KeepAwakeModule(model: model)
+        case .dim: DimmingModule(model: model)
+        case .system: SystemModule(model: model)
+        }
     }
 }
 

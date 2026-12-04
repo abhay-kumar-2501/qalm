@@ -26,13 +26,20 @@ public enum HotkeyConflict: Equatable, Sendable {
     case duplicateInQalm(HotkeyID)                 // step 3
     case registrationFailed(osStatus: Int32)       // RegisterEventHotKey, step 4
 
-    /// One-line explanation for Settings and the status menu.
-    public var message: String {
+    /// One-line explanation for logs and places that cannot look a shortcut up. Never shows an
+    /// internal ID; use `explanation(titleOf:)` where the registry is at hand.
+    public var message: String { explanation(titleOf: { _ in nil }) }
+
+    /// One-line explanation for Settings and the status menu. `titleOf` gives the name the user
+    /// sees for another qalm shortcut ("Show command bar"), never its internal ID.
+    public func explanation(titleOf: (HotkeyID) -> String?) -> String {
         switch self {
         case .reservedBySystem(let name): return "Reserved: \(name)"
         case .systemShortcutEnabled(let name?): return "Used by a macOS shortcut: \(name)"
         case .systemShortcutEnabled(nil): return "Used by an enabled macOS keyboard shortcut"
-        case .duplicateInQalm(let id): return "Already used by qalm (\(id.rawValue))"
+        case .duplicateInQalm(let id):
+            if let title = titleOf(id), !title.isEmpty { return "Already used by \(title)" }
+            return "Already used by another qalm shortcut"
         case .registrationFailed(let status):
             return "macOS refused the shortcut (error \(status)); another app may be using it"
         }

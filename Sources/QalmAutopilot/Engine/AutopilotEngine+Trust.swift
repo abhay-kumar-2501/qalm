@@ -166,7 +166,8 @@ extension AutopilotEngine {
         let prompt = engineText ?? kind.prompt(target: target)
         r.log.write("handoff", ["kind": .string(kind.rawValue), "target": target.map { .string($0) } ?? .null,
                                 "reason": reason.map { .string(AuditLog.truncated($0, limit: 300)) } ?? .null])
-        env.notices.show(Notice(id: "autopilot.needsYou.\(r.id.rawValue)", title: "A background task needs you",
+        let noticeID = "autopilot.needsYou.\(r.id.rawValue)"
+        env.notices.show(Notice(id: noticeID, title: "A background task needs you",
                                 message: prompt, symbol: "hand.raised", urgency: .urgent))
         if r.submission.entry == .job {
             finalize(r, .partial, summary: "Parked at a step that needs you: \(prompt)")
@@ -179,6 +180,8 @@ extension AutopilotEngine {
                                               tainted: r.taint.isTainted, actionClass: actionClass,
                                               requestKind: .handoff(kind: kind.rawValue))
         let answer = await waitForUser(r, request, state: .awaitingUser(.handover))
+        // The user answered (or the task stopped): the "needs you" notice is stale, so it must not linger.
+        env.notices.dismiss(id: noticeID)
         if r.stopped { return .halt }
         guard Self.isYes(answer, yes: "Continue") else {
             finalize(r, .partial, summary: "Ended at a step that needs you: \(prompt)")

@@ -334,6 +334,10 @@ import Testing
         _ = NSApplication.shared
         let bar = makeBar([FixedProvider(id: "launcher.apps", items: [cmd("launcher.apps:a", 0.5)])])
         bar.show(prefill: "a")
+        // This test is about showing and closing, not about losing key. The panel is a real key window, and in
+        // the full parallel run another test's panel taking key made it resign and close (isVisible false, no rows).
+        // Losing key is covered on its own in FloatingPanelExitTests.
+        (bar.field?.window as? FloatingPanel)?.closesOnResignKey = false
         await drainMainActor()
         #expect(bar.isVisible)
         #expect(bar.field?.stringValue == "a")

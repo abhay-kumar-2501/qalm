@@ -70,7 +70,7 @@ import SwiftUI
 
 /// One floating panel per run, reused for re-runs.
 @MainActor final class ScriptOutputPanels: ScriptOutputPresenting {
-    private var panels: [ObjectIdentifier: FloatingPanel] = [:]
+    private(set) var panels: [ObjectIdentifier: FloatingPanel] = [:]
 
     /// The environment parameter is kept for the feature's call site; native views need none.
     init(hud: HUDEnvironment) {}
@@ -94,7 +94,7 @@ import SwiftUI
             panel?.setContent(Optional<EmptyView>.none)
             self?.panels[key] = nil
         }
-        panel.setContent(ScriptOutputView(model: model, close: { [weak panel] in panel?.close() }))
+        panel.setContent(ScriptOutputView(model: model, close: { [weak panel] in panel?.dismiss() }))
         panels[key] = panel
         if makeKey {
             panel.show(.centeredOnMouseScreen)

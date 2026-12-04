@@ -12,6 +12,8 @@ enum ControlPanelPlacement: Equatable, Sendable { case nearMouse, centered }
     var onClosed: (@MainActor () -> Void)? { get set }
     func show(_ placement: ControlPanelPlacement)
     func close()
+    /// The user closed it (Esc): fades out and hands focus back to their app. `close()` is for code (a hand-off).
+    func dismiss()
     /// Feature stopped or every part off: hide and drop the window and its SwiftUI tree.
     func tearDown()
 }
@@ -42,7 +44,7 @@ enum ControlPanelPlacement: Equatable, Sendable { case nearMouse, centered }
 /// and dropped on close, so a hidden panel holds nothing that runs.
 @MainActor final class ControlPanelController: ControlPanelPresenting {
     private let model: ControlPanelModel
-    private var panel: ControlPanel?
+    private(set) var panel: ControlPanel?
     var onClosed: (@MainActor () -> Void)?
 
     init(model: ControlPanelModel) {
@@ -66,6 +68,10 @@ enum ControlPanelPlacement: Equatable, Sendable { case nearMouse, centered }
 
     func close() {
         panel?.close()
+    }
+
+    func dismiss() {
+        panel?.dismiss()
     }
 
     func tearDown() {

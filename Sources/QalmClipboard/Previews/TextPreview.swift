@@ -19,9 +19,22 @@ struct TextPreview: View {
         return (String(text.prefix(limit)), true)
     }
 
+    @Environment(\.clipboardOffscreen) private var offscreen
+
     var body: some View {
+        // Expanded text can be a megabyte. A SwiftUI `Text` lays all of it out at once and freezes;
+        // a read-only AppKit text view lays out only what is on screen.
+        if expanded && !offscreen {
+            FullTextView(text: text)
+                .accessibilityLabel("Copied text")
+        } else {
+            collapsedBody
+        }
+    }
+
+    private var collapsedBody: some View {
         let shown = expanded ? (text: text, truncated: false) : (collapsed ?? Self.visible(text, expanded: false))
-        PreviewScroll {
+        return PreviewScroll {
             VStack(alignment: .leading, spacing: 10) {
                 Text(shown.text)
                     .font(.body)
@@ -35,6 +48,53 @@ struct TextPreview: View {
             }
         }
         .accessibilityLabel("Copied text")
+    }
+}
+
+/// The whole copied text in a read-only, selectable `NSTextView` inside a scroll view. It looks
+/// like the `Text` it replaces: body font, primary label color (light and dark), no padding of
+/// its own (the preview pane supplies it), transparent background.
+struct FullTextView: NSViewRepresentable {
+    let text: String
+
+    final class Coordinator {
+        var shown: String?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        if let textView = scroll.documentView as? NSTextView {
+            Self.configure(textView)
+            textView.string = text
+            context.coordinator.shown = text
+        }
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let textView = scroll.documentView as? NSTextView, context.coordinator.shown != text else { return }
+        textView.string = text
+        context.coordinator.shown = text
+    }
+
+    /// The look and the read-only behavior, in one place (tests check it).
+    static func configure(_ textView: NSTextView) {
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.drawsBackground = false
+        textView.font = NSFont.preferredFont(forTextStyle: .body)
+        textView.textColor = .labelColor
+        textView.textContainerInset = .zero
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.isAutomaticLinkDetectionEnabled = false
+        textView.isAutomaticDataDetectionEnabled = false
+        textView.setAccessibilityLabel("Copied text")
     }
 }
 

@@ -101,12 +101,16 @@ struct SelectionView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
+        .overlay(alignment: .topTrailing) { PanelCloseButton() }
     }
 
     private var preview: some View {
         VStack(alignment: .leading, spacing: 4) {
-            QuoteBar(color: .accentColor) {
-                Text(model.preview).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+            HStack(alignment: .top, spacing: 4) {
+                QuoteBar(color: .accentColor) {
+                    Text(model.preview).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                }
+                PanelCloseButton()   // like Esc: fade out, focus back to the user's app
             }
             HStack(spacing: 6) {
                 Text(SelectionPanelText.caption(characters: model.selection?.text.count ?? 0,

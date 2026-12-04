@@ -43,7 +43,7 @@ import Testing
         #expect(f.commandProviders.count == 1)
         #expect(h.hub.activeSubscriptions.map(\.demand) == [.passive], "no dashboard, so nothing above passive")
         #expect(h.hub.load.timedTiers.isEmpty)
-        #expect(f.menuItems().map(\.title) == ["Mac Stats", "Network Test", "Spec Card…"])
+        #expect(f.menuItems().map(\.title) == ["Mac Stats", "Network Test", "Spec Card"])
         // One name everywhere the dashboard shows: the menu row, its shortcut lookup and its hotkey title.
         #expect(StatusMenuLayout.hotkeyByTitle["Mac Stats"] == "telemetry.dashboard")
         #expect(h.hotkeys.descriptors.first { $0.id == "telemetry.dashboard" }?.title == "Mac Stats dashboard")

@@ -211,7 +211,7 @@ struct WindowPreviewSnapshot: Sendable {
     }
 
     static func glyphs(_ combo: KeyCombo) -> [String] {
-        combo.modifiers.displayString.map(String.init) + [KeyCode.name(for: combo.keyCode) ?? "Key\(combo.keyCode)"]
+        combo.modifiers.displayString.map(String.init) + [KeyCode.name(for: combo.keyCode, command: combo.modifiers.contains(.command)) ?? "Key\(combo.keyCode)"]
     }
 
     /// The target window's display with the placement ghost, and the resulting size. `command`
