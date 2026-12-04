@@ -9,7 +9,7 @@ import SwiftUI
 /// `claude.chat` and `claude.selection` keep their IDs but have no default binding in v2 (2.1);
 /// each is a command and can be bound in Settings > Shortcuts. `claude.selection`, when bound, runs
 /// the explicit v1 path directly, copy fallback included.
-@MainActor public final class ClaudeFeature: FeatureModule {
+@MainActor public final class ClaudeFeature: FeatureModule, HasUnsavedWork {
     public static let id: FeatureID = .claude
 
     /// Shared with the app shell's Settings (model picker); defined once in Core. Value is a model id.
@@ -112,6 +112,12 @@ import SwiftUI
     }
 
     public var commandProviders: [any CommandProvider] { [askProvider] }
+
+    /// Switching Claude off closes the chat panel and drops the conversation.
+    public var unsavedWorkDescription: String? {
+        guard let chatModel, !chatModel.entries.isEmpty else { return nil }
+        return "The chat that is open now will be closed and its messages lost."
+    }
 
     public func makeSettingsView() -> AnyView? {
         AnyView(ClaudeSettingsView(settings: context.settings, permissions: context.permissions))
@@ -357,34 +363,21 @@ import SwiftUI
 }
 
 /// Settings pane, shown under the shell's API key field, model picker and copy-fallback toggle
-/// (the shell's Claude tab owns `claude.copyFallback`; this pane does not repeat it).
+/// (the shell's Claude tab owns `claude.copyFallback` and the two permission rows; this pane does
+/// not repeat them).
 struct ClaudeSettingsView: View {
     let settings: any SettingsStoring
     let permissions: any PermissionChecking
-    @State private var screenRecording = false
-    @State private var accessibility = false
 
     /// What leaves the Mac, as the settings pane lists it (and the shell's "What leaves the Mac").
     static let whatLeavesTheMac = "Sent to Anthropic only when you act: your messages, the selected text for a selection action, a screenshot when you tick its box, tool results. When you ask about this Mac, a snapshot of its sensor readings (battery, temperatures, CPU, memory, storage, display, network and similar) goes with that answer; serial numbers, the Wi-Fi name and addresses never do. Clipboard text, Shortcuts, notes and opening apps or scripts ask first."
 
     var body: some View {
         Form {
-            LabeledContent("Screenshot context") {
-                Text(screenRecording ? "Available" : "Needs Screen Recording permission")
-                    .foregroundStyle(screenRecording ? Color.secondary : Color.orange)
-            }
-            LabeledContent("Selection actions") {
-                Text(accessibility ? "Available" : "Needs Accessibility; chat works without it")
-                    .foregroundStyle(accessibility ? Color.secondary : Color.orange)
-            }
             Text("One key does both: press ⌃⌥A with text selected for the selection actions, or with nothing selected for chat. In apps that do not expose their selection, chat opens with a \"Use selected text\" chip.")
                 .font(.caption).foregroundStyle(.secondary)
             Text(Self.whatLeavesTheMac)
                 .font(.caption).foregroundStyle(.secondary)
-        }
-        .onAppear {
-            screenRecording = permissions.status(.screenRecording) == .granted
-            accessibility = permissions.status(.accessibility) == .granted
         }
     }
 }

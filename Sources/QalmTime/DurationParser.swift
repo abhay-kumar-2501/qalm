@@ -11,8 +11,8 @@ enum DurationError: Error, Equatable, Sendable {
 
     var message: String {
         switch self {
-        case .empty: "Type a duration, for example 5m, 25:00 or 1h30m"
-        case .unrecognised: "Not a duration. Try 5m, 25:00, 1h30m, 10s or 90 (minutes)"
+        case .empty: "Type a duration, for example 5m, 1:30 (min:sec) or 1h30m"
+        case .unrecognised: "Not a duration. Try 5m, 1:30 (min:sec), 1h30m, 10s or 90 (minutes)"
         case .notPositive: "A timer must be longer than zero"
         case .tooLong: "A timer can be at most 24 hours"
         }
@@ -20,7 +20,8 @@ enum DurationError: Error, Equatable, Sendable {
 }
 
 /// Parses the argument of `timer`: `5m tea`, `25:00`, `1h30m`, `10s test`, `90` (bare number =
-/// minutes), `1:30:00`. Pure. Zero, negative and over-24-hour durations are rejected.
+/// minutes), `1:30:00`, `1.5h` or `1,5h`. A colon pair is minutes:seconds, as in Clock and Siri
+/// (`1:30` is 1 min 30 s); three parts are hours:minutes:seconds. Pure. Zero, negative and over-24-hour durations are rejected.
 enum DurationParser {
     static let maxSeconds: Double = 24 * 3600
 
@@ -93,15 +94,25 @@ enum DurationParser {
         return (parts[0] * 3600 + parts[1] * 60 + parts[2], i)
     }
 
+    /// "1.5h" and "1,5h" both mean an hour and a half: a timer never has thousands, so a comma is
+    /// a decimal mark; the current locale's own separator is accepted too.
+    private static var decimalSeparators: Set<Character> {
+        var set: Set<Character> = [".", ","]
+        if let mark = Locale.current.decimalSeparator?.first { set.insert(mark) }
+        return set
+    }
+
     private static func number(_ c: [Character], _ from: Int) -> (Double, Int)? {
         var i = from
         while i < c.count, c[i].isASCIIDigit { i += 1 }
         guard i > from else { return nil }
-        if i + 1 < c.count, c[i] == ".", c[i + 1].isASCIIDigit {
+        if i + 1 < c.count, decimalSeparators.contains(c[i]), c[i + 1].isASCIIDigit {
             i += 1
             while i < c.count, c[i].isASCIIDigit { i += 1 }
         }
-        guard let value = Double(String(c[from..<i])) else { return nil }
+        // Double() only knows ".": swap whichever separator the user typed.
+        let digits = String(c[from..<i].map { decimalSeparators.contains($0) ? "." : $0 })
+        guard let value = Double(digits) else { return nil }
         return (value, i)
     }
 

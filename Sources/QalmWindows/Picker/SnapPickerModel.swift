@@ -112,7 +112,8 @@ enum SnapPickerModel {
     /// Puts a window back to a frame (Esc).
     var revert: @MainActor (any SnappableWindow, CGRect) -> Void
     var layoutNames: @MainActor () -> [String]
-    var applyLayout: @MainActor (String) -> Void
+    /// Applies a saved layout; returns every window it moved with the frame it had before.
+    var applyLayout: @MainActor (String) -> [(window: any SnappableWindow, from: CGRect)]
     /// Records the arrangement now; saving happens later with the typed name.
     var captureLayout: @MainActor () -> WindowLayout?
     var saveLayout: @MainActor (WindowLayout) -> Bool
@@ -246,7 +247,8 @@ enum SnapPickerModel {
     }
 
     func applyLayout(_ name: String) {
-        actions.applyLayout(name)
+        // Every window the layout moves is recorded, so Esc puts all of them back, not only the target.
+        for moved in actions.applyLayout(name) { remember(moved.window, moved.from) }
         refresh(frame: target?.frame())
     }
 
@@ -392,9 +394,13 @@ enum SnapPickerModel {
     // MARK: - State
 
     private func rememberOriginal() {
-        guard let target, !originals.contains(where: { $0.window.isSameWindow(as: target) }),
-              let frame = target.frame() else { return }
-        originals.append((target, frame))
+        guard let target, let frame = target.frame() else { return }
+        remember(target, frame)
+    }
+
+    private func remember(_ window: any SnappableWindow, _ frame: CGRect) {
+        guard !originals.contains(where: { $0.window.isSameWindow(as: window) }) else { return }
+        originals.append((window, frame))
     }
 
     private func refresh(frame: CGRect?) {

@@ -7,17 +7,20 @@ struct TextPreview: View {
     let text: String
     let expanded: Bool
     let onShowAll: () -> Void
+    /// `visible(text, expanded: false)` computed by the detail loader, so a long text is not
+    /// measured on every render.
+    var collapsed: (text: String, truncated: Bool)? = nil
 
-    static let limit = 10_000
+    nonisolated static let limit = 10_000
 
     /// The part shown before "Show all", and whether more exists. Pure.
-    static func visible(_ text: String, expanded: Bool) -> (text: String, truncated: Bool) {
+    nonisolated static func visible(_ text: String, expanded: Bool) -> (text: String, truncated: Bool) {
         guard !expanded, text.count > limit else { return (text, false) }
         return (String(text.prefix(limit)), true)
     }
 
     var body: some View {
-        let shown = Self.visible(text, expanded: expanded)
+        let shown = expanded ? (text: text, truncated: false) : (collapsed ?? Self.visible(text, expanded: false))
         PreviewScroll {
             VStack(alignment: .leading, spacing: 10) {
                 Text(shown.text)
@@ -35,9 +38,10 @@ struct TextPreview: View {
     }
 }
 
-/// Rich text rendered read-only, with a Rich / Plain switch.
+/// Rich text rendered read-only, with a Rich / Plain switch. The RTF is parsed by the detail
+/// loader off the main actor (`attributed(_:)`), never while drawing.
 struct RichTextPreview: View {
-    let rtf: Data?
+    let attributed: AttributedString?
     let plain: String
     @Binding var showsPlain: Bool
     @Environment(\.clipboardOffscreen) private var offscreen
@@ -56,7 +60,7 @@ struct RichTextPreview: View {
             }
             PreviewScroll {
                 Group {
-                    if !showsPlain, let attributed = Self.attributed(rtf) {
+                    if !showsPlain, let attributed {
                         Text(attributed)
                     } else {
                         Text(TextPreview.visible(plain, expanded: false).text)
@@ -69,7 +73,7 @@ struct RichTextPreview: View {
         .accessibilityLabel("Copied rich text")
     }
 
-    static func attributed(_ rtf: Data?) -> AttributedString? {
+    nonisolated static func attributed(_ rtf: Data?) -> AttributedString? {
         guard let rtf, let ns = NSAttributedString(rtf: rtf, documentAttributes: nil) else { return nil }
         let clipped = ns.length > TextPreview.limit ? ns.attributedSubstring(from: NSRange(location: 0, length: TextPreview.limit)) : ns
         return try? AttributedString(clipped, including: \.appKit)

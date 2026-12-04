@@ -2,7 +2,6 @@ import AppKit
 import Foundation
 import QalmCore
 import Synchronization
-import UniformTypeIdentifiers
 
 // MARK: open_app
 
@@ -60,57 +59,7 @@ struct OpenAppTool: ClaudeTool {
 
 // MARK: open_file
 
-/// Decides whether opening a path can run code (confirm) or just shows a document.
-enum OpenFileClassifier {
-    enum Target: Equatable {
-        case document(URL)
-        case risky(URL, reason: String)
-        case missing(String)
-    }
-
-    static let installerExtensions: Set<String> = ["pkg", "mpkg", "dmg", "mobileconfig", "prefpane", "saver",
-                                                    "kext", "qlgenerator", "mdimporter", "appex", "xpc", "plugin"]
-    static let scriptExtensions: Set<String> = ["sh", "bash", "zsh", "csh", "ksh", "fish", "command", "tool", "terminal",
-                                                 "py", "rb", "pl", "php", "js", "jxa", "lua", "tcl", "swift",
-                                                 "scpt", "scptd", "applescript", "workflow", "action", "shortcut",
-                                                 "jar", "exe", "bat", "app", "webloc", "inetloc", "fileloc"]
-
-    static func classify(_ path: String) -> Target {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
-           !trimmed.hasPrefix("/"), !trimmed.hasPrefix("~") {
-            if scheme != "file" { return .risky(url, reason: "This is a \(scheme): link, not a file.") }
-            return classify(fileURL: url)
-        }
-        let expanded = (trimmed as NSString).expandingTildeInPath
-        return classify(fileURL: URL(fileURLWithPath: expanded).standardizedFileURL)
-    }
-
-    static func classify(fileURL url: URL) -> Target {
-        let fm = FileManager.default
-        var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return .missing(url.path) }
-        let ext = url.pathExtension.lowercased()
-        if ext == "app" { return .risky(url, reason: "This is an application.") }
-        if installerExtensions.contains(ext) { return .risky(url, reason: "This is an installer or system extension.") }
-        if scriptExtensions.contains(ext) { return .risky(url, reason: "This file can run code.") }
-        if let type = UTType(filenameExtension: ext) {
-            if type.conforms(to: .application) || type.conforms(to: .applicationBundle) || type.conforms(to: .applicationExtension) {
-                return .risky(url, reason: "This is an application.")
-            }
-            if type.conforms(to: .script) || type.conforms(to: .shellScript) || type.conforms(to: .executable) {
-                return .risky(url, reason: "This file can run code.")
-            }
-        }
-        if let values = try? url.resourceValues(forKeys: [.isApplicationKey, .isPackageKey]), values.isApplication == true {
-            return .risky(url, reason: "This is an application.")
-        }
-        if !isDir.boolValue, fm.isExecutableFile(atPath: url.path) {
-            return .risky(url, reason: "This file is executable.")
-        }
-        return .document(url)
-    }
-}
+// The classifier is `OpenFileClassifier` in QalmCore, shared with Autopilot.
 
 struct OpenFileTool: ClaudeTool {
     static let name = "open_file"

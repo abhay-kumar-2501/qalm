@@ -155,6 +155,27 @@ enum SensorValues {
         }
     }
 
+    /// `battery.timeRemaining` as the Island shows it.
+    enum TimeRemaining: Equatable {
+        /// Seconds to full while charging, remaining on battery.
+        case known(TimeInterval)
+        /// macOS is still estimating, or the value predates the last charging change.
+        case estimating
+        /// No reading at all (no battery, or the hub lacks the leaf).
+        case unknown
+    }
+
+    /// The time remaining from its reading. The probe emits it with every power event (seconds,
+    /// or text while macOS estimates); a value older than the latest `battery.isCharging`
+    /// reading belongs to the other direction (the old time to empty after plugging in) and is
+    /// dropped as estimating, never shown.
+    static func timeRemaining(_ reading: MetricReading?, chargingReading: MetricReading?) -> TimeRemaining {
+        guard let reading else { return .unknown }
+        if let charging = chargingReading, reading.date < charging.date { return .estimating }
+        guard case .number(let seconds) = reading.value, seconds.isFinite, seconds > 0 else { return .estimating }
+        return .known(seconds)
+    }
+
     /// `name` cut to `limit` characters for a collapsed readout.
     static func truncated(_ name: String, to limit: Int) -> String {
         name.count <= limit ? name : String(name.prefix(limit))

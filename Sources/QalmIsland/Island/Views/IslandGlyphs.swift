@@ -1,3 +1,4 @@
+import AppKit
 import QalmCore
 import SwiftUI
 
@@ -32,6 +33,13 @@ struct IslandSymbolView: View {
     var body: some View {
         if let battery = face.battery {
             IslandBatteryGlyph(state: battery, height: max(11, size * 0.92), sparkOnAppear: face.sparks)
+        } else if let bundleID = face.appBundleID, let icon = IslandAppIcon.image(for: bundleID) {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: size + 5, height: size + 5)
+                .accessibilityHidden(true)
         } else {
             symbol
         }
@@ -145,5 +153,24 @@ extension View {
     /// a pinned dark colour scheme so it merges with the notch whatever the system appearance.
     func islandEnvironment(_ hud: HUDEnvironment) -> some View {
         hudEnvironment(hud).environment(\.colorScheme, .dark)
+    }
+}
+
+/// App icons for the Island (the app playing audio), looked up once per app through the public
+/// NSWorkspace API and kept in a small cache (a handful of apps at most).
+@MainActor enum IslandAppIcon {
+    static let capacity = 8
+    /// nil for an app that is not installed: a miss is cached too, so it is looked up once.
+    private static var cache: [String: NSImage?] = [:]
+    private static var order: [String] = []
+
+    static func image(for bundleID: String) -> NSImage? {
+        if let hit = cache[bundleID] { return hit }
+        let icon = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+            .map { NSWorkspace.shared.icon(forFile: $0.path) }
+        cache[bundleID] = .some(icon)
+        order.append(bundleID)
+        if order.count > capacity { cache.removeValue(forKey: order.removeFirst()) }
+        return icon
     }
 }

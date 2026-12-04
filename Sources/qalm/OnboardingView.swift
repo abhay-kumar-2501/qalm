@@ -2,7 +2,7 @@ import QalmCore
 import QalmScale
 import SwiftUI
 
-/// First-run walkthrough. Every step can be skipped; each feature degrades as its spec says.
+/// First-run walkthrough. "Set up later" closes it and remembers the step; each feature degrades as its spec says.
 struct OnboardingView: View {
     let env: ShellEnvironment
     @Bindable var nav: OnboardingNav
@@ -10,12 +10,29 @@ struct OnboardingView: View {
     let cheatSheet: CheatSheetModel
     let loginItem: LoginItemModel
     let finish: () -> Void
+    let later: () -> Void
+    @State private var warnedAboutDraft = false
 
     private var step: Int { nav.step.rawValue }
     private let lastStep = OnboardingStep.allCases.count - 1
 
     private func go(_ offset: Int) {
         nav.step = OnboardingStep(rawValue: min(max(step + offset, 0), lastStep)) ?? .welcome
+    }
+
+    /// Set up later: a typed key that cannot be saved is said out loud once before the guide closes.
+    private func setUpLater() {
+        if nav.step == .apiKey, nav.apiKey.hasUnsavedDraft, !nav.apiKey.commit(), !warnedAboutDraft {
+            warnedAboutDraft = true
+            return
+        }
+        later()
+    }
+
+    /// Continue: a key typed on the API key step is saved first, and the step does not change while it cannot be.
+    private func goForward() {
+        if nav.step == .apiKey, !nav.apiKey.commit() { return }
+        go(1)
     }
 
     var body: some View {
@@ -33,8 +50,8 @@ struct OnboardingView: View {
                 Spacer()
                 if step > 0 { Button("Back") { go(-1) } }
                 if step < lastStep {
-                    Button("Skip") { go(1) }
-                    Button("Continue") { go(1) }.keyboardShortcut(.defaultAction)
+                    Button("Set up later", action: setUpLater)
+                    Button("Continue", action: goForward).keyboardShortcut(.defaultAction)
                 } else {
                     Button("Finish", action: finish).keyboardShortcut(.defaultAction)
                 }
@@ -42,6 +59,7 @@ struct OnboardingView: View {
             .padding(14)
         }
         .frame(width: 560, height: 520)
+        .onChange(of: nav.step) { _, new in OnboardingProgress.record(new, in: env.context.settings) }
     }
 
     @ViewBuilder private var content: some View {
@@ -64,6 +82,9 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Welcome to qalm", symbol: "command.square")
             Text("qalm adds four things to your Mac: a command bar, Claude, keyboard window snapping with a window switcher, and clipboard history.")
+            SettingToggle(title: "Clipboard history",
+                          detail: "On by default: qalm keeps what you copy on this Mac so you can find it again. Passwords and keys are never recorded. Switch it off here or any time in Settings.",
+                          key: .featureEnabled(.clipboard), settings: env.context.settings)
             Text("It lives in the menu bar, changes no macOS setting, and replaces nothing built in. ⌘Tab, ⌘Space, Mission Control and macOS window tiling keep working as they do now. Every feature has its own switch in Settings, and quitting qalm releases all its shortcuts.")
                 .foregroundStyle(.secondary)
         }
@@ -76,29 +97,33 @@ struct OnboardingView: View {
             PermissionRow(title: "Accessibility",
                           detail: "Turn qalm on in System Settings > Privacy & Security > Accessibility. This page updates by itself.",
                           granted: permissions.accessibility,
-                          grant: { permissions.request(.accessibility) },
-                          openSettings: { permissions.openSettings(.accessibility) })
+                          grant: { permissions.request(.accessibility) })
         }
     }
 
     private var screenRecording: some View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Screen Recording", symbol: "rectangle.dashed.badge.record")
-            Text("Optional. Only needed if you want to send a screenshot along with a message to Claude. qalm never captures the screen by itself.")
+            Text("Optional. qalm uses it to send a screenshot to Claude, to show previews of your windows, and to read text from the screen. qalm never captures the screen by itself.")
             PermissionRow(title: "Screen Recording",
-                          detail: "macOS may ask you to reopen qalm after you allow it.",
+                          detail: "macOS applies it after qalm restarts.",
                           granted: permissions.screenRecording,
                           optional: true,
+                          needsRelaunch: permissions.screenRecordingAsked,
                           grant: { permissions.request(.screenRecording) },
-                          openSettings: { permissions.openSettings(.screenRecording) })
+                          relaunch: { permissions.quitAndReopen() })
         }
     }
 
     private var apiKey: some View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Claude API key", symbol: "key")
-            Text("Optional. Paste an Anthropic API key to use Claude chat and selection actions. It is saved in your login Keychain and nowhere else. You can add it later in Settings.")
-            APIKeyField(secrets: env.context.secrets)
+            Text("Optional. Paste an Anthropic API key to use Claude chat and selection actions. It is saved in your Mac's Keychain and nowhere else. You can add it later in Settings.")
+            APIKeyField(model: nav.apiKey, cancelCheckOnDisappear: false)
+            if warnedAboutDraft, nav.apiKey.hasUnsavedDraft {
+                Text("That key was not saved. Press Set up later again to leave without it.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -110,7 +135,7 @@ struct OnboardingView: View {
             if conflicts > 0 {
                 Label("\(conflicts) shortcut\(conflicts == 1 ? "" : "s") clash with something on this Mac and \(conflicts == 1 ? "is" : "are") switched off. Change \(conflicts == 1 ? "it" : "them") in Settings > Shortcuts.",
                       systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
+                    .symbolRenderingMode(.multicolor)
             } else {
                 Text("No clashes found on this Mac. You can change any of them in Settings > Shortcuts, and see this sheet again from the menu bar (Shortcuts…) or by typing “keys” in the command bar.")
                     .foregroundStyle(.secondary)
@@ -121,12 +146,12 @@ struct OnboardingView: View {
     }
 
     /// Step 6, "Your instruments" (v2 spec 11.2): the Island with a live demo, the menu bar
-    /// readout, the undocumented-sensors switch, and the scale's honest limits.
+    /// readout, the extra-readings switch, and the scale's honest limits.
     private var instruments: some View {
         let settings = env.context.settings
         return VStack(alignment: .leading, spacing: 14) {
             heading("Your instruments", symbol: "gauge.with.dots.needle.67percent")
-            Text("qalm can show what your Mac is doing: an Island around the notch, a readout in the menu bar, a telemetry dashboard (⌃⌥D) and a trackpad scale (⌃⌥S). Each has its own switch in Settings.")
+            Text("qalm can show what your Mac is doing: an Island around the notch, a readout in the menu bar, a Mac Stats dashboard (⌃⌥D) and a trackpad scale (⌃⌥S). Each has its own switch in Settings.")
             VStack(alignment: .leading, spacing: 6) {
                 SettingToggle(title: "Island",
                               detail: "Timers, now playing, Claude and other activities around the notch. It never takes a click meant for the menu bar.",
@@ -138,7 +163,7 @@ struct OnboardingView: View {
             SettingToggle(title: "Menu bar readout",
                           detail: "A few values beside the qalm icon, such as power and temperature.",
                           key: .islandReadoutEnabled, settings: settings)
-            SettingToggle(title: "Undocumented sensors",
+            SettingToggle(title: "Extra readings (temperature, fans)",
                           detail: "Some readings, such as temperatures, fan speeds and trackpad force, come from places macOS does not document. qalm only reads them and never changes anything. An update to macOS can break an individual reading; qalm then hides it and everything else keeps working. Off: qalm uses documented sources only, and the scale shows relative pressure instead of grams.",
                           key: .sensorsUndocumented, settings: settings)
             VStack(alignment: .leading, spacing: 4) {

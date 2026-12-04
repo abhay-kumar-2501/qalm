@@ -177,7 +177,8 @@ import QalmCore
             resolveApp: Self.resolveApp, appCategory: { _ in nil },
             now: clock.nowFunction, sleep: clock.sleepFunction,
             timer: timer,
-            courtesyTimeout: 0, lifecycle: lifecycle, verifierTimeout: .seconds(10), grants: grants)
+            courtesyTimeout: 0, lifecycle: lifecycle, verifierTimeout: .seconds(10), grants: grants,
+            trashRoot: { [trashFolder = sandbox.trashFolder] _ in trashFolder })
     }
 
     /// Names the fixtures use, to bundle IDs; bundle IDs pass through.

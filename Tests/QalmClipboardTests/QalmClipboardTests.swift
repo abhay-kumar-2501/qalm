@@ -53,13 +53,22 @@ import Testing
     func string() -> String? { text }
     func fileURLs() -> [URL] { urls }
 
+    /// A copy that puts several types on the pasteboard at once, in order (`public.utf8-plain-text`
+    /// becomes the string).
+    func copyTypes(_ types: [(String, Data)]) {
+        reset()
+        for (type, data) in types {
+            declared.append(type)
+            if type == PasteboardTypes.string { text = String(decoding: data, as: UTF8.self) } else { datas[type] = data }
+        }
+    }
+
     func write(_ content: PasteContent) -> Int {
         written.append(content)
-        switch content {
-        case .text(let t): copyText(t)
-        case .rich(let rtf, let plain): copyRich(rtf: String(decoding: rtf, as: UTF8.self), plain: plain)
-        case .image(let png): copyImage(); datas[PasteboardTypes.png] = png
-        case .files(let files): copyFiles(files)
+        if case .files(let files) = content.primary {
+            copyFiles(files)
+        } else {
+            copyTypes((content.representations ?? []).map { ($0.type, $0.data) })
         }
         return changeCount
     }
@@ -128,6 +137,12 @@ func text(_ value: String) -> CapturedContent {
         monitor.start()
     }
 
+    /// Another app comes to the front, as `NSWorkspace` reports it.
+    func activate(_ app: SourceApp?) {
+        frontmost.value = app
+        monitor.appDidActivate(app)
+    }
+
     func cleanUp() {
         monitor.stop()
         try? FileManager.default.removeItem(at: directory)
@@ -173,11 +188,11 @@ final class Box<T>: @unchecked Sendable {
     @Test func excludedFrontmostAppIsNotRecorded() {
         let rig = Rig()
         defer { rig.cleanUp() }
-        rig.frontmost.value = SourceApp(bundleID: "com.bitwarden.desktop", name: "Bitwarden")
+        rig.activate(SourceApp(bundleID: "com.bitwarden.desktop", name: "Bitwarden"))
         rig.pasteboard.copyText("secret")
         rig.monitor.tick()
         #expect(rig.store.items.isEmpty)
-        rig.frontmost.value = SourceApp(bundleID: "com.apple.TextEdit", name: "TextEdit")
+        rig.activate(SourceApp(bundleID: "com.apple.TextEdit", name: "TextEdit"))
         rig.pasteboard.copyText("fine")
         rig.monitor.tick()
         #expect(rig.store.items.count == 1)
@@ -262,7 +277,7 @@ final class Box<T>: @unchecked Sendable {
         #expect(rig.store.items.count == 1)
     }
 
-    @Test func identicalConsecutiveItemOnlyRefreshesTimestamp() {
+    @Test func identicalItemMovesToTheTopInsteadOfDuplicating() {
         let rig = Rig()
         defer { rig.cleanUp() }
         rig.pasteboard.copyText("same")
@@ -277,7 +292,8 @@ final class Box<T>: @unchecked Sendable {
         rig.monitor.tick()
         rig.pasteboard.copyText("same")
         rig.monitor.tick()
-        #expect(rig.store.items.count == 3)
+        #expect(rig.store.items.map(\.preview) == ["same", "other"])
+        #expect(rig.store.items[0].id == first.id)
     }
 }
 

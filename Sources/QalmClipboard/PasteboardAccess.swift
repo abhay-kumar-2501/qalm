@@ -16,6 +16,7 @@ enum PasteboardTypes {
     static let png = "public.png"
     static let tiff = "public.tiff"
     static let rtf = "public.rtf"
+    static let string = "public.utf8-plain-text"
 }
 
 @MainActor final class SystemPasteboard: PasteboardAccess {
@@ -37,18 +38,18 @@ enum PasteboardTypes {
         return (objects as? [URL]) ?? []
     }
 
+    /// Writes one pasteboard item carrying every representation, so the receiving app picks the
+    /// richest type it understands (HTML or RTF in a document, the string in a terminal).
     func write(_ content: PasteContent) -> Int {
         pasteboard.clearContents()
-        switch content {
-        case .text(let text):
-            pasteboard.setString(text, forType: .string)
-        case .rich(let rtf, let plain):
-            pasteboard.setData(rtf, forType: .rtf)
-            pasteboard.setString(plain, forType: .string)
-        case .image(let png):
-            pasteboard.setData(png, forType: .png)
-        case .files(let urls):
+        if case .files(let urls) = content.primary {
             pasteboard.writeObjects(urls as [NSURL])
+        } else if let representations = content.representations {
+            let item = NSPasteboardItem()
+            for representation in representations {
+                item.setData(representation.data, forType: NSPasteboard.PasteboardType(representation.type))
+            }
+            pasteboard.writeObjects([item])
         }
         return pasteboard.changeCount
     }
