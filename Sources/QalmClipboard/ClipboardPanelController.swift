@@ -42,7 +42,7 @@ private extension NSRect {
     private let pasteboard: any PasteboardAccess
     private let clear: () async -> Void
 
-    private var panel: ClipboardPanel?
+    private(set) var panel: ClipboardPanel?
     private(set) var model: ClipboardPanelModel?
     private var targetApp: NSRunningApplication?
     private let notice = ClipboardNotice()
@@ -105,6 +105,11 @@ private extension NSRect {
         panel?.close()
     }
 
+    /// The user closed it (Esc): fades out like the command bar and hands focus back to their app.
+    func dismiss() {
+        panel?.dismiss()
+    }
+
     /// Closes the panel and releases its SwiftUI tree.
     func tearDown() {
         close()
@@ -138,7 +143,7 @@ private extension NSRect {
         model.onChoose = { [weak self] item, key in self?.choose(item, key: key) }
         model.isPaused = isPaused()
         model.handlers = ClipboardPanelHandlers(
-            close: { [weak self] in self?.close() },
+            close: { [weak self] in self?.dismiss() },
             pasteText: { [weak self] text in self?.deliver(.text(text), copyOnly: false) },
             copy: { [weak self, weak model] content, message in
                 guard let self else { return }

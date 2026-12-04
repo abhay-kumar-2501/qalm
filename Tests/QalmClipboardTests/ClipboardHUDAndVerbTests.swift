@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-import QalmCore
+@testable import QalmCore
 import SwiftUI
 import Testing
 @testable import QalmClipboard
@@ -189,6 +189,22 @@ private struct StubSecrets: SecretStoring {
         #expect(first.footerText == "Too large to keep in history")
         controller.noteTooLarge()
         #expect(controller.makeModel().status == nil)   // one time only
+    }
+
+    /// Esc closes the way a user does (fade out, focus back to their app), not like code (`close()`).
+    @Test func escFadesThePanelOutLikeAUserClose() throws {
+        let (context, _) = makeContext()
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ClipboardStore(directory: directory)
+        store.load()
+        let controller = ClipboardPanelController(context: context, store: store, pasteboard: FakePasteboard())
+        controller.show()
+        defer { controller.tearDown() }
+        let panel = try #require(controller.panel)
+        panel.animatesFades = true
+        controller.model?.handlers.close()
+        #expect(panel.isDismissing)
     }
 
     @Test func noticeTextIsPlain() {

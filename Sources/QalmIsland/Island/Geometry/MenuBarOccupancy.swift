@@ -39,12 +39,13 @@ enum MenuBarOccupancy {
             .map { appKitRect(fromCG: $0.bounds, primaryHeight: primaryHeight) }
     }
 
-    /// Right free span: leftmost status item right of the notch, in this display's band, minus the
-    /// notch's right edge. Nil (unknown) when no status item could be read there.
+    /// Right free span: leftmost status item reaching right of the notch, in this display's band,
+    /// minus the notch's right edge (0 for an item that straddles the notch's edge). Nil (unknown)
+    /// when no status item could be read there; the caller then counts no room at all.
     static func rightSpan(notch: CGRect, band: CGRect, statusItems: [CGRect]) -> CGFloat? {
         let candidates = statusItems.filter { item in
             let overlap = item.intersection(band)
-            return !overlap.isNull && overlap.width > 0 && overlap.height > 0 && item.minX >= notch.maxX - 0.5
+            return !overlap.isNull && overlap.width > 0 && overlap.height > 0 && item.maxX > notch.maxX + 0.5
         }
         guard let leftmost = candidates.map(\.minX).min() else { return nil }
         return max(0, leftmost - notch.maxX)
@@ -293,10 +294,12 @@ enum IslandPlanner {
         max((content + 2 * IslandConstants.wingPadding).rounded(.up), IslandConstants.minimumWing)
     }
 
-    /// Free room one side of the notch: the span less the margin. An unknown span counts as 44 pt:
-    /// room for a symbol, never for text (the controller resolves an unknown right span from the display).
+    /// Free room one side of the notch: the span less the margin. An unknown span (no
+    /// Accessibility read of the menus, no status item read) is no room at all: a wing goes only
+    /// where the free space is certain, never over a menu title or a status item.
     static func available(_ span: CGFloat?) -> CGFloat {
-        max(0, (span ?? IslandConstants.unknownSpan) - IslandConstants.occupancyMargin)
+        guard let span else { return 0 }
+        return max(0, span - IslandConstants.occupancyMargin)
     }
 
     /// `allowsBelow`: the strip under the notch is for what must be seen now (an urgent item, a
@@ -343,17 +346,14 @@ enum IslandPlanner {
                 right.append(IslandWings(left: 0, right: both, strip: strip, layout: .right, compact: compact))
                 left.append(IslandWings(left: both, right: 0, strip: strip, layout: .left, compact: compact))
             }
-            // A balanced split first, also while the left room is unknown (no Accessibility read):
-            // an unknown span counts as only a little room, so the split is taken there only when
-            // its left wing is that small, and the right side does not win by default.
+            // A balanced split first; an unknown side has no room, so its wing never fits.
             candidates = split + right + left
         }
         if !idle {
             candidates.append(IslandWings(left: wing(content.left), right: 0, strip: strip, layout: .symbol(onLeft: true)))
             candidates.append(IslandWings(left: 0, right: wing(content.left), strip: strip, layout: .symbol(onLeft: false)))
             // Last before the closed notch: the symbol alone in a tight wing, at the wing size, then
-            // smaller, with the most padding that fits. Every option on a side whose room is
-            // known comes before the unknown side (no Accessibility: menus may be there).
+            // smaller, with the most padding that fits (an unknown side has no room for any of it).
             var onLeft: [IslandWings] = [], onRight: [IslandWings] = []
             for (width, size) in [(content.left, IslandConstants.wingFontSize),
                                   (content.smallLeft, IslandConstants.tightGlyphSize)] {
