@@ -272,12 +272,12 @@ import Testing
         #expect(h.feature.menuItems().isEmpty)          // not running
         h.feature.start()
         var items = h.feature.menuItems()
-        #expect(items.map(\.title) == ["Controls…", "Keep Awake"])
+        #expect(items.map(\.title) == ["Controls", "Keep Awake"])
         #expect(items.last?.state == .off)
         h.feature.keepAwake.start(display: false, until: nil)
         _ = h.feature.dimming.set(30, on: h.gamma.displayList[0])
         items = h.feature.menuItems()
-        #expect(items.map(\.title) == ["Controls…", "Keep Awake", "Dim Off"])
+        #expect(items.map(\.title) == ["Controls", "Keep Awake", "Dim Off"])
         #expect(items[1].state == .on)
     }
 

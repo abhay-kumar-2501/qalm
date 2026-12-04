@@ -43,7 +43,7 @@ import Testing
         #expect(f.commandProviders.count == 1)
         #expect(h.hub.activeSubscriptions.map(\.demand) == [.passive], "no dashboard, so nothing above passive")
         #expect(h.hub.load.timedTiers.isEmpty)
-        #expect(f.menuItems().map(\.title) == ["Telemetry Dashboard", "Network Test", "Spec Card…"])
+        #expect(f.menuItems().map(\.title) == ["Telemetry Dashboard", "Network Test", "Spec Card"])
     }
 
     @Test func stopRemovesEverything() {

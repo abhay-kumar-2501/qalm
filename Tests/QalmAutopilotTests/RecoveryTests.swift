@@ -120,10 +120,14 @@ private final class Maker: AutopilotTool {
         await h.until("handoff") { h.state(id) == .awaitingUser(.handover) }
         #expect(h.snapshot(id)?.pending?.requestKind == .handoff(kind: "signIn"))   // the hand-off table (PRD 8.6)
         #expect(open.runs == 1)
+        let noticeID = "autopilot.needsYou.\(id.rawValue)"
+        #expect(h.notices.shown.contains { $0.id == noticeID })
+        #expect(!h.notices.dismissed.contains(noticeID))
         h.engine.answer(.choice("Continue"), for: id)
         await h.until("done") { h.state(id) == .done(.succeeded) }
         #expect(open.runs == 1)
         #expect(resultText(toolResults(h.model.stepRequests[1])[0]).contains("did this part themselves"))
+        #expect(h.notices.dismissed.contains(noticeID), "the needs-you notice goes away once the user answers")
     }
 
     @Test func reachingTheReplanLimitIsToldToTheActor() async {

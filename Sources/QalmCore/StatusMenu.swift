@@ -35,7 +35,7 @@ import AppKit
     public static func decorate(_ item: NSMenuItem, state: HotkeyState) {
         switch state {
         case .active(let combo), .suspended(let combo):
-            if let key = keyEquivalent(for: combo.keyCode) {
+            if let key = keyEquivalent(for: combo.keyCode, command: combo.modifiers.contains(.command)) {
                 item.keyEquivalent = key
                 item.keyEquivalentModifierMask = combo.modifiers.eventFlags
             }
@@ -49,7 +49,7 @@ import AppKit
 
     /// The character AppKit draws for a key: letters, digits and punctuation as themselves, plus
     /// Space, Tab, Return, Escape and the arrows. Nil for keys it cannot draw (function keys).
-    static func keyEquivalent(for keyCode: UInt32) -> String? {
+    static func keyEquivalent(for keyCode: UInt32, command: Bool = false) -> String? {
         switch keyCode {
         case KeyCode.space: return " "
         case KeyCode.tab: return "\t"
@@ -60,7 +60,7 @@ import AppKit
         case KeyCode.upArrow: return String(UnicodeScalar(UInt16(NSUpArrowFunctionKey))!)
         case KeyCode.downArrow: return String(UnicodeScalar(UInt16(NSDownArrowFunctionKey))!)
         default:
-            guard KeyCode.isCharacterKey(keyCode), let name = KeyCode.name(for: keyCode), name.count == 1 else { return nil }
+            guard KeyCode.isCharacterKey(keyCode), let name = KeyCode.name(for: keyCode, command: command), name.count == 1 else { return nil }
             return name.lowercased()
         }
     }
@@ -114,9 +114,9 @@ public enum StatusMenuLayout {
     /// Menu items built by features whose own code the shell does not change (Clipboard, Telemetry):
     /// the shell adds their shortcut by title.
     public static let hotkeyByTitle: [String: HotkeyID] = [
-        "Clipboard History…": "clipboard.history",
+        "Clipboard History": "clipboard.history",
         "Telemetry Dashboard": "telemetry.dashboard",
         "Network Test": "telemetry.networkTest",
-        "Spec Card…": "telemetry.specCard",
+        "Spec Card": "telemetry.specCard",
     ]
 }

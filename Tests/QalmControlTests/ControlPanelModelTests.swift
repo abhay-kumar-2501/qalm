@@ -299,6 +299,20 @@ import Testing
         #expect(!model.isOpen)
     }
 
+    /// Esc is a user close: it fades out and hands focus back (`dismiss`); a hand-off or a system
+    /// action closes from code (`close`) and leaves focus to the user's app or the command bar.
+    @Test func escDismissesLikeAUserButHandOffsAndSystemActionsJustClose() {
+        let h = ControlHarness()
+        let model = h.openPanel()
+        model.handle(.close)
+        #expect(h.panel.dismissCount == 1)
+        #expect(!h.panel.isVisible)
+        h.openPanel()
+        model.handle(.handOff("w"))
+        #expect(h.panel.dismissCount == 1)
+        #expect(h.panel.closeCount == 2)
+    }
+
     @Test func actionBarDescribesTheFocusedControl() {
         let h = ControlHarness()
         let model = h.openPanel()

@@ -249,7 +249,7 @@ import Testing
         feature.start()
         harness.hotkeys.states[WindowsFeature.pickerID] = .conflict(KeyCombo(keyCode: 0, modifiers: [.control]), .registrationFailed(osStatus: -9878))
         let items = feature.menuItems()
-        #expect(items.map(\.title).first == "Arrange Window…")
+        #expect(items.map(\.title).first == "Arrange Window")
         #expect(items.contains { $0.title.hasPrefix("Restore Window") })
         // The conflicted one still works and says why it has no shortcut.
         #expect(items[0].subtitle == MenuShortcut.note(for: .registrationFailed(osStatus: -9878)))

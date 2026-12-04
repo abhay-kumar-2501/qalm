@@ -178,7 +178,7 @@ enum ControlPart: String, CaseIterable, Sendable {
         guard isRunning else { return [] }
         var items: [NSMenuItem] = []
         if ControlPart.allCases.contains(where: isEnabled) {
-            let panel = ClosureMenuItem(title: "Controls…") { [weak self] in self?.showPanel(.nearMouse) }
+            let panel = ClosureMenuItem(title: "Controls") { [weak self] in self?.showPanel(.nearMouse) }
             panel.image = NSImage(systemSymbolName: "switch.2", accessibilityDescription: nil)
             MenuShortcut.decorate(panel, hotkey: "control.panel", registry: context.hotkeys)
             items.append(panel)
@@ -290,6 +290,7 @@ enum ControlPart: String, CaseIterable, Sendable {
     private func makePanelModel() -> ControlPanelModel {
         let model = ControlPanelModel(services: panelServices())
         model.onRequestClose = { [weak self] in self?.panelPresenter?.close() }
+        model.onRequestDismiss = { [weak self] in self?.panelPresenter?.dismiss() }
         model.onHandOff = { [weak self] text in
             guard let self else { return }
             self.panelPresenter?.close()
