@@ -290,6 +290,7 @@ enum ControlPart: String, CaseIterable, Sendable {
     private func makePanelModel() -> ControlPanelModel {
         let model = ControlPanelModel(services: panelServices())
         model.onRequestClose = { [weak self] in self?.panelPresenter?.close() }
+        model.onRequestDismiss = { [weak self] in self?.panelPresenter?.dismiss() }
         model.onHandOff = { [weak self] text in
             guard let self else { return }
             self.panelPresenter?.close()

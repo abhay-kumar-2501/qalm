@@ -76,5 +76,12 @@ struct V2NoticeView: View {
             .padding(14)
         }
         .frame(width: Self.size.width, height: Self.size.height)
+        // Esc closes the notice, like Use the new shortcuts (the v1 keys are kept only by the button).
+        .background {
+            Button("Close", action: done)
+                .keyboardShortcut(.cancelAction)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
     }
 }

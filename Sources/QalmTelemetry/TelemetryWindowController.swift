@@ -51,7 +51,7 @@ enum TelemetryFrame {
 
     private let context: AppContext
     private let makeModel: () -> TelemetryModel
-    private var panel: TelemetryPanel?
+    private(set) var panel: TelemetryPanel?
     private var model: TelemetryModel?
     private var observers: [any NSObjectProtocol] = []
     private var coveredTask: Task<Void, Never>?
@@ -93,7 +93,7 @@ enum TelemetryFrame {
             return
         }
         let model = makeModel()
-        model.close = { [weak self] in self?.hide() }
+        model.close = { [weak self] in self?.panel?.dismiss() }   // ✕, Close, Esc: fade and give focus back
         model.save = { [weak self] text, name in self?.save(text: text, suggestedName: name) }
         self.model = model
 
