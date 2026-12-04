@@ -9,6 +9,7 @@ import QalmCore
     let hub: FakeSensorHub
     let notices = RecordingNoticePresenter()
     let navigator = NoAppNavigation()
+    let permissions = HarnessPermissions()
     let context: AppContext
 
     /// `power`, `activities` and `verbs` default to a never-locked power fake, Core's bus and Core's
@@ -17,7 +18,7 @@ import QalmCore
          activities: (any ActivityPosting)? = nil, verbs: (any VerbRegistering)? = nil) {
         hub = FakeSensorHub(catalog: catalog)
         context = AppContext(hotkeys: HarnessHotkeys(), settings: settings, secrets: HarnessSecrets(),
-                             permissions: HarnessPermissions(), commandBar: HarnessCommandBar(),
+                             permissions: permissions, commandBar: HarnessCommandBar(),
                              confirm: HarnessConfirm(), keystrokes: HarnessKeystrokes(),
                              pasteboardGuard: PasteboardGuard(), fileSearch: HarnessFileSearch(),
                              power: power ?? HarnessPower(), log: Log(), navigator: navigator, sensors: hub,
@@ -43,13 +44,19 @@ private struct HarnessSecrets: SecretStoring {
     func delete(account: String) throws {}
 }
 
-@MainActor private final class HarnessPermissions: PermissionChecking {
+/// Records requests and Settings openings; `send` plays a status change to observers.
+@MainActor final class HarnessPermissions: PermissionChecking {
+    private(set) var requests: [Permission] = []
+    private(set) var settingsOpened: [Permission] = []
+    private var handlers: [@MainActor (Permission, PermissionStatus) -> Void] = []
     func status(_ permission: Permission) -> PermissionStatus { .granted }
-    func request(_ permission: Permission) {}
-    func openSystemSettings(for permission: Permission) {}
+    func request(_ permission: Permission) { requests.append(permission) }
+    func openSystemSettings(for permission: Permission) { settingsOpened.append(permission) }
     func observe(_ onChange: @escaping @MainActor (Permission, PermissionStatus) -> Void) -> ObservationToken {
-        ObservationToken {}
+        handlers.append(onChange)
+        return ObservationToken {}
     }
+    func send(_ permission: Permission, _ status: PermissionStatus) { handlers.forEach { $0(permission, status) } }
 }
 
 @MainActor private final class HarnessCommandBar: CommandBarHosting {

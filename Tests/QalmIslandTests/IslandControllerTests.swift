@@ -64,7 +64,9 @@ import Testing
         #expect(frame.contains(shape))
         // B6: inside the menu bar band only the notch and its ears; wider only below the band.
         let neck = try #require(surface.display.geometry.shape(for: state.mode).neck)
-        #expect(neck.width == notch.width + 2 * IslandConstants.openTopRadius)   // opened from the bare notch
+        // Opened from the bare notch: its ear only on the measured right; none on the unknown left.
+        #expect(neck.width == notch.width + IslandConstants.openTopRadius)
+        #expect(neck.minX == notch.minX - shape.minX)                           // shape coordinates
         #expect(neck.height == 33)
         let visible = surface.display.geometry.visibleRects(for: state.mode)
         let band = surface.display.geometry.band

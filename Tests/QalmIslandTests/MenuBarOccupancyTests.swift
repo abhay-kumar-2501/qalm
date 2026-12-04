@@ -49,10 +49,10 @@ import Testing
         #expect(MenuBarOccupancy.leftSpan(notch: notch, lastMenuTitleMaxX: nil) == nil)
     }
 
-    @Test func freeRoomIsTheSpanMinusTheMarginAndUnknownCountsAs44() {
+    @Test func freeRoomIsTheSpanMinusTheMarginAndUnknownIsNone() {
         #expect(IslandConstants.occupancyMargin == 12)
         #expect(IslandPlanner.available(200) == 188)
-        #expect(IslandPlanner.available(nil) == 32)
+        #expect(IslandPlanner.available(nil) == 0)
         #expect(IslandPlanner.available(5) == 0)
     }
 
