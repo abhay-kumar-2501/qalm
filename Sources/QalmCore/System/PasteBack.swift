@@ -178,6 +178,8 @@ public struct PasteboardSnapshot: Sendable, Equatable {
         case keystrokeFailed
         /// Not pasted: something else was copied before ⌘V could be posted.
         case clipboardChanged
+        /// Copied, not pasted: a secure field (password box) is focused, so qalm posts no keys.
+        case secureField
 
         public var didPaste: Bool { self == .pasted }
     }
@@ -191,6 +193,8 @@ public struct PasteboardSnapshot: Sendable, Equatable {
     /// Why the user's earlier clipboard is not put back.
     enum NoRestore: Equatable { case tooLarge, filePromise, unsupported, isPrivate, remoteTarget }
 
+    /// Said when ⌘V was not sent because a secure field is focused.
+    public static let secureFieldTitle = "Copied — paste it yourself (secure field)"
     public static let frontmostTimeout: Duration = .milliseconds(500)
     public static let keyWindowTimeout: Duration = .milliseconds(50)
     /// Long enough for a slow app to read the pasteboard after ⌘V.
@@ -307,6 +311,11 @@ public struct PasteboardSnapshot: Sendable, Equatable {
                    message: "\(what) is on the clipboard. Press ⌘V to paste it. To paste for you, qalm needs Accessibility.",
                    offersSettings: true)
             return .needsAccessibility
+        } catch KeystrokeError.secureInputActive {
+            // The text stays on the clipboard: nothing is restored over it.
+            notify(title: Self.secureFieldTitle, message: "\(what) is on the clipboard. A password field is in use, so qalm cannot paste into it.",
+                   offersSettings: false)
+            return .secureField
         } catch {
             notify(title: "Copied, not pasted", message: "\(what) is on the clipboard. Press ⌘V to paste it.",
                    offersSettings: false)

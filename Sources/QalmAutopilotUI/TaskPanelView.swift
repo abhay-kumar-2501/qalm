@@ -12,7 +12,7 @@ struct TaskPanelView: View {
 
     var body: some View {
         let sections = model.sections
-        NativePanel(title: "Autopilot", badge: badge(sections), captions: sections.captions,
+        NativePanel(title: "Background tasks", badge: badge(sections), captions: sections.captions,
                     footer: PanelFooter(context: "Local log · 30 days", keyHints: hints)) {
             HStack(spacing: 0) {
                 TaskList(model: model, sections: sections)

@@ -53,7 +53,7 @@ import Testing
         let result = await run("move all screenshots on my Desktop into folders")
         #expect(result.items.count == 1)
         let item = result.items[0]
-        #expect(item.title == "Run with Autopilot: move all screenshots on my Desktop into folders")
+        #expect(item.title == "Run as a background task: move all screenshots on my Desktop into folders")
         #expect(item.score == 0.55 && !item.isFallback && item.id == "autopilot.run:run")
         #expect(result.runs == ["move all screenshots on my Desktop into folders"])
     }
@@ -65,7 +65,7 @@ import Testing
 
     @Test func theDoPrefixRunsTheTextAfterIt() async {
         let result = await run("do clean up my downloads")
-        #expect(result.runs == ["clean up my downloads"] && result.items.first?.title == "Run with Autopilot: clean up my downloads")
+        #expect(result.runs == ["clean up my downloads"] && result.items.first?.title == "Run as a background task: clean up my downloads")
     }
 
     @Test func rankingPutsRealMatchesFirstAndTheAskFallbackLast() {
@@ -309,8 +309,8 @@ import Testing
         let (surfaces, activities, _) = make()
         let id = TaskID()
         surfaces.didSubmit(id)
-        surfaces.sync([Snap.task(.done(.failed), id: id, summary: "Autopilot is off. Switch it on in Settings > Autopilot.")])
-        #expect(activities.activity("autopilot.done")?.rows.first?.value.contains("Autopilot is off") == true)
+        surfaces.sync([Snap.task(.done(.failed), id: id, summary: "Background tasks are off. Switch them on in Settings > Background tasks.")])
+        #expect(activities.activity("autopilot.done")?.rows.first?.value.contains("Background tasks are off") == true)
         // An old finished task that appears in a list is not announced.
         let (other, otherActivities, _) = make()
         other.sync([Snap.task(.done(.succeeded))])

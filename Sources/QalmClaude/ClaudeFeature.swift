@@ -121,7 +121,7 @@ import SwiftUI
     }
 
     public func makeSettingsView() -> AnyView? {
-        AnyView(ClaudeSettingsView(settings: context.settings, permissions: context.permissions))
+        AnyView(ClaudeSettingsView(settings: context.settings, permissions: context.permissions, hotkeys: context.hotkeys))
     }
 
     public func menuItems() -> [NSMenuItem] {
@@ -393,13 +393,22 @@ import SwiftUI
 struct ClaudeSettingsView: View {
     let settings: any SettingsStoring
     let permissions: any PermissionChecking
+    let hotkeys: any HotkeyRegistering
+
+    /// The one-key explanation, with the shortcut the user really has (nothing hard-coded).
+    /// `shortcut` is nil when the key is cleared or cannot be used: then the command bar is the way in.
+    static func introText(shortcut: String?) -> String {
+        let how = shortcut.map { "press \($0)" } ?? "open the command bar and type \u{201C}claude\u{201D}"
+        return "One key does both: \(how) with text selected for the selection actions, or with nothing selected for chat. In apps that do not expose their selection, chat opens with a \"Use selected text\" chip."
+    }
 
     /// What leaves the Mac, as the settings pane lists it (and the shell's "What leaves the Mac").
     static let whatLeavesTheMac = "Sent to Anthropic only when you act: your messages, the selected text for a selection action, a screenshot when you tick its box, tool results. When you ask about this Mac, a snapshot of its sensor readings (battery, temperatures, CPU, memory, storage, display, network and similar) goes with that answer; serial numbers, the Wi-Fi name and addresses never do. Clipboard text, Shortcuts, notes and opening apps or scripts ask first."
 
+    /// Two notes, no `Form` of their own: the shell's Claude pane (a grouped `Form`) hosts them in a section.
     var body: some View {
-        Form {
-            Text("One key does both: press ⌃⌥A with text selected for the selection actions, or with nothing selected for chat. In apps that do not expose their selection, chat opens with a \"Use selected text\" chip.")
+        Group {
+            Text(Self.introText(shortcut: OnboardingText.shortcut(ClaudeFeature.invokeHotkey, in: hotkeys)))
                 .font(.caption).foregroundStyle(.secondary)
             Text(Self.whatLeavesTheMac)
                 .font(.caption).foregroundStyle(.secondary)

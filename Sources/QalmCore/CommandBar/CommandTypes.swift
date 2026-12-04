@@ -3,9 +3,13 @@ import AppKit
 public struct CommandQuery: Sendable, Equatable {
     public let text: String
     public let sequence: UInt64              // increases with every keystroke
-    public init(text: String, sequence: UInt64) {
+    /// A one-time lookup (a frecency suggestion being re-run): the provider yields its snapshot
+    /// and finishes, instead of staying open for later changes, so "no match" can be seen.
+    public let once: Bool
+    public init(text: String, sequence: UInt64, once: Bool = false) {
         self.text = text
         self.sequence = sequence
+        self.once = once
     }
 }
 

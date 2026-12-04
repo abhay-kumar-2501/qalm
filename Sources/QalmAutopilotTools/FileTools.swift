@@ -30,7 +30,7 @@ private func isAllowedRoot(_ url: URL, scope: AutopilotScope) -> Bool {
 func codeRunningDestination(_ url: URL, keeping source: URL? = nil, allowWeb: Bool = false, isFolder: Bool = false) -> String? {
     func isBundle(_ name: String) -> Bool { OpenFileClassifier.bundleExtensions.contains(OpenFileClassifier.normalizedExtension(name)) }
     let components = url.standardizedFileURL.pathComponents
-    if components.dropLast().contains(where: isBundle) { return "Autopilot doesn't put files inside an app or script bundle." }
+    if components.dropLast().contains(where: isBundle) { return "A background task doesn't put files inside an app or script bundle." }
     let name = url.lastPathComponent
     var sourceIsFolder: ObjCBool = false
     let folder = isFolder || (source.map { FileManager.default.fileExists(atPath: $0.path, isDirectory: &sourceIsFolder) } == true
@@ -47,8 +47,8 @@ func codeRunningDestination(_ url: URL, keeping source: URL? = nil, allowWeb: Bo
            || !name.unicodeScalars.contains(where: OpenFileClassifier.isBidiControl) {
         return nil
     }
-    return source == nil ? "Autopilot doesn't create files that can run code. Save it as .txt instead."
-        : "Autopilot doesn't give files a name that can run code."
+    return source == nil ? "A background task doesn't create files that can run code. Save it as .txt instead."
+        : "A background task doesn't give files a name that can run code."
 }
 
 private func isoString(_ date: Date?) -> JSON {

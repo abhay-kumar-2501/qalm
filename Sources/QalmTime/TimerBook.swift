@@ -62,6 +62,9 @@ struct FinishedTimer: Equatable, Sendable {
     var name: String?
     var total: Double
     var finishedWhileClosed: Bool
+    /// When the timer ended, if it was noticed more than `TimeController.lateAfter` seconds late
+    /// (the Mac was asleep). Then the messages say when it finished instead of "Time is up".
+    var lateEnd: Date?
 }
 
 /// All timer state, as a pure value: up to five countdowns, one stopwatch, one Pomodoro.

@@ -65,7 +65,7 @@ public struct RateLimiter: Sendable, Equatable {
             }
         }
         if fileOps > 0, taskFileOps + fileOps > fileOpsApproved + limits.fileOpsPerTask {
-            return .bulkPreview("This task would pass \(taskFileOps + fileOps) file operations; past \(limits.fileOpsPerTask) Autopilot shows them to you again.")
+            return .bulkPreview("This task would pass \(taskFileOps + fileOps) file operations; past \(limits.fileOpsPerTask) a background task shows them to you again.")
         }
         return .ok
     }

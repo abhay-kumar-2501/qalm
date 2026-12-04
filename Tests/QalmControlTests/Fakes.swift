@@ -318,6 +318,7 @@ struct FakeSecrets: SecretStoring {
     var onClosed: (@MainActor () -> Void)?
     private(set) var shows: [ControlPanelPlacement] = []
     private(set) var closeCount = 0
+    private(set) var dismissCount = 0
     private(set) var tearDownCount = 0
 
     func show(_ placement: ControlPanelPlacement) {
@@ -330,6 +331,11 @@ struct FakeSecrets: SecretStoring {
         isVisible = false
         closeCount += 1
         onClosed?()
+    }
+
+    func dismiss() {
+        dismissCount += 1
+        close()
     }
 
     func tearDown() {

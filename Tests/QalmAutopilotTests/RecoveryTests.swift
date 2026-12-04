@@ -120,10 +120,14 @@ private final class Maker: AutopilotTool {
         await h.until("handoff") { h.state(id) == .awaitingUser(.handover) }
         #expect(h.snapshot(id)?.pending?.requestKind == .handoff(kind: "signIn"))   // the hand-off table (PRD 8.6)
         #expect(open.runs == 1)
+        let noticeID = "autopilot.needsYou.\(id.rawValue)"
+        #expect(h.notices.shown.contains { $0.id == noticeID })
+        #expect(!h.notices.dismissed.contains(noticeID))
         h.engine.answer(.choice("Continue"), for: id)
         await h.until("done") { h.state(id) == .done(.succeeded) }
         #expect(open.runs == 1)
         #expect(resultText(toolResults(h.model.stepRequests[1])[0]).contains("did this part themselves"))
+        #expect(h.notices.dismissed.contains(noticeID), "the needs-you notice goes away once the user answers")
     }
 
     @Test func reachingTheReplanLimitIsToldToTheActor() async {
@@ -149,7 +153,7 @@ private final class Maker: AutopilotTool {
         #expect(FailureClassifier.classify(toolError: "The app timed out") == .transient)
         #expect(FailureClassifier.classify(toolError: "Node 4 is not in the latest snapshot. Take a new ax_snapshot.") == .groundingMiss)
         #expect(FailureClassifier.classify(toolError: "There is no pressable element at that point.") == .groundingMiss)
-        #expect(FailureClassifier.classify(toolError: "Refused: outside the folders Autopilot may use") == .policyBlock)
+        #expect(FailureClassifier.classify(toolError: "Refused: outside the folders a background task may use") == .policyBlock)
         #expect(FailureClassifier.classify(toolError: "Sign in to continue") == .environmentBlock)
         #expect(FailureClassifier.classify(toolError: "INVALID_INPUT: name is required") == nil)
         #expect(FailureClassifier.isTransient(.api(status: 503, type: nil, message: "")))
@@ -230,7 +234,7 @@ private final class Maker: AutopilotTool {
         }), tools: [list])
         let id = await h.startApproved()
         await h.until("asks") { h.state(id) == .awaitingUser(.budget) }
-        #expect(h.snapshot(id)?.pending?.prompt == "Autopilot has not finished a step yet. Continue?")
+        #expect(h.snapshot(id)?.pending?.prompt == "A background task has not finished a step yet. Continue?")
         #expect(stalls(h, id) == ["burnWithoutProgress"])
         h.engine.answer(.choice("Stop"), for: id)
         await h.until("partial") { h.state(id) == .done(.partial) }

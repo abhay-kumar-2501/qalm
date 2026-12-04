@@ -70,7 +70,7 @@ struct TelemetryRootView: View {
             if TelemetryColumns.inspectorOverlays(windowWidth: windowWidth) { model.inspectorVisible = false }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Telemetry dashboard")
+        .accessibilityLabel("Mac Stats")
     }
 
     /// ⌘W closes the dashboard.
@@ -95,7 +95,7 @@ struct TelemetryRootView: View {
             Color.clear.frame(width: leadingInset, height: 1)
             Text(KitText.sentenceCase(model.page.title)).font(.headline).lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
-            Text("Telemetry").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+            Text("Mac Stats").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             let badge = PanelBadge.system(model.systemState)
             StatusBadge(badge.text, state: badge.state)
             Spacer(minLength: 8)
@@ -127,8 +127,8 @@ struct TelemetryRootView: View {
             Button { model.close() } label: {
                 Image(systemName: "xmark")
             }
-            .help("Close telemetry (⌘W)")
-            .accessibilityLabel("Close telemetry")
+            .help("Close Mac Stats (⌘W)")
+            .accessibilityLabel("Close Mac Stats")
         }
         .controlSize(.small)
         .padding(.horizontal, NativeMetrics.padding)

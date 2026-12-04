@@ -19,6 +19,7 @@ import SwiftUI
     static let linkIconsCaption = "Fetches the page title and icon from the site when you look at a copied link."
     /// "Pause Clipboard History": nothing is recorded until resumed. Kept across launches, and
     /// shown in the menu and the panel, so a pause is never forgotten silently.
+    static let unreadableIndexMessage = "Clipboard history couldn't be read; older items were set aside."
     static let pausedKey = SettingKey<Bool>("clipboard.paused", default: false)
 
     private let context: AppContext
@@ -59,6 +60,10 @@ import SwiftUI
         let store = ClipboardStore(directory: storeDirectory, limits: limits, log: context.log,
                                    indexWriteDelay: Self.indexWriteDelay)
         store.load()
+        if store.indexWasUnreadable {
+            context.notices.show(Notice(id: "clipboard.indexUnreadable", title: "Clipboard history",
+                                        message: Self.unreadableIndexMessage, symbol: "exclamationmark.triangle"))
+        }
         let settings = context.settings
         let monitor = ClipboardMonitor(
             pasteboard: pasteboard, store: store, pasteboardGuard: context.pasteboardGuard,
@@ -77,6 +82,7 @@ import SwiftUI
         controller.isPaused = { settings.get(Self.pausedKey) }
         controller.setPaused = { [weak self] paused in self?.setPaused(paused) }
         monitor.setPaused(settings.get(Self.pausedKey))
+        monitor.onTooLarge = { [weak controller] in controller?.noteTooLarge() }
         let provider = ClipboardCommandProvider(
             open: { [weak controller, weak monitor, weak store] target in
                 monitor?.tick()
@@ -116,7 +122,7 @@ import SwiftUI
 
     public func menuItems() -> [NSMenuItem] {
         guard store != nil else { return [] }
-        let open = ActionMenuItem(title: "Clipboard History…") { [weak self] in
+        let open = ActionMenuItem(title: "Clipboard History") { [weak self] in
             self?.monitor?.tick()
             self?.store?.pruneExpired()
             self?.controller?.show()

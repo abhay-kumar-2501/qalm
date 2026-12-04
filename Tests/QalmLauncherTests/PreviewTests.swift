@@ -76,7 +76,7 @@ struct PreviewBuilderTests {
             reads += 1
             return ["test.running"]
         })
-        let items = await collect(provider, "run").first ?? []
+        let items = await firstSnapshot(provider, "run")
         #expect(reads == 1)   // once per query, not per row
         #expect(items.first { $0.title == "Runner" }?.accessory == .text("Running"))
         #expect(items.first { $0.title == "Runway" }?.accessory == nil)
@@ -85,7 +85,7 @@ struct PreviewBuilderTests {
             #expect(url.pathExtension == "app")
         }
         #expect(items.first?.secondaryInfo.first?.symbol == "folder")
-        _ = await collect(provider, "zzzz")
+        #expect(await firstSnapshot(provider, "zzzz").isEmpty)
         #expect(reads == 1)   // no matches, no read
     }
 

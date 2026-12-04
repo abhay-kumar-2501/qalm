@@ -63,7 +63,7 @@ struct V2NoticeView: View {
             }
             Divider()
             HStack(alignment: .center, spacing: 12) {
-                Text("Keep my v1 shortcuts puts every v1 key back. ⌃⌥D then stays First Third, so the telemetry dashboard has no shortcut; open it from the menu bar or the command bar.")
+                Text("Keep my v1 shortcuts puts every v1 key back. ⌃⌥D then stays First Third, so the Mac Stats dashboard has no shortcut; open it from the menu bar or the command bar.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -76,5 +76,12 @@ struct V2NoticeView: View {
             .padding(14)
         }
         .frame(width: Self.size.width, height: Self.size.height)
+        // Esc closes the notice, like Use the new shortcuts (the v1 keys are kept only by the button).
+        .background {
+            Button("Close", action: done)
+                .keyboardShortcut(.cancelAction)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
     }
 }

@@ -79,6 +79,8 @@ import SwiftUI
     @ObservationIgnored let services: ControlPanelServices
     /// Asks the owner to close the panel (Esc, a system action that needs the user's app).
     @ObservationIgnored var onRequestClose: (@MainActor () -> Void)?
+    /// The user pressed Esc: the owner closes the panel the way a user does (fade, focus back).
+    @ObservationIgnored var onRequestDismiss: (@MainActor () -> Void)?
     /// Close and open the command bar with this text.
     @ObservationIgnored var onHandOff: (@MainActor (String) -> Void)?
     @ObservationIgnored private var hubToken: ObservationToken?
@@ -365,7 +367,7 @@ import SwiftUI
         case .move(let delta): moveFocus(delta)
         case .adjust(let steps): adjust(steps)
         case .activate: return activate()
-        case .close: onRequestClose?()
+        case .close: (onRequestDismiss ?? onRequestClose)?()
         case .handOff(let text): onHandOff?(text)
         }
         return nil

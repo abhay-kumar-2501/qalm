@@ -31,6 +31,10 @@ import QalmCore
     private let pipeline: any CapturePipeline
     private let log: Log
 
+    /// Called (on the main actor) when a copy is skipped because it is too large to keep. The panel
+    /// turns the first one into a one-time note.
+    var onTooLarge: (@MainActor () -> Void)?
+
     private var timer: Timer?
     private var powerToken: ObservationToken?
     private var activationToken: ObservationToken?
@@ -169,6 +173,10 @@ import QalmCore
         let app = currentApp
         if ClipboardFilter.isExcluded(bundleID: app?.bundleID, excluded: excludedBundleIDs()) { return }
         guard let raw = readRaw(types: types) else { return }
+        if case .tooLarge = raw {
+            onTooLarge?()
+            return
+        }
         let store = store
         pipeline.submit(raw) { prepared in
             store.add(prepared, source: app)
@@ -185,7 +193,13 @@ import QalmCore
             let urls = pasteboard.fileURLs()
             if !urls.isEmpty { return .content(Self.filesContent(urls)) }
         }
-        let text = readText(types: types)
+        var tooLarge = false
+        var text: CapturedContent?
+        switch readText(types: types) {
+        case .content(let content): text = content
+        case .tooLarge: tooLarge = true
+        case .none: break
+        }
         let imageType = ClipboardExtras.imageType(in: types)
         var extras = readFormatExtras(types: types)
         let html = extras.first { $0.type == ClipboardExtras.html }?.data
@@ -200,14 +214,19 @@ import QalmCore
         if let text, text.kind == .text, text.data.count <= Self.remainingBudget(extras) {
             extras.append(PasteboardRepresentation(type: PasteboardTypes.string, data: text.data))
         }
-        if imageType == PasteboardTypes.png, let png = pasteboard.data(for: PasteboardTypes.png),
-           png.count <= ClipboardLimits.maxImageBytes {
-            return .png(png, extras: extras)
+        if let imageType, let data = pasteboard.data(for: imageType), !data.isEmpty {
+            // Over the hard ceiling nothing is decoded or kept; anything smaller is shrunk to fit
+            // off the main actor (`RawCapture.prepare`).
+            if data.count > ClipboardLimits.maxImageInputBytes {
+                tooLarge = true
+            } else if imageType == PasteboardTypes.png {
+                return .png(data, extras: extras)
+            } else {
+                return .tiff(data, fallback: text, extras: extras)
+            }
         }
-        if let tiff = pasteboard.data(for: PasteboardTypes.tiff), tiff.count <= ClipboardLimits.maxImageBytes * 4 {
-            return .tiff(tiff, fallback: text, extras: extras)
-        }
-        return text.map(RawCapture.content)
+        if let text { return .content(text) }
+        return tooLarge ? .tooLarge : nil
     }
 
     /// HTML, flat RTFD and web archive, in pasteboard order, within the per-item budget. Only
@@ -231,24 +250,42 @@ import QalmCore
         ClipboardLimits.maxExtraBytes - extras.reduce(0) { $0 + $1.data.count }
     }
 
-    /// Text-only part of `readRaw`: rich text, then plain string.
-    private func readText(types: [String]) -> CapturedContent? {
+    /// What `readText` found.
+    private enum TextRead {
+        case content(CapturedContent)
+        /// Text is there but over the size limit; nothing was turned into a String.
+        case tooLarge
+        case none
+    }
+
+    /// Text-only part of `readRaw`: rich text, then plain string. Sizes are checked on the raw
+    /// bytes first, so a huge copy never becomes a String or an attributed string on the main actor.
+    private func readText(types: [String]) -> TextRead {
         if types.contains(PasteboardTypes.rtf), let rtf = pasteboard.data(for: PasteboardTypes.rtf) {
-            guard rtf.count <= ClipboardLimits.maxTextBytes else { return nil }   // before any parse on main
-            let plain = pasteboard.string() ?? Self.plainText(fromRTF: rtf) ?? ""
-            if rtf.count <= ClipboardLimits.maxTextBytes, plain.utf8.count <= ClipboardLimits.maxTextBytes,
-               !plain.allSatisfy(\.isWhitespace) {
-                return CapturedContent(kind: .richText, data: rtf, plain: plain,
-                                       preview: plain.clipboardPreview, detail: nil)
+            guard rtf.count <= ClipboardLimits.maxTextBytes else { return .tooLarge }
+            let plainData = pasteboard.data(for: PasteboardTypes.string)
+            if let plainData, plainData.count > ClipboardLimits.maxTextBytes { return .tooLarge }
+            let plain = plainData.map { String(decoding: $0, as: UTF8.self) } ?? pasteboard.string()
+                ?? Self.plainText(fromRTF: rtf) ?? ""
+            if plain.utf8.count <= ClipboardLimits.maxTextBytes, !plain.allSatisfy(\.isWhitespace) {
+                return .content(CapturedContent(kind: .richText, data: rtf, plain: plain,
+                                                preview: plain.clipboardPreview, detail: nil))
             }
-            return nil
+            return plain.utf8.count > ClipboardLimits.maxTextBytes ? .tooLarge : .none
+        }
+        if let data = pasteboard.data(for: PasteboardTypes.string) {
+            guard data.count <= ClipboardLimits.maxTextBytes else { return .tooLarge }
+            let text = String(decoding: data, as: UTF8.self)
+            guard !text.allSatisfy(\.isWhitespace) else { return .none }
+            return .content(CapturedContent(kind: .text, data: data, plain: nil, preview: text.clipboardPreview, detail: nil))
         }
         if let text = pasteboard.string() {
             let data = Data(text.utf8)
-            guard data.count <= ClipboardLimits.maxTextBytes, !text.allSatisfy(\.isWhitespace) else { return nil }
-            return CapturedContent(kind: .text, data: data, plain: nil, preview: text.clipboardPreview, detail: nil)
+            guard data.count <= ClipboardLimits.maxTextBytes else { return .tooLarge }
+            guard !text.allSatisfy(\.isWhitespace) else { return .none }
+            return .content(CapturedContent(kind: .text, data: data, plain: nil, preview: text.clipboardPreview, detail: nil))
         }
-        return nil
+        return .none
     }
 
     private static func filesContent(_ urls: [URL]) -> CapturedContent {
@@ -269,10 +306,11 @@ enum ClipboardExtras {
     /// Formatting other apps read back. Not PDF (large, and not text the secret scan can read).
     static let formatTypes: [String] = [html, "com.apple.flat-rtfd", "com.apple.webarchive"]
 
-    /// At most one image: PNG, else TIFF.
+    /// At most one image: PNG, else TIFF, JPEG or HEIC (photos and files copied from Photos or
+    /// Preview). Everything but PNG is converted to PNG when the item is stored.
     static func imageType(in types: [String]) -> String? {
-        if types.contains(PasteboardTypes.png) { return PasteboardTypes.png }
-        return types.contains(PasteboardTypes.tiff) ? PasteboardTypes.tiff : nil
+        [PasteboardTypes.png, PasteboardTypes.tiff, PasteboardTypes.jpeg, PasteboardTypes.heic]
+            .first { types.contains($0) }
     }
 
     /// True when plain text next to an image is only that image's URL or alt text (a browser's

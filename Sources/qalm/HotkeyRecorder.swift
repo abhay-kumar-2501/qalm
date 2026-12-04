@@ -21,7 +21,9 @@ struct HotkeyRecorder: NSViewRepresentable {
     }
 }
 
-final class RecorderButton: NSButton {
+final class RecorderButton: NSButton, EscapeConsuming {
+    /// While listening, Esc cancels the recording instead of closing the window.
+    var isConsumingEscape: Bool { recording }
     var combo: KeyCombo?
     var onCapture: (KeyCombo) -> Void = { _ in }
     var onClear: () -> Void = {}

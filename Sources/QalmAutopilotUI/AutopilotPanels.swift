@@ -30,7 +30,7 @@ import SwiftUI
             panel = FloatingPanel(size: NSSize(width: 820, height: 560), resizable: true)
             panel.closesOnResignKey = false
             panel.minSize = NSSize(width: 640, height: 420)
-            panel.setContent(TaskPanelView(model: model, onExport: onExport, onClose: { [weak panel] in panel?.close() }))
+            panel.setContent(TaskPanelView(model: model, onExport: onExport, onClose: { [weak panel] in panel?.dismiss() }))
             taskPanel = panel
             panel.position(.centeredOnMouseScreen)
         }
@@ -38,7 +38,7 @@ import SwiftUI
     }
 
     func toggleTaskPanel(model: TaskPanelModel, onExport: @escaping (TaskID) -> Void) {
-        if taskPanelIsVisible, taskPanelIsKey { taskPanel?.close() } else { showTaskPanel(model: model, onExport: onExport) }
+        if taskPanelIsVisible, taskPanelIsKey { taskPanel?.dismiss() } else { showTaskPanel(model: model, onExport: onExport) }
     }
 
     // MARK: Quiet panels
@@ -161,7 +161,7 @@ private struct RequestHost: View {
     let taskID: TaskID
 
     var body: some View {
-        NativePanel(title: "Autopilot", badge: PanelBadge("Needs you", state: .caution),
+        NativePanel(title: "Background tasks", badge: PanelBadge("Needs you", state: .caution),
                     footer: PanelFooter(context: "The task waits for you")) {
             ScrollView {
                 if let task = model.tasks.first(where: { $0.id == taskID }), let request = task.pending {
@@ -179,7 +179,7 @@ private struct FirstRunView: View {
     let onCancel: () -> Void
 
     var body: some View {
-        NativePanel(title: "Autopilot", badge: PanelBadge("First run", state: .normal),
+        NativePanel(title: "Background tasks", badge: PanelBadge("First run", state: .normal),
                     footer: PanelFooter(context: "You can change this in Settings")) {
             VStack(alignment: .leading, spacing: NativeMetrics.padding) {
                 Text(AutopilotDisclosure.title).font(.headline)

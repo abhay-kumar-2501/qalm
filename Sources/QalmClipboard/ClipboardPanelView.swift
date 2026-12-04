@@ -274,6 +274,7 @@ struct ClipboardPanelView: View {
             }
             chips
             pauseButton
+            PanelCloseButton()   // like Esc: fade out, focus back to the user's app
         }
         .padding(.horizontal, 16)
         .frame(height: Self.searchHeight)

@@ -143,6 +143,16 @@ private let co: ModifierSet = [.control, .option]
         #expect(StatusMenuGroup.allCases.map(\.title) == ["Open", "Tools", "System"])
     }
 
+    /// Items that open a panel have no "…" (it means more input follows). The shell finds
+    /// these by title, so a stray ellipsis would also lose the shortcut next to the item.
+    @Test func panelOpenersHaveNoEllipsis() {
+        for title in StatusMenuLayout.hotkeyByTitle.keys {
+            #expect(!title.contains("…"), "\(title)")
+        }
+        #expect(StatusMenuLayout.hotkeyByTitle["Clipboard History"] == "clipboard.history")
+        #expect(StatusMenuLayout.hotkeyByTitle["Spec Card"] == "telemetry.specCard")
+    }
+
     // MARK: Cheat sheet
 
     @Test func unboundFeaturesSayHowToOpenThem() {

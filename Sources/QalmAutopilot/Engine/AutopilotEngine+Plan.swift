@@ -165,7 +165,7 @@ extension AutopilotEngine {
             if counts {
                 rejections += 1
                 if rejections > Self.maxPlanRejections {
-                    return .failed("Autopilot could not make a valid plan: \(rejection)")
+                    return .failed("A background task could not make a valid plan: \(rejection)")
                 }
             }
             messages.append(["role": "user", "content": .string("The engine rejected this plan: \(rejection)\nSend a corrected plan.")])
@@ -211,7 +211,7 @@ extension AutopilotEngine {
                 var details = widening
                 if r.taint.isTainted { details.append("This task has read content from: \(r.taint.sources.joined(separator: ", ")).") }
                 details.append("No grant covers a change of plan.")
-                let request = AutopilotPendingRequest(reason: .outOfScope, prompt: "Autopilot wants to change the plan and needs more access.",
+                let request = AutopilotPendingRequest(reason: .outOfScope, prompt: "A background task wants to change the plan and needs more access.",
                                                       details: details, choices: ["Allow", "Keep the plan"],
                                                       tainted: r.taint.isTainted || taintedValue,
                                                       flaggedProvenance: pins.filter(\.tainted).map(\.text), requestKind: .widening)
