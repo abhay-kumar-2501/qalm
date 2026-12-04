@@ -151,8 +151,10 @@ import Testing
     }
 
     @Test func nonLatinLettersNeverEnterTheTable() throws {
-        let table = try #require(KeyboardLayout.makeTable(
-            plain: { $0 == 9 ? "м" : ($0 == 8 ? "c" : nil) }, command: { $0 == 9 ? "м" : ($0 == 8 ? "c" : nil) }))
+        let keys: [UInt32: String] = [9: "м", 8: "c"]   // Cyrillic on key 9, Latin on key 8
+        let lookup: (UInt32) -> String? = { keys[$0] }
+        let made = KeyboardLayout.makeTable(plain: lookup, command: lookup)
+        let table = try #require(made)
         #expect(table.plain == [8: "c"])
         #expect(table.command == [8: "c"])
     }
