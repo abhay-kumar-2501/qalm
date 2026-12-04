@@ -17,13 +17,15 @@ import Testing
     let catalog: ScriptCatalog
     let controller: ScriptsController
 
-    init() throws {
+    init(using custom: (any ScriptProcessRunning)? = nil, inlineRevealDelay: Duration = .milliseconds(600),
+         islandIsListening: Bool = true) throws {
         dir = try makeTempDirectory()
         let dir = dir
         catalog = ScriptCatalog(folders: { [dir] })
-        controller = ScriptsController(catalog: catalog, runner: runner, settings: settings, confirm: confirm,
+        controller = ScriptsController(catalog: catalog, runner: custom ?? runner, settings: settings, confirm: confirm,
                                        activities: activities, presenter: presenter, pasteboardGuard: pasteboardGuard,
-                                       pasteboardName: pasteboardName, environment: ["PATH": "/usr/bin:/bin"])
+                                       pasteboardName: pasteboardName, environment: ["PATH": "/usr/bin:/bin"],
+                                       inlineRevealDelay: inlineRevealDelay, islandIsListening: { islandIsListening })
     }
 
     func cleanUp() {
@@ -260,6 +262,96 @@ import Testing
         #expect(activity.readout == .text("exit 0"))
     }
 
+    @Test func aSlowInlineScriptShowsRunningOnTheIslandWithStop() async throws {
+        let rig = try ScriptRig(using: BlockingScriptRunner(), inlineRevealDelay: .milliseconds(20))
+        defer { rig.cleanUp() }
+        let url = try writeScript("#!/bin/sh\n# @qalm.mode inline\nsleep 30\n", named: "slow.sh", in: rig.dir)
+        try rig.trust(url)
+        let entry = try rig.entry("slow")
+        let run = Task { @MainActor in await rig.controller.runFromUser(entry, arguments: []) }
+        let runningID = ScriptsController.runningActivityID(entry)
+        for _ in 0..<2000 where !rig.activities.posted.contains(where: { $0.id == runningID }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let running = try #require(rig.activities.posted.first { $0.id == runningID })
+        #expect(running.lifetime == .ongoing)
+        #expect(running.actions.map(\.title) == ["Stop", "Show output"])
+        #expect(rig.presenter.shown.isEmpty)                  // no panel takes focus
+        // The command bar row of the running script stops it too.
+        let row = try #require(await collect(ScriptsProvider(controller: rig.controller), "slow").first?.first)
+        #expect(row.subtitle == "Running… · Return stops it")
+        running.actions[0].run()                              // Stop on the Island
+        let result = try #require(await run.value)
+        #expect(result.stopped)
+        #expect(rig.activities.ended.contains(runningID))
+        #expect(rig.controller.inlineResults[url.path] == "stopped")
+    }
+
+    @Test func withTheIslandOffTheSlowScriptPanelDoesNotTakeFocus() async throws {
+        let rig = try ScriptRig(using: BlockingScriptRunner(), inlineRevealDelay: .milliseconds(20), islandIsListening: false)
+        defer { rig.cleanUp() }
+        let url = try writeScript("#!/bin/sh\n# @qalm.mode inline\nsleep 30\n", named: "slow.sh", in: rig.dir)
+        try rig.trust(url)
+        let entry = try rig.entry("slow")
+        let run = Task { @MainActor in await rig.controller.runFromUser(entry, arguments: []) }
+        for _ in 0..<2000 where rig.presenter.shownInBackground.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let model = try #require(rig.presenter.shownInBackground.first)
+        #expect(rig.presenter.shown.isEmpty)
+        #expect(model.statusCaption == "Running…")
+        let row = try #require(await collect(ScriptsProvider(controller: rig.controller), "slow").first?.first)
+        _ = await row.action(command("slow"))                  // Return on the row stops it
+        #expect(model.isStopping)
+        let result = try #require(await run.value)
+        #expect(result.stopped)
+    }
+
+    @Test func aQuickInlineScriptNeverShowsThePanel() async throws {
+        let rig = try ScriptRig(inlineRevealDelay: .seconds(5))
+        defer { rig.cleanUp() }
+        let url = try writeScript("#!/bin/sh\n# @qalm.mode inline\necho hi\n", named: "quick.sh", in: rig.dir)
+        try rig.trust(url)
+        _ = await rig.controller.runFromUser(try rig.entry("quick"), arguments: [])
+        #expect(rig.presenter.shown.isEmpty)
+    }
+
+    @Test func closingThePanelKeepsTheScriptRunningAndReportsTheEnd() async throws {
+        let runner = BlockingScriptRunner()
+        let rig = try ScriptRig(using: runner)
+        defer { rig.cleanUp() }
+        let url = try writeScript("#!/bin/sh\n# @qalm.title Long\nsleep 30\n", named: "long.sh", in: rig.dir)
+        try rig.trust(url)
+        let entry = try rig.entry("Long")
+        let run = Task { @MainActor in await rig.controller.runFromUser(entry, arguments: []) }
+        await rig.presenter.waitForShown(1)
+        let model = try #require(rig.presenter.shown.first)
+        model.panelClosed = true                       // what closing the panel does
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(model.isRunning)                       // closing did not kill it
+        #expect(runner.cancelled == 0)
+        // The Island can still stop it.
+        let running = try #require(rig.activities.posted.first { $0.id == ScriptsController.runningActivityID(entry) })
+        #expect(running.actions.first?.title == "Stop")
+        runner.finish(output: "done\n")
+        let result = try #require(await run.value)
+        #expect(result.succeeded)
+        #expect(rig.activities.posted.last?.title == "Long")   // the end is still reported
+    }
+
+    @Test func stopAllEndsRunningOutputScripts() async throws {
+        let runner = BlockingScriptRunner()
+        let rig = try ScriptRig(using: runner)
+        defer { rig.cleanUp() }
+        let url = try writeScript("#!/bin/sh\nsleep 30\n", named: "hang.sh", in: rig.dir)
+        try rig.trust(url)
+        let entry = try rig.entry("hang")
+        let run = Task { @MainActor in await rig.controller.runFromUser(entry, arguments: []) }
+        await rig.presenter.waitForShown(1)
+        rig.controller.stopAll()
+        let result = try #require(await run.value)
+        #expect(result.stopped)
+        #expect(runner.cancelled == 1)
+    }
+
     @Test func stopAllClosesPanels() throws {
         let rig = try ScriptRig()
         defer { rig.cleanUp() }
@@ -371,5 +463,54 @@ import Testing
         try writeScript("#!/bin/sh\nexit 2\n", named: "bad.sh", in: rig.dir)
         rig.runner.result.exitCode = 2
         #expect(await rig.controller.runAsVerb(named: "bad", arguments: nil) == .failed("bad: exit 2"))
+    }
+}
+
+extension FakeOutputPresenter {
+    /// Returns once `count` panels were shown (or the test's time limit cancels the wait).
+    func waitForShown(_ count: Int) async {
+        for _ in 0..<2000 where shown.count < count && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+}
+
+/// A runner that never finishes on its own: it ends when its task is cancelled (as the real one
+/// does: that is Stop) or when the test calls `finish`.
+final class BlockingScriptRunner: ScriptProcessRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiter: CheckedContinuation<ScriptRunResult, Never>?
+    private var cancelledCount = 0
+    var cancelled: Int { lock.withLock { cancelledCount } }
+
+    private func result(stopped: Bool, output: String) -> ScriptRunResult {
+        ScriptRunResult(output: output, truncated: false, exitCode: stopped ? 15 : 0, signal: stopped ? 15 : nil,
+                        duration: 0.01, timedOut: false, stopped: stopped, launchError: nil)
+    }
+
+    func run(_ request: ScriptRunRequest) async -> ScriptRunResult {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<ScriptRunResult, Never>) in
+                let already = lock.withLock { () -> Bool in
+                    if Task.isCancelled { return true }
+                    waiter = c
+                    return false
+                }
+                if already { c.resume(returning: result(stopped: true, output: "")) }
+            }
+        } onCancel: {
+            let pending = lock.withLock { () -> CheckedContinuation<ScriptRunResult, Never>? in
+                cancelledCount += 1
+                defer { waiter = nil }
+                return waiter
+            }
+            pending?.resume(returning: result(stopped: true, output: ""))
+        }
+    }
+
+    func finish(output: String) {
+        let pending = lock.withLock { () -> CheckedContinuation<ScriptRunResult, Never>? in
+            defer { waiter = nil }
+            return waiter
+        }
+        pending?.resume(returning: result(stopped: false, output: output))
     }
 }

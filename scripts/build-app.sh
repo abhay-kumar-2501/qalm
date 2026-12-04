@@ -71,6 +71,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>NSCalendarsFullAccessUsageDescription</key><string>qalm reads your calendar only when you switch on the calendar activity or run an Autopilot task that needs it.</string>
   <key>NSRemindersFullAccessUsageDescription</key><string>qalm reads and updates your reminders only when you use a reminders feature or run an Autopilot task that needs them.</string>
   <key>NSContactsUsageDescription</key><string>qalm looks up contact names only when a feature or an Autopilot task you start needs them.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>qalm measures only how loud the playing music is, on this Mac, to draw the Island's live waveform, and only if you switch that on. It never records, stores or sends audio.</string>
   <key>NSBluetoothAlwaysUsageDescription</key><string>qalm shows the battery level and connection state of your Bluetooth devices.</string>
   <key>NSLocationWhenInUseUsageDescription</key><string>qalm needs location permission only to show the name of the Wi-Fi network you are on, and only if you switch that on.</string>
   <key>NSDesktopFolderUsageDescription</key><string>qalm reads or changes files on your Desktop only when you run a command or an Autopilot task that works with them.</string>

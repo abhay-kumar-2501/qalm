@@ -90,6 +90,9 @@ enum SelectionAction: Equatable, Sendable {
     private(set) var modelUsed: ClaudeModel?
     /// "Show changes" for Rewrite and Fix grammar.
     var showsChanges = false
+    /// True only when the latest reply ended normally. A stopped, cut-off or failed reply is
+    /// partial text, so Replace stays off for it.
+    private(set) var replyComplete = false
 
     @ObservationIgnored var selection: CapturedSelection?
     @ObservationIgnored private let client: AnthropicClient
@@ -154,6 +157,7 @@ enum SelectionAction: Equatable, Sendable {
         task?.cancel()
         result = ""
         status = nil
+        replyComplete = false
         phase = .streaming
         let model = action.model(selectionLength: selection.text.count, defaultModel: defaultModel())
         resetRun()
@@ -165,11 +169,11 @@ enum SelectionAction: Equatable, Sendable {
             let outcome = await engine.send(userContent: action.userContent(selection: selection.text), model: model)
             guard let self, !Task.isCancelled else { return }
             switch outcome {
-            case .completed: self.phase = .done
-            case .cutOff: self.phase = .done; self.status = "The response was cut off."
+            case .completed: self.replyComplete = true; self.phase = .done
+            case .cutOff: self.phase = .done; self.status = "The response was cut off, so Replace is off."
             case .refused: self.result = ""; self.phase = .failed("Claude declined to respond to this text.")
-            case .cancelled: self.phase = .done
-            case .roundLimit: self.phase = .done
+            case .cancelled: self.phase = .done; self.status = Self.stoppedStatus
+            case .roundLimit: self.phase = .done; self.status = "The response did not finish, so Replace is off."
             case .failed(let error):
                 if error == .missingKey { self.hasKey = false }
                 self.phase = .failed(error.userMessage)
@@ -190,7 +194,15 @@ enum SelectionAction: Equatable, Sendable {
         }
     }
 
+    static let stoppedStatus = "Stopped, so Replace is off."
+
+    /// Replace writes the reply into the other app, so only a finished reply may be used.
+    var canReplace: Bool {
+        phase == .done && replyComplete && !result.isEmpty && selection != nil
+    }
+
     private func resetRun() {
+        replyComplete = false
         usage = Usage()
         cost = 0
         modelUsed = nil
@@ -214,7 +226,11 @@ enum SelectionAction: Equatable, Sendable {
     func stop() {
         task?.cancel()
         task = nil
-        if phase == .streaming { phase = .done }
+        if phase == .streaming {
+            replyComplete = false
+            phase = .done
+            if !result.isEmpty { status = Self.stoppedStatus }
+        }
     }
 
     func copy() {
@@ -228,7 +244,7 @@ enum SelectionAction: Equatable, Sendable {
     }
 
     func replace() {
-        guard let selection, !result.isEmpty else { return }
+        guard canReplace, let selection else { return }
         let text = result
         let context = self.context
         closePanel()

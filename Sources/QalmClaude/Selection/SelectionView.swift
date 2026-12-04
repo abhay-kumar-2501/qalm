@@ -211,9 +211,9 @@ struct SelectionView: View {
 
     @ViewBuilder private var replaceButton: some View {
         if model.lastAction?.offersChangeView == true {
-            Button("Replace") { model.replace() }.buttonStyle(.borderedProminent).disabled(model.result.isEmpty)
+            Button("Replace") { model.replace() }.buttonStyle(.borderedProminent).disabled(!model.canReplace)
         } else {
-            Button("Replace") { model.replace() }.buttonStyle(.bordered).disabled(model.result.isEmpty)
+            Button("Replace") { model.replace() }.buttonStyle(.bordered).disabled(!model.canReplace)
         }
     }
 }

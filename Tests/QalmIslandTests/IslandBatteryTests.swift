@@ -89,9 +89,9 @@ import Testing
         #expect(face?.battery?.tint == .green)
         #expect(face?.value == .text("64%"))
         #expect(face?.title == "Charger connected")
-        #expect(face?.sparks == true)                     // one spark on plug-in
+        #expect(face?.batteryEntrance == .charge)         // the charge sweep on connect
         let wing = IslandText.wingContent(face!)
-        #expect(wing.left == IslandConstants.batteryGlyphWidth)
+        #expect(wing.left == IslandSymbolView.width(battery: true))
     }
 
     // MARK: Live in the controller
@@ -122,11 +122,13 @@ import Testing
         #expect(controller.content.battery.tint == .white)
         h.hub.publish([MetricReading(id: "power.source", value: .text("AC")),
                        MetricReading(id: "battery.isCharging", value: .flag(true))])
+        h.scheduler.advance(by: IslandConstants.plugDebounce)
         #expect(controller.content.battery.tint == .green)
         #expect(controller.content.battery.overlay == .bolt)
         #expect(controller.content.presentation.primary.map { IslandContentModel.isBatteryActivity($0.id) } == true)
         h.hub.publish([MetricReading(id: "power.source", value: .text("Battery")),
                        MetricReading(id: "battery.isCharging", value: .flag(false))])
+        h.scheduler.advance(by: IslandConstants.plugDebounce)
         #expect(controller.content.battery.tint == .white)
         #expect(controller.content.presentation.primary?.id == "power.plug")   // the unplug peek
         controller.stop()

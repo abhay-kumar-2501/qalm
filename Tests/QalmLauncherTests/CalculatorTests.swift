@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import QalmLauncher
 
@@ -49,6 +50,61 @@ struct CalculatorTests {
         #expect(Calculator.format(1.0 / 3.0) == "0.3333333333")
         #expect(Calculator.format(1e20) == "1e+20")
         #expect(Calculator.format(-12.5) == "-12.5")
+    }
+
+    /// Like Spotlight: a percent after + or - is a share of the left side, not a plain fraction.
+    @Test(arguments: [
+        ("100 + 10%", 110.0), ("100 - 10%", 90.0), ("200 * 10%", 20.0), ("50%", 0.5), ("200 / 10%", 2000.0),
+        ("100 + -10%", 90.0), ("100 + 10% + 5", 115.0), ("(100 + 10%) * 2", 220.0), ("100 + 2 * 10%", 100.2),
+        ("100 + (10%)", 100.1), ("10% + 5", 5.1), ("100 + 10%^2", 100.01), ("10 % 3 + 1", 2.0),
+    ])
+    func percentAfterPlusOrMinusIsAShareOfTheLeftSide(expression: String, expected: Double) throws {
+        let value = try #require(Calculator.evaluate(expression, locale: Locale(identifier: "en_US")))
+        #expect(abs(value - expected) < 1e-9, "\(expression)")
+    }
+
+    @Test func numbersFollowTheLocale() throws {
+        let us = Locale(identifier: "en_US"), de = Locale(identifier: "de_DE")
+        #expect(Calculator.evaluate("1,000 + 1", locale: us) == 1001)
+        #expect(Calculator.evaluate("1,234.5 * 2", locale: us) == 2469)
+        #expect(Calculator.evaluate("1,5 + 1", locale: us) == nil)          // not a US number
+        #expect(Calculator.evaluate("1,5 + 1", locale: de) == 2.5)
+        #expect(Calculator.evaluate("1.000,5 + 0,5", locale: de) == 1001)
+        #expect(Calculator.evaluate("1.5 + 1", locale: de) == 2.5)          // a dot that is not grouping is a decimal point
+        #expect(Calculator.evaluate(",5 * 2", locale: de) == 1)
+        #expect(Calculator.evaluate("1,5e3 + 0", locale: de) == 1500)
+        #expect(Calculator.evaluate("sqrt(2,25)", locale: de) == 1.5)
+        #expect(Calculator.evaluate("1,5,3 + 1", locale: de) == nil)
+        #expect(Calculator.format(2.5, locale: de) == "2,5")
+        #expect(Calculator.format(2.5, locale: us) == "2.5")
+        #expect(Calculator.format(1.5e20, locale: de) == "1,5e+20")
+        #expect(Calculator.formatted("1,5 * 3", locale: de) == "4,5")
+    }
+
+    @Test func indianGroupingIsRead() {
+        let india = Locale(identifier: "en_IN")
+        #expect(Calculator.evaluate("1,00,000 + 1", locale: india) == 100_001)
+        #expect(Calculator.evaluate("12,34,567.5 * 2", locale: india) == 2_469_135)
+        #expect(Calculator.evaluate("1,00,000 + 1", locale: Locale(identifier: "en_US")) == 100_001)
+        #expect(Calculator.evaluate("1,00 + 1", locale: india) == nil)        // not a grouping
+    }
+
+    @Test(arguments: [
+        "2024-12-03", "2024.12.03", "03.12.2024", "3.12.2024", "12-03-2024", " 2024-12-03 ",
+        "555-123-4567", "+1-555-123-4567", "1-800-555-0199", "+1 555 123 4567", "(555) 123-4567", "020 7946 0958",
+        "555.123.4567",
+    ])
+    func datesAndPhoneNumbersAreNotSums(text: String) {
+        #expect(Calculator.evaluate(text, locale: Locale(identifier: "en_US")) == nil, "\(text)")
+        #expect(Calculator.evaluate(text, locale: Locale(identifier: "de_DE")) == nil, "\(text)")
+    }
+
+    @Test(arguments: [("2024-12", 2012.0), ("10-3", 7.0), ("10-3-2", 5.0), ("2024 - 12 - 3", 2009.0), ("1/2/4", 0.125),
+                      ("555-1234", -679.0), ("5000-1200-800", 3000.0), ("1000/10/10", 10.0), ("2024/12/03", 2024.0 / 12.0 / 3.0),
+                      ("2024-13-40", 1971.0), ("1000-200-30", 770.0)])
+    func shortSubtractionsStaySums(text: String, expected: Double) throws {
+        let value = try #require(Calculator.evaluate(text, locale: Locale(identifier: "en_US")), "\(text)")
+        #expect(abs(value - expected) < 1e-9, "\(text)")
     }
 
     @Test func tooLongOrTooDeepIsRejectedWithoutCrashing() {

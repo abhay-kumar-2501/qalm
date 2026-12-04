@@ -85,6 +85,15 @@ enum EngineEvent: Equatable, Sendable {
         return await runLoop(model: model)
     }
 
+    /// Takes the latest user message back out of the history (it failed before Claude replied
+    /// and is going back to the composer), restoring what was there before it.
+    func rollBackLastMessage() {
+        guard let checkpoint else { return }
+        messages = checkpoint.messages
+        pendingUserBlocks = checkpoint.pending
+        self.checkpoint = nil
+    }
+
     /// Re-runs the request after a failure. The history still ends with the user's message.
     func retry(model: ClaudeModel) async -> EngineOutcome {
         await runLoop(model: model)

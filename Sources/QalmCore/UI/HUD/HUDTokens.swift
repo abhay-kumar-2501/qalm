@@ -215,9 +215,10 @@ public enum HUDFont {
     public static var micro: Font { t.micro }      // ticks, captions; the minimum size
     public static var prose: Font { t.prose }      // long text: Claude answers, previews, notices
     public static var keycap: Font { t.keycap }
-    /// The menu bar readout's AppKit font: SF Mono, tabular by design (spec 8.1).
+    /// The menu bar readout's AppKit font (spec 8.1): the system font at the menu bar's own size
+    /// and regular weight, with fixed-width digits, so it sits beside the other status items.
     public static var menuBarReadout: NSFont {
-        NSFont.monospacedSystemFont(ofSize: t.menuBarReadoutSize, weight: t.menuBarReadoutWeight)
+        NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
     }
     public static var labelTracking: CGFloat { t.labelTracking }
     public static var displayTracking: CGFloat { t.displayTracking }

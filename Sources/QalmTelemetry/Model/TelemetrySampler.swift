@@ -5,7 +5,11 @@ import QalmCore
 ///
 /// - Open: the visible page's metrics at `live`, that page's fast metrics at `fast`, the header's
 ///   metrics at `live`. Changing page swaps all of them in one call.
-/// - Covered (occluded for 2 s, handled by the window controller): everything drops to `ambient`.
+/// - Covered (occluded for 2 s, handled by the window controller): timed metrics drop to `ambient`;
+///   event-driven leaves (audio volume, mute and so on) stay at `event`, which costs nothing while
+///   nothing changes.
+/// - Brightness: while uncovered, the cheap `display.brightnessEvents` watch also feeds
+///   `display.brightness` and `display.nits`, so a key press shows within a fraction of a second.
 /// - Frozen (Space): sampling continues, the cards keep what they show; unfreezing catches up.
 /// - Closed: every token is cancelled, so the hub is back to its background state at once.
 @MainActor public final class TelemetrySampler {
@@ -29,6 +33,10 @@ import QalmCore
     public private(set) var isFrozen = false
     public private(set) var isCovered = false
     public private(set) var isOpen = false
+
+    /// The change watch that mirrors into the brightness and luminance leaves.
+    static let brightnessEvents: MetricID = "display.brightnessEvents"
+    static let brightnessMirror: [MetricID] = ["display.brightness", "display.nits"]
 
     struct Plan: Equatable {
         var live: [MetricID]
@@ -107,7 +115,11 @@ import QalmCore
     /// The demand the dashboard is currently asking `id` for, for the inspector's RATE line.
     public func demand(for id: MetricID) -> SampleDemand? {
         guard isOpen, let plan else { return nil }
-        if isCovered { return plan.live.contains(id) || plan.fast.contains(id) || plan.header.contains(id) ? .ambient : nil }
+        if isCovered {
+            guard plan.live.contains(id) || plan.fast.contains(id) || plan.header.contains(id) else { return nil }
+            if id == Self.brightnessEvents { return nil }   // the watch is released while covered
+            return isEventDriven(id) ? .event : .ambient
+        }
         if plan.fast.contains(id) { return .fast }
         if plan.live.contains(id) || plan.header.contains(id) { return .live }
         return nil
@@ -129,7 +141,11 @@ import QalmCore
         let hub = hub
         if isCovered {
             let all = Set(plan.live + plan.fast + plan.header)
-            if !all.isEmpty { tokens.append(subscribe(hub, all, .ambient)) }
+            // The brightness watch polls internally at 5 Hz while listened to, so it is not kept.
+            let events = all.filter { isEventDriven($0) && $0 != Self.brightnessEvents }
+            let timed = all.subtracting(events).subtracting([Self.brightnessEvents])
+            if !timed.isEmpty { tokens.append(subscribe(hub, timed, .ambient)) }
+            if !events.isEmpty { tokens.append(subscribe(hub, events, .event)) }
             if !plan.passive.isEmpty { tokens.append(subscribe(hub, Set(plan.passive), .passive)) }
             return
         }
@@ -137,6 +153,18 @@ import QalmCore
         if !plan.fast.isEmpty { tokens.append(subscribe(hub, Set(plan.fast), .fast)) }
         if !plan.header.isEmpty { tokens.append(subscribe(hub, Set(plan.header), .live)) }
         if !plan.passive.isEmpty { tokens.append(subscribe(hub, Set(plan.passive), .passive)) }
+        let shown = Set(plan.live + plan.fast + plan.header)
+        // The Display page lists the watch itself; add it only when it is not already subscribed.
+        if shown.contains("display.brightness"), !shown.contains(Self.brightnessEvents),
+           hub.descriptor(Self.brightnessEvents) != nil {
+            tokens.append(subscribe(hub, [Self.brightnessEvents], .event))
+        }
+    }
+
+    /// Leaves the probe refreshes only when something changes: no timer, so no reason to slow them down.
+    private func isEventDriven(_ id: MetricID) -> Bool {
+        guard let descriptor = hub.descriptor(id) else { return false }
+        return descriptor.maxDemand <= .event
     }
 
     private func subscribe(_ hub: any SensorHubProviding, _ ids: Set<MetricID>, _ demand: SampleDemand) -> ObservationToken {
@@ -145,8 +173,9 @@ import QalmCore
         }
     }
 
-    private func receive(_ readings: [MetricReading]) {
+    private func receive(_ incoming: [MetricReading]) {
         guard isOpen else { return }
+        let readings = incoming.flatMap(mirrored)
         // Trails are fed before the frozen check, so freezing does not punch holes in them.
         for reading in readings {
             if let trail = trails[reading.id], case .vector(let values) = reading.value {
@@ -161,5 +190,16 @@ import QalmCore
             }
         }
         onTick?()
+    }
+}
+
+extension TelemetrySampler {
+    /// A brightness change event stays as it is and also updates the leaves it describes: `[nits, slider %]`.
+    fileprivate func mirrored(_ reading: MetricReading) -> [MetricReading] {
+        guard reading.id == Self.brightnessEvents else { return [reading] }
+        guard case .vector(let values) = reading.value, let nits = values.first else { return [reading] }
+        var out = [reading, MetricReading(id: "display.nits", value: .number(nits), date: reading.date)]
+        if values.count > 1 { out.append(MetricReading(id: "display.brightness", value: .number(values[1]), date: reading.date)) }
+        return out
     }
 }

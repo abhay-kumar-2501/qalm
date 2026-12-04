@@ -85,27 +85,21 @@ import UserNotifications
             bar.usage = SettingsCommandUsageStore(settings: context.settings)
             bar.pasteboardGuard = context.pasteboardGuard
             // ⇧↩ on an answer (spec 3.6): same path as emoji paste.
-            bar.pasteText = { [weak bar, unowned context] text in
+            let pasteBack = context.pasteBack
+            bar.pasteText = { [weak bar] text in
+                let target = bar?.targetApplication?.processIdentifier
                 bar?.hide()
-                let pasteboard = NSPasteboard.general
-                pasteboard.clearContents()
-                pasteboard.setString(text, forType: .string)
-                context.pasteboardGuard.markOwnWrite(changeCount: pasteboard.changeCount)
-                try? await Task.sleep(for: .milliseconds(80))
-                do {
-                    try context.keystrokes.post(.paste)
-                } catch {
-                    context.notices.show(Notice(
-                        id: "commandBar.pasteNeedsAccessibility", title: "Copied, not pasted",
-                        message: "\(text) is on the clipboard. Allow Accessibility for qalm to paste it directly.",
-                        symbol: "doc.on.clipboard"))
-                }
+                await pasteBack.paste(.text(text), into: target, what: "The answer")
             }
         }
         // Trackpad feedback follows `appearance.haptics`.
         Haptics.isEnabled = context.settings.get(.appearanceHaptics)
         hapticsToken = context.settings.observe(.appearanceHaptics) { Haptics.isEnabled = $0 }
 
+        AutopilotUIFeature.idleSeconds = {
+            guard let any = CGEventType(rawValue: ~0) else { return nil }
+            return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any)
+        }
         let featureTypes: [any FeatureModule.Type] = [
             LauncherFeature.self, ClaudeFeature.self, WindowsFeature.self, ClipboardFeature.self,
             SensorsFeature.self, IslandFeature.self, TelemetryFeature.self, ScaleFeature.self, CaptureFeature.self,

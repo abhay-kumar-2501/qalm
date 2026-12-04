@@ -3,30 +3,23 @@ import QalmCore
 
 /// How the readout looks in the menu bar (spec 8.1).
 ///
-/// Colours come only from the HUD tokens (`HUDTint.caution` and `.warning`); normal text sets no
-/// foreground colour, so the status button draws it in the menu bar's own colour and it follows
-/// light and dark bars.
+/// Colors are the system's own orange and red, which stay legible on a dark or light menu bar;
+/// normal text sets no foreground color, so the status button draws it in the menu bar's own
+/// color and it follows light and dark bars.
 enum ReadoutStyle {
-    /// SF Mono 11 pt medium (digits are fixed-width in the monospaced design), from the theme.
+    /// The system font at the menu bar's size, regular, with fixed-width digits, from the theme.
     static var font: NSFont { HUDFont.menuBarReadout }
 
     /// Side of the single ring glyph used at the `glyph` level.
     static let ringSize: CGFloat = 16
 
-    /// The tint for a state: nil for normal (the menu bar's own text colour).
+    /// The tint for a state: nil for normal (the menu bar's own text color).
     static func color(for state: MetricState) -> NSColor? {
         switch state {
         case .normal: nil
-        case .caution: nsColor(HUDTint.caution.hex)
-        case .warning: nsColor(HUDTint.warning.hex)
+        case .caution: NSColor.systemOrange
+        case .warning: NSColor.systemRed
         }
-    }
-
-    static func nsColor(_ hex: UInt32) -> NSColor {
-        NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
-                green: CGFloat((hex >> 8) & 0xFF) / 255,
-                blue: CGFloat(hex & 0xFF) / 255,
-                alpha: 1)
     }
 
     /// The status button's title. `colorByState` false ignores run states.
@@ -49,7 +42,7 @@ enum ReadoutRing {
         return min(1, max(0, (value - range.lowerBound) / (range.upperBound - range.lowerBound)))
     }
 
-    /// A template image (drawn in the menu bar's own colour): a faint full ring and a stronger arc
+    /// A template image (drawn in the menu bar's own color): a faint full ring and a stronger arc
     /// from 12 o'clock clockwise for `fraction`. Without a fraction, the ring alone.
     @MainActor static func image(fraction: Double?) -> NSImage {
         let size = NSSize(width: ReadoutStyle.ringSize, height: ReadoutStyle.ringSize)

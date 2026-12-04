@@ -165,7 +165,7 @@ public struct ScaleBar: View {
     var spokenValue: String {
         guard let value, value.isFinite else { return "no reading" }
         let unitWord = HUDAccessibilityText.spokenUnit(unit)
-        func f(_ v: Double) -> String { HUDFormat.value(v, unit: .none, fractionDigits: fractionDigits) }
+        func f(_ v: Double) -> String { TelemetryFormat.value(v, unit: .none, fractionDigits: fractionDigits) }
         var parts = [unitWord.isEmpty ? f(value) : "\(f(value)) \(unitWord)"]
         if state != .normal { parts.append(state.rawValue) }
         parts.append("scale \(f(range.lowerBound)) to \(f(range.upperBound))")
@@ -225,9 +225,9 @@ public struct ScaleBar: View {
             }
         }
         if showsLabels {
-            let lo = context.resolve(Text(HUDFormat.value(range.lowerBound, unit: unit, fractionDigits: 0))
+            let lo = context.resolve(Text(TelemetryFormat.value(range.lowerBound, unit: unit, fractionDigits: 0))
                 .font(.caption2).monospacedDigit().foregroundStyle(.tertiary))
-            let hi = context.resolve(Text(HUDFormat.value(range.upperBound, unit: unit, fractionDigits: 0))
+            let hi = context.resolve(Text(TelemetryFormat.value(range.upperBound, unit: unit, fractionDigits: 0))
                 .font(.caption2).monospacedDigit().foregroundStyle(.tertiary))
             context.draw(lo, at: CGPoint(x: inset, y: size.height), anchor: .bottomLeading)
             context.draw(hi, at: CGPoint(x: size.width - inset, y: size.height), anchor: .bottomTrailing)

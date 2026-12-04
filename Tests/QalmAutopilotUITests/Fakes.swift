@@ -9,7 +9,7 @@ import QalmCore
 @MainActor final class FakeAutopilot: AutopilotControlling {
     enum Call: Equatable {
         case submit(String), approve(TaskID), revise(TaskID, String), pause(TaskID), resume(TaskID), stop(TaskID)
-        case answer(AutopilotAnswer, TaskID), undo(TaskID), resumeInterrupted(TaskID)
+        case answer(AutopilotAnswer, TaskID), undo(TaskID), resumeInterrupted(TaskID), steer(TaskID, String), stopAll
     }
 
     private(set) var calls: [Call] = []
@@ -45,6 +45,8 @@ import QalmCore
     func answer(_ answer: AutopilotAnswer, for id: TaskID) { calls.append(.answer(answer, id)) }
     func undo(_ id: TaskID) { calls.append(.undo(id)) }
     func resumeInterrupted(_ id: TaskID) { calls.append(.resumeInterrupted(id)) }
+    func steer(_ id: TaskID, text: String) { calls.append(.steer(id, text)) }
+    func stopAll() { calls.append(.stopAll) }
 
     func observe(_ onChange: @escaping @MainActor ([AutopilotTaskSnapshot]) -> Void) -> ObservationToken {
         observers.append(onChange)
