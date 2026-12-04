@@ -27,8 +27,11 @@ import Testing
     }
 
     @Test func aSavedChoiceIsNeverChangedAndItRunsOnlyOnce() {
-        let s = store()
-        s.set(.featureEnabled(.autopilot), false)            // the user turned it off
+        // A file from the old default (on): the user had turned Background tasks off.
+        let url = makeTempDirectory().appendingPathComponent("settings.json")
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data(#"{"feature.autopilot.enabled": false}"#.utf8).write(to: url)
+        let s = SettingsStore(fileURL: url)
         FeatureDefaultsMigration.run(on: s, settingsExisted: true)
         #expect(!s.get(.featureEnabled(.autopilot)) && s.get(.featureEnabled(.automations)))
         s.resetAll(keeping: SettingsReset.kept)               // Reset All keeps the marker...
