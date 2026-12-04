@@ -15,8 +15,10 @@ import QalmCore
 @MainActor final class FakeHotkeys: HotkeyRegistering {
     var declared: [HotkeyDescriptor] = []
     func declare(_ descriptor: HotkeyDescriptor, handler: @escaping @MainActor () -> Void) { declared.append(descriptor) }
-    func state(of id: HotkeyID) -> HotkeyState { .unbound }
-    var all: [(descriptor: HotkeyDescriptor, state: HotkeyState)] { declared.map { ($0, .unbound) } }
+    /// States a test wants `state(of:)` to report; everything else is unbound.
+    var states: [HotkeyID: HotkeyState] = [:]
+    func state(of id: HotkeyID) -> HotkeyState { states[id] ?? .unbound }
+    var all: [(descriptor: HotkeyDescriptor, state: HotkeyState)] { declared.map { ($0, state(of: $0.id)) } }
     func validate(_ combo: KeyCombo, for id: HotkeyID) -> HotkeyConflict? { nil }
     func rebind(_ id: HotkeyID, to combo: KeyCombo?) -> HotkeyState { .unbound }
     func resetToDefault(_ id: HotkeyID) -> HotkeyState { .unbound }

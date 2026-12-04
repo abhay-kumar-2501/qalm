@@ -1,256 +1,219 @@
 import Foundation
+import QalmCore
 import Testing
 @testable import QalmScale
 
-@Suite struct ScaleCalibrationTests {
-    @Test func gainIsLeastSquaresThroughTheOrigin() throws {
-        // known = 0.8 x raw exactly.
-        let exact = [CalibrationPoint(known: 5, raw: 6.25), CalibrationPoint(known: 10, raw: 12.5)]
-        #expect(abs(try #require(ScaleFit.gain(exact)) - 0.8) < 1e-12)
-        // sum(known x raw) / sum(raw squared) for a noisy pair, by hand: (5x6 + 10x13) / (36 + 169) = 160/205.
-        let noisy = [CalibrationPoint(known: 5, raw: 6), CalibrationPoint(known: 10, raw: 13)]
-        #expect(abs(try #require(ScaleFit.gain(noisy)) - 160.0 / 205.0) < 1e-12)
-    }
-
-    @Test func residualsAndWorstCase() {
-        let points = [CalibrationPoint(known: 5, raw: 6), CalibrationPoint(known: 10, raw: 13)]
-        let gain = 160.0 / 205.0
-        let residuals = ScaleFit.residuals(points, gain: gain)
-        #expect(abs(residuals[0] - (5 - gain * 6)) < 1e-12)
-        let calibration = ScaleCalibration(engine: .contactForce, gain: gain, points: points, date: Date(), osBuild: "x")
-        #expect(abs(calibration.worstResidual - residuals.map(abs).max()!) < 1e-12)
-        #expect(calibration.range == 5...10)
-    }
-
-    @Test func nonsenseGainIsRefused() {
-        #expect(ScaleFit.gain([]) == nil)
-        #expect(ScaleFit.gain([CalibrationPoint(known: 5, raw: 0)]) == nil)
-        #expect(ScaleFit.gain([CalibrationPoint(known: 500, raw: 1)]) == nil)        // gain 500
-        #expect(ScaleFit.gain([CalibrationPoint(known: 0.1, raw: 50)]) == nil)       // gain 0.002
-    }
-
-    @Test func repeatabilityLimitsAreTenAndTwentyFivePercent() {
-        if case .ok(let difference) = ScaleFit.repeatability(10, 9.1, engine: .contactForce) {
-            #expect(abs(difference - 0.09) < 1e-9)
-        } else {
-            Issue.record("9% apart must pass on the contact engine")
+@Suite struct ScaleCalibrationMathTests {
+    @Test func acceptsTwoConsistentSteps() throws {
+        guard case .accepted(let gain) = ScaleCalibrationMath.solve(mass: 50, first: 41, second: 42) else {
+            Issue.record("expected accepted")
+            return
         }
-        if case .rejected(let reason) = ScaleFit.repeatability(10, 8.9, engine: .contactForce) {
-            #expect(reason.contains("11%"))
-            #expect(reason.contains("10%"))
-        } else {
-            Issue.record("11% apart must be rejected on the contact engine")
+        #expect(abs(gain - 50 / 41.5) < 1e-9)
+    }
+
+    @Test func rejectsStepsThatDisagree() {
+        #expect(ScaleCalibrationMath.solve(mass: 50, first: 40, second: 50) == .inconsistent)   // 20 %
+        if case .accepted = ScaleCalibrationMath.solve(mass: 50, first: 44, second: 50) {} else {
+            Issue.record("12 % apart should pass")
         }
-        // The same pair passes on the fallback engine.
-        if case .ok = ScaleFit.repeatability(10, 8.9, engine: .pressureEvent) {} else { Issue.record("25% limit expected") }
-        if case .rejected = ScaleFit.repeatability(10, 7.0, engine: .pressureEvent) {} else { Issue.record("30% must fail") }
     }
 
-    @Test func aMassThatBarelyRegisteredIsRejectedNotFitted() {
-        if case .rejected = ScaleFit.repeatability(0.1, 0.2, engine: .contactForce) {} else { Issue.record("expected rejection") }
+    @Test func rejectsTinySteps() {
+        #expect(ScaleCalibrationMath.solve(mass: 50, first: 8, second: 9) == .tooSmall)
+        #expect(ScaleCalibrationMath.solve(mass: 50, first: 40, second: 9.9) == .tooSmall)
     }
 
-    @Test func staleCalibrationAsksForARecheck() {
-        let c = ScaleCalibration(engine: .contactForce, gain: 1, points: [], date: Date(), osBuild: "25F84")
-        #expect(!c.needsRecheck(currentBuild: "25F84"))
-        #expect(c.needsRecheck(currentBuild: "25F90"))
+    @Test func rejectsAGainOutsideHalfToDouble() {
+        #expect(ScaleCalibrationMath.solve(mass: 50, first: 20, second: 21) == .outOfRange)     // 2.44
+        #expect(ScaleCalibrationMath.solve(mass: 50, first: 110, second: 105) == .outOfRange)   // 0.47
     }
 
-    @Test func calibrationRoundTripsThroughJSON() throws {
-        let c = ScaleCalibration(engine: .pressureEvent, deviceFamilyID: 110, gain: 0.82,
-                                 points: [CalibrationPoint(known: 5, raw: 6.1)], date: Date(timeIntervalSince1970: 1_700_000_000),
-                                 osBuild: "25F84")
-        let data = try JSONEncoder().encode(c)
-        #expect(try JSONDecoder().decode(ScaleCalibration.self, from: data) == c)
+    @Test func referencesAreHeavyAndCustomNeedsTwentyGrams() {
+        #expect(ScaleReference.all.compactMap(\.grams).allSatisfy { $0 >= 20 })
+        #expect(ScaleReference.all.last == .custom)
+        #expect(ScaleReference.customGrams("19") == nil)
+        #expect(ScaleReference.customGrams("20") == 20)
+        #expect(ScaleReference.customGrams("45,5 g") == 45.5)
+        #expect(ScaleReference.customGrams("abc") == nil)
+        #expect(ScaleReference.customGrams("5000") == nil)
     }
 
-    @Test func referenceMassesAreTheOfficialWeights() {
-        let byName = Dictionary(uniqueKeysWithValues: ReferenceMass.all.map { ($0.name, $0.grams) })
-        #expect(byName["US nickel"] == 5.000)
-        #expect(byName["US quarter"] == 5.670)
-        #expect(byName["US dime"] == 2.268)
-        #expect(byName["Euro 2"] == 8.50)
-        #expect(byName["UK £1 (2017 on)"] == 8.75)
-        #expect(byName["Custom"] == .some(nil))
-        #expect(ReferenceMass.all.count == 9)
+    @Test func flowCountsEachPlacementOnce() {
+        var flow = CalibrationFlow()
+        flow.reference = ScaleReference.all[0]                 // 10 US nickels, 50 g
+        flow.start()
+        flow.captured(rawStep: 41)
+        #expect(flow.step == .weigh(steps: [41]))
+        flow.captured(rawStep: 41.5)                           // a re-lock without lifting: ignored
+        #expect(flow.step == .weigh(steps: [41]))
+        flow.itemRemoved()
+        flow.captured(rawStep: 42)
+        #expect(flow.step == .result(.accepted(gain: 50 / 41.5)))
+    }
+
+    @Test func customFlowNeedsAValidMass() {
+        var flow = CalibrationFlow()
+        flow.reference = .custom
+        flow.customText = "12"
+        #expect(!flow.canStart)
+        flow.start()
+        #expect(flow.step == .pick)
+        flow.customText = "60"
+        flow.start()
+        #expect(flow.step == .weigh(steps: []))
     }
 }
 
-@Suite struct CalibrationFlowTests {
-    private func flow(_ engine: ScaleEngine = .contactForce) -> CalibrationFlow {
-        CalibrationFlow(engine: engine, osBuild: "25F84")
+@MainActor @Suite struct ScaleCalibrationStoreTests {
+    @Test func savedPerDeviceKey() {
+        let settings = FakeSettings()
+        let force = FakeTrackpadForce(deviceFamilyID: 110)
+        let store = CalibrationStore(settings: settings, force: force, model: "Mac16,12")
+        let record = CalibrationRecord(gain: 1.1, reference: "10 US nickels", date: Date(timeIntervalSince1970: 0))
+        store.save(record)
+        #expect(settings.get(ScaleSettings.calibrations)["110-Mac16,12"] == record)
+        #expect(store.record == record)
+        // Another Mac model, or another trackpad family, has none.
+        #expect(CalibrationStore(settings: settings, force: force, model: "Mac15,3").record == nil)
+        #expect(CalibrationStore(settings: settings, force: FakeTrackpadForce(deviceFamilyID: 99), model: "Mac16,12").record == nil)
+        // Before the device is resolved, a record for this model counts.
+        #expect(CalibrationStore(settings: settings, force: FakeTrackpadForce(), model: "Mac16,12").record == record)
+        store.reset()
+        #expect(store.record == nil)
+        #expect(settings.get(ScaleSettings.calibrations).isEmpty)
     }
 
-    @Test func fullPathTareMassRepeatReviewFinish() {
-        var f = flow()
-        #expect(f.step == .tare)
-        f.tareConfirmed()
-        #expect(f.step == .placeMass)
-        f.capture(known: 5, raw: 6.2)
-        #expect(f.step == .repeatMass(known: 5))
-        f.capture(known: 5, raw: 6.3)
-        #expect(f.step == .review)
-        f.finish()
-        guard case .finished(let calibration) = f.step else { Issue.record("expected finished, got \(f.step)"); return }
-        #expect(calibration.points.count == 2)
-        #expect(abs(calibration.gain - (5 * 6.2 + 5 * 6.3) / (6.2 * 6.2 + 6.3 * 6.3)) < 1e-12)
-        #expect(calibration.osBuild == "25F84")
+    @Test func keyUsesMinusOneWithoutAFamily() {
+        #expect(CalibrationStore.key(familyID: nil, model: "Mac16,12") == "-1-Mac16,12")
+        #expect(CalibrationStore.key(familyID: 110, model: "Mac16,12") == "110-Mac16,12")
     }
 
-    @Test func aMassThatDoesNotRepeatRejectsTheWholeCalibration() {
-        var f = flow()
-        f.tareConfirmed()
-        f.capture(known: 5, raw: 6.0)
-        f.capture(known: 5, raw: 4.0)
-        guard case .rejected(let reason) = f.step else { Issue.record("expected rejection"); return }
-        #expect(reason.contains("apart"))
-        #expect(f.points.isEmpty)
-    }
-
-    @Test func upToFivePointsMayBeAdded() {
-        var f = flow()
-        f.tareConfirmed()
-        f.capture(known: 5, raw: 6)
-        f.capture(known: 5, raw: 6)
-        for k in 1...3 {
-            #expect(f.canAddPoint)
-            f.addAnother()
-            #expect(f.step == .placeMass)
-            f.capture(known: Double(5 * (k + 1)), raw: Double(6 * (k + 1)))
-            #expect(f.step == .review)
+    @Test func aFullCalibrationThroughTheSessionIsSavedAndUsed() throws {
+        let rig = SessionRig()
+        rig.session.open()
+        rig.session.beginCalibration()
+        rig.session.calibration?.reference = ScaleReference.all[0]          // 50 g
+        rig.session.calibration?.start()
+        // Place 42 raw, take it off, place it again: the pad reads 42 for 50 g.
+        rig.feed(trace(finger: 40, item: 42, itemAt: 2, itemOff: 4.5, duration: 6.5))
+        guard case .weigh(let steps)? = rig.session.calibration?.step, steps.count == 1 else {
+            Issue.record("expected one captured step, got \(String(describing: rig.session.calibration?.step))")
+            return
         }
-        #expect(f.points.count == 5)
-        #expect(!f.canAddPoint)
-        f.addAnother()
-        #expect(f.step == .review)
-    }
-
-    @Test func stepsOnlyAdvanceInOrder() {
-        var f = flow()
-        f.capture(known: 5, raw: 6)                  // still at the tare step
-        #expect(f.step == .tare)
-        f.finish()
-        #expect(f.step == .tare)
-    }
-
-    @Test func zeroMassOrZeroForceIsRejected() {
-        var f = flow()
-        f.tareConfirmed()
-        f.capture(known: 0, raw: 6)
-        #expect(f.step == .rejected("Enter the mass in grams first."))
-        var g = flow()
-        g.tareConfirmed()
-        g.capture(known: 5, raw: 0.1)
-        if case .rejected = g.step {} else { Issue.record("expected rejection") }
-    }
-
-    @Test func fallbackEngineAllowsTwentyFivePercent() {
-        var f = flow(.pressureEvent)
-        f.tareConfirmed()
-        f.capture(known: 5, raw: 1.0)
-        f.capture(known: 5, raw: 0.8)
-        #expect(f.step == .review)
-    }
-
-    @Test func restartForgetsEverything() {
-        var f = flow()
-        f.tareConfirmed()
-        f.capture(known: 5, raw: 6)
-        f.restart()
-        #expect(f.step == .tare)
-        #expect(f.points.isEmpty)
-    }
-
-    /// Spec 9.7 item 3, on a simulated sensor: a one-nickel calibration, then two and four nickels.
-    @Test func nickelCalibrationThenTwoAndFourNickels() throws {
-        let rawPerGram = 0.8                    // a sensor that reads 20% light: one nickel is 4 raw units
-        func stableNetRaw(nickels: Double) -> Double {
-            var p = ScaleProcessor()
-            for s in syntheticTrace(finger: 35, step: 5 * nickels * rawPerGram,
-                                    stepAt: 3, duration: 7, seed: UInt64(nickels * 10)) { p.ingest(s) }
-            #expect(p.phase == .stable)
-            return p.last.filtered - (p.tare ?? 0)
+        #expect(abs(steps[0] - 42) <= 3)
+        rig.feed(trace(finger: 40, item: 42, itemAt: 0.5, from: 6.5, duration: 3, seed: 11))
+        guard case .result(.accepted(let gain))? = rig.session.calibration?.step else {
+            Issue.record("expected accepted, got \(String(describing: rig.session.calibration?.step))")
+            return
         }
-        // Calibrate on one nickel, twice.
-        var f = flow()
-        f.tareConfirmed()
-        let one = stableNetRaw(nickels: 1)
-        f.capture(known: 5, raw: one)
-        f.capture(known: 5, raw: stableNetRaw(nickels: 1))
-        f.finish()
-        guard case .finished(let calibration) = f.step else { Issue.record("no calibration"); return }
-        #expect(abs(calibration.gain - 1 / rawPerGram) < 0.05)
+        #expect(abs(gain - 50.0 / 42) < 0.1)
+        let saved = try #require(rig.settings.get(ScaleSettings.calibrations)["110-Mac16,12"])
+        #expect(saved.gain == gain)
+        #expect(saved.reference == "10 US nickels")
+        #expect(rig.session.isCalibrated)
 
-        for (nickels, tolerance) in [(2.0, 1.5), (4.0, 2.5)] {
-            var config = ScaleConfig()
-            config.gain = calibration.gain
-            var p = ScaleProcessor(config: config)
-            let step = 5 * nickels * rawPerGram
-            for s in syntheticTrace(finger: 35, step: step, stepAt: 3, duration: 7, seed: 99) { p.ingest(s) }
-            #expect(p.phase == .stable)
-            #expect(abs(p.last.net - 5 * nickels) <= tolerance)
-        }
-    }
-}
-
-@Suite struct ScaleCheckTests {
-    @Test func toleranceFollowsTheAcceptanceNumbers() {
-        #expect(abs(ScaleCheck.tolerance(for: 10) - 1.5) < 1e-9)
-        #expect(abs(ScaleCheck.tolerance(for: 20) - 2.5) < 1e-9)
-        #expect(abs(ScaleCheck.tolerance(for: 200) - 10) < 1e-9)       // 5% of a heavy mass
+        // A new session on the same Mac reads it back and weighs with it.
+        rig.session.close()
+        let next = SessionRig(settings: rig.settings)
+        next.session.open()
+        #expect(next.session.record == saved)
+        next.feed(trace(finger: 40, item: 42, itemAt: 2, duration: 5))
+        let grams = try #require(next.session.reading.grams)
+        #expect(abs(grams - 50) <= 4)
     }
 
-    @Test func evaluateReportsErrorAndVerdict() {
-        let good = ScaleCheck.evaluate(expected: 10, measured: 11.2)
-        #expect(good.passes)
-        #expect(abs(good.error - 1.2) < 1e-9)
-        #expect(good.summary.contains("PASS"))
-        let bad = ScaleCheck.evaluate(expected: 10, measured: 12.0)
-        #expect(!bad.passes)
-        #expect(bad.summary.contains("FAIL"))
+    @Test(arguments: [0, .nan, 5, -1, .infinity] as [Double])
+    func anUnusableStoredGainCountsAsNotCalibrated(gain: Double) throws {
+        let bad = CalibrationRecord(gain: gain, reference: "8 US quarters", date: Date(timeIntervalSince1970: 0))
+        let other = CalibrationRecord(gain: 1.1, reference: "10 US nickels", date: Date(timeIntervalSince1970: 0))
+        let rig = SessionRig { $0.set(ScaleSettings.calibrations, ["110-Mac16,12": bad, "110-Mac15,3": other]) }
+        rig.session.open()
+        #expect(rig.session.record == nil)
+        #expect(!rig.session.isCalibrated)
+        // The bad record is dropped; the other Mac's record stays.
+        #expect(rig.settings.get(ScaleSettings.calibrations)["110-Mac16,12"] == nil)
+        #expect(rig.settings.get(ScaleSettings.calibrations)["110-Mac15,3"] == other)
+        // And the scale weighs with the default gain.
+        rig.feed(trace(finger: 40, item: 50, itemAt: 2, duration: 5))
+        let grams = try #require(rig.session.reading.grams)
+        #expect(abs(grams - 50) <= 3)
     }
 
-    @Test func plusMinusUsesResidualsWhenCalibrated() {
-        #expect(ScaleAccuracy.plusMinus(grams: 20, calibration: nil) == 5)
-        #expect(ScaleAccuracy.plusMinus(grams: 200, calibration: nil) == 20)
-        let c = ScaleCalibration(engine: .contactForce, gain: 1,
-                                 points: [CalibrationPoint(known: 10, raw: 13)], date: Date(), osBuild: "x")
-        #expect(ScaleAccuracy.plusMinus(grams: 10, calibration: c) == 3)           // residual 3 g beats the 2 g floor
-        let tight = ScaleCalibration(engine: .contactForce, gain: 1,
-                                     points: [CalibrationPoint(known: 10, raw: 10.2)], date: Date(), osBuild: "x")
-        #expect(ScaleAccuracy.plusMinus(grams: 10, calibration: tight) == 2)
-        #expect(ScaleAccuracy.plusMinus(grams: 200, calibration: tight) == 10)
-    }
-}
-
-@Suite struct SensorCheckTests {
-    @Test func reportsRateGramsAndRange() {
-        var check = SensorCheck()
-        for i in 0..<200 { check.record(time: Double(i) * 0.01, raw: 30 + Double(i % 5), contacts: 1, hasGrams: true) }
-        let rate = check.frameRate ?? 0
-        #expect(abs(rate - 100) < 1)
-        #expect(check.reportsGrams)
-        #expect(check.report.contains("reports grams: yes"))
-        #expect(check.report.contains("30.0 to 34.0"))
-        #expect(!check.maybeSaturated || check.report.contains("saturation"))
+    /// Saved or reset in Settings while the panel is open: the open session follows at once.
+    @Test func aCalibrationChangeReachesAnOpenSession() throws {
+        let rig = SessionRig()
+        rig.session.open()
+        let settingsPane = CalibrationStore(settings: rig.settings, force: rig.force, model: SessionRig.model)
+        let record = CalibrationRecord(gain: 1.2, reference: "10 US nickels", date: Date(timeIntervalSince1970: 0))
+        settingsPane.save(record)
+        #expect(rig.session.record == record)
+        rig.feed(trace(finger: 40, item: 50, itemAt: 2, duration: 5))
+        let grams = try #require(rig.session.reading.grams)
+        #expect(abs(grams - 60) <= 4)
+        settingsPane.reset()
+        #expect(rig.session.record == nil)
+        rig.session.close()
+        settingsPane.save(record)
+        #expect(rig.session.record == nil)                 // a closed session no longer listens
     }
 
-    @Test func normalisedOnlyFramesAreCalledOut() {
-        var check = SensorCheck()
-        check.record(time: 0, raw: 20, contacts: 1, hasGrams: false)
-        #expect(!check.reportsGrams)
-        #expect(check.report.contains("no (normalised only)"))
+    private func temporaryStore(json: String? = nil) throws -> (SettingsStore, URL) {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("scale-settings-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("settings.json")
+        if let json { try Data(json.utf8).write(to: file) }
+        return (SettingsStore(fileURL: file, debounce: .seconds(3600)), file)
     }
 
-    @Test func aLongFlatTopIsFlaggedAsPossibleSaturation() {
-        var check = SensorCheck()
-        for i in 0..<100 { check.record(time: Double(i) * 0.01, raw: Double(i) * 3, contacts: 1, hasGrams: true) }   // rising to 297
-        for i in 100..<400 { check.record(time: Double(i) * 0.01, raw: 297 + Double(i % 2) * 0.2, contacts: 1, hasGrams: true) }
-        #expect(check.maybeSaturated)
-        #expect(check.report.contains("possible saturation"))
+    /// One unreadable record must not cost the others.
+    @Test func aCorruptRecordDropsOnlyItself() throws {
+        let (settings, _) = try temporaryStore(json: """
+            {"scale.calibration.v2": {
+                "110-Mac16,12": {"gain": 1.1, "reference": "10 US nickels", "date": 0},
+                "7-Mac15,3": {"gain": "oops"},
+                "8-Mac14,2": 42
+            }}
+            """)
+        let table = settings.get(ScaleSettings.calibrations)
+        #expect(table.records.count == 1)
+        let record = try #require(table["110-Mac16,12"])
+        #expect(record.gain == 1.1 && record.reference == "10 US nickels")
+        let store = CalibrationStore(settings: settings, force: FakeTrackpadForce(deviceFamilyID: 110), model: "Mac16,12")
+        #expect(store.record == record)
     }
 
-    @Test func noFramesSaysSo() {
-        #expect(SensorCheck().report.hasPrefix("No frames"))
+    @Test func retiredKeysAreRemovedAndTheNewOnesKept() throws {
+        let (settings, file) = try temporaryStore()
+        let record = CalibrationRecord(gain: 1.1, reference: "10 US nickels", date: Date(timeIntervalSince1970: 0))
+        settings.set(SettingKey<[String: Double]>("scale.calibration", default: [:]), ["gain": 1.3])
+        settings.set(SettingKey<Double>("scale.maxRaw", default: 0), 420)
+        settings.set(SettingKey<[String]>("scale.history", default: []), ["Letter", "Ring"])
+        settings.set(ScaleSettings.calibrations, ["110-Mac16,12": record])
+        settings.set(ScaleSettings.unit, .ounces)
+        _ = ScaleSession(force: FakeTrackpadForce(), settings: settings)
+        settings.flush()
+        let saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(saved["scale.calibration"] == nil)
+        #expect(saved["scale.maxRaw"] == nil)
+        #expect(saved["scale.history"] == nil)
+        #expect(saved["scale.calibration.v2"] != nil)
+        #expect(settings.get(ScaleSettings.calibrations)["110-Mac16,12"] == record)
+        #expect(settings.get(ScaleSettings.unit) == .ounces)
+    }
+
+    @Test func cancelLeavesTheSavedCalibrationAlone() {
+        let record = CalibrationRecord(gain: 1.05, reference: "8 US quarters", date: Date(timeIntervalSince1970: 0))
+        let rig = SessionRig { $0.set(ScaleSettings.calibrations, ["110-Mac16,12": record]) }
+        rig.session.open()
+        rig.session.beginCalibration()
+        rig.session.calibration?.start()
+        #expect(rig.session.escape())
+        #expect(rig.session.calibration == nil)
+        #expect(rig.session.record == record)
+        #expect(!rig.session.escape())                       // nothing left to cancel: the panel closes
+        rig.session.resetCalibration()
+        #expect(rig.session.record == nil)
+        #expect(!rig.session.isCalibrated)
     }
 }

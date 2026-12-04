@@ -33,6 +33,16 @@ import Testing
         #expect(descriptor.defaultCombo?.modifiers.contains(.command) == false)
     }
 
+    @Test func menuHasTheCommandBarWithItsShortcut() throws {
+        let rig = Rig()
+        rig.hotkeys.states["launcher.toggle"] = .active(KeyCombo(keyCode: 49, modifiers: [.control, .option]))
+        let items = rig.feature.menuItems()
+        let item = try #require(items.first)
+        #expect(item.title == "Command Bar")
+        #expect(item.keyEquivalent == " " && item.keyEquivalentModifierMask == [.control, .option])
+        #expect(item.action != nil && item.target != nil)
+    }
+
     @Test func providersInOrderWithoutSystemCommands() {
         let rig = Rig()
         #expect(rig.feature.commandProviders.map(\.id) == [
