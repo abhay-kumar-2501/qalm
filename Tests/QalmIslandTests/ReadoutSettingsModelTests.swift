@@ -125,7 +125,7 @@ import Testing
     }
 }
 
-/// The readout's menu (spec 8.1): "Open Telemetry" goes through Core's dashboard route, not the
+/// The readout's menu (spec 8.1): "Open Mac Stats" goes through Core's dashboard route, not the
 /// Settings pane.
 @MainActor @Suite struct ReadoutMenuTests {
     @Test func openTelemetryUsesTheDashboardRoute() throws {
@@ -133,7 +133,7 @@ import Testing
         let readout = MenuBarReadoutController(context: harness.context)
         let menu = NSMenu()
         readout.menuNeedsUpdate(menu)
-        let item = try #require(menu.items.first { $0.title.hasPrefix("Open Telemetry") })
+        let item = try #require(menu.items.first { $0.title.hasPrefix("Open Mac Stats") })
         let action = try #require(item.action)
         _ = (item.target as AnyObject?)?.perform(action, with: item)
         #expect(harness.navigator.telemetryDashboardRequests == 1)

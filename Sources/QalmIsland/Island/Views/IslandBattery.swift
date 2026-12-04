@@ -106,7 +106,7 @@ struct IslandBatteryGlyph: View {
     static func color(_ tint: IslandBatteryState.Tint) -> Color {
         switch tint {
         case .red: Color(red: 1, green: 0.27, blue: 0.23)
-        case .yellow: Color(red: 1, green: 0.84, blue: 0.04)
+        case .yellow: Color(red: 1, green: 0.72, blue: 0.0)   // amber: Low Power Mode
         case .green: Color(red: 0.2, green: 0.84, blue: 0.29)
         case .white: .white
         }
@@ -123,7 +123,7 @@ struct IslandBatteryGlyph: View {
         let entering = !entered
         // Disconnect: green (as it was on the charger) until the fade turns it to its own color.
         let tint = Self.color(motion.fadeBolt && entering ? .green : state.tint)
-        let fill = motion.fillFromEmpty && entering ? 0 : state.fillFraction
+        let fill = state.fillFraction
         let innerWidth = bodyWidth - 2 * inset
         HStack(spacing: height * 0.07) {
             ZStack(alignment: .leading) {
@@ -143,11 +143,25 @@ struct IslandBatteryGlyph: View {
                     .clipShape(RoundedRectangle(cornerRadius: height * 0.18, style: .continuous))
                     .frame(width: max(fill > 0 ? height * 0.12 : 0, innerWidth * fill))
                     .padding(inset)
-                    .animation(rendering.accessibility.reduceMotion ? nil : .easeInOut(duration: 0.6),
+                    .animation(IslandMotion.value(reduceMotion: rendering.accessibility.reduceMotion),
                                value: state.fillFraction)
-                overlay.frame(width: bodyWidth, height: height)
-                if motion.fadeBolt, state.overlay != .bolt {
-                    boltImage.opacity(entering ? 1 : 0).frame(width: bodyWidth, height: height)
+                if motion.boltIn || motion.fadeBolt {
+                    // The bolt follows the model's timeline exactly (`IslandChargeSequence`).
+                    let sequence = IslandChargeSequence(connect: motion.boltIn, percent: state.percent ?? 0,
+                                                        reduceMotion: false)
+                    IslandSequenceClock(duration: IslandChargeSequence.revealStart + IslandChargeSequence.revealSeconds) { t in
+                        ZStack {
+                            if motion.boltIn {
+                                overlay.opacity(sequence.boltOpacity(at: t)).scaleEffect(sequence.boltScale(at: t))
+                            } else {
+                                overlay
+                                if state.overlay != .bolt { boltImage.opacity(sequence.boltOpacity(at: t)) }
+                            }
+                        }
+                    }
+                    .frame(width: bodyWidth, height: height)
+                } else {
+                    overlay.frame(width: bodyWidth, height: height)
                 }
             }
             .frame(width: bodyWidth, height: height)
@@ -160,11 +174,9 @@ struct IslandBatteryGlyph: View {
             // Started once the content's fade-in is under way: a change made inside the insertion
             // itself would land without its animation (seen on device). A one-shot on a view that
             // has gone does nothing.
-            let curve: Animation = motion.fillFromEmpty ? .easeOut(duration: motion.duration)
-                : .easeOut(duration: motion.duration).delay(0.15)
-            DispatchQueue.main.asyncAfter(deadline: .now() + IslandConstants.contentDelay) {
+            let curve: Animation = .easeOut(duration: motion.duration)
+            DispatchQueue.main.asyncAfter(deadline: .now() + IslandChargeSequence.revealStart) {
                 withAnimation(curve) { entered = true }
-                if entrance == .charge { spark += 1 }
             }
         }
         .onChange(of: state.onAC) { _, onAC in

@@ -111,11 +111,11 @@ let everyMode: [IslandMode] = [
     /// edge, contains the notch, and says how far it is off the notch's center.
     @Test func unequalWingsKeepToTheSideWithRoom() throws {
         let geometry = IslandGeometry(screen: defaultBuiltIn)
-        let right = IslandMode.wings(IslandWings(left: 0, right: 63, strip: 0, layout: .right))
+        let right = IslandMode.wings(IslandWings(left: 0, right: 63, strip: 0, layout: .symbol(onLeft: false)))
         #expect(geometry.rect(for: right) == CGRect(x: 639, y: 924, width: 256, height: 32))
         #expect(geometry.shape(for: right).centerOffset == 31.5)
         #expect(geometry.panelFrame(for: right) == geometry.rect(for: right))
-        let left = IslandMode.wings(IslandWings(left: 63, right: 0, strip: 0, layout: .left))
+        let left = IslandMode.wings(IslandWings(left: 63, right: 0, strip: 0, layout: .symbol(onLeft: true)))
         #expect(geometry.rect(for: left) == CGRect(x: 576, y: 924, width: 256, height: 32))
         #expect(geometry.shape(for: left).centerOffset == -31.5)
         #expect(geometry.shape(for: .wings(wing: 40, strip: 0)).centerOffset == 0)
@@ -304,7 +304,7 @@ let everyMode: [IslandMode] = [
         #expect(path.contains(CGPoint(x: 257, y: 0.2)))           // the right ear meets the top edge
         #expect(!path.contains(CGPoint(x: 258, y: 20)))           // and the body under it is inset
         let spec = IslandGeometry(screen: defaultBuiltIn)
-            .shape(for: .wings(IslandWings(left: 0, right: 63, strip: 0, layout: .right, leftEar: 0)))
+            .shape(for: .wings(IslandWings(left: 0, right: 63, strip: 0, layout: .symbol(onLeft: false), leftEar: 0)))
         #expect(spec.topRadius == 0 && spec.rightTopRadius == IslandConstants.peekTopRadius)
         #expect(IslandGeometry(screen: defaultBuiltIn).shape(for: .wings(wing: 40, strip: 0)).topRadiusRight == nil)
     }

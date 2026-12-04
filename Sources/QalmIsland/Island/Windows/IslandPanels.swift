@@ -69,17 +69,10 @@ struct IslandSurfaceEvents {
         self.shown = shown
     }
 
-    /// The motion for a change from `old` to `new` (spec: open, close and peek springs; Reduce
+    /// The motion for a change from `old` to `new` (the shared `IslandMotion` spring; Reduce
     /// Motion: a plain cross-fade).
     static func animation(from old: IslandMode, to new: IslandMode, reduceMotion: Bool) -> Animation {
-        typealias C = IslandConstants
-        if reduceMotion { return .easeInOut(duration: C.crossFade) }
-        if new.isExpanded { return .spring(response: C.openResponse, dampingFraction: C.openDamping) }
-        if old.isExpanded || (new.isClosed && !old.isClosed) {
-            // The content fades out first (0.1 s), then the shape closes.
-            return .spring(response: C.closeResponse, dampingFraction: C.closeDamping).delay(C.contentFadeOut / 2)
-        }
-        return .spring(response: C.peekResponse, dampingFraction: C.peekDamping)
+        IslandMotion.shape(from: old, to: new, reduceMotion: reduceMotion)
     }
 
     func setPanelOffset(_ offset: CGFloat) {

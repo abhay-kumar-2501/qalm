@@ -241,10 +241,9 @@ struct IslandWings: Sendable, Equatable {
     enum Layout: Sendable, Equatable {
         /// The symbol in the left wing, the value in the right one.
         case split
-        /// Symbol and value together in the right wing (no room on the left).
+        /// Symbol and value together in the right wing: only for an idle face (the menu bar readout
+        /// or a pinned metric, which belong right of the notch), never for a live activity.
         case right
-        /// Symbol and value together in the left wing (no room on the right).
-        case left
         /// The symbol alone, in the left wing (`onLeft`) or the right one.
         case symbol(onLeft: Bool)
     }
@@ -281,8 +280,8 @@ struct IslandWings: Sendable, Equatable {
     var fontSize: CGFloat { compact ? IslandConstants.minimumFontSize : IslandConstants.wingFontSize }
 }
 
-/// Picks the collapsed mode (spec 6.2 drop rules, round 2 H): compact wings along the bezel first
-/// (equal while both sides have room, asymmetric when one side has less), the text shrunk before
+/// Picks the collapsed mode (spec 6.2 drop rules, round 2 H): equal wings along the bezel first
+/// (glyph left, live element right; nothing uneven), the text shrunk before
 /// anything falls back; the strip under the notch only when not even the symbol alone fits on
 /// either side, and never for an idle face (the menu bar readout or a pinned metric), which stays
 /// closed and shows in the expanded Island instead.
@@ -328,44 +327,41 @@ enum IslandPlanner {
             }
             return wings
         }
-        let gap = IslandConstants.symbolGap
         var candidates: [IslandWings] = []
         let hasValue = content.right > 0
         if hasValue {
-            var split: [IslandWings] = []
-            var right: [IslandWings] = []
-            var left: [IslandWings] = []
+            // Symmetric only: the glyph left of the notch, the live element right of it, both
+            // wings the wider piece's width (the shorter side padded). When either side lacks
+            // measured room for that, the symmetric form is dropped for the safe symbol-only wing
+            // or the closed notch below: never an uneven pair, never both pieces on one side.
             for compact in [false, true] {
-                let value = content.trailingWidth(compact: compact)
-                // Equal wings when both sides have room for the wider one; else each its own width.
-                let equal = wing(max(content.left, value))
-                split.append(IslandWings(left: equal, right: equal, strip: strip, layout: .split, compact: compact))
-                split.append(IslandWings(left: wing(content.left), right: wing(value), strip: strip, layout: .split,
-                                         compact: compact))
-                let both = wing(content.left + gap + value)
-                right.append(IslandWings(left: 0, right: both, strip: strip, layout: .right, compact: compact))
-                left.append(IslandWings(left: both, right: 0, strip: strip, layout: .left, compact: compact))
+                let equal = wing(max(content.left, content.trailingWidth(compact: compact)))
+                candidates.append(IslandWings(left: equal, right: equal, strip: strip, layout: .split, compact: compact))
             }
-            // A balanced split first; an unknown side has no room, so its wing never fits.
-            candidates = split + right + left
-        }
-        if !idle {
-            candidates.append(IslandWings(left: wing(content.left), right: 0, strip: strip, layout: .symbol(onLeft: true)))
-            candidates.append(IslandWings(left: 0, right: wing(content.left), strip: strip, layout: .symbol(onLeft: false)))
-            // Last before the closed notch: the symbol alone in a tight wing, at the wing size, then
-            // smaller, with the most padding that fits (an unknown side has no room for any of it).
-            var onLeft: [IslandWings] = [], onRight: [IslandWings] = []
-            for (width, size) in [(content.left, IslandConstants.wingFontSize),
-                                  (content.smallLeft, IslandConstants.tightGlyphSize)] {
-                for pad in IslandConstants.tightWingPaddings {
-                    let side = (width + 2 * pad).rounded(.up)
-                    onLeft.append(IslandWings(left: side, right: 0, strip: strip, layout: .symbol(onLeft: true),
-                                              glyphSize: size, padding: pad))
-                    onRight.append(IslandWings(left: 0, right: side, strip: strip, layout: .symbol(onLeft: false),
-                                               glyphSize: size, padding: pad))
+            if idle {
+                for compact in [false, true] {
+                    let both = wing(content.left + IslandConstants.symbolGap + content.trailingWidth(compact: compact))
+                    candidates.append(IslandWings(left: 0, right: both, strip: strip, layout: .right, compact: compact))
                 }
             }
-            candidates += leftSpan == nil ? onRight + onLeft : onLeft + onRight
+        }
+        if !idle {
+            // The icon alone, still symmetric: the glyph in the left wing and an equal, empty right
+            // wing, only when both sides have measured room; otherwise the closed notch (the content
+            // is in the expanded Island). Never a lopsided single wing for a live activity.
+            candidates.append(IslandWings(left: wing(content.left), right: wing(content.left), strip: strip,
+                                          layout: .symbol(onLeft: true)))
+            // Last before the closed notch: the same symmetric pair, tighter: the symbol at the wing
+            // size, then smaller, never with less than `minimumTightPadding` between the glyph and
+            // the ear's curve (a battery's nub touched it at 1 to 2 pt).
+            for (width, size) in [(content.left, IslandConstants.wingFontSize),
+                                  (content.smallLeft, IslandConstants.tightGlyphSize)] {
+                for pad in IslandConstants.tightWingPaddings where pad >= IslandConstants.minimumTightPadding {
+                    let side = (width + 2 * pad).rounded(.up)
+                    candidates.append(IslandWings(left: side, right: side, strip: strip, layout: .symbol(onLeft: true),
+                                                  glyphSize: size, padding: pad))
+                }
+            }
         }
         for candidate in candidates {
             if let pick = ears(candidate) { return .wings(pick) }

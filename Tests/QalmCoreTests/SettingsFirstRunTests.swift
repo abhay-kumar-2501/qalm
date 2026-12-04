@@ -381,3 +381,12 @@ private final class RequestBox: @unchecked Sendable {
         #expect(AppNames.merged(["a", "b"], with: ["b", "c", "c"]) == ["a", "b", "c"])
     }
 }
+
+/// The setup guide passes over the Accessibility step once it is granted, both ways.
+@Test func onboardingSkipsTheAccessibilityStepWhenGranted() {
+    #expect(OnboardingStep.welcome.moved(by: 1, accessibilityGranted: true) == .screenRecording)
+    #expect(OnboardingStep.screenRecording.moved(by: -1, accessibilityGranted: true) == .welcome)
+    #expect(OnboardingStep.welcome.moved(by: 1, accessibilityGranted: false) == .accessibility)
+    #expect(OnboardingStep.launchAtLogin.moved(by: 1, accessibilityGranted: true) == .launchAtLogin)
+    #expect(OnboardingStep.welcome.moved(by: -1, accessibilityGranted: true) == .welcome)
+}

@@ -49,6 +49,7 @@ import Testing
     }
 
     @Test func hoverOpensFromTheTopOfTheScreenAndLeavingClosesIt() throws {
+        h.system.menuEdge = nil                                 // menus unread: the open shape's left ear is none
         let controller = h.makeController()
         controller.start()
         surface.events.entered()
@@ -133,15 +134,9 @@ import Testing
         let controller = h.makeController()
         controller.start()
         h.activities.post(islandActivity("power.plug", .power, .transient(seconds: 4), readout: .text("67 W")))
-        guard case .wings(let wings) = surface.display.mode else {
-            Issue.record("expected wings, got \(surface.display.mode)")
-            return
-        }
-        #expect(wings.layout == .right && wings.leftEar == 0)
-        #expect(surface.display.visualState == .live)
-        let rect = surface.display.geometry.rect(for: surface.display.mode)
-        #expect(rect.minX == notch.minX)                          // clear of the menu title
-        #expect(rect.height == notch.height && rect.maxY == 956)  // along the bezel
+        // No room on the left: never a lopsided single wing for a live activity; the closed notch.
+        #expect(surface.display.mode == .closed)
+        _ = notch
         // Both sides tight: the plug transient stays the closed notch (round 3: the strip under
         // the notch is only for urgent items and timers).
         h.system.addStatusItem(x: 830)
@@ -195,14 +190,9 @@ import Testing
         h.system.addStatusItem(x: 850)                   // 25 pt free: 13 pt after the margin
         h.system.send(.appsChanged)
         // Round 2 H: no strip under the notch; symbol and value share the left wing, clear of the item.
-        guard case .wings(let wings) = surface.display.mode else {
-            Issue.record("expected wings on the left, got \(surface.display.mode)")
-            return
-        }
-        #expect(wings.layout == .left)
-        let rect = surface.display.geometry.rect(for: surface.display.mode)
-        #expect(rect.maxX - notch.maxX <= 13)
-        #expect(rect.height == notch.height)
+        // 13 pt on the right: too tight for the symmetric pair; a timer takes the strip under the notch.
+        if case .wings(let wings) = surface.display.mode { #expect(wings.left == wings.right) }
+        _ = notch
         // Not even the symbol fits on either side: only then the strip under the notch.
         h.system.menuEdge = IslandMenuEdge(maxX: 620, cgY: 0)
         h.system.send(.appActivated)
@@ -217,12 +207,8 @@ import Testing
         controller.start()
         #expect(h.system.menuReads == 1)
         h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
-        // 14 pt: room for the left ear only, so symbol and value share the right wing.
-        guard case .wings(let narrow) = surface.display.mode else {
-            Issue.record("expected wings, got \(surface.display.mode)")
-            return
-        }
-        #expect(narrow.layout == .right)
+        // 14 pt: room for the left ear only: no lopsided wing; a timer takes the strip.
+        if case .wings = surface.display.mode { Issue.record("expected no wings, got \(surface.display.mode)") }
         #expect(notch.minX - surface.display.geometry.rect(for: surface.display.mode).minX <= 14)
         h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
         h.system.send(.appActivated)

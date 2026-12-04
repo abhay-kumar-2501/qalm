@@ -28,6 +28,17 @@ public enum SettingsPane: String, Sendable, CaseIterable {
 /// An onboarding step a feature can ask the app shell to show (v1 spec 5.5; v2 spec 11.2).
 public enum OnboardingStep: Int, Sendable, CaseIterable {
     case welcome, accessibility, screenRecording, apiKey, shortcuts, hud, launchAtLogin   // `hud` ("Your cockpit") is new
+
+    /// The step `offset` steps from `self`, clamped, passing over the Accessibility step when it
+    /// is already granted (nothing to do there). Pure.
+    public func moved(by offset: Int, accessibilityGranted: Bool) -> OnboardingStep {
+        let last = Self.allCases.count - 1
+        var step = OnboardingStep(rawValue: min(max(rawValue + offset, 0), last)) ?? .welcome
+        if step == .accessibility, accessibilityGranted, offset != 0 {
+            step = OnboardingStep(rawValue: min(max(step.rawValue + (offset > 0 ? 1 : -1), 0), last)) ?? .welcome
+        }
+        return step
+    }
 }
 
 /// Opens the shell's own windows. Implemented by the `qalm` target; features reach it through

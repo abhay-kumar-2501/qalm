@@ -374,7 +374,7 @@ import QalmCore
         } else if let left = timeRemainingText() {
             rows.append(("Time left", left))
         }
-        post(Activity(id: "power.plug", kind: .power, lifetime: .transient(seconds: IslandConstants.plugSeconds),
+        post(Activity(id: "power.plug", kind: .power, lifetime: .transient(seconds: external ? IslandConstants.plugSeconds : IslandConstants.unplugSeconds),
                       glyph: ActivityGlyph(symbol: external ? "bolt.fill" : "battery.75percent",
                                            tint: external ? .accent : .muted),
                       readout: .text(external ? (wattsText ?? "AC") : "Battery"),

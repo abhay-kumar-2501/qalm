@@ -17,7 +17,7 @@ struct OnboardingView: View {
     private let lastStep = OnboardingStep.allCases.count - 1
 
     private func go(_ offset: Int) {
-        nav.step = OnboardingStep(rawValue: min(max(step + offset, 0), lastStep)) ?? .welcome
+        nav.step = nav.step.moved(by: offset, accessibilityGranted: permissions.accessibility)
     }
 
     /// Set up later: a typed key that cannot be saved is said out loud once before the guide closes.
@@ -93,7 +93,7 @@ struct OnboardingView: View {
     private var accessibility: some View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Accessibility", symbol: "accessibility")
-            Text("Window snapping, the window switcher, pasting from clipboard history and Claude, and reading selected text all need Accessibility access. Without it those actions do nothing; everything else still works.")
+            Text("So the Island can use the space beside the notch without covering menus. Window snapping, the window switcher, pasting from clipboard history and Claude, and reading selected text all need Accessibility access. Without it those actions do nothing; everything else still works.")
             PermissionRow(title: "Accessibility",
                           detail: "Turn qalm on in System Settings > Privacy & Security > Accessibility. This page updates by itself.",
                           granted: permissions.accessibility,

@@ -289,7 +289,7 @@ import Testing
         h.system.send(.spaceChanged)
         #expect(surface.last?.visible == true)
         #expect(shape.maxX > notch.maxX + 0.5, "auto-hidden: \(surface.display.mode)")
-        #expect(shape.minX >= notch.minX - 0.5, "left stays clear: \(surface.display.mode)")
+        #expect(abs((notch.minX - shape.minX) - (shape.maxX - notch.maxX)) <= 1, "symmetric: \(surface.display.mode)")
         controller.stop()
     }
 

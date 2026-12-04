@@ -46,15 +46,29 @@ struct IslandSymbolView: View {
         if let battery = face.battery {
             IslandBatteryGlyph(state: battery, height: Self.batteryHeight(size), entrance: face.batteryEntrance)
         } else if let bundleID = face.appBundleID, let icon = IslandAppIcon.image(for: bundleID) {
-            Image(nsImage: icon)
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fit)
+            appIcon(icon)
+        } else if let id = face.privacyActivityID, let icon = IslandAppPresence.icon(forActivityID: id) {
+            appIcon(icon)
+        } else if let id = face.privacyActivityID, let identity = IslandAppPresence.identity(forActivityID: id),
+                  !identity.isSystem {
+            // A known app with no icon to draw: the generic app symbol, not the mic.
+            Image(systemName: IslandAppIdentity.fallbackSymbol)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(IslandStyle.primary)
                 .frame(width: Self.side(size), height: Self.side(size))
                 .accessibilityHidden(true)
         } else {
             symbol
         }
+    }
+
+    private func appIcon(_ icon: NSImage) -> some View {
+        Image(nsImage: icon)
+            .resizable()
+            .interpolation(.high)
+            .aspectRatio(contentMode: .fit)
+            .frame(width: Self.side(size), height: Self.side(size))
+            .accessibilityHidden(true)
     }
 
     private var symbol: some View {
@@ -94,12 +108,15 @@ struct IslandValueView: View {
             case .none:
                 EmptyView()
             case .text(let text):
+                // A value that changes in place (volume, brightness) rolls its digits on the shared spring.
                 Text(text)
                     .contentTransition(rendering.accessibility.reduceMotion ? .identity : .numericText())
+                    .animation(IslandMotion.value(reduceMotion: rendering.accessibility.reduceMotion), value: text)
             case .countdown(let until):
                 Text(timerInterval: min(Date(), until)...until, countsDown: true)
             case .stopwatch(let since):
-                Text(since, style: .timer)
+                // A call's or recording's elapsed time, ticking on its own (no per-second redraw of the face).
+                Text(timerInterval: min(since, Date())...Date.distantFuture, countsDown: false)
             }
         }
         .font(IslandStyle.valueFont(size))
@@ -113,6 +130,9 @@ struct IslandValueView: View {
 struct IslandLevelBar: View {
     let level: Double
     var height: CGFloat = 4
+    /// What VoiceOver calls it ("Volume"), read with its value ("45 percent").
+    var label = "Level"
+    @Environment(\.hudRendering) private var rendering
 
     var body: some View {
         let fraction = min(max(level, 0), 1)
@@ -125,10 +145,12 @@ struct IslandLevelBar: View {
                         .opacity(fraction > 0 ? 1 : 0)
                 }
             }
+            // Rapid key repeats move the bar in place on the shared spring: it never jumps.
+            .animation(IslandMotion.value(reduceMotion: rendering.accessibility.reduceMotion), value: fraction)
             .frame(height: height)
             .accessibilityElement()
-            .accessibilityLabel("Level")
-            .accessibilityValue(IslandFace.percent(fraction))
+            .accessibilityLabel(label)
+            .accessibilityValue("\(Int((fraction * 100).rounded())) percent")
     }
 }
 
@@ -142,24 +164,6 @@ struct IslandBadgeDot: View {
 
 /// Content fades in from an 8 pt blur shortly after the shape starts, and fades out quickly
 /// before it closes. Reduce Motion: a plain cross-fade.
-struct IslandBlurFade: ViewModifier {
-    let hidden: Bool
-    func body(content: Content) -> some View {
-        content.opacity(hidden ? 0 : 1).blur(radius: hidden ? IslandConstants.contentBlur : 0)
-    }
-}
-
-extension AnyTransition {
-    static func islandContent(reduceMotion: Bool) -> AnyTransition {
-        typealias C = IslandConstants
-        if reduceMotion { return .opacity.animation(.easeInOut(duration: C.crossFade)) }
-        return .asymmetric(
-            insertion: .modifier(active: IslandBlurFade(hidden: true), identity: IslandBlurFade(hidden: false))
-                .animation(.easeOut(duration: 0.22).delay(C.contentDelay)),
-            removal: .opacity.animation(.easeIn(duration: C.contentFadeOut)))
-    }
-}
-
 extension View {
     /// The shared glyph morph between the collapsed and expanded Island; nothing when there is no
     /// namespace (a view measured or rendered on its own).
