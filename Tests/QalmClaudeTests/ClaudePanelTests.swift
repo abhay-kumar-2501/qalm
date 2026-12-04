@@ -718,14 +718,29 @@ enum SnapshotFixture {
         #expect(ready.actions.map(\.title) == ["Open"])
     }
 
-    @Test func stopOrFailureEndsIt() {
-        for end in [ChatModel.RunEnd.stopped, .failed] {
-            let (island, center, token) = make()
-            defer { token.cancel() }
-            island.panelClosed(isBusy: true)
-            island.runEnded(end)
-            #expect(center.current.isEmpty)
-        }
+    @Test func stopEndsIt() {
+        let (island, center, token) = make()
+        defer { token.cancel() }
+        island.panelClosed(isBusy: true)
+        island.runEnded(.stopped)
+        #expect(center.current.isEmpty)
+    }
+
+    @Test func aFailedBackgroundRunPostsReplyFailedWithOpen() throws {
+        let (island, center, token) = make()
+        defer { token.cancel() }
+        island.panelClosed(isBusy: true)
+        island.runEnded(.failed)
+        let failed = try #require(center.current.first { $0.id == "claude.reply" })
+        #expect(failed.title == "Reply failed")
+        #expect(failed.lifetime == .transient(seconds: 6))
+        #expect(failed.actions.map(\.title) == ["Open"])
+        // With the panel open the chat shows the error; nothing is posted.
+        let (open, openCenter, openToken) = make()
+        defer { openToken.cancel() }
+        open.panelShown()
+        open.runEnded(.failed)
+        #expect(openCenter.current.isEmpty)
     }
 
     @Test func runsThatEndWithThePanelOpenPostNothing() {
