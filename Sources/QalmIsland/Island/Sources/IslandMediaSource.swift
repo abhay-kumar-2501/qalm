@@ -1,17 +1,22 @@
 import Foundation
 import QalmCore
 
-/// `media.nowPlaying.<bundle id>`: ongoing while a media player plays sound ("Spotify ·
-/// Playing", "Google Chrome · Playing audio", "Web audio"). No track names: the only input is
-/// `audio.clients`, which the audio probe keeps current from CoreAudio's public
-/// `kAudioProcessPropertyIsRunningOutput` listeners (no MediaRemote, no private API, no Apple
-/// events, no timer of its own).
+/// `media.nowPlaying.<bundle id>`: ongoing while a media app plays sound ("Spotify ·
+/// Playing", "Google Chrome · Playing audio", "Web audio"). No track names: the input is
+/// `audio.processes` (else `audio.clients`), which the audio probe keeps current from CoreAudio's
+/// public `kAudioProcessPropertyIsRunningOutput` listeners (no MediaRemote, no private API, no
+/// Apple events, no timer of its own). Reading another app's Now Playing info needs private API,
+/// so the universal signal is the app's own declaration of what it is.
 ///
-/// - Audio usually comes from a helper process (`com.google.Chrome.helper`, an Electron app's
-///   `.helper`, Safari's `com.apple.WebKit.GPU`): a helper is resolved to its app, and the WebKit
-///   GPU process, shared by every WebKit app, reads "Web audio".
-/// - Only known players and browsers count: other apps (Electron apps, games, tools) often keep a
-///   silent output running, which would read "Playing" forever.
+/// - Audio usually comes from a helper process (a Chromium/Electron `… Helper.app`, Safari's
+///   `com.apple.WebKit.GPU`): `IslandAppDirectory` resolves it to its app (containing bundle,
+///   parent process) for ANY app; the WebKit GPU process, shared by every WebKit app, reads
+///   "Web audio".
+/// - Any app counts whose bundle says its sound is the point (LSApplicationCategoryType music,
+///   video, entertainment) or that opens web pages (a browser, from LaunchServices). Other apps
+///   (Electron apps, games, tools) often keep a silent output running, which would read
+///   "Playing" forever. The `players`/`browsers` tables only add well-known apps that declare no
+///   category; an unknown app never needs them.
 /// - A player counts once its output has run for `debounceSeconds(for:)` unbroken: 0.3 s for a
 ///   dedicated player (its sound is the music), 1.5 s for a browser (short page sounds never show;
 ///   show), and stays through gaps up to `graceSeconds` (a track change, a pause to seek); another
@@ -27,8 +32,8 @@ import QalmCore
 
     /// The wait before apps that just started playing show: a player's start is music at once, a
     /// browser's may be a short page sound.
-    nonisolated static func debounceSeconds(for apps: Set<String>) -> Double {
-        apps.contains(where: players.contains) ? playerDebounceSeconds : browserDebounceSeconds
+    nonisolated static func debounceSeconds(for apps: [IslandAppIdentity]) -> Double {
+        apps.contains { $0.role == .player } ? playerDebounceSeconds : browserDebounceSeconds
     }
     /// The activity stays this long after the output stops (short gaps never flicker it).
     nonisolated static let graceSeconds: Double = 3
@@ -59,7 +64,11 @@ import QalmCore
     /// Pending one-shots (the debounce or the grace), for the budget tests and Diagnostics.
     var pendingOneShots: Int { (pendingToken == nil ? 0 : 1) + (graceToken == nil ? 0 : 1) }
 
-    override var metrics: (event: Set<MetricID>, passive: Set<MetricID>) { ([Self.clients], []) }
+    nonisolated static let processes: MetricID = "audio.processes"
+    /// The apps playing now, by key (their identities, for the title and icon).
+    private var identities: [String: IslandAppIdentity] = [:]
+
+    override var metrics: (event: Set<MetricID>, passive: Set<MetricID>) { ([Self.clients, Self.processes], []) }
 
     /// The activity ID for an app.
     nonisolated static func activityID(bundleID: String) -> String { "\(idPrefix).\(bundleID)" }
@@ -69,7 +78,8 @@ import QalmCore
         let prefix = idPrefix + "."
         guard id.hasPrefix(prefix), id.count > prefix.count else { return nil }
         let bundleID = String(id.dropFirst(prefix.count))
-        return bundleID == webAudioID ? nil : bundleID
+        // Web audio has no one app; an unbundled process (`pid.<n>`) or a bare path has no bundle ID.
+        return bundleID == webAudioID || bundleID.hasPrefix("pid.") || bundleID.hasPrefix("/") ? nil : bundleID
     }
 
     /// The app a process belongs to: `com.google.Chrome.helper.Renderer` → `com.google.Chrome`,
@@ -81,25 +91,27 @@ import QalmCore
         return parts[..<index].joined(separator: ".")
     }
 
-    /// Players and browsers playing sound now, from `audio.clients` ("<id> (out) · <id> (in, out)"),
-    /// resolved to their apps: output only, never qalm itself, never an app not on the lists.
-    nonisolated static func playing(_ value: MetricValue?, ownBundleID: String?) -> Set<String> {
-        guard let text = SensorValues.text(value), text.lowercased() != "none" else { return [] }
-        var out: Set<String> = []
-        for entry in text.components(separatedBy: "·") {
-            let trimmed = entry.trimmingCharacters(in: .whitespaces)
-            guard let open = trimmed.firstIndex(of: "(") else { continue }
-            let roles = trimmed[open...].lowercased()
-                .trimmingCharacters(in: CharacterSet(charactersIn: "()"))
-                .components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-            guard roles.contains("out"), !roles.contains("in") else { continue }
-            let raw = trimmed[..<open].trimmingCharacters(in: .whitespaces)
-            guard !raw.isEmpty, raw != ownBundleID else { continue }
-            let app = owningApp(raw)
-            guard app != ownBundleID, players.contains(app) || browsers.contains(app) else { continue }
-            out.insert(app)
+    /// Media apps playing sound now, by identity key: output only, never qalm itself, never an
+    /// app that also records (a call: the microphone already shows), never an app whose sound is
+    /// not the point (see the type's notes).
+    static func playing(_ processes: [IslandAudioProcess], ownBundleID: String?,
+                        apps: IslandAppDirectory) -> [String: IslandAppIdentity] {
+        func isOwn(_ id: String?) -> Bool {
+            guard let ownBundleID, let id else { return false }
+            return id == ownBundleID || owningApp(id) == ownBundleID
         }
-        return out
+        var recording: Set<String> = []
+        var out: [String: IslandAppIdentity] = [:]
+        for process in processes where !isOwn(process.bundleID) {
+            guard let identity = apps.identity(pid: process.pid, bundleID: process.bundleID),
+                  !isOwn(identity.bundleID) else { continue }
+            if process.input {
+                recording.insert(identity.key)
+            } else if process.output, identity.role != .other {
+                out[identity.key] = identity
+            }
+        }
+        return out.filter { !recording.contains($0.key) }
     }
 
     override func start() { evaluate() }
@@ -107,7 +119,7 @@ import QalmCore
     override func resync() { evaluate() }
 
     override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
-        if batch[Self.clients] != nil { evaluate() }
+        if batch[Self.clients] != nil || batch[Self.processes] != nil { evaluate() }
     }
 
     override func willUninstall() {
@@ -115,14 +127,31 @@ import QalmCore
         graceToken = nil
         pendingSet = []
         shownBundleID = nil
+        identities = [:]
     }
 
+    /// Keys of the apps playing now (`identities` is refreshed with them).
     private var current: Set<String> {
         #if QALM_ISLAND_DEMO
-        if let demoPlaying { return demoPlaying }
+        if let demoPlaying {
+            for id in demoPlaying where identities[id] == nil {
+                identities[id] = apps.identity(pid: nil, bundleID: id)
+            }
+            return demoPlaying
+        }
         #endif
-        return Self.playing(value(Self.clients), ownBundleID: env.ownBundleID)
+        let now = Self.playing(IslandAudioProcess.parse(processes: value(Self.processes), clients: value(Self.clients)),
+                               ownBundleID: env.ownBundleID, apps: apps)
+        identities.merge(now) { _, new in new }
+        if let shown = shownBundleID {
+            identities = identities.filter { now[$0.key] != nil || $0.key == shown }
+        } else {
+            identities = now
+        }
+        return Set(now.keys)
     }
+
+    private func role(_ key: String) -> IslandAppIdentity.MediaRole { identities[key]?.role ?? .other }
 
     #if QALM_ISLAND_DEMO
     private var demoPlaying: Set<String>?
@@ -169,7 +198,8 @@ import QalmCore
 
     private func arm(_ apps: Set<String>) {
         pendingSet = apps
-        pendingToken = env.scheduler?.schedule(after: Self.debounceSeconds(for: apps)) { [weak self] in self?.fire() }
+        let wait = Self.debounceSeconds(for: apps.compactMap { identities[$0] })
+        pendingToken = env.scheduler?.schedule(after: wait) { [weak self] in self?.fire() }
     }
 
     private func fire() {
@@ -177,7 +207,7 @@ import QalmCore
         let steady = pendingSet.intersection(current)
         pendingSet = []
         // A dedicated player before a browser that happened to start with it.
-        guard let app = steady.sorted(by: { (Self.players.contains($0) ? 0 : 1, $0) < (Self.players.contains($1) ? 0 : 1, $1) })
+        guard let app = steady.sorted(by: { (role($0) == .player ? 0 : 1, $0) < (role($1) == .player ? 0 : 1, $1) })
             .first else {
             // Whatever plays now started later: it gets its own full wait.
             if !current.isEmpty { arm(current) }
@@ -186,12 +216,15 @@ import QalmCore
         show(app)
     }
 
-    private func show(_ bundleID: String) {
-        shownBundleID = bundleID
-        let web = bundleID == Self.webAudioID
-        post(Activity(id: Self.activityID(bundleID: bundleID), kind: .nowPlaying, lifetime: .ongoing,
+    private func show(_ key: String) {
+        shownBundleID = key
+        let identity = identities[key]
+        let web = key == Self.webAudioID
+        let id = Self.activityID(bundleID: key)
+        post(Activity(id: id, kind: .nowPlaying, lifetime: .ongoing,
                       glyph: ActivityGlyph(symbol: web ? "globe" : "play.fill", tint: .primary),
-                      readout: .text("Playing"), title: web ? "Web audio" : env.appName(bundleID),
-                      subtitle: Self.players.contains(bundleID) || web ? nil : "Playing audio"))
+                      readout: .text("Playing"), title: web ? "Web audio" : (identity?.name ?? "App"),
+                      subtitle: identity?.role == .player || web ? nil : "Playing audio"))
+        IslandAppPresence.set(web ? nil : identity, for: id)
     }
 }

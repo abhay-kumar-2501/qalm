@@ -122,7 +122,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
         sources = IslandSystemSources(environment: .init(hub: context.sensors, activities: context.activities,
                                                          verbs: context.verbs,
                                                          appName: { system.appName(bundleID: $0) },
-                                                         scheduler: dependencies.scheduler))
+                                                         scheduler: dependencies.scheduler,
+                                                         apps: IslandAppDirectory(system: LiveIslandAppSystem())))
     }
 
     /// The readout's text while it lives in the right wing (8.2 step 4).

@@ -18,6 +18,7 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
         "audio.output.bitDepth", "audio.output.channels", "audio.output.bufferFrames", "audio.output.latency",
         "audio.output.volume", "audio.output.volumeDB", "audio.output.muted",
         "audio.input.gain", "audio.input.gainDB", "audio.input.muted", "audio.input.inUse", "audio.clients",
+        "audio.processes",
     ]
 
     var hasEvents: Bool { true }
@@ -69,6 +70,9 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
             .leaf("audio.clients", "Apps using audio", short: "APPS", unit: .none,
                   source: .publicAPI("kAudioHardwarePropertyProcessObjectList"), maxDemand: .event,
                   note: "Which apps have the microphone or speakers open"),
+            .leaf("audio.processes", "Audio processes", short: "PROC", unit: .none,
+                  source: .publicAPI("kAudioProcessPropertyPID, kAudioProcessPropertyBundleID"), maxDemand: .event,
+                  note: "Each process with the microphone or speakers open, with its PID"),
         ]
         return out
     }
@@ -93,7 +97,9 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
                                                                   as: UInt32(0)) ?? 0) != 0)
         }
         out.append(.flag("audio.input.inUse", micRunning, at: now))
-        out.append(.text("audio.clients", AudioFormat.clientsText(Self.processEntries()), at: now))
+        let processes = Self.processEntries()
+        out.append(.text("audio.clients", AudioFormat.clientsText(processes), at: now))
+        out.append(.text("audio.processes", AudioFormat.processesText(processes), at: now))
         return out
     }
 
@@ -192,7 +198,8 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
             let output = (CoreAudioRead.value(process, kAudioProcessPropertyIsRunningOutput, as: UInt32(0)) ?? 0) != 0
             guard input || output else { return nil }
             return AudioFormat.ProcessEntry(bundleID: CoreAudioRead.string(process, kAudioProcessPropertyBundleID) ?? "",
-                                            input: input, output: output)
+                                            input: input, output: output,
+                                            pid: CoreAudioRead.value(process, kAudioProcessPropertyPID, as: pid_t(0)) ?? 0)
         }
     }
 

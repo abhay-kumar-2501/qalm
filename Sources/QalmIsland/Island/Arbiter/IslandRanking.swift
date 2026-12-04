@@ -63,6 +63,7 @@ enum IslandRanking {
         Row("audio.micMute", 2),
         Row("privacy.mic", 3),
         Row("privacy.camera", 3),
+        Row("privacy.call", 3),                                // a call: one app with mic and camera
         // Rank 4 (`media.nowPlaying` in the spec) is left empty: the media player playing sound
         // ranks below timers and Claude/tasks, at 9 (row below).
         Row("timer.running", 5),

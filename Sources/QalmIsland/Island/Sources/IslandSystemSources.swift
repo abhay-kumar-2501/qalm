@@ -25,6 +25,11 @@ import QalmCore
         var scheduler: (any OneShotScheduling)?
         /// qalm's own bundle ID: its own sounds are never "playing".
         var ownBundleID: String? = Bundle.main.bundleIdentifier
+        /// Which app is behind an audio process (system signals only). Without it, names come
+        /// from `appName` by bundle ID.
+        var apps: IslandAppDirectory?
+        /// The clock (a call's start).
+        var now: @MainActor () -> Date = { Date() }
     }
 
     private let env: Environment
@@ -130,6 +135,9 @@ import QalmCore
         self.env = env
     }
 
+    /// The app resolver (the environment's, else names by bundle ID from `appName`).
+    lazy var apps: IslandAppDirectory = env.apps ?? IslandAppDirectory(system: IslandNamedAppSystem(appName: env.appName))
+
     var subscriptionCount: Int { tokens.count }
 
     /// (event-driven metrics, display-only metrics)
@@ -166,7 +174,10 @@ import QalmCore
     func uninstall() {
         willUninstall()
         tokens.removeAll()
-        for id in postedOngoing { env.activities.end(id: id) }
+        for id in postedOngoing {
+            env.activities.end(id: id)
+            IslandAppPresence.set(nil, for: id)
+        }
         postedOngoing.removeAll()
         last.removeAll()
     }
@@ -200,6 +211,7 @@ import QalmCore
     func end(_ id: String) {
         guard postedOngoing.remove(id) != nil else { return }
         env.activities.end(id: id)
+        IslandAppPresence.set(nil, for: id)
     }
 
     func isPosted(_ id: String) -> Bool { postedOngoing.contains(id) }
@@ -548,17 +560,38 @@ import QalmCore
 // MARK: - Privacy
 
 /// `privacy.mic` and `privacy.camera`: ongoing while in use, plus a 3 s start transient.
+///
+/// The microphone names WHICH app, for any app: `audio.processes` (Core Audio's process objects,
+/// with PIDs) resolved by `IslandAppDirectory` (helpers to their app, unbundled processes to their
+/// cleaned name). Several apps read as the most recent one "+N". The camera has no public per-app
+/// signal (CoreMediaIO reports only "running somewhere"), so it is never attributed on its own.
+///
+/// `privacy.call`: the camera on while exactly one app holds the microphone is that app's call,
+/// with a stopwatch from when it began (the view counts up; no timer here). It stands in for the
+/// mic and camera activities while it lasts. An app that quits ends what it held at once.
 @MainActor final class IslandPrivacySource: IslandActivitySource {
     static let mic: MetricID = "audio.input.inUse"
     static let camera: MetricID = "camera.inUse"
     static let clients: MetricID = "audio.clients"
+    static let processes: MetricID = "audio.processes"
     static let muteVerb = "control.setMicMute"
+    static let callID = "privacy.call"
+
+    /// Identity key → when it was first seen holding the mic (a counter: recency, no clock).
+    private var seenOrder: [String: Int] = [:]
+    private var nextOrder = 0
+    /// PIDs of apps that terminated while Core Audio still listed them.
+    private var gonePIDs: Set<Int32> = []
+    /// The call shown: its app and start.
+    private(set) var call: (key: String, since: Date)?
+    private var terminationToken: ObservationToken?
 
     override var metrics: (event: Set<MetricID>, passive: Set<MetricID>) {
-        ([Self.mic, Self.camera], [Self.clients])
+        ([Self.mic, Self.camera], [Self.clients, Self.processes])
     }
 
     override func start() {
+        terminationToken = apps.observeTermination { [weak self] pid in self?.appTerminated(pid) }
         sync(announceStart: false, batch: [:], previous: [:])
     }
 
@@ -566,38 +599,119 @@ import QalmCore
         sync(announceStart: false, batch: [:], previous: [:])
     }
 
+    override func willUninstall() {
+        terminationToken = nil
+        seenOrder = [:]
+        gonePIDs = []
+        call = nil
+    }
+
     override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
         sync(announceStart: true, batch: batch, previous: previous)
     }
 
-    private func sync(announceStart: Bool, batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
-        // qalm itself recording (the live waveform's tap) is never "the microphone in use": with
-        // qalm the only client the flag is not news, and qalm is never listed.
-        let clients = SensorValues.inputClients(value(Self.clients))
-        let others = clients.filter { $0 != env.ownBundleID && IslandMediaSource.owningApp($0) != env.ownBundleID }
-        let onlyQalm = !clients.isEmpty && others.isEmpty
-        let micOn = (SensorValues.flag(value(Self.mic)) ?? false) && !onlyQalm
+    private func appTerminated(_ pid: Int32) {
+        gonePIDs.insert(pid)
+        sync(announceStart: false, batch: [:], previous: [:], refresh: true)
+    }
+
+    private func isOwn(_ bundleID: String?) -> Bool {
+        guard let own = env.ownBundleID, let bundleID else { return false }
+        return bundleID == own || IslandMediaSource.owningApp(bundleID) == own
+    }
+
+    /// Apps holding the microphone now, most recent first, and whether the flag is not news
+    /// (only qalm itself records, or every listed process has quit).
+    private func micApps() -> (apps: [IslandAppIdentity], quiet: Bool) {
+        let entries = IslandAudioProcess.parse(processes: value(Self.processes), clients: value(Self.clients))
+            .filter(\.input)
+        gonePIDs.formIntersection(Set(entries.compactMap(\.pid)))
+        var list: [IslandAppIdentity] = []
+        var skipped = false
+        for entry in entries {
+            if let pid = entry.pid, gonePIDs.contains(pid) { skipped = true; continue }
+            // qalm itself recording (the live waveform's tap) is never "the microphone in use".
+            if isOwn(entry.bundleID) { skipped = true; continue }
+            guard let identity = apps.identity(pid: entry.pid, bundleID: entry.bundleID) else { continue }
+            if isOwn(identity.bundleID) { skipped = true; continue }
+            if !list.contains(where: { $0.key == identity.key }) { list.append(identity) }
+        }
+        for identity in list where seenOrder[identity.key] == nil {
+            seenOrder[identity.key] = nextOrder
+            nextOrder += 1
+        }
+        let keys = Set(list.map(\.key))
+        seenOrder = seenOrder.filter { keys.contains($0.key) }
+        list.sort { (seenOrder[$0.key] ?? 0) > (seenOrder[$1.key] ?? 0) }
+        return (list, list.isEmpty && skipped)
+    }
+
+    /// "Zoom", "Zoom +1".
+    static func appsText(_ apps: [IslandAppIdentity]) -> String? {
+        guard let first = apps.first else { return nil }
+        return apps.count > 1 ? "\(first.name) +\(apps.count - 1)" : first.name
+    }
+
+    private func muteActions() -> [ActivityAction] {
+        guard env.verbs.verb(Self.muteVerb) != nil else { return [] }
+        return [ActivityAction(id: "privacy.mic.mute", title: "Mute mic", symbol: "mic.slash") { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                _ = await self.env.verbs.run(Self.muteVerb, ["muted": .flag(true)], context: VerbContext(initiator: .user))
+            }
+        }]
+    }
+
+    private func sync(announceStart: Bool, batch: [MetricID: MetricValue], previous: [MetricID: MetricValue],
+                      refresh: Bool = false) {
+        let (holders, quiet) = micApps()
+        let micOn = (SensorValues.flag(value(Self.mic)) ?? false) && !quiet
         let camOn = SensorValues.flag(value(Self.camera)) ?? false
         // A start counts only against a known earlier "off" (the first reading is the current state).
         let micStarted = announceStart && micOn && SensorValues.flag(previous[Self.mic]) == false && batch[Self.mic] != nil
         let camStarted = announceStart && camOn && SensorValues.flag(previous[Self.camera]) == false && batch[Self.camera] != nil
-        if micOn {
-            let apps = others.map(env.appName)
-            let rows: [(label: String, value: String)] = apps.isEmpty ? [] : [("Apps", apps.joined(separator: ", "))]
-            var actions: [ActivityAction] = []
-            if env.verbs.verb(Self.muteVerb) != nil {
-                actions.append(ActivityAction(id: "privacy.mic.mute", title: "Mute mic", symbol: "mic.slash") { [weak self] in
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        _ = await self.env.verbs.run(Self.muteVerb, ["muted": .flag(true)], context: VerbContext(initiator: .user))
-                    }
-                })
+        let listChanged = refresh || batch[Self.clients] != nil || batch[Self.processes] != nil
+
+        if micOn, camOn, holders.count == 1, let app = holders.first {
+            let fresh = call?.key != app.key
+            if fresh { call = (app.key, env.now()) }
+            end("privacy.mic")
+            end("privacy.camera")
+            let since = call?.since ?? env.now()
+            let activity = Activity(id: Self.callID, kind: .privacy, lifetime: .ongoing,
+                                    glyph: ActivityGlyph(symbol: "video.fill", tint: .normal),
+                                    readout: .stopwatch(since: since), title: app.name, subtitle: "On a call",
+                                    rows: [("App", app.name)], actions: muteActions())
+            if fresh || !isPosted(Self.callID) {
+                post(activity)
+                IslandAppPresence.set(app, for: Self.callID)
             }
+            if fresh, micStarted || camStarted {
+                post(startTransient(activity, id: Self.callID + ".started"))
+                IslandAppPresence.set(app, for: Self.callID + ".started")
+            }
+            return
+        }
+        if call != nil {
+            call = nil
+            end(Self.callID)
+        }
+
+        if micOn {
+            let names = holders.map(\.name)
+            let rows: [(label: String, value: String)] = names.isEmpty ? [] : [("Apps", names.joined(separator: ", "))]
             let activity = Activity(id: "privacy.mic", kind: .privacy, lifetime: .ongoing,
                                     glyph: ActivityGlyph(symbol: "mic.fill", tint: .caution), readout: .text("Live"),
-                                    title: "Microphone in use", subtitle: apps.first, rows: rows, actions: actions)
-            if !isPosted("privacy.mic") || batch[Self.clients] != nil || micStarted { post(activity) }
-            if micStarted { post(startTransient(activity, id: "privacy.mic.started")) }
+                                    title: "Microphone in use", subtitle: Self.appsText(holders), rows: rows,
+                                    actions: muteActions())
+            if !isPosted("privacy.mic") || listChanged || micStarted {
+                post(activity)
+                IslandAppPresence.set(holders.first, for: "privacy.mic")
+            }
+            if micStarted {
+                post(startTransient(activity, id: "privacy.mic.started"))
+                IslandAppPresence.set(holders.first, for: "privacy.mic.started")
+            }
         } else {
             end("privacy.mic")
         }
