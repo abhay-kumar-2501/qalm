@@ -74,6 +74,9 @@ import ServiceManagement
         rows = hotkeys.all.map { Row(descriptor: $0.descriptor, state: $0.state) }
     }
 
+    /// The name the user sees for a shortcut, for messages that mention another one.
+    func title(of id: HotkeyID) -> String? { hotkeys.all.first { $0.descriptor.id == id }?.descriptor.title }
+
     func rows(for feature: FeatureID) -> [Row] { rows.filter { $0.descriptor.feature == feature } }
 
     var conflictCount: Int { rows.filter { $0.state.isConflict }.count }
@@ -81,11 +84,11 @@ import ServiceManagement
     /// Tries to bind `combo`. A refusal keeps the old binding and records the reason.
     func attempt(_ id: HotkeyID, _ combo: KeyCombo) {
         if let conflict = hotkeys.validate(combo, for: id) {
-            rejections[id] = "\(combo.displayString): \(conflict.message)"
+            rejections[id] = "\(combo.displayString): \(conflict.explanation(titleOf: title(of:)))"
             return
         }
         if case .conflict(_, let conflict) = hotkeys.rebind(id, to: combo) {
-            rejections[id] = "\(combo.displayString): \(conflict.message)"
+            rejections[id] = "\(combo.displayString): \(conflict.explanation(titleOf: title(of:)))"
         } else {
             rejections[id] = nil
         }

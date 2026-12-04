@@ -163,3 +163,24 @@ private let co: ModifierSet = [.control, .option]
     }
 }
 
+
+@MainActor @Suite struct HotkeyConflictWordingTests {
+    @Test func aDuplicateNamesTheOtherShortcutNotItsID() {
+        let conflict = HotkeyConflict.duplicateInQalm("launcher.toggle")
+        #expect(conflict.explanation(titleOf: { $0 == "launcher.toggle" ? "Command bar" : nil }) == "Already used by Command bar")
+        // Without a registry to ask, still no internal ID.
+        #expect(conflict.message == "Already used by another qalm shortcut")
+        #expect(!conflict.message.contains("launcher"))
+    }
+
+    @Test func theCheatSheetShowsTheTitle() {
+        let combo = KeyCombo.k(KeyCode.space, co)
+        let all: [(descriptor: HotkeyDescriptor, state: HotkeyState)] = [
+            (HotkeyDescriptor(id: "launcher.toggle", title: "Command bar", feature: .launcher, defaultCombo: combo), .active(combo)),
+            (HotkeyDescriptor(id: "scale.toggle", title: "Scale", feature: .scale, defaultCombo: combo),
+             .conflict(combo, .duplicateInQalm("launcher.toggle"))),
+        ]
+        let row = CheatSheet.make(all).row("scale.toggle")
+        #expect(row?.status == .conflict("Already used by Command bar"))
+    }
+}
