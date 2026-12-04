@@ -146,7 +146,82 @@ import Testing
         try Data("{ not json".utf8).write(to: fileURL)
         let store = SettingsStore(fileURL: fileURL)
         #expect(store.get(SettingKey("x.v", default: 3)) == 3)
-        #expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent("settings.corrupt.json").path))
+        #expect(store.damagedBackup != nil)
+        #expect(SettingsStore.backups(in: directory).count == 1)
+        #expect(!FileManager.default.fileExists(atPath: fileURL.path))
+    }
+
+    @Test func damagedFileKeepsAtMostThreeTimestampedBackups() throws {
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        for _ in 0..<5 {
+            try Data("{ not json".utf8).write(to: fileURL)
+            _ = SettingsStore(fileURL: fileURL, clock: { now })
+            now.addTimeInterval(60)
+        }
+        let backups = SettingsStore.backups(in: directory)
+        #expect(backups.count == SettingsStore.maxBackups)
+        // The newest three survive: minutes 2, 3 and 4.
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        let expected = (2..<5).map { "settings.corrupt-" + formatter.string(from: Date(timeIntervalSince1970: 1_800_000_000 + Double($0) * 60)) + ".json" }
+        #expect(backups.map(\.lastPathComponent) == expected)
+    }
+
+    @Test func aLegacyBackupCountsAsTheOldestOne() throws {
+        try Data("old".utf8).write(to: directory.appendingPathComponent("settings.corrupt.json"))
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        for _ in 0..<3 {
+            try Data("{ not json".utf8).write(to: fileURL)
+            _ = SettingsStore(fileURL: fileURL, clock: { now })
+            now.addTimeInterval(1)
+        }
+        let names = SettingsStore.backups(in: directory).map(\.lastPathComponent)
+        #expect(names.count == 3 && !names.contains("settings.corrupt.json"))
+    }
+
+    @Test func readableSettingsSurviveATruncatedFile() throws {
+        let text = #"{"a.keep": 5, "b.name": "he said \"hi\"", "c.list": [1, 2, {"x": 3}], "d.cut": {"unfinished": "#
+        try Data(text.utf8).write(to: fileURL)
+        let store = SettingsStore(fileURL: fileURL)
+        #expect(store.get(SettingKey("a.keep", default: 0)) == 5)
+        #expect(store.get(SettingKey("b.name", default: "")) == #"he said "hi""#)
+        #expect(store.get(SettingKey("c.list", default: [Int]())).isEmpty)   // not [Int]: a type mismatch uses the default
+        #expect(store.recoveredKeyCount == 3)
+        #expect(store.get(SettingKey("d.cut", default: "default")) == "default")
+        #expect(store.damagedBackup != nil && store.hasBackup)
+    }
+
+    @Test func aFileThatIsNotAnObjectRecoversNothing() throws {
+        try Data("[1, 2, 3]".utf8).write(to: fileURL)
+        let store = SettingsStore(fileURL: fileURL)
+        #expect(store.recoveredKeyCount == 0 && store.damagedBackup != nil)
+    }
+
+    @Test func aBackupMeansAnExistingInstallSoOnboardingIsSkipped() throws {
+        let fresh = SettingsStore(fileURL: fileURL)
+        #expect(OnboardingProgress.isDue(settings: fresh))
+        try Data("{ not json".utf8).write(to: fileURL)
+        let recovered = SettingsStore(fileURL: fileURL)
+        #expect(!OnboardingProgress.isDue(settings: recovered))
+        // A later launch with a healthy file keeps skipping it while the backup exists.
+        recovered.flush()
+        let later = SettingsStore(fileURL: fileURL)
+        #expect(later.damagedBackup == nil && !OnboardingProgress.isDue(settings: later))
+    }
+
+    final class Revealed: @unchecked Sendable { var url: URL? }
+
+    @Test func theDamageNoticeSaysWhatHappenedAndOffersTheBackup() {
+        let backup = URL(fileURLWithPath: "/tmp/settings.corrupt-x.json")
+        let revealed = Revealed()
+        let notice = SettingsDamageNotice.make(backup: backup) { revealed.url = $0 }
+        #expect(notice.message == "qalm's settings file was damaged; defaults restored.")
+        #expect(notice.actions.map(\.title) == ["Reveal backup"])
+        notice.actions[0].run()
+        #expect(revealed.url == backup)
+        #expect(SettingsDamageNotice.make(backup: nil) { _ in }.actions.isEmpty)
     }
 
     @Test func largeIntegersSurvive() {

@@ -79,6 +79,7 @@ import UserNotifications
         let cheatSheetRow = CheatSheetCommandProvider(open: { [weak cheatSheet] in cheatSheet?.show() })
         cheatSheetRow.shortcut = { [unowned context] in context.hotkeys.state(of: CheatSheet.hotkeyID).combo.map { [$0.displayString] } }
         context.commandBar.register(cheatSheetRow)
+        context.commandBar.register(InstrumentsCommandProvider(settings: context.settings))
         if let bar = context.commandBar as? CommandBarController {
             bar.emptyQueryKeys = { [unowned context] in CheatSheet.prefixKeys(context.hotkeys.all) }
             bar.settings = context.settings
@@ -166,6 +167,16 @@ import UserNotifications
         hotkeyToken = context.hotkeys.observeStates { [weak self] _, _ in self?.updateStatusIcon() }
         notifyOfConflictsOnce()
 
+        if let store = context.settings as? SettingsStore,
+           !store.get(.onboardingCompleted), !OnboardingProgress.isDue(settings: store) {
+            // A returning user whose settings file was damaged: no welcome guide.
+            store.set(.onboardingCompleted, true)
+        }
+        if let store = context.settings as? SettingsStore, store.damagedBackup != nil {
+            context.notices.show(SettingsDamageNotice.make(backup: store.damagedBackup) { url in
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            })
+        }
         if !context.settings.get(.onboardingCompleted) {
             onboarding.show(step: OnboardingProgress.resumeStep(context.settings))
         } else if V2NoticeController.isDue(settings: context.settings, migratedNow: migration.migratedFromV1) {
@@ -303,6 +314,7 @@ import UserNotifications
         }
 
         menu.addItem(.separator())
+        menu.addItem(item(Instruments.actionTitle(settings: context.settings), #selector(toggleInstruments)))
         let shortcuts = item("Shortcuts…", #selector(openCheatSheet))
         MenuShortcut.decorate(shortcuts, hotkey: CheatSheet.hotkeyID, registry: context.hotkeys)
         menu.addItem(shortcuts)
@@ -320,6 +332,9 @@ import UserNotifications
         return item
     }
 
+    @objc private func toggleInstruments() {
+        if let context { Instruments.toggle(settings: context.settings) }
+    }
     @objc func openCheatSheet() { cheatSheetController?.show() }
     @objc func openSettings() { settingsController?.show(tab: .general) }
     @objc private func openShortcuts() { settingsController?.show(tab: .shortcuts) }

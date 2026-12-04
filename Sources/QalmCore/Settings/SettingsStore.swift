@@ -24,16 +24,25 @@ import Foundation
     private var reportedBadKeys: Set<String> = []
     /// How many "unexpected type" lines were logged (tests).
     private(set) var unexpectedTypeLogCount = 0
+    private let clock: () -> Date
+    /// The most damaged-settings backups kept next to `settings.json`.
+    public static let maxBackups = 3
+    /// Set when this launch found `settings.json` damaged: the backup it was moved to.
+    public private(set) var damagedBackup: URL?
+    /// How many settings were still readable in the damaged file and kept (this launch).
+    public private(set) var recoveredKeyCount = 0
 
     /// Uses `<directory>/settings.json`.
     public convenience init(directory: URL = SettingsStore.defaultDirectory, log: Log = Log()) {
         self.init(fileURL: directory.appendingPathComponent("settings.json"), log: log)
     }
 
-    public init(fileURL: URL, log: Log = Log(), debounce: Duration = .milliseconds(500)) {
+    public init(fileURL: URL, log: Log = Log(), debounce: Duration = .milliseconds(500),
+                clock: @escaping () -> Date = Date.init) {
         self.fileURL = fileURL
         self.log = log
         self.debounce = debounce
+        self.clock = clock
         load()
         terminationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
@@ -159,12 +168,120 @@ import Foundation
         do {
             values = try JSONDecoder().decode([String: JSONValue].self, from: data)
         } catch {
-            log.error("settings.json is unreadable; starting from defaults", category: "settings")
-            // Keep the damaged file for inspection instead of silently overwriting it.
-            let backup = fileURL.deletingPathExtension().appendingPathExtension("corrupt.json")
-            try? FileManager.default.removeItem(at: backup)
-            try? FileManager.default.moveItem(at: fileURL, to: backup)
+            log.error("settings.json is unreadable; keeping the readable settings and a backup", category: "settings")
+            // Keep the damaged file for inspection instead of silently overwriting it, and keep
+            // every setting that can still be read.
+            let backup = moveDamagedFileAside()
+            damagedBackup = backup
+            values = Self.salvage(data)
+            recoveredKeyCount = values.count
+            if !values.isEmpty { scheduleSave() }
         }
+    }
+
+    // MARK: Damaged file
+
+    private static let backupPrefix = "settings.corrupt"
+    private static let legacyBackupName = "settings.corrupt.json"
+
+    private var directory: URL { fileURL.deletingLastPathComponent() }
+
+    /// The damaged-settings backups next to `settings.json`, oldest first.
+    public static func backups(in directory: URL) -> [URL] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        return names.filter { $0.hasPrefix(backupPrefix) && $0.hasSuffix(".json") }
+            // The one-name backup of earlier versions counts as the oldest.
+            .sorted { ($0 == legacyBackupName ? "" : $0) < ($1 == legacyBackupName ? "" : $1) }
+            .map { directory.appendingPathComponent($0) }
+    }
+
+    /// A backup exists: qalm ran here before, so this is not a first launch.
+    public var hasBackup: Bool { !Self.backups(in: directory).isEmpty }
+
+    /// Moves the damaged file to `settings.corrupt-<timestamp>.json` and deletes the oldest
+    /// backups beyond `maxBackups`. Returns the new location (nil if the move failed).
+    private func moveDamagedFileAside() -> URL? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        let stamp = formatter.string(from: clock())
+        var target = directory.appendingPathComponent("\(Self.backupPrefix)-\(stamp).json")
+        var n = 1
+        while FileManager.default.fileExists(atPath: target.path) {
+            n += 1
+            target = directory.appendingPathComponent("\(Self.backupPrefix)-\(stamp)-\(n).json")
+        }
+        var moved: URL?
+        do {
+            try FileManager.default.moveItem(at: fileURL, to: target)
+            moved = target
+        } catch {
+            log.error("Could not move the damaged settings.json aside", category: "settings")
+        }
+        let all = Self.backups(in: directory)
+        for old in all.dropLast(Self.maxBackups) { try? FileManager.default.removeItem(at: old) }
+        return moved
+    }
+
+    /// The top-level `"name": value` pairs of `data` that can be read before the damage, in order.
+    /// Reads a possibly truncated or garbled object entry by entry and stops at the first entry
+    /// that is not complete JSON. Returns nothing when `data` is not an object at all.
+    static func salvage(_ data: Data) -> [String: JSONValue] {
+        let bytes = [UInt8](data)
+        var i = 0
+        var out: [String: JSONValue] = [:]
+        func skipSpace() { while i < bytes.count, [0x20, 0x09, 0x0A, 0x0D].contains(bytes[i]) { i += 1 } }
+        /// The end index (exclusive) of the JSON value starting at `i`, or nil when it is cut off.
+        func valueEnd(from start: Int) -> Int? {
+            var j = start
+            var depth = 0
+            var inString = false
+            var escaped = false
+            while j < bytes.count {
+                let c = bytes[j]
+                if inString {
+                    if escaped { escaped = false } else if c == 0x5C { escaped = true } else if c == 0x22 {
+                        inString = false
+                        if depth == 0 { return j + 1 }
+                    }
+                } else {
+                    switch c {
+                    case 0x22: inString = true
+                    case 0x7B, 0x5B: depth += 1
+                    case 0x7D, 0x5D:
+                        if depth == 0 { return j > start ? j : nil }
+                        depth -= 1
+                        if depth == 0 { return j + 1 }
+                    case 0x2C where depth == 0: return j > start ? j : nil
+                    default: break
+                    }
+                }
+                j += 1
+            }
+            return inString || depth > 0 ? nil : (j > start ? j : nil)
+        }
+        skipSpace()
+        guard i < bytes.count, bytes[i] == 0x7B else { return [:] }
+        i += 1
+        while true {
+            skipSpace()
+            guard i < bytes.count, bytes[i] == 0x22, let keyEnd = valueEnd(from: i),
+                  let key = try? JSONDecoder().decode(String.self, from: Data(bytes[i..<keyEnd])) else { break }
+            i = keyEnd
+            skipSpace()
+            guard i < bytes.count, bytes[i] == 0x3A else { break }
+            i += 1
+            skipSpace()
+            guard let end = valueEnd(from: i),
+                  let value = try? JSONDecoder().decode(JSONValue.self, from: Data(bytes[i..<end])) else { break }
+            out[key] = value
+            i = end
+            skipSpace()
+            guard i < bytes.count, bytes[i] == 0x2C else { break }
+            i += 1
+        }
+        return out
     }
 
     private func scheduleSave() {
