@@ -22,7 +22,7 @@ import Testing
     @Test func shortcutsComeFromTheRegistryNotFromText() {
         let registry = StubHotkeys()
         registry.states["telemetry.dashboard"] = .active(KeyCombo(keyCode: KeyCode.d, modifiers: [.command, .shift]))
-        registry.states["scale.toggle"] = .conflict(KeyCombo(keyCode: KeyCode.s, modifiers: [.control, .option]), .registrationFailed)
+        registry.states["scale.toggle"] = .conflict(KeyCombo(keyCode: KeyCode.s, modifiers: [.control, .option]), .duplicateInQalm)
         let dashboard = OnboardingText.shortcut("telemetry.dashboard", in: registry)
         #expect(dashboard == KeyCombo(keyCode: KeyCode.d, modifiers: [.command, .shift]).displayString)
         #expect(OnboardingText.shortcut("scale.toggle", in: registry) == nil)       // a clash is not a shortcut
