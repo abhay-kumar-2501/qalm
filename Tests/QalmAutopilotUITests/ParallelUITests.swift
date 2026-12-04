@@ -333,6 +333,7 @@ import Testing
     @Test func theStopAllMenuItemReachesTheEngine() {
         let h = UIHarness()
         let feature = AutopilotUIFeature(context: h.context)
+        h.engine.tasks = [Snap.task(.planning)]      // the item exists only while a task is active
         let item = feature.menuItems()[1]
         _ = item.target?.perform(item.action)
         withExtendedLifetime(feature) {}
