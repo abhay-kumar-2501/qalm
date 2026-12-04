@@ -10,10 +10,13 @@ import Synchronization
 /// - Frames arrive on MultitouchSupport's thread at 90 to 125 Hz, are parsed there into
 ///   `ForceFrame`s, and reach the main actor in batches: one main-queue hop per batch, so main is
 ///   never flooded and every frame is still delivered (up to `FrameRelay.capacity` per hop).
-/// - `isAvailable` never loads the framework. It is `enabled`, not quarantined, and "not failed
-///   yet": optimistic until the first `start` resolves the symbols and the device. If that fails
-///   it turns false for the session (a re-enable of "Undocumented sensors" tries again). The scale
-///   must anyway treat "started but no frames" as unavailable (spec 9.1).
+/// - `isAvailable` never loads the framework. It is `enabled`, not quarantined, and not failed:
+///   optimistic until the first `start` resolves the symbols and the device.
+///   - An unsupported path (missing symbol, unknown layout) turns it false for the session; a
+///     re-enable of "Undocumented sensors" tries again.
+///   - No device or a failed `MTDeviceStart` turns it false for `retryDelay` only, so the caller
+///     sees the failure, and the next `start` after that retries (wake, a device that appears).
+///   The scale must anyway treat "started but no frames" as unavailable (spec 9.1).
 /// - Quarantine (spec 4.4, probe id `trackpad.force`): skipped when quarantined. When the build
 ///   needs a check, the entry is `inflight` before the first MultitouchSupport call and becomes
 ///   `ok` once the device started AND either a touched frame was parsed or the stream stopped
@@ -21,14 +24,19 @@ import Synchronization
 ///   graceful failure (no device, missing symbol, start ≠ 0) clears the entry.
 @MainActor final class LiveTrackpadForce: TrackpadForceProviding {
     static let probeID = "trackpad.force"
+    /// No new device start within this long of a failed one.
+    static let retryDelay: TimeInterval = 2
 
     private var enabled: Bool
     private let makeQuarantine: @Sendable () -> Quarantine?
     private var quarantineLoaded = false
     private var cachedQuarantine: Quarantine?
     private let backend: any ForceDeviceBackend
-    /// The backend could not start this session.
-    private var failed = false
+    /// The path cannot work this session (missing symbols or an unknown layout).
+    private var unsupported = false
+    /// When the last start failed for a reason that may pass (no device, start error).
+    private var lastFailure: TimeInterval?
+    private let clock: @MainActor () -> TimeInterval
     private var subscribers: [Int: @MainActor (ForceFrame) -> Void] = [:]
     private var nextSubscriber = 0
     /// Non-nil while the device runs.
@@ -46,12 +54,15 @@ import Synchronization
         self.enabled = enabled
         self.makeQuarantine = quarantine
         self.backend = MultitouchForceBackend()
+        self.clock = { ProcessInfo.processInfo.systemUptime }
     }
 
-    init(enabled: Bool, quarantine: @escaping @Sendable () -> Quarantine?, backend: any ForceDeviceBackend) {
+    init(enabled: Bool, quarantine: @escaping @Sendable () -> Quarantine?, backend: any ForceDeviceBackend,
+         clock: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.enabled = enabled
         self.makeQuarantine = quarantine
         self.backend = backend
+        self.clock = clock
     }
 
     /// Created once, on first need: every `Quarantine` instance rewrites the whole file.
@@ -64,8 +75,13 @@ import Synchronization
     }
 
     var isAvailable: Bool {
-        guard enabled, !failed else { return false }
+        guard enabled, !unsupported, !isBackingOff else { return false }
         return !(quarantine?.isQuarantined(Self.probeID) ?? false)
+    }
+
+    private var isBackingOff: Bool {
+        guard let lastFailure else { return false }
+        return clock() - lastFailure < Self.retryDelay
     }
 
     func start(_ onFrame: @escaping @MainActor (ForceFrame) -> Void) -> ObservationToken {
@@ -83,7 +99,12 @@ import Synchronization
     func setEnabled(_ on: Bool) {
         guard on != enabled else { return }
         enabled = on
-        if on { failed = false } else { stopAll() }
+        if on {
+            unsupported = false
+            lastFailure = nil
+        } else {
+            stopAll()
+        }
     }
 
     /// Drops every subscriber and stops the device (Quit, sensors off). Old tokens become inert.
@@ -102,12 +123,14 @@ import Synchronization
         let relay = FrameRelay { [weak self] frames, relay in
             self?.deliver(frames, from: relay)
         }
-        guard backend.start({ relay.push($0) }) else {
+        let result = backend.start { relay.push($0) }
+        guard result == .started else {
             relay.close()
             if checked { quarantine?.reset(Self.probeID) }
-            failed = true
+            if result == .unsupported { unsupported = true } else { lastFailure = clock() }
             return false
         }
+        lastFailure = nil
         self.relay = relay
         pendingOK = checked
         return true
