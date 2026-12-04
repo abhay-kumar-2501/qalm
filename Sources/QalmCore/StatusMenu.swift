@@ -114,9 +114,9 @@ public enum StatusMenuLayout {
     /// Menu items built by features whose own code the shell does not change (Clipboard, Telemetry):
     /// the shell adds their shortcut by title.
     public static let hotkeyByTitle: [String: HotkeyID] = [
-        "Clipboard History…": "clipboard.history",
+        "Clipboard History": "clipboard.history",
         "Telemetry Dashboard": "telemetry.dashboard",
         "Network Test": "telemetry.networkTest",
-        "Spec Card…": "telemetry.specCard",
+        "Spec Card": "telemetry.specCard",
     ]
 }
