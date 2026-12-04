@@ -44,10 +44,10 @@ struct ValueReadout: View {
     /// From a number and its descriptor: formatted with `HUDFormat`, the number and unit split on
     /// the thin space. The state defaults to the descriptor's thresholds.
     init(_ number: Double, descriptor: MetricDescriptor, label: String? = nil, signed: Bool = false, state: MetricState? = nil) {
-        let formatted = HUDFormat.value(number, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits, signed: signed)
+        let formatted = TelemetryFormat.value(number, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits, signed: signed)
         let parts = Self.split(formatted)
         self.init(label: label ?? descriptor.title, value: parts.value, unit: parts.unit,
-                  spokenUnit: HUDAccessibilityText.spokenUnit(descriptor.unit), state: state ?? descriptor.state(for: number))
+                  spokenUnit: TelemetryFormat.spokenUnit(descriptor.unit), state: state ?? descriptor.state(for: number))
     }
 
     init(label: String, value: String, unit: String = "", spokenUnit: String? = nil, state: MetricState? = nil) {
@@ -178,7 +178,7 @@ struct TrendChart: View {
                 AxisGridLine()
                 AxisValueLabel {
                     if let v = value.as(Double.self) {
-                        Text(HUDFormat.value(v, unit: unit, fractionDigits: fractionDigits)).monospacedDigit()
+                        Text(TelemetryFormat.value(v, unit: unit, fractionDigits: fractionDigits)).monospacedDigit()
                     }
                 }
             }
@@ -240,11 +240,11 @@ struct BalanceGauge: View {
             }
             .frame(height: 20)
             HStack {
-                Text(HUDFormat.value(-halfRange, unit: unit, fractionDigits: 0))
+                Text(TelemetryFormat.value(-halfRange, unit: unit, fractionDigits: 0))
                 Spacer()
                 Text(value >= 0 ? positiveWord : negativeWord).foregroundStyle(.secondary)
                 Spacer()
-                Text(HUDFormat.value(halfRange, unit: unit, fractionDigits: 0))
+                Text(TelemetryFormat.value(halfRange, unit: unit, fractionDigits: 0))
             }
             .font(.caption)
             .monospacedDigit()
@@ -253,7 +253,7 @@ struct BalanceGauge: View {
         .animation(reduceMotion ? nil : .default, value: value)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Power balance")
-        .accessibilityValue("\(HUDFormat.value(value, unit: unit, fractionDigits: fractionDigits, signed: true)), \(value >= 0 ? positiveWord : negativeWord)")
+        .accessibilityValue("\(TelemetryFormat.value(value, unit: unit, fractionDigits: fractionDigits, signed: true)), \(value >= 0 ? positiveWord : negativeWord)")
     }
 }
 

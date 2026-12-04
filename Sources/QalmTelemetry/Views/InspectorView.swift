@@ -164,7 +164,7 @@ private struct MetricInspector: View {
                         ForEach(0..<3, id: \.self) { column in
                             let cell = cells[row * 3 + column]
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(cell.label).font(.caption2).foregroundStyle(.secondary)
+                                Text(cell.label).font(.caption).foregroundStyle(.secondary)
                                 Text(cell.value).font(.callout).monospacedDigit()
                                     .lineLimit(1).minimumScaleFactor(0.7)
                             }
@@ -294,8 +294,8 @@ private struct VectorElements: View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 3) {
             ForEach(elements) { e in
                 HStack(spacing: 4) {
-                    Text(e.label).font(.caption2).foregroundStyle(.secondary).frame(width: 34, alignment: .leading)
-                    Text(e.text).font(.caption2).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+                    Text(e.label).font(.caption).foregroundStyle(.secondary).frame(width: 34, alignment: .leading)
+                    Text(e.text).font(.caption).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
                     Spacer(minLength: 2)
                     Capsule().fill(.quaternary).frame(width: 40, height: 4)
                         .overlay(alignment: .leading) {
