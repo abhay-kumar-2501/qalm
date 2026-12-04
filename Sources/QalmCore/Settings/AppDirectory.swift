@@ -19,6 +19,31 @@ public extension FileManager {
         try createDirectory(at: url, withIntermediateDirectories: true,
                             attributes: [.posixPermissions: NSNumber(value: Int16(0o700))])
     }
+
+    /// Like `ensureDirectory(at:)`, for folders that hold private data (Autopilot task folders):
+    /// an existing folder whose mode lets the group or others in is tightened to 0700, and with
+    /// `excludeFromBackup` the folder is kept out of Time Machine and other backups. A symlink at
+    /// `url` is refused, never followed. Cheap when nothing needs changing (one stat).
+    func ensurePrivateDirectory(at url: URL, excludeFromBackup: Bool = false) throws {
+        var info = stat()
+        if lstat(url.path, &info) == 0 {
+            guard info.st_mode & S_IFMT == S_IFDIR else {
+                throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: url.path])
+            }
+            if info.st_mode & 0o077 != 0, chmod(url.path, 0o700) != 0 {
+                throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: url.path])
+            }
+        } else {
+            try ensureDirectory(at: url)
+        }
+        // The folder's own marker, not the resource value: that reads true under an excluded parent.
+        guard excludeFromBackup,
+              getxattr(url.path, "com.apple.metadata:com_apple_backup_excludeItem", nil, 0, 0, XATTR_NOFOLLOW) <= 0 else { return }
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var target = url
+        try target.setResourceValues(values)
+    }
 }
 
 public extension AppContext {

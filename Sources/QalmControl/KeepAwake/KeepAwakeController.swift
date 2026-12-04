@@ -66,7 +66,7 @@ import QalmCore
         expiryToken?.cancel()
         expiryToken = nil
         if let until {
-            expiryToken = scheduler.schedule(after: until.timeIntervalSince(now())) { [weak self] in
+            expiryToken = scheduler.schedule(after: until.timeIntervalSince(now()), tolerance: .precise) { [weak self] in
                 self?.checkExpiry()
             }
         }
@@ -117,7 +117,7 @@ import QalmCore
         } else {
             // Fired early (leeway) or woke from sleep before the end: wait for the rest.
             expiryToken?.cancel()
-            expiryToken = scheduler.schedule(after: remaining) { [weak self] in self?.checkExpiry() }
+            expiryToken = scheduler.schedule(after: remaining, tolerance: .precise) { [weak self] in self?.checkExpiry() }
         }
     }
 

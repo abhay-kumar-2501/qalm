@@ -2,20 +2,29 @@ import Foundation
 import QalmCore
 
 /// The small system activity sources the Island hosts (spec 6.4): power, audio (volume, output,
-/// microphone mute), brightness, privacy, Bluetooth and Focus. Each is installed only while the Island is on and its kind is enabled,
+/// microphone mute), brightness, privacy, Bluetooth, Focus and the app playing audio. Each is installed only while the Island is on and its kind is enabled,
 /// reads data only through `context.sensors` and posts through `context.activities`.
 ///
 /// Demand: `.event` for listener-backed leaves (no timer is started), `.passive` for values a
 /// source only displays. The current state the hub may deliver right after subscribing is not a
 /// change: every change-triggered activity compares with the last known value, seeded from
 /// `latest` when installing.
+///
+/// The hub discovers its probes asynchronously, so a source may be installed before the catalogue
+/// exists. Sources therefore subscribe to their metrics whether or not the hub knows them yet (the
+/// hub keeps such subscriptions and serves them once discovery lands); `catalogChanged()` re-reads
+/// the state once it does.
 @MainActor final class IslandSystemSources {
     struct Environment {
         var hub: any SensorHubProviding
         var activities: any ActivityPosting
         var verbs: any VerbRegistering
-        /// App name for a bundle ID (the mic's users).
+        /// App name for a bundle ID (the mic's users, the app playing audio).
         var appName: @MainActor (String) -> String
+        /// One-shots (the debounce of the app playing audio); without it that source is not installed.
+        var scheduler: (any OneShotScheduling)?
+        /// qalm's own bundle ID: its own sounds are never "playing".
+        var ownBundleID: String? = Bundle.main.bundleIdentifier
     }
 
     private let env: Environment
@@ -41,6 +50,7 @@ import QalmCore
             .privacy: { IslandPrivacySource(env: self.env) },
             .bluetooth: { IslandBluetoothSource(env: self.env) },
         ]
+        if env.scheduler != nil { wanted[.nowPlaying] = { IslandMediaSource(env: self.env) } }
         wanted = wanted.filter { kinds.contains($0.key) }
         let focusPosts = kinds.contains(.focus)
         if focusAvailable, focusPosts || needsFocusState {
@@ -71,6 +81,12 @@ import QalmCore
         }
     }
 
+    /// The hub's catalogue changed (discovery finished, hardware came or went): every source
+    /// re-reads the state it shows. Subscriptions are kept as they are (no duplicates).
+    func catalogChanged() {
+        for source in sources.values { source.catalogChanged() }
+    }
+
     func stop() {
         for source in sources.values { source.uninstall() }
         sources.removeAll()
@@ -80,6 +96,8 @@ import QalmCore
     /// Sensor subscriptions held (Diagnostics: listeners installed).
     var subscriptionCount: Int { sources.values.reduce(0) { $0 + $1.subscriptionCount } }
     var installedKinds: Set<ActivityKind> { Set(sources.keys) }
+    /// One-shots the sources hold (the media debounce, only while an app has just started playing).
+    var pendingOneShots: Int { (sources[.nowPlaying] as? IslandMediaSource)?.pendingOneShots ?? 0 }
 }
 
 /// One source: subscribes, remembers the last values, posts and ends activities.
@@ -100,22 +118,36 @@ import QalmCore
     /// (event-driven metrics, display-only metrics)
     var metrics: (event: Set<MetricID>, passive: Set<MetricID>) { ([], []) }
 
-    /// Subscribes to the metrics the hub has (a failed probe's metric is not in the catalogue).
+    /// Subscribes to every metric of the source, known to the hub or not yet: discovery is
+    /// asynchronous, and the hub serves a subscription made before it as soon as the metric
+    /// exists (a metric whose probe failed simply never delivers, at no cost).
     func install() {
         let (event, passive) = metrics
         for id in event.union(passive) { if let value = env.hub.latest(id)?.value { last[id] = value } }
-        let liveEvent = event.filter { env.hub.descriptor($0) != nil }
-        if !liveEvent.isEmpty {
-            tokens.append(env.hub.subscribe(liveEvent, demand: .event) { [weak self] readings in self?.receive(readings) })
+        if !event.isEmpty {
+            tokens.append(env.hub.subscribe(event, demand: .event) { [weak self] readings in self?.receive(readings) })
         }
-        let livePassive = passive.filter { env.hub.descriptor($0) != nil }
-        if !livePassive.isEmpty {
-            tokens.append(env.hub.subscribe(livePassive, demand: .passive) { [weak self] readings in self?.receive(readings) })
+        if !passive.isEmpty {
+            tokens.append(env.hub.subscribe(passive, demand: .passive) { [weak self] readings in self?.receive(readings) })
         }
         start()
     }
 
+    /// The catalogue changed: values that arrived without a batch for this source (or before it
+    /// was installed) seed `last`, then the source re-states what it shows. Never a "change".
+    func catalogChanged() {
+        let (event, passive) = metrics
+        for id in event.union(passive) where last[id] == nil {
+            if let value = env.hub.latest(id)?.value { last[id] = value }
+        }
+        resync()
+    }
+
+    /// Re-states the activities that are states (charging, mic in use); idempotent.
+    func resync() {}
+
     func uninstall() {
+        willUninstall()
         tokens.removeAll()
         for id in postedOngoing { env.activities.end(id: id) }
         postedOngoing.removeAll()
@@ -124,6 +156,9 @@ import QalmCore
 
     /// Called once after subscribing, with `last` seeded: post activities that are states.
     func start() {}
+
+    /// Called first thing on uninstall (a source cancels its one-shots here).
+    func willUninstall() {}
 
     /// A batch arrived. `previous` holds the values before it.
     func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {}
@@ -205,6 +240,10 @@ import QalmCore
         updateCharging()
     }
 
+    override func resync() {
+        updateCharging()
+    }
+
     override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
         // The plug transient follows `power.source`; without that leaf, `battery.isCharging`
         // (which also flips at full charge, so it is only the fallback).
@@ -227,7 +266,7 @@ import QalmCore
             if let name = SensorValues.text(value(Self.adapterName)) { rows.append(("Adapter", name)) }
             if let wattsText { rows.append(("Rated", wattsText)) }
             if let contract = SensorValues.text(value(Self.contract)) { rows.append(("Contract", contract)) }
-            if let full = timeRemainingText() { rows.append(("Full in", full)) }
+            if SensorValues.flag(value(Self.charging)) == true, let full = timeRemainingText() { rows.append(("Full in", full)) }
         } else if let left = timeRemainingText() {
             rows.append(("Time left", left))
         }
@@ -240,8 +279,16 @@ import QalmCore
                       rows: rows))
     }
 
+    /// "26 min", "1 h 5 min"; "Estimating…" while macOS estimates or the value is from before the
+    /// last charging change; nil without the leaf.
     private func timeRemainingText() -> String? {
-        SensorValues.number(value(Self.timeRemaining)).map { HUDFormat.duration($0) }
+        let reading = env.hub.latest(Self.timeRemaining)
+            ?? last[Self.timeRemaining].map { MetricReading(id: Self.timeRemaining, value: $0, date: .distantFuture) }
+        switch SensorValues.timeRemaining(reading, chargingReading: env.hub.latest(Self.charging)) {
+        case .known(let seconds): return HUDFormat.durationText(seconds: seconds)
+        case .estimating: return HUDFormat.estimatingText
+        case .unknown: return nil
+        }
     }
 
     private var lastChargingSignature: String?
@@ -425,6 +472,10 @@ import QalmCore
         sync(announceStart: false, batch: [:], previous: [:])
     }
 
+    override func resync() {
+        sync(announceStart: false, batch: [:], previous: [:])
+    }
+
     override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
         sync(announceStart: true, batch: batch, previous: previous)
     }
@@ -529,6 +580,8 @@ import QalmCore
     override var metrics: (event: Set<MetricID>, passive: Set<MetricID>) { ([Self.metric], []) }
 
     override func start() { sync() }
+
+    override func resync() { sync() }
 
     override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
         if batch[Self.metric] != nil { sync() }

@@ -57,6 +57,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
     private var powerToken: ObservationToken?
     private var systemToken: ObservationToken?
     private var hudToken: ObservationToken?
+    /// The hub's catalogue: discovery is asynchronous and may land after `start()`.
+    private var catalogToken: ObservationToken?
     private var glyphTokens: [ObservationToken] = []
     /// The battery: listened to (`event` and `passive`, never a timer) while the Island runs.
     private var batteryTokens: [ObservationToken] = []
@@ -84,7 +86,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let system = dependencies.system
         sources = IslandSystemSources(environment: .init(hub: context.sensors, activities: context.activities,
                                                          verbs: context.verbs,
-                                                         appName: { system.appName(bundleID: $0) }))
+                                                         appName: { system.appName(bundleID: $0) },
+                                                         scheduler: dependencies.scheduler))
     }
 
     /// The readout's text while it lives in the right wing (8.2 step 4).
@@ -109,6 +112,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
         hudToken = context.hud.observe { [weak self] rendering in self?.content.rendering = rendering }
 
         activityToken = context.activities.observe { [weak self] event in self?.handle(event) }
+        // The Island may start before the hub has discovered its probes: every subscription is
+        // made regardless, and when the catalogue lands the sources and glyphs re-read the state.
+        catalogToken = context.sensors.observeCatalog { [weak self] in self?.catalogChanged() }
         let now = deps.clock()
         for activity in context.activities.current { arbiter.post(activity, now: now) }
 
@@ -134,6 +140,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         isRunning = false
         settingTokens.removeAll()
         activityToken = nil
+        catalogToken = nil
         powerToken = nil
         systemToken = nil
         hudToken = nil
@@ -165,8 +172,10 @@ public struct IslandDiagnostics: Sendable, Equatable {
     var diagnostics: IslandDiagnostics {
         guard isRunning else { return .off }
         let sensors = sources.subscriptionCount + glyphTokens.count + batteryTokens.count + batteryDetailTokens.count
-        let listeners = (activityToken == nil ? 0 : 1) + sensors + deps.system.observerCount + (powerToken == nil ? 0 : 1)
-        let oneShots = (deadlineToken == nil ? 0 : 1) + displays.values.reduce(0) { $0 + $1.pointer.pendingOneShots }
+        let listeners = (activityToken == nil ? 0 : 1) + (catalogToken == nil ? 0 : 1) + sensors
+            + deps.system.observerCount + (powerToken == nil ? 0 : 1)
+        let oneShots = (deadlineToken == nil ? 0 : 1) + sources.pendingOneShots
+            + displays.values.reduce(0) { $0 + $1.pointer.pendingOneShots }
         return IslandDiagnostics(windowsOnScreen: displays.values.reduce(0) { $0 + $1.surface.windowsOnScreen },
                                  listenersInstalled: listeners, sensorSubscriptions: sensors, oneShotsPending: oneShots)
     }
@@ -219,6 +228,20 @@ public struct IslandDiagnostics: Sendable, Equatable {
         guard isRunning else { return }
         sources.update(enabled: enabledKinds, needsFocusState: context.settings.get(.islandQuietInFocus))
         arbiter.update(config: makeConfig(), now: deps.clock())
+        render()
+    }
+
+    /// Discovery finished (or hardware changed): install what needed the catalogue (Focus, the
+    /// pinned metric) and let every source re-state its activity from the values now known. The
+    /// existing subscriptions stay as they are, so nothing is subscribed twice.
+    private func catalogChanged() {
+        // A rebuild (a Sensors option, "Try again") first empties the catalogue, then discovers
+        // again: the empty interim is ignored so nothing flickers; the real one follows.
+        guard isRunning, !context.sensors.catalog.isEmpty else { return }
+        sources.update(enabled: enabledKinds, needsFocusState: context.settings.get(.islandQuietInFocus))
+        sources.catalogChanged()
+        arbiter.update(config: makeConfig(), now: deps.clock())
+        if !isSuspended { updateGlyphSubscriptions() }
         render()
     }
 
@@ -296,9 +319,15 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let mode: IslandMode
         if expanded {
             let face = content.expandedFace
+            var lines = 1
+            if let face, face.isNotice, let message = face.subtitle {
+                let shapeWidth = geometry.rect(for: .expanded(height: IslandConstants.expandedMinHeight)).width
+                lines = IslandText.lines(message, width: IslandGeometry.messageWidth(shapeWidth: shapeWidth))
+            }
             mode = .expanded(height: IslandGeometry.expandedHeight(
                 notchHeight: geometry.notch?.height ?? 0, subtitle: face?.subtitle != nil,
-                bar: face?.level != nil, actions: !content.actions.isEmpty, extraLine: face?.extraLine != nil))
+                bar: face?.level != nil, actions: !content.actions.isEmpty, extraLine: face?.extraLine != nil,
+                subtitleLines: lines))
         } else if let face = content.collapsedFace {
             var wanted = IslandText.wingContent(face, badges: content.privacyBadges.count)
             let key = content.presentation.primary?.id ?? "idle"
@@ -529,14 +558,12 @@ public struct IslandDiagnostics: Sendable, Equatable {
         batteryTokens.removeAll()
         guard isRunning, !isSuspended else { return }
         let hub = context.sensors
-        let event = Set([Self.powerSource, Self.batteryCharging]).filter { hub.descriptor($0) != nil }
-        let passive = Set([Self.batteryPercent, Self.timeRemaining, Self.adapterWatts]).filter { hub.descriptor($0) != nil }
-        if !event.isEmpty {
-            batteryTokens.append(hub.subscribe(event, demand: .event) { [weak self] _ in self?.refreshBattery(rerender: true) })
-        }
-        if !passive.isEmpty {
-            batteryTokens.append(hub.subscribe(passive, demand: .passive) { [weak self] _ in self?.refreshBattery(rerender: true) })
-        }
+        // Not filtered by the catalogue: before discovery it is empty, and the hub serves these
+        // subscriptions once the metrics exist.
+        let event: Set<MetricID> = [Self.powerSource, Self.batteryCharging]
+        let passive: Set<MetricID> = [Self.batteryPercent, Self.timeRemaining, Self.adapterWatts]
+        batteryTokens.append(hub.subscribe(event, demand: .event) { [weak self] _ in self?.refreshBattery(rerender: true) })
+        batteryTokens.append(hub.subscribe(passive, demand: .passive) { [weak self] _ in self?.refreshBattery(rerender: true) })
         refreshBattery(rerender: false)
     }
 
@@ -549,15 +576,10 @@ public struct IslandDiagnostics: Sendable, Equatable {
         }
         guard batteryDetailTokens.isEmpty else { return }
         let hub = context.sensors
-        let live = Set([Self.systemLoad]).filter { hub.descriptor($0) != nil }
-        let slow = Set([Self.cycles, Self.health]).filter { hub.descriptor($0) != nil }
-        if !live.isEmpty {
-            batteryDetailTokens.append(hub.subscribe(live, demand: .live) { [weak self] _ in self?.refreshBattery(rerender: true) })
-        }
-        if !slow.isEmpty {
-            batteryDetailTokens.append(hub.subscribe(slow, demand: .slow) { [weak self] _ in self?.refreshBattery(rerender: true) })
-        }
-        if batteryDetailTokens.isEmpty { batteryDetailTokens.append(ObservationToken {}) }
+        let live: Set<MetricID> = [Self.systemLoad]
+        let slow: Set<MetricID> = [Self.cycles, Self.health]
+        batteryDetailTokens.append(hub.subscribe(live, demand: .live) { [weak self] _ in self?.refreshBattery(rerender: true) })
+        batteryDetailTokens.append(hub.subscribe(slow, demand: .slow) { [weak self] _ in self?.refreshBattery(rerender: true) })
     }
 
     /// The battery as read now (pure reads of the hub's latest values and the power state).
@@ -570,7 +592,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
         state.onAC = SensorValues.isExternalPower(hub.latest(powerSource)?.value) ?? (power.source == .ac)
         state.lowPowerMode = power.isLowPowerMode
         state.critical = critical
-        state.timeRemaining = number(timeRemaining)
+        switch SensorValues.timeRemaining(hub.latest(timeRemaining), chargingReading: hub.latest(batteryCharging)) {
+        case .known(let seconds): state.timeRemaining = seconds
+        case .estimating: state.timeEstimating = true
+        case .unknown: break
+        }
         state.adapterWatts = number(adapterWatts)
         if details {
             state.systemWatts = number(systemLoad)

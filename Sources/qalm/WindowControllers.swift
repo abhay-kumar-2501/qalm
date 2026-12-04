@@ -71,15 +71,20 @@ import SwiftUI
         let nav = SettingsNav()
         nav.tab = tab
         self.nav = nav
-        var views: [FeatureID: AnyView] = [:]
-        for feature in env.features {
-            if let view = feature.makeSettingsView() { views[type(of: feature).id] = view }
-        }
+        // Feature panes are built when one is selected and again whenever its switch flips, so a
+        // pane never keeps the store or engine from before the flip.
+        let switches = FeatureSwitchWatcher(settings: env.context.settings)
         let root = SettingsRoot(env: env, nav: nav,
                                 permissions: PermissionsModel(env.context.permissions),
                                 shortcuts: ShortcutsModel(hotkeys: env.context.hotkeys, center: env.center),
                                 loginItem: LoginItemModel(),
-                                featureViews: views)
+                                switches: switches,
+                                paneHost: FeaturePaneHost(watcher: switches) { [env] id in
+                                    SettingsRoot.featureView(id, env: env)
+                                },
+                                paneFeatures: Set(env.features.compactMap { feature in
+                                    feature.makeSettingsView() == nil ? nil : type(of: feature).id
+                                }))
         present(title: "qalm Settings", content: NSHostingView(rootView: root),
                 size: NSSize(width: SettingsRoot.size.width, height: SettingsRoot.size.height), sidebar: true)
     }
@@ -102,19 +107,27 @@ import SwiftUI
             window.makeKeyAndOrderFront(nil)
             return
         }
-        let nav = OnboardingNav()
+        let nav = OnboardingNav(apiKey: APIKeyDraftModel(secrets: env.context.secrets))
         nav.step = step
         self.nav = nav
         let root = OnboardingView(env: env, nav: nav,
                                   permissions: PermissionsModel(env.context.permissions),
                                   cheatSheet: CheatSheetModel(hotkeys: env.context.hotkeys),
                                   loginItem: LoginItemModel(),
-                                  finish: { [weak self] in self?.close() })
+                                  finish: { [weak self] in
+                                      guard let self else { return }
+                                      OnboardingProgress.finish(self.env.context.settings)
+                                      self.close()
+                                  },
+                                  later: { [weak self] in self?.close() })
         env.center?.revalidateAll()
         present(title: "Welcome to qalm", content: NSHostingView(rootView: root), size: NSSize(width: 560, height: 520))
     }
 
     override func tearDown() {
+        // A key typed on the API key step is kept even when the window is closed from there.
+        nav?.apiKey.commit()
+        nav?.apiKey.cancelChecks()
         nav = nil
         // Closing by any route (Finish, Skip, the close button) counts as done.
         env.context.settings.set(.onboardingCompleted, true)

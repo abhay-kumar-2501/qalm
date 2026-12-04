@@ -66,12 +66,12 @@ import Testing
         s.cycles = 412
         s.health = 91.2
         #expect(s.percentText == "82%")
-        #expect(s.timeText == "0:41")
-        #expect(s.stateText == "Charging · 0:41 to full")
+        #expect(s.timeText == "41 min")
+        #expect(s.stateText == "Charging · 41 min to full")
         #expect(s.detailLine == "67 W adapter · Using 12.4 W · 412 cycles · Health 91%")
         var b = state(55, lowPower: true)
         b.timeRemaining = 3 * 3600 + 5 * 60
-        #expect(b.stateText == "On battery · 3:05 left · Low Power Mode")
+        #expect(b.stateText == "On battery · 3 h 5 min left · Low Power Mode")
         #expect(state(100, ac: true).stateText == "Charged")
         #expect(state(80, ac: true).stateText == "On AC power")
         #expect(state(80).timeText == nil)

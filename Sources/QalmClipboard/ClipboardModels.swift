@@ -32,6 +32,10 @@ struct ClipboardItem: Codable, Identifiable, Equatable, Sendable {
     var useCount: Int?
     /// When the content was first copied (`date` moves on every reuse).
     var firstCopied: Date?
+    /// Index version 3: the blob holding the other pasteboard types copied with the item
+    /// (HTML, a picture of the cells, PDF…), so paste-back keeps the formatting. Nil for items
+    /// stored before, which paste back their primary type only.
+    var extrasBlob: String?
 }
 
 enum ClipboardLimits {
@@ -41,6 +45,12 @@ enum ClipboardLimits {
     static let maxUnpinned = 500
     static let maxPinned = 100
     static let maxTotalBytes = 200 * 1024 * 1024
+    /// Cap on the other pasteboard types kept with one item, all together.
+    static let maxExtraBytes = 10_000_000
+    /// Bytes of a long text item that search looks at, beyond the 200-character preview.
+    static let searchPrefixBytes = 4096
+    /// Memory cap of the whole search index (the prefixes of every long text item).
+    static let searchIndexBudget = 3 * 1024 * 1024
 }
 
 /// How long unpinned history is kept (setting `clipboard.maxAgeDays`).
@@ -69,6 +79,12 @@ struct SourceApp: Equatable, Sendable {
     var name: String?
 }
 
+/// One pasteboard type and its bytes, kept so paste-back restores everything the app copied.
+struct PasteboardRepresentation: Codable, Equatable, Sendable {
+    var type: String
+    var data: Data
+}
+
 /// What the monitor read from the pasteboard, ready for the store.
 struct CapturedContent: Equatable, Sendable {
     var kind: ClipboardItem.Kind
@@ -78,14 +94,48 @@ struct CapturedContent: Equatable, Sendable {
     var plain: String?
     var preview: String
     var detail: String?
+    /// The other types on the pasteboard (HTML, images, PDF…), within `ClipboardLimits`.
+    var extras: [PasteboardRepresentation] = []
 }
 
 /// What gets written back to the pasteboard when the user picks an item.
-enum PasteContent: Equatable, Sendable {
+indirect enum PasteContent: Equatable, Sendable {
     case text(String)
     case rich(rtf: Data, plain: String)
     case image(png: Data)
     case files([URL])
+    /// The primary content plus the other types that were copied with it, written as one
+    /// pasteboard item so the receiving app picks the richest type it understands.
+    case withExtras(PasteContent, [PasteboardRepresentation])
+}
+
+extension PasteContent {
+    /// Every type and its bytes, primary first, as written to one pasteboard item. Nil for files,
+    /// which are written as URL objects.
+    var representations: [PasteboardRepresentation]? {
+        switch self {
+        case .text(let text):
+            return [PasteboardRepresentation(type: PasteboardTypes.string, data: Data(text.utf8))]
+        case .rich(let rtf, let plain):
+            return [PasteboardRepresentation(type: PasteboardTypes.rtf, data: rtf),
+                    PasteboardRepresentation(type: PasteboardTypes.string, data: Data(plain.utf8))]
+        case .image(let png):
+            return [PasteboardRepresentation(type: PasteboardTypes.png, data: png)]
+        case .files:
+            return nil
+        case .withExtras(let primary, let extras):
+            guard var all = primary.representations else { return nil }
+            var seen = Set(all.map(\.type))
+            for extra in extras where seen.insert(extra.type).inserted { all.append(extra) }
+            return all
+        }
+    }
+
+    /// The primary content without the extra types (plain-text paste, the files case).
+    var primary: PasteContent {
+        if case .withExtras(let primary, _) = self { return primary.primary }
+        return self
+    }
 }
 
 extension String {

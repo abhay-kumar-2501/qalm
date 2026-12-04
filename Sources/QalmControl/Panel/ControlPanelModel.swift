@@ -207,17 +207,17 @@ import SwiftUI
     func setDisplayToo(_ on: Bool) {
         services.settings.set(.controlKeepAwakeDisplay, on)
         if case .on(_, let until) = services.keepAwake.state {
-            start(display: on, until: until)
+            start(display: on, until: until, quietPast: true)
         } else {
             reloadAfterWrite(failed: false)
         }
     }
 
-    private func start(display: Bool, until: Date?) {
+    private func start(display: Bool, until: Date?, quietPast: Bool = false) {
         let message: String?
         switch services.keepAwake.start(display: display, until: until) {
         case .started: message = nil
-        case .alreadyPast: message = "That time has already passed"
+        case .alreadyPast: message = quietPast ? nil : "That time has already passed"
         case .batteryLow(let percent): message = "Battery at \(percent)%: at or below the keep-awake floor"
         case .failed: message = "macOS refused the power assertion"
         }
@@ -302,20 +302,6 @@ import SwiftUI
         case .move(let delta): moveFocus(delta)
         case .adjust(let steps): adjust(steps)
         case .activate: return activate()
-        case .pickOutput(let index):
-            guard parts.contains(.audio), outputs.indices.contains(index) else { return nil }
-            selectOutput(outputs[index])
-        case .mute:
-            guard parts.contains(.audio) else { return nil }
-            setOutputMuted(!outputMuted)
-        case .micMute:
-            guard parts.contains(.audio) else { return nil }
-            setMicMuted(!micMuted)
-        case .keepAwake:
-            guard parts.contains(.keepAwake) else { return nil }
-            setKeepAwake(!keepAwake.isOn)
-        case .darkMode: return Task { await perform(.toggleDarkMode) }
-        case .lock: return Task { await perform(.lock) }
         case .close: onRequestClose?()
         case .handOff(let text): onHandOff?(text)
         }

@@ -28,6 +28,8 @@ enum PanelKey: Equatable, Sendable {
 struct ClipboardKeyContext: Equatable, Sendable {
     var editing = false
     var actionsOpen = false
+    /// The search field has text: ⌘⌫ and ⌘Z edit the field instead of the history.
+    var hasQuery = false
 }
 
 /// Key code + modifiers → `PanelKey` (design spec 6.4). Pure; nil means "let the focused field
@@ -93,6 +95,9 @@ enum ClipboardKeyMap {
             break
         }
         guard mods == .command else { return nil }
+        if context.hasQuery, keyCode == UInt16(KeyCode.delete) || keyCode == UInt16(KeyCode.z) {
+            return nil   // the field's own delete-to-start and undo
+        }
         switch keyCode {
         case UInt16(KeyCode.p): return .togglePin
         case UInt16(KeyCode.delete): return .delete
@@ -104,5 +109,17 @@ enum ClipboardKeyMap {
         case UInt16(KeyCode.r): return .reveal
         default: return nil
         }
+    }
+}
+
+extension ClipboardKeyMap {
+    /// ⌘Z and ⇧⌘Z for the focused text field. qalm has no Edit menu, so the panel sends these
+    /// actions down the responder chain itself; only for keys the map above left to the field.
+    static func fieldEditAction(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Selector? {
+        let mods = flags.intersection([.command, .shift, .option, .control])
+        guard keyCode == UInt16(KeyCode.z) else { return nil }
+        if mods == .command { return Selector(("undo:")) }
+        if mods == [.command, .shift] { return Selector(("redo:")) }
+        return nil
     }
 }
