@@ -49,6 +49,11 @@ private extension NSRect {
 
     /// Recording state, owned by the feature (setting plus monitor).
     var isPaused: () -> Bool = { false }
+    /// The note for a copy that was too large to keep. Shown once per launch, in the panel's
+    /// footer: right away when the panel is open, else the next time it opens.
+    static let tooLargeNote = "Too large to keep in history"
+    private(set) var tooLargeNoteShown = false
+    private var tooLargeNotePending = false
     var setPaused: (Bool) -> Void = { _ in }
     /// Shown after a pick without Accessibility, once the panel has closed. Replaced in tests.
     var presentPasteHint: @MainActor () -> Void = {}
@@ -109,8 +114,24 @@ private extension NSRect {
         targetApp = nil
     }
 
+    /// A copy was skipped because it is too large. Only the first one speaks up.
+    func noteTooLarge() {
+        guard !tooLargeNoteShown else { return }
+        if let model {
+            tooLargeNoteShown = true
+            model.flash(Self.tooLargeNote, duration: .seconds(6))
+        } else {
+            tooLargeNotePending = true
+        }
+    }
+
     func makeModel() -> ClipboardPanelModel {
         let model = ClipboardPanelModel(store: store)
+        if tooLargeNotePending {
+            tooLargeNotePending = false
+            tooLargeNoteShown = true
+            model.flash(Self.tooLargeNote, duration: .seconds(6))
+        }
         let settings = context.settings
         model.linkIconsEnabled = { settings.get(ClipboardFeature.linkIconsKey) }
         model.excludedBundleIDs = { settings.get(ClipboardFeature.excludedBundleIDsKey) }
@@ -223,6 +244,11 @@ private extension NSRect {
             try? await Task.sleep(for: .milliseconds(80))
             do {
                 try context.keystrokes.post(.paste)
+            } catch KeystrokeError.secureInputActive {
+                // A password field is focused: the item stays on the clipboard for the user.
+                context.notices.show(Notice(id: "clipboard.secureField", title: PasteBack.secureFieldTitle,
+                                            message: "The item is on the clipboard. Press ⌘V to paste it.",
+                                            symbol: "lock.fill", actions: []))
             } catch {
                 context.log.error("Could not post the paste keystroke", category: "clipboard")
                 NSSound.beep()

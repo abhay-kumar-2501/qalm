@@ -15,6 +15,8 @@ enum PasteboardTypes {
     static let fileURL = "public.file-url"
     static let png = "public.png"
     static let tiff = "public.tiff"
+    static let jpeg = "public.jpeg"
+    static let heic = "public.heic"
     static let rtf = "public.rtf"
     static let string = "public.utf8-plain-text"
 }
