@@ -15,9 +15,18 @@ import Testing
 @MainActor final class FakeWake {
     private(set) var requested: [Duration] = []
     private var waiting: [CheckedContinuation<Void, Error>] = []
+    private var requestWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
     func sleep(_ d: Duration) async throws {
         requested.append(d)
+        let ready = requestWaiters.filter { requested.count >= $0.count }
+        requestWaiters.removeAll { requested.count >= $0.count }
+        ready.forEach { $0.continuation.resume() }
         try await withCheckedThrowingContinuation { waiting.append($0) }
+    }
+    /// Suspends until `sleep` has been called `count` times in all (no reliance on scheduler timing).
+    func waitForRequests(_ count: Int) async {
+        guard requested.count < count else { return }
+        await withCheckedContinuation { requestWaiters.append((count, $0)) }
     }
     func fire() async { waiting.forEach { $0.resume() }; waiting = []; for _ in 0..<5 { await Task.yield() } }
 }
@@ -229,7 +238,7 @@ import Testing
         #expect(clock.requested.isEmpty)                    // no question, no timer
         present.idle = 5
         surfaces.sync([Snap.task(.awaitingUser(.question), id: ids[0], pending: AutopilotPendingRequest(reason: .question, prompt: "x"))])
-        await Task.yield()
+        await clock.waitForRequests(1)
         #expect(clock.requested == [.seconds(115)] && notifier.posts.isEmpty)
         present.idle = 120                                  // nothing else publishes
         await clock.fire()
