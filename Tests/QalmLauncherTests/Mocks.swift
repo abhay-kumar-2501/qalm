@@ -23,8 +23,10 @@ import Synchronization
 @MainActor final class FakeHotkeys: HotkeyRegistering {
     var declared: [HotkeyDescriptor] = []
     func declare(_ descriptor: HotkeyDescriptor, handler: @escaping @MainActor () -> Void) { declared.append(descriptor) }
-    func state(of id: HotkeyID) -> HotkeyState { .unbound }
-    var all: [(descriptor: HotkeyDescriptor, state: HotkeyState)] { declared.map { ($0, .unbound) } }
+    /// States a test wants `state(of:)` to report; everything else is unbound.
+    var states: [HotkeyID: HotkeyState] = [:]
+    func state(of id: HotkeyID) -> HotkeyState { states[id] ?? .unbound }
+    var all: [(descriptor: HotkeyDescriptor, state: HotkeyState)] { declared.map { ($0, state(of: $0.id)) } }
     func validate(_ combo: KeyCombo, for id: HotkeyID) -> HotkeyConflict? { nil }
     func rebind(_ id: HotkeyID, to combo: KeyCombo?) -> HotkeyState { .unbound }
     func resetToDefault(_ id: HotkeyID) -> HotkeyState { .unbound }
@@ -103,8 +105,10 @@ final class FakeScriptRunner: ScriptProcessRunning, @unchecked Sendable {
 
 @MainActor final class FakeOutputPresenter: ScriptOutputPresenting {
     var shown: [ScriptRunModel] = []
+    var shownInBackground: [ScriptRunModel] = []
     var closed = 0
     func show(_ model: ScriptRunModel) { shown.append(model) }
+    func showInBackground(_ model: ScriptRunModel) { shownInBackground.append(model) }
     func closeAll() { closed += 1 }
 }
 
@@ -338,4 +342,22 @@ func replacement(_ outcome: CommandOutcome) -> String? {
 func hit(_ path: String, name: String? = nil, type: String? = nil, modified: Date? = nil) -> FileHit {
     let url = URL(fileURLWithPath: path)
     return FileHit(url: url, displayName: name ?? url.lastPathComponent, contentType: type, modified: modified)
+}
+
+/// The target app is always in front at once.
+@MainActor final class FakeFrontmost: FrontmostAppWatching {
+    var frontmostPID: pid_t? = 1
+    var frontmostBundleID: String? = "com.example.editor"
+    var comesForward = true
+    func activate(pid: pid_t) { if comesForward { frontmostPID = pid } }
+    func waitUntilFrontmost(pid: pid_t?, timeout: Duration) async -> Bool { comesForward }
+    func waitUntilNoOwnKeyWindow(timeout: Duration) async {}
+}
+
+/// A `PasteBack` on a private pasteboard that never touches the real frontmost app; the
+/// clipboard restore waits an hour (tests read the pasted content).
+@MainActor func testPasteBack(keys: MockKeystrokes, name: NSPasteboard.Name, guard pasteboardGuard: PasteboardGuard = PasteboardGuard(),
+                              notices: (any NoticePresenting)? = nil, trusted: Bool = true) -> PasteBack {
+    PasteBack(pasteboard: NSPasteboard(name: name), keystrokes: keys, pasteboardGuard: pasteboardGuard, notices: notices,
+              isTrusted: { trusted }, frontmost: FakeFrontmost(), sleep: { _ in try? await Task.sleep(for: .seconds(3600)) })
 }

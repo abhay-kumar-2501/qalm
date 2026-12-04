@@ -12,6 +12,61 @@ import Testing
         key(code, [], chars: nil, state)
     }
 
+    @Test func anInputMethodKeepsEveryKeyWhileComposing() {
+        let composing = CommandBarKeyState(fieldEmpty: false, composing: true)
+        #expect(key(KeyCode.returnKey, composing) == .passThrough)            // commits the candidate
+        #expect(CommandBarKeyMap.action(keyCode: CommandBarKeyMap.keypadEnter, modifiers: [], state: composing) == .passThrough)
+        #expect(key(KeyCode.escape, composing) == .passThrough)               // cancels the composition
+        #expect(key(KeyCode.downArrow, composing) == .passThrough)            // moves in the candidate list
+        #expect(key(KeyCode.returnKey, .shift, composing) == .passThrough)
+        #expect(key(KeyCode.returnKey, CommandBarKeyState(fieldEmpty: false)) == .runPrimary)
+    }
+
+    @Test func onlyConcreteBarActionsAreClaimedBeforeTheMenu() {
+        func claims(_ code: UInt32, _ state: CommandBarKeyState = CommandBarKeyState(fieldEmpty: false)) -> Bool {
+            CommandBarController.claimsKeyEquivalent(key(code, .command, state))
+        }
+        #expect(claims(KeyCode.k))
+        #expect(claims(UInt32(CommandBarKeyMap.digitKeyCodes[0])))
+        #expect(claims(KeyCode.y))
+        #expect(claims(KeyCode.returnKey))
+        #expect(claims(KeyCode.c))                                   // nothing selected: copy the row
+        // Text editing and the app menu (#69: ⌘Q, ⌘W, ⌘,) stay with the menu and the field editor.
+        #expect(!claims(KeyCode.c, CommandBarKeyState(fieldEmpty: false, fieldHasSelection: true)))
+        for code in [KeyCode.v, KeyCode.x, KeyCode.a, KeyCode.z, KeyCode.q, KeyCode.w, 43 /* , */] {
+            #expect(!claims(code), "key \(code)")
+        }
+        // Not even while the ⌘K panel or a slider has focus.
+        for state in [CommandBarKeyState(actionPanelOpen: true, fieldEmpty: false),
+                      CommandBarKeyState(controlFocused: true, fieldEmpty: false, selectedHasControl: true)] {
+            for code in [KeyCode.q, KeyCode.w, KeyCode.v, 43] { #expect(!claims(code, state), "key \(code)") }
+        }
+    }
+
+    @Test func aPanelThatIsNotKeyClaimsNothing() throws {
+        let panel = CommandBarPanel()
+        var calls = 0
+        panel.keyEquivalentHandler = { _ in calls += 1; return true }
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                                  windowNumber: 0, context: nil, characters: "k",
+                                                  charactersIgnoringModifiers: "k", isARepeat: false, keyCode: UInt16(KeyCode.k)))
+        #expect(!panel.isKeyWindow)
+        #expect(!panel.performKeyEquivalent(with: event))
+        #expect(calls == 0)
+        panel.close()
+    }
+
+    @Test func markedTextInTheFieldEditorCountsAsComposing() {
+        let editor = NSTextView()
+        #expect(!CommandBarPanel.isComposing(editor))
+        editor.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(CommandBarPanel.isComposing(editor))
+        editor.unmarkText()
+        #expect(!CommandBarPanel.isComposing(editor))
+        #expect(!CommandBarPanel.isComposing(nil))
+    }
+
     @Test func movement() {
         #expect(key(KeyCode.upArrow) == .move(-1))
         #expect(key(KeyCode.downArrow) == .move(1))

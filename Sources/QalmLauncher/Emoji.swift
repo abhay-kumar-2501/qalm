@@ -219,22 +219,19 @@ enum Recents {
     let feature = FeatureID.launcher
     private let store: EmojiIndexStore
     private let settings: any SettingsStoring
-    private let keystrokes: any KeystrokePosting
+    private let pasteBack: PasteBack
     private let pasteboardGuard: PasteboardGuard
     private let pasteboardName: NSPasteboard.Name
     private let log: Log
-    private let pasteDelay: Duration
 
-    init(store: EmojiIndexStore, settings: any SettingsStoring, keystrokes: any KeystrokePosting,
-         pasteboardGuard: PasteboardGuard, pasteboardName: NSPasteboard.Name = .general, log: Log,
-         pasteDelay: Duration = .milliseconds(80)) {
+    init(store: EmojiIndexStore, settings: any SettingsStoring, pasteBack: PasteBack,
+         pasteboardGuard: PasteboardGuard, pasteboardName: NSPasteboard.Name = .general, log: Log) {
         self.store = store
         self.settings = settings
-        self.keystrokes = keystrokes
+        self.pasteBack = pasteBack
         self.pasteboardGuard = pasteboardGuard
         self.pasteboardName = pasteboardName
         self.log = log
-        self.pasteDelay = pasteDelay
     }
 
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
@@ -282,22 +279,20 @@ enum Recents {
 
     func copy(_ symbol: String) {
         Actions.copy(symbol, guard: pasteboardGuard, to: pasteboardName)
+        recordRecent(symbol)
+    }
+
+    private func recordRecent(_ symbol: String) {
         settings.set(.launcherEmojiRecents, Recents.adding(symbol, to: settings.get(.launcherEmojiRecents)))
     }
 
-    /// Copies, hides the bar, reactivates the target app and posts ⌘V. Without Accessibility the
-    /// symbol stays on the pasteboard and a beep says the paste did not happen.
+    /// Hides the bar and pastes through `PasteBack` (the user's clipboard comes back afterwards).
+    /// Without Accessibility the symbol stays on the clipboard and a notice says how to paste it.
     func paste(_ symbol: String, context: CommandContext) async {
-        copy(symbol)
+        recordRecent(symbol)
         context.host.hide()
-        if let target = context.targetApp, !target.isActive { target.activate() }
-        try? await Task.sleep(for: pasteDelay)
-        do {
-            try keystrokes.post(.paste)
-        } catch {
-            log.error("Could not post the paste keystroke for an emoji", category: "launcher")
-            NSSound.beep()
-        }
+        let outcome = await pasteBack.paste(.text(symbol), into: context.targetApp?.processIdentifier, what: "The symbol")
+        if !outcome.didPaste { log.info("Emoji copied, not pasted (\(outcome))", category: "launcher") }
     }
 
     func stop() { store.drop() }

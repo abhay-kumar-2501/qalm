@@ -292,8 +292,8 @@ public enum NetworkTestState: Equatable, Sendable {
             glyph: ActivityGlyph(symbol: "speedometer", tint: .normal),
             readout: .text("↓\(Int(result.downloadMbps.rounded()))M"), title: "Network test done",
             subtitle: nil,
-            rows: [("Download", HUDFormat.value(result.downloadMbps, unit: .megabitsPerSecond, fractionDigits: 0)),
-                   ("Upload", HUDFormat.value(result.uploadMbps, unit: .megabitsPerSecond, fractionDigits: 0))],
+            rows: [("Download", TelemetryFormat.value(result.downloadMbps, unit: .megabitsPerSecond, fractionDigits: 0)),
+                   ("Upload", TelemetryFormat.value(result.uploadMbps, unit: .megabitsPerSecond, fractionDigits: 0))],
             actions: []))
     }
 }

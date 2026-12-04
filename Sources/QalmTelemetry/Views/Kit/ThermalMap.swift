@@ -178,7 +178,7 @@ struct ThermalPressureLadder: View {
                 let current = i == index
                 HStack(spacing: 6) {
                     Image(systemName: current ? ThermalMapGeometry.pressureState(i).symbolName : "circle")
-                        .foregroundStyle(current ? ThermalMapGeometry.pressureState(i).color : Color.secondary.opacity(0.5))
+                        .foregroundStyle(current ? ThermalMapGeometry.pressureState(i).color : Color.secondary.opacity(0.8))
                         .font(.caption)
                     Text(level).font(.callout).foregroundStyle(current ? .primary : .secondary)
                 }

@@ -104,6 +104,13 @@ import QalmCore
         resubscribe()
     }
 
+    /// Esc: closes the export sheet first, then clears the filter, then closes the panel.
+    public func escape() {
+        if exportPresented { exportPresented = false }
+        else if isFiltering { setFilter("") }
+        else { close() }
+    }
+
     /// Cancels every subscription: the panel is closed (spec 7.6).
     public func shutDown() {
         catalogToken?.cancel()

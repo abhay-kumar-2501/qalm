@@ -11,7 +11,7 @@ enum AnswerCards {
     // MARK: Calculator
 
     /// `2^10 + sqrt(16)` → `1028`. `ans` is the value `ans` stood for when the expression used it.
-    static func calculator(expression: String, value: Double, ans: Double?, locale: Locale = .current) -> AnswerCard {
+    static func calculator(expression: String, value: Double, ans: Double?, locale: Locale = .autoupdatingCurrent) -> AnswerCard {
         let result = Calculator.format(value)
         var footnotes: [String] = []
         if let ans, usesAns(expression) { footnotes.append("ans = \(Calculator.format(ans))") }
@@ -26,7 +26,7 @@ enum AnswerCards {
     }
 
     /// Hex and binary (exact integers only), scientific, spelled out, with thousands separators.
-    static func calculatorAlternates(_ value: Double, locale: Locale = .current) -> [CommandFact] {
+    static func calculatorAlternates(_ value: Double, locale: Locale = .autoupdatingCurrent) -> [CommandFact] {
         guard value.isFinite else { return [] }
         var facts: [CommandFact] = []
         if value == value.rounded(), abs(value) <= exactIntegerLimit {
@@ -77,7 +77,7 @@ enum AnswerCards {
 
     /// `12 km` → `7.456 mi`, long unit names as captions, the inverse rate as the footnote and
     /// up to six other units of the same category as alternates.
-    static func units(_ conversion: UnitConverter.Conversion, locale: Locale = .current) -> AnswerCard {
+    static func units(_ conversion: UnitConverter.Conversion, locale: Locale = .autoupdatingCurrent) -> AnswerCard {
         let from = definition(symbol: conversion.fromSymbol, category: conversion.category)
         let to = definition(symbol: conversion.toSymbol, category: conversion.category)
         var footnotes: [String] = []
@@ -112,7 +112,7 @@ enum AnswerCards {
 
     /// "Kilometers", "Degrees Celsius". `MeasurementFormatter` long style; units it only knows
     /// by symbol (the custom day, week, watt hour, …) fall back to the longest alias.
-    static func longName(_ def: UnitConverter.UnitDef, locale: Locale = .current) -> String {
+    static func longName(_ def: UnitConverter.UnitDef, locale: Locale = .autoupdatingCurrent) -> String {
         let formatter = MeasurementFormatter()
         formatter.locale = locale
         formatter.unitStyle = .long
@@ -125,30 +125,22 @@ enum AnswerCards {
     }
 }
 
-/// ⇧Return on an answer: copy, hide the bar, bring back the target app and post ⌘V (the same
-/// path as emoji paste). Without Accessibility the text stays copied and a notice says so.
+/// ⇧Return on an answer: hide the bar and paste through `PasteBack` (the same path as emoji
+/// paste; the user's clipboard comes back afterwards). Without Accessibility the text stays
+/// copied and a notice says so.
 @MainActor final class ResultPaster {
-    private let keystrokes: any KeystrokePosting
-    private let pasteboardGuard: PasteboardGuard
-    private let pasteboardName: NSPasteboard.Name
-    private let activities: (any ActivityPosting)?
+    private let pasteBack: PasteBack
     private let log: Log
-    private let delay: Duration
 
-    init(keystrokes: any KeystrokePosting, pasteboardGuard: PasteboardGuard, pasteboardName: NSPasteboard.Name = .general,
-         activities: (any ActivityPosting)? = nil, log: Log = Log(), delay: Duration = .milliseconds(80)) {
-        self.keystrokes = keystrokes
-        self.pasteboardGuard = pasteboardGuard
-        self.pasteboardName = pasteboardName
-        self.activities = activities
+    init(pasteBack: PasteBack, log: Log = Log()) {
+        self.pasteBack = pasteBack
         self.log = log
-        self.delay = delay
     }
 
     /// The ⇧↩ action info the bar looks for.
     static let info = CommandActionInfo(symbol: "doc.on.clipboard", shortcut: ["⇧", "↩"])
 
-    /// A "Paste" secondary for `text`; `then` runs after the copy (history recording).
+    /// A "Paste" secondary for `text`; `then` runs after the paste (history recording).
     func secondary(_ text: String, then: (@MainActor () -> Void)? = nil) -> (title: String, action: CommandAction) {
         ("Paste", { [weak self] context in
             await self?.paste(text, context: context)
@@ -158,21 +150,8 @@ enum AnswerCards {
     }
 
     func paste(_ text: String, context: CommandContext) async {
-        Actions.copy(text, guard: pasteboardGuard, to: pasteboardName)
         context.host.hide()
-        if let target = context.targetApp, !target.isActive { target.activate() }
-        try? await Task.sleep(for: delay)
-        do {
-            try keystrokes.post(.paste)
-        } catch {
-            log.error("Could not post the paste keystroke for an answer", category: "launcher")
-            NSSound.beep()
-            activities?.post(Activity(
-                id: "launcher.paste", kind: .notice, lifetime: .transient(seconds: 4),
-                glyph: ActivityGlyph(symbol: "doc.on.clipboard", tint: .warning),
-                readout: .text("Copied"),
-                title: "Copied, not pasted",
-                subtitle: "Pasting needs Accessibility access"))
-        }
+        let outcome = await pasteBack.paste(.text(text), into: context.targetApp?.processIdentifier, what: "The answer")
+        if !outcome.didPaste { log.info("Answer copied, not pasted (\(outcome))", category: "launcher") }
     }
 }

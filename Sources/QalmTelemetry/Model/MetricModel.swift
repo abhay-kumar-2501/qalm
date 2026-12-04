@@ -229,7 +229,7 @@ public struct SeriesStats: Sendable, Equatable {
 extension MetricPresentation {
     /// `WARN ≥ 80 · CRIT ≥ 95 · WARN ≤ 20`: the thresholds a descriptor defines; nil when it has none.
     static func thresholdText(_ d: MetricDescriptor) -> String? {
-        func f(_ v: Double) -> String { HUDFormat.value(v, unit: d.unit, fractionDigits: d.fractionDigits) }
+        func f(_ v: Double) -> String { TelemetryFormat.value(v, unit: d.unit, fractionDigits: d.fractionDigits) }
         var parts: [String] = []
         if let v = d.warnAbove { parts.append("WARN ≥ \(f(v))") }
         if let v = d.criticalAbove { parts.append("CRIT ≥ \(f(v))") }

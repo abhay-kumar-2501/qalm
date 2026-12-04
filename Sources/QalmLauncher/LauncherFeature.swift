@@ -46,7 +46,8 @@ import SwiftUI
                                         confirm: context.confirm, activities: context.activities,
                                         presenter: outputPresenter, pasteboardGuard: context.pasteboardGuard)
         let quicklinks = QuicklinksProvider(settings: settings, workspace: workspace)
-        let emoji = EmojiProvider(store: emojiStore, settings: settings, keystrokes: context.keystrokes,
+        let pasteBack = context.pasteBack
+        let emoji = EmojiProvider(store: emojiStore, settings: settings, pasteBack: pasteBack,
                                   pasteboardGuard: context.pasteboardGuard, log: context.log)
         self.appIndex = appIndex
         self.store = store
@@ -56,8 +57,7 @@ import SwiftUI
         self.emoji = emoji
         self.calcHistory = history
         let guardian = context.pasteboardGuard
-        let paster = ResultPaster(keystrokes: context.keystrokes, pasteboardGuard: guardian,
-                                  activities: context.activities, log: context.log)
+        let paster = ResultPaster(pasteBack: pasteBack, log: context.log)
         let timeZones = TimeZonesProvider(pasteboardGuard: guardian, paster: paster)
         let currencyRates = CurrencyRateStore(fileURL: directory.appendingPathComponent("currency-rates.json"),
                                               fetcher: ECBRateFetcher())
@@ -117,5 +117,23 @@ import SwiftUI
                                      history: calcHistory))
     }
 
-    public func menuItems() -> [NSMenuItem] { [] }
+    public func menuItems() -> [NSMenuItem] {
+        let bar = context.commandBar
+        let action = LauncherMenuAction { bar.show(prefill: nil) }
+        menuTargets = [action]
+        let item = NSMenuItem(title: "Command Bar", action: #selector(LauncherMenuAction.run), keyEquivalent: "")
+        item.target = action
+        item.representedObject = action
+        item.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+        MenuShortcut.decorate(item, hotkey: Self.toggleHotkey, registry: context.hotkeys)
+        return [item]
+    }
+    private var menuTargets: [LauncherMenuAction] = []
+}
+
+/// Target object for the status-menu item (NSMenuItem holds its target weakly).
+@MainActor final class LauncherMenuAction: NSObject {
+    private let handler: () -> Void
+    init(_ handler: @escaping () -> Void) { self.handler = handler }
+    @objc func run() { handler() }
 }

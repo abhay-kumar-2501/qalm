@@ -194,9 +194,10 @@ extension AutopilotEngine {
         guard let (plan, plannedSteps) = file.plan?.restored() else { return nil }
         let id = TaskID(rawValue: file.id)
         let store = env.auditStore
-        let r = TaskRecord(id: id, instruction: file.instruction,
-                           journal: UndoJournal(fileURL: store.journalURL(for: id), probe: store.writeProbe),
-                           log: store.log(for: id, now: env.now),
+        let journal = UndoJournal(fileURL: store.journalURL(for: id), probe: store.writeProbe)
+        journal.setScope(undoScope, trashRoot: env.trashRoot)
+        let r = TaskRecord(id: id, instruction: file.instruction, journal: journal,
+                           log: store.log(for: id, savesScreenshots: savesScreenshots, now: env.now),
                            maxRounds: file.budgets.maxRounds, maxActiveSeconds: file.budgets.maxActiveSeconds, maxUSD: file.budgets.maxUSD)
         r.submission = file.submission
         r.originApp = file.submission.originApp
@@ -267,6 +268,10 @@ extension AutopilotEngine {
             publish()
             return
         }
+        // L11: the journal on disk is not trusted; entries outside the scope are refused (Undo
+        // re-checks them too and never performs them).
+        let refused = r.journal.refusals()
+        if !refused.isEmpty { r.log.write("journal_refused", ["entries": .array(refused.map { .string($0) })]) }
         let settled = r.journal.reconcile()
         let index = r.planned.firstIndex { $0.step.status != .verified && $0.step.status != .skipped }
         let intent = env.auditStore.loadIntent(id)

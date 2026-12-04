@@ -25,7 +25,7 @@ import SwiftUI
         // No default bindings (2.1): each is a command-bar command and can be bound in Settings > Shortcuts.
         context.hotkeys.declare(HotkeyDescriptor(id: "capture.ocr", title: "Text from screen", feature: .capture,
                                                  defaultCombo: nil), handler: { [weak self] in self?.runOCR() })
-        context.hotkeys.declare(HotkeyDescriptor(id: "capture.colorPicker", title: "Colour picker", feature: .capture,
+        context.hotkeys.declare(HotkeyDescriptor(id: "capture.colorPicker", title: "Color picker", feature: .capture,
                                                  defaultCombo: nil), handler: { [weak self] in self?.pickColor() })
         context.hotkeys.declare(HotkeyDescriptor(id: "capture.snippets", title: "Snippets", feature: .capture,
                                                  defaultCombo: nil), handler: { [weak self] in self?.showSnippets() })
@@ -70,12 +70,19 @@ import SwiftUI
     public func menuItems() -> [NSMenuItem] {
         let ocrAction = CaptureMenuAction { [weak self] in self?.runOCR() }
         let colorAction = CaptureMenuAction { [weak self] in self?.pickColor() }
-        menuTargets = [ocrAction, colorAction]
-        return [(ocrAction, "Text from Screen", "text.viewfinder"), (colorAction, "Pick Color", "eyedropper")].map { action, title, symbol in
+        let snippetsAction = CaptureMenuAction { [weak self] in self?.showSnippets() }
+        menuTargets = [ocrAction, colorAction, snippetsAction]
+        let rows: [(CaptureMenuAction, String, String, HotkeyID)] = [
+            (ocrAction, "Text from Screen", "text.viewfinder", "capture.ocr"),
+            (colorAction, "Color Picker", "eyedropper", "capture.colorPicker"),
+            (snippetsAction, "Snippets", "text.append", "capture.snippets"),
+        ]
+        return rows.map { action, title, symbol, hotkey in
             let item = NSMenuItem(title: title, action: #selector(CaptureMenuAction.run), keyEquivalent: "")
             item.target = action
             item.representedObject = action
             item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            MenuShortcut.decorate(item, hotkey: hotkey, registry: context.hotkeys)
             return item
         }
     }
@@ -156,20 +163,21 @@ import SwiftUI
     @objc func run() { handler() }
 }
 
-/// Puts a snippet's expanded text on the pasteboard (marked as qalm's own write) and, when asked,
-/// pastes it into the app that was in front. This is the v1 clipboard-history paste path.
+/// Puts a snippet's expanded text on the pasteboard (marked as qalm's own write) or, when asked,
+/// pastes it into the app that was in front through `PasteBack`, which puts the user's
+/// clipboard back afterwards.
 @MainActor final class SnippetInserter {
     private let context: AppContext
     private let pasteboard: NSPasteboard
-    private let sleep: @Sendable (Duration) async -> Void
+    private let pasteBack: PasteBack
     private let sources: SnippetExpander.Sources
 
-    init(context: AppContext, pasteboard: NSPasteboard = .general,
-         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+    /// `pasteBack` defaults to the app's shared one; tests pass one on a private pasteboard.
+    init(context: AppContext, pasteboard: NSPasteboard = .general, pasteBack: PasteBack? = nil,
          sources: SnippetExpander.Sources? = nil) {
         self.context = context
         self.pasteboard = pasteboard
-        self.sleep = sleep
+        self.pasteBack = pasteBack ?? context.pasteBack
         // `{clipboard}` reads the pasteboard it is about to replace: read first, write after.
         self.sources = sources ?? SnippetExpander.Sources(clipboard: { [pasteboard] in pasteboard.string(forType: .string) })
     }
@@ -178,21 +186,12 @@ import SwiftUI
     @discardableResult
     func insert(_ snippet: Snippet, target: NSRunningApplication?, paste: Bool) async -> String {
         let text = SnippetExpander.expand(snippet.text, sources: sources)
-        context.pasteboardGuard.markOwnWrite(changeCount: LocalPasteboard.write(string: text, to: pasteboard, options: .userCopy))
-        guard paste else { return text }
-        guard context.permissions.status(.accessibility) == .granted else {
-            context.notices.show(Notice(
-                id: "capture.snippet.copied", title: "Snippet copied",
-                message: "Press ⌘V to paste it. Pasting for you needs Accessibility.", symbol: "doc.on.clipboard"))
+        guard paste else {
+            context.pasteboardGuard.markOwnWrite(changeCount: LocalPasteboard.write(string: text, to: pasteboard, options: .userCopy))
             return text
         }
-        if let target, !target.isActive { target.activate() }
-        await sleep(.milliseconds(80))      // let the previous window become key again
-        do {
-            try context.keystrokes.post(.paste)
-        } catch {
-            context.log.error("Could not post the paste keystroke", category: "capture")
-        }
+        let outcome = await pasteBack.paste(.text(text), into: target?.processIdentifier, what: "The snippet")
+        if !outcome.didPaste { context.log.info("Snippet copied, not pasted (\(outcome))", category: "capture") }
         return text
     }
 }
@@ -247,7 +246,14 @@ import SwiftUI
                     return .dismiss
                 }))
         }
-        let colorTitles = ["Pick Color", "colour picker", "color", "eyedropper"]
+        let snippetWords = ["snippets", "snippet", "text snippets", "expand text"]
+        if let best = snippetWords.compactMap({ FuzzyMatcher.score(query: query, candidate: $0)?.score }).max() {
+            items.append(CommandItem(
+                id: "capture:snippets", title: "Snippets", subtitle: "Type ; and a name to insert saved text",
+                icon: .symbol("text.append"), score: min(0.9, best),
+                action: { _ in .replaceQuery(";") }))
+        }
+        let colorTitles = ["Pick Color", "color picker", "colour picker", "color", "colour", "eyedropper"]
         if let best = colorTitles.compactMap({ FuzzyMatcher.score(query: query, candidate: $0)?.score }).max() {
             let pick = pickColor
             let secondary = ColorFormat.allCases.filter { $0 != .hex }.map { format -> (title: String, action: CommandAction) in
@@ -276,7 +282,7 @@ import SwiftUI
                     return (title: "Copy as \(format.title)", action: action)
                 }
                 items.append(CommandItem(
-                    id: "capture:color:\(hex)", title: hex, subtitle: "Recent colour",
+                    id: "capture:color:\(hex)", title: hex, subtitle: "Recent color",
                     icon: .symbol("swatchpalette"), score: min(0.85, best) - 0.01 * Double(index + 1),
                     action: { _ in
                         copy(hex, .hex)

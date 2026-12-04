@@ -146,3 +146,73 @@ private struct StubSecrets: SecretStoring {
         #expect(model.rows.count == 1)
     }
 }
+
+// MARK: Paste without Accessibility, Pause (P1)
+
+@MainActor @Suite struct ClipboardPasteHintAndPauseTests {
+    /// Without Accessibility the panel closes at once (⌘V must reach the user's app, not the
+    /// search field) and the hint goes to a separate notice, not the panel's footer.
+    @Test func pickWithoutAccessibilityClosesAtOnceAndShowsTheNotice() throws {
+        let (context, _) = makeContext()
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ClipboardStore(directory: directory)
+        store.load()
+        let item = try #require(store.add(text("hello"), source: nil))
+        let pasteboard = FakePasteboard()
+        let controller = ClipboardPanelController(context: context, store: store, pasteboard: pasteboard)
+        var hints = 0
+        controller.presentPasteHint = { hints += 1 }
+        let model = controller.makeModel()
+        model.onChoose?(item, .paste)
+        #expect(hints == 1)
+        #expect(!controller.isVisible)
+        #expect(model.status == nil)
+        #expect(pasteboard.written == [.text("hello")])
+        #expect(context.pasteboardGuard.isOwnWrite(changeCount: pasteboard.changeCount))
+        // Copy only never shows the hint.
+        model.onChoose?(item, .copyOnly)
+        #expect(hints == 1)
+    }
+
+    @Test func noticeTextIsPlain() {
+        #expect(ClipboardNotice.message == "Copied. Press ⌘V to paste.")
+        #expect(ClipboardNotice.actionTitle == "Open Accessibility Settings")
+    }
+
+    @Test func pauseFromTheMenuTogglesAndPersists() async throws {
+        let (context, _) = makeContext()
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pasteboard = FakePasteboard()
+        let feature = ClipboardFeature(context: context, pasteboard: pasteboard, storeDirectory: directory)
+        feature.start()
+        defer { feature.stop() }
+        #expect(feature.menuItems().map(\.title).contains("Pause Clipboard History"))
+        feature.setPaused(true)
+        #expect(context.settings.get(ClipboardFeature.pausedKey))
+        #expect(feature.menuItems().map(\.title).contains("Resume Clipboard History"))
+        feature.setPaused(false)
+        #expect(!context.settings.get(ClipboardFeature.pausedKey))
+        #expect(feature.menuItems().map(\.title).contains("Pause Clipboard History"))
+    }
+
+    @Test func panelButtonGoesThroughTheHandlerAndTheFooterSaysSo() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ClipboardStore(directory: directory)
+        store.load()
+        store.add(text("a"), source: nil)
+        let model = ClipboardPanelModel(store: store)
+        defer { model.tearDown() }
+        var calls: [Bool] = []
+        model.handlers.setPaused = { calls.append($0) }
+        model.togglePause()
+        #expect(calls == [true])
+        #expect(model.isPaused)
+        #expect(model.footerText == ClipboardPanelText.pausedText)
+        model.togglePause()
+        #expect(calls == [true, false])
+        #expect(model.footerText == "1 kept · 0 pinned")
+    }
+}

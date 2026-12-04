@@ -6,8 +6,10 @@ import SwiftUI
 /// All events are delivered to this window (it is the key window while it is up); there is no
 /// global monitor. Esc, a right click or a drag that is too small cancels.
 @MainActor final class OCROverlay: RegionSelecting {
-    private var panel: OCRSelectionPanel?
+    private(set) var panel: OCRSelectionPanel?
     private var continuation: CheckedContinuation<(selection: CGRect, viewSize: CGSize)?, Never>?
+    /// Cancel reasons while the frozen frame is up; removed with it. No polling, no global monitor.
+    private var observers: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
 
     init() {}
 
@@ -21,6 +23,7 @@ import SwiftUI
             view.onFinish = { [weak self] rect, size in self?.finish(rect.map { (selection: $0, viewSize: size) }) }
             panel.contentView = view
             self.panel = panel
+            watchForLostFocus(panel)
             panel.makeKeyAndOrderFront(nil)
             panel.makeFirstResponder(view)
         }
@@ -28,7 +31,25 @@ import SwiftUI
 
     func cancel() { finish(nil) }
 
+    /// The frame must never outlive the user's attention: ⌘Tab or a click elsewhere (the panel
+    /// resigns key), a display change or a Space switch all end it, so it cannot be left stuck
+    /// over the whole screen.
+    private func watchForLostFocus(_ panel: OCRSelectionPanel) {
+        let cancel: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.cancel() }
+        }
+        let center = NotificationCenter.default
+        let workspace = NSWorkspace.shared.notificationCenter
+        observers = [
+            (center, center.addObserver(forName: NSWindow.didResignKeyNotification, object: panel, queue: .main, using: cancel)),
+            (center, center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main, using: cancel)),
+            (workspace, workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: cancel)),
+        ]
+    }
+
     private func finish(_ result: (selection: CGRect, viewSize: CGSize)?) {
+        observers.forEach { $0.center.removeObserver($0.token) }
+        observers = []
         panel?.orderOut(nil)
         panel?.contentView = nil
         panel = nil

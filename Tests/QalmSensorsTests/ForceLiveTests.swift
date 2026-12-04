@@ -15,7 +15,7 @@ struct ForceLiveTests {
         #expect(backend.forceDeviceCount == 1)
 
         let frames = Atomic<Int>(0)
-        #expect(backend.start { _ in frames.add(1, ordering: .relaxed) })
+        #expect(backend.start { _ in frames.add(1, ordering: .relaxed) } == .started)
         #expect(backend.isRunning)
         try await Task.sleep(for: .milliseconds(500))
         let whileRunning = frames.load(ordering: .relaxed)
@@ -30,7 +30,7 @@ struct ForceLiveTests {
         }
 
         // The device can be started again after a stop.
-        #expect(backend.start { _ in })
+        #expect(backend.start { _ in } == .started)
         backend.stop()
     }
 
