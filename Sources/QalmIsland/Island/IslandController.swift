@@ -123,6 +123,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
                                                          verbs: context.verbs,
                                                          appName: { system.appName(bundleID: $0) },
                                                          scheduler: dependencies.scheduler,
+                                                         apps: IslandAppDirectory(system: LiveIslandAppSystem()),
                                                          levelsBesideHUD: { [settings = context.settings] in
                                                              settings.get(.levelsPlacement) == .nextToHUD
                                                          }))
