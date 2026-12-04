@@ -74,6 +74,18 @@ import Testing
         #expect(closed == 1)
     }
 
+    /// The ✕, Close and Esc all go through the model, and the model closes like a user does (fade, focus back).
+    @Test func theModelCloseFadesThePanelOutLikeAUserClose() throws {
+        let rig = ModelTests.Rig()
+        let controller = TelemetryWindowController(context: rig.harness.context, makeModel: { rig.model })
+        controller.show()
+        defer { controller.tearDown() }
+        let panel = try #require(controller.panel)
+        panel.animatesFades = true
+        rig.model.close()
+        #expect(panel.isDismissing)
+    }
+
     @Test func thePanelRoutesEscToTheModelWhateverHasFocus() {
         let panel = TelemetryPanel(size: Self.minimum, resizable: true, titled: true)
         var escapes = 0

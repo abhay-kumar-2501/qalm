@@ -12,6 +12,16 @@ struct ControlPanelView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text("Control")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                PanelCloseButton()   // like Esc: fade out, focus back to the user's app
+            }
+            .padding(.leading, NativeMetrics.padding + 4)
+            .padding(.trailing, NativeMetrics.padding)
+            .padding(.top, 6)
             VStack(spacing: NativeMetrics.spacing) {
                 ForEach(model.parts, id: \.self) { part in
                     switch part {
@@ -22,7 +32,7 @@ struct ControlPanelView: View {
                     }
                 }
             }
-            .padding(NativeMetrics.padding)
+            .padding([.horizontal, .bottom], NativeMetrics.padding)
             // A failure gets the whole bar so its message is readable.
             ActionBar(status: model.status ?? model.focusTitle.map { ActionBarStatus($0) },
                       primary: nil, hints: model.status?.style == .failure ? [] : model.focusHints,

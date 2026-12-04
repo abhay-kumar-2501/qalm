@@ -175,6 +175,22 @@ private struct StubSecrets: SecretStoring {
         #expect(hints == 1)
     }
 
+    /// Esc closes the way a user does (fade out, focus back to their app), not like code (`close()`).
+    @Test func escFadesThePanelOutLikeAUserClose() throws {
+        let (context, _) = makeContext()
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ClipboardStore(directory: directory)
+        store.load()
+        let controller = ClipboardPanelController(context: context, store: store, pasteboard: FakePasteboard())
+        controller.show()
+        defer { controller.tearDown() }
+        let panel = try #require(controller.panel)
+        panel.animatesFades = true
+        controller.model?.handlers.close()
+        #expect(panel.isDismissing)
+    }
+
     @Test func noticeTextIsPlain() {
         #expect(ClipboardNotice.message == "Copied. Press ⌘V to paste.")
         #expect(ClipboardNotice.actionTitle == "Open Accessibility Settings")
