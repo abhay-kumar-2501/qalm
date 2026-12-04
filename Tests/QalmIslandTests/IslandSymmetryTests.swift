@@ -69,32 +69,62 @@ import Testing
         let notch = try #require(geometry.notch)
         for (name, face) in Self.faces {
             let content = IslandText.wingContent(face)
-            // Unknown left (no Accessibility), a tight left, a tight right.
-            for spans: (CGFloat?, CGFloat?) in [(nil, 300), (14, 300), (300, 14), (nil, 14)] {
+            // Only one side measured with room: the closed notch, never a lopsided single wing.
+            for spans: (CGFloat?, CGFloat?) in [(nil, 300), (14, 300), (300, 14), (nil, 14), (300, nil)] {
                 let mode = IslandPlanner.collapsedMode(content, leftSpan: spans.0, rightSpan: spans.1, allowsBelow: false)
-                switch mode {
-                case .closed:
-                    continue
-                case .wings(let wings):
-                    // Never the uneven pair: the symbol alone, on the side with measured room.
-                    guard case .symbol(let onLeft) = wings.layout else {
-                        Issue.record("\(name) \(spans): expected symbol-only or closed, got \(wings.layout)")
-                        continue
-                    }
-                    #expect(onLeft ? wings.right == 0 : wings.left == 0, "\(name)")
-                    let rect = geometry.rect(for: mode)
-                    let room = IslandPlanner.available(onLeft ? spans.0 : spans.1)
-                    let used = onLeft ? notch.minX - rect.minX : rect.maxX - notch.maxX
-                    #expect(used <= room + 0.5, "\(name): stays inside measured room")
-                    if spans.0 == nil { #expect(!onLeft, "\(name): never on an unmeasured side") }
-                default:
-                    Issue.record("\(name) \(spans): \(mode)")
-                }
+                #expect(mode == .closed, "\(name) \(String(describing: spans)): \(mode)")
             }
+            // Both sides measured, too tight for the value: the icon alone, still symmetric.
+            let tight = content.leadingWidth(glyphSize: IslandConstants.wingFontSize) + 2 * IslandConstants.wingPadding
+                + IslandConstants.peekTopRadius + IslandConstants.occupancyMargin + 2
+            let mode = IslandPlanner.collapsedMode(content, leftSpan: tight, rightSpan: tight, allowsBelow: false)
+            guard case .wings(let wings) = mode else {
+                Issue.record("\(name): expected the symmetric icon wing, got \(mode)")
+                continue
+            }
+            #expect(wings.layout == .symbol(onLeft: true) || wings.layout == .split, "\(name)")
+            #expect(abs(wings.left - wings.right) <= 1, "\(name)")
+            #expect(wings.padding >= IslandConstants.minimumTightPadding, "\(name): room before the ear")
+            let rect = geometry.rect(for: mode)
+            #expect(abs((notch.minX - rect.minX) - (rect.maxX - notch.maxX)) <= 1, "\(name): centered")
         }
     }
 
+    /// The battery's nub never touches the ear: a tight wing keeps at least 3 pt of padding, else closed.
+    @Test func aTightBatteryWingKeepsRoomBeforeTheEar() {
+        var battery = IslandBatteryState(percent: 64, charging: true, onAC: true)
+        battery.timeRemaining = nil
+        let content = IslandText.wingContent(.battery(battery, title: "Charging", compact: true))
+        let ear = IslandConstants.peekTopRadius + IslandConstants.occupancyMargin
+        let atThree = (content.smallLeft + 2 * IslandConstants.minimumTightPadding).rounded(.up) + ear
+        if case .wings(let wings) = IslandPlanner.collapsedMode(content, leftSpan: atThree, rightSpan: atThree, allowsBelow: false) {
+            #expect(wings.padding >= IslandConstants.minimumTightPadding)
+        } else {
+            Issue.record("expected a tight symmetric battery wing")
+        }
+        let atTwo = (content.smallLeft + 4).rounded(.up) + ear
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: atTwo, rightSpan: atTwo, allowsBelow: false) == .closed)
+    }
+
     // MARK: Shared motion
+
+    /// The content waits for the shape (90% open, from the spring itself) and the panel shrinks
+    /// only once a close has settled, so nothing is clipped while growing or snaps after closing.
+    @Test func contentDelayAndSettleComeFromTheSpring() {
+        #expect(abs(IslandMotion.progress(at: IslandMotion.contentDelay) - 0.9) < 0.001)
+        #expect(IslandMotion.contentDelay > 0.2 && IslandMotion.contentDelay < IslandMotion.response)
+        #expect(IslandChargeSequence.revealStart == IslandMotion.contentDelay)
+        #expect(IslandConstants.shrinkSettle == IslandMotion.settleSeconds)
+        #expect(IslandMotion.progress(at: IslandMotion.settleSeconds - IslandMotion.contentFadeOut / 2) >= 0.999)
+        #expect(IslandConstants.shrinkSettle > IslandMotion.response * 1.4)
+        // Critically damped: progress only rises and never passes 1.
+        var last = 0.0
+        for step in 1...100 {
+            let p = IslandMotion.progress(at: Double(step) * 0.01)
+            #expect(p >= last && p <= 1)
+            last = p
+        }
+    }
 
     @Test func oneSpringForEveryTransitionWithNoOvershoot() {
         #expect(IslandMotion.dampingFraction >= 1)
@@ -124,6 +154,9 @@ import Testing
         #expect(s.phase(at: 0) == .widen)
         #expect(s.shownPercent(at: 0) == 44)
         #expect(s.boltOpacity(at: 0) == 0)
+        #expect(s.boltScale(at: 0) == IslandChargeSequence.boltFromScale)
+        #expect(!s.revealDone(at: IslandChargeSequence.revealStart))
+        #expect(s.revealDone(at: IslandChargeSequence.revealStart + IslandChargeSequence.revealSeconds))
         #expect(s.phase(at: IslandChargeSequence.revealStart + 0.1) == .reveal)
         // The count only rises, and lands exactly on the charge.
         var last = s.shownPercent(at: 0)
@@ -133,7 +166,8 @@ import Testing
             last = value
         }
         #expect(s.shownPercent(at: IslandChargeSequence.revealStart + IslandChargeSequence.countUpSeconds) == 64)
-        #expect(s.boltOpacity(at: 1.2) == 1)
+        #expect(s.boltOpacity(at: 1.2) > 0.99)
+        #expect(s.boltScale(at: 1.2) > 0.99)
         #expect(s.phase(at: 1.5) == .hold)
         #expect(s.phase(at: s.settleStart) == .settle)
         #expect(s.phase(at: s.total) == .done)

@@ -38,7 +38,9 @@ import QalmCore
     var screensHaveSeparateSpaces = true
     /// What Accessibility says about the frontmost app's focused window (nil: not granted).
     var focusedWindowFullScreen: Bool?
-    var menuEdge: IslandMenuEdge?
+    /// The frontmost app's menus end far left of the notch by default (Accessibility granted);
+    /// nil is the unread state (no Accessibility).
+    var menuEdge: IslandMenuEdge? = IslandMenuEdge(maxX: 300, cgY: 0)
     var accessibilityTrusted = true
     private(set) var menuReads = 0
     private var handlers: [Int: @MainActor (IslandSystemEvent) -> Void] = [:]

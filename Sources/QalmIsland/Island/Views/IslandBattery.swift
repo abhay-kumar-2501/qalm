@@ -145,12 +145,23 @@ struct IslandBatteryGlyph: View {
                     .padding(inset)
                     .animation(IslandMotion.value(reduceMotion: rendering.accessibility.reduceMotion),
                                value: state.fillFraction)
-                overlay
-                    .opacity(motion.boltIn && entering ? 0 : 1)
-                    .scaleEffect(motion.boltIn && entering ? IslandChargeSequence.boltFromScale : 1)
+                if motion.boltIn || motion.fadeBolt {
+                    // The bolt follows the model's timeline exactly (`IslandChargeSequence`).
+                    let sequence = IslandChargeSequence(connect: motion.boltIn, percent: state.percent ?? 0,
+                                                        reduceMotion: false)
+                    IslandSequenceClock(duration: IslandChargeSequence.revealStart + IslandChargeSequence.revealSeconds) { t in
+                        ZStack {
+                            if motion.boltIn {
+                                overlay.opacity(sequence.boltOpacity(at: t)).scaleEffect(sequence.boltScale(at: t))
+                            } else {
+                                overlay
+                                if state.overlay != .bolt { boltImage.opacity(sequence.boltOpacity(at: t)) }
+                            }
+                        }
+                    }
                     .frame(width: bodyWidth, height: height)
-                if motion.fadeBolt, state.overlay != .bolt {
-                    boltImage.opacity(entering ? 1 : 0).frame(width: bodyWidth, height: height)
+                } else {
+                    overlay.frame(width: bodyWidth, height: height)
                 }
             }
             .frame(width: bodyWidth, height: height)
@@ -163,7 +174,7 @@ struct IslandBatteryGlyph: View {
             // Started once the content's fade-in is under way: a change made inside the insertion
             // itself would land without its animation (seen on device). A one-shot on a view that
             // has gone does nothing.
-            let curve: Animation = motion.boltIn ? IslandMotion.spring : .easeOut(duration: motion.duration)
+            let curve: Animation = .easeOut(duration: motion.duration)
             DispatchQueue.main.asyncAfter(deadline: .now() + IslandChargeSequence.revealStart) {
                 withAnimation(curve) { entered = true }
             }

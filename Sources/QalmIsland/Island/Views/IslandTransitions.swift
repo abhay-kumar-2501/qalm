@@ -70,22 +70,40 @@ struct IslandChargeCount: View {
     let percent: Double
     let size: CGFloat
     @Environment(\.hudRendering) private var rendering
-    @State private var shown: Double?
 
     var body: some View {
+        // The shown number is exactly the model's `shownPercent(at:)`: the tested timeline is what draws.
         let sequence = IslandChargeSequence(connect: true, percent: percent,
                                             reduceMotion: rendering.accessibility.reduceMotion)
-        IslandCountingText(value: shown ?? sequence.countFrom, font: IslandStyle.valueFont(size))
-            .foregroundStyle(IslandStyle.primary)
-            .lineLimit(1)
-            .onAppear {
-                guard shown == nil else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + IslandChargeSequence.revealStart) {
-                    withAnimation(.easeOut(duration: IslandChargeSequence.countUpSeconds)) { shown = percent }
-                }
-            }
-            .onChange(of: percent) { _, new in shown = new }
-            .accessibilityLabel("\(Int(percent.rounded()))%")
+        IslandSequenceClock(duration: IslandChargeSequence.revealStart + IslandChargeSequence.revealSeconds) { t in
+            Text("\(Int(sequence.shownPercent(at: t).rounded()))%")
+                .font(IslandStyle.valueFont(size))
+                .monospacedDigit()
+        }
+        .foregroundStyle(IslandStyle.primary)
+        .lineLimit(1)
+        .accessibilityElement()
+        .accessibilityLabel("Battery \(Int(percent.rounded())) percent")
+    }
+}
+
+/// Drives a short entrance from a model timeline: hands `content` the seconds since it appeared,
+/// redrawn at up to 30 Hz only until `duration`, then paused for good (nothing runs at rest).
+struct IslandSequenceClock<Content: View>: View {
+    let duration: Double
+    @ViewBuilder let content: (Double) -> Content
+    @State private var start: Date?
+    @State private var finished = false
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: finished || start == nil)) { context in
+            content(finished ? duration : start.map { context.date.timeIntervalSince($0) } ?? 0)
+        }
+        .onAppear {
+            guard start == nil else { return }
+            start = Date()
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration) { finished = true }
+        }
     }
 }
 

@@ -15,12 +15,33 @@ enum IslandMotion {
     nonisolated static let dampingFraction: Double = 1
     /// Content scales from this to 1 as it fades in.
     nonisolated static let contentScale: CGFloat = 0.96
-    /// Content fades in this long after the shape starts moving, and out this fast before it closes.
-    nonisolated static let contentDelay: Double = 0.08
-    nonisolated static let contentFadeIn: Double = 0.26
+    /// How far a critically damped spring of `response` has gone at `t` seconds (0...1):
+    /// 1 − (1 + ωt)·e^(−ωt), ω = 2π / response. Pure.
+    nonisolated static func progress(at t: Double) -> Double {
+        let x = max(0, t) * 2 * Double.pi / response
+        return 1 - (1 + x) * exp(-x)
+    }
+
+    /// The first time the spring has gone `fraction` of the way (bisection on `progress`). Pure.
+    nonisolated static func time(toReach fraction: Double) -> Double {
+        var low = 0.0, high = response * 4
+        for _ in 0..<40 {
+            let mid = (low + high) / 2
+            if progress(at: mid) < fraction { low = mid } else { high = mid }
+        }
+        return high
+    }
+
+    /// Content fades in once the shape is 90% open (derived from the spring), so it never shows
+    /// inside a wing still growing around it; it fades out this fast before the shape closes.
+    nonisolated static let contentDelay: Double = time(toReach: 0.9)
+    nonisolated static let contentFadeIn: Double = 0.2
     nonisolated static let contentFadeOut: Double = 0.1
     /// Reduce Motion: a plain cross-fade of this length.
     nonisolated static let crossFade: Double = 0.2
+    /// When a contraction has visibly finished (99.9% of the way, after the content fade-out):
+    /// the panel shrinks to the new shape only then, so a close never snaps at its end.
+    nonisolated static let settleSeconds: Double = time(toReach: 0.999) + contentFadeOut / 2
 
     /// The shared spring.
     static var spring: Animation { .spring(response: response, dampingFraction: dampingFraction) }
@@ -74,26 +95,6 @@ extension AnyTransition {
     }
 }
 
-/// A whole number that counts to its value as it animates (the charging percentage counting up,
-/// a level readout moving), drawn at the width of its widest form so nothing shifts. Only
-/// redrawn while an animation runs; still otherwise.
-struct IslandCountingText: View, @MainActor Animatable {
-    var value: Double
-    var suffix = "%"
-    var font: Font
-
-    var animatableData: Double {
-        get { value }
-        set { value = newValue }
-    }
-
-    var body: some View {
-        Text("\(Int(value.rounded()))\(suffix)")
-            .font(font)
-            .monospacedDigit()
-    }
-}
-
 // MARK: - Charging sequence
 
 /// The charger transient as a timeline (pure, so it is tested on a fake clock). Connect: the
@@ -111,7 +112,7 @@ struct IslandChargeSequence: Sendable, Equatable {
     var reduceMotion: Bool
 
     /// The bolt's fade and scale, and the count-up, start once the shape is mostly open.
-    nonisolated static let revealStart: Double = IslandMotion.response * 0.6
+    nonisolated static let revealStart: Double = IslandMotion.contentDelay
     nonisolated static let countUpSeconds: Double = 0.7
     /// The percentage counts up from this far below the charge (a short, readable count).
     nonisolated static let countUpSpan: Double = 20
@@ -147,8 +148,22 @@ struct IslandChargeSequence: Sendable, Equatable {
     /// The bolt's opacity at `t`: fades in on connect, out on disconnect.
     func boltOpacity(at t: Double) -> Double {
         if reduceMotion { return connect ? 1 : 0 }
-        let length = connect ? 0.3 : Self.unplugFadeSeconds
-        let x = min(max((t - Self.revealStart) / length, 0), 1)
+        let x = boltProgress(at: t)
         return connect ? x : 1 - x
     }
+
+    /// The bolt's scale at `t`: from `boltFromScale` to 1 on connect (on the shared spring's curve).
+    func boltScale(at t: Double) -> CGFloat {
+        guard connect, !reduceMotion else { return 1 }
+        return Self.boltFromScale + (1 - Self.boltFromScale) * CGFloat(boltProgress(at: t))
+    }
+
+    private func boltProgress(at t: Double) -> Double {
+        let elapsed = max(0, t - Self.revealStart)
+        return connect ? IslandMotion.progress(at: elapsed) : min(elapsed / Self.unplugFadeSeconds, 1)
+    }
+
+    /// The reveal has finished (nothing left to draw per frame).
+    func revealDone(at t: Double) -> Bool { reduceMotion || t >= Self.revealStart + Self.revealSeconds }
+    nonisolated static let revealSeconds: Double = max(countUpSeconds, IslandMotion.time(toReach: 0.995), unplugFadeSeconds)
 }

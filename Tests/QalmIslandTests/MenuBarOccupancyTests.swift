@@ -64,7 +64,7 @@ import Testing
         // ...instead a wing wider than the maximum is never chosen, so text is never clipped.
         let tooWide = IslandWingContent(left: 16, right: 150, bar: false)
         #expect(IslandPlanner.collapsedMode(tooWide, leftSpan: 400, rightSpan: 400)
-                == .wings(IslandWings(left: 28, right: 0, strip: 0, layout: .symbol(onLeft: true))))
+                == .wings(IslandWings(left: 28, right: 28, strip: 0, layout: .symbol(onLeft: true))))
     }
 
     @Test func equalWingsWhileBothSidesHaveRoomThenUnequalThenTheStripUnderTheNotch() {
@@ -72,12 +72,12 @@ import Testing
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 200, rightSpan: 200) == .wings(wing: 52, strip: 6))
         // 52 + the 7 pt ear = 59 fits the narrower side (span − 12): still equal.
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 71, rightSpan: 300) == .wings(wing: 52, strip: 6))
-        // One point less on the left: no uneven pair; the symbol alone in the left wing (it fits there).
+        // One point less on the left: no uneven pair; the symbol alone, in an equal pair.
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 70, rightSpan: 300)
-                == .wings(IslandWings(left: 30, right: 0, strip: 6, layout: .symbol(onLeft: true))))
-        // V2: a menu title right at the notch (no room even for the ear) never sends it under the
-        // notch: the symbol alone goes to the right wing, the left side keeps the bare notch edge.
-        let oneSided = IslandMode.wings(IslandWings(left: 0, right: 30, strip: 6, layout: .symbol(onLeft: false), leftEar: 0))
+                == .wings(IslandWings(left: 30, right: 30, strip: 6, layout: .symbol(onLeft: true))))
+        // A menu title right at the notch: no lopsided single wing for a live activity; a level
+        // readout (allowed below) takes the strip, anything else stays closed.
+        let oneSided = IslandMode.below(ear: 0)
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 12, rightSpan: 300) == oneSided)
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 0, rightSpan: 300) == oneSided)
         // Only both sides tight: the strip, ears shrunk to fit.
@@ -108,7 +108,9 @@ import Testing
         let wanted = IslandText.wingContent(face)
         let geometry = IslandGeometry(screen: defaultBuiltIn)
         let notch = try #require(geometry.notch)
-        for leftSpan: CGFloat? in [nil, 500] {
+        // Unread menus (nil): no lopsided wing; the readout is in the expanded Island.
+        #expect(IslandPlanner.collapsedMode(wanted, leftSpan: nil, rightSpan: 120, allowsBelow: false) == .closed)
+        for leftSpan: CGFloat? in [500] {
             let mode = IslandPlanner.collapsedMode(wanted, leftSpan: leftSpan, rightSpan: 120)
             guard case .wings(let wings) = mode else {
                 Issue.record("left \(String(describing: leftSpan)): expected wings, got \(mode)")
@@ -118,7 +120,6 @@ import Testing
             let rect = geometry.rect(for: mode)
             #expect(rect.height == notch.height)                    // along the bezel, nothing hangs below
             #expect(rect.maxX - notch.maxX <= 108)                  // clear of the status items (120 − 12)
-            if leftSpan == nil { #expect(wings.layout == .symbol(onLeft: false)) }   // unread menus: nothing on the left
         }
     }
 
@@ -133,14 +134,10 @@ import Testing
 
     @Test func oneSidedWingsWhenOnlyOneSideHasRoom() {
         let content = IslandWingContent(left: 16, right: 30, bar: false)
-        // Left room 6: the symbol alone in the right wing (never symbol and value on one side);
-        // the left ear takes the 6 pt it has.
-        let side = IslandPlanner.wing(16)
-        #expect(IslandPlanner.collapsedMode(content, leftSpan: 18, rightSpan: 300)
-                == .wings(IslandWings(left: 0, right: side, strip: 0, layout: .symbol(onLeft: false), leftEar: 6)))
-        // Right room 6: the symbol alone on the left.
-        #expect(IslandPlanner.collapsedMode(content, leftSpan: 300, rightSpan: 18)
-                == .wings(IslandWings(left: side, right: 0, strip: 0, layout: .symbol(onLeft: true), rightEar: 6)))
+        // Room on one side only: never a lopsided single wing for a live activity: closed (or the
+        // strip, where allowed), the content is in the expanded Island.
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 18, rightSpan: 300, allowsBelow: false) == .closed)
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 300, rightSpan: 18, allowsBelow: false) == .closed)
     }
 
     /// V2, the render "L10 / R200": a side under 15 pt used to need a full ear and the 8 pt margin
@@ -149,20 +146,9 @@ import Testing
     @Test func oneTightSideNeverSendsALiveActivityUnderTheNotch() {
         let content = IslandWingContent(left: 18, right: 36, bar: false)
         for tight: CGFloat in [0, 8, 10, 12, 13, 14] {
-            let left = IslandPlanner.collapsedMode(content, leftSpan: tight, rightSpan: 200)
-            guard case .wings(let wings) = left else {
-                Issue.record("left \(tight): \(left)")
-                continue
-            }
-            #expect(wings.left == 0 && wings.layout == .symbol(onLeft: false))
-            #expect(wings.leftEar == min(IslandConstants.peekTopRadius, IslandPlanner.available(tight)))
-            let right = IslandPlanner.collapsedMode(content, leftSpan: 200, rightSpan: tight)
-            guard case .wings(let mirrored) = right else {
-                Issue.record("right \(tight): \(right)")
-                continue
-            }
-            #expect(mirrored.right == 0 && mirrored.layout == .symbol(onLeft: true))
-            #expect(mirrored.rightEar == min(IslandConstants.peekTopRadius, IslandPlanner.available(tight)))
+            // A live activity with one tight side: closed where the strip is not allowed (no lopsided wing).
+            #expect(IslandPlanner.collapsedMode(content, leftSpan: tight, rightSpan: 200, allowsBelow: false) == .closed)
+            #expect(IslandPlanner.collapsedMode(content, leftSpan: 200, rightSpan: tight, allowsBelow: false) == .closed)
             // An idle face may use one side too, never the tab.
             if case .below = IslandPlanner.collapsedMode(content, leftSpan: tight, rightSpan: 200, idle: true) {
                 Issue.record("idle face under the notch")
@@ -174,10 +160,10 @@ import Testing
     @Test func theSymbolAloneBeforeTheStripAndNeverTheStripForAnIdleFace() {
         let content = IslandWingContent(left: 16, right: 60, bar: false)
         // Room for a 28 pt symbol wing (+7) on the left, not for the value anywhere.
-        let live = IslandPlanner.collapsedMode(content, leftSpan: 48, rightSpan: 28)
-        #expect(live == .wings(IslandWings(left: 28, right: 0, strip: 0, layout: .symbol(onLeft: true))))
+        let live = IslandPlanner.collapsedMode(content, leftSpan: 48, rightSpan: 48)
+        #expect(live == .wings(IslandWings(left: 28, right: 28, strip: 0, layout: .symbol(onLeft: true))))
         // An idle face (menu bar readout, pinned metric) is useless as a bare symbol: closed.
-        #expect(IslandPlanner.collapsedMode(content, leftSpan: 48, rightSpan: 28, idle: true) == .closed)
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 48, rightSpan: 48, idle: true) == .closed)
         // Not even the symbol fits: the strip for a live activity, closed for an idle face.
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 30, rightSpan: 30) == .below(ear: 7))
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 30, rightSpan: 30, idle: true) == .closed)

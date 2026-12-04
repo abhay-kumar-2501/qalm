@@ -344,12 +344,8 @@ import Testing
     /// An unknown left room (no Accessibility) is no room: no left wing, not even a small one.
     @Test func anUnknownLeftRoomGetsNoWing() {
         let content = IslandWingContent(left: 10, right: 30, bar: false)
-        guard case .wings(let wings) = IslandPlanner.collapsedMode(content, leftSpan: nil, rightSpan: 300) else {
-            Issue.record("expected wings")
-            return
-        }
-        #expect(wings.layout == .symbol(onLeft: false))
-        #expect(wings.left == 0 && wings.leftEar == 0)
+        // And no lopsided single wing on the right either: closed (the content is in the expanded Island).
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: nil, rightSpan: 300, allowsBelow: false) == .closed)
     }
 
     /// 2b(i): the menu edge is read again when an activation settles (menus built late).
@@ -446,16 +442,17 @@ import Testing
                      IslandFace(Self.spotify).compactForWings()]
         for face in faces {
             let content = IslandText.wingContent(face)
-            let mode = IslandPlanner.collapsedMode(content, leftSpan: nil, rightSpan: 43, allowsBelow: false)
-            guard case .wings(let wings) = mode else {
-                Issue.record("\(face.title): expected a symbol wing, got \(mode)")
+            // Unknown menus, the readout 43 pt right of the notch: one side only, so the closed
+            // notch now (no lopsided single wing); with both sides measured, the symmetric icon pair.
+            #expect(IslandPlanner.collapsedMode(content, leftSpan: nil, rightSpan: 43, allowsBelow: false) == .closed)
+            let pair = IslandPlanner.collapsedMode(content, leftSpan: 43, rightSpan: 43, allowsBelow: false)
+            guard case .wings(let wings) = pair else {
+                #expect(pair == .closed, "\(face.title): \(pair)")    // too tight even for the pair
                 continue
             }
-            #expect(wings.layout == .symbol(onLeft: false))
-            #expect(wings.leftEar == IslandConstants.peekTopRadius || wings.left == 0)
-            let rect = geometry.rect(for: mode)
+            #expect(wings.left == wings.right)
+            let rect = geometry.rect(for: pair)
             #expect(rect.maxX <= notch.maxX + 43 - IslandConstants.occupancyMargin + 0.5)   // clear of the readout
-            #expect(content.leadingWidth(glyphSize: wings.glyphSize) + 2 * wings.padding <= wings.right)
             // Not even that fits: the closed notch.
             #expect(IslandPlanner.collapsedMode(content, leftSpan: 10, rightSpan: 20, allowsBelow: false) == .closed)
         }
@@ -465,14 +462,11 @@ import Testing
         h.system.addStatusItem(x: 825 + 43)                         // the readout, 43 pt right of the notch
         let controller = h.makeController()
         controller.start()
+        h.system.menuEdge = nil                                     // menus unread (no Accessibility)
+        h.system.send(.appActivated)
         h.activities.post(Self.spotify)
-        guard case .wings(let wings) = surface.display.mode else {
-            Issue.record("expected wings, got \(surface.display.mode)")
-            return
-        }
-        #expect(wings.layout == .symbol(onLeft: false))
-        let rect = surface.display.geometry.rect(for: surface.display.mode)
-        #expect(rect.maxX <= 825 + 43 - IslandConstants.occupancyMargin + 0.5)
+        // One measured side only: no lopsided wing, the closed notch (music is in the expanded Island).
+        #expect(surface.display.mode == .closed)
         controller.stop()
     }
 }

@@ -115,6 +115,8 @@ struct IslandValueView: View {
 struct IslandLevelBar: View {
     let level: Double
     var height: CGFloat = 4
+    /// What VoiceOver calls it ("Volume"), read with its value ("45 percent").
+    var label = "Level"
     @Environment(\.hudRendering) private var rendering
 
     var body: some View {
@@ -132,8 +134,8 @@ struct IslandLevelBar: View {
             .animation(IslandMotion.value(reduceMotion: rendering.accessibility.reduceMotion), value: fraction)
             .frame(height: height)
             .accessibilityElement()
-            .accessibilityLabel("Level")
-            .accessibilityValue(IslandFace.percent(fraction))
+            .accessibilityLabel(label)
+            .accessibilityValue("\(Int((fraction * 100).rounded())) percent")
     }
 }
 

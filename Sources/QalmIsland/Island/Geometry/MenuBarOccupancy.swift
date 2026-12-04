@@ -346,22 +346,22 @@ enum IslandPlanner {
             }
         }
         if !idle {
-            candidates.append(IslandWings(left: wing(content.left), right: 0, strip: strip, layout: .symbol(onLeft: true)))
-            candidates.append(IslandWings(left: 0, right: wing(content.left), strip: strip, layout: .symbol(onLeft: false)))
-            // Last before the closed notch: the symbol alone in a tight wing, at the wing size, then
-            // smaller, with the most padding that fits (an unknown side has no room for any of it).
-            var onLeft: [IslandWings] = [], onRight: [IslandWings] = []
+            // The icon alone, still symmetric: the glyph in the left wing and an equal, empty right
+            // wing, only when both sides have measured room; otherwise the closed notch (the content
+            // is in the expanded Island). Never a lopsided single wing for a live activity.
+            candidates.append(IslandWings(left: wing(content.left), right: wing(content.left), strip: strip,
+                                          layout: .symbol(onLeft: true)))
+            // Last before the closed notch: the same symmetric pair, tighter: the symbol at the wing
+            // size, then smaller, never with less than `minimumTightPadding` between the glyph and
+            // the ear's curve (a battery's nub touched it at 1 to 2 pt).
             for (width, size) in [(content.left, IslandConstants.wingFontSize),
                                   (content.smallLeft, IslandConstants.tightGlyphSize)] {
-                for pad in IslandConstants.tightWingPaddings {
+                for pad in IslandConstants.tightWingPaddings where pad >= IslandConstants.minimumTightPadding {
                     let side = (width + 2 * pad).rounded(.up)
-                    onLeft.append(IslandWings(left: side, right: 0, strip: strip, layout: .symbol(onLeft: true),
-                                              glyphSize: size, padding: pad))
-                    onRight.append(IslandWings(left: 0, right: side, strip: strip, layout: .symbol(onLeft: false),
-                                               glyphSize: size, padding: pad))
+                    candidates.append(IslandWings(left: side, right: side, strip: strip, layout: .symbol(onLeft: true),
+                                                  glyphSize: size, padding: pad))
                 }
             }
-            candidates += leftSpan == nil ? onRight + onLeft : onLeft + onRight
         }
         for candidate in candidates {
             if let pick = ears(candidate) { return .wings(pick) }

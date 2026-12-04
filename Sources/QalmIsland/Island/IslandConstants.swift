@@ -21,6 +21,8 @@ enum IslandConstants {
     /// wing size and then at `tightGlyphSize` (round 3: with qalm's readout beside the notch and
     /// no Accessibility, the right side has about 43 pt, which a normal symbol wing does not fit).
     static let tightWingPaddings: [CGFloat] = [3, 2, 1]
+    /// The least room between a tight wing's glyph and the ear's curve.
+    static let minimumTightPadding: CGFloat = 3
     static let tightGlyphSize: CGFloat = 10
     /// A wing narrower than this is not drawn (the content moves under the notch instead).
     static let minimumWing: CGFloat = 24
@@ -104,7 +106,7 @@ enum IslandConstants {
 
     // The springs, fades and content swap live in `IslandMotion` (one source for every transition).
     /// The panel shrinks to the new shape this long after a shrinking morph starts (the spring has settled).
-    static let shrinkSettle: Double = 0.5
+    static let shrinkSettle: Double = IslandMotion.settleSeconds
 
     // MARK: Arbitration (6.4)
 

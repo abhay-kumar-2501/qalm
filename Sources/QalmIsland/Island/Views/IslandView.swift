@@ -180,7 +180,7 @@ struct IslandWingsContent: View {
             .frame(height: notch.height)
             if let level = face.level, wings.strip > 0 {
                 let width = notch.width + wings.left + wings.right + wings.leftEar + wings.rightEar
-                IslandLevelBar(level: level)
+                IslandLevelBar(level: level, label: face.title)
                     .frame(width: max(0, width - 2 * IslandConstants.peekBottomRadius))
                     .frame(height: wings.strip, alignment: .center)
                     .offset(y: -1)
@@ -234,7 +234,7 @@ struct IslandWingsContent: View {
     @ViewBuilder private var leftContent: some View {
         switch wings.layout {
         case .split, .symbol(onLeft: true): leading
-        case .right, .symbol(onLeft: false): EmptyView()
+        case .right, .symbol(onLeft: false): Color.clear
         }
     }
 
@@ -243,7 +243,7 @@ struct IslandWingsContent: View {
         case .split: trailing
         case .right: HStack(spacing: IslandConstants.symbolGap) { leading; trailing }
         case .symbol(onLeft: false): leading
-        case .symbol(onLeft: true): EmptyView()
+        case .symbol(onLeft: true): Color.clear   // the equal, empty right wing keeps the notch centered
         }
     }
 }
@@ -263,7 +263,7 @@ struct IslandBelowContent: View {
                 IslandSymbolView(face: face)
                     .islandGlyph(glyphs)
                 if let level = face.level {
-                    IslandLevelBar(level: level).frame(minWidth: 24, maxWidth: .infinity)
+                    IslandLevelBar(level: level, label: face.title).frame(minWidth: 24, maxWidth: .infinity)
                 } else if case .none = face.value {
                     Text(face.title).font(IslandStyle.valueFont()).foregroundStyle(IslandStyle.primary).lineLimit(1)
                 }
@@ -289,7 +289,7 @@ struct IslandPillContent: View {
             IslandSymbolView(face: face)
                 .islandGlyph(glyphs)
             if let level = face.level {
-                IslandLevelBar(level: level).frame(minWidth: 40, maxWidth: .infinity)
+                IslandLevelBar(level: level, label: face.title).frame(minWidth: 40, maxWidth: .infinity)
             } else if let title = face.pillTitle() {
                 // Only a label that says more than the value: never the same text twice (B7).
                 Text(title).font(.system(size: IslandConstants.minimumFontSize, weight: .medium))
@@ -336,7 +336,7 @@ struct IslandExpandedContent: View {
                 }
             }
             if layout.bar, let level = face?.level {
-                row(C.expandedBarHeight) { IslandLevelBar(level: level, height: 4) }
+                row(C.expandedBarHeight) { IslandLevelBar(level: level, height: 4, label: face?.title ?? "Level") }
             }
             if let height = layout.readoutLine, let readout {
                 row(height) {
