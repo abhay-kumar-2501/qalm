@@ -60,7 +60,7 @@ enum EngineEvent: Equatable, Sendable {
     private(set) var messages: [JSON] = []
     /// Tool results not yet sent (after the round limit). Prepended to the next user message.
     private(set) var pendingUserBlocks: [JSON] = []
-    /// History before the current user message, restored on refusal.
+    /// History to go back to on refusal: before the current user message.
     private var checkpoint: (messages: [JSON], pending: [JSON])?
     private var lastModel: ClaudeModel = .opus
 
@@ -95,6 +95,8 @@ enum EngineEvent: Equatable, Sendable {
     }
 
     /// Re-runs the request after a failure. The history still ends with the user's message.
+    /// A refusal here goes back to the history before the original message, as after `send`; the
+    /// chat model removes that message and its tool rounds from the transcript to match.
     func retry(model: ClaudeModel) async -> EngineOutcome {
         await runLoop(model: model)
     }

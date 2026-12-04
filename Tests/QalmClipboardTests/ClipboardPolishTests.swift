@@ -203,7 +203,8 @@ struct ClipboardQueryKeyTests {
         #expect(ClipboardExtras.formatTypes == [html, "com.apple.flat-rtfd", "com.apple.webarchive"])
         #expect(ClipboardExtras.imageType(in: ["public.tiff", "public.png"]) == "public.png")
         #expect(ClipboardExtras.imageType(in: ["public.tiff"]) == "public.tiff")
-        #expect(ClipboardExtras.imageType(in: ["public.jpeg", pdf]) == nil)
+        #expect(ClipboardExtras.imageType(in: ["public.jpeg", pdf]) == "public.jpeg")
+        #expect(ClipboardExtras.imageType(in: [pdf]) == nil)
     }
 
     /// The real `NSPasteboard` writer, on a private pasteboard (never the user's).

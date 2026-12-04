@@ -178,7 +178,7 @@ enum ControlPart: String, CaseIterable, Sendable {
         guard isRunning else { return [] }
         var items: [NSMenuItem] = []
         if ControlPart.allCases.contains(where: isEnabled) {
-            let panel = ClosureMenuItem(title: "Controls…") { [weak self] in self?.showPanel(.nearMouse) }
+            let panel = ClosureMenuItem(title: "Controls") { [weak self] in self?.showPanel(.nearMouse) }
             panel.image = NSImage(systemSymbolName: "switch.2", accessibilityDescription: nil)
             MenuShortcut.decorate(panel, hotkey: "control.panel", registry: context.hotkeys)
             items.append(panel)

@@ -229,7 +229,7 @@ struct ShortcutRow: View {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.orange)
                 }
                 .font(.caption)
-            } else if let note = Self.note(for: row.state) {
+            } else if let note = Self.note(for: row.state, titleOf: model.title(of:)) {
                 Label {
                     Text(note.text).foregroundStyle(.secondary)
                 } icon: {
@@ -244,13 +244,14 @@ struct ShortcutRow: View {
         }
     }
 
-    static func note(for state: HotkeyState) -> (text: String, symbol: String, isProblem: Bool)? {
+    static func note(for state: HotkeyState,
+                     titleOf: (HotkeyID) -> String? = { _ in nil }) -> (text: String, symbol: String, isProblem: Bool)? {
         switch state {
         case .active: nil
         case .unbound: ("No shortcut set.", "minus.circle", false)
         case .featureDisabled: ("Feature is switched off.", "pause.circle", false)
         case .suspended: ("Paused while an excluded app is in front.", "pause.circle", false)
-        case .conflict(_, let conflict): (conflict.message + ". The shortcut is not registered.", "exclamationmark.triangle.fill", true)
+        case .conflict(_, let conflict): (conflict.explanation(titleOf: titleOf) + ". The shortcut is not registered.", "exclamationmark.triangle.fill", true)
         }
     }
 }

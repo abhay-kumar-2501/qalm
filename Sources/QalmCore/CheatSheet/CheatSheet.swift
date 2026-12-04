@@ -132,7 +132,8 @@ public struct CheatSheet: Equatable, Sendable {
             case .unbound: status = .active
             case .suspended: status = .suspended
             case .featureDisabled: status = .featureOff
-            case .conflict(_, let conflict): status = .conflict(conflict.message)
+            case .conflict(_, let conflict):
+                status = .conflict(conflict.explanation(titleOf: { id in all.first { $0.descriptor.id == id }?.descriptor.title }))
             }
             let combo = state.combo
             var previous: KeyCombo?

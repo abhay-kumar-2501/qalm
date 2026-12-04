@@ -141,7 +141,8 @@ public extension SettingKey where Value == [String: [String]] {
         guard let entry = entries[id] else { return .unbound }
         if let combo {
             if let conflict = validate(combo, for: id) {
-                log.info("Refused \(combo.displayString) for \(public: id.rawValue): \(conflict.message)", category: "hotkeys")
+                let why = conflict.explanation(titleOf: { $0.rawValue })
+                log.info("Refused \(combo.displayString) for \(public: id.rawValue): \(why)", category: "hotkeys")
                 return .conflict(combo, conflict)
             }
         }
@@ -240,7 +241,8 @@ public extension SettingKey where Value == [String: [String]] {
             entries[id] = entry
             if changed {
                 if case .conflict(let combo, let conflict) = newState {
-                    log.error("Hotkey \(public: id.rawValue) \(combo.displayString): \(conflict.message)", category: "hotkeys")
+                    let why = conflict.explanation(titleOf: { $0.rawValue })
+                    log.error("Hotkey \(public: id.rawValue) \(combo.displayString): \(why)", category: "hotkeys")
                 }
                 stateObservers.all.forEach { $0(id, newState) }
             }

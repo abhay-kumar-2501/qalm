@@ -379,6 +379,19 @@ import QalmCore
         #expect(bodies[0]["messages"] == bodies[1]["messages"])
     }
 
+    /// A refusal after Retry goes back to before the message, as a refusal after `send` does
+    /// (the chat model removes the message from the transcript to match).
+    @Test func refusalAfterRetryRollsBackToBeforeTheMessage() async throws {
+        let log = RunLog()
+        let (engine, _, _) = engine([streamResponse(Transcripts.oneTool()),
+                                     .init(status: 500, body: Data(#"{"type":"error","error":{"type":"api_error","message":"boom"}}"#.utf8)),
+                                     streamResponse(Transcripts.refusal())], tools: [StubOpenApp(log: log)])
+        guard case .failed = await engine.send(userContent: hi, model: .opus) else { Issue.record("expected failure"); return }
+        #expect(engine.messages.map { $0["role"] } == ["user", "assistant", "user"])
+        #expect(await engine.retry(model: .opus) == .refused)
+        #expect(engine.messages.isEmpty)
+    }
+
     @Test func midStreamErrorFails() async {
         let (engine, _, _) = engine([streamResponse(Transcripts.midStreamError())], tools: [])
         #expect(await engine.send(userContent: hi, model: .opus) == .failed(.api(status: nil, type: "overloaded_error", message: "Overloaded")))

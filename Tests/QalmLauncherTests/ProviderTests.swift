@@ -98,7 +98,7 @@ struct RankingTests {
                                         hit("/Applications/Brand New.app", name: "Brand New")])
         #expect(index.apps.count == 2)
         let provider = AppsProvider(index: index)
-        let items = await collect(provider, "brand").first ?? []
+        let items = await firstSnapshot(provider, "brand")
         #expect(items.first?.title == "Brand New")
         index.stop()
     }
@@ -117,11 +117,83 @@ struct RankingTests {
         #expect(index.apps.isEmpty)
     }
 
+    @Test func fallsBackToTheFoldersWhenSpotlightDeliversNothing() async {
+        let search = MockFileSearch()   // its live query never yields
+        let index = AppIndex(fileSearch: search, scopes: [URL(fileURLWithPath: "/x")],
+                             scanner: { _ in [hit("/Applications/Safari.app", name: "Safari")] },
+                             fallbackDelay: .milliseconds(20))
+        let changes = index.changes()
+        index.start()
+        for await _ in changes { break }
+        #expect(index.apps.map(\.name) == ["Safari"])
+        index.stop()
+    }
+
+    @Test func anEmptySpotlightAnswerAlsoFallsBack() async {
+        let search = MockFileSearch()
+        let index = AppIndex(fileSearch: search, scopes: [URL(fileURLWithPath: "/x")],
+                             scanner: { _ in [hit("/Applications/Mail.app", name: "Mail")] },
+                             fallbackDelay: .seconds(600))
+        let changes = index.changes()
+        index.start()
+        search.liveFeeds[0].push([])
+        for await _ in changes { break }
+        #expect(index.apps.map(\.name) == ["Mail"])
+        index.stop()
+    }
+
+    @Test func spotlightResultsWinOverTheFolderScan() async {
+        let search = MockFileSearch()
+        let index = AppIndex(fileSearch: search, scopes: [URL(fileURLWithPath: "/x")],
+                             scanner: { _ in [hit("/Applications/Folder Only.app", name: "Folder Only")] },
+                             fallbackDelay: .milliseconds(30))
+        index.start()
+        await search.liveFeeds[0].send([hit("/Applications/Safari.app", name: "Safari")])
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(index.apps.map(\.name) == ["Safari"])
+        index.stop()
+    }
+
+    @Test func folderScanFindsAppsInSubfoldersButNotInsideBundles() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+        for path in ["Top.app/Contents/Helpers/Helper.app", "Utilities/Deep.app", "Utilities/More/Deeper.app", "Docs"] {
+            try fm.createDirectory(at: root.appendingPathComponent(path), withIntermediateDirectories: true)
+        }
+        let names = AppIndex.scanFolders([root]).map(\.displayName).sorted()
+        #expect(names == ["Deep", "Deeper", "Top"])
+    }
+
+    @Test func theOpenBarQueryRunsAgainWhenTheIndexChanges() async throws {
+        let search = MockFileSearch()
+        let index = AppIndex(fileSearch: search, scopes: [], scanner: { _ in [] }, fallbackDelay: .seconds(600))
+        index.start()
+        let provider = AppsProvider(index: index)
+        var seen: [[String]] = []
+        for await items in provider.results(for: CommandQuery(text: "saf", sequence: 1)) {
+            seen.append(items.map(\.title))
+            if seen.count == 1 { await search.liveFeeds[0].send([hit("/Applications/Safari.app", name: "Safari")]) }
+            if seen.count == 2 { break }
+        }
+        #expect(seen == [[], ["Safari"]])
+        index.stop()
+    }
+
+    @Test func aOneTimeLookupFinishesSoAGoneAppCanBeSeen() async {
+        let index = AppIndex(fileSearch: MockFileSearch(), scopes: [])
+        index.apply([hit("/Applications/Safari.app", name: "Safari")])
+        let provider = AppsProvider(index: index)
+        let found = await collect(provider, "safari", once: true)   // would hang if the stream stayed open
+        #expect(found.count == 1 && found[0].first?.title == "Safari")
+        #expect(await collect(provider, "uninstalled", once: true).isEmpty)
+    }
+
     @Test func appRows() async {
         let index = AppIndex(fileSearch: MockFileSearch(), scopes: [])
         index.apply([hit("/Applications/Safari.app", name: "Safari"), hit("/System/Applications/Photo Booth.app", name: "Photo Booth")])
         let provider = AppsProvider(index: index)
-        let items = await collect(provider, "saf").first ?? []
+        let items = await firstSnapshot(provider, "saf")
         #expect(items.map(\.title) == ["Safari"])
         #expect(items[0].secondary.map(\.title) == ["Reveal in Finder"])
         #expect(items[0].subtitle == "/Applications/Safari.app")

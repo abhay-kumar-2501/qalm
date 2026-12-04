@@ -110,7 +110,7 @@ import SwiftUI
         return [
             ActionMenuItem(title: "Telemetry Dashboard") { [weak self] in self?.windows?.show() },
             ActionMenuItem(title: "Network Test") { [weak self] in self?.runNetworkTest() },
-            ActionMenuItem(title: "Spec Card…") { [weak self] in self?.showSpecCard() },
+            ActionMenuItem(title: "Spec Card") { [weak self] in self?.showSpecCard() },
         ]
     }
 

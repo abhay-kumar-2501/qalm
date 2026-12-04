@@ -4,7 +4,7 @@ import QalmCore
 /// The chat panel's Island presence (spec 3.8). While the panel is on screen the `claude.chat`
 /// surface is visible, so the Island does not echo Claude. When the panel closes during a run,
 /// an ongoing "Claude is replying" activity appears; when the run finishes it becomes a 6 s
-/// "Reply ready", and a stop or failure ends it. Nothing is posted otherwise.
+/// "Reply ready" (or "Reply failed" after an error), and a stop ends it. Nothing is posted otherwise.
 @MainActor final class ClaudeIslandActivity {
     static let surface = "claude.chat"
     static let activityID = "claude.reply"
@@ -51,7 +51,15 @@ import QalmCore
                 id: Self.activityID, kind: .claude, lifetime: .transient(seconds: Self.readySeconds),
                 glyph: ActivityGlyph(symbol: "sparkle"), readout: .text("Ready"), title: "Reply ready",
                 actions: [ActivityAction(id: "open", title: "Open", symbol: "bubble.left", run: open)]))
-        case .stopped, .failed:
+        case .failed:
+            // Without this the "Replying" activity would just vanish and the user would think the
+            // answer was lost. The chat has the error text; Open takes the user there.
+            activities.post(Activity(
+                id: Self.activityID, kind: .claude, lifetime: .transient(seconds: Self.readySeconds),
+                glyph: ActivityGlyph(symbol: "exclamationmark.triangle"), readout: .text("Failed"),
+                title: "Reply failed",
+                actions: [ActivityAction(id: "open", title: "Open", symbol: "bubble.left", run: open)]))
+        case .stopped:
             activities.end(id: Self.activityID)
         }
     }
