@@ -65,6 +65,7 @@ import Testing
     // MARK: Volume and brightness
 
     @Test func volumeAndBrightnessReachTheIslandAfterLateDiscovery() {
+        h.settings.set(.levelsPlacement, .island)   // "In the Island": the Island's own readouts
         makeRoom()
         let controller = h.makeController()
         controller.start()

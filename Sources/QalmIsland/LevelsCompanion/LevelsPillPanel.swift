@@ -5,8 +5,8 @@ import SwiftUI
 extension LevelsCompanion.Dependencies {
     /// The real window list, screen and pill.
     @MainActor static func live(scheduler: any OneShotScheduling) -> Self {
-        Self(scheduler: scheduler, windows: LevelsWindowList.read, screen: { CGDisplayBounds(CGMainDisplayID()) },
-             presenter: LevelsPillPresenter())
+        Self(scheduler: scheduler, clock: { ProcessInfo.processInfo.systemUptime }, windows: LevelsWindowList.read,
+             screen: LevelsWindowList.menuBarScreen, presenter: LevelsPillPresenter())
     }
 }
 
@@ -16,14 +16,29 @@ enum LevelsWindowList {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
+        var bundles: [pid_t: String?] = [:]
         return list.compactMap { info in
-            guard let owner = info[kCGWindowOwnerName as String] as? String, HUDLocator.owners.contains(owner),
+            guard (info[kCGWindowLayer as String] as? Int ?? 0) >= HUDLocator.minimumLayer,
+                  let pid = info[kCGWindowOwnerPID as String] as? pid_t,
                   let bounds = info[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: bounds) else { return nil }
-            return HUDLocator.Window(owner: owner, layer: info[kCGWindowLayer as String] as? Int ?? 0, bounds: rect,
+            if bundles[pid] == nil { bundles[pid] = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier }
+            guard let bundleID = bundles[pid] ?? nil, HUDLocator.bundleIDs.contains(bundleID) else { return nil }
+            return HUDLocator.Window(bundleID: bundleID, layer: info[kCGWindowLayer as String] as? Int ?? 0, bounds: rect,
                                      onScreen: info[kCGWindowIsOnscreen as String] as? Bool ?? true,
                                      alpha: info[kCGWindowAlpha as String] as? Double ?? 1)
         }
+    }
+
+    /// The display with the active menu bar (where the pop-up shows), in CoreGraphics
+    /// coordinates: the screen under the pointer when menu bars are per display, else the primary.
+    @MainActor static func menuBarScreen() -> CGRect? {
+        guard let primary = NSScreen.screens.first else { return nil }
+        let screen = NSScreen.screensHaveSeparateSpaces
+            ? NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? primary
+            : primary
+        let f = screen.frame
+        return CGRect(x: f.minX, y: primary.frame.maxY - f.maxY, width: f.width, height: f.height)
     }
 }
 
@@ -132,36 +147,31 @@ struct LevelsPillView: View {
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .nativeGlass(cornerRadius: HUDLocator.pillHeight / 2)
-        .accessibilityElement(children: .combine)
+        // The system pop-up already announces the level; VoiceOver would hear it twice.
+        .accessibilityHidden(true)
     }
 }
 
-/// Settings: the switch and the placement, in Settings > Island & Menu Bar.
+/// Settings: where the exact levels show, in Settings > Island & Menu Bar.
 struct LevelsCompanionSettingsSection: View {
     let settings: any SettingsStoring
-    @State private var enabled: Bool
     @State private var placement: LevelsPlacement
 
     init(settings: any SettingsStoring) {
         self.settings = settings
-        _enabled = State(initialValue: settings.get(.levelsCompanionEnabled))
         _placement = State(initialValue: settings.get(.levelsPlacement))
     }
 
     var body: some View {
         Section {
-            Toggle("Show exact levels with volume/brightness keys", isOn: $enabled)
-                .onChange(of: enabled) { _, on in settings.set(.levelsCompanionEnabled, on) }
-            if enabled {
-                Picker("Show them", selection: $placement) {
-                    ForEach(LevelsPlacement.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .onChange(of: placement) { _, value in settings.set(.levelsPlacement, value) }
+            Picker("Show exact levels with volume/brightness keys", selection: $placement) {
+                ForEach(LevelsPlacement.allCases, id: \.self) { Text($0.title).tag($0) }
             }
+            .onChange(of: placement) { _, value in settings.set(.levelsPlacement, value) }
         } header: {
             Text("Exact levels")
         } footer: {
-            Text("Nits and dB beside the system's own pop-up. qalm never intercepts the keys and never changes either.")
+            Text("Nits and dB with the system's own pop-up. qalm never intercepts the keys or changes your volume or brightness.")
         }
     }
 }

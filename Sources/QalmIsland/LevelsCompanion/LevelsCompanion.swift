@@ -2,24 +2,24 @@ import CoreGraphics
 import Foundation
 import QalmCore
 
-/// `island.levels.placement`: where the exact levels show when a volume or brightness key is pressed.
+/// `island.levels.placement`: where the exact levels show when a volume or brightness key is
+/// pressed. Exactly one qalm readout per key press: next to the pop-up turns the Island's volume,
+/// output and brightness readouts off (`IslandSystemSources.Environment.levelsBesideHUD`).
 enum LevelsPlacement: String, Codable, Sendable, CaseIterable {
-    /// A small pill right under the system's own pop-up.
+    /// A small pill right under the system's own pop-up (the default).
     case nextToHUD
-    /// The Island's own readout (its Brightness and Volume switches).
+    /// The Island's own readouts; no pill.
     case island
+    /// Neither.
+    case off
 
     var title: String {
         switch self {
         case .nextToHUD: "Next to the system pop-up"
-        case .island: "Island"
+        case .island: "In the Island"
+        case .off: "Off"
         }
     }
-}
-
-extension SettingKey where Value == Bool {
-    /// "Show exact levels with volume/brightness keys", on by default.
-    static var levelsCompanionEnabled: SettingKey<Bool> { SettingKey("island.levels.enabled", default: true) }
 }
 
 extension SettingKey where Value == LevelsPlacement {
@@ -43,9 +43,11 @@ extension SettingKey where Value == LevelsPlacement {
 @MainActor final class LevelsCompanion {
     struct Dependencies {
         var scheduler: any OneShotScheduling
+        /// Seconds, monotonic (the settle windows).
+        var clock: @MainActor () -> TimeInterval
         /// The on-screen window list (read-only).
         var windows: @MainActor () -> [HUDLocator.Window]
-        /// The menu bar display's frame in CoreGraphics coordinates, nil without a display.
+        /// The display with the active menu bar, in CoreGraphics coordinates; nil without one.
         var screen: @MainActor () -> CGRect?
         var presenter: any LevelsPresenting
     }
@@ -58,23 +60,35 @@ extension SettingKey where Value == LevelsPlacement {
     static let volumeIDs: Set<MetricID> = [volume, volumeDB, muted, device]
     static let lifetime: Double = 1.5
     static let relocateDelay: Double = 0.15
+    /// After an output-device change (AirPods connecting send several), level changes only
+    /// update a pill already on screen, never start one.
+    static let deviceSettle: Double = 2
 
     private let hub: any SensorHubProviding
     private let settings: any SettingsStoring
     private let deps: Dependencies
-    private var settingsTokens: [ObservationToken] = []
+    private var settingsToken: ObservationToken?
     private var subscription: ObservationToken?
+    private var catalogToken: ObservationToken?
     private var hideToken: ObservationToken?
     private var relocateToken: ObservationToken?
+    private var pendingToken: ObservationToken?
     private var last: [MetricID: MetricReading] = [:]
     private var shown: LevelsReadout?
+    /// The pop-up's frame while the pill shows (no window list copy per event of a held key).
+    private var hudFrame: CGRect?
+    private var deviceChangedAt: TimeInterval = -.infinity
 
     /// Entrances so far (rapid repeats update in place and do not count).
     private(set) var entrances = 0
+    /// Window-list reads so far.
+    private(set) var windowReads = 0
     var isShowing: Bool { shown != nil }
     var isSubscribed: Bool { subscription != nil }
     /// One-shots held: zero while idle.
-    var pendingOneShots: Int { (hideToken == nil ? 0 : 1) + (relocateToken == nil ? 0 : 1) }
+    var pendingOneShots: Int {
+        [hideToken, relocateToken, pendingToken].filter { $0 != nil }.count
+    }
 
     init(hub: any SensorHubProviding, settings: any SettingsStoring, dependencies: Dependencies) {
         self.hub = hub
@@ -83,51 +97,87 @@ extension SettingKey where Value == LevelsPlacement {
     }
 
     func start() {
-        guard settingsTokens.isEmpty else { return }
-        settingsTokens = [
-            settings.observe(.levelsCompanionEnabled) { [weak self] _ in self?.update() },
-            settings.observe(.levelsPlacement) { [weak self] _ in self?.update() },
-        ]
+        guard settingsToken == nil else { return }
+        settingsToken = settings.observe(.levelsPlacement) { [weak self] _ in self?.update() }
         update()
     }
 
     func stop() {
-        settingsTokens.removeAll()
+        settingsToken = nil
         unsubscribe()
     }
 
-    private var wanted: Bool {
-        settings.get(.levelsCompanionEnabled) && settings.get(.levelsPlacement) == .nextToHUD
-    }
-
     private func update() {
+        let wanted = settings.get(.levelsPlacement) == .nextToHUD
         if wanted, subscription == nil {
-            let ids = Self.volumeIDs.union([Self.brightness])
-            for id in ids { last[id] = hub.latest(id) }
-            subscription = hub.subscribe(ids, demand: .event) { [weak self] in self?.receive($0) }
+            rebaseline()
+            subscription = hub.subscribe(Self.volumeIDs.union([Self.brightness]), demand: .event) { [weak self] in
+                self?.receive($0)
+            }
+            // A rediscovery (a display plugged in) re-delivers current values: never a change.
+            catalogToken = hub.observeCatalog { [weak self] in
+                self?.pendingToken = nil
+                self?.rebaseline()
+            }
         } else if !wanted {
             unsubscribe()
         }
     }
 
+    private func rebaseline() {
+        for id in Self.volumeIDs.union([Self.brightness]) { last[id] = hub.latest(id) }
+    }
+
     private func unsubscribe() {
         subscription = nil
+        catalogToken = nil
+        pendingToken = nil
         last.removeAll()
         dismiss()
     }
 
     /// A batch of change events. The first value of a metric is the current state, never a change.
+    /// Shown on the next turn, so a rediscovery's re-delivery (followed at once by the catalogue
+    /// change) is dropped rather than shown.
     private func receive(_ readings: [MetricReading]) {
-        var changed: Set<MetricID> = []
+        var changed: [MetricID: (old: MetricReading, new: MetricReading)] = [:]
         for reading in readings {
-            if let old = last[reading.id], old.value != reading.value { changed.insert(reading.id) }
+            if let old = last[reading.id], old.value != reading.value { changed[reading.id] = (old, reading) }
             last[reading.id] = reading
         }
-        if changed.contains(Self.brightness) {
-            present(brightnessReadout())
-        } else if !changed.isDisjoint(with: Self.volumeIDs) {
-            present(volumeReadout())
+        let now = deps.clock()
+        let readout: LevelsReadout?
+        if changed[Self.brightness] != nil {
+            readout = brightnessReadout()
+        } else if changed[Self.device] != nil {
+            let storm = now - deviceChangedAt < Self.deviceSettle
+            deviceChangedAt = now
+            readout = storm && shown == nil ? nil : volumeReadout()
+        } else if Set(changed.keys).isDisjoint(with: Self.volumeIDs) {
+            readout = nil
+        } else {
+            let settling = now - deviceChangedAt < Self.deviceSettle
+            let keyLike = changed[Self.muted] != nil || changed[Self.volume].map {
+                Self.isKeyStep(from: $0.old.value.number, to: $0.new.value.number)
+            } == true
+            readout = shown != nil || (keyLike && !settling) ? volumeReadout() : nil
         }
+        guard let readout else { return }
+        pendingToken = deps.scheduler.schedule(after: 0) { [weak self] in
+            self?.pendingToken = nil
+            self?.present(readout)
+        }
+    }
+
+    /// A volume change the keys could make: a whole number of 1/16 steps (or 1/64 with ⌥⇧).
+    /// An app easing the volume, or setting an arbitrary level, is not one.
+    static func isKeyStep(from old: Double?, to new: Double?) -> Bool {
+        guard let old, let new else { return false }
+        let delta = abs(new - old)
+        guard delta >= 1.2 else { return false }
+        let fine = 100.0 / 64
+        let remainder = delta.truncatingRemainder(dividingBy: fine)
+        return min(remainder, fine - remainder) <= 0.4
     }
 
     private func brightnessReadout() -> LevelsReadout? {
@@ -147,17 +197,24 @@ extension SettingKey where Value == LevelsPlacement {
                                    muted: current(Self.muted)?.flag ?? false, device: last[Self.device]?.value.text)
     }
 
-    private func present(_ readout: LevelsReadout?) {
-        guard let readout, let screen = deps.screen() else { return }
-        let hud = HUDLocator.hud(in: deps.windows())
+    private func locate(screen: CGRect) -> CGRect? {
+        windowReads += 1
+        return HUDLocator.hud(in: deps.windows(), screen: screen)
+    }
+
+    private func present(_ readout: LevelsReadout) {
+        guard let screen = deps.screen() else { return }
         let entrance = shown == nil
-        if entrance { entrances += 1 }
+        if entrance {
+            entrances += 1
+            hudFrame = locate(screen: screen)
+        }
         shown = readout
-        deps.presenter.show(readout, frame: HUDLocator.pillFrame(hud: hud ?? HUDLocator.usualHUD(screen: screen), screen: screen),
+        deps.presenter.show(readout, frame: HUDLocator.pillFrame(glass: hudFrame ?? HUDLocator.usualGlass(screen: screen),
+                                                                 screen: screen),
                             entrance: entrance)
         hideToken = deps.scheduler.schedule(after: Self.lifetime) { [weak self] in self?.dismiss() }
-        relocateToken = nil
-        if hud == nil {
+        if entrance, hudFrame == nil {
             // The pop-up may still be animating in: look once more, shortly, then stop looking.
             relocateToken = deps.scheduler.schedule(after: Self.relocateDelay) { [weak self] in self?.relocate() }
         }
@@ -165,13 +222,15 @@ extension SettingKey where Value == LevelsPlacement {
 
     private func relocate() {
         relocateToken = nil
-        guard let shown, let screen = deps.screen(), let hud = HUDLocator.hud(in: deps.windows()) else { return }
-        deps.presenter.show(shown, frame: HUDLocator.pillFrame(hud: hud, screen: screen), entrance: false)
+        guard let shown, let screen = deps.screen(), let hud = locate(screen: screen) else { return }
+        hudFrame = hud
+        deps.presenter.show(shown, frame: HUDLocator.pillFrame(glass: hud, screen: screen), entrance: false)
     }
 
     private func dismiss() {
         hideToken = nil
         relocateToken = nil
+        hudFrame = nil
         guard shown != nil else { return }
         shown = nil
         deps.presenter.hide()

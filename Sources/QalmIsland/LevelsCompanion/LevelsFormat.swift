@@ -73,7 +73,8 @@ enum LevelsFormat {
 enum HUDLocator {
     /// One window of the list, in CoreGraphics coordinates (origin top-left of the main display).
     struct Window: Equatable, Sendable {
-        var owner: String
+        /// The owner's bundle identifier (from its PID), never the localized owner name.
+        var bundleID: String?
         var layer: Int
         var bounds: CGRect
         var onScreen: Bool
@@ -81,35 +82,41 @@ enum HUDLocator {
     }
 
     /// Owners that draw the pop-up on macOS 26 (Control Center) and earlier (OSDUIHelper).
-    static let owners: Set<String> = ["Control Center", "OSDUIHelper"]
+    static let bundleIDs: Set<String> = ["com.apple.controlcenter", "com.apple.OSDUIHelper"]
     /// The menu bar's status items are layer 25; the pop-up sits above.
     static let minimumLayer = 26
-    /// The pop-up's window holds its shadow; the glass inside is inset by about this much.
-    static let shadowInset: CGFloat = 24
-    /// Measured on macOS 26 (MacBook Air): the window is 352 × 152 at the top right, 20 pt in.
-    static let usualSize = CGSize(width: 352, height: 152)
+    /// Control Center keeps a 352 × 152 container at the top right even while nothing shows
+    /// (read on macOS 26, MacBook Air): never taken for the pop-up.
+    static let hiddenContainer = CGSize(width: 352, height: 152)
+    /// Where the pop-up's glass usually is (inside that container, 24 pt in, 20 pt from the right).
+    static let usualInset: CGFloat = 24
     static let usualRightMargin: CGFloat = 20
     static let gap: CGFloat = 8
     static let pillHeight: CGFloat = 44
+    /// The pop-up shows within this far of the top of the menu-bar display.
+    static let topBand: CGFloat = 200
 
-    /// The visible pop-up window, if any (the container is kept but off screen when hidden).
-    static func hud(in windows: [Window]) -> CGRect? {
+    /// The visible pop-up on `screen`, if any.
+    static func hud(in windows: [Window], screen: CGRect) -> CGRect? {
         windows.first { w in
-            owners.contains(w.owner) && w.layer >= minimumLayer && w.onScreen && w.alpha > 0.01
-                && (150...600).contains(w.bounds.width) && (40...300).contains(w.bounds.height)
+            guard let id = w.bundleID, bundleIDs.contains(id), w.layer >= minimumLayer, w.onScreen, w.alpha > 0.01
+            else { return false }
+            let b = w.bounds
+            return b.size != hiddenContainer
+                && (150...600).contains(b.width) && (36...200).contains(b.height)
+                && screen.intersects(b) && b.minY - screen.minY < topBand && b.midX > screen.midX
         }?.bounds
     }
 
-    /// Where the pop-up's window usually is on a screen whose top-right is `screenTopRight`.
-    static func usualHUD(screen: CGRect) -> CGRect {
-        CGRect(x: screen.maxX - usualRightMargin - usualSize.width, y: screen.minY,
-               width: usualSize.width, height: usualSize.height)
+    /// The pop-up's usual glass on `screen` (fallback when it is not found).
+    static func usualGlass(screen: CGRect) -> CGRect {
+        CGRect(x: screen.maxX - usualRightMargin - hiddenContainer.width, y: screen.minY,
+               width: hiddenContainer.width, height: hiddenContainer.height).insetBy(dx: usualInset, dy: usualInset)
     }
 
-    /// The pill's frame (CoreGraphics coordinates): under the pop-up's glass, the same width,
-    /// `gap` below it, kept on `screen`.
-    static func pillFrame(hud: CGRect, screen: CGRect) -> CGRect {
-        let glass = hud.insetBy(dx: shadowInset, dy: shadowInset)
+    /// The pill's frame (CoreGraphics coordinates): `gap` under the pop-up's glass, the same
+    /// width, kept on `screen`.
+    static func pillFrame(glass: CGRect, screen: CGRect) -> CGRect {
         var frame = CGRect(x: glass.minX, y: glass.maxY + gap, width: max(glass.width, 200), height: pillHeight)
         frame.origin.x = min(max(frame.minX, screen.minX + gap), screen.maxX - gap - frame.width)
         return frame

@@ -35,10 +35,11 @@ import Testing
         }
     }
 
-    @Test func aFineStepCounts() {
+    @Test func aFineStepAloneIsNotReported() {
+        // Key-like steps only (review S2): a 1/64 move is indistinguishable from a fast room change.
         var detector = BrightnessChangeDetector()
         _ = detector.ingest(nits: 200, slider: 0.5, at: 0)
-        do { let reported = detector.ingest(nits: 205, slider: 0.5 + 1.0 / 64, at: 0.2); #expect(reported) }
+        do { let reported = detector.ingest(nits: 205, slider: 0.5 + 1.0 / 64, at: 0.2); #expect(!reported) }
     }
 
     @Test func withoutTheSliderARelativeJumpCounts() {
@@ -206,5 +207,40 @@ struct BrightnessWatchLiveTests {
             let slider = 0.651 - Double(i) * 0.0018
             #expect(state.step(nits: 190 - Double(i) * 0.7, slider: slider, at: Double(i) * 0.2) == nil)
         }
+    }
+
+    @Test func aFastAmbientRampIsNotReported() {
+        // 2.5 %/s of slider (a fast room change), luminance following the panel curve.
+        var state = BrightnessWatchState()
+        for i in 0...40 {
+            let slider = 0.3 + Double(i) * 0.005
+            #expect(state.step(nits: 500 * pow(slider, 2.2), slider: slider, at: Double(i) * 0.2) == nil)
+        }
+    }
+
+    @Test func thePanelReadaptingAfterWakeIsNotReported() {
+        var state = BrightnessWatchState()
+        _ = state.step(nits: 190, slider: 0.65, at: 0)
+        state.apply(.systemSlept)
+        state.apply(.systemWoke)
+        #expect(state.step(nits: 120, slider: 0.55, at: 100) == nil)        // baseline
+        #expect(state.step(nits: 190, slider: 0.65, at: 100.4) == nil)      // re-adapting: settle
+        _ = state.step(nits: 190, slider: nil, at: 102)                      // idle tick
+        #expect(state.step(nits: 215, slider: 0.7125, at: 103) != nil)      // a key press after it
+    }
+
+    @Test func cadenceIsOneHertzIdleFiveHertzForTwoSecondsAfterAMove() {
+        var state = BrightnessWatchState()
+        _ = state.step(nits: 190, slider: 0.65, at: 0)
+        #expect(state.interval(at: 0) == BrightnessWatchState.burstInterval)   // first sample counts as a move
+        #expect(state.interval(at: 2.1) == BrightnessWatchState.idleInterval)
+        #expect(!state.readsSlider(nits: 190, at: 3))                           // idle: luminance only
+        _ = state.step(nits: 190, slider: nil, at: 3)
+        #expect(state.interval(at: 3) == BrightnessWatchState.idleInterval)
+        #expect(state.readsSlider(nits: 200, at: 4))                            // it moved
+        _ = state.step(nits: 200, slider: 0.67, at: 4)
+        #expect(state.interval(at: 4) == BrightnessWatchState.burstInterval)
+        #expect(state.readsSlider(nits: 200, at: 4.2))
+        #expect(state.interval(at: 6.01) == BrightnessWatchState.idleInterval)  // back after 2 s quiet
     }
 }
