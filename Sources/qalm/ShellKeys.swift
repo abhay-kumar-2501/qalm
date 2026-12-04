@@ -1,14 +1,5 @@
 import QalmCore
 
-/// Setting keys owned by the shell. Names follow the spec's `<feature>.<name>` convention.
-extension SettingKey where Value == Bool {
-    /// Set once the first-run onboarding has been finished or skipped.
-    static var onboardingCompleted: SettingKey<Bool> { SettingKey<Bool>("app.onboardingCompleted", default: false) }
-    /// `shell.v2NoticeShown` (v2 spec 2.8 step 5): the "what changed" notice for users coming from
-    /// v1 has been shown. Set when it opens, so it appears once.
-    static var v2NoticeShown: SettingKey<Bool> { SettingKey<Bool>("shell.v2NoticeShown", default: false) }
-}
-
 extension FeatureID {
     var displayName: String {
         switch self {

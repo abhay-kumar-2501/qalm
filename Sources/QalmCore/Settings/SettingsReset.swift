@@ -2,21 +2,40 @@ import Foundation
 
 /// What "Reset All Settings" leaves alone: the migration markers (so shortcuts are not migrated
 /// again), privacy choices, and what the user made or collected (quicklinks, history, calibration,
-/// recent items, timers). Everything else goes back to its default.
+/// recent items, timers) plus the pauses the user chose on purpose. Everything else goes back to
+/// its default.
 public enum SettingsReset {
-    public static let kept: Set<String> = [
-        // Shell markers
-        "app.onboardingCompleted", "shell.v2NoticeShown",
-        // Shortcut migration (resetting these would run the migration again)
-        "hotkeys.schemaVersion", "hotkeys.bindings.v1", "hotkeys.inputSourceNoticeShown",
-        // Clipboard privacy
-        "clipboard.excludedBundleIDs", "feature.clipboard.enabled",
-        // Things the user made or collected
+    /// Kept keys declared in QalmCore, taken from the real constants so a rename cannot drift.
+    static var coreKept: [String] {
+        [
+            // Shell markers
+            SettingKey<Bool>.onboardingCompleted.name, SettingKey<Bool>.v2NoticeShown.name,
+            // Shortcut migration (resetting these would run the migration again)
+            SettingKey<Int?>.hotkeySchemaVersion.name, SettingKey<[String: KeyCombo?]?>.hotkeyBindingsV1Backup.name,
+            SettingKey<Bool>.hotkeyInputSourceNoticeShown.name,
+            // Clipboard privacy
+            SettingKey<Bool>.featureEnabled(.clipboard).name,
+            // Things the user collected
+            SettingKey<[CommandUsageRecord]>.launcherUsage.name,
+        ]
+    }
+
+    /// Kept keys declared in feature modules, which QalmCore cannot import. Each module's tests
+    /// assert that these names match its own key constants (`SettingsResetKeptNames`).
+    public static let moduleKept: [String] = [
+        // Clipboard: privacy choices and the pause and retention the user set
+        "clipboard.excludedBundleIDs", "clipboard.paused", "clipboard.maxAgeDays",
+        // Launcher: things the user made or collected
         "launcher.quicklinks", "launcher.calcHistory", "launcher.emojiRecents", "launcher.currency.pinned",
-        "launcher.usage", "launcher.scriptFolders", "launcher.scriptHashes",
-        "scale.calibration", "scale.history", "scale.maxRaw",
+        "launcher.scriptFolders", "launcher.scriptHashes",
+        // Scale calibration (v2; the old scale.calibration, scale.history and scale.maxRaw are retired)
+        "scale.calibration.v2",
         "capture.recentColors",
         "time.timers", "time.recentDurations", "time.focusLedger",
         "autopilot.spend.daily",
+        // Automations: a global pause the user chose
+        "automations.paused",
     ]
+
+    public static let kept: Set<String> = Set(coreKept + moduleKept)
 }
