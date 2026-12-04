@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import QuartzCore
 import QalmCore
 import SwiftUI
 
@@ -15,6 +16,13 @@ struct IslandSurfaceState: Equatable {
     var shown: Bool
     /// `island.hideWhileSharing`: `sharingType = .none`.
     var hideWhileSharing: Bool
+    /// The display's geometry the state was laid out for. Part of the state so an in-place
+    /// change (the Dock or an auto-hidden bar moving the band, a new pill position) is applied
+    /// even when the mode is the same (N3).
+    var geometry: IslandGeometry
+    /// False for the first state after unlock or wake: the shape and its content are put back as
+    /// they were, without the morph or the entrance (an unchanged state never replays).
+    var animated = true
 }
 
 /// Pointer events from one display's panel.
@@ -47,6 +55,12 @@ struct IslandSurfaceEvents {
     private(set) var shown: Bool
     /// Bumped on every present; keys the cross-fade under Reduce Motion.
     private(set) var revision = 0
+    /// The last present morphed with an animation: the content plays its entrance. False when the
+    /// state was put back without one (unlock, wake), so nothing replays.
+    private(set) var animatesContent = true
+    /// The panel's center less the notch's center, set (without animation) whenever the panel
+    /// moves, so a shape with unequal wings stays put on screen while the panel resizes.
+    private(set) var panelOffset: CGFloat = 0
     @ObservationIgnored var onTap: (@MainActor () -> Void)?
 
     init(mode: IslandMode, shape: IslandShapeSpec, shown: Bool) {
@@ -68,6 +82,13 @@ struct IslandSurfaceEvents {
         return .spring(response: C.peekResponse, dampingFraction: C.peekDamping)
     }
 
+    func setPanelOffset(_ offset: CGFloat) {
+        guard offset != panelOffset else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { panelOffset = offset }
+    }
+
     func present(mode: IslandMode, shape: IslandShapeSpec, shown: Bool, animation: Animation?) {
         guard mode != self.mode || shape != self.shape || shown != self.shown else { return }
         let apply = {
@@ -75,6 +96,7 @@ struct IslandSurfaceEvents {
             self.shape = shape
             self.shown = shown
             self.revision += 1
+            self.animatesContent = animation != nil
         }
         if let animation { withAnimation(animation, apply) } else {
             var transaction = Transaction()
@@ -98,7 +120,9 @@ final class IslandPanel: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false   // the expanded shape draws its own shadow; none while closed
-        ignoresMouseEvents = false
+        // `ignoresMouseEvents` is left at its default, never set: a non-opaque window then lets
+        // clicks through where nothing is drawn (the band beside the expanded shape's neck), and
+        // the root view's hit test returns nothing there too (B6).
         isReleasedWhenClosed = false
         animationBehavior = .none
         isMovable = false
@@ -117,18 +141,53 @@ final class IslandPanel: NSPanel {
 final class IslandRootView: NSView {
     var onEnter: (@MainActor () -> Void)?
     var onExit: (@MainActor () -> Void)?
-    private var area: NSTrackingArea?
+    private var areas: [NSTrackingArea] = []
     private var pointerInside = false
 
-    /// The size of the shape the panel shows, laid out from its top centre (as SwiftUI draws it).
+    /// The size of the shape the panel shows, laid out from its top center (as SwiftUI draws it).
     var shapeSize: CGSize = .zero {
         didSet { if shapeSize != oldValue { updateTrackingAreas() } }
     }
+    /// How far the shape sits right of the panel's center (unequal wings).
+    var shapeOffset: CGFloat = 0 {
+        didSet { if shapeOffset != oldValue { updateTrackingAreas() } }
+    }
+    /// The expanded shape's part inside the menu bar band (B6), in the shape's coordinates (origin
+    /// top-left): only it and the body below the band track the pointer and take clicks, so the
+    /// band beside it is outside the Island.
+    var neck: CGRect? {
+        didSet { if neck != oldValue { updateTrackingAreas() } }
+    }
+    /// Where the expanded shape's shadow starts (the bottom of the band, in the shape's
+    /// coordinates, origin top-left); nil without a shadow. Below it the panel draws the shadow, so
+    /// a click there lands on the panel and is taken (and does nothing), as `interactiveRects`
+    /// says; above it, beside the neck, nothing is drawn and nothing is taken (nit 7).
+    var shadowTop: CGFloat?
 
     /// The shape's rectangle in this view's coordinates (origin bottom-left).
     var shapeRect: CGRect {
-        CGRect(x: ((bounds.width - shapeSize.width) / 2).rounded(), y: bounds.height - shapeSize.height,
+        CGRect(x: ((bounds.width - shapeSize.width) / 2).rounded() + shapeOffset, y: bounds.height - shapeSize.height,
                width: shapeSize.width, height: shapeSize.height)
+    }
+
+    /// The rectangles the shape covers: the whole one, or the neck and the body under it.
+    var trackedRects: [CGRect] {
+        let rect = shapeRect
+        guard rect.width > 0, rect.height > 0 else { return [] }
+        guard let neck, neck.height < rect.height else { return [rect] }
+        let neckRect = CGRect(x: rect.minX + neck.minX, y: rect.maxY - neck.height, width: neck.width, height: neck.height)
+        let body = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height - neck.height)
+        return [neckRect, body]
+    }
+
+    /// Clicks on the shape go to its controls. The band beside the neck is not the Island's: nil,
+    /// and nothing is drawn there, so the click reaches the menu bar. The shadow room below the
+    /// band is the panel's: taken, with no effect.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = superview.map { convert(point, from: $0) } ?? point
+        if trackedRects.contains(where: { $0.contains(local) }) { return super.hitTest(point) }
+        if let shadowTop, bounds.contains(local), local.y < bounds.height - shadowTop { return self }
+        return nil
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -138,22 +197,24 @@ final class IslandRootView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let area { removeTrackingArea(area) }
-        let rect = shapeRect
-        guard rect.width > 0, rect.height > 0 else {
-            area = nil
+        for old in areas { removeTrackingArea(old) }
+        areas = trackedRects.map { rect in
+            NSTrackingArea(rect: rect, options: [.mouseEnteredAndExited, .activeAlways], owner: self, userInfo: nil)
+        }
+        for new in areas { addTrackingArea(new) }
+        guard !areas.isEmpty else {
             setInside(false)
             return
         }
-        let tracking = NSTrackingArea(rect: rect, options: [.mouseEnteredAndExited, .activeAlways],
-                                      owner: self, userInfo: nil)
-        addTrackingArea(tracking)
-        area = tracking
         // A new area sends no event for where the pointer already is: settle it from the
         // pointer's position in this window (our own window; no global monitor).
-        if let window {
-            setInside(rect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)))
-        }
+        if let window { settle(at: convert(window.mouseLocationOutsideOfEventStream, from: nil)) }
+    }
+
+    /// Inside when the point is in any tracked rectangle (moving from the neck to the body is
+    /// not an exit).
+    private func settle(at point: CGPoint) {
+        setInside(trackedRects.contains { $0.contains(point) })
     }
 
     private func setInside(_ inside: Bool) {
@@ -164,7 +225,7 @@ final class IslandRootView: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseEntered(with event: NSEvent) { setInside(true) }
-    override func mouseExited(with event: NSEvent) { setInside(false) }
+    override func mouseExited(with event: NSEvent) { settle(at: convert(event.locationInWindow, from: nil)) }
 }
 
 /// A hosting view whose buttons work on the first click in a non-activating panel, and which never
@@ -177,7 +238,7 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
 /// itself animates in SwiftUI; the panel is never resized while it animates. When the shape grows,
 /// the panel takes the larger frame first and the morph starts on the next runloop turn; when it
 /// shrinks, the morph runs inside the old frame and the panel takes the smaller one once it has
-/// settled. The shape is laid out from the top centre, and every frame is centred on the notch with
+/// settled. The shape is laid out from the top center, and every frame is centered on the notch with
 /// its top on the top of the screen, so a resize never moves what is drawn.
 @MainActor final class IslandWindowSurface: IslandSurface {
     private let display: IslandDisplayModel
@@ -221,7 +282,7 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
         generation += 1
         pendingShrink?.cancel()
         pendingShrink = nil
-        let geometry = display.geometry
+        let geometry = state.geometry
         let shape = geometry.shape(for: state.mode)
 
         guard state.visible else {
@@ -229,7 +290,8 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
             present(mode: state.mode, shape: shape, shown: state.shown, animation: nil)
             return
         }
-        let animation = IslandStage.animation(from: stage.mode, to: state.mode, reduceMotion: reduceMotion)
+        let animation = state.animated ? IslandStage.animation(from: stage.mode, to: state.mode, reduceMotion: reduceMotion)
+            : nil
         guard state.shown else {
             // Fade away, then leave (the idle pill).
             present(mode: state.mode, shape: shape, shown: false, animation: panel.isVisible ? animation : nil)
@@ -237,6 +299,13 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
             return
         }
         let target = geometry.panelFrame(for: state.mode)
+        if !panel.isVisible || previous?.visible == false, !state.animated {
+            // Back after unlock or wake: the shape as it is, at once.
+            place(target)
+            present(mode: state.mode, shape: shape, shown: true, animation: nil)
+            panel.orderFrontRegardless()
+            return
+        }
         if !panel.isVisible || previous?.visible == false {
             // Appear: place the panel, show the current shape, then morph on the next turn.
             let appearing = !panel.isVisible && geometry.usesPill
@@ -270,10 +339,22 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
     private func present(mode: IslandMode, shape: IslandShapeSpec, shown: Bool, animation: Animation?) {
         stage.present(mode: mode, shape: shape, shown: shown, animation: animation)
         root.shapeSize = shown && last?.visible != false ? shape.size : .zero
+        root.neck = shape.neck
+        root.shadowTop = shown && shape.shadow ? shape.shadowTop : nil
+        root.shapeOffset = shape.centerOffset - stage.panelOffset
     }
 
+    /// Moves the panel. The shape's offset inside it changes first and in the same transaction
+    /// (implicit animations off), so a shape with unequal wings never jumps sideways for a frame.
     private func place(_ frame: CGRect) {
+        let notchMidX = display.geometry.notch?.midX ?? frame.midX
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        stage.setPanelOffset(frame.midX - notchMidX)
+        root.shapeOffset = stage.shape.centerOffset - stage.panelOffset
+        root.layoutSubtreeIfNeeded()
         if panel.frame != frame { panel.setFrame(frame, display: true) }
+        CATransaction.commit()
     }
 
     /// Runs `body` on the next runloop turn unless another state arrived first.

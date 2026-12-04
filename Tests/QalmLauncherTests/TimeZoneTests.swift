@@ -92,6 +92,20 @@ struct TimeZoneParserTests {
 }
 
 struct TimeZoneAnswerTests {
+    @Test func clockFollowsTheLocale() throws {
+        let query = try #require(TimeZoneParser.parse("3pm tokyo", index: index))
+        let de = try #require(TimeZoneAnswers.answers(for: query, now: fixedNow, local: london,
+                                                      locale: Locale(identifier: "de_DE")).first)
+        #expect(de.card.leftValue == "15:00")
+        #expect(de.card.rightValue == "06:00")
+        #expect(de.title == "06:00 London")
+        #expect(de.card.alternates.first == CommandFact("12-hour", "6:00 am"))
+        let us = try #require(TimeZoneAnswers.answers(for: query, now: fixedNow, local: london,
+                                                      locale: Locale(identifier: "en_US")).first)
+        #expect(us.card.rightValue == "6:00 am")
+        #expect(us.card.alternates.first == CommandFact("24-hour", "06:00"))
+    }
+
     @Test func threePmTokyoInLondon() throws {
         let answer = try #require(answers("3pm tokyo").first)
         #expect(answer.card.leftValue == "3:00 pm")
@@ -190,7 +204,7 @@ struct TimeZoneAnswerTests {
         let name = privatePasteboardName()
         defer { NSPasteboard(name: name).releaseGlobally() }
         let keys = MockKeystrokes()
-        let paster = ResultPaster(keystrokes: keys, pasteboardGuard: PasteboardGuard(), pasteboardName: name, delay: .milliseconds(1))
+        let paster = ResultPaster(pasteBack: testPasteBack(keys: keys, name: name))
         let item = try #require(await collect(provider(name: name, paster: paster), "time in tokyo").first?.first)
         #expect(item.secondaryInfo == [ResultPaster.info])
         let host = MockHost()

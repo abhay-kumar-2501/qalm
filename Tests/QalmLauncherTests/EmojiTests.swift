@@ -132,9 +132,9 @@ private let smallIndex = [EmojiEntry(symbol: "🔥", name: "fire", kind: .emoji)
 
     private func provider(settings: FakeSettings, keys: MockKeystrokes, store: EmojiIndexStore? = nil,
                           pasteboardName: NSPasteboard.Name, pasteboardGuard: PasteboardGuard = PasteboardGuard()) -> EmojiProvider {
-        EmojiProvider(store: store ?? EmojiIndexStore(builder: { smallIndex }), settings: settings, keystrokes: keys,
-                      pasteboardGuard: pasteboardGuard, pasteboardName: pasteboardName, log: Log(),
-                      pasteDelay: .milliseconds(1))
+        EmojiProvider(store: store ?? EmojiIndexStore(builder: { smallIndex }), settings: settings,
+                      pasteBack: testPasteBack(keys: keys, name: pasteboardName, guard: pasteboardGuard),
+                      pasteboardGuard: pasteboardGuard, pasteboardName: pasteboardName, log: Log())
     }
 
     @Test func returnPastesAndRecordsARecent() async throws {

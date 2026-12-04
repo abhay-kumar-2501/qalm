@@ -33,24 +33,29 @@ import Testing
         #expect(ReadoutFormatter.width(for: readoutDescriptor("a.d", unit: .none, range: 0...9)) == 1)
     }
 
-    @Test func textWidthIsIdenticalForDifferentValues() {
-        let a = output(["power.systemLoad": 7.5, "thermal.soc.max": 41, "battery.percent": 82])
-        let b = output(["power.systemLoad": 21.6, "thermal.soc.max": 103, "battery.percent": 100])
-        let c = output(["power.systemLoad": 0, "thermal.soc.max": 5, "battery.percent": 3])
-        #expect(a.text != b.text)
-        #expect(a.text.count == b.text.count)
-        #expect(a.text.count == c.text.count)
-        for (x, y) in zip(a.runs, b.runs) { #expect(x.text.count == y.text.count) }
+    /// E#13: the descriptor's width never adds more than one figure space, so the gaps between
+    /// fields stay even whatever the digits are.
+    @Test func paddingIsCappedAtOneFigureSpace() {
+        let samples: [[String: Double]] = [
+            ["power.systemLoad": 7.5, "thermal.soc.max": 41, "battery.percent": 82],
+            ["power.systemLoad": 21.6, "thermal.soc.max": 103, "battery.percent": 100],
+            ["power.systemLoad": 0, "thermal.soc.max": 5, "battery.percent": 3],
+        ]
+        for values in samples {
+            for run in output(values).runs {
+                #expect(run.text.filter { String($0) == HUDFormat.figureSpace }.count <= 1)
+            }
+        }
+        // A one-digit percent used to get two figure spaces.
+        let single = output(["battery.percent": 7], fields: [ReadoutPin(metric: "battery.percent", format: .bare)])
+        #expect(single.text == HUDFormat.figureSpace + "7%")
     }
 
-    @Test func missingValuesKeepTheSameWidth() {
-        let present = output(sample)
+    @Test func missingValuesStayPlainAndCapPadding() {
         let missing = output([:])
-        #expect(missing.text.count == present.text.count)
         #expect(missing.text.contains("--"))
         #expect(missing.runs.allSatisfy { $0.state == .normal })
-        let oneMissing = output(["thermal.soc.max": 41, "battery.percent": 82])
-        #expect(oneMissing.text.count == present.text.count)
+        #expect(missing.runs.allSatisfy { $0.text.filter { String($0) == HUDFormat.figureSpace }.count <= 1 })
     }
 
     @Test func nonNumericAndNonFiniteReadingsCountAsMissing() {
@@ -61,12 +66,13 @@ import Testing
         #expect(text.components(separatedBy: "--").count == 4)
     }
 
-    @Test func widthIsStableAcrossChargingChanges() {
+    /// E#2: a bare U+26A1 draws as a color emoji in the menu bar; U+FE0E selects the text form.
+    @Test func theBoltAsksForTextPresentation() {
+        #expect(ReadoutFormatter.bolt.unicodeScalars.map(\.value) == [0x26A1, 0xFE0E])
         let on = output(sample, charging: true)
-        let off = output(sample, charging: false)
-        // The bolt adds one character; the number part is padded to the wider descriptor either way.
-        #expect(on.text.count == off.text.count + 1)
-        #expect(on.runs[0].text.filter { $0 != "⚡" }.count == off.runs[0].text.count)
+        #expect(on.runs[0].text.hasPrefix(ReadoutFormatter.bolt))
+        #expect(on.runs[0].text.unicodeScalars.contains { $0.value == 0xFE0E })
+        #expect(ReadoutFormatter.glyph(for: readoutDescriptor("a.b", unit: .watts)).unicodeScalars.last?.value == 0xFE0E)
     }
 
     // MARK: Content
@@ -84,9 +90,9 @@ import Testing
     @Test func defaultsShowTheBoltWhileChargingAndBatteryPower() {
         let charging = output(sample, charging: true)
         let pad = HUDFormat.figureSpace
-        #expect(charging.runs[0].text == "⚡" + pad + pad + "21.6W")
+        #expect(charging.runs[0].text == ReadoutFormatter.bolt + pad + "21.6W")
         let unplugged = output(sample, charging: false)
-        #expect(unplugged.runs[0].text == pad + pad + pad + "7.5W")
+        #expect(unplugged.runs[0].text == pad + "7.5W")
     }
 
     @Test func substituteMissingFromTheCatalogueKeepsTheOriginalMetric() {
@@ -95,7 +101,7 @@ import Testing
         let text = ReadoutFormatter.output(fields: defaults, descriptors: reduced,
                                            values: [MetricID("power.systemLoad"): .number(7)],
                                            isCharging: true, compact: true, colorByState: true, level: .full).text
-        #expect(!text.contains("⚡"))
+        #expect(!text.contains(ReadoutFormatter.bolt))
         #expect(text.contains("7.0W"))
     }
 
@@ -106,7 +112,7 @@ import Testing
         let runs = output(["thermal.soc.max": 41, "battery.percent": 82, "cpu.load.total": 7], fields: fields).runs
         #expect(runs[0].text == "T\(HUDFormat.figureSpace)41°C")
         #expect(runs[2].text == "BAT \(HUDFormat.figureSpace)82%")
-        #expect(runs[4].text == "\(HUDFormat.figureSpace)\(HUDFormat.figureSpace)7%")
+        #expect(runs[4].text == "\(HUDFormat.figureSpace)7%")
     }
 
     @Test func fieldsAreSeparatedByTwoSpaces() {
@@ -121,7 +127,7 @@ import Testing
     }
 
     @Test func glyphTableFallsBackToTheShortLabel() {
-        #expect(ReadoutFormatter.glyph(for: readoutDescriptor("a.b", unit: .watts)) == "⚡")
+        #expect(ReadoutFormatter.glyph(for: readoutDescriptor("a.b", unit: .watts)) == ReadoutFormatter.bolt)
         #expect(ReadoutFormatter.glyph(for: readoutDescriptor("a.c", unit: .lux, short: "LUX")) == "LUX")
     }
 
@@ -138,8 +144,9 @@ import Testing
 
     @Test func onlyCautionAndWarningGetAColour() {
         #expect(ReadoutStyle.color(for: .normal) == nil)
-        #expect(ReadoutStyle.color(for: .caution) == ReadoutStyle.nsColor(HUDTint.caution.hex))
-        #expect(ReadoutStyle.color(for: .warning) == ReadoutStyle.nsColor(HUDTint.warning.hex))
+        // E#3: the system colors, which adapt to a dark menu bar, not light-palette hex values.
+        #expect(ReadoutStyle.color(for: .caution) == NSColor.systemOrange)
+        #expect(ReadoutStyle.color(for: .warning) == NSColor.systemRed)
         let runs = [ReadoutRun(text: "a", state: .normal), ReadoutRun(text: "b", state: .caution)]
         let attributed = ReadoutStyle.attributedTitle(runs, colorByState: true)
         #expect(attributed.string == "ab")

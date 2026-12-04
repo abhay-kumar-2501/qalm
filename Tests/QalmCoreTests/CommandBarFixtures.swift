@@ -24,6 +24,16 @@ let kmCard = AnswerCard(leftValue: "12 km", leftCaption: "Kilometres", rightValu
     let feature: FeatureID = .launcher
     var items: [CommandItem]
     var table: [String: [CommandItem]] = [:]
+    /// Queries this provider is still working on: it yields nothing and does not finish (a slow
+    /// file search).
+    var pending: Set<String> = []
+    private var held: [AsyncStream<[CommandItem]>.Continuation] = []
+
+    /// A pending query finally answers.
+    func answer(_ items: [CommandItem]) {
+        held.forEach { $0.yield(items); $0.finish() }
+        held = []
+    }
     private(set) var queries: [String] = []
 
     init(id: String, items: [CommandItem] = []) {
@@ -34,6 +44,11 @@ let kmCard = AnswerCard(leftValue: "12 km", leftCaption: "Kilometres", rightValu
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
         queries.append(query.text)
         let rows = table[query.text] ?? items
+        if pending.contains(query.text) {
+            let (stream, continuation) = AsyncStream<[CommandItem]>.makeStream()
+            held.append(continuation)   // kept open: the provider never answers
+            return stream
+        }
         return AsyncStream { continuation in
             continuation.yield(rows)
             continuation.finish()
@@ -72,4 +87,13 @@ let kmCard = AnswerCard(leftValue: "12 km", leftCaption: "Kilometres", rightValu
 /// Lets queued main-actor tasks (provider streams, action tasks) run.
 @MainActor func drainMainActor(_ rounds: Int = 6) async {
     for _ in 0..<rounds { await Task.yield() }
+}
+
+/// Waits (up to `limit`) until `condition` holds, letting main-actor tasks run in between.
+@MainActor func eventually(_ limit: Duration = .seconds(5), _ condition: () -> Bool) async {
+    let deadline = ContinuousClock.now + limit
+    while !condition(), ContinuousClock.now < deadline {
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(2))
+    }
 }

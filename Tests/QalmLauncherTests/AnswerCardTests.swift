@@ -113,7 +113,7 @@ struct AnswerCardBuilderTests {
         let host = MockHost()
         keys.hostVisibleAtPost = { host.isVisible }
         let history = CalcHistoryStore(settings: FakeSettings())
-        let paster = ResultPaster(keystrokes: keys, pasteboardGuard: PasteboardGuard(), pasteboardName: name, delay: .milliseconds(1))
+        let paster = ResultPaster(pasteBack: testPasteBack(keys: keys, name: name))
         let provider = CalculatorProvider(pasteboardGuard: PasteboardGuard(), history: history, pasteboardName: name, paster: paster)
         let item = try #require(await collect(provider, "6*7").first?.first)
         #expect(item.secondary.map(\.title) == ["Paste"])
@@ -129,13 +129,13 @@ struct AnswerCardBuilderTests {
         let name = privatePasteboardName()
         defer { NSPasteboard(name: name).releaseGlobally() }
         let keys = MockKeystrokes()
-        keys.error = KeystrokeError.accessibilityNotGranted
-        let activities = FakeActivities()
-        let paster = ResultPaster(keystrokes: keys, pasteboardGuard: PasteboardGuard(), pasteboardName: name,
-                                  activities: activities, delay: .milliseconds(1))
+        let notices = RecordingNoticePresenter()
+        let paster = ResultPaster(pasteBack: testPasteBack(keys: keys, name: name, notices: notices, trusted: false))
         await paster.paste("7.456 mi", context: command("12 km in mi"))
+        #expect(keys.posted.isEmpty)
         #expect(NSPasteboard(name: name).string(forType: .string) == "7.456 mi")
-        #expect(activities.posted.first?.title == "Copied, not pasted")
+        #expect(notices.shown.first?.title == "Copied, not pasted")
+        #expect(notices.shown.first?.actions.map(\.title) == ["Open Accessibility Settings"])
     }
 }
 

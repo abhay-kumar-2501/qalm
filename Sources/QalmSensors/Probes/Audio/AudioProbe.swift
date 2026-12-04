@@ -87,12 +87,26 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
             out += Self.readInput(device, at: now)
         }
         let micRunning = devices.contains { device in
-            CoreAudioRead.hasStreams(device, scope: kAudioObjectPropertyScopeInput)
-                && (CoreAudioRead.value(device, kAudioDevicePropertyDeviceIsRunningSomewhere, as: UInt32(0)) ?? 0) != 0
+            Self.countsAsMicrophone(uid: CoreAudioRead.string(device, kAudioDevicePropertyDeviceUID),
+                                    hasInput: CoreAudioRead.hasStreams(device, scope: kAudioObjectPropertyScopeInput),
+                                    running: (CoreAudioRead.value(device, kAudioDevicePropertyDeviceIsRunningSomewhere,
+                                                                  as: UInt32(0)) ?? 0) != 0)
         }
         out.append(.flag("audio.input.inUse", micRunning, at: now))
         out.append(.text("audio.clients", AudioFormat.clientsText(Self.processEntries()), at: now))
         return out
+    }
+
+    /// qalm's own level meter (the Island's live music waveform) reads the playing app's sound
+    /// through a private aggregate device whose UID starts with this. Its tap input is not a
+    /// microphone: counting it would raise "Microphone in use · qalm" while music plays.
+    static let ownLevelMeterUIDPrefix = "dev.qalm.levelmeter."
+
+    /// A device counts toward "microphone in use" when it has input streams, runs, and is not
+    /// qalm's own level meter.
+    static func countsAsMicrophone(uid: String?, hasInput: Bool, running: Bool) -> Bool {
+        guard hasInput, running else { return false }
+        return !(uid?.hasPrefix(ownLevelMeterUIDPrefix) ?? false)
     }
 
     // MARK: Reads

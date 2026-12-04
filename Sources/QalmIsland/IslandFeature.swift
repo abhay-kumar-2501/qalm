@@ -32,7 +32,7 @@ import SwiftUI
     private var visibleToken: ObservationToken?
     private var alerts: IslandAlerts?
     /// The readout's text while it has moved to the Island; kept across Island restarts.
-    private var fallbackText: String?
+    private var fallback: MenuBarReadoutController.IslandFallback?
 
     public init(context: AppContext) {
         self.context = context
@@ -55,8 +55,9 @@ import SwiftUI
 
         if let readout = deps.makeReadout(context) {
             readout.onIslandFallback = { [weak self] text in
-                self?.fallbackText = text
-                self?.island?.fallbackText = text
+                self?.fallback = text
+                self?.island?.fallbackWithoutBattery = text?.withoutBattery
+                self?.island?.fallbackText = text?.full
             }
             readout.start()
             self.readout = readout
@@ -77,7 +78,7 @@ import SwiftUI
         readout?.onIslandFallback = nil
         readout?.stop()
         readout = nil
-        fallbackText = nil
+        fallback = nil
         context.verbs.unregisterAll(for: .island)
         alerts = nil
     }
@@ -85,7 +86,8 @@ import SwiftUI
     private func startIsland() {
         guard island == nil else { return }
         let controller = IslandController(context: context, dependencies: deps.island)
-        controller.fallbackText = fallbackText
+        controller.fallbackWithoutBattery = fallback?.withoutBattery
+        controller.fallbackText = fallback?.full
         island = controller
         controller.start()
     }
@@ -105,7 +107,8 @@ import SwiftUI
     public func makeSettingsView() -> AnyView? {
         let readoutSection = readout?.makeSettingsSection()
             ?? MenuBarReadoutController(context: context, scheduler: deps.island.scheduler).makeSettingsSection()
-        return AnyView(IslandMenuBarSettingsView(context: context, readoutSection: readoutSection))
+        return AnyView(IslandMenuBarSettingsView(context: context, readoutSection: readoutSection,
+                                                 notifier: deps.island.notifier))
     }
 
     public func menuItems() -> [NSMenuItem] { readout?.fallbackMenuItems ?? [] }

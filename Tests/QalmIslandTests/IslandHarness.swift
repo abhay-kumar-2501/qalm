@@ -32,7 +32,12 @@ import QalmCore
     var primaryScreenHeight: CGFloat = 956
     var windows: [IslandWindowInfo] = []
     var frontmostPID: Int32? = 77
+    var menuBarAutoHides = false
+    var screensHaveSeparateSpaces = true
+    /// What Accessibility says about the frontmost app's focused window (nil: not granted).
+    var focusedWindowFullScreen: Bool?
     var menuEdge: IslandMenuEdge?
+    var accessibilityTrusted = true
     private(set) var menuReads = 0
     private var handlers: [Int: @MainActor (IslandSystemEvent) -> Void] = [:]
     private var next = 0
@@ -44,6 +49,10 @@ import QalmCore
     func readMenuEdge(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuEdge?) -> Void) {
         menuReads += 1
         completion(menuEdge)
+    }
+
+    func readFocusedWindowFullScreen(pid: Int32, _ completion: @escaping @MainActor @Sendable (Bool?) -> Void) {
+        completion(focusedWindowFullScreen)
     }
 
     func observe(_ handler: @escaping @MainActor (IslandSystemEvent) -> Void) -> ObservationToken {
@@ -112,7 +121,29 @@ import QalmCore
 
 @MainActor final class RecordingNotifier: IslandNotifying {
     private(set) var sent: [(title: String, body: String)] = []
-    func notify(title: String, body: String) { sent.append((title, body)) }
+    /// What macOS would say now. `isAuthorized = false` plays "the user turned them off".
+    var state: IslandNotificationAccess = .allowed
+    /// The answer to the permission prompt, and how often it was shown.
+    var grantsOnRequest = true
+    private(set) var requests = 0
+    var isAuthorized: Bool {
+        get { state == .allowed }
+        set { state = newValue ? .allowed : .denied }
+    }
+    func access() async -> IslandNotificationAccess { state }
+    func requestAccess() async -> Bool {
+        requests += 1
+        state = grantsOnRequest ? .allowed : .denied
+        return grantsOnRequest
+    }
+    func deliver(title: String, body: String) async -> Bool {
+        guard isAuthorized else { return false }
+        sent.append((title, body))
+        return true
+    }
+    func notify(title: String, body: String) {
+        if isAuthorized { sent.append((title, body)) }
+    }
 }
 
 /// Everything an Island test needs: a fake context, clock, scheduler, system, windows and notifier.
@@ -122,6 +153,9 @@ import QalmCore
     let system = FakeIslandSystem()
     let surfaces = FakeSurfaceFactory()
     let notifier = RecordingNotifier()
+    /// The live waveform meter's Core Audio seam and its 30 Hz tick: never real in tests.
+    let tapBackend = FakeTapBackend()
+    let ticker = FakeTicker()
     let activities: ActivityCenter
     let verbs = VerbRegistry()
     let base: ReadoutContextHarness
@@ -138,8 +172,11 @@ import QalmCore
 
     var islandDependencies: IslandController.Dependencies {
         let scheduler = self.scheduler
+        let backend = tapBackend, ticker = self.ticker
         return IslandController.Dependencies(scheduler: scheduler, clock: { t0.addingTimeInterval(scheduler.now) },
-                                             notifier: notifier, system: system, surfaces: surfaces)
+                                             notifier: notifier, system: system, surfaces: surfaces,
+                                             makeMeter: { AudioLevelMeter(settings: $0, backend: backend,
+                                                                          ticker: { ticker.make($0, $1) }) })
     }
 
     func makeController() -> IslandController {

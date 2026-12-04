@@ -150,7 +150,10 @@ public enum RecentColors {
     func pick(format: ColorFormat = .hex, completion: @escaping @MainActor (String?) -> Void = { _ in }) {
         sampler.pick { [weak self] color in
             guard let self, let color else { completion(nil); return }
-            completion(self.accept(RGBColor(color), format: format))
+            let text = self.accept(RGBColor(color), format: format)
+            CaptureReport.post(self.context, id: "capture.color", title: "Colour copied", message: text,
+                               symbol: "eyedropper", readout: text)
+            completion(text)
         }
     }
 

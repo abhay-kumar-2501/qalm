@@ -87,6 +87,20 @@ import QalmCore
         for source in sources.values { source.catalogChanged() }
     }
 
+    #if QALM_ISLAND_DEMO
+    /// On-device check only (see `IslandController.installDemoHook`).
+    func demo(_ command: String) {
+        let parts = command.split(separator: " ").map(String.init)
+        switch parts.first {
+        case "plug": (sources[.power] as? IslandPowerSource)?.demo(external: true)
+        case "unplug": (sources[.power] as? IslandPowerSource)?.demo(external: false)
+        case "play": (sources[.nowPlaying] as? IslandMediaSource)?.demo(playing: parts.count > 1 ? [parts[1]] : [])
+        case "stop": (sources[.nowPlaying] as? IslandMediaSource)?.demo(playing: [])
+        default: break
+        }
+    }
+    #endif
+
     func stop() {
         for source in sources.values { source.uninstall() }
         sources.removeAll()
@@ -97,7 +111,10 @@ import QalmCore
     var subscriptionCount: Int { sources.values.reduce(0) { $0 + $1.subscriptionCount } }
     var installedKinds: Set<ActivityKind> { Set(sources.keys) }
     /// One-shots the sources hold (the media debounce, only while an app has just started playing).
-    var pendingOneShots: Int { (sources[.nowPlaying] as? IslandMediaSource)?.pendingOneShots ?? 0 }
+    var pendingOneShots: Int {
+        ((sources[.nowPlaying] as? IslandMediaSource)?.pendingOneShots ?? 0)
+            + ((sources[.power] as? IslandPowerSource)?.pendingOneShots ?? 0)
+    }
 }
 
 /// One source: subscribes, remembers the last values, posts and ends activities.
@@ -217,7 +234,14 @@ import QalmCore
 
 // MARK: - Power
 
-/// `power.plug` (transient 4 s), `power.charging` (ongoing) and `power.critical` (urgent 8 s).
+/// `power.plug` (transient 2.5 s, after a 0.3 s debounce), `power.charging` (ongoing) and
+/// `power.critical` (urgent 8 s).
+///
+/// The plug transient announces a settled change only: each change re-arms one 0.3 s one-shot,
+/// and when it fires the state then is compared with the last one announced (seeded from the
+/// state at install). A fast plug-unplug that ends where it started shows nothing; one that ends
+/// elsewhere shows once, for where it ended. The same value delivered again (wake, unlock, a
+/// catalogue rebuild) is never a change, so nothing replays.
 @MainActor final class IslandPowerSource: IslandActivitySource {
     static let source: MetricID = "power.source"
     static let charging: MetricID = "battery.isCharging"
@@ -236,12 +260,29 @@ import QalmCore
           Self.timeRemaining, Self.systemLoad])
     }
 
+    /// The external-power state last announced (or seen at install); nil while unknown.
+    private(set) var settledExternal: Bool?
+    private var plugToken: ObservationToken?
+
+    /// The plug debounce, while a change waits to settle.
+    var pendingOneShots: Int { plugToken == nil ? 0 : 1 }
+
+    /// A connect transient (as opposed to a disconnect one), from the activity this source posts.
+    nonisolated static func isConnect(_ activity: Activity) -> Bool { activity.glyph.symbol == "bolt.fill" }
+
     override func start() {
+        settledExternal = knownExternal
         updateCharging()
     }
 
     override func resync() {
+        if settledExternal == nil, plugToken == nil { settledExternal = knownExternal }
         updateCharging()
+    }
+
+    override func willUninstall() {
+        plugToken = nil
+        settledExternal = nil
     }
 
     override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
@@ -249,13 +290,58 @@ import QalmCore
         // (which also flips at full charge, so it is only the fallback).
         let usesSource = env.hub.descriptor(Self.source) != nil || previous[Self.source] != nil || batch[Self.source] != nil
         let plugChanged = usesSource ? changed(Self.source, batch, previous) : changed(Self.charging, batch, previous)
-        if plugChanged { postPlug() }
+        if plugChanged {
+            if settledExternal == nil {
+                // Known only from this batch's previous value: the state before the change.
+                settledExternal = usesSource ? SensorValues.isExternalPower(previous[Self.source])
+                    : SensorValues.flag(previous[Self.charging])
+            }
+            armPlug()
+        } else if settledExternal == nil, plugToken == nil {
+            settledExternal = knownExternal
+        }
         checkCritical(batch, previous)
         updateCharging()
     }
 
     private var onExternalPower: Bool {
-        SensorValues.isExternalPower(value(Self.source)) ?? (SensorValues.flag(value(Self.charging)) ?? false)
+        #if QALM_ISLAND_DEMO
+        if let demoExternal { return demoExternal }
+        #endif
+        return SensorValues.isExternalPower(value(Self.source)) ?? (SensorValues.flag(value(Self.charging)) ?? false)
+    }
+
+    #if QALM_ISLAND_DEMO
+    private var demoExternal: Bool?
+    func demo(external: Bool) {
+        demoExternal = external
+        armPlug()
+    }
+    #endif
+
+    /// External power as known now, nil before any reading.
+    private var knownExternal: Bool? {
+        SensorValues.isExternalPower(value(Self.source)) ?? SensorValues.flag(value(Self.charging))
+    }
+
+    /// Re-arms the debounce (trailing: the last change starts the wait). Without a scheduler the
+    /// change is announced at once.
+    private func armPlug() {
+        guard let scheduler = env.scheduler else {
+            plugSettled()
+            return
+        }
+        plugToken = scheduler.schedule(after: IslandConstants.plugDebounce) { [weak self] in self?.plugSettled() }
+    }
+
+    private func plugSettled() {
+        plugToken = nil
+        let now = onExternalPower
+        if now != settledExternal {                     // back where it was: nothing to announce
+            settledExternal = now
+            postPlug()
+        }
+        updateCharging()                                 // after the transient, so it sits under it
     }
 
     private func postPlug() {
@@ -294,6 +380,10 @@ import QalmCore
     private var lastChargingSignature: String?
 
     private func updateCharging() {
+        // While a plug change settles, charging stays as it was: the Island neither shows the
+        // charging wings a moment before the connect transient nor drops them before the
+        // disconnect one (no flicker); the change lands when the debounce fires.
+        guard plugToken == nil else { return }
         let charging = SensorValues.flag(value(Self.charging)) ?? false
         guard charging, let percent = percent(Self.percent), percent < 100 else {
             lastChargingSignature = nil
@@ -481,13 +571,18 @@ import QalmCore
     }
 
     private func sync(announceStart: Bool, batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
-        let micOn = SensorValues.flag(value(Self.mic)) ?? false
+        // qalm itself recording (the live waveform's tap) is never "the microphone in use": with
+        // qalm the only client the flag is not news, and qalm is never listed.
+        let clients = SensorValues.inputClients(value(Self.clients))
+        let others = clients.filter { $0 != env.ownBundleID && IslandMediaSource.owningApp($0) != env.ownBundleID }
+        let onlyQalm = !clients.isEmpty && others.isEmpty
+        let micOn = (SensorValues.flag(value(Self.mic)) ?? false) && !onlyQalm
         let camOn = SensorValues.flag(value(Self.camera)) ?? false
         // A start counts only against a known earlier "off" (the first reading is the current state).
         let micStarted = announceStart && micOn && SensorValues.flag(previous[Self.mic]) == false && batch[Self.mic] != nil
         let camStarted = announceStart && camOn && SensorValues.flag(previous[Self.camera]) == false && batch[Self.camera] != nil
         if micOn {
-            let apps = SensorValues.inputClients(value(Self.clients)).map(env.appName)
+            let apps = others.map(env.appName)
             let rows: [(label: String, value: String)] = apps.isEmpty ? [] : [("Apps", apps.joined(separator: ", "))]
             var actions: [ActivityAction] = []
             if env.verbs.verb(Self.muteVerb) != nil {

@@ -38,6 +38,9 @@ import SwiftUI
     /// With sensors off the catalogue is empty and there is nothing to pick.
     var sensorsOff: Bool { catalog.isEmpty }
 
+    /// The field list and options apply only while the readout is on (V9): dimmed otherwise.
+    var optionsEnabled: Bool { enabled }
+
     /// The list shown: the stored fields, or the defaults while none are stored.
     var fields: [ReadoutPin] {
         ReadoutDefaults.effectiveFields(stored: stored, available: Set(catalog.map(\.id)))
@@ -80,88 +83,85 @@ import SwiftUI
     }
 }
 
-/// The readout controls: on/off, the ordered field list with formats, Compact and colour by state.
+/// Text of the readout controls, in one place so it can be checked (American English).
+enum ReadoutSettingsCopy {
+    static let header = "Menu bar readout"
+    static let showToggle = "Show the readout in the menu bar"
+    static let compactToggle = "Compact"
+    static let colorToggle = "Color by state"
+    /// What the two options do, under the section (not in parentheses in the toggles).
+    static let footer = "Compact leaves out the space before each unit. Color by state shows a caution value in orange and a warning value in red."
+    static let sensorsOff = "Sensors are off. Turn them on in the Sensors pane to choose readout fields."
+}
+
+/// The readout controls: on/off, the ordered field list with formats, Compact and color by state.
+/// The rows of a native Settings section (the caller supplies the section and its header): plain
+/// `Toggle`, `Picker`, `Button` and `LabeledContent`, no custom chrome.
 struct ReadoutSettingsSection: View {
     @State private var model: ReadoutSettingsModel
-    @Environment(\.hudRendering) private var rendering
 
     init(context: AppContext) {
         _model = State(initialValue: ReadoutSettingsModel(context: context))
     }
 
     var body: some View {
-        let a11y = rendering.accessibility
-        VStack(alignment: .leading, spacing: 12) {
-            Text(HUDFormat.label("Menu bar readout"))
-                .font(HUDFont.label).tracking(HUDFont.labelTracking)
-                .foregroundStyle(HUDColor.secondaryText(a11y))
-                .accessibilityAddTraits(.isHeader)
-
-            Toggle("Show the readout in the menu bar", isOn: Binding(get: { model.enabled }, set: { model.setEnabled($0) }))
-                .toggleStyle(HUDToggleStyle())
+        // Rows only: Settings > Island already puts them in its "Menu bar readout" section, so a
+        // Section here would draw that header twice.
+        Group {
+            Toggle(ReadoutSettingsCopy.showToggle, isOn: Binding(get: { model.enabled }, set: { model.setEnabled($0) }))
 
             if model.sensorsOff {
-                Text("Sensors are off. Turn them on in the Sensors pane to choose readout fields.")
-                    .font(HUDFont.prose)
-                    .foregroundStyle(HUDColor.secondaryText(a11y))
+                Text(ReadoutSettingsCopy.sensorsOff)
+                    .foregroundStyle(.secondary)
             } else {
-                fieldList
-                HStack(spacing: 8) {
-                    addMenu
-                    if !model.usesDefaults {
-                        Button("Reset to defaults") { model.resetToDefaults() }
-                            .buttonStyle(HUDButtonStyle(.secondary))
+                // Everything under the switch applies only while the readout is on (V9).
+                Group {
+                    fieldList
+                    LabeledContent("\(model.fields.count) of \(ReadoutDefaults.maxFields) fields") {
+                        HStack(spacing: 8) {
+                            addMenu
+                            if !model.usesDefaults {
+                                Button("Reset to Defaults") { model.resetToDefaults() }
+                            }
+                        }
                     }
-                    Spacer()
-                    Text("\(model.fields.count) of \(ReadoutDefaults.maxFields)")
-                        .font(HUDFont.micro)
-                        .foregroundStyle(HUDColor.secondaryText(a11y))
+                    Toggle(ReadoutSettingsCopy.compactToggle, isOn: Binding(get: { model.compact }, set: { model.setCompact($0) }))
+                    Toggle(ReadoutSettingsCopy.colorToggle,
+                           isOn: Binding(get: { model.colorByState }, set: { model.setColorByState($0) }))
                 }
-                Toggle("Compact (no space before the unit)", isOn: Binding(get: { model.compact }, set: { model.setCompact($0) }))
-                    .toggleStyle(HUDToggleStyle())
-                Toggle("Colour by state (amber and red at caution and warning)",
-                       isOn: Binding(get: { model.colorByState }, set: { model.setColorByState($0) }))
-                    .toggleStyle(HUDToggleStyle())
+                .disabled(!model.optionsEnabled)
             }
         }
-        .padding(HUDMetrics.cardPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var fieldList: some View {
-        let a11y = rendering.accessibility
+    @ViewBuilder private var fieldList: some View {
         let fields = model.fields
-        return VStack(spacing: 4) {
-            ForEach(Array(fields.enumerated()), id: \.offset) { index, field in
+        ForEach(Array(fields.enumerated()), id: \.offset) { index, field in
+            LabeledContent(model.title(of: field.metric)) {
                 HStack(spacing: 8) {
-                    Text(model.title(of: field.metric))
-                        .font(HUDFont.body)
-                        .foregroundStyle(HUDColor.textPrimary)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
                     Picker("Format", selection: Binding(get: { field.format }, set: { model.setFormat($0, at: index) })) {
                         ForEach(ReadoutPin.Format.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
                     .labelsHidden()
-                    .pickerStyle(.menu)
                     .fixedSize()
                     .accessibilityLabel("Format of \(model.title(of: field.metric))")
-                    iconButton("chevron.up", label: "Move up", enabled: index > 0) { model.move(at: index, by: -1) }
-                    iconButton("chevron.down", label: "Move down", enabled: index < fields.count - 1) { model.move(at: index, by: 1) }
-                    iconButton("xmark", label: "Remove", enabled: fields.count > 1) { model.remove(at: index) }
+                    Button { model.move(at: index, by: -1) } label: { Image(systemName: "chevron.up") }
+                        .disabled(index == 0)
+                        .accessibilityLabel("Move up")
+                    Button { model.move(at: index, by: 1) } label: { Image(systemName: "chevron.down") }
+                        .disabled(index >= fields.count - 1)
+                        .accessibilityLabel("Move down")
+                    Button { model.remove(at: index) } label: { Image(systemName: "xmark") }
+                        .disabled(fields.count <= 1)
+                        .accessibilityLabel("Remove")
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(HUDColor.raised, in: RoundedRectangle(cornerRadius: HUDMetrics.radiusCard, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: HUDMetrics.radiusCard, style: .continuous)
-                    .strokeBorder(HUDColor.divider(a11y), lineWidth: HUDMetrics.hairline))
+                .buttonStyle(.borderless)
             }
         }
-        .animation(HUDMotion.resolved(.snap, for: a11y), value: fields)
     }
 
     private var addMenu: some View {
-        Menu("Add field") {
+        Menu("Add Field") {
             ForEach(model.addable, id: \.category) { group in
                 Menu(group.category.title) {
                     ForEach(group.metrics) { descriptor in
@@ -170,21 +170,7 @@ struct ReadoutSettingsSection: View {
                 }
             }
         }
-        .menuStyle(.button)
         .fixedSize()
         .disabled(!model.canAdd || model.addable.isEmpty)
-    }
-
-    private func iconButton(_ symbol: String, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(HUDFont.micro)
-                .frame(width: 18, height: 18)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(enabled ? HUDColor.textPrimary : HUDColor.textTertiary)
-        .disabled(!enabled)
-        .accessibilityLabel(label)
     }
 }

@@ -11,6 +11,8 @@ public enum HUDFormat {
     public static let thinSpace = "\u{2009}"
     /// U+2007 FIGURE SPACE, as wide as a digit; used for padding.
     public static let figureSpace = "\u{2007}"
+    /// The most figure spaces padding adds: one digit's worth. More makes uneven gaps.
+    public static let maxPadding = 1
 
     /// Units that take SI prefixes (decimal: k = 1000).
     static func prefixable(_ unit: MetricUnit) -> Bool {
@@ -25,7 +27,8 @@ public enum HUDFormat {
     ///   - fractionDigits: digits after the point. Where an SI prefix applies (k and up), the
     ///     mantissa instead gets 2, 1 or 0 digits below 10, 100 and 1000: at most 4 digits.
     ///   - signed: always show the sign (signed quantities such as battery power).
-    ///   - width: pad the number (not the unit) on the left with figure spaces to this many characters.
+    ///   - width: pad the number (not the unit) on the left with figure spaces toward this many
+    ///     characters, by at most `maxPadding` spaces.
     public static func value(_ value: Double, unit: MetricUnit, fractionDigits: Int = 0,
                              signed: Bool = false, width: Int? = nil) -> String {
         guard value.isFinite else { return join("--", unit.symbol) }
@@ -46,7 +49,7 @@ public enum HUDFormat {
         }
         if signed, !number.hasPrefix("-"), !isZero(number) { number = "+" + number }
         if let width, number.count < width {
-            number = String(repeating: figureSpace, count: width - number.count) + number
+            number = String(repeating: figureSpace, count: min(width - number.count, maxPadding)) + number
         }
         return join(number, symbol)
     }

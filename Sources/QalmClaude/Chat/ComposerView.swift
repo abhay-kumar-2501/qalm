@@ -1,14 +1,15 @@
 import QalmCore
 import SwiftUI
 
-/// "The reply was cut off." + Continue, or the error + Retry (spec 3.5).
+/// "The reply was cut off." + Continue, the error + Retry (spec 3.5), or "This chat is too
+/// long" + New chat.
 struct PendingBar: View {
     let model: ChatModel
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: model.pending == .retry ? "exclamationmark.triangle" : "scissors")
-                .foregroundStyle(model.pending == .retry ? Color.orange : Color.secondary)
+            Image(systemName: model.pending == .continueCutOff ? "scissors" : "exclamationmark.triangle")
+                .foregroundStyle(model.pending == .continueCutOff ? Color.secondary : Color.orange)
                 .accessibilityHidden(true)
             Text(ChatPanelText.pendingMessage(model))
                 .font(.callout)
@@ -16,6 +17,8 @@ struct PendingBar: View {
             Spacer(minLength: 8)
             if model.pending == .continueCutOff {
                 Button("Continue") { model.continueResponse() }.buttonStyle(.bordered)
+            } else if model.pending == .startNewChat {
+                Button("New chat") { model.newChat() }.buttonStyle(.bordered)
             } else {
                 Button("Retry") { model.retry() }.buttonStyle(.bordered)
             }
@@ -29,6 +32,8 @@ struct PendingBar: View {
 struct ComposerView: View {
     @Bindable var model: ChatModel
     @FocusState private var focused: Bool
+    /// The caret or selection in the field, so ⇧↩ inserts the newline where the caret is.
+    @State private var selection: TextSelection?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -37,7 +42,7 @@ struct ComposerView: View {
                 if model.includeScreenshot || model.showsSelectionChip { chips }
                 HStack(alignment: .bottom, spacing: 8) {
                     plusMenu
-                    TextField("Message Claude", text: $model.input, axis: .vertical)
+                    TextField("Message Claude", text: $model.input, selection: $selection, axis: .vertical)
                         .textFieldStyle(.plain)
                         .font(.body)
                         .lineLimit(1...8)
@@ -48,7 +53,9 @@ struct ComposerView: View {
                         .onKeyPress(.return, phases: .down) { press in
                             // ⇧↩ and ⌥↩ insert a newline; plain ↩ sends (onSubmit).
                             guard press.modifiers.contains(.shift) || press.modifiers.contains(.option) else { return .ignored }
-                            model.input += "\n"
+                            let edit = ComposerEditing.insertingNewline(into: model.input, at: selection)
+                            model.input = edit.text
+                            selection = edit.selection
                             return .handled
                         }
                         .padding(.vertical, 5)
@@ -152,5 +159,24 @@ struct ComposerView: View {
         .foregroundStyle(.tertiary)
         .lineLimit(1)
         .padding(.horizontal, 6)
+    }
+}
+
+/// Composer text edits, kept out of the view so tests can check them.
+enum ComposerEditing {
+    /// Replaces the selection (or inserts at the caret) with a newline and puts the caret after
+    /// it. With no known caret the newline goes at the end.
+    static func insertingNewline(into text: String, at selection: TextSelection?) -> (text: String, selection: TextSelection) {
+        var range = text.endIndex..<text.endIndex
+        if let selection, case .selection(let selected) = selection.indices,
+           selected.lowerBound >= text.startIndex, selected.upperBound <= text.endIndex,
+           text.indices.contains(selected.lowerBound) || selected.lowerBound == text.endIndex {
+            range = selected
+        }
+        let offset = text.distance(from: text.startIndex, to: range.lowerBound)
+        var result = text
+        result.replaceSubrange(range, with: "\n")
+        let caret = result.index(result.startIndex, offsetBy: offset + 1)
+        return (result, TextSelection(insertionPoint: caret))
     }
 }

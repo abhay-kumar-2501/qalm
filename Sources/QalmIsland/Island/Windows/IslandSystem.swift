@@ -31,9 +31,20 @@ struct IslandMenuEdge: Sendable, Equatable {
     /// On-screen windows (`CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)`).
     func windowList() -> [IslandWindowInfo]
     var frontmostPID: Int32? { get }
+    /// The user set the menu bar to hide automatically (`MenuBarPresence.userAutoHidesMenuBar`).
+    var menuBarAutoHides: Bool { get }
+    /// "Displays have separate Spaces" (`NSScreen.screensHaveSeparateSpaces`): off, only the
+    /// primary display has a menu bar.
+    var screensHaveSeparateSpaces: Bool { get }
+    /// Reads `AXFullScreen` of the app's focused window off the main thread with a 150 ms
+    /// timeout; nil without Accessibility or on failure.
+    func readFocusedWindowFullScreen(pid: Int32, _ completion: @escaping @MainActor @Sendable (Bool?) -> Void)
     /// Reads the frontmost app's menu bar off the main thread with a 150 ms timeout; nil without
     /// Accessibility or on failure.
     func readMenuEdge(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuEdge?) -> Void)
+    /// qalm may read other apps' menus (Accessibility): without it the Island cannot see where
+    /// an app's menus end, so a wing may cover a menu title.
+    var accessibilityTrusted: Bool { get }
     /// Starts the notification observers; the token removes them.
     func observe(_ handler: @escaping @MainActor (IslandSystemEvent) -> Void) -> ObservationToken
     /// Notification observers installed now (Diagnostics).
@@ -75,6 +86,40 @@ struct IslandMenuEdge: Sendable, Equatable {
     }
 
     var frontmostPID: Int32? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+
+    var menuBarAutoHides: Bool { MenuBarPresence.userAutoHidesMenuBar() }
+
+    var screensHaveSeparateSpaces: Bool { NSScreen.screensHaveSeparateSpaces }
+
+    func readFocusedWindowFullScreen(pid: Int32, _ completion: @escaping @MainActor @Sendable (Bool?) -> Void) {
+        guard AXIsProcessTrusted() else {
+            completion(nil)
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let fullScreen = Self.focusedWindowFullScreen(pid: pid)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { completion(fullScreen) }
+            }
+        }
+    }
+
+    /// Runs off the main thread. Reads the focused window, then its `AXFullScreen`.
+    nonisolated static func focusedWindowFullScreen(pid: Int32) -> Bool? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, IslandConstants.accessibilityTimeout)
+        var windowRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &windowRef) == .success,
+              let windowRef, CFGetTypeID(windowRef) == AXUIElementGetTypeID() else { return nil }
+        let window = windowRef as! AXUIElement   // checked by type ID above
+        AXUIElementSetMessagingTimeout(window, IslandConstants.accessibilityTimeout)
+        var valueRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &valueRef) == .success,
+              let number = valueRef as? NSNumber else { return nil }
+        return number.boolValue
+    }
+
+    var accessibilityTrusted: Bool { AXIsProcessTrusted() }
 
     func readMenuEdge(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuEdge?) -> Void) {
         guard AXIsProcessTrusted() else {

@@ -4,10 +4,12 @@ import QalmCore
 /// Pointer handling of one Island (spec 6.2), with no global monitor: it hears only the
 /// tracking area of its own panel (the visible shape; exactly the notch while closed) and clicks on it.
 ///
-/// - Hover: 100 ms of intent inside the Island opens it (when `island.expandOn` is `hover`).
-/// - Collapse: 400 ms after the pointer has left it.
+/// - Hover: 250 ms of intent inside the Island opens it (when `island.expandOn` is `hover`), so a
+///   pointer passing over the wings on its way to a menu does not open it.
+/// - Collapse: 350 ms after the pointer has left it.
 /// - A click pins it open; a pinned Island closes on a second click, when the frontmost app
-///   changes, or after 20 s without the pointer inside.
+///   changes (the next click in another app), on a Space change, or 3 s after the pointer left.
+/// - Running an action in it closes it.
 /// - A notice may open it by itself; it closes again when the notice's transient ends, unless the
 ///   pointer went in.
 ///
@@ -80,6 +82,16 @@ import QalmCore
     /// `NSWorkspace.didActivateApplicationNotification`.
     func appActivated() {
         if isPinned { collapse() }
+    }
+
+    /// `NSWorkspace.activeSpaceDidChangeNotification`: whatever opened it, the Island closes.
+    func spaceChanged() {
+        collapse()
+    }
+
+    /// An action in the expanded Island ran: close it (B9).
+    func actionRan() {
+        collapse()
     }
 
     /// A notice opened the tray by itself.
