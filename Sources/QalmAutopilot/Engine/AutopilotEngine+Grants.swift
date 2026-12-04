@@ -152,7 +152,7 @@ extension AutopilotEngine {
             case .overLimit(let why):
                 r.log.write("rate_limit", ["kind": "outward", "reason": .string(why)])
                 let request = AutopilotPendingRequest(reason: .confirmation, prompt: "\(describe)? \(why)",
-                                                      details: ["Rate limits are in Settings > Autopilot > Autonomy. No grant skips them."],
+                                                      details: ["Rate limits are in Settings > Background tasks > Autonomy. No grant skips them."],
                                                       choices: ["Allow", "Decline"], tainted: r.taint.isTainted)
                 let answer = await waitForUser(r, request, state: .awaitingUser(.confirmation))
                 if r.stopped { return false }

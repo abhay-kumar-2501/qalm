@@ -127,7 +127,7 @@ public enum AXClassifier {
            ["send", "sending", "senden", "absenden", "envoyer", "enviar", "reply", "reply all", "forward"].contains(word)
             || isSendIdentifier(target.identifier) {
             return AXClassification(effect: .blocked, reason: "the \(word) control of a mail or message app",
-                                    refusal: "Autopilot never sends. The draft is left open for you to send.",
+                                    refusal: "A background task never sends. The draft is left open for you to send.",
                                     matchedRule: true)
         }
         if let word = blocked {

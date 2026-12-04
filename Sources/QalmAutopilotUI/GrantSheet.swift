@@ -198,7 +198,7 @@ struct GrantForm: Equatable {
 
     /// What is wrong with the form, in words; nil when it can be saved.
     var problem: String? {
-        guard actionClass.isGrantable else { return "\(actionClass.title) can never be granted. Autopilot always asks." }
+        guard actionClass.isGrantable else { return "\(actionClass.title) can never be granted. A background task always asks." }
         guard allowedTargetKinds.contains(targetKind) else { return "Choose where this applies." }
         if trimmedTarget.isEmpty { return "Enter \(Self.kindTitle(targetKind).lowercased()) this applies to." }
         if target() == nil { return "Enter both the server and the tool." }
@@ -326,7 +326,7 @@ struct GrantSheet: View {
                 } header: {
                     Text("This grant")
                 } footer: {
-                    Text("Autopilot will do this without asking, only for what matches. You can revoke it any time in Settings > Autopilot.")
+                    Text("A background task will do this without asking, only for what matches. You can revoke it any time in Settings > Background tasks.")
                 }
             }
             .formStyle(.grouped)

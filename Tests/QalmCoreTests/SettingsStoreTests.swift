@@ -20,6 +20,22 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: fileURL.path))
     }
 
+    @Test func backgroundTasksAndAutomationsStartOffAndASavedValueWins() {
+        let store = SettingsStore(fileURL: fileURL)
+        for id in FeatureID.allCases {
+            let expected = id != .autopilot && id != .automations
+            #expect(store.get(.featureEnabled(id)) == expected, "\(id)")
+        }
+        store.set(.featureEnabled(.autopilot), true)
+        store.set(.featureEnabled(.launcher), false)
+        #expect(store.get(.featureEnabled(.autopilot)) == true)
+        #expect(store.get(.featureEnabled(.launcher)) == false)
+        store.flush()
+        let reloaded = SettingsStore(fileURL: fileURL)
+        #expect(reloaded.get(.featureEnabled(.autopilot)) == true)
+        #expect(reloaded.get(.featureEnabled(.automations)) == false)
+    }
+
     @Test func roundTripsManyTypesThroughDisk() throws {
         let intKey = SettingKey("clipboard.maxItems", default: 500)
         let boolKey = SettingKey("claude.copyFallback", default: false)

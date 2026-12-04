@@ -109,7 +109,7 @@ struct PathGuard {
         return scope.allows(url) ? url : nil
     }
 
-    static let outside = "the path is outside the folders Autopilot may use (Settings > Autopilot > Folders), or hidden"
+    static let outside = "the path is outside the folders a background task may use (Settings > Background tasks > Folders), or hidden"
 }
 
 enum DateParsing {

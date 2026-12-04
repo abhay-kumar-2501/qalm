@@ -161,7 +161,7 @@ private struct RequestHost: View {
     let taskID: TaskID
 
     var body: some View {
-        NativePanel(title: "Autopilot", badge: PanelBadge("Needs you", state: .caution),
+        NativePanel(title: "Background tasks", badge: PanelBadge("Needs you", state: .caution),
                     footer: PanelFooter(context: "The task waits for you")) {
             ScrollView {
                 if let task = model.tasks.first(where: { $0.id == taskID }), let request = task.pending {
@@ -179,7 +179,7 @@ private struct FirstRunView: View {
     let onCancel: () -> Void
 
     var body: some View {
-        NativePanel(title: "Autopilot", badge: PanelBadge("First run", state: .normal),
+        NativePanel(title: "Background tasks", badge: PanelBadge("First run", state: .normal),
                     footer: PanelFooter(context: "You can change this in Settings")) {
             VStack(alignment: .leading, spacing: NativeMetrics.padding) {
                 Text(AutopilotDisclosure.title).font(.headline)

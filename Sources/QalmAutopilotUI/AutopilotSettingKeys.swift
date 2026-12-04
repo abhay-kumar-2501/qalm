@@ -16,7 +16,7 @@ public enum AutopilotDisclosure {
     public static let paragraphs = [
         "While a task runs, qalm sends the Anthropic API your instruction, the plan, what each tool was asked to do and what it found (file names, text excerpts, window contents) and, for tasks that need to see a window, screenshots of that window.",
         "Nothing else leaves your Mac. Logs stay on your Mac for 30 days.",
-        "Autopilot asks before anything it cannot undo, never sends email or messages (it prepares drafts), and never touches passwords, payments or System Settings.",
+        "A background task asks before anything it cannot undo, never sends email or messages (it prepares drafts), and never touches passwords, payments or System Settings.",
     ]
     public static var text: String { paragraphs.joined(separator: "\n\n") }
 }

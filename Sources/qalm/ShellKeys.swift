@@ -22,7 +22,7 @@ extension FeatureID {
         case .capture: "Snippets & Screen Text"
         case .control: "System Commands"
         case .time: "Timers"
-        case .autopilot: "Autopilot"
+        case .autopilot: "Background tasks"
         case .automations: "Automations"
         case .sensors: "Sensors"
         }

@@ -54,7 +54,7 @@ public enum Thumbnailer {
 /// The step log as Markdown, for `⌘E` (10A.2).
 public enum TaskLogExporter {
     public static func markdown(snapshot: AutopilotTaskSnapshot, entries: [AutopilotStepLogEntry]) -> String {
-        var out = "# Autopilot task\n\n"
+        var out = "# Background task\n\n"
         out += "- Instruction: \(snapshot.instruction)\n"
         out += "- State: \(AutopilotText.stateTitle(snapshot.state))\n"
         out += "- Rounds: \(snapshot.toolRounds), cost: \(AutopilotText.cost(snapshot.costUSD)), tokens: \(snapshot.usage.inputTokens) in / \(snapshot.usage.outputTokens) out\n"

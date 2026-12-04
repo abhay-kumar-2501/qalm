@@ -37,7 +37,7 @@ struct AppsOpenTool: AutopilotTool {
     func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput {
         guard let app = ToolArgs(input).string("app") else { return ToolResult.fail("INVALID_INPUT", "app is required") }
         guard !DeniedApps.isDenied(app) else {
-            return ToolResult.fail("DENIED", "\(app) is on the deny list: Autopilot never opens it")
+            return ToolResult.fail("DENIED", "\(app) is on the deny list: a background task never opens it")
         }
         do {
             let opened = try await workspace.openApp(named: app)
@@ -174,12 +174,12 @@ struct DocumentsOpenTool: AutopilotTool {
         guard FileManager.default.fileExists(atPath: url.path) else { return ToolResult.fail("NOT_FOUND", "\(ToolText.shortPath(url)) does not exist") }
         if let app = args.string("app"), DeniedApps.isDenied(app) { return ToolResult.fail("DENIED", "\(app) is on the deny list") }
         // H1: Autopilot never opens a file that can run code, nor any file with an app that runs it.
-        let handOff = "Autopilot never opens this kind of file; open it yourself if you trust it."
+        let handOff = "A background task never opens this kind of file; open it yourself if you trust it."
         if let app = args.string("app"), isRunner(app) {
             return ToolResult.fail("HANDOFF", "\(app) runs the files it opens. \(handOff)")
         }
         if isRiskyInBrowser(url.path, app: args.string("app")) {
-            return ToolResult.fail("HANDOFF", "Autopilot opens only PDFs, pictures and plain text in a browser. \(handOff)")
+            return ToolResult.fail("HANDOFF", "A background task opens only PDFs, pictures and plain text in a browser. \(handOff)")
         }
         switch OpenFileClassifier.classify(fileURL: url) {
         case .document: break

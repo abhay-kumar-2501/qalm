@@ -32,7 +32,7 @@ extension AutopilotEngine {
         case .confirm(let why): return "would ask you first: \(why)"
         case .outOfScope(let why): return "would ask you first, outside the plan: \(why)"
         case .handover(let why): return "would need you: \(why)"
-        case .askAccess(let app): return "would ask what Autopilot may do in \(appName(app))"
+        case .askAccess(let app): return "would ask what a background task may do in \(appName(app))"
         case .refuse(let why): return "would be refused: \(why)"
         }
     }
@@ -166,7 +166,7 @@ extension AutopilotEngine {
         let prompt = engineText ?? kind.prompt(target: target)
         r.log.write("handoff", ["kind": .string(kind.rawValue), "target": target.map { .string($0) } ?? .null,
                                 "reason": reason.map { .string(AuditLog.truncated($0, limit: 300)) } ?? .null])
-        env.notices.show(Notice(id: "autopilot.needsYou.\(r.id.rawValue)", title: "Autopilot needs you",
+        env.notices.show(Notice(id: "autopilot.needsYou.\(r.id.rawValue)", title: "A background task needs you",
                                 message: prompt, symbol: "hand.raised", urgency: .urgent))
         if r.submission.entry == .job {
             finalize(r, .partial, summary: "Parked at a step that needs you: \(prompt)")
