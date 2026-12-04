@@ -8,9 +8,11 @@ import QalmCore
 /// rather than noise or auto-brightness drifting with the room. Pure, so it is unit-tested.
 ///
 /// - The first sample is the current state, never a change (no echo at launch).
-/// - A burst starts when the slider moves by at least `jump` between two samples (one key step is
-///   1/16 of the range, a fine ⌥⇧ step 1/64), or, without a slider, when the luminance moves by
-///   at least `relativeJump` of itself. Auto-brightness moves far slower than that.
+/// - A burst starts when the slider moves by at least `jump` within `window` seconds (one key step
+///   is 1/16 of the range, a fine ⌥⇧ step 1/64), or, without a slider, when the luminance moves by
+///   at least `relativeJump` of itself within it. The slider reports the animated level, so a key
+///   step arrives as a ramp spread over several 0.2 s samples (each below `jump`); measured
+///   auto-brightness drifts about 0.002 per sample (0.006 per window), far slower.
 /// - During a burst (until `burst` seconds after the last change) every change larger than the
 ///   noise floor is reported, so the readout follows the ramp to its final value.
 struct BrightnessChangeDetector: Sendable, Equatable {
@@ -19,9 +21,18 @@ struct BrightnessChangeDetector: Sendable, Equatable {
     static let sliderEpsilon = 0.002
     static let nitsEpsilon = 0.5
     static let burst: TimeInterval = 1.5
+    static let window: TimeInterval = 0.6
 
     private var lastNits: Double?
     private var lastSlider: Double?
+    /// Samples within the last `window` seconds: (time, nits, slider).
+    private var recent: [Recent] = []
+
+    private struct Recent: Sendable, Equatable {
+        let time: TimeInterval
+        let nits: Double
+        let slider: Double?
+    }
     private var burstUntil: TimeInterval = -.infinity
 
     /// True when the luminance moved past the noise floor since the last sample (worth reading the slider).
@@ -36,15 +47,20 @@ struct BrightnessChangeDetector: Sendable, Equatable {
         defer {
             lastNits = nits
             if let slider { lastSlider = slider }
+            recent.removeAll { time - $0.time > Self.window }
+            recent.append(Recent(time: time, nits: nits, slider: slider))
         }
         guard let previousNits = lastNits else { return false }   // the current state
         let nitsDelta = abs(nits - previousNits)
         let sliderDelta = slider.flatMap { new in lastSlider.map { abs(new - $0) } }
+        let window = recent.filter { time - $0.time <= Self.window }
         let jumped: Bool
-        if let sliderDelta {
-            jumped = sliderDelta >= Self.jump
+        if let slider, sliderDelta != nil {
+            let span = window.compactMap(\.slider).map { abs(slider - $0) }.max() ?? 0
+            jumped = span >= Self.jump
         } else {
-            jumped = nitsDelta >= max(Self.nitsEpsilon, Self.relativeJump * max(previousNits, 1))
+            let span = window.map { abs(nits - $0.nits) }.max() ?? nitsDelta
+            jumped = span >= max(Self.nitsEpsilon, Self.relativeJump * max(previousNits, 1))
         }
         if jumped {
             burstUntil = time + Self.burst
@@ -99,12 +115,24 @@ struct BrightnessWatchState: Sendable, Equatable {
         guard isActive else { return false }
         return detector.ingest(nits: nits, slider: slider, at: time)
     }
+
+    /// One watch tick. The slider (DisplayServices, about 50 µs) is read on every tick: the
+    /// brightness keys move it at once, while the framebuffer's commanded luminance may lag or be
+    /// missing, and gating the slider on the luminance moving hid every key press when it did not
+    /// move. Without the luminance the nits are estimated from the slider (flagged as such).
+    /// Returns the event `[nits, slider %, estimated 0/1]` to emit, or nil.
+    mutating func step(nits measured: Double?, slider: Double?, at time: TimeInterval) -> [Double]? {
+        guard isActive else { return nil }
+        guard let nits = measured ?? slider.map(DisplayFormat.estimatedNits) else { return nil }
+        guard detector.ingest(nits: nits, slider: slider, at: time) else { return nil }
+        return BrightnessEvent.vector(nits: nits, slider: slider, estimated: measured == nil)
+    }
 }
 
 /// `display.brightnessEvents`: a cheap change watch on the built-in display's brightness, for
 /// the Island's brightness readout. There is no verified change notification, so while (and only
 /// while) someone listens it reads the panel's commanded luminance (`IOMFBBrightnessLevel`, one
-/// IORegistry property, about 30 µs) five times a second (but not while the screens or system are asleep or the screen is locked), reads the slider only when that moved,
+/// IORegistry property, about 30 µs) five times a second (but not while the screens or system are asleep or the screen is locked), reads the slider (both cheap) on every tick,
 /// and emits `[nits, slider %]` only for a change `BrightnessChangeDetector` accepts. Nothing is
 /// sampled on a tier timer (`maxDemand` is `event`). Read-only: no setter is ever looked up.
 final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
@@ -164,20 +192,26 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         return Double(value)
     }
 
-    private func reading(nits: Double, slider: Double?, at date: Date) -> MetricReading {
-        MetricReading(id: "display.brightnessEvents", value: .vector(slider.map { [nits, $0 * 100] } ?? [nits]),
-                      date: date)
+    private func reading(_ vector: [Double], at date: Date) -> MetricReading {
+        MetricReading(id: "display.brightnessEvents", value: .vector(vector), date: date)
+    }
+
+    /// The current state as an event vector (measured nits, else the slider estimate).
+    private func current() -> [Double]? {
+        let slider = slider()
+        guard let nits = nits() ?? slider.map(DisplayFormat.estimatedNits) else { return nil }
+        return BrightnessEvent.vector(nits: nits, slider: slider, estimated: self.nits() == nil)
     }
 
     func discover() -> [MetricDescriptor] {
         lock.lock()
         defer { lock.unlock() }
         load()
-        guard display != nil, nits() != nil else { return [] }
+        guard display != nil, nits() != nil || slider() != nil else { return [] }
         return [.leaf("display.brightnessEvents", "Brightness changes", short: "BRTΔ", unit: .nits,
                       source: .undocumentedKey("IORegistry IOMobileFramebufferShim.IOMFBBrightnessLevel ÷ 65536, watched at 5 Hz while listened to"),
                       maxDemand: .event, range: 0...600, digits: 0,
-                      note: "[luminance, slider %], emitted when the brightness changes; read-only")]
+                      note: "[luminance, slider %, estimated], emitted when the brightness changes; read-only")]
     }
 
     /// The current state (a new subscriber's first value; never treated as a change).
@@ -185,8 +219,8 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         load()
-        guard let nits = nits() else { return [] }
-        return [reading(nits: nits, slider: slider(), at: Date())]
+        guard let vector = current() else { return [] }
+        return [reading(vector, at: Date())]
     }
 
     func startEvents(_ emit: @escaping @Sendable ([MetricReading]) -> Void) {
@@ -257,14 +291,8 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         guard let emit = emitter, state.isActive else { return }
         lock.lock()
         load()
-        guard let nits = nits() else {
-            lock.unlock()
-            return
-        }
-        // The slider costs an XPC round trip: read it only when the luminance moved.
-        let slider = state.nitsMoved(nits) ? self.slider() : nil
-        let report = state.ingest(nits: nits, slider: slider, at: ProcessInfo.processInfo.systemUptime)
-        let out = report ? reading(nits: nits, slider: slider ?? self.slider(), at: Date()) : nil
+        let out = state.step(nits: nits(), slider: slider(), at: ProcessInfo.processInfo.systemUptime)
+            .map { reading($0, at: Date()) }
         lock.unlock()
         if let out { emit([out]) }
     }
