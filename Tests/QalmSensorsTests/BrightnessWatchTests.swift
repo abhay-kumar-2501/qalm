@@ -35,10 +35,11 @@ import Testing
         }
     }
 
-    @Test func aFineStepCounts() {
+    @Test func aFineStepAloneIsNotReported() {
+        // Key-like steps only (review S2): a 1/64 move is indistinguishable from a fast room change.
         var detector = BrightnessChangeDetector()
         _ = detector.ingest(nits: 200, slider: 0.5, at: 0)
-        do { let reported = detector.ingest(nits: 205, slider: 0.5 + 1.0 / 64, at: 0.2); #expect(reported) }
+        do { let reported = detector.ingest(nits: 205, slider: 0.5 + 1.0 / 64, at: 0.2); #expect(!reported) }
     }
 
     @Test func withoutTheSliderARelativeJumpCounts() {
@@ -83,7 +84,7 @@ struct BrightnessWatchLiveTests {
         let reading = probe.sample().first
         #expect(reading?.id == "display.brightnessEvents")
         if let values = reading?.value.vector {
-            #expect((1...2).contains(values.count))
+            #expect((1...3).contains(values.count))
             #expect(values[0] >= 0 && values[0] <= 2000)
         }
         probe.startEvents { _ in }
@@ -140,5 +141,106 @@ struct BrightnessWatchLiveTests {
         state.apply(.systemWoke)
         _ = state.ingest(nits: 230, slider: 0.5625, at: 0.4)                           // baseline
         do { let r = state.ingest(nits: 233, slider: 0.5625, at: 0.6); #expect(!r) }   // no burst left
+    }
+
+    // MARK: step (the watch tick): the slider is read every tick, nits optional
+
+    @Test func aKeyStepIsReportedEvenWhenTheLuminancePropertyDoesNotMove() {
+        // The bug: the slider was read only after the framebuffer luminance moved, so a key press
+        // the luminance did not (yet) reflect was never reported and no readout ever showed.
+        var state = BrightnessWatchState()
+        #expect(state.step(nits: 190, slider: 0.65, at: 0) == nil)                 // baseline
+        #expect(state.step(nits: 190, slider: 0.7125, at: 0.2) == [190, 71.25, 0])  // one key step
+    }
+
+    @Test func withoutTheLuminanceTheNitsAreEstimatedAndFlagged() {
+        var state = BrightnessWatchState()
+        #expect(state.step(nits: nil, slider: 0.5, at: 0) == nil)
+        let event = state.step(nits: nil, slider: 0.5625, at: 0.2)
+        #expect(event?.count == 3)
+        #expect(event?[2] == 1)
+        #expect(abs((event?[0] ?? 0) - DisplayFormat.estimatedNits(slider: 0.5625)) < 0.001)
+    }
+
+    @Test func nothingReadableEmitsNothing() {
+        var state = BrightnessWatchState()
+        #expect(state.step(nits: nil, slider: nil, at: 0) == nil)
+        #expect(state.step(nits: nil, slider: nil, at: 0.2) == nil)
+    }
+
+    @Test func ambientDriftThroughStepIsNotReported() {
+        var state = BrightnessWatchState()
+        _ = state.step(nits: 200, slider: 0.6, at: 0)
+        for i in 1...20 {
+            let t = Double(i) * 0.2
+            #expect(state.step(nits: 200 + Double(i) * 0.6, slider: 0.6 + Double(i) * 0.0005, at: t) == nil)
+        }
+    }
+
+    @Test func eventVectorRoundTrips() {
+        let decoded = BrightnessEvent.decode(.vector([312, 62, 1]))
+        #expect(decoded?.nits == 312)
+        #expect(decoded?.percent == 62)
+        #expect(decoded?.estimated == true)
+        #expect(BrightnessEvent.decode(.vector([312, 62]))?.estimated == false)
+        #expect(BrightnessEvent.decode(.vector([312]))?.percent == nil)
+    }
+
+    @Test func aKeyStepThatRampsOverSeveralSamplesIsReported() {
+        // The slider reports the animated level: one 1/16 key step spread over five 0.2 s samples
+        // moves 0.0125 per sample, under `jump` each time. It must still read as a key press.
+        var state = BrightnessWatchState()
+        _ = state.step(nits: 190, slider: 0.65, at: 0)
+        var reported = false
+        for i in 1...5 {
+            let slider = 0.65 - Double(i) * 0.0125
+            if state.step(nits: 500 * pow(slider, 2.2), slider: slider, at: Double(i) * 0.2) != nil { reported = true }
+        }
+        #expect(reported)
+    }
+
+    @Test func measuredAutoBrightnessRampIsNotReported() {
+        // Recorded on a MacBook Air (Mac16,12, macOS 26): auto-brightness moved the slider about
+        // 0.002 and the luminance about 0.7 nits per 0.2 s sample, for seconds on end.
+        var state = BrightnessWatchState()
+        for i in 0...40 {
+            let slider = 0.651 - Double(i) * 0.0018
+            #expect(state.step(nits: 190 - Double(i) * 0.7, slider: slider, at: Double(i) * 0.2) == nil)
+        }
+    }
+
+    @Test func aFastAmbientRampIsNotReported() {
+        // 2.5 %/s of slider (a fast room change), luminance following the panel curve.
+        var state = BrightnessWatchState()
+        for i in 0...40 {
+            let slider = 0.3 + Double(i) * 0.005
+            #expect(state.step(nits: 500 * pow(slider, 2.2), slider: slider, at: Double(i) * 0.2) == nil)
+        }
+    }
+
+    @Test func thePanelReadaptingAfterWakeIsNotReported() {
+        var state = BrightnessWatchState()
+        _ = state.step(nits: 190, slider: 0.65, at: 0)
+        state.apply(.systemSlept)
+        state.apply(.systemWoke)
+        #expect(state.step(nits: 120, slider: 0.55, at: 100) == nil)        // baseline
+        #expect(state.step(nits: 190, slider: 0.65, at: 100.4) == nil)      // re-adapting: settle
+        _ = state.step(nits: 190, slider: nil, at: 102)                      // idle tick
+        #expect(state.step(nits: 215, slider: 0.7125, at: 103) != nil)      // a key press after it
+    }
+
+    @Test func cadenceIsOneHertzIdleFiveHertzForTwoSecondsAfterAMove() {
+        var state = BrightnessWatchState()
+        _ = state.step(nits: 190, slider: 0.65, at: 0)
+        #expect(state.interval(at: 0) == BrightnessWatchState.burstInterval)   // first sample counts as a move
+        #expect(state.interval(at: 2.1) == BrightnessWatchState.idleInterval)
+        #expect(!state.readsSlider(nits: 190, at: 3))                           // idle: luminance only
+        _ = state.step(nits: 190, slider: nil, at: 3)
+        #expect(state.interval(at: 3) == BrightnessWatchState.idleInterval)
+        #expect(state.readsSlider(nits: 200, at: 4))                            // it moved
+        _ = state.step(nits: 200, slider: 0.67, at: 4)
+        #expect(state.interval(at: 4) == BrightnessWatchState.burstInterval)
+        #expect(state.readsSlider(nits: 200, at: 4.2))
+        #expect(state.interval(at: 6.01) == BrightnessWatchState.idleInterval)  // back after 2 s quiet
     }
 }

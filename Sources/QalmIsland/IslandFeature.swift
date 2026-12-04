@@ -14,13 +14,17 @@ import SwiftUI
     struct Dependencies {
         var island: IslandController.Dependencies
         var makeReadout: @MainActor (AppContext) -> MenuBarReadoutController?
+        /// The exact levels beside the system pop-up; nil in tests that do not need it.
+        var makeLevels: @MainActor (AppContext) -> LevelsCompanion? = { _ in nil }
 
         @MainActor static func live() -> Dependencies {
             Dependencies(
                 island: IslandController.Dependencies(scheduler: RunLoopScheduler(), clock: { Date() },
                                                       notifier: IslandSystemNotifier(), system: LiveIslandSystem(),
                                                       surfaces: IslandWindowSurfaceFactory()),
-                makeReadout: { MenuBarReadoutController(context: $0) })
+                makeReadout: { MenuBarReadoutController(context: $0) },
+                makeLevels: { LevelsCompanion(hub: $0.sensors, settings: $0.settings,
+                                              dependencies: .live(scheduler: RunLoopScheduler())) })
         }
     }
 
@@ -28,6 +32,7 @@ import SwiftUI
     private let deps: Dependencies
     private var started = false
     private var readout: MenuBarReadoutController?
+    private var levels: LevelsCompanion?
     private var island: IslandController?
     private var visibleToken: ObservationToken?
     private var alerts: IslandAlerts?
@@ -63,6 +68,9 @@ import SwiftUI
             self.readout = readout
         }
 
+        levels = deps.makeLevels(context)
+        levels?.start()
+
         visibleToken = context.settings.observe(.islandVisible) { [weak self] visible in
             guard let self, self.started else { return }
             if visible { self.startIsland() } else { self.stopIsland() }
@@ -74,6 +82,8 @@ import SwiftUI
         guard started else { return }
         started = false
         visibleToken = nil
+        levels?.stop()
+        levels = nil
         stopIsland()
         readout?.onIslandFallback = nil
         readout?.stop()
