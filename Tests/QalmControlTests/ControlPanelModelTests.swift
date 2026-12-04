@@ -176,7 +176,7 @@ import Testing
         h.assertions.refuse = true
         model.setKeepAwake(true)
         #expect(model.keepAwake == .off)
-        #expect(model.status?.text == "macOS refused the power assertion")
+        #expect(model.status?.text == "macOS would not keep the Mac awake")
         h.gamma.refuse = true
         model.setDim(60, on: try #require(model.dimRows.first).display)
         #expect(model.dimRows.map(\.level) == [0, 0])
