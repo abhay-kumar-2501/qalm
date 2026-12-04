@@ -12,27 +12,16 @@ struct ControlPanelView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text("Control")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 8)
-                PanelCloseButton()   // like Esc: fade out, focus back to the user's app
-            }
-            .padding(.leading, NativeMetrics.padding + 4)
-            .padding(.trailing, NativeMetrics.padding)
-            .padding(.top, 6)
             VStack(spacing: NativeMetrics.spacing) {
                 ForEach(model.parts, id: \.self) { part in
-                    switch part {
-                    case .audio: SoundModule(model: model)
-                    case .keepAwake: KeepAwakeModule(model: model)
-                    case .dim: DimmingModule(model: model)
-                    case .system: SystemModule(model: model)
-                    }
+                    module(part)
+                        // ✕ inline in the first module's title row; like Esc: fade out, focus back.
+                        .overlay(alignment: .topTrailing) {
+                            if part == model.parts.first { PanelCloseButton().padding(.trailing, 6).padding(.top, 2) }
+                        }
                 }
             }
-            .padding([.horizontal, .bottom], NativeMetrics.padding)
+            .padding(NativeMetrics.padding)
             // A failure gets the whole bar so its message is readable.
             ActionBar(status: model.status ?? model.focusTitle.map { ActionBarStatus($0) },
                       primary: nil, hints: model.status?.style == .failure ? [] : model.focusHints,
@@ -43,6 +32,17 @@ struct ControlPanelView: View {
         .nativeAnimation(NativeMotion.settle, value: model.springBack)
         .nativeAnimation(NativeMotion.fade, value: model.status)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { onSize($0) }
+    }
+}
+
+extension ControlPanelView {
+    @ViewBuilder fileprivate func module(_ part: ControlPart) -> some View {
+        switch part {
+        case .audio: SoundModule(model: model)
+        case .keepAwake: KeepAwakeModule(model: model)
+        case .dim: DimmingModule(model: model)
+        case .system: SystemModule(model: model)
+        }
     }
 }
 

@@ -89,7 +89,6 @@ struct SelectionView: View {
 
     private func unavailable(_ message: String) -> some View {
         VStack(spacing: 10) {
-            HStack { Spacer(); PanelCloseButton() }
             Image(systemName: "text.badge.xmark").font(.system(size: 28)).foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             Text("No selected text").font(.headline)
@@ -102,6 +101,7 @@ struct SelectionView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
+        .overlay(alignment: .topTrailing) { PanelCloseButton() }
     }
 
     private var preview: some View {
