@@ -70,6 +70,9 @@ struct IslandArbiter {
         var rank: IslandRank
         /// Last post (a coalesced update restarts it): queue age and recency.
         var lastPosted: Date
+        /// The queue age clock restarted here while an urgent item held the queue (nil: from
+        /// `lastPosted`). Kept apart so holding a notice never changes the post order.
+        var agingFrom: Date? = nil
         var duration: Double
         var shownAt: Date?
         var expires: Date?
@@ -78,6 +81,7 @@ struct IslandArbiter {
         var isNoticeEcho: Bool
 
         var id: String { activity.id }
+        var ageStart: Date { agingFrom ?? lastPosted }
     }
 
     var config: Config
@@ -242,7 +246,7 @@ struct IslandArbiter {
                 dates.append(shownAt.addingTimeInterval(IslandConstants.minimumDwell))
             }
         }
-        dates += queue.map { $0.lastPosted.addingTimeInterval(IslandConstants.queueMaxAge) }
+        dates += queue.map { $0.ageStart.addingTimeInterval(IslandConstants.queueMaxAge) }
         dates += urgents.values.compactMap(\.expires)
         return dates.min()
     }
@@ -309,6 +313,7 @@ struct IslandArbiter {
         if let index = queue.firstIndex(where: { $0.id == record.id }) {
             queue[index].activity = record.activity
             queue[index].lastPosted = now
+            queue[index].agingFrom = nil
             queue[index].duration = record.duration
             return
         }
@@ -357,9 +362,9 @@ struct IslandArbiter {
         let wasHeld = heldByUrgent
         heldByUrgent = !urgents.isEmpty
         if wasHeld || heldByUrgent {
-            for index in queue.indices where queue[index].rank.isNotice { queue[index].lastPosted = now }
+            for index in queue.indices where queue[index].rank.isNotice { queue[index].agingFrom = now }
         }
-        queue.removeAll { now.timeIntervalSince($0.lastPosted) >= IslandConstants.queueMaxAge }   // rule 6 aging
+        queue.removeAll { now.timeIntervalSince($0.ageStart) >= IslandConstants.queueMaxAge }   // rule 6 aging
         if let current = showing, let expires = current.expires, expires <= now {
             showing = nil
         }

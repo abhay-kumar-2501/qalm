@@ -101,6 +101,7 @@ import Testing
         h.activities.post(Self.music)
         h.system.addStatusItem(x: 825 + 8, width: 179)        // qalm's readout grows into the free span
         h.system.send(.statusItemsChanged)
+        h.scheduler.advance(by: IslandConstants.statusItemsSettle)
         #expect(shape.maxX <= notch.maxX + 0.5, "\(surface.display.mode)")
         controller.stop()
     }
@@ -202,15 +203,108 @@ import Testing
         controller.stop()
     }
 
-    @Test func aNoticePostedWhileLockedShowsOnUnlock() {
+    @Test func aNoticeStillLiveAtUnlockShowsWithWorkingActions() throws {
+        let controller = h.makeController()
+        controller.start()
+        h.power.isScreenAsleepOrLocked = true
+        let answered = AnswerCount()
+        h.activities.post(Activity(id: "notice.saved", kind: .notice, lifetime: .transient(seconds: 60),
+                                   glyph: ActivityGlyph(symbol: "checkmark"), title: "Saved",
+                                   actions: [ActivityAction(id: "d", title: "Dismiss", symbol: "") { answered.value += 1 }]))
+        h.scheduler.advance(by: 30)
+        h.power.isScreenAsleepOrLocked = false
+        #expect(controller.content.presentation.primary?.id == "notice.saved")
+        let dismiss = try #require(controller.content.actions.first)
+        dismiss.run()
+        #expect(answered.value == 1)
+        controller.stop()
+    }
+
+    /// A notice does not outlive its lifetime: one the bus expired during the lock is not replayed
+    /// (its actions would do nothing).
+    @Test func aNoticeThatExpiredDuringTheLockIsNotReplayed() {
         let controller = h.makeController()
         controller.start()
         h.power.isScreenAsleepOrLocked = true
         h.activities.post(islandActivity("notice.saved", .notice, .transient(seconds: 8)))
         h.scheduler.advance(by: 30)
+        #expect(h.activities.current.isEmpty)
         h.power.isScreenAsleepOrLocked = false
-        #expect(controller.content.presentation.primary?.id == "notice.saved")
+        #expect(controller.content.presentation.primary?.id != "notice.saved")
+        #expect(controller.content.presentation.queued.isEmpty)
         controller.stop()
+    }
+
+    // MARK: A hidden menu bar: nothing visible to cover
+
+    static let timer = islandActivity("timer.tea", .timer, .ongoing, readout: .text("4:59"))
+    static let fullScreenGame = IslandWindowInfo(number: 9, layer: 0, bounds: CGRect(x: 0, y: 0, width: 1470, height: 956),
+                                                 ownerPID: 77, ownerName: "Game")
+
+    @Test func fullScreenKeepsTheSpanMeasuredWhileTheBarShowed() {
+        h.system.addStatusItem(x: 825 + 120)
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.timer)
+        #expect(shape.maxX > notch.maxX + 0.5, "shown: \(surface.display.mode)")
+        h.system.windows = [Self.fullScreenGame]                  // no menu bar, no status items
+        h.system.send(.spaceChanged)
+        h.activities.post(islandActivity("timer.tea", .timer, .ongoing, readout: .text("4:58")))
+        #expect(surface.last?.visible == true)
+        #expect(shape.maxX > notch.maxX + 0.5, "full screen: \(surface.display.mode)")
+        #expect(shape.maxX <= 825 + 120 - IslandConstants.occupancyMargin + 0.5)
+        controller.stop()
+    }
+
+    @Test func fullScreenNeverMeasuredUsesTheWholeSide() {
+        h.system.windows = [Self.fullScreenGame]
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.timer)
+        #expect(surface.last?.visible == true)
+        #expect(shape.maxX > notch.maxX + 0.5, "\(surface.display.mode)")
+        controller.stop()
+    }
+
+    @Test func anAutoHiddenBarGivesWingsBesideTheNotch() {
+        h.system.menuBarAutoHides = true
+        h.system.windows = [IslandWindowInfo(number: 40, layer: 0, bounds: CGRect(x: 100, y: 80, width: 900, height: 600),
+                                             ownerPID: 77, ownerName: "Notes")]
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.music)
+        #expect(surface.last?.visible == true)
+        #expect(shape.maxX > notch.maxX + 0.5, "\(surface.display.mode)")
+        controller.stop()
+    }
+
+    // MARK: Status item moves and resizes are coalesced
+
+    @Test func aBurstOfStatusItemChangesIsOneReMeasure() {
+        let controller = h.makeController()
+        controller.start()
+        let before = h.system.windowReads
+        for _ in 0..<20 {
+            h.system.send(.statusItemsChanged)
+            h.scheduler.advance(by: 0.01)
+        }
+        #expect(h.system.windowReads == before)
+        h.scheduler.advance(by: IslandConstants.statusItemsSettle)
+        #expect(h.system.windowReads == before + 1)
+        #expect(controller.diagnostics.oneShotsPending == 0)
+        controller.stop()
+    }
+
+    @Test func anUrgentItemHoldingTheQueueKeepsThePostOrder() {
+        var arbiter = IslandArbiter()
+        arbiter.post(islandActivity("autopilot.needsYou", .autopilot, .ongoing, urgency: .urgent), now: at(0))
+        arbiter.post(islandActivity("notice.first", .notice, .transient(seconds: 8)), now: at(1))
+        arbiter.post(islandActivity("notice.second", .notice, .transient(seconds: 8)), now: at(2))
+        for second in 3...20 { arbiter.advance(now: at(Double(second))) }
+        arbiter.end(id: "autopilot.needsYou", now: at(21))
+        // Recency within a rank (rule 2): the later notice first, the earlier one still waiting.
+        #expect(arbiter.presentation().primary?.id == "notice.second")
+        #expect(arbiter.presentation().queued.map(\.id) == ["notice.first"])
     }
 
     @Test func theMenusRowAsksThroughThePermissionCenterAndFollowsTheGrant() {
@@ -222,3 +316,5 @@ import Testing
         #expect(model.accessibilityTrusted)
     }
 }
+
+@MainActor final class AnswerCount { var value = 0 }

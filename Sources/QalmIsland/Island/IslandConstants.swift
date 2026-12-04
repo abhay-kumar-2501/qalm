@@ -96,6 +96,9 @@ enum IslandConstants {
     /// After a Space change the window list is read once more this much later (full-screen
     /// transitions animate); a one-shot, cancelled by the next event.
     static let spaceSettle: Double = 0.5
+    /// Status item moves and resizes (the readout's width changes on ticks) are re-measured once,
+    /// this long after the last one: a trailing one-shot, cancelled on suspend and stop.
+    static let statusItemsSettle: Double = 0.15
 
     // MARK: Motion
 

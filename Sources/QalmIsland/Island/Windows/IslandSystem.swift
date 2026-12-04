@@ -17,6 +17,19 @@ enum IslandSystemEvent: Sendable, Equatable {
     case statusItemsChanged
 }
 
+/// The last frame seen per status bar window, so a notification with an unchanged frame is dropped.
+@MainActor private final class StatusWindowFrames {
+    private var frames: [Int: CGRect] = [:]
+
+    func changed(_ window: NSWindow) -> Bool {
+        let key = window.windowNumber
+        guard frames[key] != window.frame else { return false }
+        if frames.count >= 64 { frames.removeAll() }   // status windows come and go: stay bounded
+        frames[key] = window.frame
+        return true
+    }
+}
+
 /// The frontmost app's last menu title, read through Accessibility.
 struct IslandMenuEdge: Sendable, Equatable {
     /// Right edge of the last title (x is the same in AppKit and CoreGraphics coordinates).
@@ -176,12 +189,17 @@ struct IslandMenuEdge: Sendable, Equatable {
         add(workspace, NSWorkspace.activeSpaceDidChangeNotification, .spaceChanged)
         add(workspace, NSWorkspace.didLaunchApplicationNotification, .appsChanged)
         add(workspace, NSWorkspace.didTerminateApplicationNotification, .appsChanged)
-        // The readout widening or narrowing moves every status item left of it: re-measure.
+        // The readout widening or narrowing moves every status item left of it: re-measure, only
+        // when a status bar window's frame really changed (the controller coalesces bursts).
+        let frames = StatusWindowFrames()
         for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification] {
             let token = center.addObserver(forName: name, object: nil, queue: .main) { note in
-                guard let object = note.object as? NSObject,
-                      NSStringFromClass(type(of: object)).contains("StatusBarWindow") else { return }
-                MainActor.assumeIsolated { handler(.statusItemsChanged) }
+                guard let window = note.object as? NSWindow,
+                      NSStringFromClass(type(of: window)).contains("StatusBarWindow") else { return }
+                MainActor.assumeIsolated {
+                    guard frames.changed(window) else { return }
+                    handler(.statusItemsChanged)
+                }
             }
             entries.append((center, token))
         }

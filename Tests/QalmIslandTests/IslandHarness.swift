@@ -46,7 +46,11 @@ import QalmCore
 
     var observerCount: Int { handlers.count }
 
-    func windowList() -> [IslandWindowInfo] { windows }
+    private(set) var windowReads = 0
+    func windowList() -> [IslandWindowInfo] {
+        windowReads += 1
+        return windows
+    }
 
     func readMenuEdge(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuEdge?) -> Void) {
         menuReads += 1
