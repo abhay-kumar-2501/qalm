@@ -199,39 +199,61 @@ private func text(_ chars: [CChar]) -> String {
 }
 
 /// Calls `onChange` (on a private queue) when any of the given SCDynamicStore keys or patterns changes.
+///
+/// The callback context is a box the store itself retains (`retain`/`release` in the context), so a
+/// callback can never reach a freed box, even if this watcher is released while the store is still
+/// registered. `deinit` stops the watcher, which detaches the store from its queue and drops OUR
+/// reference to it; SystemConfiguration frees the store and box a moment later on its own queue.
+/// Callers must serialise `start`/`stop` (the probes call them from one place).
 final class NetworkStoreWatcher: @unchecked Sendable {
     private final class Box { let handler: @Sendable () -> Void; init(_ h: @escaping @Sendable () -> Void) { handler = h } }
 
     private let keys: [String]
     private let patterns: [String]
     private let queue = DispatchQueue(label: "qalm.network.store", qos: .utility)
+    private let lock = NSLock()
+    private static let queueKey = DispatchSpecificKey<Void>()
     private var store: SCDynamicStore?
-    private var box: Box?
+
+    /// True between a successful `start` and `stop`. Internal for tests.
+    var isRunning: Bool { lock.lock(); defer { lock.unlock() }; return store != nil }
 
     init(keys: [String], patterns: [String] = []) {
         self.keys = keys
         self.patterns = patterns
+        queue.setSpecific(key: Self.queueKey, value: ())
     }
+
+    deinit { stop() }
 
     func start(_ onChange: @escaping @Sendable () -> Void) {
         stop()
         let box = Box(onChange)
-        self.box = box
-        var context = SCDynamicStoreContext(version: 0, info: Unmanaged.passUnretained(box).toOpaque(),
-                                            retain: nil, release: nil, copyDescription: nil)
+        var context = SCDynamicStoreContext(
+            version: 0, info: Unmanaged.passUnretained(box).toOpaque(),
+            retain: { info in _ = Unmanaged<Box>.fromOpaque(info).retain(); return info },
+            release: { info in Unmanaged<Box>.fromOpaque(info).release() },
+            copyDescription: nil)
         guard let store = SCDynamicStoreCreate(nil, "qalm.network.watch" as CFString, { _, _, info in
             guard let info else { return }
             Unmanaged<Box>.fromOpaque(info).takeUnretainedValue().handler()
-        }, &context) else { self.box = nil; return }
+        }, &context) else { return }
         SCDynamicStoreSetNotificationKeys(store, keys as CFArray, patterns as CFArray)
         SCDynamicStoreSetDispatchQueue(store, queue)
+        lock.lock()
         self.store = store
+        lock.unlock()
     }
 
+    /// Safe to call any number of times.
     func stop() {
-        if let store { SCDynamicStoreSetDispatchQueue(store, nil) }
-        store = nil
-        queue.sync {}  // drain a callback that may be running
-        box = nil
+        lock.lock()
+        let store = self.store
+        self.store = nil
+        lock.unlock()
+        guard let store else { return }
+        SCDynamicStoreSetDispatchQueue(store, nil)
+        // Drain a callback that may be running, unless we ARE that callback (a deinit during it).
+        if DispatchQueue.getSpecific(key: Self.queueKey) == nil { queue.sync {} }
     }
 }
