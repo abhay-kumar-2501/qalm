@@ -235,7 +235,7 @@ private final class RequestBox: @unchecked Sendable {
     @Test func resetKeepsMigrationMarkersPrivacyChoicesAndUserContent() {
         let store = SettingsStore(fileURL: makeTempDirectory().appendingPathComponent("settings.json"))
         let kept = ["hotkeys.schemaVersion", "hotkeys.bindings.v1", "clipboard.excludedBundleIDs", "launcher.quicklinks",
-                    "launcher.calcHistory", "launcher.emojiRecents", "scale.calibration", "capture.recentColors",
+                    "launcher.calcHistory", "launcher.emojiRecents", "scale.calibration.v2", "capture.recentColors",
                     "time.recentDurations", "time.timers", "app.onboardingCompleted", "shell.v2NoticeShown"]
         for name in kept { store.set(SettingKey<[String]>(name, default: []), ["x"]) }
         let reset = SettingKey<[String]>("windows.switcherStyle", default: [])
@@ -247,6 +247,38 @@ private final class RequestBox: @unchecked Sendable {
         #expect(store.get(.featureEnabled(.clipboard)) == false)   // the clipboard switch is kept
         #expect(store.get(.featureEnabled(.windows)) == true)      // other switches reset
         #expect(store.get(reset) == [])
+    }
+
+    @Test func resetKeepsTheClipboardPauseRetentionCalibrationAndAutomationsPause() {
+        let store = SettingsStore(fileURL: makeTempDirectory().appendingPathComponent("settings.json"))
+        let paused = SettingKey<Bool>("clipboard.paused", default: false)
+        let days = SettingKey<Int>("clipboard.maxAgeDays", default: 7)
+        let calibration = SettingKey<[String: Double]>("scale.calibration.v2", default: [:])
+        let automationsPaused = SettingKey<Bool>("automations.paused", default: false)
+        store.set(paused, true)
+        store.set(days, 30)
+        store.set(calibration, ["x": 2])
+        store.set(automationsPaused, true)
+        store.set(SettingKey<Int>("scale.maxRaw", default: 0), 5)       // retired: goes
+        store.set(SettingKey<[String]>("scale.history", default: []), ["a"])
+        store.resetAll(keeping: SettingsReset.kept)
+        #expect(store.get(paused) == true)
+        #expect(store.get(days) == 30)
+        #expect(store.get(calibration) == ["x": 2])
+        #expect(store.get(automationsPaused) == true)
+        #expect(store.get(SettingKey<Int>("scale.maxRaw", default: 0)) == 0)
+        #expect(store.get(SettingKey<[String]>("scale.history", default: [])) == [])
+        #expect(!SettingsReset.kept.contains("scale.history") && !SettingsReset.kept.contains("scale.maxRaw"))
+    }
+
+    /// The names QalmCore can see are the real constants' names, and every name is listed once.
+    @Test func keptNamesComeFromDeclaredKeysAndAreUnique() {
+        let all = SettingsReset.coreKept + SettingsReset.moduleKept
+        #expect(Set(all).count == all.count)
+        #expect(SettingsReset.coreKept.contains(SettingKey<Bool>.onboardingCompleted.name))
+        #expect(SettingsReset.coreKept.contains(SettingKey<Bool>.featureEnabled(.clipboard).name))
+        #expect(SettingsReset.coreKept.contains(SettingKey<[CommandUsageRecord]>.launcherUsage.name))
+        #expect(SettingsReset.kept == Set(all))
     }
 }
 

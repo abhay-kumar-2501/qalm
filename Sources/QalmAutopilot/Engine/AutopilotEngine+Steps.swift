@@ -93,7 +93,7 @@ extension AutopilotEngine {
             case "pause_turn":
                 convo.pauseTurns += 1
                 if convo.pauseTurns > Self.maxPauseTurnContinuations {
-                    finalize(r, .failed, summary: "The model kept pausing its turn; Autopilot gave up.")
+                    finalize(r, .failed, summary: "The model kept pausing its turn; a background task gave up.")
                     return .halt
                 }
                 continue
@@ -381,7 +381,7 @@ extension AutopilotEngine {
     }
 
     private func handleAskUser(_ input: JSON, _ r: TaskRecord) async -> CallOutcome {
-        let question = input["question"]?.stringValue ?? "Autopilot has a question."
+        let question = input["question"]?.stringValue ?? "A background task has a question."
         let choices = input["choices"]?.arrayValue?.compactMap(\.stringValue) ?? []
         let request = AutopilotPendingRequest(reason: .question, prompt: question, choices: choices, tainted: r.taint.isTainted,
                                               requestKind: .clarification)
@@ -449,7 +449,7 @@ extension AutopilotEngine {
     /// PRD 6.5: the step cannot go on by itself; the user chooses.
     private func askStuck(_ r: TaskRecord, _ convo: StepConversation, reason: String) async -> Recovery {
         let title = r.planned[convo.index].step.title
-        let request = AutopilotPendingRequest(reason: .question, prompt: "Autopilot is stuck on \u{201C}\(title)\u{201D}.",
+        let request = AutopilotPendingRequest(reason: .question, prompt: "A background task is stuck on \u{201C}\(title)\u{201D}.",
                                               details: [reason], choices: ["Try again", "Skip it", "Stop"], tainted: r.taint.isTainted)
         let answer = await waitForUser(r, request, state: .awaitingUser(.question))
         if r.stopped { return .ended(.halt) }
@@ -476,7 +476,7 @@ extension AutopilotEngine {
         r.burnAsked = true
         r.log.write("stall", ["kind": "burnWithoutProgress", "cost_usd": .double(r.snapshot.costUSD)])
         let detail = String(format: "It has cost $%.2f of its $%.2f budget and no step is verified yet.", r.snapshot.costUSD, r.maxUSD)
-        let request = AutopilotPendingRequest(reason: .budget, prompt: "Autopilot has not finished a step yet. Continue?",
+        let request = AutopilotPendingRequest(reason: .budget, prompt: "A background task has not finished a step yet. Continue?",
                                               details: [detail], choices: ["Continue", "Stop"])
         let answer = await waitForUser(r, request, state: .awaitingUser(.budget))
         if r.stopped { return false }
@@ -549,7 +549,7 @@ extension AutopilotEngine {
             let why = missing.isEmpty ? evidence : "\(evidence) (missing: \(missing.joined(separator: ", ")))"
             finalize(r, .partial, summary: "\(summary)\nThe final check found the task incomplete: \(why)", links: links)
         case .unverified(let reason):
-            let request = AutopilotPendingRequest(reason: .question, prompt: "Autopilot could not confirm the whole task is done. Check it, then choose.",
+            let request = AutopilotPendingRequest(reason: .question, prompt: "A background task could not confirm the whole task is done. Check it, then choose.",
                                                   details: ["Why: \(reason)", summary], choices: ["It worked", "Not done"],
                                                   tainted: r.taint.isTainted, requestKind: .unverified)
             let answer = await waitForUser(r, request, state: .awaitingUser(.question))

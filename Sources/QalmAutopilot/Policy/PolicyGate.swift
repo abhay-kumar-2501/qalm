@@ -65,7 +65,7 @@ public struct PolicyDecision: Sendable, Equatable {
 public enum PolicyGate {
     /// What a level 0 task says when a changing call reaches the gate outside a dry run (the
     /// engine runs level 0 tasks as dry runs, PRD 8.10, so this is a backstop).
-    public static let suggestRefusal = "This task runs at level 0, Suggest: Autopilot plans, reads and previews what would happen, but changes nothing. To let it act, choose another level on the plan card or in Settings > Autopilot > Autonomy."
+    public static let suggestRefusal = "This task runs at level 0, Suggest: a background task plans, reads and previews what would happen, but changes nothing. To let it act, choose another level on the plan card or in Settings > Background tasks > Autonomy."
 
     /// PolicyGate v3 (PRD 8.1, 8.2): the v2 table, then the autonomy level, then grants.
     ///
@@ -147,35 +147,35 @@ public enum PolicyGate {
             let decision = access.decision(for: app)
             switch decision.source {
             case .ownApp:
-                return .refuse("Autopilot never acts on qalm's own windows.")
+                return .refuse("A background task never acts on qalm's own windows.")
             case .defaultDeny(let why):
-                return .refuse("\(appName(app)) is \(why). Autopilot never uses it; you can change that only in Settings.")
+                return .refuse("\(appName(app)) is \(why). A background task never uses it; you can change that only in Settings.")
             default:
                 break
             }
             guard let level = decision.level else { return .askAccess(bundleID: app) }
             if level == .deny {
-                return .refuse("You set \(appName(app)) to Deny in Autopilot settings.")
+                return .refuse("You set \(appName(app)) to Deny in Background tasks settings.")
             }
             if level < call.requiredAccess {
                 return .refuse("\(appName(app)) is set to \u{201C}\(level.rawValue)\u{201D}; this step needs \u{201C}\(call.requiredAccess.rawValue)\u{201D}.")
             }
         }
         for path in call.paths where !scope.allows(path) {
-            return .refuse("\(abbreviate(path)) is outside the folders Autopilot may use (\(scope.allowedRoots.map(abbreviate).joined(separator: ", "))).")
+            return .refuse("\(abbreviate(path)) is outside the folders a background task may use (\(scope.allowedRoots.map(abbreviate).joined(separator: ", "))).")
         }
 
         if call.effect == .blocked {
-            return .handover("This needs you: \(call.toolName) is something Autopilot never does (purchases, payments, signing in, accepting terms, installing, entering credentials).")
+            return .handover("This needs you: \(call.toolName) is something a background task never does (purchases, payments, signing in, accepting terms, installing, entering credentials).")
         }
 
         // Scope lock: apps, folders and the effect ceiling the plan fixed.
         for app in call.apps where !scope.apps.contains(app) {
-            return .outOfScope("Autopilot wants to use \(appName(app)), which was not in the plan.")
+            return .outOfScope("A background task wants to use \(appName(app)), which was not in the plan.")
         }
         if !scope.folders.isEmpty {
             for path in call.paths where !scope.folders.contains(where: { isInside(path, $0) }) {
-                return .outOfScope("Autopilot wants to use \(abbreviate(path)), which is outside the folders in the plan.")
+                return .outOfScope("A background task wants to use \(abbreviate(path)), which is outside the folders in the plan.")
             }
         }
         if call.effect > scope.maxEffect {

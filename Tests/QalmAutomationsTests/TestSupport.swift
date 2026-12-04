@@ -158,6 +158,9 @@ struct RecordedCall: Equatable {
             .appendingPathComponent("QalmAutomationsTests-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         settings = SettingsStore(fileURL: directory.appendingPathComponent("settings.json"))
+        // Both start off for a new user; these tests exercise them on.
+        settings.set(.featureEnabled(.autopilot), true)
+        settings.set(.featureEnabled(.automations), true)
         registry = VerbRegistry(settings: settings)
         store = RuleStore(directory: directory)
         context = AppContext(hotkeys: FakeHotkeys(), settings: settings, secrets: FakeSecrets(),

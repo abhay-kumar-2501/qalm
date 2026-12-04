@@ -55,7 +55,7 @@ import Testing
         let (surfaces, activities, _, _, ids) = make()
         surfaces.sync([Snap.task(.running, id: ids[0], plan: Snap.simplePlan, step: 2), Snap.task(.awaitingStart, id: ids[1], plan: Snap.simplePlan)])
         let a = activities.activity("autopilot.running")
-        #expect(a.flatMap(readout) == "2/3" && a?.title == "Autopilot" && a?.subtitle == "Move the screenshots into folders by month")
+        #expect(a.flatMap(readout) == "2/3" && a?.title == "Background tasks" && a?.subtitle == "Move the screenshots into folders by month")
         #expect(a?.rows.map(\.label) == ["Task", "Step", "App", "Tier", "Elapsed", "Cost"])
         #expect(a?.actions.map(\.title) == ["Pause", "Stop", "Open"])
     }
@@ -83,7 +83,7 @@ import Testing
         let a = activities.activity("autopilot.running")
         #expect(a?.kind == .autopilot && a?.lifetime == .ongoing && a?.urgency == .normal)
         #expect(a?.glyph.symbol == "airplane" && a?.glyph.tint == .accent && a?.glyph.progress == 1.0 / 3.0)
-        #expect(a?.title == "Autopilot" && a?.subtitle == "Move the screenshots into folders by month")
+        #expect(a?.title == "Background tasks" && a?.subtitle == "Move the screenshots into folders by month")
         #expect(a?.rows.map(\.label) == ["Task", "Step", "App", "Tier", "Elapsed", "Cost"])
         #expect(a?.rows.map(\.value) == ["Move the screenshots into folders by month", "Working on step 2", "com.apple.finder", "API", "0:12", "$0.042"])
         #expect(a?.actions.map(\.id) == ["pause", "stop", "open"] && a?.actions.map(\.title) == ["Pause", "Stop", "Open"])
@@ -333,6 +333,7 @@ import Testing
     @Test func theStopAllMenuItemReachesTheEngine() {
         let h = UIHarness()
         let feature = AutopilotUIFeature(context: h.context)
+        h.engine.tasks = [Snap.task(.planning)]      // the item exists only while a task is active
         let item = feature.menuItems()[1]
         _ = item.target?.perform(item.action)
         withExtendedLifetime(feature) {}

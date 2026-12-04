@@ -118,7 +118,7 @@ public struct TaintedParameterVeto: GrantVeto {
             return true
         }
         guard !tainted.isEmpty else { return nil }
-        return "a value came from content Autopilot read, not from you: \(tainted.joined(separator: ", "))"
+        return "a value came from content a background task read, not from you: \(tainted.joined(separator: ", "))"
     }
 }
 
@@ -154,7 +154,7 @@ public struct RuleOfTwoVeto: GrantVeto {
     public var name: String { "ruleOfTwo" }
     public func veto(_ request: GrantRequest, grant: AutonomyGrant, context: GrantContext) -> String? {
         if context.untrustedInfluence, ActionClassEffects.minimumEffect(for: request.actionClass) == .destructive {
-            return "this change was shaped by content Autopilot read, so it asks first"
+            return "this change was shaped by content a background task read, so it asks first"
         }
         guard context.ruleOfTwo else { return nil }
         if grant.constraints.rule == .replyToSender, request.replyToSender { return nil }

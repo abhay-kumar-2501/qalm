@@ -699,7 +699,7 @@ public extension AutopilotControlling {
     var jobs: [AutopilotJobSummary] { [] }
     func receipt(for id: TaskID) async -> AutopilotReceipt? { nil }
     var grants: [AutonomyGrant] { [] }
-    @discardableResult func saveGrant(_ grant: AutonomyGrant) -> String? { "Autopilot is off." }
+    @discardableResult func saveGrant(_ grant: AutonomyGrant) -> String? { "Background tasks are off." }
     func revokeGrant(id: String) {}
     func setAutonomy(_ level: AutonomyLevel, for id: TaskID) {}
     func steer(_ id: TaskID, text: String) {}
@@ -716,7 +716,7 @@ public extension AutopilotControlling {
     public func submit(instruction: String) -> TaskID {
         let id = TaskID()
         tasks.insert(AutopilotTaskSnapshot(id: id, instruction: instruction, state: .done(.failed),
-                                           summary: "Autopilot is off. Switch it on in Settings > Autopilot."), at: 0)
+                                           summary: "Background tasks are off. Switch them on in Settings > Background tasks."), at: 0)
         tasks = Array(tasks.prefix(50))
         observers.all.forEach { $0(tasks) }
         return id

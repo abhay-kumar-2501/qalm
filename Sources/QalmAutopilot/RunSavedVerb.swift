@@ -16,14 +16,14 @@ enum RunSavedVerb {
 
     /// `autopilot` is read at run time (`context.autopilot`); nil means Autopilot is off.
     @MainActor static func make(autopilot: @escaping @MainActor @Sendable () -> (any AutopilotControlling)?) -> Verb {
-        Verb(id: id, title: "Run Autopilot task", feature: .autopilot,
+        Verb(id: id, title: "Run background task", feature: .autopilot,
              parameters: [VerbParameter(name: parameter, title: "Task", kind: .text)],
              effect: .outward,
              describe: { params in
-                 "Would ask Autopilot to: \(params[parameter]?.text ?? ""). Autopilot shows its plan first and asks before risky steps."
+                 "Would ask a background task to: \(params[parameter]?.text ?? ""). A background task shows its plan first and asks before risky steps."
              },
              run: { params, _ in
-                 guard let control = autopilot() else { return .failed("Autopilot is off") }
+                 guard let control = autopilot() else { return .failed("Background tasks are off") }
                  return run(params, autopilot: control)
              })
     }
@@ -33,8 +33,8 @@ enum RunSavedVerb {
         guard !task.isEmpty else { return .failed("the task is empty") }
         let id = autopilot.submit(instruction: task)
         if let snapshot = autopilot.tasks.first(where: { $0.id == id }), snapshot.state.isFinished {
-            return .failed(snapshot.summary ?? "Autopilot could not start the task")
+            return .failed(snapshot.summary ?? "A background task could not start the task")
         }
-        return .done("Autopilot task queued; it shows its plan before it starts")
+        return .done("Background task queued; it shows its plan before it starts")
     }
 }

@@ -32,7 +32,7 @@ import Testing
         guard case .failed(let why) = RunSavedVerb.run(["task": .text("Tidy")], autopilot: NoAutopilot()) else {
             Issue.record("expected failed"); return
         }
-        #expect(why.contains("Autopilot is off"))
+        #expect(why.contains("Background tasks are off"))
         let describe = await RunSavedVerb.make(autopilot: { NoAutopilot() }).describe(["task": .text("Tidy")])
         #expect(describe.contains("Tidy") && describe.contains("plan"))
     }

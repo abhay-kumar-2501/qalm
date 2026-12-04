@@ -108,7 +108,7 @@ public enum AXDriverError: Error, Sendable, Equatable {
         switch self {
         case .notTrusted: "qalm does not have Accessibility permission."
         case .notRunning(let app): "\(app) is not running. Open it with apps_open first."
-        case .ownProcess: "Autopilot never acts on qalm's own windows."
+        case .ownProcess: "A background task never acts on qalm's own windows."
         case .noWindow(let app): "\(app) has no matching window (minimised windows cannot be used)."
         case .staleNode(let id): "Node \(id) is not in the latest snapshot. Take a new ax_snapshot."
         case .targetChanged(let id): "The control changed (node \(id)) before it could be used; nothing was done. Take a new ax_snapshot."

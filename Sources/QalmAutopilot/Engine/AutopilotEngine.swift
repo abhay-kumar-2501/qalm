@@ -68,7 +68,7 @@ import QalmCore
                                          "origin_app": originApp.map { .string($0.bundleID ?? "pid \($0.pid)") } ?? .null])
         let queued = records.filter { $0.state == .queued }.count
         if queued > Self.maxQueued {
-            finalize(record, .failed, summary: "Autopilot already has \(Self.maxQueued) tasks queued. Try again when one finishes.")
+            finalize(record, .failed, summary: "You already have \(Self.maxQueued) tasks queued. Try again when one finishes.")
         } else {
             checkpoint(record)
             publish()
@@ -187,7 +187,7 @@ import QalmCore
             r.runner?.cancel()
             // Approved and not finished: steps, or at least the final check, are left.
             r.snapshot.canResume = r.approved && r.plan != nil
-            finalize(r, .interrupted, summary: "Interrupted: qalm quit or Autopilot was switched off.", pumpNext: false)
+            finalize(r, .interrupted, summary: "Interrupted: qalm quit or a background task was switched off.", pumpNext: false)
         }
         uninstallLifecycle()
     }
@@ -488,7 +488,7 @@ import QalmCore
         } catch {
             guard !r.stopped else { return }
             r.log.write("error", ["message": .string(String(describing: error))])
-            finalize(r, .failed, summary: "Autopilot stopped on an unexpected error.")
+            finalize(r, .failed, summary: "A background task stopped on an unexpected error.")
         }
     }
 
@@ -624,7 +624,7 @@ import QalmCore
         let daily = env.settings.get(AutopilotSettings.dailySpend)
         let cap = budgetDailyUSD + r.dailyExtraUSD
         if daily.day == DailySpend.dayKey(for: env.now()), daily.usd >= cap {
-            return String(format: "Autopilot has spent $%.2f today (limit $%.2f).", daily.usd, cap)
+            return String(format: "A background task has spent $%.2f today (limit $%.2f).", daily.usd, cap)
         }
         return nil
     }

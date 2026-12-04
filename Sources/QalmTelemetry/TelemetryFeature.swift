@@ -35,7 +35,7 @@ import SwiftUI
         self.pasteboard = pasteboard
         self.displayModes = displayModes
         context.hotkeys.declare(
-            HotkeyDescriptor(id: "telemetry.dashboard", title: "Telemetry dashboard", feature: .telemetry,
+            HotkeyDescriptor(id: "telemetry.dashboard", title: "Mac Stats dashboard", feature: .telemetry,
                              defaultCombo: KeyCombo(keyCode: KeyCode.d, modifiers: [.control, .option]))
         ) { [weak self] in self?.toggleDashboard() }
         context.hotkeys.declare(
@@ -108,7 +108,7 @@ import SwiftUI
     public func menuItems() -> [NSMenuItem] {
         guard windows != nil else { return [] }
         return [
-            ActionMenuItem(title: "Telemetry Dashboard") { [weak self] in self?.windows?.show() },
+            ActionMenuItem(title: "Mac Stats") { [weak self] in self?.windows?.show() },
             ActionMenuItem(title: "Network Test") { [weak self] in self?.runNetworkTest() },
             ActionMenuItem(title: "Spec Card") { [weak self] in self?.showSpecCard() },
         ]
@@ -212,7 +212,7 @@ import SwiftUI
     }
 
     static let entries = [
-        Entry(key: "dashboard", title: "Telemetry Dashboard", subtitle: "Battery, thermal, CPU, memory, network and more",
+        Entry(key: "dashboard", title: "Mac Stats", subtitle: "Battery, thermal, CPU, memory, network and more",
               symbol: "gauge.with.dots.needle.67percent", aliases: ["telemetry", "dashboard", "sensors", "stats"]),
         Entry(key: "net", title: "Network Test", subtitle: "Download, upload and responsiveness, about 15 seconds",
               symbol: "speedometer", aliases: ["net test", "network test", "speed test", "wifi"]),

@@ -48,7 +48,7 @@ extension AutopilotEngine {
                 if !marked.isEmpty { log.info("Marked \(marked.count) unfinished task(s) interrupted", category: "autopilot") }
             }
             let trashed = store.prune(now: now, keep: keep, retention: retention, isLive: { live.contains($0) })
-            if !trashed.isEmpty { log.info("Deleted \(trashed.count) old Autopilot task log(s)", category: "autopilot") }
+            if !trashed.isEmpty { log.info("Deleted \(trashed.count) old background task log(s)", category: "autopilot") }
             return trashed
         }
         lastPruning = task

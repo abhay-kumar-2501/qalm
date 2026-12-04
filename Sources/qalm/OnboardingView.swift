@@ -81,7 +81,7 @@ struct OnboardingView: View {
     private var welcome: some View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Welcome to qalm", symbol: "command.square")
-            Text("qalm adds four things to your Mac: a command bar, Claude, keyboard window snapping with a window switcher, and clipboard history.")
+            Text(OnboardingText.welcomeIntro)
             SettingToggle(title: "Clipboard history",
                           detail: "On by default: qalm keeps what you copy on this Mac so you can find it again. Passwords and keys are never recorded. Switch it off here or any time in Settings.",
                           key: .featureEnabled(.clipboard), settings: env.context.settings)
@@ -151,7 +151,9 @@ struct OnboardingView: View {
         let settings = env.context.settings
         return VStack(alignment: .leading, spacing: 14) {
             heading("Your instruments", symbol: "gauge.with.dots.needle.67percent")
-            Text("qalm can show what your Mac is doing: an Island around the notch, a readout in the menu bar, a Mac Stats dashboard (⌃⌥D) and a trackpad scale (⌃⌥S). Each has its own switch in Settings.")
+            Text(OnboardingText.instrumentsIntro(
+                dashboardShortcut: OnboardingText.shortcut("telemetry.dashboard", in: env.context.hotkeys),
+                scaleShortcut: OnboardingText.shortcut("scale.toggle", in: env.context.hotkeys)))
             VStack(alignment: .leading, spacing: 6) {
                 SettingToggle(title: "Island",
                               detail: "Timers, now playing, Claude and other activities around the notch. It never takes a click meant for the menu bar.",

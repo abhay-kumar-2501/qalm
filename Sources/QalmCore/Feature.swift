@@ -4,6 +4,15 @@ import SwiftUI
 public enum FeatureID: String, Codable, Sendable, CaseIterable {
     case launcher, claude, windows, clipboard          // v1
     case island, telemetry, scale, capture, control, time, autopilot, automations, sensors     // v2
+
+    /// Whether the feature is on until the user says otherwise. Background tasks and automations
+    /// act on the Mac by themselves, so they start off; everything else starts on.
+    public var defaultEnabled: Bool {
+        switch self {
+        case .autopilot, .automations: false
+        default: true
+        }
+    }
 }
 
 @MainActor public protocol FeatureModule: AnyObject {
@@ -134,9 +143,10 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
 }
 
 public extension SettingKey where Value == Bool {
-    /// `feature.<id>.enabled`, default `true`. The app shell starts and stops features from it;
-    /// `HotkeyCenter` observes it and unregisters a disabled feature's hotkeys.
+    /// `feature.<id>.enabled`, default `id.defaultEnabled`. The app shell starts and stops features
+    /// from it; `HotkeyCenter` observes it and unregisters a disabled feature's hotkeys. A saved
+    /// value always wins over the default.
     static func featureEnabled(_ id: FeatureID) -> SettingKey<Bool> {
-        SettingKey<Bool>("feature.\(id.rawValue).enabled", default: true)
+        SettingKey<Bool>("feature.\(id.rawValue).enabled", default: id.defaultEnabled)
     }
 }

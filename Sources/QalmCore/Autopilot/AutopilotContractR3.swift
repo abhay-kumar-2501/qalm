@@ -141,8 +141,8 @@ public enum HandoffKind: String, Sendable, Codable, CaseIterable {
     public func prompt(target: String?) -> String {
         let t = (target?.isEmpty == false) ? target! : nil
         switch self {
-        case .signIn: return "Sign in to \(t ?? "the app") yourself, then press Continue. Autopilot never types passwords."
-        case .twoFactor: return "Enter the verification code in \(t ?? "the app") yourself, then press Continue. Autopilot never reads or types codes."
+        case .signIn: return "Sign in to \(t ?? "the app") yourself, then press Continue. A background task never types passwords."
+        case .twoFactor: return "Enter the verification code in \(t ?? "the app") yourself, then press Continue. A background task never reads or types codes."
         case .captcha: return "\(t ?? "The page") is checking for a person. Answer the challenge yourself, then press Continue."
         case .payment: return "Payment is yours to do: enter the details or press the final button in \(t ?? "the app") yourself, then press Continue."
         case .systemDialog: return "macOS is asking for permission. That is yours to answer. Press Continue when it is done."
@@ -592,7 +592,7 @@ extension AutonomyGrant {
         case .app(let id):
             if id.isEmpty { return "The grant names no app." }
             if id == AutopilotAppAccessDefaults.ownBundleID { return "A grant can never cover qalm itself." }
-            if let why = AutopilotAppAccessDefaults.deny[id] { return "\(id) is \(why); Autopilot never acts on it." }
+            if let why = AutopilotAppAccessDefaults.deny[id] { return "\(id) is \(why); a background task never acts on it." }
         case .site(let domain):
             if domain.trimmingCharacters(in: .whitespaces).isEmpty || domain.contains("/") { return "The grant names no site." }
         case .folder(let url):

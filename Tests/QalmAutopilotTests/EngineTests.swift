@@ -430,7 +430,7 @@ let twelveReadSteps = Turns.plan(apps: Array(repeating: nil, count: 12), effects
         let id = await h.startApproved()
         // 30% of the $0.50 is spent before the first step is verified: burn without progress asks first.
         await h.until("burn") { h.state(id) == .awaitingUser(.budget) }
-        #expect(h.snapshot(id)?.pending?.prompt == "Autopilot has not finished a step yet. Continue?")
+        #expect(h.snapshot(id)?.pending?.prompt == "A background task has not finished a step yet. Continue?")
         h.engine.answer(.choice("Continue"), for: id)
         await h.until("budget") { h.state(id) == .awaitingUser(.budget) && h.snapshot(id)?.pending?.prompt.hasPrefix("Continue for") == true }
         // Each round costs $0.30; the $0.50 ceiling is crossed after the second model turn.

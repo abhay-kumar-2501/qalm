@@ -203,7 +203,7 @@ struct SelectionView: View {
                 Spacer(minLength: 6)
                 if let caption = model.costCaption {
                     Text(caption).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        .help("Estimated from the price table in Settings › Autopilot.")
+                        .help("Estimated from the price table in Settings › Background tasks.")
                 }
             }
             .controlSize(.small)

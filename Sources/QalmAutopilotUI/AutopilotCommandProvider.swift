@@ -60,7 +60,7 @@ public enum InstructionDetector {
         let onRun = self.onRun
         let instruction = match.instruction
         return [CommandItem(
-            id: "\(id):run", title: "Run with Autopilot: \(instruction)",
+            id: "\(id):run", title: "Run as a background task: \(instruction)",
             subtitle: "Plans first, works in the background, asks before anything it cannot undo",
             icon: .symbol("airplane"), score: Self.score,
             action: { context in

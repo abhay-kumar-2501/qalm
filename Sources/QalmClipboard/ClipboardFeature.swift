@@ -19,6 +19,7 @@ import SwiftUI
     static let linkIconsCaption = "Fetches the page title and icon from the site when you look at a copied link."
     /// "Pause Clipboard History": nothing is recorded until resumed. Kept across launches, and
     /// shown in the menu and the panel, so a pause is never forgotten silently.
+    static let unreadableIndexMessage = "Clipboard history couldn't be read; older items were set aside."
     static let pausedKey = SettingKey<Bool>("clipboard.paused", default: false)
 
     private let context: AppContext
@@ -59,6 +60,10 @@ import SwiftUI
         let store = ClipboardStore(directory: storeDirectory, limits: limits, log: context.log,
                                    indexWriteDelay: Self.indexWriteDelay)
         store.load()
+        if store.indexWasUnreadable {
+            context.notices.show(Notice(id: "clipboard.indexUnreadable", title: "Clipboard history",
+                                        message: Self.unreadableIndexMessage, symbol: "exclamationmark.triangle"))
+        }
         let settings = context.settings
         let monitor = ClipboardMonitor(
             pasteboard: pasteboard, store: store, pasteboardGuard: context.pasteboardGuard,

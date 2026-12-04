@@ -177,7 +177,7 @@ extension AutopilotEngine {
             let message = toNotify.count == 1
                 ? "\u{201C}\(AuditLog.truncated(toNotify[0].snapshot.instruction, limit: 80))\u{201D} was cut off when qalm quit. Resume it from the task panel."
                 : "\(toNotify.count) tasks were cut off when qalm quit. Resume them from the task panel."
-            env.notices.show(Notice(id: "autopilot.interrupted", title: toNotify.count == 1 ? "Autopilot task interrupted" : "Autopilot tasks interrupted",
+            env.notices.show(Notice(id: "autopilot.interrupted", title: toNotify.count == 1 ? "Background task interrupted" : "Background tasks interrupted",
                                     message: message, symbol: "exclamationmark.triangle"))
             for r in toNotify {
                 r.resumeNotified = true
