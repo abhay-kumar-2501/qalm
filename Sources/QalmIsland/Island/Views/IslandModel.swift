@@ -58,6 +58,11 @@ struct IslandFace: Sendable, Equatable {
     var battery: IslandBatteryState?
     /// The battery's bolt sparks once when this face appears (plug-in).
     var sparks = false
+    /// Drawn as this app's icon instead of the SF Symbol (the app playing audio).
+    var appBundleID: String?
+    /// A notice: the title is the primary line and the subtitle a message that wraps (up to
+    /// `IslandConstants.maxMessageLines` lines) instead of a value.
+    var isNotice = false
 
     init(symbol: String, tone: IslandTone, value: Value, level: Double? = nil, progress: Double? = nil,
          title: String, subtitle: String? = nil) {
@@ -71,10 +76,14 @@ struct IslandFace: Sendable, Equatable {
     }
 
     /// The battery face: custom glyph, exact percentage, time to full or remaining, state.
-    static func battery(_ state: IslandBatteryState, title: String, sparks: Bool = false) -> IslandFace {
+    /// `compact` (the default: the closed Island beside the notch) is one short value, "96%",
+    /// with no second line, so the charging peek stays as compact as a volume readout; the
+    /// expanded Island asks for the full face (`compact: false`).
+    static func battery(_ state: IslandBatteryState, title: String, sparks: Bool = false,
+                        compact: Bool = true) -> IslandFace {
         var face = IslandFace(symbol: "battery.100percent", tone: .plain, value: .text(state.percentText ?? "--"),
                               title: title, subtitle: state.stateText)
-        face.detail = state.timeText
+        face.detail = compact ? nil : state.timeText
         face.extraLine = state.detailLine
         face.battery = state
         face.sparks = sparks
@@ -86,6 +95,18 @@ struct IslandFace: Sendable, Equatable {
         tone = activity.kind == .privacy && activity.glyph.tint == .normal ? .camera : IslandTone(activity.glyph.tint)
         progress = activity.glyph.progress
         title = activity.title
+        appBundleID = IslandMediaSource.bundleID(fromActivityID: activity.id)
+        if activity.readout == .none, activity.kind == .notice || IslandRanking.isNoticeID(activity.id) {
+            // A notice with a message and no value (NoticeCenter's form): never in the value slot
+            // (that holds short values such as "96%"); the title, then the message wrapped.
+            // Notice-kind activities with a value ("Copied", script Done) keep the usual layout.
+            isNotice = true
+            level = nil
+            value = .none
+            let message = activity.subtitle.flatMap { $0.isEmpty ? nil : $0 }
+            subtitle = message ?? activity.rows.first.map { "\($0.label) \($0.value)" }
+            return
+        }
         let subtitle = activity.subtitle.flatMap { $0.isEmpty ? nil : $0 }
         let firstRow = activity.rows.first.map { "\($0.label) \($0.value)" }
         switch activity.readout {
@@ -134,7 +155,9 @@ struct IslandFace: Sendable, Equatable {
     /// The face of the primary, or of the idle readout (fallback text, pinned metric); nil while
     /// nothing is happening.
     var collapsedFace: IslandFace? {
-        if let primary = presentation.primary {
+        // A notice that is only a badge (after its peek) never hides the readout that moved to the
+        // Island: the readout reads in the wings like any ongoing item. Keep awake still shows.
+        if let primary = presentation.primary, !(primary.rank.isNotice && primary.rank.badgeOnly && fallbackText != nil) {
             if Self.isBatteryActivity(primary.id), battery.percent != nil {
                 return .battery(battery, title: primary.activity.title, sparks: primary.id == "power.plug" && battery.onAC)
             }
@@ -153,10 +176,12 @@ struct IslandFace: Sendable, Equatable {
     /// The face of the expanded Island: the primary, or the battery while idle.
     var expandedFace: IslandFace? {
         if let primary = presentation.primary {
-            if Self.isBatteryActivity(primary.id), battery.percent != nil { return .battery(battery, title: "Battery") }
+            if Self.isBatteryActivity(primary.id), battery.percent != nil {
+                return .battery(battery, title: "Battery", compact: false)
+            }
             return IslandFace(primary.activity)
         }
-        return battery.percent == nil ? nil : .battery(battery, title: "Battery")
+        return battery.percent == nil ? nil : .battery(battery, title: "Battery", compact: false)
     }
 
     /// Power activities draw the battery: plug and unplug, charging, Low Power Mode, critical.

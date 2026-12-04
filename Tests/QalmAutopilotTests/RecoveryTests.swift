@@ -21,7 +21,9 @@ private let pass = #"{"verdict": "pass", "evidence": "ok", "missing": []}"#
 
 /// Journals what it makes, as the real tools do.
 private final class Maker: AutopilotTool {
-    let dir = TempDir()
+    /// Inside the harness's allowed root: Undo re-checks journal paths against the scope (L11).
+    let folder: URL
+    init(folder: URL) { self.folder = folder }
     private let list = Mutex<[URL]>([])
     let name = "files_make_folder"
     let description = "make"
@@ -30,7 +32,8 @@ private final class Maker: AutopilotTool {
     let effect = ToolEffect.localReversible
     var made: [URL] { list.withLock { $0 } }
     func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput {
-        let url = dir.file("made-\(UUID().uuidString).txt")
+        let url = folder.appendingPathComponent("made-\(UUID().uuidString).txt")
+        FileManager.default.createFile(atPath: url.path, contents: Data())
         scope.journal.record(.created(url))
         list.withLock { $0.append(url) }
         return AutopilotToolOutput(content: "made")
@@ -86,7 +89,8 @@ private final class Maker: AutopilotTool {
     }
 
     @Test func aWrongEffectIsUndoneRetriedOnceThenReplanned() async {
-        let maker = Maker()
+        let dir = TempDir()
+        let maker = Maker(folder: dir.folder("Root"))
         let stepChecks = Mutex(0)
         let model = TestModel([Turns.call("files_make_folder"), Turns.done(), Turns.call("files_make_folder"), Turns.done(), Turns.done()],
                               plans: [Turns.plan(), Turns.plan()],
@@ -95,7 +99,7 @@ private final class Maker: AutopilotTool {
                                   let n = stepChecks.withLock { n in n += 1; return n }
                                   return n <= 2 ? #"{"verdict": "fail", "evidence": "the folder is empty", "missing": ["the folder"]}"# : pass
                               })
-        let h = Harness(model: model, tools: [maker])
+        let h = Harness(model: model, tools: [maker], dir: dir)
         let id = await h.startApproved()
         await h.until("done") { h.state(id) == .done(.succeeded) }
         let first = resultText(toolResults(h.model.stepRequests[2])[0])

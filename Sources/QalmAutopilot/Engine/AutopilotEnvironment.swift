@@ -42,6 +42,8 @@ import QalmCore
     public var verifierTimeout: Duration
     /// The standing grants (PRD 8.2). In memory unless the feature passes the `grants.json` store.
     public var grants: GrantStore
+    /// Finds the real Trash for an item; Undo exempts only that folder from the scope (L11).
+    public var trashRoot: UndoJournal.TrashRootResolver
     public var governor: (any GovernorSensing)?
 
     public init(model: any AutopilotModel, tools: any AutopilotToolRegistering, settings: any SettingsStoring,
@@ -55,7 +57,9 @@ import QalmCore
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 timer: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 courtesyTimeout: TimeInterval = 60, lifecycle: (any LifecycleObserving)? = nil, log: Log = Log(),
-                verifierTimeout: Duration = .seconds(30), grants: GrantStore? = nil, governor: (any GovernorSensing)? = nil) {
+                verifierTimeout: Duration = .seconds(30), grants: GrantStore? = nil, governor: (any GovernorSensing)? = nil,
+                trashRoot: @escaping UndoJournal.TrashRootResolver = UndoJournal.liveTrashRoot) {
+        self.trashRoot = trashRoot
         self.governor = governor
         self.grants = grants ?? GrantStore(now: now)
         self.model = model

@@ -51,7 +51,8 @@ extension AutopilotEngine {
             isUserText: { taint.isUserText($0) },
             isTrustedAddress: { a in cache[a.lowercased()] == true || places.contains(a.lowercased()) || listed.contains(a.lowercased()) },
             addressesForName: { names[$0.lowercased()] ?? [] },
-            isUserWord: { taint.isUserWord($0) })
+            isUserWord: { taint.isUserWord($0) },
+            isUserSuffix: { taint.isUserSuffix($0) })
     }
 
     /// Looks up addresses in the contacts store once per task.

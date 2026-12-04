@@ -84,6 +84,8 @@ import QalmCore
     let snapper: WindowSnapper
     let source: FakePickerWindows
     var layouts: [String] = ["Desk", "Writing"]
+    /// What applying a layout moved: the windows and their frames before.
+    var layoutMoves: [(window: any SnappableWindow, from: CGRect)] = []
     private(set) var performed: [WindowCommand] = []
     private(set) var applied: [String] = []
     private(set) var saved: [WindowLayout] = []
@@ -113,7 +115,7 @@ import QalmCore
             },
             revert: { [unowned self] window, frame in self.snapper.revert(window, to: frame) },
             layoutNames: { [unowned self] in self.layouts },
-            applyLayout: { [unowned self] name in self.applied.append(name) },
+            applyLayout: { [unowned self] name in self.applied.append(name); return self.layoutMoves },
             captureLayout: { [unowned self] in self.capture },
             saveLayout: { [unowned self] layout in
                 self.saved.append(layout)

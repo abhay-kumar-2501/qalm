@@ -536,7 +536,7 @@ final class TestClock: Sendable {
             registry.register(tool)
             (tool as? FakeTool)?.changes.add(changes)
         }
-        let store = AuditStore(root: dir.folder("tasks"), trash: fakeTrash(dir), writeProbe: writeProbe)
+        let store = AuditStore(root: dir.folder("tasks"), writeProbe: writeProbe)
         engine = AutopilotEngine(environment: AutopilotEnvironment(
             model: models ?? model, tools: registry, settings: settings, notices: notices, ax: axDriver ?? ax, capture: FakeCapture(),
             screenRecordingGranted: { screenRecording },
@@ -549,7 +549,8 @@ final class TestClock: Sendable {
             sleep: { [clock] in try await clock.sleep(for: $0) },
             timer: { [clock] in try await clock.timer(for: $0) },
             courtesyTimeout: courtesyTimeout,
-            lifecycle: lifecycle, grants: grants, governor: governor))
+            lifecycle: lifecycle, grants: grants, governor: governor,
+            trashRoot: { [trash = dir.url.appendingPathComponent("UserTrash")] _ in trash }))
         observation = engine.observe { [changes] _ in changes.signal() }
     }
 

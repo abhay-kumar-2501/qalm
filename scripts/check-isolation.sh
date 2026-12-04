@@ -96,9 +96,14 @@ run_checks() {
   check "CGEvent posting outside QalmCore/System/KeystrokePoster.swift" \
     '\.post\(tap:|CGEventPost|\.postToPid|CGEventPostToPid' \
     outside Sources/QalmCore/System/KeystrokePoster.swift
+  # M2: expired audit-log task folders are really deleted. The one allowed removeItem( is in
+  # Audit/TaskFolderRemoval.swift, which only takes a task-named folder directly inside the tasks
+  # root (symlinks unlinked, never followed). Only that exact file is excluded.
+  EXCL="Sources/QalmAutopilot/Audit/TaskFolderRemoval.swift"
   check "removeItem( in an Autopilot target (Trash only)" \
     'removeItem\(' \
     inside Sources/QalmAutopilot Sources/QalmAutopilotTools Sources/QalmAutopilotUI
+  EXCL=""
   check "context.force.start outside Sources/QalmScale" \
     'context\.force\.start|\.force\.start\(' outside Sources/QalmScale
 
@@ -251,6 +256,10 @@ for t in QalmAutopilot QalmAutopilotTools QalmAutopilotUI; do
   expect_fail "removeItem in $t" "Sources/$t/Planted.swift" 'try fm.removeItem(at: u)'
 done
 expect_pass "removeItem allowed elsewhere" Sources/QalmCore/Planted.swift 'try fm.removeItem(at: u)'
+expect_pass "removeItem allowed in TaskFolderRemoval.swift" Sources/QalmAutopilot/Audit/TaskFolderRemoval.swift 'try fm.removeItem(at: u)'
+expect_fail "removeItem beside TaskFolderRemoval.swift" Sources/QalmAutopilot/Audit/Planted.swift 'try fm.removeItem(at: u)'
+expect_fail "removeItem in a file named like it elsewhere" Sources/QalmAutopilotTools/TaskFolderRemoval.swift 'try fm.removeItem(at: u)'
+expect_fail "removeItem in a prefixed name" Sources/QalmAutopilot/Audit/TaskFolderRemoval.swift.bak.swift 'try fm.removeItem(at: u)'
 # Rule 10
 expect_fail "force.start" Sources/QalmCore/Planted.swift 'context.force.start(x)'
 expect_fail "force.start 2" Sources/QalmClaude/Planted.swift 'self.force.start(x)'
