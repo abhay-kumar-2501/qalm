@@ -453,7 +453,7 @@ struct AboutPane: View {
                 Text("Puts options, shortcuts and switches back to their defaults. Kept: your API key, clipboard history, its privacy choices and its pause, quicklinks, calculator history, recent emoji and colours, timers, scale calibration, and the Automations pause.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Remove All qalm Data…", role: .destructive) { confirmRemove = true }
-                Text("Deletes qalm's settings, history and saved API key from this Mac, then quits qalm. To fully uninstall, also drag qalm to the Trash.")
+                Text("Moves qalm's settings and history to the Trash and deletes the saved API key, then quits qalm. To fully uninstall, also drag qalm to the Trash.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -464,11 +464,8 @@ struct AboutPane: View {
         } message: {
             Text("Options, shortcuts and switches go back to their defaults. Your API key, clipboard history, its privacy choices and its pause, quicklinks, calculator history, recent emoji and colours, timers, scale calibration and the Automations pause are kept.")
         }
-        .confirmationDialog("Remove all qalm data?", isPresented: $confirmRemove) {
-            Button("Remove Data and Quit", role: .destructive, action: removeAll)
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("qalm quits, then deletes everything it keeps on this Mac: settings, clipboard history, scripts, snippets, window layouts, automations, task logs, temporary files and your saved API key. It also stops qalm opening at login. This cannot be undone.")
+        .sheet(isPresented: $confirmRemove) {
+            RemoveDataSheet(onRemove: removeAll)
         }
     }
 
@@ -496,5 +493,40 @@ private extension ClaudeModel {
         case .haiku: "Claude Haiku 5.5 (faster)"
         case .sonnet: "Claude Sonnet 5.5"
         }
+    }
+}
+
+/// Asks the user to type "remove" before qalm moves its data to the Trash and quits. Cancel is the
+/// default button; Esc and Command-W cancel too.
+private struct RemoveDataSheet: View {
+    let onRemove: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var typed = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Remove all qalm data?").font(.headline)
+            Text("qalm quits, then moves everything it keeps on this Mac to the Trash: settings, clipboard history, scripts, snippets, window layouts, automations, task logs and temporary files. Your saved API key is deleted and qalm stops opening at login. Your data will be moved to the Trash, so you can put it back from there.")
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Type \(AppDataRemoval.confirmationWord) to continue.").foregroundStyle(.secondary)
+            TextField("", text: $typed, prompt: Text(AppDataRemoval.confirmationWord))
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Type remove to confirm")
+            HStack {
+                Spacer()
+                Button("Remove Data and Quit", role: .destructive) {
+                    dismiss()
+                    onRemove()
+                }
+                .disabled(!AppDataRemoval.confirmationMatches(typed))
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            // Esc and Command-W close the sheet without removing anything.
+            Button("") { dismiss() }.keyboardShortcut(.cancelAction).opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+            Button("") { dismiss() }.keyboardShortcut("w", modifiers: .command).opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+        }
+        .padding(20)
+        .frame(width: 440)
     }
 }

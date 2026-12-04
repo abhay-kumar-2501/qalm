@@ -182,7 +182,15 @@ private final class RequestBox: @unchecked Sendable {
         #expect(SettingsStore(fileURL: url).get(a) == 1)
     }
 
-    @Test func removeAllDeletesOnlyQalmsFolderTempFolderAndKey() throws {
+    /// A stand-in Trash inside a temp folder, so tests never fill the user's real Trash.
+    private func fakeTrash(_ root: URL) -> (URL) throws -> Void {
+        { url in
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: url, to: root.appendingPathComponent(url.lastPathComponent))
+        }
+    }
+
+    @Test func removeAllMovesOnlyQalmsFolderTempFolderToTrashAndDeletesKey() throws {
         let parent = makeTempDirectory()
         let qalm = parent.appendingPathComponent("qalm")
         let other = parent.appendingPathComponent("OtherApp")
@@ -192,8 +200,12 @@ private final class RequestBox: @unchecked Sendable {
         try Data("y".utf8).write(to: other.appendingPathComponent("keep.txt"))
         let secrets = MemorySecrets()
         try secrets.write(goodKey, account: KeychainStore.anthropicAPIKeyAccount)
-        let outcome = AppDataRemoval.removeAll(directory: qalm, secrets: secrets, temporaryFolders: [temp])
+        let trashRoot = parent.appendingPathComponent("FakeTrash")
+        let outcome = AppDataRemoval.removeAll(directory: qalm, secrets: secrets, temporaryFolders: [temp], trash: fakeTrash(trashRoot))
         #expect(outcome.isComplete)
+        // Recoverable: the data is in the Trash, not deleted.
+        #expect(try String(contentsOf: trashRoot.appendingPathComponent("qalm/settings.json"), encoding: .utf8) == "x")
+        #expect(FileManager.default.fileExists(atPath: trashRoot.appendingPathComponent("qalm-clipboard").path))
         #expect(!FileManager.default.fileExists(atPath: qalm.path))
         #expect(!FileManager.default.fileExists(atPath: temp.path))
         #expect(FileManager.default.fileExists(atPath: other.appendingPathComponent("keep.txt").path))
@@ -205,10 +217,56 @@ private final class RequestBox: @unchecked Sendable {
         let qalm = parent.appendingPathComponent("qalm")
         try FileManager.default.createDirectory(at: qalm, withIntermediateDirectories: true)
         struct Refused: Error {}
-        let outcome = AppDataRemoval.removeAll(directory: qalm, secrets: MemorySecrets(), temporaryFolders: []) { _ in throw Refused() }
+        let outcome = AppDataRemoval.removeAll(directory: qalm, secrets: MemorySecrets(), temporaryFolders: [],
+                                               trash: { _ in throw Refused() }, move: { _, _ in throw Refused() })
         #expect(!outcome.folderRemoved)          // the caller must keep settings in memory and save them as usual
         #expect(!outcome.isComplete)
         #expect(FileManager.default.fileExists(atPath: qalm.path))
+    }
+
+    @Test func whenTheTrashFailsTheFolderIsMovedAsideAndNeverDeleted() throws {
+        let parent = makeTempDirectory()
+        let qalm = parent.appendingPathComponent("qalm")
+        try FileManager.default.createDirectory(at: qalm, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: qalm.appendingPathComponent("settings.json"))
+        struct NoTrash: Error {}
+        let when = Date(timeIntervalSince1970: 1_800_000_000)
+        let outcome = AppDataRemoval.removeAll(directory: qalm, secrets: MemorySecrets(), temporaryFolders: [],
+                                               now: { when }, trash: { _ in throw NoTrash() })
+        #expect(outcome.folderRemoved && outcome.isComplete)
+        let aside = try #require(outcome.movedAsideTo.first)
+        #expect(aside.deletingLastPathComponent().standardizedFileURL == parent.standardizedFileURL)
+        #expect(aside.lastPathComponent.hasPrefix("qalm-removed-"))
+        #expect(!FileManager.default.fileExists(atPath: qalm.path))
+        #expect(try String(contentsOf: aside.appendingPathComponent("settings.json"), encoding: .utf8) == "x")
+    }
+
+    @Test func removeAllRefusesTheRealFolderUnderATestProcess() throws {
+        #expect(RealDirectoryTrap.isTestProcess)
+        let secrets = MemorySecrets()
+        try secrets.write(goodKey, account: KeychainStore.anthropicAPIKeyAccount)
+        final class Calls: @unchecked Sendable { var count = 0 }
+        let calls = Calls()
+        let outcome = AppDataRemoval.removeAll(directory: SettingsStore.defaultDirectory, secrets: secrets, temporaryFolders: [],
+                                               trash: { _ in calls.count += 1 }, move: { _, _ in calls.count += 1 })
+        #expect(outcome.refusal == .refusedInTestProcess)
+        #expect(!outcome.folderRemoved && !outcome.isComplete)
+        #expect(calls.count == 0)
+        #expect(secrets.exists(account: KeychainStore.anthropicAPIKeyAccount))   // nothing at all was touched
+    }
+
+    @Test func removalNeedsTheWordRemoveTyped() {
+        #expect(AppDataRemoval.confirmationMatches("remove"))
+        #expect(AppDataRemoval.confirmationMatches("  Remove \n"))
+        for wrong in ["", "remov", "removed", "remove all", "yes", "re move"] { #expect(!AppDataRemoval.confirmationMatches(wrong)) }
+    }
+
+    @Test func theRealFolderIsRecognisedWhateverTheSpelling() {
+        let real = SettingsStore.defaultDirectory
+        #expect(RealDirectoryTrap.isRealDirectory(real))
+        #expect(RealDirectoryTrap.isRealDirectory(real.appendingPathComponent("Sub/../settings.json")))
+        #expect(!RealDirectoryTrap.isRealDirectory(real.deletingLastPathComponent().appendingPathComponent("qalm-removed-1")))
+        #expect(!RealDirectoryTrap.isRealDirectory(makeTempDirectory().appendingPathComponent("qalm")))
     }
 
     @Test func aKeyThatCannotBeRemovedIsReported() throws {

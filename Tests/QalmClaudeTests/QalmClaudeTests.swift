@@ -665,7 +665,7 @@ import QalmCore
         let context = AppContext(hotkeys: base.hotkeys, settings: base.settings, secrets: secrets,
                                  permissions: FakePermissions(), commandBar: FakeCommandBar(), confirm: base.confirmer,
                                  keystrokes: FakeKeystrokes(), pasteboardGuard: PasteboardGuard(),
-                                 fileSearch: base.fileSearch, power: FakePower(), log: Log())
+                                 fileSearch: base.fileSearch, power: FakePower(), log: Log(), settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
         let feature = ClaudeFeature(context: context)
         feature.start()
         #expect(feature.hasKey())

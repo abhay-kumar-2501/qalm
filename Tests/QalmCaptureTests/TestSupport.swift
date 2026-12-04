@@ -92,7 +92,7 @@ struct FakeSecrets: SecretStoring {
         context = AppContext(hotkeys: hotkeys, settings: settings, secrets: FakeSecrets(), permissions: permissions,
                              commandBar: commandBar, confirm: FakeConfirmer(), keystrokes: keystrokes,
                              pasteboardGuard: pasteboardGuard, fileSearch: FakeFileSearch(), power: FakePower(),
-                             log: Log(), activities: activities, notices: notices)
+                             log: Log(), activities: activities, notices: notices, settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
     }
 
     func tearDown() { pasteboard.releaseGlobally() }

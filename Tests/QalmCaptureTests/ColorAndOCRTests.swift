@@ -212,7 +212,7 @@ import Testing
         let context = AppContext(hotkeys: rig.hotkeys, settings: rig.settings, secrets: FakeSecrets(), permissions: permissions,
                                  commandBar: rig.commandBar, confirm: FakeConfirmer(), keystrokes: rig.keystrokes,
                                  pasteboardGuard: rig.pasteboardGuard, fileSearch: FakeFileSearch(), power: FakePower(),
-                                 log: Log(), activities: rig.activities, notices: rig.notices)
+                                 log: Log(), activities: rig.activities, notices: rig.notices, settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
         let result = await OCRService(context: context, grabber: FakeGrabber(), selector: FakeSelector(),
                                       recognizer: FakeRecognizer(), pasteboard: rig.pasteboard).run()
         #expect(result == .notPermitted)

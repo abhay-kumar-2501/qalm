@@ -1,4 +1,5 @@
 import AppKit
+import os
 import QalmCore
 import Observation
 import ServiceManagement
@@ -150,8 +151,11 @@ import ServiceManagement
 /// "Remove All qalm Data". Runs inside the normal quit, after every feature has stopped and the
 /// sensor hub has shut down (so nothing is still writing or running), and before settings are saved.
 @MainActor enum DataRemoval {
+    private static let removalLog = Logger(subsystem: "dev.qalm.qalm", category: "data-removal")
+
     /// Arms the removal and quits. `applicationWillTerminate` calls `env.afterShutdown`.
     static func quitAndRemove(env: ShellEnvironment) {
+        removalLog.notice("qalm: data removal confirmed by user")
         env.afterShutdown = { perform(env: env) }
         NSApp.terminate(nil)
     }
