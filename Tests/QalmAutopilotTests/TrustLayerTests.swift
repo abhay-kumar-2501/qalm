@@ -357,7 +357,9 @@ private func tracker(_ instruction: String, untrusted: [(String, String)] = []) 
     }
 
     @Test func sitesPinAsRegistrableDomainsOnly() {
-        let trust = Commitments.Trust(isUserText: { TaintTracker(instruction: "buy the book on amazon").isUserText($0) })
+        // S0: a bare label pins only with its suffix typed too ("co.uk", ".com").
+        let typed = TaintTracker(instruction: "buy the book on amazon, the co.uk or .com store")
+        let trust = Commitments.Trust(isUserText: { typed.isUserText($0) }, isUserSuffix: { typed.isUserSuffix($0) })
         let (pinned, dropped) = Commitments.pin(PlanCommitments(sites: ["amazon.evil.ru", "www.amazon.co.uk", "amazon.com"]),
                                                 steps: [], trust: trust)
         #expect(pinned.sites == ["amazon.co.uk", "amazon.com"])

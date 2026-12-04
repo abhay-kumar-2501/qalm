@@ -68,7 +68,9 @@ enum CalendarColor {
 
 /// Delivers a user notification when nobody is listening on the activity bus.
 @MainActor protocol UserNotifying: AnyObject {
-    func notify(title: String, body: String)
+    /// `onUndeliverable` runs (on the main actor) when macOS will not show the notification:
+    /// permission denied or no bundle. The caller then falls back to an in-app notice.
+    func notify(title: String, body: String, onUndeliverable: @escaping @MainActor () -> Void)
 }
 
 /// Opens a meeting link or Calendar.
@@ -127,20 +129,21 @@ enum TimeSounds {
 /// first time a notification is needed, and nothing touches `UNUserNotificationCenter` in a
 /// process without a bundle identifier (it traps there, as in unbundled test runs).
 @MainActor final class SystemNotifier: UserNotifying {
-    private var askedForAuthorization = false
-
-    func notify(title: String, body: String) {
-        guard Bundle.main.bundleIdentifier != nil else { return }
-        let ask = !askedForAuthorization
-        askedForAuthorization = true
+    func notify(title: String, body: String, onUndeliverable: @escaping @MainActor () -> Void) {
+        guard Bundle.main.bundleIdentifier != nil else { onUndeliverable(); return }
         Task { @MainActor in
             let center = UNUserNotificationCenter.current()
-            if ask { _ = try? await center.requestAuthorization(options: [.alert]) }
+            var status = await center.notificationSettings().authorizationStatus
+            if status == .notDetermined {
+                let granted = (try? await center.requestAuthorization(options: [.alert])) ?? false
+                status = granted ? .authorized : .denied
+            }
+            guard status == .authorized || status == .provisional else { onUndeliverable(); return }
             let content = UNMutableNotificationContent()
             content.title = title
             content.body = body
             let request = UNNotificationRequest(identifier: "qalm.time.\(UUID().uuidString)", content: content, trigger: nil)
-            try? await center.add(request)
+            do { try await center.add(request) } catch { onUndeliverable() }
         }
     }
 }

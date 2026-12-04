@@ -225,6 +225,11 @@ public protocol WorkspaceOpening: Sendable {
     func openDocument(_ file: URL, withAppBundleID: String?) async throws
     func openURL(_ url: URL) async throws
     func isInstalled(bundleID: String) -> Bool
+    /// Whether the app with this bundle ID declares the http or https URL scheme (a web browser),
+    /// or nil when no such app can be found.
+    func handlesWebURLs(bundleID: String) -> Bool?
+    /// Whether the app that opens `file` by default declares http or https, or nil when there is none.
+    func defaultAppHandlesWebURLs(for file: URL) -> Bool?
 }
 
 public struct SystemWorkspace: WorkspaceOpening {
@@ -281,5 +286,36 @@ public struct SystemWorkspace: WorkspaceOpening {
 
     public func isInstalled(bundleID: String) -> Bool {
         NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil
+    }
+
+    /// Per bundle ID, whether the app declares a web scheme (its Info.plist is read once).
+    private static let webSchemeCache = Mutex<[String: Bool]>([:])
+
+    public func handlesWebURLs(bundleID: String) -> Bool? {
+        let key = bundleID.lowercased()
+        if let cached = Self.webSchemeCache.withLock({ $0[key] }) { return cached }
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
+        let result = Self.declaresWebScheme(at: app)
+        Self.webSchemeCache.withLock { $0[key] = result }
+        return result
+    }
+
+    public func defaultAppHandlesWebURLs(for file: URL) -> Bool? {
+        NSWorkspace.shared.urlForApplication(toOpen: file).map(Self.declaresWebScheme(at:))
+    }
+
+    /// Reads only the app's Info.plist; an unreadable one counts as a browser (fail closed).
+    static func declaresWebScheme(at app: URL) -> Bool {
+        guard let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+              let info = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] else { return true }
+        return declaresWebScheme(info)
+    }
+
+    /// True when `CFBundleURLTypes` lists the http or https scheme.
+    static func declaresWebScheme(_ info: [String: Any]) -> Bool {
+        let types = info["CFBundleURLTypes"] as? [[String: Any]] ?? []
+        return types.contains { entry in
+            (entry["CFBundleURLSchemes"] as? [String] ?? []).contains { ["http", "https"].contains($0.lowercased()) }
+        }
     }
 }

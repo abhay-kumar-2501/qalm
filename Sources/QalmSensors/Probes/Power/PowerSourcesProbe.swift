@@ -33,7 +33,7 @@ final class PowerSourcesProbe: SensorProbe, @unchecked Sendable {
                       range: 0...100, warnBelow: 20, criticalBelow: 10, history: true),
                 .leaf("battery.isCharging", "Charging", short: "CHG", unit: .none, source: src, maxDemand: .event),
                 .leaf("battery.timeRemaining", "Time remaining", short: "TIME", unit: .seconds, source: src, maxDemand: .event,
-                      note: "To full while charging, to empty on battery; hidden while macOS is still estimating"),
+                      note: "To full while charging, to empty on battery; \"Estimating…\" while macOS is still estimating"),
             ]
         }
         out += [
@@ -47,6 +47,11 @@ final class PowerSourcesProbe: SensorProbe, @unchecked Sendable {
         ]
         return out
     }
+
+    /// `battery.timeRemaining` while macOS is still estimating (a `.text` reading, never a number).
+    static let timeRemainingEstimating = HUDFormat.estimatingText
+    /// `battery.timeRemaining` on AC while not charging (held or full).
+    static let timeRemainingNotCharging = "Not charging"
 
     func sample() -> [MetricReading] {
         Self.read(battery: Self.batteryDescription(), adapter: Self.adapterDetails(),
@@ -64,10 +69,16 @@ final class PowerSourcesProbe: SensorProbe, @unchecked Sendable {
             }
             let charging = (b[kIOPSIsChargingKey] as? Bool) ?? false
             out.append(.flag("battery.isCharging", charging, at: now))
-            // Minutes; -1 while estimating, 65535 unknown. Hidden (stale) rather than faked.
+            // Minutes; -1 while estimating, 65535 unknown. Always emitted, so the hub never keeps
+            // an earlier time (the old time to empty after plugging in): seconds when known, else
+            // `timeRemainingEstimating` (on AC and not charging there is no time to show at all).
             let key = charging ? kIOPSTimeToFullChargeKey : kIOPSTimeToEmptyKey
             if let minutes = (b[key] as? NSNumber)?.intValue, minutes > 0, minutes < 65535 {
                 out.append(.number("battery.timeRemaining", Double(minutes * 60), at: now))
+            } else if !charging, providing == kIOPMACPowerKey {
+                out.append(.text("battery.timeRemaining", timeRemainingNotCharging, at: now))
+            } else {
+                out.append(.text("battery.timeRemaining", timeRemainingEstimating, at: now))
             }
             if let engaged = b["Optimized Battery Charging Engaged"] as? Bool {
                 out.append(.text("battery.chargeLimit", engaged ? "Optimised charging engaged" : "Not engaged", at: now))

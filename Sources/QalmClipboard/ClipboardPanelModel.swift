@@ -18,6 +18,8 @@ struct ClipboardPanelHandlers {
     var textFromImage: @MainActor (ClipboardItem) -> Void = { _ in }
     var clearHistory: @MainActor () -> Void = {}
     var openSettings: @MainActor () -> Void = {}
+    /// Pauses or resumes recording (the feature setting and the monitor).
+    var setPaused: @MainActor (Bool) -> Void = { _ in }
 }
 
 /// A file of a files item, as the preview shows it.
@@ -29,14 +31,48 @@ struct ClipboardFileEntry: Equatable, Sendable, Identifiable {
     var id: URL { url }
 }
 
+/// Characters, words and lines of a text item.
+struct ClipboardTextStats: Equatable, Sendable {
+    var characters: Int
+    var words: Int
+    var lines: Int
+}
+
+/// Code as drawn: display text (pretty JSON, capped lines), line count and the tinted string.
+struct PreparedCode: Sendable {
+    var text: String
+    var lineCount: Int
+    /// Nil when the code is too long to tint.
+    var tinted: AttributedString?
+}
+
 /// The loaded payload of the selected item (design spec 6.2 previews). Built off the main
-/// actor; the panel keeps the last eight (LRU) and drops them on close.
+/// actor, including everything a preview would otherwise compute while drawing (the RTF
+/// parse, the stats, pretty JSON and tinting), so arrowing through large items stays smooth.
+/// The panel keeps the last eight (LRU) within `ClipboardPanelModel.detailCacheBudget` and
+/// drops them on close.
 struct ClipboardDetail: Sendable {
     var id: UUID
     var text: String?
     var rtf: Data?
     var image: CGImage?
     var files: [ClipboardFileEntry] = []
+    /// The rich text, clipped to `TextPreview.limit` characters.
+    var attributed: AttributedString?
+    /// The first `TextPreview.limit` characters of `text`, and whether there is more.
+    var visibleText: String?
+    var isTruncated = false
+    var stats: ClipboardTextStats?
+    var code: PreparedCode?
+
+    /// Rough bytes held, for the cache budget: text counted twice (string plus derived forms).
+    var estimatedBytes: Int {
+        var bytes = (text?.utf8.count ?? 0) + (rtf?.count ?? 0) + (visibleText?.utf8.count ?? 0)
+        if attributed != nil { bytes += (visibleText ?? text)?.utf8.count ?? 0 }
+        if let code { bytes += code.text.utf8.count * (code.tinted == nil ? 1 : 2) }
+        if let image { bytes += image.bytesPerRow * image.height }
+        return bytes + files.count * 256
+    }
 }
 
 /// Title, subtitle and icon of a link from `LPMetadataProvider` (opt-in).
@@ -78,6 +114,8 @@ struct LinkInfo: Equatable, Sendable {
     @ObservationIgnored var onChoose: ((ClipboardItem, PanelKey) -> Void)?
     @ObservationIgnored var handlers = ClipboardPanelHandlers()
     @ObservationIgnored var linkIconsEnabled: () -> Bool = { false }
+    /// Recording is paused; the search zone button and the footer say so.
+    var isPaused = false
     /// The user's additions; the built-in password managers are added when shown.
     @ObservationIgnored var excludedBundleIDs: () -> [String] = { [] }
     /// Fetches link metadata; replaced in tests. Only called when link icons are on.
@@ -93,8 +131,12 @@ struct LinkInfo: Equatable, Sendable {
     @ObservationIgnored private var linkTask: Task<Void, Never>?
     @ObservationIgnored private var thumbnailOrder: [UUID] = []
     @ObservationIgnored private var thumbnailsLoading: Set<UUID> = []
+    @ObservationIgnored private var observingStore = false
 
     static let detailCacheSize = 8
+    /// Memory cap of the detail cache (the newest entry is always kept).
+    static let defaultDetailCacheBudget = 24 * 1024 * 1024
+    @ObservationIgnored var detailCacheBudget = ClipboardPanelModel.defaultDetailCacheBudget
     static let thumbnailCacheSize = 64
     static let linkDwell: Duration = .milliseconds(400)
 
@@ -104,6 +146,25 @@ struct LinkInfo: Equatable, Sendable {
         self.calendar = calendar
         self.undo = ClipboardUndo(store: store)
         refresh(resetSelection: true)
+        observingStore = true
+        observeStore()
+    }
+
+    /// Re-ranks when the history changes while the panel is open (a copy made meanwhile, an
+    /// item moved to the top, search prefixes finished loading). Event-driven: one observation,
+    /// re-armed after each change, ended by `tearDown()`.
+    private func observeStore() {
+        guard observingStore else { return }
+        withObservationTracking {
+            _ = store.items
+            _ = store.searchRevision
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.observingStore else { return }
+                self.refresh()
+                self.observeStore()
+            }
+        }
     }
 
     // MARK: Rows and selection
@@ -116,7 +177,8 @@ struct LinkInfo: Equatable, Sendable {
     var selectedItem: ClipboardItem? { rows.first { $0.id == selectedID } }
 
     func refresh(resetSelection: Bool = false) {
-        rows = ClipboardSearch.rank(store.items, query: query, chip: chip)
+        let store = store
+        rows = ClipboardSearch.rank(store.items, query: query, chip: chip, fullText: { store.searchPrefix(for: $0) })
         sections = ClipboardSections.sections(for: rows, isSearching: isSearching, now: now(), calendar: calendar)
         if !resetSelection, let selectedID, rows.contains(where: { $0.id == selectedID }) { return }
         selectedID = isSearching ? visibleRows.first?.id : Self.initialSelection(visibleRows, now: now(), calendar: calendar)
@@ -159,7 +221,15 @@ struct LinkInfo: Equatable, Sendable {
 
     // MARK: Keys
 
-    var keyContext: ClipboardKeyContext { ClipboardKeyContext(editing: isEditing, actionsOpen: actions.isOpen) }
+    var keyContext: ClipboardKeyContext {
+        ClipboardKeyContext(editing: isEditing, actionsOpen: actions.isOpen, hasQuery: !query.isEmpty)
+    }
+
+    /// The pause button in the search zone.
+    func togglePause() {
+        isPaused.toggle()
+        handlers.setPaused(isPaused)
+    }
 
     func handle(_ key: PanelKey) {
         if actions.isOpen {
@@ -263,7 +333,8 @@ struct LinkInfo: Equatable, Sendable {
 
     /// The left of the action bar: a message, the undo toast, or the counts.
     var footerText: String {
-        ClipboardPanelText.context(status: status ?? (undo.pending != nil ? ClipboardUndo.toastText : nil),
+        ClipboardPanelText.context(status: status ?? (undo.pending != nil ? ClipboardUndo.toastText : nil)
+                                       ?? (isPaused ? ClipboardPanelText.pausedText : nil),
                                    items: store.items.count, pinned: store.pinnedCount)
     }
 
@@ -398,8 +469,11 @@ struct LinkInfo: Equatable, Sendable {
     func loadDetail() {
         detailTask?.cancel()
         linkTask?.cancel()
-        guard let item = selectedItem else { detail = nil; return }
-        if item.flavor == nil, store.classifyIfNeeded(id: item.id) != nil { refresh() }
+        guard var item = selectedItem else { detail = nil; return }
+        if item.flavor == nil, store.classifyIfNeeded(id: item.id) != nil {
+            refresh()
+            item = selectedItem ?? item
+        }
         if let cached = detailCache[item.id] {
             detail = cached
         } else {
@@ -438,8 +512,15 @@ struct LinkInfo: Equatable, Sendable {
         detailCache[detail.id] = detail
         detailOrder.removeAll { $0 == detail.id }
         detailOrder.append(detail.id)
-        while detailOrder.count > Self.detailCacheSize { detailCache.removeValue(forKey: detailOrder.removeFirst()) }
+        while detailOrder.count > Self.detailCacheSize
+                || (detailOrder.count > 1 && detailCacheBytes > detailCacheBudget) {
+            detailCache.removeValue(forKey: detailOrder.removeFirst())
+        }
     }
+
+    /// Entries and estimated bytes in the detail cache (the budget test reads them).
+    var detailCacheCount: Int { detailCache.count }
+    var detailCacheBytes: Int { detailCache.values.reduce(0) { $0 + $1.estimatedBytes } }
 
     /// Link icons (opt-in): fetched only after the row has been selected for 400 ms, cached for
     /// this panel session only.
@@ -471,6 +552,7 @@ struct LinkInfo: Equatable, Sendable {
     /// Everything this session holds goes: the pending delete is made final, lazily
     /// classified items are written, caches and tasks are dropped.
     func tearDown() {
+        observingStore = false
         actions.close()
         undo.finalize()
         store.flushPendingIndexWrite()
@@ -519,7 +601,22 @@ enum ClipboardDetailLoader {
         if request.item.flavor == .path {
             detail.files = [fileEntry(URL(fileURLWithPath: ClipboardClassifier.expandedPath(request.item.preview)))]
         }
+        prepareText(&detail, flavor: request.item.resolvedFlavor, language: request.item.language)
         return detail
+    }
+
+    /// The work previews and the metadata grid would otherwise redo on every render.
+    static func prepareText(_ detail: inout ClipboardDetail, flavor: ClipboardFlavor, language: String?) {
+        if let rtf = detail.rtf { detail.attributed = RichTextPreview.attributed(rtf) }
+        guard let text = detail.text else { return }
+        let visible = TextPreview.visible(text, expanded: false)
+        detail.visibleText = visible.truncated ? visible.text : nil
+        detail.isTruncated = visible.truncated
+        if [.text, .richText, .code].contains(flavor) {
+            let s = ClipboardPanelText.stats(text)
+            detail.stats = ClipboardTextStats(characters: s.characters, words: s.words, lines: s.lines)
+        }
+        if flavor == .code { detail.code = CodePreview.prepare(text, language: language) }
     }
 
     static func fileEntry(_ url: URL) -> ClipboardFileEntry {

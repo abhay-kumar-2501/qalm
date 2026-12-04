@@ -20,6 +20,37 @@ private func isAllowedRoot(_ url: URL, scope: AutopilotScope) -> Bool {
     return scope.allowedRoots.contains { $0.standardizedFileURL.resolvingSymlinksInPath().path == path }
 }
 
+/// H1: why Autopilot must not put an item at `url`, or nil. Every folder in the path is checked
+/// for a bundle type (a folder named `X.bundle` would become a code bundle; `three.js` is fine),
+/// then the name itself. A move, rename or
+/// copy of an existing item (`keeping`) may keep its own risky extension (tidying an Installer.dmg),
+/// but never turns a name risky or changes one risky type into another. `allowWeb`: a saved web
+/// page is fine to write; opening it stays refused by `documents_open`. `isFolder`: the item is a
+/// folder (or a folder is moved), so only bundle types count for its own name too.
+func codeRunningDestination(_ url: URL, keeping source: URL? = nil, allowWeb: Bool = false, isFolder: Bool = false) -> String? {
+    func isBundle(_ name: String) -> Bool { OpenFileClassifier.bundleExtensions.contains(OpenFileClassifier.normalizedExtension(name)) }
+    let components = url.standardizedFileURL.pathComponents
+    if components.dropLast().contains(where: isBundle) { return "Autopilot doesn't put files inside an app or script bundle." }
+    let name = url.lastPathComponent
+    var sourceIsFolder: ObjCBool = false
+    let folder = isFolder || (source.map { FileManager.default.fileExists(atPath: $0.path, isDirectory: &sourceIsFolder) } == true
+                              && sourceIsFolder.boolValue)
+    guard folder ? (isBundle(name) || name.unicodeScalars.contains(where: OpenFileClassifier.isBidiControl))
+                 : OpenFileClassifier.isCodeRunningName(name) != nil else { return nil }
+    let ext = OpenFileClassifier.normalizedExtension(name)
+    if allowWeb, OpenFileClassifier.webExtensions.contains(ext), !name.unicodeScalars.contains(where: OpenFileClassifier.isBidiControl) {
+        return nil
+    }
+    if let source, OpenFileClassifier.isCodeRunningName(source.lastPathComponent) != nil,
+       OpenFileClassifier.normalizedExtension(source.lastPathComponent) == ext,
+       source.lastPathComponent.unicodeScalars.contains(where: OpenFileClassifier.isBidiControl)
+           || !name.unicodeScalars.contains(where: OpenFileClassifier.isBidiControl) {
+        return nil
+    }
+    return source == nil ? "Autopilot doesn't create files that can run code. Save it as .txt instead."
+        : "Autopilot doesn't give files a name that can run code."
+}
+
 private func isoString(_ date: Date?) -> JSON {
     date.map { .string(DateParsing.iso($0)) } ?? .null
 }
@@ -233,6 +264,10 @@ struct FilesMakeFolderTool: AutopilotTool {
                 failed.append(["path": .string(raw), "error": "NOT_ALLOWED"])
                 continue
             }
+            if let reason = codeRunningDestination(folder, isFolder: true) {
+                failed.append(["path": .string(raw), "error": "CODE_FILE", "reason": .string(reason)])
+                continue
+            }
             var isDirectory: ObjCBool = false
             if FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory) {
                 if isDirectory.boolValue { existing.append(folder.path) } else {
@@ -307,6 +342,10 @@ struct FilesMoveTool: AutopilotTool {
             }
             if folder.path == source.path || folder.path.hasPrefix(source.path + "/") {
                 failed.append(["source": .string(source.path), "error": "cannot move a folder into itself"])
+                continue
+            }
+            if let reason = codeRunningDestination(folder.appendingPathComponent(source.lastPathComponent), keeping: source) {
+                failed.append(["source": .string(source.path), "error": "CODE_FILE", "reason": .string(reason)])
                 continue
             }
             if source.deletingLastPathComponent().standardizedFileURL.path == folder.path {
@@ -389,6 +428,10 @@ struct FilesRenameTool: AutopilotTool {
                 failed.append(["path": .string(source.path), "error": "NOT_FOUND"])
                 continue
             }
+            if let reason = codeRunningDestination(source.deletingLastPathComponent().appendingPathComponent(newName), keeping: source) {
+                failed.append(["path": .string(source.path), "error": "CODE_FILE", "reason": .string(reason)])
+                continue
+            }
             if newName == source.lastPathComponent {
                 renamed.append(["from": .string(source.path), "to": .string(source.path)])
                 continue
@@ -445,6 +488,10 @@ struct FilesCopyTool: AutopilotTool {
                 failed.append(["source": .string(source.path), "error": "cannot copy a folder into itself"])
                 continue
             }
+            if let reason = codeRunningDestination(folder.appendingPathComponent(source.lastPathComponent), keeping: source) {
+                failed.append(["source": .string(source.path), "error": "CODE_FILE", "reason": .string(reason)])
+                continue
+            }
             do {
                 try ensureFolder(folder, journal: scope.journal)
                 let target = UniqueName.url(for: folder.appendingPathComponent(source.lastPathComponent))
@@ -494,6 +541,7 @@ struct FilesZipTool: AutopilotTool {
         var zipName = args.string("name") ?? source.lastPathComponent
         if !zipName.lowercased().hasSuffix(".zip") { zipName += ".zip" }
         guard FilesRenameTool.isValidName(zipName) else { return ToolResult.fail("INVALID_NAME", "that zip name cannot be used") }
+        if let reason = codeRunningDestination(folder.appendingPathComponent(zipName)) { return ToolResult.fail("CODE_FILE", reason) }
         do {
             try ensureFolder(folder, journal: scope.journal)
             let target = UniqueName.url(for: folder.appendingPathComponent(zipName))
@@ -614,6 +662,7 @@ struct FilesWriteTextTool: AutopilotTool {
         guard let raw = args.string("path"), let url = PathGuard(scope: scope.scope).resolve(raw) else {
             return ToolResult.fail("NOT_ALLOWED", PathGuard.outside)
         }
+        if let reason = codeRunningDestination(url, allowWeb: true) { return ToolResult.fail("CODE_FILE", reason) }
         guard let text = args.rawString("content") else { return ToolResult.fail("INVALID_INPUT", "content is required") }
         let data = Data(text.utf8)
         guard data.count <= Self.byteLimit else { return ToolResult.fail("INVALID_INPUT", "the text is over 1 MB") }
@@ -632,10 +681,16 @@ struct FilesWriteTextTool: AutopilotTool {
                 guard let folder = scope.taskFolder else {
                     return ToolResult.fail("NO_BACKUP", "no backup could be kept, so \(ToolText.shortPath(url)) was not changed")
                 }
-                let backups = folder.appendingPathComponent("backups", isDirectory: true)
-                try fm.createDirectory(at: backups, withIntermediateDirectories: true)
+                // Backups are private to this user (0700 folder, 0600 copies) and kept out of Time Machine.
+                var backups = folder.appendingPathComponent("backups", isDirectory: true)
+                try fm.createDirectory(at: backups, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: backups.path)
+                var excluded = URLResourceValues()
+                excluded.isExcludedFromBackup = true
+                try backups.setResourceValues(excluded)
                 let backup = backups.appendingPathComponent("\(Int(Date().timeIntervalSince1970 * 1000))-\(url.lastPathComponent)")
                 try fm.copyItem(at: url, to: backup)
+                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
                 try scope.journal.journaled(.modifiedFile(original: url, backup: backup)) { try data.write(to: url, options: .atomic) }
             } else {
                 try scope.journal.journaled(.created(url)) { try data.write(to: url, options: .withoutOverwriting) }

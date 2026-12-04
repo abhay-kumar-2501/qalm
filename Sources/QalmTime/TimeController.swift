@@ -134,6 +134,7 @@ enum ScheduleAccess: Equatable {
     func reconcile(missed: Bool = false, refetchCalendar: Bool = false) {
         guard isRunning else { return }
         let t = now()
+        soundedThisPass = false
         var changed = false
         let due = book.popDue(at: t)
         if !due.isEmpty {
@@ -174,7 +175,7 @@ enum ScheduleAccess: Equatable {
         wake?.cancel()
         wake = nil
         guard isRunning, let at = nextWake(t) else { return }
-        wake = deps.scheduler.schedule(after: max(0, at.timeIntervalSince(t))) { [weak self] in
+        wake = deps.scheduler.schedule(after: max(0, at.timeIntervalSince(t)), tolerance: .precise) { [weak self] in
             self?.tick()
         }
     }
@@ -319,7 +320,7 @@ enum ScheduleAccess: Equatable {
         if listeningIsOff {
             let title = phase.phase == .focus ? "Focus session done" : "Break over"
             let body = next.phase == .focus ? "Back to focus." : (next.phase == .longBreak ? "Take a long break." : "Take a short break.")
-            deps.notifier.notify(title: title, body: body)
+            notifyOrFallBack(title: title, body: body)
         }
     }
 
@@ -337,8 +338,8 @@ enum ScheduleAccess: Equatable {
         playSound()
         if listeningIsOff {
             for timer in timers {
-                deps.notifier.notify(title: timer.displayName,
-                                     body: missed ? "Finished while qalm was not running" : "Time is up")
+                notifyOrFallBack(title: timer.displayName,
+                                 body: missed ? "Finished while qalm was not running" : "Time is up")
             }
         }
     }
@@ -378,7 +379,28 @@ enum ScheduleAccess: Equatable {
         context.settings.set(.timeRecentDurations, RecentDurations.adding(seconds, to: recentDurations))
     }
 
+    /// A finish with the Island off goes to a macOS notification; when macOS will not show it
+    /// (notifications denied) the same words appear as a qalm notice and a sound plays, so a
+    /// timer never ends unnoticed.
+    private func notifyOrFallBack(title: String, body: String) {
+        deps.notifier.notify(title: title, body: body) { [weak self] in
+            guard let self else { return }
+            self.context.notices.show(Notice(id: "time.finished.\(title)", title: title, message: body,
+                                             symbol: "timer", urgency: .urgent))
+            // The chosen sound already played with the finish; only "None" needs one added.
+            if self.context.settings.get(.timeSound).isEmpty { self.deps.sound.play(named: Self.fallbackSound) }
+        }
+    }
+
+    /// Played by the fallback when the user chose "None": the notice alone is easy to miss.
+    static let fallbackSound = "Glass"
+
+    /// Timers (and a Pomodoro phase) that finish together share one sound.
+    private var soundedThisPass = false
+
     private func playSound() {
+        guard !soundedThisPass else { return }
+        soundedThisPass = true
         let name = context.settings.get(.timeSound)
         if !name.isEmpty { deps.sound.play(named: name) }
     }
