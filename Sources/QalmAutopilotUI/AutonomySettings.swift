@@ -25,7 +25,7 @@ struct RateLimitRow: Identifiable, Equatable {
     func isRaised(_ value: Int) -> Bool { AutopilotRateLimits.isRaised(value, default: builtIn) }
 
     func warning(for value: Int) -> String? {
-        isRaised(value) ? "Higher than the built-in \(builtIn) \(unit). Autopilot can do more before it stops to ask." : nil
+        isRaised(value) ? "Higher than the built-in \(builtIn) \(unit). A background task can do more before it stops to ask." : nil
     }
 }
 
@@ -137,13 +137,13 @@ struct AutonomySections: View {
             }
             Section {
                 ForEach(grants.grants) { grant in grantRow(grant) }
-                if grants.grants.isEmpty { Text("No grants. Autopilot asks every time.").foregroundStyle(.secondary) }
+                if grants.grants.isEmpty { Text("No grants. A background task asks every time.").foregroundStyle(.secondary) }
                 Button("Add…") { editing = GrantEdit(grant: nil) }
                 if let refusal { Text(refusal).font(.callout).foregroundStyle(MetricState.warning.color) }
             } header: {
                 Text("Grants")
             } footer: {
-                Text("A grant lets Autopilot do one kind of thing without asking, only where it matches. Grants apply at the level “Use my grants”.")
+                Text("A grant lets a background task do one kind of thing without asking, only where it matches. Grants apply at the level “Use my grants”.")
             }
             Section {
                 ForEach(RateLimitRow.all) { row in
@@ -176,7 +176,7 @@ struct AutonomySections: View {
             Button("Revoke", role: .destructive) { grants.revoke(grant.id); revoking = nil }
             Button("Cancel", role: .cancel) { revoking = nil }
         } message: { grant in
-            Text("Autopilot will ask again before: \(grant.summary(appName: { AutopilotText.appName($0) })).")
+            Text("A background task will ask again before: \(grant.summary(appName: { AutopilotText.appName($0) })).")
         }
         .alert("Raise this limit?", isPresented: Binding(get: { pendingRaise != nil }, set: { if !$0 { pendingRaise = nil } }), presenting: pendingRaise?.0) { row in
             Button("Raise") { if let (row, value) = pendingRaise { model.setRateLimit(row.id, value) }; pendingRaise = nil }

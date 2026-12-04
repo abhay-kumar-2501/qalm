@@ -63,7 +63,7 @@ struct V2NoticeView: View {
             }
             Divider()
             HStack(alignment: .center, spacing: 12) {
-                Text("Keep my v1 shortcuts puts every v1 key back. ⌃⌥D then stays First Third, so the telemetry dashboard has no shortcut; open it from the menu bar or the command bar.")
+                Text("Keep my v1 shortcuts puts every v1 key back. ⌃⌥D then stays First Third, so the Mac Stats dashboard has no shortcut; open it from the menu bar or the command bar.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

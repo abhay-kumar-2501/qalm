@@ -18,7 +18,7 @@ import SwiftUI
         }
         var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
         if sidebar { style.insert(.fullSizeContentView) }
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+        let window = EscapeClosableWindow(contentRect: NSRect(origin: .zero, size: size),
                               styleMask: style, backing: .buffered, defer: false)
         window.title = title
         if sidebar {
@@ -34,6 +34,7 @@ import SwiftUI
     }
 
     private func bringForward(_ window: NSWindow) {
+        FocusReturn.shared.recordBeforeOpening()
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
     }
@@ -43,6 +44,9 @@ import SwiftUI
     }
 
     func windowWillClose(_ notification: Notification) {
+        let closing = notification.object as? NSWindow ?? window
+        let otherOpen = NSApp.windows.contains { $0 !== closing && $0.isVisible && $0.styleMask.contains(.titled) }
+        FocusReturn.shared.windowClosed(otherWindowOpen: otherOpen)
         tearDown()
         window?.contentView = nil
         window?.delegate = nil
@@ -65,7 +69,7 @@ import SwiftUI
         env.center?.revalidateAll()
         if let nav {
             nav.tab = tab
-            if let window { NSApp.activate(); window.makeKeyAndOrderFront(nil) }
+            if let window { FocusReturn.shared.recordBeforeOpening(); NSApp.activate(); window.makeKeyAndOrderFront(nil) }
             return
         }
         let nav = SettingsNav()
@@ -103,6 +107,7 @@ import SwiftUI
     func show(step: OnboardingStep) {
         if let nav, let window {
             nav.step = step
+            FocusReturn.shared.recordBeforeOpening()
             NSApp.activate()
             window.makeKeyAndOrderFront(nil)
             return

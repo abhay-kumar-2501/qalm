@@ -82,7 +82,7 @@ extension EngineTool {
     /// Engine tools run only through the engine (`prepare`, the policy gate, then `execute`),
     /// never directly: they are not in Core's registry, so nothing else can reach them.
     func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput {
-        .error("\(name) runs only through the Autopilot engine.")
+        .error("\(name) runs only through the background task engine.")
     }
 }
 
@@ -261,12 +261,12 @@ struct AXSetValueTool: EngineTool {
                                                   identifier: d.node.identifier, placeholder: d.node.placeholder) {
                 let field = d.node.isSecure ? "a secure field" : "a credential field (\u{201C}\(d.node.label)\u{201D})"
                 return ToolPreparation(effect: .blocked,
-                                       handover: "This needs you: \(field) in \(app). Autopilot never types passwords, card numbers or codes. Fill it in yourself, then press Continue.",
+                                       handover: "This needs you: \(field) in \(app). A background task never types passwords, card numbers or codes. Fill it in yourself, then press Continue.",
                                        app: app)
             }
             if CredentialFilter.looksLikeCredentialValue(text) {
                 return ToolPreparation(effect: .blocked,
-                                       handover: "This needs you: the text looks like a card number or a code. Autopilot never types those. Fill it in yourself, then press Continue.",
+                                       handover: "This needs you: the text looks like a card number or a code. A background task never types those. Fill it in yourself, then press Continue.",
                                        app: app)
             }
             var prep = ToolPreparation(effect: effect, app: app)

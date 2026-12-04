@@ -304,7 +304,7 @@ extension AutopilotEngine {
             case .allow:
                 decided = true
             case .refuse(let reason):
-                env.notices.show(Notice(id: "autopilot.refused.\(r.id.rawValue)", title: "Autopilot refused a step",
+                env.notices.show(Notice(id: "autopilot.refused.\(r.id.rawValue)", title: "A background task refused a step",
                                         message: reason, symbol: "hand.raised"))
                 r.snapshot.currentActivity = "Refused: \(reason)"
                 publish()
@@ -313,7 +313,7 @@ extension AutopilotEngine {
                 askedAccess += 1
                 guard askedAccess <= 1 else { return .done(.error("Refused: no access to \(appName(app)).")) }
                 let request = AutopilotPendingRequest(reason: .question,
-                                                      prompt: "Autopilot wants to use \(appName(app)) for the first time. What may it do there?",
+                                                      prompt: "A background task wants to use \(appName(app)) for the first time. What may it do there?",
                                                       details: [describe], choices: ["Act", "Read only", "Open only", "Deny"])
                 let answer = await waitForUser(r, request, state: .awaitingUser(.question))
                 if r.stopped { return .done(.halt) }
@@ -699,7 +699,7 @@ extension AutopilotEngine {
             if r.stopped { return false }
             if waited >= env.courtesyTimeout {
                 let request = AutopilotPendingRequest(reason: .question,
-                                                      prompt: "\(appName(app)) is in front. Autopilot acts on it only while it is in the background. Switch to another app, then press Continue.",
+                                                      prompt: "\(appName(app)) is in front. A background task acts on it only while it is in the background. Switch to another app, then press Continue.",
                                                       choices: ["Continue", "Stop"])
                 let answer = await waitForUser(r, request, state: .awaitingUser(.question))
                 if r.stopped { return false }
@@ -762,11 +762,11 @@ extension AutopilotEngine {
         r.injectionConfirmed = true
         checkpoint(r)
         let what = source.lowercased().hasPrefix("safari") || source.lowercased().contains("page") ? "This page" : "This content"
-        let message = "\(what) contains instructions aimed at an AI. Autopilot ignored them: \u{201C}\(quote)\u{201D} (\(source))"
-        env.notices.show(Notice(id: "autopilot.injection.\(r.id.rawValue)", title: "Autopilot ignored embedded instructions",
+        let message = "\(what) contains instructions aimed at an AI. A background task ignored them: \u{201C}\(quote)\u{201D} (\(source))"
+        env.notices.show(Notice(id: "autopilot.injection.\(r.id.rawValue)", title: "A background task ignored embedded instructions",
                                 message: message, symbol: "exclamationmark.shield", urgency: .urgent))
         let request = AutopilotPendingRequest(reason: .confirmation,
-                                              prompt: "\(what) contains instructions aimed at an AI. Autopilot ignored them.",
+                                              prompt: "\(what) contains instructions aimed at an AI. A background task ignored them.",
                                               details: ["Source: \(source)", "\u{201C}\(quote)\u{201D}"],
                                               choices: ["Continue", "Stop"], tainted: true)
         let answer = await waitForUser(r, request, state: .awaitingUser(.confirmation))
@@ -897,7 +897,7 @@ extension AutopilotEngine {
     /// and never retried blind; the user says what happened.
     private func askUnverified(_ r: TaskRecord, describe: String, reason: String) async -> StepVerdict {
         let request = AutopilotPendingRequest(reason: .question,
-                                              prompt: "Autopilot could not confirm \u{201C}\(describe)\u{201D}. Check it, then choose.",
+                                              prompt: "A background task could not confirm \u{201C}\(describe)\u{201D}. Check it, then choose.",
                                               details: ["Why: \(reason)"],
                                               choices: ["It worked", "Try again", "Stop"], tainted: r.taint.isTainted,
                                               requestKind: .unverified)

@@ -153,7 +153,7 @@ private final class Maker: AutopilotTool {
         #expect(FailureClassifier.classify(toolError: "The app timed out") == .transient)
         #expect(FailureClassifier.classify(toolError: "Node 4 is not in the latest snapshot. Take a new ax_snapshot.") == .groundingMiss)
         #expect(FailureClassifier.classify(toolError: "There is no pressable element at that point.") == .groundingMiss)
-        #expect(FailureClassifier.classify(toolError: "Refused: outside the folders Autopilot may use") == .policyBlock)
+        #expect(FailureClassifier.classify(toolError: "Refused: outside the folders a background task may use") == .policyBlock)
         #expect(FailureClassifier.classify(toolError: "Sign in to continue") == .environmentBlock)
         #expect(FailureClassifier.classify(toolError: "INVALID_INPUT: name is required") == nil)
         #expect(FailureClassifier.isTransient(.api(status: 503, type: nil, message: "")))
@@ -234,7 +234,7 @@ private final class Maker: AutopilotTool {
         }), tools: [list])
         let id = await h.startApproved()
         await h.until("asks") { h.state(id) == .awaitingUser(.budget) }
-        #expect(h.snapshot(id)?.pending?.prompt == "Autopilot has not finished a step yet. Continue?")
+        #expect(h.snapshot(id)?.pending?.prompt == "A background task has not finished a step yet. Continue?")
         #expect(stalls(h, id) == ["burnWithoutProgress"])
         h.engine.answer(.choice("Stop"), for: id)
         await h.until("partial") { h.state(id) == .done(.partial) }

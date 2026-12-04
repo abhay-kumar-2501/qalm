@@ -44,7 +44,7 @@ import Testing
     }
 
     @Test func missingCalendarAccessIsExplainedNotThrown() async {
-        h.calendar.failure.withLock { $0 = DataAccessError("Autopilot does not have access to Calendar.") }
+        h.calendar.failure.withLock { $0 = DataAccessError("A background task does not have access to Calendar.") }
         let out = await h.run("calendar_find", ["start": "2026-12-01", "end": "2026-12-08", "query": .null])
         #expect(out.isError && out.content.contains("NO_ACCESS") && out.content.contains("Calendar"))
     }

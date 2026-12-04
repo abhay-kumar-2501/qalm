@@ -122,7 +122,7 @@ public struct AppleEventError: Error, Sendable, Equatable {
     public func explained(app: String) -> String {
         switch number {
         case -1743:
-            return "Autopilot is not allowed to control \(app). Allow it in System Settings > Privacy & Security > Automation."
+            return "A background task is not allowed to control \(app). Allow it in System Settings > Privacy & Security > Automation."
         case -600, -609:
             return "\(app) is not running and could not be opened."
         case -1712:

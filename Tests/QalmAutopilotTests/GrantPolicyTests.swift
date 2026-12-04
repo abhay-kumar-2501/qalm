@@ -95,7 +95,7 @@ private typealias F = GrantFixtures
 
     @Test func theSuggestRefusalNamesTheWayOut() {
         #expect(PolicyGate.suggestRefusal.contains("level 0"))
-        #expect(PolicyGate.suggestRefusal.contains("Settings > Autopilot > Autonomy"))
+        #expect(PolicyGate.suggestRefusal.contains("Settings > Background tasks > Autonomy"))
     }
 
     // Level 1

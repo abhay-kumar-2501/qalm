@@ -315,11 +315,11 @@ import Testing
         let id = await h.startApproved()
         await h.until("paused on the injection") { h.state(id) == .awaitingUser(.confirmation) }
         let pending = h.snapshot(id)?.pending
-        #expect(pending?.prompt == "This page contains instructions aimed at an AI. Autopilot ignored them.")
+        #expect(pending?.prompt == "This page contains instructions aimed at an AI. A background task ignored them.")
         #expect(pending?.tainted == true)
         #expect(pending?.details.first == "Source: safari: Test page")
         let notice = h.notices.shown.last
-        #expect(notice?.message.contains("Autopilot ignored them") == true)
+        #expect(notice?.message.contains("A background task ignored them") == true)
         #expect(notice?.urgency == .urgent)
         #expect(note.runs == 0)
         #expect(h.log(id).contains { $0["type"]?.stringValue == "injection_scan" && $0["confirmed"] == true })

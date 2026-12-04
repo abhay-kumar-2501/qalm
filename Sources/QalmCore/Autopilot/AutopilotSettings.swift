@@ -33,10 +33,10 @@ public enum AutopilotAppAccessLevel: String, Codable, Sendable, CaseIterable, Co
 
     public var explanation: String {
         switch self {
-        case .deny: "Autopilot never opens or touches it."
-        case .launch: "Autopilot may open it and nothing more."
-        case .read: "Autopilot may read its windows and take screenshots."
-        case .act: "Autopilot may press, type and choose menu items in it."
+        case .deny: "A background task never opens or touches it."
+        case .launch: "A background task may open it and nothing more."
+        case .read: "A background task may read its windows and take screenshots."
+        case .act: "A background task may press, type and choose menu items in it."
         }
     }
 }

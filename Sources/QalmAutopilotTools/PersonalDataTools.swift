@@ -145,7 +145,7 @@ public actor EventKitStore: CalendarStoring, RemindersStoring {
 
     private static func denied(_ entity: EKEntityType) -> DataAccessError {
         let name = entity == .event ? "Calendar" : "Reminders"
-        return DataAccessError("Autopilot does not have access to \(name). Allow it in System Settings > Privacy & Security > \(name), then try again.")
+        return DataAccessError("A background task does not have access to \(name). Allow it in System Settings > Privacy & Security > \(name), then try again.")
     }
 
     public func events(from start: Date, to end: Date, matching query: String?) async throws -> [CalendarEventInfo] {

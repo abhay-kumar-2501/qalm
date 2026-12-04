@@ -5,6 +5,11 @@ import Foundation
 // Static names carry their feature prefix so they never collide with a feature's own extension.
 
 public extension SettingKey where Value == Bool {
+    /// Set once the first-run onboarding has been finished or skipped.
+    static var onboardingCompleted: SettingKey<Bool> { SettingKey<Bool>("app.onboardingCompleted", default: false) }
+    /// `shell.v2NoticeShown` (v2 spec 2.8 step 5): the "what changed" notice for users coming from
+    /// v1 has been shown. Set when it opens, so it appears once.
+    static var v2NoticeShown: SettingKey<Bool> { SettingKey<Bool>("shell.v2NoticeShown", default: false) }
     /// `sensors.undocumented`, default on (spec 4.4, 11.1). Off: undocumented probes are never
     /// built. Written by Settings > Sensors and onboarding step 6; read by the hub and the scale.
     static var sensorsUndocumented: SettingKey<Bool> { SettingKey("sensors.undocumented", default: true) }
