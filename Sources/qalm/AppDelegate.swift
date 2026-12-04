@@ -46,6 +46,7 @@ import UserNotifications
     #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        KeyboardLayout.refresh()   // read the keyboard layout once; input source changes refresh it
         let context = AppContext.live()
         self.context = context
         // Saves are debounced, so nothing has written settings.json yet: this still tells a first launch.
@@ -157,7 +158,10 @@ import UserNotifications
             let watcher = InputSourceWatcher(
                 hotkeys: center, settings: context.settings, notices: context.notices,
                 navigator: { [unowned context] in context.navigator },
-                revalidate: { [weak center] in center?.revalidateAll() })
+                revalidate: { [weak center] in
+                    KeyboardLayout.refresh()   // letters on the keys changed: posts and labels follow
+                    center?.revalidateAll()
+                })
             watcher.start()
             inputSourceWatcher = watcher
         }

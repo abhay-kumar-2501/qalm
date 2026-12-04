@@ -214,7 +214,11 @@ public enum KeyCode {
         return d
     }()
 
-    public static func name(for keyCode: UInt32) -> String? { nameByCode[keyCode] }
+    /// What the key is called on the keyboard in use: letters, digits and punctuation follow the
+    /// current layout (code 9 is "V" on US, "." on Dvorak); named keys (Space, arrows) never change.
+    public static func name(for keyCode: UInt32) -> String? {
+        KeyboardLayout.label(forKeyCode: keyCode) ?? nameByCode[keyCode]
+    }
     public static func code(named name: String) -> UInt32? {
         codeByName[name.trimmingCharacters(in: .whitespaces).lowercased()]
     }

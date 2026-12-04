@@ -83,3 +83,50 @@ import Testing
         #expect(id == HotkeyID(rawValue: "windows.leftHalf"))
     }
 }
+
+/// Dvorak types "v" on the key a US keyboard calls ".", "c" on its "I" key and "q" on its "X" key.
+@Suite struct KeyboardLayoutTests {
+    private let dvorak = KeyboardLayout.Table(plain: [47: "v", 34: "c", 7: "q", 9: "k", 8: "j", 12: "'"])
+
+    @Test func withoutALayoutTheUSKeyCodesAreUsed() {
+        #expect(KeyboardLayout.keyCode(forShortcut: "v", fallback: KeyCode.v) == 9)
+        #expect(KeyCode.name(for: 9) == "V")
+        #expect(KeyCode.name(for: 47) == ".")
+    }
+
+    @Test @MainActor func syntheticShortcutsFollowTheLayout() {
+        KeyboardLayout.$override.withValue(dvorak) {
+            #expect(KeystrokePoster.keyCode(for: .paste) == 47)
+            #expect(KeystrokePoster.keyCode(for: .copy) == 34)
+            #expect(KeystrokePoster.keyCode(for: .lockScreen) == 7)
+        }
+        #expect(KeystrokePoster.keyCode(for: .paste) == 9)
+    }
+
+    @Test func hotkeyLabelsFollowTheLayout() {
+        KeyboardLayout.$override.withValue(dvorak) {
+            #expect(KeyCode.name(for: 47) == "V")
+            #expect(KeyCode.name(for: 9) == "K")
+            #expect(KeyCombo(keyCode: 47, modifiers: [.control, .option]).displayString == "⌃⌥V")
+            // Keys that do not type a character keep their name.
+            #expect(KeyCode.name(for: KeyCode.space) == "Space")
+            // Keys the layout table does not list keep the US label.
+            #expect(KeyCode.name(for: 0) == "A")
+        }
+    }
+
+    @Test func aShortcutLetterThatTheLayoutLacksFallsBack() {
+        let russian = KeyboardLayout.Table(plain: [8: "ф"])   // no Latin "v" anywhere
+        KeyboardLayout.$override.withValue(russian) {
+            #expect(KeyboardLayout.keyCode(forShortcut: "v", fallback: KeyCode.v) == 9)
+        }
+    }
+
+    @Test func commandLayoutDecidesTheShortcutKey() {
+        // "Dvorak - QWERTY ⌘": letters are Dvorak, but ⌘ shortcuts use the QWERTY positions.
+        let table = KeyboardLayout.Table(plain: [47: "v", 9: "k"], command: [9: "v"])
+        KeyboardLayout.$override.withValue(table) {
+            #expect(KeyboardLayout.keyCode(forShortcut: "v", fallback: 99) == 9)
+        }
+    }
+}
