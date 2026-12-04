@@ -602,6 +602,9 @@ struct ClipboardStoreLimits: Equatable, Sendable {
 
     private func removeOrphans(keeping names: Set<String>) {
         guard let files = try? fileManager.contentsOfDirectory(atPath: directory.path) else { return }
+        // A damaged index was set aside: its item files may still be wanted, so never sweep while
+        // any such copy exists (on this launch or any later one).
+        if files.contains(where: { $0.hasPrefix("index.json.corrupt-") }) { return }
         for file in files where !file.hasPrefix("index.json") && !names.contains(file) {
             try? fileManager.removeItem(at: blobURL(file))
         }

@@ -54,4 +54,21 @@ import Testing
         #expect(try String(contentsOf: rig.directory.appendingPathComponent(aside), encoding: .utf8) == "not json at all")
         #expect(!FileManager.default.fileExists(atPath: indexURL.path))
     }
+
+    @Test func noItemFileIsDeletedOnLaterLaunchesAfterTheDamage() throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        rig.store.add(text("one"), source: nil)
+        rig.store.add(text("two"), source: nil)
+        let blobs = names(rig.directory).filter { !$0.hasPrefix("index.json") }
+        try Data("garbage".utf8).write(to: rig.directory.appendingPathComponent("index.json"))
+        for _ in 0..<2 {                         // two launches after the damage
+            let launch = ClipboardStore(directory: rig.directory)
+            launch.load()
+            launch.add(text("new \(UUID().uuidString)"), source: nil)   // the index is rewritten
+        }
+        let after = names(rig.directory).filter { !$0.hasPrefix("index.json") }
+        #expect(Set(blobs).isSubset(of: Set(after)))
+        #expect(names(rig.directory).contains { $0.hasPrefix("index.json.corrupt-") })
+    }
 }
