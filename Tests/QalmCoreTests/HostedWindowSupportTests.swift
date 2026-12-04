@@ -4,16 +4,12 @@ import Testing
 @testable import QalmCore
 
 @MainActor @Suite struct HostedWindowSupportTests {
-    private final class Closed { var count = 0 }
-
-    private final class Counter: NSObject, NSWindowDelegate {
+    @MainActor private final class Counter: NSObject, NSWindowDelegate {
         var closes = 0
         func windowWillClose(_ notification: Notification) { closes += 1 }
     }
 
-    private struct Recorder: EscapeConsuming { var isConsumingEscape: Bool }
-
-    private final class ListeningView: NSView, EscapeConsuming {
+    @MainActor private final class ListeningView: NSView, EscapeConsuming {
         var isConsumingEscape = false
         override var acceptsFirstResponder: Bool { true }
     }
@@ -61,7 +57,7 @@ import Testing
 
     // MARK: Handing focus back
 
-    private final class World {
+    @MainActor private final class World {
         var front: pid_t? = 100
         var running: Set<pid_t> = [100]
         var active = true

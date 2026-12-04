@@ -34,15 +34,16 @@ import AppKit
         hide: { NSApp.hide(nil) })
 
     private let ownPID: pid_t
-    private let frontmost: () -> pid_t?
-    private let isRunning: (pid_t) -> Bool
-    private let isActive: () -> Bool
-    private let activate: (pid_t) -> Void
-    private let hide: () -> Void
+    private let frontmost: @MainActor () -> pid_t?
+    private let isRunning: @MainActor (pid_t) -> Bool
+    private let isActive: @MainActor () -> Bool
+    private let activate: @MainActor (pid_t) -> Void
+    private let hide: @MainActor () -> Void
     private var previous: pid_t?
 
-    public init(ownPID: pid_t, frontmost: @escaping () -> pid_t?, isRunning: @escaping (pid_t) -> Bool,
-                isActive: @escaping () -> Bool, activate: @escaping (pid_t) -> Void, hide: @escaping () -> Void) {
+    public init(ownPID: pid_t, frontmost: @escaping @MainActor () -> pid_t?, isRunning: @escaping @MainActor (pid_t) -> Bool,
+                isActive: @escaping @MainActor () -> Bool, activate: @escaping @MainActor (pid_t) -> Void,
+                hide: @escaping @MainActor () -> Void) {
         self.ownPID = ownPID
         self.frontmost = frontmost
         self.isRunning = isRunning
