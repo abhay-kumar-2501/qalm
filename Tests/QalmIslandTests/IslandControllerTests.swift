@@ -127,21 +127,19 @@ import Testing
         controller.stop()
     }
 
-    /// V2: a menu title right at the notch puts everything in the other wing, with the bare notch
-    /// edge on its side; only with both sides tight does it go under the notch.
-    @Test func withoutRoomOnOneSideTheContentGoesToTheOther() throws {
+    /// Round 4: a menu title right at the notch only shrinks a live activity's equal wings to the
+    /// minimum; it is never closed and never under the notch.
+    @Test func aMenuAtTheNotchShrinksTheLiveWingsToTheMinimum() throws {
         h.system.menuEdge = IslandMenuEdge(maxX: 640, cgY: 0)   // a menu title right at the notch
         let controller = h.makeController()
         controller.start()
         h.activities.post(islandActivity("power.plug", .power, .transient(seconds: 4), readout: .text("67 W")))
-        // No room on the left: never a lopsided single wing for a live activity; the closed notch.
-        #expect(surface.display.mode == .closed)
+        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
         _ = notch
-        // Both sides tight: the plug transient stays the closed notch (round 3: the strip under
-        // the notch is only for urgent items and timers).
+        // A status item close on the right too: still the same pair (covered while live).
         h.system.addStatusItem(x: 830)
         h.system.send(.appsChanged)
-        #expect(surface.display.mode == .closed)
+        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
         controller.stop()
     }
 
@@ -193,10 +191,10 @@ import Testing
         // 13 pt on the right: too tight for the symmetric pair; a timer takes the strip under the notch.
         if case .wings(let wings) = surface.display.mode { #expect(wings.left == wings.right) }
         _ = notch
-        // Not even the symbol fits on either side: only then the strip under the notch.
+        // Menus close to the notch: both wings shrink to the minimum, never under the notch.
         h.system.menuEdge = IslandMenuEdge(maxX: 620, cgY: 0)
         h.system.send(.appActivated)
-        #expect(surface.display.mode == .below(ear: 7))
+        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
         controller.stop()
     }
 
@@ -207,9 +205,8 @@ import Testing
         controller.start()
         #expect(h.system.menuReads == 1)
         h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
-        // 14 pt: room for the left ear only: no lopsided wing; a timer takes the strip.
-        if case .wings = surface.display.mode { Issue.record("expected no wings, got \(surface.display.mode)") }
-        #expect(notch.minX - surface.display.geometry.rect(for: surface.display.mode).minX <= 14)
+        // 14 pt: both wings at the minimum (round 4), never closed or under the notch.
+        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
         h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
         h.system.send(.appActivated)
         #expect(h.system.menuReads == 2)

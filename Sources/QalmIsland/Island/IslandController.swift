@@ -512,9 +512,15 @@ public struct IslandDiagnostics: Sendable, Equatable {
         wanted.right = max(wanted.right, widestValue[key] ?? 0)
         wanted.compactRight = min(wanted.compactRight, wanted.right)
         widestValue[key] = wanted.right
+        let primary = content.presentation.primary
+        // A live activity on a shown bar: always equal wings along the bezel; the menus measured
+        // with Accessibility only shrink them (never closed, never under the notch).
+        if !content.collapsedFaceIsIdle, !barHidden(id), primary?.rank.islandClass != .urgent {
+            let menuSpan = menuTitlesPassNotch(geometry) ? 0 : spans[id]?.left
+            return IslandPlanner.liveWings(wanted, menuSpan: menuSpan)
+        }
         let span = measuredSpans(id, geometry: geometry)
         // The strip under the notch only for what must be seen now: an urgent item or a timer.
-        let primary = content.presentation.primary
         let allowsBelow = primary.map { $0.rank.islandClass == .urgent || $0.activity.kind == .timer } ?? false
         return IslandPlanner.collapsedMode(wanted, leftSpan: span.left, rightSpan: span.right,
                                            idle: content.collapsedFaceIsIdle, allowsBelow: allowsBelow)
