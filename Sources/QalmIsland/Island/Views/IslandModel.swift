@@ -1,9 +1,10 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import Observation
 import QalmCore
 
-/// A pinned metric shown while nothing else is happening: its compact text and the state that colours it.
+/// A pinned metric shown while nothing else is happening: its compact text and the state that colors it.
 struct IslandMetricGlyph: Sendable, Equatable {
     var text: String
     var state: MetricState
@@ -13,11 +14,30 @@ struct IslandMetricGlyph: Sendable, Equatable {
 struct IslandQuickAction: Identifiable {
     let id: String
     let title: String
-    let symbol: String
+    /// Drawn before the title; nil: the title alone (a notice's buttons have no symbol, V3).
+    let symbol: String?
+    /// Drawn filled: a notice's primary action (V3).
+    var prominent: Bool
+    /// A toggle's state (keep awake): filled while on, and read out as On or Off (V5); nil for a
+    /// plain button.
+    var isOn: Bool?
     let run: @MainActor () -> Void
+
+    init(id: String, title: String, symbol: String?, prominent: Bool = false, isOn: Bool? = nil,
+         run: @escaping @MainActor () -> Void) {
+        self.id = id
+        self.title = title
+        self.symbol = symbol.flatMap { $0.isEmpty ? nil : $0 }
+        self.prominent = prominent
+        self.isOn = isOn
+        self.run = run
+    }
+
+    /// Filled: the primary action, or a toggle that is on.
+    var isFilled: Bool { prominent || isOn == true }
 }
 
-/// The colour role of a symbol: white unless it carries a meaning macOS also gives it.
+/// The color role of a symbol: white unless it carries a meaning macOS also gives it.
 enum IslandTone: Sendable, Equatable {
     case plain, caution, warning, camera
 
@@ -56,13 +76,22 @@ struct IslandFace: Sendable, Equatable {
     var extraLine: String?
     /// Drawn as the custom battery instead of an SF Symbol.
     var battery: IslandBatteryState?
-    /// The battery's bolt sparks once when this face appears (plug-in).
-    var sparks = false
+    /// How the battery enters when this face appears: the charge sweep on connect, the unplug
+    /// fade on disconnect (`IslandEntranceMotion` decides what plays, Reduce Motion included).
+    var batteryEntrance: IslandBatteryEntrance = .none
+    /// The wings draw a level waveform in `appBundleID`'s color instead of the value (music).
+    var waveform = false
     /// Drawn as this app's icon instead of the SF Symbol (the app playing audio).
     var appBundleID: String?
+    /// The value before it was shortened for a wing (`IslandText.wingText`): the pill, which has
+    /// room, shows this one.
+    var fullValue: String?
     /// A notice: the title is the primary line and the subtitle a message that wraps (up to
     /// `IslandConstants.maxMessageLines` lines) instead of a value.
     var isNotice = false
+    /// The value is a device's name (the output device): a wing shows it without its owner, or
+    /// only the symbol when even that is too long (V6).
+    var valueIsName = false
 
     init(symbol: String, tone: IslandTone, value: Value, level: Double? = nil, progress: Double? = nil,
          title: String, subtitle: String? = nil) {
@@ -79,14 +108,14 @@ struct IslandFace: Sendable, Equatable {
     /// `compact` (the default: the closed Island beside the notch) is one short value, "96%",
     /// with no second line, so the charging peek stays as compact as a volume readout; the
     /// expanded Island asks for the full face (`compact: false`).
-    static func battery(_ state: IslandBatteryState, title: String, sparks: Bool = false,
+    static func battery(_ state: IslandBatteryState, title: String, entrance: IslandBatteryEntrance = .none,
                         compact: Bool = true) -> IslandFace {
         var face = IslandFace(symbol: "battery.100percent", tone: .plain, value: .text(state.percentText ?? "--"),
                               title: title, subtitle: state.stateText)
         face.detail = compact ? nil : state.timeText
         face.extraLine = state.detailLine
         face.battery = state
-        face.sparks = sparks
+        face.batteryEntrance = entrance
         return face
     }
 
@@ -96,6 +125,7 @@ struct IslandFace: Sendable, Equatable {
         progress = activity.glyph.progress
         title = activity.title
         appBundleID = IslandMediaSource.bundleID(fromActivityID: activity.id)
+        waveform = activity.kind == .nowPlaying
         if activity.readout == .none, activity.kind == .notice || IslandRanking.isNoticeID(activity.id) {
             // A notice with a message and no value (NoticeCenter's form): never in the value slot
             // (that holds short values such as "96%"); the title, then the message wrapped.
@@ -132,12 +162,55 @@ struct IslandFace: Sendable, Equatable {
             level = nil
             // A name (output device, Bluetooth device) reads as the value.
             value = subtitle.map { .text($0) } ?? .none
+            valueIsName = subtitle != nil
             self.subtitle = subtitle == nil ? firstRow : activity.rows.dropFirst().first.map { "\($0.label) \($0.value)" }
         }
     }
 
     /// "62%": no space, as macOS writes a level.
     static func percent(_ fraction: Double) -> String { "\(Int((fraction * 100).rounded()))%" }
+
+    /// This face as a wing shows it: a text value cut to a few characters, in sentence case. A
+    /// device name drops its owner ("Abhay's AirPods Pro" reads "AirPods"), and when even its
+    /// first word would be cut the wing shows the symbol alone (V6).
+    func compactForWings() -> IslandFace {
+        guard case .text(let text) = value else { return self }
+        var short = IslandText.wingText(valueIsName ? IslandText.withoutOwner(text) : text)
+        if valueIsName, short.hasSuffix("…") { short = "" }
+        guard short != text else { return self }
+        var face = self
+        face.fullValue = text
+        face.value = short.isEmpty ? .none : .text(short)
+        return face
+    }
+
+    /// The text the pill draws as its value: the full one when there is room.
+    var pillValue: Value { fullValue.map { .text($0) } ?? value }
+
+    /// The pill's label beside the value, only when it says something the value does not (B7):
+    /// never the same word twice ("Keeping awake" over "Awake"), and none when the two would not
+    /// fit the pill together, so the value is never cut (V6).
+    @MainActor func pillTitle(width: CGFloat = IslandConstants.pillWidth) -> String? {
+        guard !title.isEmpty else { return nil }
+        if case .text(let text) = pillValue {
+            let a = title.lowercased(), b = text.lowercased()
+            if a.contains(b) || b.contains(a) { return nil }
+        }
+        // The pill's row: padding, the symbol, then title, spacer (4) and value, 8 pt apart.
+        let chrome: CGFloat = 2 * 12 + 3 * 8 + 4
+        var used: CGFloat = chrome + IslandSymbolView.width(battery: battery != nil)
+        used += IslandText.width(title, size: IslandConstants.minimumFontSize)
+        used += IslandText.valueWidth(pillValue)
+        if let detail { used += 8 + IslandText.width(detail, size: IslandConstants.minimumFontSize) }
+        return used <= width ? title : nil
+    }
+}
+
+/// Another running activity, listed under the primary in the expanded Island (B8).
+struct IslandTrayRow: Identifiable {
+    let id: String
+    let face: IslandFace
+    let actions: [IslandQuickAction]
 }
 
 /// What every Island on every display shows. Views observe it; the controller writes it.
@@ -147,24 +220,80 @@ struct IslandFace: Sendable, Equatable {
     var pinnedMetric: IslandMetricGlyph?
     /// The menu bar readout's full text while it has moved to the Island (8.2 step 4).
     var fallbackText: String?
+    /// The same readout without the fields the battery face already shows (V7); nil when not
+    /// known (the full text is used).
+    var fallbackWithoutBattery: String?
+    /// The role of a notice's action (`.primary` is drawn filled, V3), from the notice center.
+    @ObservationIgnored var noticeActionRole: (@MainActor (_ activityID: String, _ actionID: String) -> Notice.Action.Role?)?
     /// The battery, kept live from read-only metrics and the system's power state.
     var battery = IslandBatteryState()
     var quickActions: [IslandQuickAction] = []
     var rendering: HUDRendering = .standard
+    /// Runs after any action in the expanded Island: the controller collapses it (B9), and ends
+    /// the notice whose action it was (its id; nil for anything else).
+    @ObservationIgnored var onActionRun: (@MainActor (_ notice: String?) -> Void)?
+
+    /// The face the closed Island shows beside the notch: `wingFace`, its text cut short for a wing.
+    var collapsedFace: IslandFace? { wingFace?.compactForWings() }
+
+    /// True when the collapsed face is an idle one (the menu bar readout or a pinned metric), which
+    /// never takes the strip under the notch and hides with the menu bar (round 2 A4).
+    var collapsedFaceIsIdle: Bool {
+        guard let primary = presentation.primary else { return wingFace != nil }
+        return primary.rank.isNotice && primary.rank.badgeOnly && fallbackText != nil
+    }
+
+    /// The idle readout (menu bar readout text, else the pinned metric), shown as a line in the
+    /// expanded Island so it is reachable when the wings had no room for it.
+    var idleReadout: String? { fallbackText ?? pinnedMetric?.text }
+
+    /// The readout line the expanded Island draws (V7): never inside a notice; under the battery
+    /// face without the fields that face already shows (none left: no line); figure-space padding
+    /// (a menu bar alignment aid) removed.
+    var expandedReadout: String? {
+        if let primary = presentation.primary, primary.rank.isNotice || primary.activity.kind == .notice { return nil }
+        var text = idleReadout
+        if fallbackText != nil, expandedFace?.battery != nil, let without = fallbackWithoutBattery { text = without }
+        guard let cleaned = text?.replacingOccurrences(of: "\u{2007}", with: "").trimmingCharacters(in: .whitespaces),
+              !cleaned.isEmpty else { return nil }
+        return cleaned
+    }
+
+    /// The wing pieces of the collapsed face and their widths (V1): what the controller plans the
+    /// wings from and what the wings view frames each piece at.
+    var wingContent: IslandWingContent? {
+        collapsedFace.map { IslandText.wingContent($0, badges: privacyBadges.count) }
+    }
+
+    /// The expanded Island's rows (V4): the controller sizes the shape from it, the view lays out
+    /// from it.
+    func expandedLayout(topInset: CGFloat, shapeWidth: CGFloat, ear: CGFloat) -> IslandExpandedLayout {
+        IslandText.expandedLayout(face: expandedFace, readout: expandedReadout != nil, trayRows: trayRows.count,
+                                  actions: !actions.isEmpty, topInset: topInset, shapeWidth: shapeWidth, ear: ear)
+    }
+
+    /// The keep-awake activity's id (`KeepAwakeController.activityID`): while it is posted, keep
+    /// awake is on.
+    static let keepAwakeID = "control.keepAwake"
+
+    /// The live music waveform's meter (`IslandController` owns it). Only the waveform view reads
+    /// its levels; nothing else observes it through this model.
+    @ObservationIgnored var meter: AudioLevelMeter?
 
     /// The face of the primary, or of the idle readout (fallback text, pinned metric); nil while
-    /// nothing is happening.
-    var collapsedFace: IslandFace? {
+    /// nothing is happening. Full length (the wings use `collapsedFace`).
+    private var wingFace: IslandFace? {
         // A notice that is only a badge (after its peek) never hides the readout that moved to the
         // Island: the readout reads in the wings like any ongoing item. Keep awake still shows.
         if let primary = presentation.primary, !(primary.rank.isNotice && primary.rank.badgeOnly && fallbackText != nil) {
             if Self.isBatteryActivity(primary.id), battery.percent != nil {
-                return .battery(battery, title: primary.activity.title, sparks: primary.id == "power.plug" && battery.onAC)
+                return Self.batteryWingFace(battery, primary: primary.activity)
             }
             return IslandFace(primary.activity)
         }
         if let text = fallbackText {
-            return IslandFace(symbol: "gauge.with.dots.needle.50percent", tone: .plain, value: .text(text), title: text)
+            return IslandFace(symbol: "gauge.with.dots.needle.50percent", tone: .plain, value: .text(text),
+                              title: text)
         }
         if let metric = pinnedMetric {
             return IslandFace(symbol: "pin.fill", tone: metric.state == .normal ? .plain : .caution,
@@ -179,9 +308,52 @@ struct IslandFace: Sendable, Equatable {
             if Self.isBatteryActivity(primary.id), battery.percent != nil {
                 return .battery(battery, title: "Battery", compact: false)
             }
-            return IslandFace(primary.activity)
+            var face = IslandFace(primary.activity)
+            if face.waveform {
+                face.subtitle = Self.waveformStatus(face.appBundleID == nil ? nil : meter?.state,
+                                                    awaiting: meter?.isAwaitingPermission ?? false,
+                                                    enabled: meter?.liveWaveformEnabled ?? false)
+            }
+            return face
         }
         return battery.percent == nil ? nil : .battery(battery, title: "Battery", compact: false)
+    }
+
+    /// The closed Island's battery face. The plug transient states its own direction (the battery
+    /// metrics may land a moment after it): connect plays the charge sweep in the state color and
+    /// shows the percentage; disconnect fades the bolt, turns the battery white and adds the time
+    /// left, only when macOS has an estimate (never a stale time to full, never "Estimating").
+    static func batteryWingFace(_ battery: IslandBatteryState, primary: Activity) -> IslandFace {
+        if primary.id == "power.charging" {
+            // The activity is the settled statement (held while a plug change settles): green
+            // with the bolt until it ends, even if the raw charging flag has already moved.
+            var state = battery
+            state.onAC = true
+            state.charging = true
+            return .battery(state, title: primary.title, compact: true)
+        }
+        guard primary.id == "power.plug" else { return .battery(battery, title: primary.title, compact: true) }
+        var state = battery
+        let connect = IslandPowerSource.isConnect(primary)
+        state.onAC = connect
+        if !connect { state.charging = false }
+        var face = IslandFace.battery(state, title: primary.title, entrance: connect ? .charge : .unplug, compact: true)
+        if !connect, !state.timeEstimating, let seconds = state.timeRemaining, seconds.isFinite, seconds > 0 {
+            face.detail = HUDFormat.durationText(seconds: seconds) + " left"
+        }
+        return face
+    }
+
+    /// The expanded face's line about the waveform (music): live, or what the ambient animation
+    /// stands for, so it never passes for live.
+    static func waveformStatus(_ state: AudioLevelMeter.State?, awaiting: Bool, enabled: Bool) -> String {
+        guard enabled else { return "Ambient animation, not live" }
+        switch state ?? .off {
+        case .live: return "Live waveform"
+        case .needsPermission: return awaiting ? "Waiting for permission…" : "Ambient animation · Allow live levels"
+        case .denied: return "Ambient animation · Allow in System Settings"
+        case .off, .unavailable: return "Ambient animation, not live"
+        }
     }
 
     /// Power activities draw the battery: plug and unplug, charging, Low Power Mode, critical.
@@ -194,13 +366,71 @@ struct IslandFace: Sendable, Equatable {
         Array(presentation.badges.filter(\.rank.isPrivacy).prefix(IslandConstants.maxBadges))
     }
 
-    /// The expanded actions: the primary's own, else the quick actions; three at most.
+    /// The expanded actions: the primary's own, else the quick actions; three at most. Never the
+    /// quick actions under a notice (C12): a notice without actions gets its own Dismiss from the
+    /// notice center. Every action collapses the Island after it runs (B9).
+    /// The keep-awake button is left out while keep awake shows as the primary or a tray row,
+    /// which carry their own Stop (V5).
     var actions: [IslandQuickAction] {
-        let own = (presentation.primary?.activity.actions ?? []).map { action in
-            IslandQuickAction(id: action.id, title: action.title, symbol: action.symbol.isEmpty ? "circle" : action.symbol,
-                              run: action.run)
+        let primary = presentation.primary
+        let own = primary.map { entry in entry.activity.actions.map { wrap($0, of: entry) } } ?? []
+        if !own.isEmpty { return Array(own.prefix(IslandConstants.maxActions)) }
+        if let primary, primary.rank.isNotice || primary.activity.kind == .notice { return [] }
+        var meterActions: [IslandQuickAction] = []
+        if let primary, primary.activity.kind == .nowPlaying, IslandMediaSource.bundleID(fromActivityID: primary.id) != nil,
+           let meter {
+            meterActions = Self.waveformActions(meter)
         }
-        return Array((own.isEmpty ? quickActions : own).prefix(IslandConstants.maxActions))
+        let keepAwakeShown = primary?.id == Self.keepAwakeID || presentation.trayRows.contains { $0.id == Self.keepAwakeID }
+        let offered = meterActions + quickActions.filter { !(keepAwakeShown && $0.id == Self.keepAwakeID) }
+        return Array(offered.prefix(IslandConstants.maxActions)).map { action in
+            IslandQuickAction(id: action.id, title: action.title, symbol: action.symbol, prominent: action.prominent,
+                              isOn: action.isOn) { [weak self] in
+                action.run()
+                self?.onActionRun?(nil)
+            }
+        }
+    }
+
+    /// The waveform's own buttons under the music face: "Allow live levels" before the first ask
+    /// (the system prompt follows), "Open Settings" and "Try again" after a denial; none otherwise.
+    static func waveformActions(_ meter: AudioLevelMeter) -> [IslandQuickAction] {
+        switch meter.state {
+        case .needsPermission where !meter.isAwaitingPermission:
+            return [IslandQuickAction(id: "island.waveform.allow", title: "Allow live levels", symbol: "waveform") {
+                meter.requestPermission()
+            }]
+        case .denied:
+            return [
+                IslandQuickAction(id: "island.waveform.settings", title: "Open Settings", symbol: nil) {
+                    NSWorkspace.shared.open(AudioLevelMeter.privacySettingsURL)
+                },
+                IslandQuickAction(id: "island.waveform.retry", title: "Try again", symbol: nil) { meter.requestPermission() },
+            ]
+        default:
+            return []
+        }
+    }
+
+    /// Other running activities under the primary, at most three, each with up to two of its
+    /// actions (B8).
+    var trayRows: [IslandTrayRow] {
+        presentation.trayRows.prefix(IslandConstants.maxTrayRows).map { entry in
+            IslandTrayRow(id: entry.id, face: IslandFace(entry.activity),
+                          actions: Array(entry.activity.actions.prefix(2)).map { wrap($0, of: entry) })
+        }
+    }
+
+    /// An activity's action as a button: its own symbol or none (never a stand-in, V3); a
+    /// notice's primary action filled.
+    private func wrap(_ action: ActivityAction, of entry: IslandEntry) -> IslandQuickAction {
+        let notice = entry.rank.isNotice || entry.activity.kind == .notice ? entry.id : nil
+        let prominent = notice != nil && noticeActionRole?(entry.id, action.id) == .primary
+        return IslandQuickAction(id: action.id, title: action.title, symbol: action.symbol, prominent: prominent) {
+            [weak self] in
+            action.run()
+            self?.onActionRun?(notice)
+        }
     }
 }
 

@@ -35,13 +35,13 @@ import Testing
         #expect(hub.activeSubscriptions.isEmpty)
     }
 
-    @Test func showsAfterTwoSecondsAndEndsAfterTheGrace() throws {
+    @Test func aPlayerShowsAfterAShortWaitAndEndsAfterTheGrace() throws {
         clients("com.spotify.client (out)")
         #expect(shown.isEmpty)
         #expect(scheduler.pending == 1)
-        scheduler.advance(by: 1.9)
+        scheduler.advance(by: IslandMediaSource.playerDebounceSeconds - 0.05)
         #expect(shown.isEmpty)
-        scheduler.advance(by: 0.2)
+        scheduler.advance(by: 0.1)
         let activity = try #require(shown.last)
         #expect(activity.id == "media.nowPlaying.com.spotify.client")
         #expect(activity.lifetime == .ongoing)
@@ -106,15 +106,30 @@ import Testing
     }
 
     @Test func aBreakBeforeShowingRestartsTheWait() throws {
-        clients("com.apple.Music (out)")
-        scheduler.advance(by: 1.5)
+        clients("com.google.Chrome.helper (out)")
+        scheduler.advance(by: 1.2)
         clients("None")
         scheduler.advance(by: 0.1)
-        clients("com.apple.Music (out)")                          // at 1.6 s
-        scheduler.advance(by: 0.5)                                // 2.1 s: not two seconds unbroken
+        clients("com.google.Chrome.helper (out)")                 // at 1.3 s
+        scheduler.advance(by: 0.5)                                // 1.8 s: not 1.5 s unbroken
         #expect(shown.isEmpty)
-        scheduler.advance(by: 1.6)                                // 3.7 s
-        #expect(try #require(shown.last).title == "Music")
+        scheduler.advance(by: 1.1)                                // 2.9 s
+        #expect(try #require(shown.last).title == "Google Chrome")
+    }
+
+    /// Review round 3: a dedicated player shows in about 0.3 s; a browser keeps the longer wait
+    /// (a short page sound never shows).
+    @Test func playersShowFastBrowsersWaitLonger() {
+        clients("com.apple.Music (out)")
+        scheduler.advance(by: 0.35)
+        #expect(shown.count == 1)
+        clients("None")
+        scheduler.advance(by: 5)
+        clients("com.google.Chrome.helper (out)")
+        scheduler.advance(by: 0.35)
+        #expect(shown.count == 1)                                 // the browser still waits
+        scheduler.advance(by: IslandMediaSource.browserDebounceSeconds)
+        #expect(shown.count == 2)
     }
 
     @Test func silentHelpersQalmAndCallsAreLeftOut() {

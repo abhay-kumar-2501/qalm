@@ -111,6 +111,9 @@ struct IslandArbiter {
         case .urgent:
             var expires: Date?
             if case .transient(let seconds) = activity.lifetime { expires = now.addingTimeInterval(seconds) }
+            // An urgent notice always ends: with no lifetime of its own it would hold off every
+            // transient until someone answered it.
+            if expires == nil, rank.isNotice { expires = now.addingTimeInterval(Notice.urgentExpirySeconds) }
             let posted = urgents[activity.id]?.posted ?? now
             urgents[activity.id] = Urgent(activity: activity, rank: rank, posted: posted, expires: expires)
             // An urgent activity replaces anything at once (rule 5): the showing transient waits.
@@ -127,7 +130,7 @@ struct IslandArbiter {
                 echoRank.islandClass = .transient
                 echoRank.rank = IslandRanking.noticeRank
                 echoRank.badgeOnly = false
-                pendingAutoOpen = true
+                if !config.focusActive { pendingAutoOpen = true }   // never opens itself in Focus
                 arriveTransient(Transient(activity: activity, rank: echoRank, lastPosted: now,
                                           duration: IslandConstants.noticeTransientSeconds,
                                           shownAt: nil, expires: nil, count: 1, isNoticeEcho: true), now: now)
@@ -148,7 +151,7 @@ struct IslandArbiter {
                 return
             }
             if rank.isRateLimited { rateWindows[activity.id] = now }
-            if rank.isNotice { pendingAutoOpen = true }
+            if rank.isNotice, !config.focusActive { pendingAutoOpen = true }   // never opens itself in Focus
             arriveTransient(Transient(activity: activity, rank: rank, lastPosted: now, duration: seconds,
                                       shownAt: nil, expires: nil, count: 1, isNoticeEcho: false), now: now)
         }
@@ -193,15 +196,21 @@ struct IslandArbiter {
         pendingAutoOpen = false
     }
 
-    /// Forgets everything (the Island was rebuilt).
+    /// Forgets everything (the Island was rebuilt) except which notices already had their echo,
+    /// so a notice still on the bus is not replayed after an unlock or wake. `end` and
+    /// `forgetEchoes()` are what let a notice show again.
     mutating func reset() {
         ongoing.removeAll()
         urgents.removeAll()
         showing = nil
         queue.removeAll()
         rateWindows.removeAll()
-        echoedNotices.removeAll()
         pendingAutoOpen = false
+    }
+
+    /// Also forgets the echoed notices (the feature was switched off, not just suspended).
+    mutating func forgetEchoes() {
+        echoedNotices.removeAll()
     }
 
     /// Settings changed: drops what is now switched off or suppressed.

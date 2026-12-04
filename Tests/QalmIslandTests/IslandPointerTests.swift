@@ -3,7 +3,8 @@ import QalmCore
 import Testing
 @testable import QalmIsland
 
-/// Pointer rules of 6.2: 100 ms hover intent, 70 ms collapse grace, pin, pin timeout.
+/// Pointer rules of 6.2 with the round-2 timings (B6, B10, B11): 250 ms hover intent, 350 ms
+/// collapse grace, pin, 3 s pin timeout, Space change and actions close it.
 @MainActor @Suite struct IslandPointerTests {
     let scheduler = ManualScheduler()
 
@@ -11,23 +12,23 @@ import Testing
         IslandPointer(scheduler: scheduler, expandOn: expandOn)
     }
 
-    @Test func hoverExpandsAfter100msAndCollapses70msAfterLeaving() {
+    @Test func hoverExpandsAfter250msAndCollapses350msAfterLeaving() {
         let p = pointer()
         var changes: [Bool] = []
         p.onChange = { changes.append($0) }
         p.entered()
-        scheduler.advance(by: 0.09)
+        scheduler.advance(by: 0.2)                  // passing over on the way to a menu: still closed
         #expect(!p.isExpanded)
-        scheduler.advance(by: 0.01)
+        scheduler.advance(by: 0.05)
         #expect(p.isExpanded && !p.isPinned)
         p.exited()
         p.entered()                 // back inside before the delay keeps it open
         scheduler.advance(by: 1)
         #expect(p.isExpanded)
         p.exited()
-        scheduler.advance(by: 0.06)                 // a tiny grace: grazing the edge does not flicker
+        scheduler.advance(by: 0.3)                  // grazing the edge does not make it twitch
         #expect(p.isExpanded)
-        scheduler.advance(by: 0.01)                 // then it closes in real time
+        scheduler.advance(by: 0.05)
         #expect(!p.isExpanded)
         #expect(changes == [true, false])
         #expect(p.pendingOneShots == 0)
@@ -36,7 +37,7 @@ import Testing
     @Test func leavingBeforeTheDwellDoesNotExpand() {
         let p = pointer()
         p.entered()
-        scheduler.advance(by: 0.05)
+        scheduler.advance(by: 0.2)
         p.exited()
         scheduler.advance(by: 1)
         #expect(!p.isExpanded)
@@ -61,20 +62,45 @@ import Testing
         #expect(!p.isExpanded)
     }
 
-    @Test func pinnedTrayClosesAfterTwentySecondsWithoutThePointer() {
+    @Test func pinnedTrayClosesThreeSecondsAfterThePointerLeaves() {
         let p = pointer()
         p.entered()
         p.clicked()
         p.exited()
-        scheduler.advance(by: 19)
+        scheduler.advance(by: 2.5)
         #expect(p.isExpanded)
         p.entered()                 // back inside: the timeout restarts on the next exit
         scheduler.advance(by: 5)
+        #expect(p.isExpanded)
         p.exited()
-        scheduler.advance(by: 19.9)
+        scheduler.advance(by: 2.9)
         #expect(p.isExpanded)
         scheduler.advance(by: 0.1)
         #expect(!p.isExpanded)
+        #expect(scheduler.requested.contains(IslandConstants.pinTimeout))
+        #expect(IslandConstants.pinTimeout == 3)
+    }
+
+    @Test func aSpaceChangeClosesItWhateverOpenedIt() {
+        let p = pointer()
+        p.clicked()
+        p.spaceChanged()
+        #expect(!p.isExpanded && !p.isPinned)
+        p.entered()
+        scheduler.advance(by: 0.25)
+        #expect(p.isExpanded)
+        p.spaceChanged()
+        #expect(!p.isExpanded)
+        #expect(scheduler.pending == 0)
+    }
+
+    @Test func runningAnActionClosesIt() {
+        let p = pointer()
+        p.entered()
+        p.clicked()
+        p.actionRan()
+        #expect(!p.isExpanded && !p.isPinned)
+        #expect(scheduler.pending == 0)
     }
 
     @Test func pinnedTrayClosesWhenTheFrontmostAppChanges() {
@@ -84,7 +110,7 @@ import Testing
         #expect(!p.isExpanded)
         // An unpinned (hover) tray is not affected.
         p.entered()
-        scheduler.advance(by: 0.1)
+        scheduler.advance(by: 0.25)
         p.appActivated()
         #expect(p.isExpanded)
     }
@@ -92,7 +118,7 @@ import Testing
     @Test func clickOnHoverExpandedTrayPinsIt() {
         let p = pointer()
         p.entered()
-        scheduler.advance(by: 0.1)
+        scheduler.advance(by: 0.25)
         p.clicked()
         #expect(p.isExpanded && p.isPinned)
         p.exited()

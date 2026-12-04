@@ -200,8 +200,12 @@ import Testing
     }
 
     @Test func paddingToAFixedWidth() {
+        // Padding adds at most one figure space (E#13), however wide the target.
         let s = HUDFormat.value(5, unit: .percent, width: 3)
-        #expect(s == "\(HUDFormat.figureSpace)\(HUDFormat.figureSpace)5\(thin)%")
+        #expect(s == "\(HUDFormat.figureSpace)5\(thin)%")
+        #expect(HUDFormat.value(5, unit: .percent, width: 9) == "\(HUDFormat.figureSpace)5\(thin)%")
+        #expect(HUDFormat.value(55, unit: .percent, width: 3) == "\(HUDFormat.figureSpace)55\(thin)%")
+        #expect(HUDFormat.value(555, unit: .percent, width: 3) == "555\(thin)%")
     }
 
     @Test func nonFiniteAndReadings() {

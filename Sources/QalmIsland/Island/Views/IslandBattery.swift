@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The battery as the Island draws it: everything comes from read-only sensor metrics and the
 /// system's power state (`PowerStateProviding`: AC or battery, Low Power Mode). Pure, so the
-/// colour priority and the fill are unit-tested.
+/// color priority and the fill are unit-tested.
 struct IslandBatteryState: Sendable, Equatable {
     /// 0...100, nil while unknown.
     var percent: Double?
@@ -90,15 +90,18 @@ struct IslandBatteryState: Sendable, Equatable {
 }
 
 /// A custom battery: rounded body, terminal nub, a fill proportional to the exact percentage
-/// that glides as it changes, a bolt while charging or a plug on AC. On plug-in the bolt sparks
-/// once, then stays still.
+/// that glides as it changes, a bolt while charging or a plug on AC. With the plug transient it
+/// enters once (`IslandBatteryEntrance`): on connect the fill sweeps up from empty in the state
+/// color and the bolt sparks; on disconnect the bolt fades and green turns to the battery's color.
 struct IslandBatteryGlyph: View {
     let state: IslandBatteryState
     var height: CGFloat = 11
-    /// Spark once when the glyph appears (the plug-in peek).
-    var sparkOnAppear = false
+    /// How it enters (the plug transient); `.none` draws it as it is.
+    var entrance: IslandBatteryEntrance = .none
     @Environment(\.hudRendering) private var rendering
     @State private var spark = 0
+    /// The entrance has run (set with its animation when the glyph appears).
+    @State private var entered = false
 
     static func color(_ tint: IslandBatteryState.Tint) -> Color {
         switch tint {
@@ -109,11 +112,18 @@ struct IslandBatteryGlyph: View {
         }
     }
 
+    /// The glyph's whole width at `height`: the body, the gap and the terminal nub, as drawn.
+    nonisolated static func width(height: CGFloat) -> CGFloat { height * (2.05 + 0.07 + 0.13) }
+
     var body: some View {
         let bodyWidth = height * 2.05
         let nub = CGSize(width: height * 0.13, height: height * 0.38)
         let inset = height * 0.14
-        let tint = Self.color(state.tint)
+        let motion = IslandEntranceMotion.of(entrance, reduceMotion: rendering.accessibility.reduceMotion)
+        let entering = !entered
+        // Disconnect: green (as it was on the charger) until the fade turns it to its own color.
+        let tint = Self.color(motion.fadeBolt && entering ? .green : state.tint)
+        let fill = motion.fillFromEmpty && entering ? 0 : state.fillFraction
         let innerWidth = bodyWidth - 2 * inset
         HStack(spacing: height * 0.07) {
             ZStack(alignment: .leading) {
@@ -127,11 +137,18 @@ struct IslandBatteryGlyph: View {
                         }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: height * 0.18, style: .continuous))
-                    .frame(width: max(state.fillFraction > 0 ? height * 0.12 : 0, innerWidth * state.fillFraction))
+                    .overlay(alignment: .leading) {
+                        if motion.sweep, entered { IslandChargeSweep(width: innerWidth, duration: motion.duration) }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: height * 0.18, style: .continuous))
+                    .frame(width: max(fill > 0 ? height * 0.12 : 0, innerWidth * fill))
                     .padding(inset)
                     .animation(rendering.accessibility.reduceMotion ? nil : .easeInOut(duration: 0.6),
                                value: state.fillFraction)
                 overlay.frame(width: bodyWidth, height: height)
+                if motion.fadeBolt, state.overlay != .bolt {
+                    boltImage.opacity(entering ? 1 : 0).frame(width: bodyWidth, height: height)
+                }
             }
             .frame(width: bodyWidth, height: height)
             UnevenRoundedRectangle(bottomTrailingRadius: nub.width, topTrailingRadius: nub.width)
@@ -139,8 +156,16 @@ struct IslandBatteryGlyph: View {
                 .frame(width: nub.width, height: nub.height)
         }
         .onAppear {
-            guard sparkOnAppear, !rendering.accessibility.reduceMotion else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { spark += 1 }
+            guard motion.duration > 0, !entered else { return }
+            // Started once the content's fade-in is under way: a change made inside the insertion
+            // itself would land without its animation (seen on device). A one-shot on a view that
+            // has gone does nothing.
+            let curve: Animation = motion.fillFromEmpty ? .easeOut(duration: motion.duration)
+                : .easeOut(duration: motion.duration).delay(0.15)
+            DispatchQueue.main.asyncAfter(deadline: .now() + IslandConstants.contentDelay) {
+                withAnimation(curve) { entered = true }
+                if entrance == .charge { spark += 1 }
+            }
         }
         .onChange(of: state.onAC) { _, onAC in
             if onAC, !rendering.accessibility.reduceMotion { spark += 1 }
@@ -150,16 +175,19 @@ struct IslandBatteryGlyph: View {
         .accessibilityValue([state.percentText, state.stateText].compactMap { $0 }.joined(separator: ", "))
     }
 
+    private var boltImage: some View {
+        Image(systemName: "bolt.fill")
+            .font(.system(size: height * 0.82, weight: .heavy))
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.9), radius: 0.6)
+    }
+
     @ViewBuilder private var overlay: some View {
         switch state.overlay {
         case .none:
             EmptyView()
         case .bolt:
-            Image(systemName: "bolt.fill")
-                .font(.system(size: height * 0.82, weight: .heavy))
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.9), radius: 0.6)
-                .symbolEffect(.bounce.up, options: .nonRepeating, value: spark)
+            boltImage.symbolEffect(.bounce.up, options: .nonRepeating, value: spark)
         case .plug:
             Image(systemName: "powerplug.fill")
                 .font(.system(size: height * 0.72, weight: .bold))

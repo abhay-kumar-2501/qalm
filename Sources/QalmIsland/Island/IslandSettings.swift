@@ -51,8 +51,13 @@ extension SettingKey where Value == Bool {
     static var islandQuietInFocus: SettingKey<Bool> { SettingKey("island.quietInFocus", default: true) }
     /// `island.pillWhenIdle`, default off: the no-notch pill stays on screen while idle.
     static var islandPillWhenIdle: SettingKey<Bool> { SettingKey("island.pillWhenIdle", default: false) }
-    /// `island.hideWhileSharing`, default off: `sharingType = .none` on every Island window.
+    /// `island.hideWhileSharing`, default off: `sharingType = .none` on every Island window. Not a
+    /// guarantee: on macOS 15 and later ScreenCaptureKit (used by most screen-sharing and recording
+    /// apps) is reported not to honor it, so it stays opt-in and the copy promises nothing.
     static var islandHideWhileSharing: SettingKey<Bool> { SettingKey("island.hideWhileSharing", default: false) }
+    /// `island.accessibilityHintShown`: the one-time "Allow Accessibility" notice was shown; it is
+    /// never shown again (Settings > Island keeps the row).
+    static var islandAccessibilityHintShown: SettingKey<Bool> { SettingKey("island.accessibilityHintShown", default: false) }
 
     /// `island.kind.<kind>`, default on: the per-kind switch of Settings > Island (6.4 rule 11).
     static func islandKindEnabled(_ kind: ActivityKind) -> SettingKey<Bool> {
@@ -71,6 +76,13 @@ extension SettingKey where Value == IslandDisplayMode {
 /// The activity kinds that get a switch in Settings, in the order shown. "Music and audio
 /// playing" is the app playing sound (no track names, open point 4); notices always show (they are Core's route for one-time messages);
 /// Focus is listed only when `system.focus` exists.
+/// Accessibility for the Island: why, and where to allow it.
+enum IslandAccessibility {
+    static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+    static let noticeID = "island.accessibilityHint"
+    static let why = "With Accessibility, the Island sees where an app's menus end and never covers them. Without it, it guesses."
+}
+
 enum IslandKinds {
     static func switchable(focusAvailable: Bool) -> [ActivityKind] {
         var kinds: [ActivityKind] = [.power, .audio, .brightness, .privacy, .nowPlaying, .timer, .claude, .autopilot, .automation,
@@ -96,7 +108,7 @@ enum IslandKinds {
         case .bluetooth: "Bluetooth"
         case .calendar: "Calendar"
         case .focus: "Focus"
-        case .keepAwake: "Keep awake and controls"
+        case .keepAwake: "Quick controls"
         case .network: "Network"
         case .notice: "Notices"
         }

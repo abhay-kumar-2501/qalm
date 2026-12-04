@@ -19,26 +19,38 @@ enum IslandStyle {
         }
     }
 
-    /// The wing face: SF Pro semibold, monospaced digits (what `IslandText` measures).
+    /// The wing face: SF Pro medium, monospaced digits (what `IslandText` measures).
     static func valueFont(_ size: CGFloat = IslandConstants.wingFontSize) -> Font {
-        .system(size: size, weight: .semibold).monospacedDigit()
+        .system(size: size, weight: .medium).monospacedDigit()
     }
 }
 
-/// An activity's SF Symbol, white unless its meaning has a colour, with a ring when it carries progress.
+/// An activity's SF Symbol, white unless its meaning has a color, with a ring when it carries progress.
 struct IslandSymbolView: View {
     let face: IslandFace
     var size: CGFloat = IslandConstants.wingFontSize
 
+    /// The square an SF Symbol or an app icon is drawn in at `size`.
+    nonisolated static func side(_ size: CGFloat) -> CGFloat { size + 5 }
+
+    /// Height of the battery glyph at `size`.
+    nonisolated static func batteryHeight(_ size: CGFloat) -> CGFloat { max(9, size * 0.92) }
+
+    /// The width this view takes at `size`: the one number the wing planner budgets and the wing
+    /// frames the symbol at (V1), so what is drawn never outgrows the wing it was planned for.
+    nonisolated static func width(battery: Bool, size: CGFloat = IslandConstants.wingFontSize) -> CGFloat {
+        battery ? IslandBatteryGlyph.width(height: batteryHeight(size)) : side(size)
+    }
+
     var body: some View {
         if let battery = face.battery {
-            IslandBatteryGlyph(state: battery, height: max(11, size * 0.92), sparkOnAppear: face.sparks)
+            IslandBatteryGlyph(state: battery, height: Self.batteryHeight(size), entrance: face.batteryEntrance)
         } else if let bundleID = face.appBundleID, let icon = IslandAppIcon.image(for: bundleID) {
             Image(nsImage: icon)
                 .resizable()
                 .interpolation(.high)
                 .aspectRatio(contentMode: .fit)
-                .frame(width: size + 5, height: size + 5)
+                .frame(width: Self.side(size), height: Self.side(size))
                 .accessibilityHidden(true)
         } else {
             symbol
@@ -63,7 +75,7 @@ struct IslandSymbolView: View {
                     .contentTransition(.symbolEffect(.replace))
             }
         }
-        .frame(width: size + 5, height: size + 5)
+        .frame(width: Self.side(size), height: Self.side(size))
         .accessibilityHidden(true)
     }
 }
@@ -149,8 +161,14 @@ extension AnyTransition {
 }
 
 extension View {
+    /// The shared glyph morph between the collapsed and expanded Island; nothing when there is no
+    /// namespace (a view measured or rendered on its own).
+    @ViewBuilder func islandGlyph(_ namespace: Namespace.ID?) -> some View {
+        if let namespace { matchedGeometryEffect(id: "glyph", in: namespace) } else { self }
+    }
+
     /// The root environment of every Island surface: the HUD rendering state (Reduce Motion), and
-    /// a pinned dark colour scheme so it merges with the notch whatever the system appearance.
+    /// a pinned dark color scheme so it merges with the notch whatever the system appearance.
     func islandEnvironment(_ hud: HUDEnvironment) -> some View {
         hudEnvironment(hud).environment(\.colorScheme, .dark)
     }

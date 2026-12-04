@@ -368,6 +368,95 @@ func at(_ seconds: Double) -> Date { t0.addingTimeInterval(seconds) }
         #expect(open4)
     }
 
+    // MARK: Notices, round 2
+
+    /// C14: `reset()` (unlock, wake) cleared the echo record, so every notice replayed.
+    @Test func resetKeepsTheEchoSoANoticeDoesNotReplayAfterUnlock() {
+        var arbiter = IslandArbiter()
+        let notice = islandActivity("notice.readout.full", .notice, .ongoing)
+        arbiter.post(notice, now: at(0))
+        let first = arbiter.consumeAutoOpen()
+        #expect(first)
+        arbiter.reset()
+        arbiter.post(notice, now: at(100))              // rebuilt from the bus after the unlock
+        let replayed = arbiter.consumeAutoOpen()
+        #expect(!replayed)
+        #expect(arbiter.presentation().queued.isEmpty)
+        // Ended and shown again is a new notice.
+        arbiter.end(id: "notice.readout.full", now: at(101))
+        arbiter.post(notice, now: at(102))
+        let again = arbiter.consumeAutoOpen()
+        #expect(again)
+        // Switching the feature off forgets everything.
+        arbiter.reset()
+        arbiter.forgetEchoes()
+        arbiter.post(notice, now: at(200))
+        let afterOff = arbiter.consumeAutoOpen()
+        #expect(afterOff)
+    }
+
+    /// C15: a notice with buttons dropped to a badge (rank 12) once its echo ran.
+    @Test func aNoticeWithActionsStaysPrimaryUntilAnswered() {
+        var arbiter = IslandArbiter()
+        arbiter.post(timerRunning, now: at(0))
+        let action = ActivityAction(id: "ok", title: "OK", symbol: "") {}
+        let notice = Activity(id: "notice.ask", kind: .notice, lifetime: .ongoing, glyph: ActivityGlyph(symbol: "circle"),
+                              title: "Ask", actions: [action])
+        arbiter.post(notice, now: at(1))
+        arbiter.advance(now: at(20))                    // long after the 8 s echo
+        let p = arbiter.presentation()
+        #expect(p.primary?.id == "notice.ask")
+        #expect(p.trayRows.map(\.id) == ["timer.running.tea"])
+        arbiter.end(id: "notice.ask", now: at(21))
+        #expect(arbiter.presentation().primary?.id == "timer.running.tea")
+    }
+
+    @Test func aNoticeWithoutActionsStillDropsToABadge() {
+        var arbiter = IslandArbiter()
+        arbiter.post(timerRunning, now: at(0))
+        arbiter.post(islandActivity("notice.info", .notice, .ongoing), now: at(1))
+        arbiter.advance(now: at(20))
+        #expect(arbiter.presentation().primary?.id == "timer.running.tea")
+        #expect(arbiter.presentation().badges.map(\.id) == ["notice.info"])
+    }
+
+    /// C13: an urgent notice without a lifetime held off every transient forever.
+    @Test func anUrgentNoticeExpiresSoTransientsShowAgain() {
+        var arbiter = IslandArbiter()
+        arbiter.post(islandActivity("notice.stuck", .notice, .ongoing, urgency: .urgent), now: at(0))
+        #expect(arbiter.presentation().primary?.id == "notice.stuck")
+        #expect(arbiter.nextDeadline == at(Notice.urgentExpirySeconds))
+        arbiter.post(volume, now: at(1))
+        #expect(arbiter.presentation().primary?.id == "notice.stuck")   // blocks transients while it lasts
+        arbiter.advance(now: at(Notice.urgentExpirySeconds + 1))
+        #expect(arbiter.presentation().isIdle)
+        arbiter.post(volume, now: at(Notice.urgentExpirySeconds + 2))
+        #expect(arbiter.presentation().primary?.id == "audio.volume")
+    }
+
+    @Test func anUrgentNoticeWithALifetimeKeepsIt() {
+        var arbiter = IslandArbiter()
+        arbiter.post(islandActivity("notice.u", .notice, .transient(seconds: 30), urgency: .urgent), now: at(0))
+        #expect(arbiter.nextDeadline == at(30))
+    }
+
+    /// C16: notices ignored Focus.
+    @Test func aNoticeNeverOpensTheTrayWhileFocusIsOn() {
+        var config = IslandArbiter.Config()
+        config.focusActive = true
+        var arbiter = IslandArbiter(config: config)
+        arbiter.post(islandActivity("notice.a", .notice, .ongoing), now: at(0))
+        arbiter.post(islandActivity("ambient.alert.1", .notice, .transient(seconds: 8)), now: at(1))
+        #expect(arbiter.presentation().primary != nil)      // still shown in the wings
+        let inFocus = arbiter.consumeAutoOpen()
+        #expect(!inFocus)
+        config.focusActive = false
+        arbiter.update(config: config, now: at(2))
+        arbiter.post(islandActivity("notice.b", .notice, .ongoing), now: at(3))
+        let afterFocus = arbiter.consumeAutoOpen()
+        #expect(afterFocus)
+    }
+
     // MARK: Lock
 
     @Test func discardTransientsKeepsOngoing() {
