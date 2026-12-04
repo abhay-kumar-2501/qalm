@@ -159,7 +159,7 @@ public enum AutopilotIslandContent {
         return Activity(
             id: runningID, kind: .autopilot, lifetime: .ongoing,
             glyph: ActivityGlyph(symbol: "airplane", tint: paused || held ? .muted : .accent, progress: progress),
-            readout: .text(readout), title: paused ? "Paused" : (held ? AutopilotText.stateWords(task) : "Autopilot"), subtitle: shortInstruction(task.instruction), rows: rows,
+            readout: .text(readout), title: paused ? "Paused" : (held ? AutopilotText.stateWords(task) : "Background tasks"), subtitle: shortInstruction(task.instruction), rows: rows,
             actions: [
                 ActivityAction(id: "pause", title: paused ? "Resume" : "Pause", symbol: paused ? "play.fill" : "pause.fill") { handlers.pauseOrResume(id) },
                 ActivityAction(id: "stop", title: "Stop", symbol: "stop.fill") { handlers.stop(id) },

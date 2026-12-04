@@ -56,7 +56,7 @@ public actor LiveAXDriver: AXDriving {
         let subrole = string(element, kAXSubroleAttribute)
         let role = string(element, kAXRoleAttribute)
         if subrole == kAXSecureTextFieldSubrole as String || role == "AXSecureTextField" {
-            throw AXDriverError.failed("Autopilot never types into a secure field.")
+            throw AXDriverError.failed("A background task never types into a secure field.")
         }
         let result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
         guard result == .success else { throw AXDriverError.failed("Setting the value failed (AX error \(result.rawValue)).") }

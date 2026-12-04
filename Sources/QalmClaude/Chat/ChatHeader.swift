@@ -128,7 +128,7 @@ struct UsagePopover: View {
             }
             Divider()
             VStack(alignment: .leading, spacing: 4) {
-                Text("Estimated from the price table in Settings › Autopilot.")
+                Text("Estimated from the price table in Settings › Background tasks.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Open price table…", action: openPriceTable).buttonStyle(.link).font(.caption)

@@ -39,6 +39,32 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         var items: [ClipboardItem]
     }
 
+    /// The index as read from disk: the header, and each item decoded on its own so one
+    /// malformed entry costs only itself, never the whole history.
+    private struct LenientIndex: Decodable {
+        var version: Int
+        var detectorVersion: Int?
+        var items: [ClipboardItem]
+        /// Entries that could not be decoded.
+        var skipped: Int
+
+        private struct Slot: Decodable {
+            let item: ClipboardItem?
+            init(from decoder: Decoder) throws { item = try? ClipboardItem(from: decoder) }
+        }
+
+        private enum Keys: String, CodingKey { case version, detectorVersion, items }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Keys.self)
+            version = (try? c.decode(Int.self, forKey: .version)) ?? 1
+            detectorVersion = try? c.decode(Int.self, forKey: .detectorVersion)
+            let slots = try c.decode([Slot].self, forKey: .items)
+            items = slots.compactMap(\.item)
+            skipped = slots.count - items.count
+        }
+    }
+
     /// Newest first.
     private(set) var items: [ClipboardItem] = []
     /// Bumped when search prefixes of stored items finish loading, so an open panel re-ranks.
@@ -55,6 +81,14 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     @ObservationIgnored private(set) var hasPendingIndexWrite = false
     /// Seconds an index write waits so a burst of changes costs one rewrite. 0 writes at once.
     @ObservationIgnored let indexWriteDelay: TimeInterval
+    @ObservationIgnored private let clock: () -> Date
+    /// The index could not be read at the last `load()`: older items were set aside. The feature
+    /// shows one notice for it.
+    @ObservationIgnored private(set) var indexWasUnreadable = false
+    /// Copies of a damaged index kept next to it: at most this many, each for at most a week.
+    static let maxCorruptCopies = 2
+    static let corruptCopyLifetime: TimeInterval = 7 * 86_400
+    static let corruptPrefix = "index.json.corrupt-"
     @ObservationIgnored private var indexWriteScheduled = false
     /// Index rewrites since launch (the disk budget test reads it).
     @ObservationIgnored private(set) var indexWriteCount = 0
@@ -67,7 +101,8 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     @ObservationIgnored private(set) var searchIndexLoad: Task<Void, Never>?
 
     init(directory: URL, limits: ClipboardStoreLimits = ClipboardStoreLimits(), log: Log = Log(),
-         indexWriteDelay: TimeInterval = 0) {
+         indexWriteDelay: TimeInterval = 0, clock: @escaping () -> Date = Date.init) {
+        self.clock = clock
         self.directory = directory
         self.limits = limits
         self.log = log
@@ -85,10 +120,24 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     /// Reads the index, drops entries whose blobs are gone and deletes orphan blobs.
     func load() {
         ensureDirectory()
-        guard let data = try? Data(contentsOf: indexURL),
-              let file = try? JSONDecoder.clipboard.decode(IndexFile.self, from: data) else {
+        indexWasUnreadable = false
+        pruneCorruptCopies()
+        guard fileManager.fileExists(atPath: indexURL.path) else {
             removeOrphans(keeping: [])
             return
+        }
+        guard let data = try? Data(contentsOf: indexURL),
+              let file = try? JSONDecoder.clipboard.decode(LenientIndex.self, from: data) else {
+            // Unreadable or not an index at all: set it aside and start empty, but leave every
+            // item file where it is so nothing is lost for good.
+            log.error("The clipboard index is unreadable; keeping a copy and starting empty", category: "clipboard")
+            setIndexAside(move: true)
+            indexWasUnreadable = true
+            return
+        }
+        if file.skipped > 0 {
+            log.error("\(file.skipped) clipboard entries were unreadable and skipped", category: "clipboard")
+            setIndexAside(move: false)
         }
         items = file.items.filter { item in
             blobNames(of: item).allSatisfy { fileManager.fileExists(atPath: blobURL($0).path) }
@@ -97,15 +146,58 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         // the payloads once, when the index predates it.
         let fullScan = file.version < IndexFile.screenedVersion
             || (file.detectorVersion.map { $0 < SecretDetector.version } ?? false)
-        items.removeAll { item in
-            SecretDetector.looksSecret(item.preview) || (fullScan && storedPayloadLooksSecret(item))
-        }
-        removeOrphans(keeping: Set(items.flatMap(blobNames(of:))))
+        // A secret's files go now, not in a later sweep (the sweep may be switched off by a damaged index).
+        let secrets = items.filter { SecretDetector.looksSecret($0.preview) || (fullScan && storedPayloadLooksSecret($0)) }
+        for item in secrets { blobNames(of: item).forEach(removeBlob) }
+        let secretIDs = Set(secrets.map(\.id))
+        items.removeAll { secretIDs.contains($0.id) }
+        // With an entry skipped, its files are not "orphans": keep them all this time.
+        if file.skipped == 0 { removeOrphans(keeping: Set(items.flatMap(blobNames(of:)))) }
         let expired = removeExpired(now: Date())
-        if items.count != file.items.count || fullScan || file.version < IndexFile.currentVersion || expired > 0 {
+        if file.skipped > 0 || items.count != file.items.count || fullScan || file.version < IndexFile.currentVersion || expired > 0 {
             writeIndex()
         }
         loadSearchPrefixes()
+    }
+
+    private static let stampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        return f
+    }()
+
+    /// Keeps the damaged index as `index.json.corrupt-<UTC timestamp>-<nn>` (moved, or copied when
+    /// the readable items are about to be written back over it).
+    private func setIndexAside(move: Bool) {
+        let stamp = Self.stampFormatter.string(from: clock())
+        var n = 1
+        var target = directory.appendingPathComponent(String(format: "\(Self.corruptPrefix)\(stamp)-%02d", n))
+        while fileManager.fileExists(atPath: target.path) {
+            n += 1
+            target = directory.appendingPathComponent(String(format: "\(Self.corruptPrefix)\(stamp)-%02d", n))
+        }
+        if move { try? fileManager.moveItem(at: indexURL, to: target) } else { try? fileManager.copyItem(at: indexURL, to: target) }
+        pruneCorruptCopies()
+    }
+
+    private func corruptCopies() -> [String] {
+        ((try? fileManager.contentsOfDirectory(atPath: directory.path)) ?? [])
+            .filter { $0.hasPrefix(Self.corruptPrefix) }.sorted()
+    }
+
+    /// Deletes copies older than a week, then all but the newest `maxCorruptCopies`.
+    private func pruneCorruptCopies() {
+        let cutoff = clock().addingTimeInterval(-Self.corruptCopyLifetime)
+        var keep: [String] = []
+        for name in corruptCopies() {
+            let stamp = String(name.dropFirst(Self.corruptPrefix.count).prefix(16))
+            let date = Self.stampFormatter.date(from: stamp)
+                ?? (try? fileManager.attributesOfItem(atPath: blobURL(name).path))?[.modificationDate] as? Date
+            if let date, date < cutoff { removeBlob(name) } else { keep.append(name) }
+        }
+        for name in keep.dropLast(Self.maxCorruptCopies) { removeBlob(name) }
     }
 
     /// Every file an item owns.
@@ -401,6 +493,10 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     func clearUnpinned() {
         for item in items where !item.isPinned { remove(item) }
         items.removeAll { !$0.isPinned }
+        // "Clear history" means all of it: the set-aside copies of a damaged index go too, and so
+        // do the item files only those copies still referenced (the sweep is allowed again).
+        corruptCopies().forEach(removeBlob)
+        removeOrphans(keeping: Set(items.flatMap(blobNames(of:))))
         scheduleIndexWrite()
     }
 
@@ -549,7 +645,10 @@ struct ClipboardStoreLimits: Equatable, Sendable {
 
     private func removeOrphans(keeping names: Set<String>) {
         guard let files = try? fileManager.contentsOfDirectory(atPath: directory.path) else { return }
-        for file in files where file != "index.json" && !names.contains(file) {
+        // A damaged index was set aside: its item files may still be wanted, so never sweep while
+        // any such copy exists (on this launch or any later one).
+        if files.contains(where: { $0.hasPrefix(Self.corruptPrefix) }) { return }
+        for file in files where !file.hasPrefix("index.json") && !names.contains(file) {
             try? fileManager.removeItem(at: blobURL(file))
         }
     }

@@ -256,7 +256,7 @@ public final class UndoJournal: UndoJournaling {
         default: paths = []
         }
         guard let outside = paths.first(where: { !scope.allows($0) }) else { return nil }
-        return "Refused: \((outside.path as NSString).abbreviatingWithTildeInPath) is outside the folders Autopilot may use, so it was left as it is."
+        return "Refused: \((outside.path as NSString).abbreviatingWithTildeInPath) is outside the folders a background task may use, so it was left as it is."
     }
 
     /// Whether `url`'s folder is the real Trash for `original`, or inside it (both standardized,
@@ -403,16 +403,16 @@ public struct FileUndoPerformer: UndoPerforming {
 
     static func manualText(_ entry: UndoEntry) -> String {
         switch entry {
-        case .createdNote: "Remove the note Autopilot created in Notes yourself."
-        case .createdDraft: "Discard the draft Autopilot created in Mail yourself."
+        case .createdNote: "Remove the note a background task created in Notes yourself."
+        case .createdDraft: "Discard the draft a background task created in Mail yourself."
         case .other(let description, _): "Undo by hand: \(description)."
-        case .createdEvent: "Remove the event Autopilot created in Calendar yourself."
-        case .createdReminder, .createdReminderList: "Remove what Autopilot created in Reminders yourself."
-        case .createdContact: "Remove the contact Autopilot created in Contacts yourself."
+        case .createdEvent: "Remove the event a background task created in Calendar yourself."
+        case .createdReminder, .createdReminderList: "Remove what a background task created in Reminders yourself."
+        case .createdContact: "Remove the contact a background task created in Contacts yourself."
         case .modifiedFile(let original, let backup): "Put back \(original.lastPathComponent) from its copy at \(backup.path) yourself."
-        case .modifiedEvent, .mailMoved, .mailFlagged: "Change it back yourself; Autopilot recorded what it was."
+        case .modifiedEvent, .mailMoved, .mailFlagged: "Change it back yourself; a background task recorded what it was."
         case .wroteMemory(let path, _): "Restore the memory file \(path) yourself."
-        case .createdJob: "Remove the job Autopilot created in Settings > Autopilot yourself."
+        case .createdJob: "Remove the job a background task created in Settings > Background tasks yourself."
         default: "This change cannot be undone automatically."
         }
     }

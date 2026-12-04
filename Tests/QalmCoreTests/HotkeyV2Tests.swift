@@ -46,12 +46,22 @@ private let v2Defaults: [(id: HotkeyID, feature: FeatureID, combo: KeyCombo?)] =
     // MARK: Defaults
 
     @Test func allFourteenV2DefaultsAreActive() {
+        settings.set(.featureEnabled(.autopilot), true)   // background tasks start off; this checks every default key
         let center = makeCenter()
         declareV2(center)
         let bound = center.all.filter { $0.descriptor.defaultCombo != nil }
         #expect(bound.count == 14)
         for row in bound { #expect(row.state == .active(row.descriptor.defaultCombo!), "\(row.descriptor.id)") }
         #expect(registrar.registered.count == 14)
+    }
+
+    @Test func theBackgroundTasksShortcutIsOffUntilTheFeatureIsSwitchedOn() {
+        let center = makeCenter()
+        declareV2(center)
+        let row = center.all.first { $0.descriptor.id == "autopilot.panel" }
+        #expect(row?.state == .featureDisabled(row?.descriptor.defaultCombo))
+        settings.set(.featureEnabled(.autopilot), true)
+        #expect(center.state(of: "autopilot.panel") == .active(row!.descriptor.defaultCombo!))
     }
 
     // MARK: Pass-through (2.4)

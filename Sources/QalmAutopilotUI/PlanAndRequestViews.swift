@@ -155,7 +155,7 @@ struct PlanCardView: View {
         }
         .padding(NativeMetrics.padding)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Autopilot plan")
+        .accessibilityLabel("A background task plan")
     }
 }
 
@@ -347,7 +347,7 @@ struct PendingRequestView: View {
         }
         .padding(NativeMetrics.padding)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Autopilot needs you: \(request.prompt)")
+        .accessibilityLabel("A background task needs you: \(request.prompt)")
         .sheet(item: $alwaysAllow) { grant in
             GrantSheet(grant: grant, title: "Always allow", expectedClass: request.actionClass, onSave: { edited in
                 if let why = Self.answerGrant(edited, for: request, onAnswer: onAnswer) { return why }

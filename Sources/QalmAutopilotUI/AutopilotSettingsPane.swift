@@ -268,9 +268,9 @@ struct AutopilotSettingsView: View {
             } header: {
                 Text("App access")
             } footer: {
-                Text("Deny keeps Autopilot out of an app entirely. Password managers, System Settings and finance apps are denied by default.")
+                Text("Deny keeps a background task out of an app entirely. Password managers, System Settings and finance apps are denied by default.")
             }
-            Section("Folders Autopilot may use") {
+            Section("Folders a background task may use") {
                 ForEach(model.roots, id: \.self) { path in
                     HStack {
                         Text(AutopilotText.shortPath(AutopilotRoots.resolved([path])[0]))
@@ -308,10 +308,10 @@ struct AutopilotSettingsView: View {
             } header: {
                 Text("Named places")
             } footer: {
-                Text("Names you use in instructions, such as “project X”, “the team doc”, “my focus playlist” or “my professor”. Autopilot asks the first time it meets an unknown name.")
+                Text("Names you use in instructions, such as “project X”, “the team doc”, “my focus playlist” or “my professor”. A background task asks the first time it meets an unknown name.")
             }
             Section {
-                Toggle("Let Autopilot look up contacts", isOn: Binding(get: { model.contactsEnabled }, set: { on in
+                Toggle("Let a background task look up contacts", isOn: Binding(get: { model.contactsEnabled }, set: { on in
                     model.contactsEnabled = on
                     if on { requestContacts() }
                 }))
@@ -319,7 +319,7 @@ struct AutopilotSettingsView: View {
             } header: {
                 Text("Contacts and Mail")
             } footer: {
-                Text("Autopilot never sends email or messages. It prepares drafts and tells you.")
+                Text("A background task never sends email or messages. It prepares drafts and tells you.")
             }
             Section {
                 Stepper("Tool rounds: \(model.toolRounds)", value: $model.toolRounds, in: AutopilotSettingRanges.toolRounds)

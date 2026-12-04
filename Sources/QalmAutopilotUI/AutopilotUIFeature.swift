@@ -39,7 +39,7 @@ import UniformTypeIdentifiers
         self.context = context
         self.logLocation = TaskLogLocation(baseDirectory: context.settingsDirectory)
         context.hotkeys.declare(
-            HotkeyDescriptor(id: Self.panelHotkey, title: "Autopilot task panel", feature: .autopilot,
+            HotkeyDescriptor(id: Self.panelHotkey, title: "Background tasks panel", feature: .autopilot,
                              defaultCombo: KeyCombo(keyCode: KeyCode.p, modifiers: [.control, .option])),
             handler: { [weak self] in self?.togglePanel() })
         // Ships unbound (4b binds it).
@@ -77,8 +77,8 @@ import UniformTypeIdentifiers
             requestContacts: { context.permissions.request(.contacts) },
             confirmLiftingDeny: { name in
                 await context.confirm.confirm(ConfirmationRequest(
-                    title: "Allow Autopilot to use \(name)?",
-                    message: "\(name) is denied by default because it holds passwords, payments or system settings. Lifting this lets Autopilot act on it when a task needs it.",
+                    title: "Allow a background task to use \(name)?",
+                    message: "\(name) is denied by default because it holds passwords, payments or system settings. Lifting this lets a background task act on it when a task needs it.",
                     confirmTitle: "Allow", style: .destructive))
             },
             chooseFolder: Self.chooseFolder,
@@ -94,7 +94,7 @@ import UniformTypeIdentifiers
         let open = AutopilotMenuAction { [weak self] in self?.showPanel() }
         let stop = AutopilotMenuAction { [weak self] in self?.stopAll() }
         menuTargets = [open, stop]
-        let item = NSMenuItem(title: "Autopilot Tasks", action: #selector(AutopilotMenuAction.run), keyEquivalent: "")
+        let item = NSMenuItem(title: "Background Tasks", action: #selector(AutopilotMenuAction.run), keyEquivalent: "")
         item.target = open
         item.representedObject = open
         item.image = NSImage(systemSymbolName: "airplane", accessibilityDescription: nil)
@@ -102,7 +102,8 @@ import UniformTypeIdentifiers
         let stopItem = NSMenuItem(title: "Stop all tasks", action: #selector(AutopilotMenuAction.run), keyEquivalent: "")
         stopItem.target = stop
         stopItem.representedObject = stop
-        return [item, stopItem]
+        // The menu is rebuilt each time it opens, so "Stop all tasks" shows only while one is active.
+        return context.autopilot.tasks.contains { !$0.state.isFinished } ? [item, stopItem] : [item]
     }
 
     // MARK: Wiring to the engine
@@ -243,7 +244,7 @@ import UniformTypeIdentifiers
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = "Allow"
-        panel.message = "Choose a folder Autopilot may read and change."
+        panel.message = "Choose a folder a background task may read and change."
         return panel.runModal() == .OK ? panel.url : nil
     }
 

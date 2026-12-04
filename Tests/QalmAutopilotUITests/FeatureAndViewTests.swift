@@ -18,8 +18,18 @@ import Testing
         let h = UIHarness()
         let feature = AutopilotUIFeature(context: h.context)
         #expect(feature.commandProviders.count == 1 && feature.commandProviders[0].id == "autopilot.run")
-        #expect(feature.menuItems().map(\.title) == ["Autopilot Tasks", "Stop all tasks"])
+        #expect(feature.menuItems().map(\.title) == ["Background Tasks"])
         #expect(feature.makeSettingsView() != nil)
+    }
+
+    @Test func stopAllTasksShowsOnlyWhileATaskIsActive() {
+        let h = UIHarness()
+        let feature = AutopilotUIFeature(context: h.context)
+        #expect(feature.menuItems().map(\.title) == ["Background Tasks"])
+        h.engine.tasks = [Snap.task(.done(.failed))]
+        #expect(feature.menuItems().map(\.title) == ["Background Tasks"])
+        h.engine.tasks = [Snap.task(.done(.failed)), Snap.task(.planning)]
+        #expect(feature.menuItems().map(\.title) == ["Background Tasks", "Stop all tasks"])
     }
 
     @Test func idleMeansOneSubscriptionNoActivityAndNoWindow() {

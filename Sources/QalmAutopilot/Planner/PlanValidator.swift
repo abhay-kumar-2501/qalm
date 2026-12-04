@@ -113,7 +113,7 @@ struct PlanValidator {
         var folders: [URL] = []
         for url in draft.commitments.folders {
             guard rootScope.allows(url) else {
-                return .failure(.invalid("\((url.path as NSString).abbreviatingWithTildeInPath) is outside the folders Autopilot may use."))
+                return .failure(.invalid("\((url.path as NSString).abbreviatingWithTildeInPath) is outside the folders a background task may use."))
             }
             folders.append(url)
         }

@@ -238,7 +238,7 @@ import Testing
         let h = Harness(model: TestModel([bad, bad, bad]))
         let id = h.engine.submit(instruction: "x")
         await h.until("failed") { h.state(id) == .done(.failed) }
-        #expect(h.snapshot(id)?.summary?.hasPrefix("Autopilot could not make a valid plan") == true)
+        #expect(h.snapshot(id)?.summary?.hasPrefix("A background task could not make a valid plan") == true)
     }
 
     @Test func clarificationsAskTheUserBeforeThePlanCard() async {
