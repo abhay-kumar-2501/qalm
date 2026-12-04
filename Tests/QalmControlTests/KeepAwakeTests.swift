@@ -281,6 +281,27 @@ struct DurationParserTests {
         #expect(h.notices.shown.isEmpty)
     }
 
+    @Test func displaySettingAppliesToARunningKeepAwake() {
+        let h = ControlHarness()
+        h.feature.start()
+        h.feature.keepAwake.start(display: false, until: nil)
+        #expect(h.assertions.held == false)
+        h.settings.set(.controlKeepAwakeDisplay, true)
+        #expect(h.assertions.held == true)
+        #expect(h.feature.keepAwake.state == .on(display: true, until: nil))
+        h.settings.set(.controlKeepAwakeDisplay, false)
+        #expect(h.assertions.held == false)
+    }
+
+    @Test func togglingDisplayInTheLastSecondSaysNothing() {
+        let h = ControlHarness()
+        h.feature.start()
+        h.feature.keepAwake.start(display: false, until: h.clock.now.addingTimeInterval(1))
+        h.clock.now = h.clock.now.addingTimeInterval(2)          // passed, expiry not yet delivered
+        h.settings.set(.controlKeepAwakeDisplay, true)
+        #expect(h.notices.shown.isEmpty)
+    }
+
     @Test func batteryLowStartIsReportedAsANotice() async throws {
         let h = ControlHarness()
         h.battery.isOnBattery = true

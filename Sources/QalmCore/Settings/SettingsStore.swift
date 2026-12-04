@@ -98,6 +98,29 @@ import Foundation
         observers[key.name]?.all.forEach { $0() }
     }
 
+    /// Puts every setting back to its default, except the names in `keeping`. Notifies the
+    /// observers of each key that changed, so features pick the defaults up at once.
+    public func resetAll(keeping: Set<String> = []) {
+        let names = values.keys.filter { !keeping.contains($0) }
+        guard !names.isEmpty else { return }
+        for name in names {
+            values.removeValue(forKey: name)
+            cache.removeValue(forKey: name)
+            reportedBadKeys.remove(name)
+        }
+        scheduleSave()
+        for name in names { observers[name]?.all.forEach { $0() } }
+    }
+
+    /// Drops everything without writing it, and cancels any pending write. For "Remove All qalm
+    /// Data", so quitting afterwards does not put the file back.
+    public func discardAllWithoutSaving() {
+        saveTask?.cancel()
+        saveTask = nil
+        values.removeAll()
+        cache.removeAll()
+    }
+
     /// The stored value under `name`, whatever its type (for migrations of renamed keys).
     func rawValue(_ name: String) -> JSONValue? { values[name] }
 

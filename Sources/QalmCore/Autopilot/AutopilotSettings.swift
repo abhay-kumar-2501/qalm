@@ -271,6 +271,7 @@ public enum AutopilotSettingRanges {
     public static let dailyUSD: ClosedRange<Double> = 0.5...50.0
     public static let logRetentionDays = 1...90
     public static let logMaxMegabytes = 20...1000
+    public static let parallelTasks = 1...3
 }
 
 // MARK: - Keys
@@ -282,6 +283,8 @@ public extension SettingKey where Value == Int {
     static var autopilotLogRetentionDays: SettingKey<Int> { SettingKey("autopilot.log.retentionDays", default: 30) }
     /// `autopilot.log.maxMB`: the oldest task logs beyond this size go to the Trash (10A.5: 200).
     static var autopilotLogMaxMegabytes: SettingKey<Int> { SettingKey("autopilot.log.maxMB", default: 200) }
+    /// `autopilot.parallel.maxTasks`: tasks running at once (Phase 4 §4.3: 3; 1 is one at a time).
+    static var autopilotParallelMaxTasks: SettingKey<Int> { SettingKey("autopilot.parallel.maxTasks", default: 3) }
 }
 
 public extension SettingKey where Value == Double {
@@ -328,6 +331,9 @@ public extension SettingKey where Value == Bool {
     static var autopilotContactsEnabled: SettingKey<Bool> { SettingKey("autopilot.contacts.enabled", default: false) }
     /// `autopilot.mail.openDrafts`: open new drafts in Mail rather than only saving them.
     static var autopilotOpenMailDrafts: SettingKey<Bool> { SettingKey("autopilot.mail.openDrafts", default: false) }
+    /// `autopilot.log.saveScreenshots`: keep the screenshots Autopilot takes as evidence beside
+    /// the task log. Default off: screenshots are used for the step and never written to disk.
+    static var autopilotSaveScreenshotEvidence: SettingKey<Bool> { SettingKey("autopilot.log.saveScreenshots", default: false) }
 }
 
 // MARK: - Autonomy and rate limits (Autopilot v3 PRD 8.1, 8.2, 9.9)

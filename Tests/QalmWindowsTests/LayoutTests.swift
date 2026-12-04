@@ -243,13 +243,13 @@ private let externalOnly = [Layouts.externalRight]
     }
 
     @Test func aSureMatchIsNotStolenByAnEarlierEntrysGuess() {
-        // Entry 0 has no number or title (order fallback would take window 0); entry 1 matches
+        // Entry 0 has no number or title (order fallback is position 1, window w1); entry 1 matches
         // window 0 exactly by number and title, so it wins it in the first pass.
         let w0 = enumerator.add("com.a", order: 0, rect(300, 300, 400, 300), title: "A", number: 21)
         let w1 = enumerator.add("com.a", order: 1, rect(320, 320, 400, 300), title: "Z", number: 22)
-        var guess = entry("com.a", order: 0, LayoutFrame(x: 0, y: 0, width: 0.5, height: 1))
+        var guess = entry("com.a", order: 1, LayoutFrame(x: 0, y: 0, width: 0.5, height: 1))
         guess.title = nil
-        applier().apply(layout([guess, titled("com.a", order: 1, title: "A", number: 21, x: 0.5)]))
+        applier().apply(layout([guess, titled("com.a", order: 0, title: "A", number: 21, x: 0.5)]))
         #expect(w0.current == rect(735, 37, 735, 849))
         #expect(w1.current == rect(0, 37, 735, 849))
     }

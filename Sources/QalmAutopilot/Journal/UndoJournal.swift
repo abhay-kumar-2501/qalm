@@ -37,6 +37,15 @@ public final class UndoJournal: UndoJournaling {
     }
 
     private let state = Mutex<(items: [Item], next: Int)>(([], 0))
+    /// L11: the folders Undo may touch, re-checked before every entry is undone (the journal
+    /// on disk is not trusted). Nil (in-memory journals in tests) checks nothing.
+    private let scope = Mutex<(scope: AutopilotScope, trashRoot: TrashRootResolver)?>(nil)
+
+    /// The Trash folder an item would go to (`~/.Trash`, or a volume's `.Trashes/<uid>`).
+    public typealias TrashRootResolver = @Sendable (URL) throws -> URL
+    public static let liveTrashRoot: TrashRootResolver = { url in
+        try FileManager.default.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: url, create: false)
+    }
     private let fileURL: URL?
     /// Called at each write-ahead point (tests copy the disk there to simulate a crash).
     private let probe: (@Sendable (String) -> Void)?
@@ -68,7 +77,7 @@ public final class UndoJournal: UndoJournaling {
                         items[i].applied = true
                         if let entry = line.entry { items[i].entry = entry }
                     } else if let entry = line.entry {
-                        items.append(Item(seq: line.seq, entry: entry, applied: true))
+                        items.append(Item(seq: line.seq, entry: entry, applied: true, trash: line.trash ?? false))
                     }
                 case .abandoned:
                     items.removeAll { $0.seq == line.seq }
@@ -228,6 +237,43 @@ public final class UndoJournal: UndoJournaling {
         }
     }
 
+    /// Sets the scope Undo re-checks paths against (L11), and how the real Trash is found.
+    public func setScope(_ scope: AutopilotScope?, trashRoot: @escaping TrashRootResolver = UndoJournal.liveTrashRoot) {
+        self.scope.withLock { $0 = scope.map { ($0, trashRoot) } }
+    }
+
+    /// Why an entry may not be undone, or nil. Every path its undo would touch must be inside the
+    /// scope; the one exception is the Trash side of a move to the Trash (a journal line marked
+    /// `trash`, inside the real Trash as `trashRoot` resolves it), where Undo puts the item back from.
+    func refusal(_ item: Item) -> String? {
+        guard let check = scope.withLock({ $0 }) else { return nil }
+        let (scope, trashRoot) = check
+        let paths: [URL]
+        switch item.entry {
+        case .moved(let from, let to), .renamed(let from, let to):
+            paths = item.trash && Self.isInTrash(to, original: from, trashRoot: trashRoot) ? [from] : [from, to]
+        case .created(let url), .downloaded(let url): paths = [url]
+        default: paths = []
+        }
+        guard let outside = paths.first(where: { !scope.allows($0) }) else { return nil }
+        return "Refused: \((outside.path as NSString).abbreviatingWithTildeInPath) is outside the folders Autopilot may use, so it was left as it is."
+    }
+
+    /// Whether `url`'s folder is the real Trash for `original`, or inside it (both standardized,
+    /// symlinks resolved). Folder names count for nothing; a resolver that throws exempts nothing.
+    static func isInTrash(_ url: URL, original: URL, trashRoot: TrashRootResolver) -> Bool {
+        guard let root = try? trashRoot(original) else { return false }
+        let folder = url.standardizedFileURL.resolvingSymlinksInPath().deletingLastPathComponent().path
+        let rootPath = root.standardizedFileURL.resolvingSymlinksInPath().path
+        return folder == rootPath || folder.hasPrefix(rootPath.hasSuffix("/") ? rootPath : rootPath + "/")
+    }
+
+    /// One refusal line per entry whose paths are outside the scope (checked at resume, L11).
+    /// Such entries stay in place (step offsets keep counting them) but Undo never performs them.
+    public func refusals() -> [String] {
+        state.withLock { $0.items }.compactMap(refusal)
+    }
+
     /// Undoes every entry, newest first. Entries that were undone leave the journal; the rest
     /// stay, so Undo can be tried again. Returns one line per entry for the result card.
     public func undoAll(using performer: any UndoPerforming) async -> [UndoResult] {
@@ -235,7 +281,8 @@ public final class UndoJournal: UndoJournaling {
         var results: [UndoResult] = []
         var remaining: [Item] = []
         for item in snapshot.reversed() {
-            let result = await performer.undo(item.entry)
+            let result: UndoResult
+            if let why = refusal(item) { result = .failed(why) } else { result = await performer.undo(item.entry) }
             results.append(result)
             if case .undone = result { continue }
             remaining.insert(item, at: 0)
@@ -253,7 +300,8 @@ public final class UndoJournal: UndoJournaling {
         var results: [UndoResult] = []
         var kept: [Item] = []
         for item in snapshot[count...].reversed() {
-            let result = await performer.undo(item.entry)
+            let result: UndoResult
+            if let why = refusal(item) { result = .failed(why) } else { result = await performer.undo(item.entry) }
             results.append(result)
             if case .undone = result { continue }
             kept.insert(item, at: 0)
@@ -273,7 +321,7 @@ public final class UndoJournal: UndoJournaling {
         var data = Data()
         for item in items {
             if let line = try? JSONEncoder().encode(Line(seq: item.seq, phase: item.applied ? .applied : .pending, entry: item.entry,
-                                                         trash: item.trash && !item.applied ? true : nil)) {
+                                                         trash: item.trash ? true : nil)) {
                 data.append(line)
                 data.append(UInt8(ascii: "\n"))
             }

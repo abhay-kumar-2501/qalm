@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import QalmCore
+import UniformTypeIdentifiers
 
 // Opening apps, documents and URLs (NSWorkspace, never activating), and Shortcuts.
 
@@ -14,7 +16,9 @@ enum DeniedApps {
     ]
 
     static func isDenied(_ nameOrBundleID: String) -> Bool {
-        bundleIDs.contains(nameOrBundleID) || names.contains(nameOrBundleID.lowercased().replacingOccurrences(of: ".app", with: ""))
+        var name = nameOrBundleID.lowercased()
+        if name.hasSuffix(".app") { name.removeLast(4) }
+        return bundleIDs.contains(nameOrBundleID) || names.contains(name)
     }
 }
 
@@ -65,6 +69,103 @@ struct DocumentsOpenTool: AutopilotTool {
         return "Open \(name)\(args.string("app").map { " with \($0)" } ?? "")"
     }
 
+    /// Apps that run whatever file they are handed: opening even a text file with one can run it.
+    /// Compared lowercased.
+    static let runnerBundleIDs: Set<String> = ["com.apple.terminal", "com.googlecode.iterm2", "com.apple.scripteditor2",
+                                               "com.apple.automator", "com.apple.shortcuts", "com.apple.installer",
+                                               "com.apple.automator.runner", "com.apple.applescriptutility",
+                                               "org.python.pythonlauncher", "dev.warp.warp-stable", "dev.warp.warp",
+                                               "net.kovidgoyal.kitty", "com.mitchellh.ghostty", "org.alacritty", "io.alacritty",
+                                               "com.apple.jarlauncher", "com.github.wez.wezterm", "co.zeit.hyper"]
+    static let runnerNames: Set<String> = ["terminal", "iterm", "iterm2", "script editor", "automator", "shortcuts", "installer",
+                                           "python launcher", "warp", "kitty", "ghostty", "alacritty", "jar launcher",
+                                           "wezterm", "hyper"]
+
+    static func isScriptRunner(_ app: String) -> Bool {
+        var id = OpenFileClassifier.normalizedName(app)
+        if id.hasSuffix(".app") { id.removeLast(4) }
+        if runnerBundleIDs.contains(id) || runnerNames.contains(id) || id.hasPrefix("com.apple.automator.") { return true }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app),
+              let info = Bundle(url: url)?.infoDictionary else { return false }
+        return declaresRunnerRole(info)
+    }
+
+    /// True when an app's Info.plist takes scripts or executables in a role other than Editor (a
+    /// terminal's Shell role, a launcher's Viewer role): handing it any file may run it. Editors
+    /// (VS Code, BBEdit) declare scripts as Editor and stay allowed.
+    static func declaresRunnerRole(_ info: [String: Any]) -> Bool {
+        let runnable: [UTType] = [.script, .shellScript, .unixExecutable, .executable, .pythonScript, .appleScript,
+                                  UTType("com.sun.java-archive")].compactMap { $0 }
+        let entries = info["CFBundleDocumentTypes"] as? [[String: Any]] ?? []
+        return entries.contains { entry in
+            let role = entry["CFBundleTypeRole"] as? String ?? "Viewer"
+            guard role == "Shell" || role == "Viewer" else { return false }
+            let types = (entry["LSItemContentTypes"] as? [String] ?? []).compactMap { UTType($0) }
+            let exts = entry["CFBundleTypeExtensions"] as? [String] ?? []
+            return types.contains { type in runnable.contains { type.conforms(to: $0) } }
+                || exts.contains { OpenFileClassifier.scriptExtensions.contains($0.lowercased()) }
+        }
+    }
+
+    /// Web browsers, compared lowercased: exact ids, and prefixes where there are channels.
+    static let browserBundleIDs: Set<String> = ["com.apple.safari", "com.apple.safaritechnologypreview", "company.thebrowser.browser",
+                                                "com.kagi.kagimacos", "com.operasoftware.opera", "com.vivaldi.vivaldi",
+                                                "com.duckduckgo.macos.browser", "org.torproject.torbrowser"]
+    static let browserPrefixes = ["com.google.chrome", "org.mozilla.", "com.microsoft.edgemac", "com.brave.browser",
+                                  "com.operasoftware.", "com.vivaldi.", "org.chromium.", "com.duckduckgo."]
+    static let browserNames: Set<String> = ["safari", "safari technology preview", "chrome", "google chrome", "chromium", "firefox",
+                                            "edge", "microsoft edge", "brave", "brave browser", "arc", "opera", "vivaldi", "orion",
+                                            "duckduckgo", "tor browser"]
+    /// What a browser may be handed: passive documents it cannot run as script (an allowlist).
+    static let browserPassiveExtensions: Set<String> = ["pdf", "png", "jpg", "jpeg", "gif", "heic", "heif", "webp", "tif", "tiff",
+                                                        "bmp", "txt", "md", "csv", "json", "mp3", "m4a", "wav", "mp4", "mov"]
+
+    static func isListedBrowser(_ app: String) -> Bool {
+        var id = OpenFileClassifier.normalizedName(app)
+        if id.hasSuffix(".app") { id.removeLast(4) }
+        return browserBundleIDs.contains(id) || browserNames.contains(id) || browserPrefixes.contains { id.hasPrefix($0) }
+    }
+
+    /// A browser: listed, or any app declaring the http/https scheme (Zen, LibreWolf, ...). An app
+    /// that cannot be found counts as one (fail closed).
+    /// A script runner. A known browser (listed, or one whose Info.plist takes web links) is judged
+    /// by the passive-document rule instead: browsers often list script types as Viewer.
+    func isRunner(_ app: String) -> Bool {
+        var id = OpenFileClassifier.normalizedName(app)
+        if id.hasSuffix(".app") { id.removeLast(4) }
+        if Self.runnerBundleIDs.contains(id) || Self.runnerNames.contains(id) || id.hasPrefix("com.apple.automator.") { return true }
+        if Self.isListedBrowser(app) || workspace.handlesWebURLs(bundleID: app) == true { return false }
+        return Self.isScriptRunner(app)
+    }
+
+    func isBrowser(_ app: String) -> Bool {
+        Self.isListedBrowser(app) || workspace.handlesWebURLs(bundleID: app) ?? true
+    }
+
+    /// True when the file would go to a browser (the given `app`, or with none the file's default
+    /// app, unknown counting as a browser) and its name or, through symlinks, its target's name is
+    /// not on the passive allowlist.
+    func isRiskyInBrowser(_ path: String, app: String?) -> Bool {
+        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        let passive = [url, url.resolvingSymlinksInPath()].allSatisfy {
+            Self.browserPassiveExtensions.contains(OpenFileClassifier.normalizedExtension($0.lastPathComponent))
+        }
+        if passive { return false }
+        if let app { return isBrowser(app) }
+        return workspace.defaultAppHandlesWebURLs(for: url) ?? true
+    }
+
+    /// Defence in depth: a code-running name, a script-running app, or a browser handed anything
+    /// but a passive document needs the user even before `run` refuses it.
+    func effect(for input: JSON) -> ToolEffect {
+        let args = ToolArgs(input)
+        let path = args.string("path") ?? ""
+        let name = (path as NSString).lastPathComponent
+        if OpenFileClassifier.isCodeRunningName(name) != nil || args.string("app").map(isRunner) == true
+            || isRiskyInBrowser(path, app: args.string("app")) { return .outward }
+        return effect
+    }
+
     func run(input: JSON, scope: AutopilotToolCallContext) async -> AutopilotToolOutput {
         let args = ToolArgs(input)
         guard let raw = args.string("path"), let url = PathGuard(scope: scope.scope).resolve(raw) else {
@@ -72,6 +173,19 @@ struct DocumentsOpenTool: AutopilotTool {
         }
         guard FileManager.default.fileExists(atPath: url.path) else { return ToolResult.fail("NOT_FOUND", "\(ToolText.shortPath(url)) does not exist") }
         if let app = args.string("app"), DeniedApps.isDenied(app) { return ToolResult.fail("DENIED", "\(app) is on the deny list") }
+        // H1: Autopilot never opens a file that can run code, nor any file with an app that runs it.
+        let handOff = "Autopilot never opens this kind of file; open it yourself if you trust it."
+        if let app = args.string("app"), isRunner(app) {
+            return ToolResult.fail("HANDOFF", "\(app) runs the files it opens. \(handOff)")
+        }
+        if isRiskyInBrowser(url.path, app: args.string("app")) {
+            return ToolResult.fail("HANDOFF", "Autopilot opens only PDFs, pictures and plain text in a browser. \(handOff)")
+        }
+        switch OpenFileClassifier.classify(fileURL: url) {
+        case .document: break
+        case .risky(_, let reason): return ToolResult.fail("HANDOFF", "\(reason) \(handOff)")
+        case .missing: return ToolResult.fail("NOT_FOUND", "\(ToolText.shortPath(url)) does not exist")
+        }
         do {
             try await workspace.openDocument(url, withAppBundleID: args.string("app"))
             return ToolResult.json(["opened": .string(url.path), "activated": false], links: [url.path])
