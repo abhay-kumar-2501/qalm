@@ -64,7 +64,23 @@ import SwiftUI
         for kind in ActivityKind.allCases {
             tokens.append(s.observe(.islandKindEnabled(kind)) { [weak self] in self?.kinds[kind] = $0 })
         }
+        // The Menus row follows a grant made in System Settings while this is open.
+        tokens.append(context.permissions.observe { [weak self] permission, status in
+            guard permission == .accessibility else { return }
+            self?.accessibilityTrusted = status == .granted
+        })
+        let center = NotificationCenter.default
+        nonisolated(unsafe) let active = center.addObserver(forName: NSApplication.didBecomeActiveNotification,
+                                                            object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshAccessibility() }
+        }
+        tokens.append(ObservationToken { center.removeObserver(active) })
     }
+
+    func refreshAccessibility() { accessibilityTrusted = isTrusted() }
+
+    /// The Menus row's button: macOS's own Accessibility prompt the first time, System Settings after.
+    func allowAccessibility() { context.permissions.request(.accessibility) }
 
     /// The readouts shown like the system's own: volume (and output, microphone) and brightness.
     static let readoutKinds: [ActivityKind] = [.audio, .brightness]
@@ -165,7 +181,7 @@ struct IslandMenuBarSettingsView: View {
                         if model.accessibilityTrusted {
                             Text("Allowed").foregroundStyle(.secondary)
                         } else {
-                            Button("Open Settings") { NSWorkspace.shared.open(IslandAccessibility.settingsURL) }
+                            Button("Open Settings") { model.allowAccessibility() }
                         }
                     }
                 } header: {

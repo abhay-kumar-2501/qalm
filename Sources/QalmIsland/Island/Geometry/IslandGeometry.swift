@@ -59,8 +59,8 @@ enum IslandMode: Sendable, Equatable {
 }
 
 /// How far the part of the expanded Island inside the menu bar band reaches past the notch's left
-/// and right edges: the collapsed shape's own reach ("the notch or wing width", B6), at least the
-/// open shape's ears.
+/// and right edges: the collapsed shape's own reach ("the notch or wing width", B6), else the open
+/// shape's ear where the measured free room allows it (none beside an unknown or crowded side).
 struct IslandNeck: Sendable, Equatable {
     var left: CGFloat
     var right: CGFloat
@@ -239,8 +239,10 @@ struct IslandGeometry: Sendable, Equatable {
         let ear = IslandConstants.openTopRadius
         guard height > neckHeight + ear else { return nil }
         let body = rect(for: mode)
-        let minX = max(body.minX, notch.minX - max(reach.left, ear))
-        let maxX = min(body.maxX, notch.maxX + max(reach.right, ear))
+        // Exactly the measured reach: no minimum ear past it, which would lie on a menu title or a
+        // status item beside a crowded notch.
+        let minX = max(body.minX, notch.minX - reach.left)
+        let maxX = min(body.maxX, notch.maxX + reach.right)
         return CGRect(x: minX, y: body.maxY - neckHeight, width: maxX - minX, height: neckHeight)
     }
 

@@ -109,4 +109,21 @@ import Testing
         let low = NoticeCenter.stackedOrigin(in: visible, size: size, below: [visible.minY + 10])
         #expect(low.y == visible.minY)
     }
+
+    /// A notice the bus ended or let expire is forgotten by the center too.
+    @Test func endedAndExpiredNoticesArePruned() {
+        let scheduler = ManualScheduler()
+        let activities = ActivityCenter(scheduler: scheduler)
+        let listener = activities.observe { _ in }
+        defer { withExtendedLifetime(listener) {} }
+        let center = NoticeCenter(activities: activities, islandIsListening: { true })
+        center.show(Notice(id: "info", title: "Copied", message: "Copied."))
+        center.show(Notice(id: "ask", title: "T", message: "M",
+                           actions: [Notice.Action(id: "ok", title: "OK", role: .primary)]))
+        #expect(center.islandNoticeIDs == ["info", "ask"])
+        scheduler.fireAll()                                   // the informational notice runs out on the bus
+        #expect(center.islandNoticeIDs == ["ask"])
+        activities.end(id: "notice.ask")
+        #expect(center.islandNoticeIDs.isEmpty)
+    }
 }

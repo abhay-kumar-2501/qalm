@@ -74,6 +74,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
     private(set) var isRunning = false
     /// Locked, asleep or screensaver (6.3): windows out, transients discarded, one-shots stopped.
     private(set) var isSuspended = false
+    /// Notices posted while locked or asleep (transients are otherwise dropped then): shown on unlock.
+    private var noticesWhileSuspended: [Activity] = []
     /// Each display's menu bar, from the shared `MenuBarPresence` signal: shown, auto-hidden on a
     /// desktop (everything but idle faces) or full screen (live activities only).
     private var menuBarStates: [UInt32: MenuBarState] = [:]
@@ -81,10 +83,15 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// full-screen transition may still be animating at the first read. Each of those events
     /// re-arms it (S3); a display change, suspend or stop cancels it; it never repeats.
     private var occupancyRecheck: ObservationToken?
+    /// One status-item re-measure after a burst of move/resize notifications (trailing debounce).
+    private var statusItemsRemeasure: ObservationToken?
     /// The frontmost app's focused window is in full screen (`AXFullScreen`), read on events
     /// while the menu bar auto-hides; nil without Accessibility (N1).
     private var frontmostFullScreen: Bool?
     private var fullScreenReadGeneration = 0
+    /// The free spans beside the notch, measured while the menu bar shows. A hidden bar (full
+    /// screen, auto-hide) keeps the last spans measured while it showed: the window list then has
+    /// no menu bar or status items, and that absence is not "no room".
     private var spans: [UInt32: (left: CGFloat?, right: CGFloat?)] = [:]
     private var menuEdge: IslandMenuEdge?
     private var menuReadGeneration = 0
@@ -178,30 +185,15 @@ public struct IslandDiagnostics: Sendable, Equatable {
         rebuildDisplays()
         refreshOccupancy(readMenu: true)
         render()
-        offerAccessibilityOnce()
         #if QALM_ISLAND_DEMO
         installDemoHook()
         #endif
     }
 
-    /// Without Accessibility the Island cannot read where an app's menus end. Once ever, a notice
-    /// says so and offers System Settings; after that only the Settings row remains.
-    private func offerAccessibilityOnce() {
-        let settings = context.settings
-        guard !deps.system.accessibilityTrusted, !settings.get(.islandAccessibilityHintShown) else { return }
-        settings.set(.islandAccessibilityHintShown, true)
-        context.notices.show(Notice(
-            id: IslandAccessibility.noticeID, title: "Keep the Island off your menus", message: IslandAccessibility.why,
-            symbol: "hand.raised",
-            actions: [Notice.Action(id: "island.accessibility.open", title: "Open Settings", role: .primary) {
-                          NSWorkspace.shared.open(IslandAccessibility.settingsURL)
-                      },
-                      Notice.Action(id: "island.accessibility.later", title: "Not now", role: .cancel)]))
-    }
-
     func stop() {
         guard isRunning else { return }
         isRunning = false
+        noticesWhileSuspended.removeAll()
         #if QALM_ISLAND_DEMO
         if let demoToken { DistributedNotificationCenter.default().removeObserver(demoToken) }
         demoToken = nil
@@ -240,6 +232,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         content.noticeActionRole = nil
         menuBarStates.removeAll()
         occupancyRecheck = nil
+        statusItemsRemeasure = nil
         frontmostFullScreen = nil
         fullScreenReadGeneration += 1
         spans.removeAll()
@@ -254,7 +247,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let sensors = sources.subscriptionCount + glyphTokens.count + batteryTokens.count + batteryDetailTokens.count
         let listeners = (activityToken == nil ? 0 : 1) + (catalogToken == nil ? 0 : 1) + sensors
             + deps.system.observerCount + (powerToken == nil ? 0 : 1)
-        let oneShots = (deadlineToken == nil ? 0 : 1) + (occupancyRecheck == nil ? 0 : 1) + sources.pendingOneShots
+        let oneShots = (deadlineToken == nil ? 0 : 1) + (occupancyRecheck == nil ? 0 : 1)
+            + (statusItemsRemeasure == nil ? 0 : 1) + sources.pendingOneShots
             + displays.values.reduce(0) { $0 + $1.pointer.pendingOneShots }
         return IslandDiagnostics(windowsOnScreen: displays.values.reduce(0) { $0 + $1.surface.windowsOnScreen },
                                  listenersInstalled: listeners, sensorSubscriptions: sensors, oneShotsPending: oneShots)
@@ -375,13 +369,23 @@ public struct IslandDiagnostics: Sendable, Equatable {
                 notifiedUrgent.insert(activity.id)
                 deps.notifier.notify(title: activity.title, body: Self.notificationBody(activity))
             }
-            if isSuspended, activity.lifetime != .ongoing { return }   // transients are discarded while locked
+            if isSuspended, activity.lifetime != .ongoing {
+                // Transients are discarded while locked, but a notice is kept for the unlock.
+                if rank.isNotice {
+                    noticesWhileSuspended.removeAll { $0.id == activity.id }
+                    noticesWhileSuspended.append(activity)
+                }
+                return
+            }
             arbiter.post(activity, now: now)
         case .ended(let id):
             notifiedUrgent.remove(id)
+            noticesWhileSuspended.removeAll { $0.id == id }
             arbiter.end(id: id, now: now)
         case .expired(let id):
             notifiedUrgent.remove(id)
+            // A notice does not outlive its lifetime: one that expired while locked is not replayed.
+            noticesWhileSuspended.removeAll { $0.id == id }
             arbiter.expire(id: id, now: now)
         case .surfaceChanged:
             // No echo (rule 8): what is showing for that kind goes, and comes back when it closes
@@ -419,7 +423,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             plannedKey = shownKey
             // A status item may have appeared or widened since the last event (the readout's own
             // item, an app's): one window-list read before the new face is planned.
-            if !isSuspended, presentation.primary != nil { refreshSpans() }
+            if !isSuspended { refreshSpans() }
         }
         refreshBattery(rerender: false)
         if displays.values.contains(where: { $0.pointer.isExpanded }) { refreshQuickActions() }
@@ -456,7 +460,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let geometry = model.geometry
         // Full screen: wings only, never the open Island (no auto-open, and no stats dump under a
         // pointer resting at the top of a game or a video).
-        let expanded = entry.pointer.isExpanded && !isSuspended && !isFullScreen(id)
+        // An urgent item opens there too, so it can be answered or dismissed.
+        let urgentPrimary = content.presentation.primary?.rank.islandClass == .urgent
+        let expanded = entry.pointer.isExpanded && !isSuspended && (!isFullScreen(id) || urgentPrimary)
         let collapsed = collapsedMode(id, model: model)
         let mode: IslandMode
         if expanded {
@@ -466,6 +472,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
             if let notch = geometry.notch, case .wings = collapsed {
                 let wings = geometry.rect(for: collapsed)
                 neck = IslandNeck(left: notch.minX - wings.minX, right: wings.maxX - notch.maxX)
+            } else if geometry.notch != nil {
+                // The open shape's ears only as far as the measured free room on each side.
+                let room = freeRoom(id, geometry: geometry)
+                let ear = IslandConstants.openTopRadius
+                neck = IslandNeck(left: min(ear, room.left).rounded(.down), right: min(ear, room.right).rounded(.down))
             }
             // The height of the rows the view draws, from the same layout it draws them with (V4).
             let layout = content.expandedLayout(topInset: geometry.expandedTopInset, shapeWidth: geometry.expandedShapeWidth,
@@ -490,25 +501,44 @@ public struct IslandDiagnostics: Sendable, Equatable {
     private func collapsedMode(_ id: UInt32, model: IslandDisplayModel) -> IslandMode {
         guard var wanted = content.wingContent else { return .closed }
         let geometry = model.geometry
-        guard let notch = geometry.notch else { return content.collapsedFaceIsIdle ? .closed : .below(ear: 0) }
+        guard geometry.notch != nil else { return content.collapsedFaceIsIdle ? .closed : .below(ear: 0) }
         // An auto-hidden bar: the idle Island is the bare notch (hoverable), never an idle face.
         if menuBarStates[id] == .autoHidden, content.collapsedFaceIsIdle { return .closed }
         let key = content.presentation.primary?.id ?? "idle"
         wanted.right = max(wanted.right, widestValue[key] ?? 0)
         wanted.compactRight = min(wanted.compactRight, wanted.right)
         widestValue[key] = wanted.right
-        let span = spans[id] ?? (nil, nil)
-        // No status item read right of the notch means nothing is there: the room runs to the
-        // display's edge (an unread span never counts as crowding).
-        var right = span.right ?? max(0, geometry.frame.maxX - notch.maxX)
-        // The frontmost app's menus run past the notch (macOS puts the overflow on its right):
-        // a wing there would cover a menu title, so that side has no room.
-        if menuTitlesPassNotch(geometry) { right = 0 }
+        let span = measuredSpans(id, geometry: geometry)
         // The strip under the notch only for what must be seen now: an urgent item or a timer.
         let primary = content.presentation.primary
         let allowsBelow = primary.map { $0.rank.islandClass == .urgent || $0.activity.kind == .timer } ?? false
-        return IslandPlanner.collapsedMode(wanted, leftSpan: span.left, rightSpan: right, idle: content.collapsedFaceIsIdle,
-                                           allowsBelow: allowsBelow)
+        return IslandPlanner.collapsedMode(wanted, leftSpan: span.left, rightSpan: span.right,
+                                           idle: content.collapsedFaceIsIdle, allowsBelow: allowsBelow)
+    }
+
+    /// The free menu bar spans beside the notch the planner may use: the left from Accessibility
+    /// (nil, no room, without it), the right from the status items.
+    /// While the bar is hidden nothing visible can be covered: the last spans measured while it
+    /// showed; a side never measured has no room (covering a menu is never acceptable, and the bar
+    /// slides in under the wings when the pointer reaches the top).
+    private func measuredSpans(_ id: UInt32, geometry: IslandGeometry) -> (left: CGFloat?, right: CGFloat) {
+        let span = spans[id] ?? (nil, nil)
+        if barHidden(id) { return (span.left, span.right ?? 0) }
+        // No status item read right of the notch (the list failed, or the items are not placed
+        // yet) is unknown, not free: no room, so a wing never lands on a status item.
+        var right = span.right ?? 0
+        // The frontmost app's menus run past the notch (macOS puts the overflow on its right):
+        // a wing there would cover a menu title, so that side has no room.
+        if menuTitlesPassNotch(geometry) { right = 0 }
+        return (span.left, right)
+    }
+
+    private func barHidden(_ id: UInt32) -> Bool { (menuBarStates[id] ?? .shown) != .shown }
+
+    /// The free room either side of the notch, after the margin.
+    private func freeRoom(_ id: UInt32, geometry: IslandGeometry) -> (left: CGFloat, right: CGFloat) {
+        let span = measuredSpans(id, geometry: geometry)
+        return (IslandPlanner.available(span.left), IslandPlanner.available(span.right))
     }
 
     private func scheduleDeadline() {
@@ -589,12 +619,12 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let system = deps.system
         let windows = system.windowList()
         let items = MenuBarOccupancy.statusItemRects(windows, primaryHeight: system.primaryScreenHeight)
-        for id in displayOrder {
+        updateMenuBarStates(windows: windows)
+        for id in displayOrder where !barHidden(id) {
             guard let geometry = displays[id]?.model.geometry, let notch = geometry.notch else { continue }
             let right = MenuBarOccupancy.rightSpan(notch: notch, band: geometry.band, statusItems: items)
             spans[id] = (leftSpan(for: geometry), right)
         }
-        updateMenuBarStates(windows: windows)
         let front = system.frontmostPID
         readFrontmostFullScreen(pid: front)
         guard readMenu, let pid = front else { return }
@@ -603,7 +633,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         system.readMenuEdge(pid: pid) { [weak self] edge in
             guard let self, self.isRunning, generation == self.menuReadGeneration else { return }
             self.menuEdge = edge
-            for id in self.displayOrder {
+            for id in self.displayOrder where !self.barHidden(id) {
                 guard let geometry = self.displays[id]?.model.geometry else { continue }
                 self.spans[id] = (self.leftSpan(for: geometry), self.spans[id]?.right ?? nil)
             }
@@ -612,10 +642,12 @@ public struct IslandDiagnostics: Sendable, Equatable {
     }
 
     /// The right spans from a fresh window list (status items only; no menu or full-screen read).
+    /// A hidden bar keeps the spans measured while it showed (its list has no status items).
     private func refreshSpans() {
+        guard displayOrder.contains(where: { !barHidden($0) }) else { return }
         let system = deps.system
         let items = MenuBarOccupancy.statusItemRects(system.windowList(), primaryHeight: system.primaryScreenHeight)
-        for id in displayOrder {
+        for id in displayOrder where !barHidden(id) {
             guard let geometry = displays[id]?.model.geometry, let notch = geometry.notch else { continue }
             let right = MenuBarOccupancy.rightSpan(notch: notch, band: geometry.band, statusItems: items)
             spans[id] = (spans[id]?.left ?? leftSpan(for: geometry), right)
@@ -697,8 +729,22 @@ public struct IslandDiagnostics: Sendable, Equatable {
             scheduleOccupancyRecheck()
         case .appsChanged:
             refreshOccupancy(readMenu: false)   // a pending settle read stays as it is
+        case .statusItemsChanged:
+            scheduleStatusItemsRemeasure()
+            return
         }
         render()
+    }
+
+    /// Re-arms the one-shot: a burst of status item moves or resizes is one window-list read.
+    private func scheduleStatusItemsRemeasure() {
+        guard !isSuspended else { return }
+        statusItemsRemeasure = deps.scheduler.schedule(after: IslandConstants.statusItemsSettle) { [weak self] in
+            guard let self, self.isRunning, !self.isSuspended else { return }
+            self.statusItemsRemeasure = nil
+            self.refreshSpans()
+            self.render()
+        }
     }
 
     /// One more window-list read when a full-screen animation has settled; re-armed by the next
@@ -734,6 +780,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             deadlineToken = nil
             deadline = nil
             occupancyRecheck = nil
+            statusItemsRemeasure = nil
             glyphTokens.removeAll()
             batteryTokens.removeAll()
             batteryDetailTokens.removeAll()
@@ -757,6 +804,10 @@ public struct IslandDiagnostics: Sendable, Equatable {
             for activity in context.activities.current where activity.lifetime == .ongoing {
                 arbiter.post(activity, now: now)
             }
+            // Only notices the bus still holds: their actions must still work.
+            let kept = Set(noticesWhileSuspended.map(\.id))
+            for notice in context.activities.current where kept.contains(notice.id) { arbiter.post(notice, now: now) }
+            noticesWhileSuspended.removeAll()
             updateGlyphSubscriptions()
             updateBatterySubscriptions()
             rebuildDisplays()
