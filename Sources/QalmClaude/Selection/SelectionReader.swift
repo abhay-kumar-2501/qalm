@@ -84,6 +84,7 @@ enum SelectionFailure: Error, Equatable {
         case .pasted: return .pasted
         case .needsAccessibility: return .failed("The result is on the clipboard. Grant Accessibility to paste it automatically.")
         case .targetNotFrontmost, .keystrokeFailed: return .failed("The result is on the clipboard; paste it with ⌘V.")
+        case .secureField: return .failed("The result is on the clipboard. A password field is open, so paste it yourself with ⌘V.")
         case .clipboardChanged: return .failed("Something else was copied first, so the result was not pasted.")
         }
     }
