@@ -71,4 +71,89 @@ import Testing
         #expect(Set(blobs).isSubset(of: Set(after)))
         #expect(names(rig.directory).contains { $0.hasPrefix("index.json.corrupt-") })
     }
+
+    // MARK: Copies of the damaged index
+
+    private func corruptNames(_ directory: URL) -> [String] { names(directory).filter { $0.hasPrefix("index.json.corrupt-") } }
+
+    @Test func atMostTwoCopiesAreKept() throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        rig.store.add(text("x"), source: nil)
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        for _ in 0..<3 {
+            try Data("garbage".utf8).write(to: rig.directory.appendingPathComponent("index.json"))
+            let store = ClipboardStore(directory: rig.directory, clock: { now })
+            store.load()
+            store.add(text("n \(UUID().uuidString)"), source: nil)
+            now.addTimeInterval(60)
+        }
+        #expect(corruptNames(rig.directory).count == 2)
+    }
+
+    @Test func copiesExpireAfterAWeekAndThenTheSweepWorksAgain() throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        rig.store.add(text("old"), source: nil)
+        let blobs = names(rig.directory).filter { !$0.hasPrefix("index.json") }
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        try Data("garbage".utf8).write(to: rig.directory.appendingPathComponent("index.json"))
+        let first = ClipboardStore(directory: rig.directory, clock: { now })
+        first.load()
+        #expect(first.indexWasUnreadable)
+        now.addTimeInterval(6 * 86_400)
+        ClipboardStore(directory: rig.directory, clock: { now }).load()
+        #expect(corruptNames(rig.directory).count == 1)
+        #expect(Set(blobs).isSubset(of: Set(names(rig.directory))))
+        now.addTimeInterval(2 * 86_400)                       // now 8 days old
+        let later = ClipboardStore(directory: rig.directory, clock: { now })
+        later.load()
+        #expect(corruptNames(rig.directory).isEmpty && !later.indexWasUnreadable)
+        #expect(names(rig.directory).filter { !$0.hasPrefix("index.json") }.isEmpty)   // the sweep ran
+    }
+
+    @Test func clearHistoryRemovesTheCopiesAndTheFilesOnlyTheyReferenced() throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        rig.store.add(text("lost to the damage"), source: nil)
+        try Data("garbage".utf8).write(to: rig.directory.appendingPathComponent("index.json"))
+        let store = ClipboardStore(directory: rig.directory)
+        store.load()
+        let pinned = try #require(store.add(text("pinned after"), source: nil))
+        store.setPinned(id: pinned.id, true)
+        store.add(text("unpinned after"), source: nil)
+        store.clearUnpinned()
+        #expect(corruptNames(rig.directory).isEmpty)
+        let files = names(rig.directory).filter { !$0.hasPrefix("index.json") }
+        #expect(files == [pinned.blob])
+    }
+
+    @Test func aSecretsFilesAreDeletedAtLoadEvenWithACopyKeepingTheSweepOff() throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let item = try #require(rig.store.add(text("harmless"), source: nil))
+        let indexURL = rig.directory.appendingPathComponent("index.json")
+        let good = try Data(contentsOf: indexURL)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        try Data("garbage".utf8).write(to: indexURL)
+        ClipboardStore(directory: rig.directory, clock: { now }).load()          // makes a copy: sweep is off
+        #expect(!corruptNames(rig.directory).isEmpty)
+        // The old index comes back, now with a preview that looks like a token.
+        var object = try #require(JSONSerialization.jsonObject(with: good) as? [String: Any])
+        var items = try #require(object["items"] as? [[String: Any]])
+        items[0]["preview"] = "ghp_aB3dE5gH7jK9mN1pQ3sT5vW7yZ2bC4eF6hJ8"
+        object["items"] = items
+        try JSONSerialization.data(withJSONObject: object).write(to: indexURL)
+        let store = ClipboardStore(directory: rig.directory, clock: { now })
+        store.load()
+        #expect(store.items.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: rig.directory.appendingPathComponent(item.blob).path))
+    }
+
+    @Test func theFeatureSaysOnceWhenHistoryCouldNotBeRead() {
+        #expect(ClipboardFeature.unreadableIndexMessage == "Clipboard history couldn't be read; older items were set aside.")
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        #expect(!rig.store.indexWasUnreadable)
+    }
 }
