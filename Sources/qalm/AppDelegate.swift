@@ -96,6 +96,10 @@ import UserNotifications
         Haptics.isEnabled = context.settings.get(.appearanceHaptics)
         hapticsToken = context.settings.observe(.appearanceHaptics) { Haptics.isEnabled = $0 }
 
+        AutopilotUIFeature.idleSeconds = {
+            guard let any = CGEventType(rawValue: ~0) else { return nil }
+            return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any)
+        }
         let featureTypes: [any FeatureModule.Type] = [
             LauncherFeature.self, ClaudeFeature.self, WindowsFeature.self, ClipboardFeature.self,
             SensorsFeature.self, IslandFeature.self, TelemetryFeature.self, ScaleFeature.self, CaptureFeature.self,

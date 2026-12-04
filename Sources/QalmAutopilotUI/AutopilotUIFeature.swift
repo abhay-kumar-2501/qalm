@@ -13,6 +13,7 @@ import UniformTypeIdentifiers
 @MainActor public final class AutopilotUIFeature: FeatureModule {
     public static let id: FeatureID = .autopilot
     public static let panelHotkey: HotkeyID = "autopilot.panel"
+    public static let stopAllHotkey: HotkeyID = "autopilot.stopAll"
 
     private let context: AppContext
     private let logLocation: TaskLogLocation
@@ -23,6 +24,11 @@ import UniformTypeIdentifiers
     private weak var observedControl: (any AutopilotControlling)?
     private var menuTargets: [AutopilotMenuAction] = []
     private var isRunning = false
+    /// Seconds since the last key or mouse event, read when a notice is decided. The shell sets it
+    /// (this target never touches input APIs); nil means unknown.
+    public static var idleSeconds: () -> TimeInterval? = { nil }
+    /// Tests inject a recorder; the real one posts through `UNUserNotificationCenter`.
+    var notifier: any AutopilotNotifying = AutopilotSystemNotifier()
     /// Tests: no panel is built or shown.
     var headlessPanels = false
     private lazy var provider = AutopilotCommandProvider { [weak self] instruction, app in
@@ -36,6 +42,10 @@ import UniformTypeIdentifiers
             HotkeyDescriptor(id: Self.panelHotkey, title: "Autopilot task panel", feature: .autopilot,
                              defaultCombo: KeyCombo(keyCode: KeyCode.p, modifiers: [.control, .option])),
             handler: { [weak self] in self?.togglePanel() })
+        // Ships unbound (4b binds it).
+        context.hotkeys.declare(
+            HotkeyDescriptor(id: Self.stopAllHotkey, title: "Stop all tasks", feature: .autopilot, defaultCombo: nil),
+            handler: { [weak self] in self?.stopAll() })
     }
 
     // MARK: Lifecycle
@@ -82,13 +92,17 @@ import UniformTypeIdentifiers
 
     public func menuItems() -> [NSMenuItem] {
         let open = AutopilotMenuAction { [weak self] in self?.showPanel() }
-        menuTargets = [open]
+        let stop = AutopilotMenuAction { [weak self] in self?.stopAll() }
+        menuTargets = [open, stop]
         let item = NSMenuItem(title: "Autopilot Tasks", action: #selector(AutopilotMenuAction.run), keyEquivalent: "")
         item.target = open
         item.representedObject = open
         item.image = NSImage(systemSymbolName: "airplane", accessibilityDescription: nil)
         MenuShortcut.decorate(item, hotkey: Self.panelHotkey, registry: context.hotkeys)
-        return [item]
+        let stopItem = NSMenuItem(title: "Stop all tasks", action: #selector(AutopilotMenuAction.run), keyEquivalent: "")
+        stopItem.target = stop
+        stopItem.representedObject = stop
+        return [item, stopItem]
     }
 
     // MARK: Wiring to the engine
@@ -123,11 +137,15 @@ import UniformTypeIdentifiers
                 answer: { [weak model] answer, id in model?.answer(answer, for: id) },
                 approvePlan: { [weak model] id in model?.start(id) },
                 undo: { [weak model] id in model?.undo(id) },
-                open: { [weak self] id in self?.showPanel(selecting: id) }),
+                open: { [weak self] id in self?.showPanel(selecting: id) },
+                stopAll: { [weak self] in self?.stopAll() }, pauseAll: { [weak model] in model?.pauseAll() },
+                resumeAll: { [weak model] in model?.resumeAll() }),
             skipPlanCard: { settings.get(.autopilotSkipPlanCard) },
             showDoneCard: { settings.get(AutopilotSettingKeys.showDoneCard) },
             taskPanelIsOpen: { [weak panels] in panels?.taskPanelIsVisible == true },
-            appName: { AutopilotText.appName($0) })
+            appName: { AutopilotText.appName($0) },
+            notifier: notifier, islandIsOn: { settings.get(.featureEnabled(.island)) }, idleSeconds: { Self.idleSeconds() })
+        (notifier as? AutopilotSystemNotifier)?.onOpen = { [weak self] in self?.showPanel() }
         observation = control.observe { [weak self] tasks in self?.tasksChanged(tasks) }
         tasksChanged(control.tasks)
     }
@@ -167,14 +185,19 @@ import UniformTypeIdentifiers
         return AutopilotTaskOrigin(pid: app.processIdentifier, bundleID: app.bundleIdentifier)
     }
 
+    /// The menu item, the hotkey and the Island's Stop all: no model or panel needed.
+    func stopAll() { context.autopilot.stopAll() }
+
     func togglePanel() {
         guard isRunning, let model = currentModel(), let panels else { return }
+        surfaces?.panelOpened()
         panels.toggleTaskPanel(model: model, onExport: { [weak self] in self?.export($0) })
     }
 
     func showPanel(selecting id: TaskID? = nil) {
         guard isRunning, let model = currentModel(), let panels else { return }
         if let id { model.select(id) }
+        surfaces?.panelOpened()
         panels.hidePlanCard()
         panels.hideRequest()
         panels.showTaskPanel(model: model, onExport: { [weak self] in self?.export($0) })

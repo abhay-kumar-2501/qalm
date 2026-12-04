@@ -72,19 +72,26 @@ public struct PendingPresentation: Equatable, Sendable {
 /// What the task panel's sections hold (10A.2): running, queued (up to 5) and finished (last 50).
 public struct TaskSections: Equatable, Sendable {
     public var running: [AutopilotTaskSnapshot]
+    /// Waiting for you: a question, a confirmation or a plan to start.
+    public var waiting: [AutopilotTaskSnapshot]
     public var queued: [AutopilotTaskSnapshot]
     public var finished: [AutopilotTaskSnapshot]
 
     public init(_ tasks: [AutopilotTaskSnapshot]) {
-        running = tasks.filter { $0.state != .queued && !$0.state.isFinished }
-        queued = Array(tasks.filter { $0.state == .queued }.prefix(5))
+        func needsUser(_ state: AutopilotTaskState) -> Bool {
+            if case .awaitingUser = state { true } else { state == .awaitingStart }
+        }
+        waiting = tasks.filter { needsUser($0.state) }
+        running = tasks.filter { $0.state != .queued && !$0.state.isFinished && !needsUser($0.state) }
+        queued = Array(tasks.filter { $0.state == .queued }.prefix(10))   // the engine's maxQueued; QalmAutopilot is not importable here
         finished = Array(tasks.filter { $0.state.isFinished }.prefix(50))
     }
 
-    public var isEmpty: Bool { running.isEmpty && queued.isEmpty && finished.isEmpty }
-    public var all: [AutopilotTaskSnapshot] { running + queued + finished }
+    public var captions: [String] { ["\(running.count) running", "\(waiting.count) needs you", "\(queued.count) queued"] }
+    public var isEmpty: Bool { running.isEmpty && waiting.isEmpty && queued.isEmpty && finished.isEmpty }
+    public var all: [AutopilotTaskSnapshot] { running + waiting + queued + finished }
     /// The task that should be shown first: the one needing the user, else the running one.
-    public var focus: AutopilotTaskSnapshot? { running.first }
+    public var focus: AutopilotTaskSnapshot? { waiting.first ?? running.first }
 }
 
 /// The three Island activities of 6.4 for Autopilot, built from snapshots.
@@ -102,17 +109,25 @@ public enum AutopilotIslandContent {
         public var approvePlan: @MainActor @Sendable (TaskID) -> Void
         public var undo: @MainActor @Sendable (TaskID) -> Void
         public var open: @MainActor @Sendable (TaskID) -> Void
+        public var stopAll: @MainActor @Sendable () -> Void
+        public var pauseAll: @MainActor @Sendable () -> Void
+        public var resumeAll: @MainActor @Sendable () -> Void
 
         public init(pauseOrResume: @escaping @MainActor @Sendable (TaskID) -> Void, stop: @escaping @MainActor @Sendable (TaskID) -> Void,
                     answer: @escaping @MainActor @Sendable (AutopilotAnswer, TaskID) -> Void,
                     approvePlan: @escaping @MainActor @Sendable (TaskID) -> Void, undo: @escaping @MainActor @Sendable (TaskID) -> Void,
-                    open: @escaping @MainActor @Sendable (TaskID) -> Void) {
+                    open: @escaping @MainActor @Sendable (TaskID) -> Void,
+                    stopAll: @escaping @MainActor @Sendable () -> Void = {}, pauseAll: @escaping @MainActor @Sendable () -> Void = {},
+                    resumeAll: @escaping @MainActor @Sendable () -> Void = {}) {
             self.pauseOrResume = pauseOrResume
             self.stop = stop
             self.answer = answer
             self.approvePlan = approvePlan
             self.undo = undo
             self.open = open
+            self.stopAll = stopAll
+            self.pauseAll = pauseAll
+            self.resumeAll = resumeAll
         }
     }
 
@@ -132,6 +147,8 @@ public enum AutopilotIslandContent {
             progress = min(1, Double(max(0, current - 1)) / Double(steps))
         } else if task.state == .planning { readout = "PLAN" }
         if paused { readout = "PAUSED" }
+        let held = isHeld(task)
+        if held { readout = "WAIT" }
         var rows: [(label: String, value: String)] = [("Task", shortInstruction(task.instruction))]
         if let activity = task.currentActivity { rows.append(("Step", activity)) }
         if let app = task.app { rows.append(("App", appName(app))) }
@@ -141,8 +158,8 @@ public enum AutopilotIslandContent {
         let id = task.id
         return Activity(
             id: runningID, kind: .autopilot, lifetime: .ongoing,
-            glyph: ActivityGlyph(symbol: "airplane", tint: paused ? .muted : .accent, progress: progress),
-            readout: .text(readout), title: paused ? "Paused" : "Autopilot", subtitle: shortInstruction(task.instruction), rows: rows,
+            glyph: ActivityGlyph(symbol: "airplane", tint: paused || held ? .muted : .accent, progress: progress),
+            readout: .text(readout), title: paused ? "Paused" : (held ? AutopilotText.stateWords(task) : "Autopilot"), subtitle: shortInstruction(task.instruction), rows: rows,
             actions: [
                 ActivityAction(id: "pause", title: paused ? "Resume" : "Pause", symbol: paused ? "play.fill" : "pause.fill") { handlers.pauseOrResume(id) },
                 ActivityAction(id: "stop", title: "Stop", symbol: "stop.fill") { handlers.stop(id) },
@@ -150,8 +167,50 @@ public enum AutopilotIslandContent {
             ])
     }
 
+    /// Several tasks at once (spec 4.5): "N tasks", the foreground step, up to three rows, Stop all, Pause all, Open.
+    @MainActor static func runningMany(_ live: [AutopilotTaskSnapshot], _ handlers: Handlers) -> Activity {
+        let front = live.first { $0.foreground } ?? live.first { $0.state == .running } ?? live[0]
+        let others = live.filter { $0.id != front.id }
+        let running = others.filter { $0.state == .running || $0.state == .planning }.count
+        let paused = others.filter { $0.state == .paused }.count
+        let held = others.filter { isHeld($0) || $0.state == .queued }
+        var parts: [String] = running > 0 ? ["+\(running) more running"] : []
+        if paused > 0 { parts.append("\(paused) paused") }
+        if let one = held.first {
+            parts.append(held.count == 1 ? "1 \(AutopilotText.stateWords(one).prefix(1).lowercased() + AutopilotText.stateWords(one).dropFirst())" : "\(held.count) waiting")
+        }
+        let placed = live.filter { $0.state != .queued }
+        // Resume all when nothing is moving: every placed task is paused or held, and one is paused.
+        let allPaused = placed.contains { $0.state == .paused } && placed.allSatisfy { $0.state == .paused || isHeld($0) }
+        let steps = front.plan?.steps.count ?? 0
+        let progress = front.currentStep.map { min(1, Double(max(0, $0 - 1)) / Double(max(1, steps))) }
+        let id = front.id
+        return Activity(
+            id: runningID, kind: .autopilot, lifetime: .ongoing,
+            glyph: ActivityGlyph(symbol: "airplane", tint: live.contains { $0.state == .running || $0.state == .planning } ? .accent : .muted, progress: progress),
+            readout: .text("\(live.count) tasks"), title: front.currentActivity ?? "Working", subtitle: parts.joined(separator: ", "),
+            rows: ([front] + others).prefix(3).map { (shortInstruction($0.instruction, limit: 24), $0.state == .running ? ($0.currentActivity ?? "Running") : AutopilotText.stateWords($0)) },
+            // Same slots as one task (Pause, Stop, Open), so a button never changes meaning under the pointer.
+            actions: [
+                allPaused ? ActivityAction(id: "pause", title: "Resume all", symbol: "play.fill") { handlers.resumeAll() }
+                          : ActivityAction(id: "pause", title: "Pause all", symbol: "pause.fill") { handlers.pauseAll() },
+                ActivityAction(id: "stop", title: "Stop all", symbol: "stop.fill") { handlers.stopAll() },
+                ActivityAction(id: "open", title: "Open", symbol: "rectangle.stack") { handlers.open(id) },
+            ])
+    }
+
+    /// Counts toward "several tasks": placed, held, asking, or queued.
+    static func isLive(_ state: AutopilotTaskState) -> Bool {
+        switch state {
+        case .planning, .running, .paused, .waiting, .awaitingUser, .queued: true
+        case .awaitingStart, .done: false
+        }
+    }
+
+    static func isHeld(_ task: AutopilotTaskSnapshot) -> Bool { if case .waiting = task.state { true } else { false } }
+
     /// `autopilot.needsYou` (urgent, until answered): the exact content to approve, with the buttons.
-    @MainActor static func needsYou(_ task: AutopilotTaskSnapshot, _ request: AutopilotPendingRequest, _ handlers: Handlers) -> Activity {
+    @MainActor static func needsYou(_ task: AutopilotTaskSnapshot, _ request: AutopilotPendingRequest, _ handlers: Handlers, more: Int = 0) -> Activity {
         let presentation = PendingPresentation.make(for: request)
         var rows: [(label: String, value: String)] = request.details.prefix(5).map { ("Will", $0) }
         if request.details.count > 5 { rows.append(("", "and \(request.details.count - 5) more in the task panel")) }
@@ -177,7 +236,7 @@ public enum AutopilotIslandContent {
         return Activity(
             id: needsYouID, kind: .autopilot, lifetime: .ongoing, urgency: .urgent,
             glyph: ActivityGlyph(symbol: "airplane", tint: .caution), readout: .text("NEED YOU"),
-            title: request.prompt, subtitle: presentation.title, rows: rows, actions: actions)
+            title: request.prompt, subtitle: more > 0 ? "\(presentation.title) · +\(more) more waiting" : presentation.title, rows: rows, actions: actions)
     }
 
     /// The plan is ready and waits for Return: a quiet nudge, because the card never takes the key.
