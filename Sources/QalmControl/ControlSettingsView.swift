@@ -54,7 +54,7 @@ struct ControlSettingsView: View {
             } header: {
                 Text("Audio")
             } footer: {
-                Text("mute mic uses the input's own mute switch, like Control Centre. Inputs without one have their gain set to 0 and the old gain is put back on unmute. qalm unmutes a mic it muted when this is switched off or qalm quits.")
+                Text("mute mic uses the input's own mute switch, like Control Center. Inputs without one have their gain set to 0 and the old gain is put back on unmute. qalm unmutes a mic it muted when this is switched off or qalm quits.")
             }
 
             Section {

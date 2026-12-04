@@ -50,6 +50,10 @@ enum IslandConstants {
     static let expandedBarHeight: CGFloat = 10
     static let expandedActionsHeight: CGFloat = 26
     static let expandedGap: CGFloat = 6
+    /// A notice's message wraps to at most this many lines in the expanded Island.
+    static let maxMessageLines = 3
+    /// Text size of a subtitle or notice message in the expanded Island.
+    static let messageFontSize: CGFloat = 12
     /// Most actions offered in the expanded Island.
     static let maxActions = 3
     /// Room under the expanded shape for its shadow (inside the panel).

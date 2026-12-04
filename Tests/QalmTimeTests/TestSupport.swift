@@ -169,7 +169,12 @@ struct FakeSecrets: SecretStoring {
 
 @MainActor final class FakeNotifier: UserNotifying {
     private(set) var notifications: [(title: String, body: String)] = []
-    func notify(title: String, body: String) { notifications.append((title, body)) }
+    /// False simulates notifications denied in System Settings.
+    var deliverable = true
+    func notify(title: String, body: String, onUndeliverable: @escaping @MainActor () -> Void) {
+        notifications.append((title, body))
+        if !deliverable { onUndeliverable() }
+    }
 }
 
 @MainActor final class FakeOpener: URLOpening {
@@ -211,6 +216,7 @@ struct FakeSecrets: SecretStoring {
     let center: ActivityCenter
     let sound = FakeSound()
     let notifier = FakeNotifier()
+    let notices = RecordingNoticePresenter()
     let opener = FakeOpener()
     let calendar = FakeCalendar()
     let clock = TestClock()
@@ -233,7 +239,7 @@ struct FakeSecrets: SecretStoring {
         context = AppContext(hotkeys: hotkeys, settings: settings, secrets: FakeSecrets(),
                              permissions: permissions, commandBar: FakeCommandBar(), confirm: FakeConfirm(),
                              keystrokes: FakeKeystrokes(), pasteboardGuard: PasteboardGuard(),
-                             fileSearch: FakeFileSearch(), power: power, log: Log(), activities: center)
+                             fileSearch: FakeFileSearch(), power: power, log: Log(), activities: center, notices: notices)
         let clock = clock
         let dependencies = TimeDependencies(scheduler: scheduler, clock: { clock.now }, sound: sound,
                                             notifier: notifier, opener: opener, calendar: calendar,
