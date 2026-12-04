@@ -206,6 +206,16 @@ private final class Gate: @unchecked Sendable {
         #expect(throws: KeystrokeError.secureInputActive) { try secure.post(.paste) }
     }
 
+    @Test func secureInputElsewhereDoesNotBlockPasting() {
+        // Terminal's Secure Keyboard Entry is on, but the paste goes to another app.
+        #expect(!SecureInput.blocksPaste(systemEnabled: true, ownerPID: 100, frontmostPID: 200, focusedIsSecureField: false))
+        #expect(!SecureInput.blocksPaste(systemEnabled: true, ownerPID: nil, frontmostPID: 200, focusedIsSecureField: false))
+        #expect(!SecureInput.blocksPaste(systemEnabled: false, ownerPID: 200, frontmostPID: 200, focusedIsSecureField: true))
+        // The app in front owns it, or the focused field is a password field.
+        #expect(SecureInput.blocksPaste(systemEnabled: true, ownerPID: 200, frontmostPID: 200, focusedIsSecureField: false))
+        #expect(SecureInput.blocksPaste(systemEnabled: true, ownerPID: nil, frontmostPID: 200, focusedIsSecureField: true))
+    }
+
     @Test func twoQuickPastesStillRestoreTheUsersClipboard() async {
         defer { pasteboard.releaseGlobally() }
         pasteboard.clearContents()

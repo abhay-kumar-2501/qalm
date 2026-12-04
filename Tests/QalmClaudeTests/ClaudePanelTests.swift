@@ -263,6 +263,24 @@ enum SnapshotFixture {
         #expect(last.count == 1)
     }
 
+    /// The failed run left a tool card in the transcript; a refusal after Retry takes the message
+    /// and that card out, so the chat is not stuck showing a message Claude never received.
+    @Test func aRefusalAfterRetryRemovesTheMessageAndItsToolRounds() async {
+        let (model, _) = chat([streamResponse(Transcripts.oneTool()), apiError(500, "api_error", "boom"),
+                               streamResponse(Transcripts.refusal())])
+        model.input = "Open Safari"
+        model.send()
+        await waitUntil { !model.isBusy }
+        #expect(model.pending == .retry)
+        #expect(model.entries.contains { $0.role == .tool })
+        model.retry()
+        await waitUntil { !model.isBusy }
+        #expect(!model.entries.contains { $0.role == .user })
+        #expect(!model.entries.contains { $0.role == .tool })
+        #expect(model.input == "Open Safari")
+        #expect(model.pending == .none)
+    }
+
     @Test func aFailureKeepsTheMessageWhenSomethingNewIsTyped() async {
         let (model, script) = chat([apiError(500, "api_error", "Internal server error"), streamResponse(Transcripts.plainText(["Hi"]))])
         model.input = "First question"

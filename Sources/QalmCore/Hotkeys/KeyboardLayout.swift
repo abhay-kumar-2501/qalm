@@ -49,36 +49,53 @@ public enum KeyboardLayout {
         return fallback
     }
 
-    /// The label printed on the key on the current layout ("V", "Ä", "."), or nil when unknown.
-    public static func label(forKeyCode code: UInt32) -> String? {
-        guard KeyCode.isCharacterKey(code), let text = current?.plain[code], !text.isEmpty else { return nil }
+    /// The label of the key on the current layout ("V", "Ä", "."), or nil when unknown. With
+    /// `command` it is what the key means under ⌘ (differs on "Dvorak - QWERTY ⌘").
+    public static func label(forKeyCode code: UInt32, command: Bool = false) -> String? {
+        guard KeyCode.isCharacterKey(code), let table = current,
+              let text = (command ? table.command[code] : table.plain[code]) ?? table.plain[code],
+              !text.isEmpty else { return nil }
         let upper = text.uppercased()
         return upper.count == 1 ? upper : text   // "ß" stays "ß", not "SS"
+    }
+
+    /// The key whose label is `text` on the current layout (the inverse of `label`), or nil.
+    public static func keyCode(forLabel text: String, command: Bool = false) -> UInt32? {
+        guard text.count == 1 else { return nil }
+        let wanted = text.lowercased()
+        return KeyCode.characterKeyCodes.sorted().first { label(forKeyCode: $0, command: command)?.lowercased() == wanted }
     }
 
     // MARK: Reading the layout
 
     @MainActor private static func readCurrent() -> Table? {
-        // A non-Latin layout (Russian, Arabic) cannot type "v": macOS then uses the Latin layout
-        // for shortcuts, so ask it too.
-        let sources = [TISCopyCurrentKeyboardLayoutInputSource(), TISCopyCurrentASCIICapableKeyboardLayoutInputSource()]
-        var plain: [UInt32: String] = [:]
-        var command: [UInt32: String] = [:]
-        for case let unmanaged? in sources {
-            let source = unmanaged.takeRetainedValue()
-            guard let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { continue }
-            let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue()
-            for code in KeyCode.characterKeyCodes {
-                if plain[code] == nil, let text = translate(code, data: data, modifiers: 0), Self.isLatin(text) {
-                    plain[code] = text
-                }
-                if command[code] == nil, let text = translate(code, data: data, modifiers: UInt32(cmdKey >> 8)),
-                   Self.isLatin(text) {
-                    command[code] = text
-                }
-            }
+        // One layout for everything. A non-Latin layout (Russian, Arabic) cannot type "v": macOS
+        // then uses the Latin layout for shortcuts, so all labels come from that one, never a mix.
+        guard let current = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() else { return nil }
+        var source = current
+        if !isASCIICapable(current), let ascii = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue() {
+            source = ascii
         }
-        return plain.isEmpty ? nil : Table(plain: plain, command: command)
+        guard let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue()
+        return makeTable(plain: { translate($0, data: data, modifiers: 0) },
+                         command: { translate($0, data: data, modifiers: UInt32(cmdKey >> 8)) })
+    }
+
+    @MainActor private static func isASCIICapable(_ source: TISInputSource) -> Bool {
+        guard let property = TISGetInputSourceProperty(source, kTISPropertyInputSourceIsASCIICapable) else { return true }
+        return CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(property).takeUnretainedValue())
+    }
+
+    /// Builds the table from per-key lookups, keeping only Latin characters. Pure (tests).
+    static func makeTable(plain: (UInt32) -> String?, command: (UInt32) -> String?) -> Table? {
+        var plainMap: [UInt32: String] = [:]
+        var commandMap: [UInt32: String] = [:]
+        for code in KeyCode.characterKeyCodes {
+            if let text = plain(code), isLatin(text) { plainMap[code] = text }
+            if let text = command(code), isLatin(text) { commandMap[code] = text }
+        }
+        return plainMap.isEmpty ? nil : Table(plain: plainMap, command: commandMap)
     }
 
     /// Accepts digits, punctuation and Latin letters; rejects Cyrillic, Arabic and the like.

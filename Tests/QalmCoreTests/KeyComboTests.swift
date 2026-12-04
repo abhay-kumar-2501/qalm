@@ -129,4 +129,31 @@ import Testing
             #expect(KeyboardLayout.keyCode(forShortcut: "v", fallback: 99) == 9)
         }
     }
+
+    @Test func displayedKeysParseBackToTheSameKey() {
+        KeyboardLayout.$override.withValue(dvorak) {
+            let combo = KeyCombo(keyCode: 47, modifiers: [.control, .option])   // "V" on this layout
+            #expect(combo.displayString == "⌃⌥V")
+            #expect(KeyCombo(string: combo.displayString) == combo)
+            #expect(KeyCombo(string: "ctrl+opt+v") == combo)
+        }
+        #expect(KeyCombo(string: "⌃⌥V") == KeyCombo(keyCode: 9, modifiers: [.control, .option]))   // US: unchanged
+    }
+
+    @Test func labelsWithCommandUseTheCommandLayer() {
+        // "Dvorak - QWERTY ⌘": plain "k" on key 9, but ⌘ makes it "v".
+        let table = KeyboardLayout.Table(plain: [47: "v", 9: "k"], command: [9: "v", 47: "."])
+        KeyboardLayout.$override.withValue(table) {
+            #expect(KeyCombo(keyCode: 9, modifiers: [.command]).displayString == "⌘V")
+            #expect(KeyCombo(keyCode: 9, modifiers: [.control]).displayString == "⌃K")
+            #expect(KeyCombo(string: "⌘V") == KeyCombo(keyCode: 9, modifiers: [.command]))
+        }
+    }
+
+    @Test func nonLatinLettersNeverEnterTheTable() throws {
+        let table = try #require(KeyboardLayout.makeTable(
+            plain: { $0 == 9 ? "м" : ($0 == 8 ? "c" : nil) }, command: { $0 == 9 ? "м" : ($0 == 8 ? "c" : nil) }))
+        #expect(table.plain == [8: "c"])
+        #expect(table.command == [8: "c"])
+    }
 }

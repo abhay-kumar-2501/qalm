@@ -44,6 +44,10 @@ enum ClipboardLimits {
     static let maxImageBytes = 10_000_000
     /// Largest image payload that is read and shrunk to fit `maxImageBytes`; more is skipped.
     static let maxImageInputBytes = 64_000_000
+    /// An image is decoded at no more than this many pixels (about 200 MB as RGBA).
+    static let maxWorkingPixels = 50_000_000
+    /// An image whose header says more than this is not decoded at all.
+    static let maxInputPixels = 250_000_000
     static let maxUnpinned = 500
     static let maxPinned = 100
     static let maxTotalBytes = 200 * 1024 * 1024

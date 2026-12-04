@@ -67,6 +67,9 @@ import QalmCore
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
         let text = query.text.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty, !isReservedPrefixQuery(text) else { return singleSnapshot([]) }
+        // A one-time lookup (a suggestion being re-run) gets one snapshot and a finished stream,
+        // so the host can tell "gone" from "slow".
+        if query.once { return singleSnapshot(items(for: text)) }
         let changes = index.changes()
         return producedStream { [weak self] continuation in
             guard let self else { return }

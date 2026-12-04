@@ -84,26 +84,34 @@ extension RawCapture {
     /// when it fits, else smaller steps until it does. Nil when the data is not an image or
     /// cannot get small enough. Reads one frame through ImageIO, so a huge image is shrunk while
     /// it is decoded, not decoded in full first.
-    static func pngFitting(_ data: Data, limit: Int = ClipboardLimits.maxImageBytes) -> Data? {
+    static func pngFitting(_ data: Data, limit: Int = ClipboardLimits.maxImageBytes,
+                           workingPixels: Int = ClipboardLimits.maxWorkingPixels,
+                           rejectPixels: Int = ClipboardLimits.maxInputPixels) -> Data? {
         guard data.count <= ClipboardLimits.maxImageInputBytes,
-              let size = ClipboardStore.pixelSize(of: data) else { return nil }
+              let size = ClipboardStore.pixelSize(of: data), size.width > 0, size.height > 0 else { return nil }
+        let pixels = size.width * size.height
+        // The header says how big it will be once decoded: refuse the absurd before decoding.
+        guard pixels <= rejectPixels, let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         var side = max(size.width, size.height)
+        if pixels > workingPixels {
+            // Decode at a size that costs at most `workingPixels`, never at full size.
+            side = max(1, Int(Double(side) * (Double(workingPixels) / Double(pixels)).squareRoot()))
+        }
         let budget = limit * 2
         if data.count > budget {
-            // Start near the size that should fit instead of decoding at full size first.
-            side = max(1, Int(Double(side) * (Double(budget) / Double(data.count)).squareRoot()))
+            side = min(side, max(1, Int(Double(max(size.width, size.height))
+                * (Double(budget) / Double(data.count)).squareRoot())))
         }
         for attempt in 0..<8 {
             if attempt > 0 && side < 16 { return nil }   // too small to be worth keeping
-            guard let png = renderPNG(data, longestSide: side) else { return nil }
+            guard let png = renderPNG(source, longestSide: side) else { return nil }
             if png.count <= limit { return png }
             side = Int(Double(side) * 0.7)
         }
         return nil
     }
 
-    private static func renderPNG(_ data: Data, longestSide: Int) -> Data? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    private static func renderPNG(_ source: CGImageSource, longestSide: Int) -> Data? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,   // respects the photo's rotation

@@ -76,7 +76,7 @@ public struct KeyCombo: Hashable, Codable, Sendable, CustomStringConvertible {
 
     /// e.g. "⌃⌥⌘Space", "⌃⌥←", "⌘⇧V" is written "⇧⌘V".
     public var displayString: String {
-        modifiers.displayString + (KeyCode.name(for: keyCode) ?? "Key\(keyCode)")
+        modifiers.displayString + (KeyCode.name(for: keyCode, command: modifiers.contains(.command)) ?? "Key\(keyCode)")
     }
 
     public var description: String { displayString }
@@ -113,7 +113,7 @@ public struct KeyCombo: Hashable, Codable, Sendable, CustomStringConvertible {
             }
         }
 
-        guard let code = KeyCode.code(named: text) else { return nil }
+        guard let code = KeyCode.code(named: text, command: mods.contains(.command)) else { return nil }
         self.init(keyCode: code, modifiers: mods)
     }
 
@@ -216,11 +216,16 @@ public enum KeyCode {
 
     /// What the key is called on the keyboard in use: letters, digits and punctuation follow the
     /// current layout (code 9 is "V" on US, "." on Dvorak); named keys (Space, arrows) never change.
-    public static func name(for keyCode: UInt32) -> String? {
-        KeyboardLayout.label(forKeyCode: keyCode) ?? nameByCode[keyCode]
+    public static func name(for keyCode: UInt32, command: Bool = false) -> String? {
+        KeyboardLayout.label(forKeyCode: keyCode, command: command) ?? nameByCode[keyCode]
     }
-    public static func code(named name: String) -> UInt32? {
-        codeByName[name.trimmingCharacters(in: .whitespaces).lowercased()]
+
+    /// The key called `name`. A single character is looked up on the current layout first, so what
+    /// `name(for:)` prints parses back to the same key; other names (Space, F5, arrows) are fixed.
+    public static func code(named name: String, command: Bool = false) -> UInt32? {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        if let onLayout = KeyboardLayout.keyCode(forLabel: trimmed, command: command) { return onLayout }
+        return codeByName[trimmed.lowercased()]
     }
 
     public static func isFunctionKey(_ code: UInt32) -> Bool { functionKeyCodes.contains(code) }

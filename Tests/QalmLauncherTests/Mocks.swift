@@ -316,9 +316,9 @@ final class FakeLiveFeed: Sendable {
 }
 
 /// Collects every snapshot a provider yields for a query.
-@MainActor func collect(_ provider: any CommandProvider, _ text: String, sequence: UInt64 = 1) async -> [[CommandItem]] {
+@MainActor func collect(_ provider: any CommandProvider, _ text: String, sequence: UInt64 = 1, once: Bool = false) async -> [[CommandItem]] {
     var snapshots: [[CommandItem]] = []
-    for await items in provider.results(for: CommandQuery(text: text, sequence: sequence)) {
+    for await items in provider.results(for: CommandQuery(text: text, sequence: sequence, once: once)) {
         snapshots.append(items)
     }
     return snapshots

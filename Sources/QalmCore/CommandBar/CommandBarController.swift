@@ -345,7 +345,7 @@ import SwiftUI
             dropSuggestion(record)
             return .keepOpen
         }
-        let query = CommandQuery(text: record.title, sequence: sequence)
+        let query = CommandQuery(text: record.title, sequence: sequence, once: true)
         let stream = provider.results(for: query)
         let id = record.id
         let flag = TimeoutFlag()

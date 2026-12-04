@@ -68,6 +68,10 @@ import Observation
     @ObservationIgnored private let context: AppContext
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var replyStartIndex = 0
+    /// Transcript index of the latest user message, and whether the running run is a Retry of it.
+    /// A refusal after Retry removes that message and everything after it.
+    @ObservationIgnored private var userEntryIndex: Int?
+    @ObservationIgnored private var isRetryRun = false
     @ObservationIgnored private var runID = 0
     /// The text of the message the current run sent (nil for Continue and Retry runs). When
     /// that run fails before Claude replied, the message goes back into the composer.
@@ -144,6 +148,8 @@ import Observation
         pending = .none
         isBusy = true
         entries.append(Entry(role: .user, text: text, hasImage: withScreenshot))
+        userEntryIndex = entries.count - 1
+        isRetryRun = false
         replyStartIndex = entries.count
         lastReplyCost = 0
         let model = self.model
@@ -268,6 +274,7 @@ import Observation
         pending = .none
         sentText = nil
         isBusy = true
+        isRetryRun = true
         replyStartIndex = entries.count
         lastReplyCost = 0
         let model = self.model
@@ -416,9 +423,16 @@ import Observation
             addNotice("The response was cut off.")
         case .refused:
             // The partial reply is discarded; nothing from that turn was run.
-            if replyStartIndex < entries.count {
+            if isRetryRun, let start = userEntryIndex, start < entries.count, entries[start].role == .user {
+                // After Retry the engine went back to before the message, so the message and the tool
+                // rounds of the failed run leave the transcript too; the text returns to the composer.
+                let text = entries[start].text
+                entries.removeSubrange(start..<entries.count)
+                if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { input = text }
+            } else if replyStartIndex < entries.count {
                 entries.removeSubrange(replyStartIndex..<entries.count)
             }
+            isRetryRun = false
             addNotice("Claude declined to answer this message. You can rephrase it and try again.")
         case .roundLimit:
             addNotice("Stopped after 12 tool steps for this message.")

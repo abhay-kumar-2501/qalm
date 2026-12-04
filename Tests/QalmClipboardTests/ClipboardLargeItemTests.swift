@@ -31,6 +31,16 @@ struct LargeImageTests {
         #expect(RawCapture.png(Data(count: smallLimit + 1)).prepare(maxImageBytes: smallLimit) == nil)
     }
 
+    @Test func hugePixelCountsAreScaledOrRefusedBeforeDecoding() throws {
+        let png = try #require(noisyBitmap(side: 100).representation(using: .png, properties: [:]))
+        // Over the working size: decoded no larger than it, even though the bytes would fit.
+        let scaled = try #require(RawCapture.pngFitting(png, limit: 10_000_000, workingPixels: 2_500, rejectPixels: 10_000))
+        let size = try #require(ClipboardStore.pixelSize(of: scaled))
+        #expect(size.width * size.height <= 2_500)
+        // Over the refusal size: nothing is decoded.
+        #expect(RawCapture.pngFitting(png, limit: 10_000_000, workingPixels: 2_500, rejectPixels: 5_000) == nil)
+    }
+
     @Test @MainActor func aSmallPNGIsKeptByteForByte() throws {
         let png = FakePasteboard.pngData()
         #expect(try #require(RawCapture.png(png).prepare()).content.data == png)

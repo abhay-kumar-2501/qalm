@@ -144,12 +144,20 @@ import Testing
         h.advance(3 * 3600)                                  // asleep: the one-shot never fired
         h.controller.reconcile(refetchCalendar: true)        // wake
         let notice = try #require(h.notices.shown.last)
-        #expect(notice.message == "Finished at \(TimeController.clockText(end))")
+        #expect(notice.message == "Finished at \(TimeController.clockText(end, now: h.clock.now))")
         #expect(notice.message != "Time is up")
         let info = try #require(h.controller.finished.first)
         #expect(info.lateEnd == end)
         let done = h.controller.finishedActivity(info)
-        #expect(done.subtitle == "Finished at \(TimeController.clockText(end))")
+        #expect(done.subtitle == "Finished at \(TimeController.clockText(end, now: h.clock.now))")
+    }
+
+    @Test func aTimerThatEndedDaysAgoIncludesTheDate() {
+        let now = Date()
+        let old = now.addingTimeInterval(-3 * 24 * 3600)
+        #expect(TimeController.clockText(old, now: now) == old.formatted(date: .abbreviated, time: .shortened))
+        #expect(TimeController.clockText(now.addingTimeInterval(-3600), now: now)
+                == now.addingTimeInterval(-3600).formatted(date: .omitted, time: .shortened))
     }
 
     @Test func aTimerNoticedWithinAMinuteStillSaysTimeIsUp() throws {

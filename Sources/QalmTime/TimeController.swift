@@ -330,8 +330,11 @@ enum ScheduleAccess: Equatable {
     static let lateAfter: TimeInterval = 60
 
     /// "3:05 PM", in the user's format.
-    static func clockText(_ date: Date) -> String {
-        date.formatted(date: .omitted, time: .shortened)
+    /// With the date when it was more than a day before `now` ("Dec 2, 3:05 PM").
+    static func clockText(_ date: Date, now: Date = Date()) -> String {
+        now.timeIntervalSince(date) > 24 * 3600
+            ? date.formatted(date: .abbreviated, time: .shortened)
+            : date.formatted(date: .omitted, time: .shortened)
     }
 
     private func finish(_ timers: [CountdownTimer], missed: Bool) {
@@ -353,7 +356,7 @@ enum ScheduleAccess: Equatable {
                 if missed {
                     body = "Finished while qalm was not running"
                 } else if t.timeIntervalSince(timer.end) > Self.lateAfter {
-                    body = "Finished at \(Self.clockText(timer.end))"
+                    body = "Finished at \(Self.clockText(timer.end, now: t))"
                 } else {
                     body = "Time is up"
                 }
@@ -528,7 +531,7 @@ enum ScheduleAccess: Equatable {
             readout: .text("00:00"),
             title: info.name ?? "Timer",
             subtitle: info.finishedWhileClosed ? "Finished while qalm was not running"
-                : info.lateEnd.map { "Finished at \(Self.clockText($0))" } ?? "Finished",
+                : info.lateEnd.map { "Finished at \(Self.clockText($0, now: now()))" } ?? "Finished",
             actions: [
                 ActivityAction(id: "restart", title: "Restart", symbol: "arrow.counterclockwise") { [weak self] in self?.restartFinished(id) },
                 ActivityAction(id: "plusMinute", title: "+1 min", symbol: "plus.circle") { [weak self] in self?.extendFinished(id) },

@@ -180,6 +180,15 @@ struct RankingTests {
         index.stop()
     }
 
+    @Test func aOneTimeLookupFinishesSoAGoneAppCanBeSeen() async {
+        let index = AppIndex(fileSearch: MockFileSearch(), scopes: [])
+        index.apply([hit("/Applications/Safari.app", name: "Safari")])
+        let provider = AppsProvider(index: index)
+        let found = await collect(provider, "safari", once: true)   // would hang if the stream stayed open
+        #expect(found.count == 1 && found[0].first?.title == "Safari")
+        #expect(await collect(provider, "uninstalled", once: true).isEmpty)
+    }
+
     @Test func appRows() async {
         let index = AppIndex(fileSearch: MockFileSearch(), scopes: [])
         index.apply([hit("/Applications/Safari.app", name: "Safari"), hit("/System/Applications/Photo Booth.app", name: "Photo Booth")])
