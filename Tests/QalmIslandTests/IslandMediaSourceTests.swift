@@ -27,7 +27,7 @@ import Testing
 
     @Test func listensToTheAudioClientsEventOnly() {
         #expect(sources.installedKinds == [.nowPlaying])
-        #expect(hub.activeSubscriptions.map(\.ids) == [["audio.clients", "audio.processes"]])
+        #expect(hub.activeSubscriptions.map(\.ids) == [["audio.clients"]])
         #expect(hub.activeSubscriptions.map(\.demand) == [.event])
         #expect(hub.load.timedTiers.isEmpty)
         #expect(scheduler.pending == 0)                          // silent: no one-shot

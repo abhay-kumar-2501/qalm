@@ -11,6 +11,8 @@ import Testing
     var infos: [String: IslandBundleInfo] = [:]         // path → Info.plist facts
     var running: [String: String] = [:]                 // bundle ID → localized name
     var browsers: Set<String> = []
+    /// Core Audio's process list (nil: fall back to `audio.clients`).
+    var audio: [IslandAudioProcess]?
     private(set) var processLookups = 0
     private var onTerminate: (@MainActor (Int32) -> Void)?
 
@@ -23,6 +25,7 @@ import Testing
     func bundleInfo(atPath path: String) -> IslandBundleInfo? { infos[path] }
     func runningName(bundleID: String) -> String? { running[bundleID] }
     func isBrowser(appPath: String) -> Bool { browsers.contains(appPath) }
+    func audioProcesses() -> [IslandAudioProcess]? { audio }
     func observeTermination(_ handler: @escaping @MainActor (Int32) -> Void) -> ObservationToken? {
         onTerminate = handler
         return ObservationToken {}
@@ -186,6 +189,12 @@ import Testing
         sources.update(enabled: [.privacy], needsFocusState: false)
     }
 
+    /// Core Audio's process list changes; the probe's `audio.clients` change is the trigger.
+    func audio(_ text: String) -> MetricReading {
+        system.audio = IslandAudioProcess.parse(text)
+        return MetricReading(id: "audio.clients", value: .text(text))
+    }
+
     func expectNoBundleIDs(_ activity: Activity, sourceLocation: SourceLocation = #_sourceLocation) {
         let texts = [activity.title, activity.subtitle ?? ""] + activity.rows.map(\.value)
         for text in texts {
@@ -195,9 +204,9 @@ import Testing
 
     @Test func twoAppsShowTheMostRecentPlusOne() throws {
         hub.publish([MetricReading(id: "audio.input.inUse", value: .flag(true)),
-                     MetricReading(id: "audio.processes", value: .text("- [30] (in) · dev.qalm.app [40] (in)"))])
+                     audio("- [30] (in) · dev.qalm.app [40] (in)")])
         #expect(try #require(log.posts("privacy.mic").last).subtitle == "Notes vocales")
-        hub.publish("audio.processes", .text("- [20] (in, out) · - [30] (in)"))
+        hub.publish([audio("- [20] (in, out) · - [30] (in)")])
         let mic = try #require(log.posts("privacy.mic").last)
         #expect(mic.subtitle == "Meetly +1")                     // most recent first
         #expect(mic.rows.first?.value == "Meetly, Notes vocales")
@@ -208,7 +217,7 @@ import Testing
     @Test func micAndCameraInOneAppIsACallWithItsStart() throws {
         hub.publish([MetricReading(id: "audio.input.inUse", value: .flag(true)),
                      MetricReading(id: "camera.inUse", value: .flag(true)),
-                     MetricReading(id: "audio.processes", value: .text("- [20] (in, out)"))])
+                     audio("- [20] (in, out)")])
         let call = try #require(log.posts("privacy.call").last)
         let start = clock.now
         #expect(call.readout == .stopwatch(since: start))       // the view counts up
@@ -219,7 +228,7 @@ import Testing
         #expect(IslandAppPresence.identity(forActivityID: "privacy.call")?.bundlePath == "/Applications/Meetly.app")
         expectNoBundleIDs(call)
         clock.now += 60
-        hub.publish("audio.processes", .text("- [20] (in, out) · dev.qalm.app [40] (in)"))
+        hub.publish([audio("- [20] (in, out) · dev.qalm.app [40] (in)")])
         #expect(log.posts("privacy.call").last?.readout == .stopwatch(since: start))   // same call
         #expect(IslandRanking.rank(of: call).rank == IslandRanking.rank(of: islandActivity("privacy.mic", .privacy, .ongoing)).rank)
     }
@@ -227,9 +236,9 @@ import Testing
     @Test func aSecondMicAppIsNoLongerOneCall() throws {
         hub.publish([MetricReading(id: "audio.input.inUse", value: .flag(true)),
                      MetricReading(id: "camera.inUse", value: .flag(true)),
-                     MetricReading(id: "audio.processes", value: .text("- [20] (in)"))])
+                     audio("- [20] (in)")])
         #expect(log.posts("privacy.call").count == 1)
-        hub.publish("audio.processes", .text("- [20] (in) · - [30] (in)"))
+        hub.publish([audio("- [20] (in) · - [30] (in)")])
         #expect(log.ended.contains("privacy.call"))
         #expect(log.posts("privacy.mic").last?.subtitle == "Notes vocales +1")
         #expect(log.center.current.contains { $0.id == "privacy.camera" })   // never attributed alone
@@ -238,13 +247,13 @@ import Testing
     @Test func anAppThatQuitsEndsItsActivity() throws {
         hub.publish([MetricReading(id: "audio.input.inUse", value: .flag(true)),
                      MetricReading(id: "camera.inUse", value: .flag(true)),
-                     MetricReading(id: "audio.processes", value: .text("- [20] (in, out)"))])
+                     audio("- [20] (in, out)")])
         #expect(log.posts("privacy.call").count == 1)
         system.terminate(20)                                     // Core Audio has not caught up yet
         #expect(log.ended.contains("privacy.call"))
         #expect(IslandAppPresence.identity(forActivityID: "privacy.call") == nil)
         #expect(!log.center.current.contains { $0.id == "privacy.mic" })
-        hub.publish([MetricReading(id: "audio.processes", value: .text("None")),   // and then it does
+        hub.publish([audio("None"),   // and then it does
                      MetricReading(id: "audio.input.inUse", value: .flag(false))])
         #expect(!log.center.current.contains { $0.id == "privacy.mic" || $0.id == "privacy.call" })
     }
@@ -268,11 +277,17 @@ import Testing
 
     var shown: [Activity] { log.posted.filter { $0.id.hasPrefix("media.nowPlaying") } }
 
+    /// Core Audio's process list changes; the probe's `audio.clients` change is the trigger.
+    func audio(_ text: String) -> MetricReading {
+        system.audio = IslandAudioProcess.parse(text)
+        return MetricReading(id: "audio.clients", value: .text(text))
+    }
+
     @Test func anUnknownPlayerShowsWithItsNameAndIcon() throws {
         let id = "xyz.indie-\(UUID().uuidString.prefix(6)).tunes"
         system.addApp(pid: 90, bundleID: id, path: "/Users/me/Applications/Tunes Box.app", name: "Tunes Box",
                       category: "public.app-category.music")
-        hub.publish("audio.processes", .text("\(id) [90] (out)"))
+        hub.publish([audio("\(id) [90] (out)")])
         scheduler.advance(by: 1)
         let activity = try #require(shown.last)
         #expect(activity.title == "Tunes Box")
@@ -284,7 +299,7 @@ import Testing
     @Test func anAppWithoutAMediaRoleNeverReadsPlaying() {
         system.addApp(pid: 91, bundleID: "com.example.editor", path: "/Applications/Editor.app", name: "Editor",
                       category: "public.app-category.developer-tools")
-        hub.publish("audio.processes", .text("com.example.editor [91] (out)"))
+        hub.publish([audio("com.example.editor [91] (out)")])
         scheduler.advance(by: 30)
         #expect(shown.isEmpty)
     }

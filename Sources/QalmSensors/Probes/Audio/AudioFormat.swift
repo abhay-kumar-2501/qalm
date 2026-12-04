@@ -70,22 +70,6 @@ enum AudioFormat {
         var bundleID: String
         var input: Bool
         var output: Bool
-        /// The process's PID (`kAudioProcessPropertyPID`); 0 when unknown.
-        var pid: Int32 = 0
-    }
-
-    /// "us.zoom.xos [4412] (in, out) · - [881] (in)": every running audio process with its PID,
-    /// in PID order, "-" for a process without a bundle ID (a command-line tool); "None" when
-    /// nothing runs. Lets the Island resolve helpers and unbundled processes to their app.
-    static func processesText(_ entries: [ProcessEntry]) -> String {
-        let running = entries.filter { ($0.input || $0.output) && ($0.pid > 0 || !$0.bundleID.isEmpty) }
-            .sorted { ($0.pid, $0.bundleID) < ($1.pid, $1.bundleID) }
-        guard !running.isEmpty else { return "None" }
-        return running.map { e in
-            let roles = [e.input ? "in" : nil, e.output ? "out" : nil].compactMap { $0 }.joined(separator: ", ")
-            let id = e.bundleID.isEmpty ? "-" : e.bundleID
-            return e.pid > 0 ? "\(id) [\(e.pid)] (\(roles))" : "\(id) (\(roles))"
-        }.joined(separator: " · ")
     }
 
     /// "com.apple.Safari (out) · us.zoom.xos (in, out)"; "None" when nothing runs. Processes

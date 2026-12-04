@@ -561,8 +561,8 @@ import QalmCore
 
 /// `privacy.mic` and `privacy.camera`: ongoing while in use, plus a 3 s start transient.
 ///
-/// The microphone names WHICH app, for any app: `audio.processes` (Core Audio's process objects,
-/// with PIDs) resolved by `IslandAppDirectory` (helpers to their app, unbundled processes to their
+/// The microphone names WHICH app, for any app: Core Audio's process objects (with PIDs, read
+/// when `audio.clients` changes) resolved by `IslandAppDirectory` (helpers to their app, unbundled processes to their
 /// cleaned name). Several apps read as the most recent one "+N". The camera has no public per-app
 /// signal (CoreMediaIO reports only "running somewhere"), so it is never attributed on its own.
 ///
@@ -573,7 +573,6 @@ import QalmCore
     static let mic: MetricID = "audio.input.inUse"
     static let camera: MetricID = "camera.inUse"
     static let clients: MetricID = "audio.clients"
-    static let processes: MetricID = "audio.processes"
     static let muteVerb = "control.setMicMute"
     static let callID = "privacy.call"
 
@@ -587,7 +586,7 @@ import QalmCore
     private var terminationToken: ObservationToken?
 
     override var metrics: (event: Set<MetricID>, passive: Set<MetricID>) {
-        ([Self.mic, Self.camera], [Self.clients, Self.processes])
+        ([Self.mic, Self.camera], [Self.clients])
     }
 
     override func start() {
@@ -623,8 +622,7 @@ import QalmCore
     /// Apps holding the microphone now, most recent first, and whether the flag is not news
     /// (only qalm itself records, or every listed process has quit).
     private func micApps() -> (apps: [IslandAppIdentity], quiet: Bool) {
-        let entries = IslandAudioProcess.parse(processes: value(Self.processes), clients: value(Self.clients))
-            .filter(\.input)
+        let entries = apps.audioProcesses(clients: value(Self.clients)).filter(\.input)
         gonePIDs.formIntersection(Set(entries.compactMap(\.pid)))
         var list: [IslandAppIdentity] = []
         var skipped = false
@@ -670,7 +668,7 @@ import QalmCore
         // A start counts only against a known earlier "off" (the first reading is the current state).
         let micStarted = announceStart && micOn && SensorValues.flag(previous[Self.mic]) == false && batch[Self.mic] != nil
         let camStarted = announceStart && camOn && SensorValues.flag(previous[Self.camera]) == false && batch[Self.camera] != nil
-        let listChanged = refresh || batch[Self.clients] != nil || batch[Self.processes] != nil
+        let listChanged = refresh || batch[Self.clients] != nil
 
         if micOn, camOn, holders.count == 1, let app = holders.first {
             let fresh = call?.key != app.key

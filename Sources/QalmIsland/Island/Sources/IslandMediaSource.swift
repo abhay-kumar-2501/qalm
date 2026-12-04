@@ -2,9 +2,10 @@ import Foundation
 import QalmCore
 
 /// `media.nowPlaying.<bundle id>`: ongoing while a media app plays sound ("Spotify ·
-/// Playing", "Google Chrome · Playing audio", "Web audio"). No track names: the input is
-/// `audio.processes` (else `audio.clients`), which the audio probe keeps current from CoreAudio's
-/// public `kAudioProcessPropertyIsRunningOutput` listeners (no MediaRemote, no private API, no
+/// Playing", "Google Chrome · Playing audio", "Web audio"). No track names: the trigger is
+/// `audio.clients`, which the audio probe keeps current from CoreAudio's public
+/// `kAudioProcessPropertyIsRunningOutput` listeners; on each change the processes (with PIDs)
+/// are read from Core Audio through `IslandAppDirectory` (no MediaRemote, no private API, no
 /// Apple events, no timer of its own). Reading another app's Now Playing info needs private API,
 /// so the universal signal is the app's own declaration of what it is.
 ///
@@ -64,11 +65,10 @@ import QalmCore
     /// Pending one-shots (the debounce or the grace), for the budget tests and Diagnostics.
     var pendingOneShots: Int { (pendingToken == nil ? 0 : 1) + (graceToken == nil ? 0 : 1) }
 
-    nonisolated static let processes: MetricID = "audio.processes"
     /// The apps playing now, by key (their identities, for the title and icon).
     private var identities: [String: IslandAppIdentity] = [:]
 
-    override var metrics: (event: Set<MetricID>, passive: Set<MetricID>) { ([Self.clients, Self.processes], []) }
+    override var metrics: (event: Set<MetricID>, passive: Set<MetricID>) { ([Self.clients], []) }
 
     /// The activity ID for an app.
     nonisolated static func activityID(bundleID: String) -> String { "\(idPrefix).\(bundleID)" }
@@ -119,7 +119,7 @@ import QalmCore
     override func resync() { evaluate() }
 
     override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
-        if batch[Self.clients] != nil || batch[Self.processes] != nil { evaluate() }
+        if batch[Self.clients] != nil { evaluate() }
     }
 
     override func willUninstall() {
@@ -140,7 +140,7 @@ import QalmCore
             return demoPlaying
         }
         #endif
-        let now = Self.playing(IslandAudioProcess.parse(processes: value(Self.processes), clients: value(Self.clients)),
+        let now = Self.playing(apps.audioProcesses(clients: value(Self.clients)),
                                ownBundleID: env.ownBundleID, apps: apps)
         identities.merge(now) { _, new in new }
         if let shown = shownBundleID {

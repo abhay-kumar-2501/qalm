@@ -59,6 +59,11 @@ struct IslandBundleInfo: Equatable, Sendable {
     func runningName(bundleID: String) -> String?
     /// Whether the app at `path` opens web pages (registered for https).
     func isBrowser(appPath: String) -> Bool
+    /// Every process with audio running now, with its PID (Core Audio's process objects:
+    /// `kAudioHardwarePropertyProcessObjectList`, `kAudioProcessPropertyPID` / `BundleID` /
+    /// `IsRunningInput` / `IsRunningOutput`). Read only when `audio.clients` changes. nil when
+    /// unavailable: callers fall back to `audio.clients` (bundle IDs only).
+    func audioProcesses() -> [IslandAudioProcess]?
     /// Calls `handler` with the PID of each app that terminates.
     func observeTermination(_ handler: @escaping @MainActor (Int32) -> Void) -> ObservationToken?
 }
@@ -98,6 +103,12 @@ struct IslandBundleInfo: Equatable, Sendable {
         return ObservationToken { [weak self] in
             Task { @MainActor [weak self] in self?.listeners.removeValue(forKey: id) }
         }
+    }
+
+    /// The audio processes now (see `IslandAppSystem.audioProcesses`), else those `clients`
+    /// lists (no PIDs).
+    func audioProcesses(clients: MetricValue?) -> [IslandAudioProcess] {
+        system.audioProcesses() ?? IslandAudioProcess.parse(clients: clients)
     }
 
     /// The app behind a process: by PID when known, else by its bundle ID. nil only without either.
@@ -283,17 +294,16 @@ struct IslandBundleInfo: Equatable, Sendable {
     }
 }
 
-/// The audio processes behind `audio.processes` ("<bundle id|-> [<pid>] (in, out) · …"), else
-/// `audio.clients` (bundle IDs only, no PIDs).
+/// One audio process: from Core Audio (with its PID), or parsed from `audio.clients`
+/// ("<bundle id> (in, out) · …"; a "[<pid>]" before the roles is read too).
 struct IslandAudioProcess: Equatable, Sendable {
     var pid: Int32?
     var bundleID: String?
     var input: Bool
     var output: Bool
 
-    static func parse(processes: MetricValue?, clients: MetricValue?) -> [IslandAudioProcess] {
-        if let text = SensorValues.text(processes) { return parse(text) }
-        return SensorValues.text(clients).map(parse) ?? []
+    static func parse(clients: MetricValue?) -> [IslandAudioProcess] {
+        SensorValues.text(clients).map(parse) ?? []
     }
 
     static func parse(_ text: String) -> [IslandAudioProcess] {
@@ -328,5 +338,6 @@ struct IslandAudioProcess: Equatable, Sendable {
     func bundleInfo(atPath path: String) -> IslandBundleInfo? { nil }
     func runningName(bundleID: String) -> String? { appName(bundleID) }
     func isBrowser(appPath: String) -> Bool { false }
+    func audioProcesses() -> [IslandAudioProcess]? { nil }
     func observeTermination(_ handler: @escaping @MainActor (Int32) -> Void) -> ObservationToken? { nil }
 }

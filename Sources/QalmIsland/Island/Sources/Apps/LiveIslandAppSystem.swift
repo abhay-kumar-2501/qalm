@@ -1,8 +1,9 @@
 import AppKit
+import CoreAudio
 import Darwin
 import QalmCore
 
-/// `IslandAppSystem` over public system calls: NSRunningApplication, `proc_pidpath`, `sysctl`
+/// `IslandAppSystem` over public system calls: Core Audio process objects, NSRunningApplication, `proc_pidpath`, `sysctl`
 /// (KERN_PROC_PID for the parent PID), LaunchServices via NSWorkspace, and Info.plist reads.
 /// Called only when an audio process is first seen (results are cached by `IslandAppDirectory`).
 @MainActor final class LiveIslandAppSystem: IslandAppSystem {
@@ -48,6 +49,19 @@ import QalmCore
 
     func isBrowser(appPath: String) -> Bool {
         NSWorkspace.shared.urlsForApplications(toOpen: Self.webProbe).contains { $0.path == appPath }
+    }
+
+    func audioProcesses() -> [IslandAudioProcess]? {
+        let all = CoreAudioProperty.objects(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList)
+        return all.compactMap { process in
+            let input = (CoreAudioProperty.value(process, kAudioProcessPropertyIsRunningInput, UInt32(0)) ?? 0) != 0
+            let output = (CoreAudioProperty.value(process, kAudioProcessPropertyIsRunningOutput, UInt32(0)) ?? 0) != 0
+            guard input || output else { return nil }
+            let pid = CoreAudioProperty.value(process, kAudioProcessPropertyPID, pid_t(0)) ?? 0
+            let bundleID = CoreAudioProperty.string(process, kAudioProcessPropertyBundleID).flatMap { $0.isEmpty ? nil : $0 }
+            guard pid > 0 || bundleID != nil else { return nil }
+            return IslandAudioProcess(pid: pid > 0 ? pid : nil, bundleID: bundleID, input: input, output: output)
+        }
     }
 
     func observeTermination(_ handler: @escaping @MainActor (Int32) -> Void) -> ObservationToken? {
