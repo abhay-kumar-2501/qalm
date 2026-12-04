@@ -26,6 +26,8 @@ import Testing
     func runningName(bundleID: String) -> String? { running[bundleID] }
     func isBrowser(appPath: String) -> Bool { browsers.contains(appPath) }
     func audioProcesses() -> [IslandAudioProcess]? { audio }
+    var startTimes: [Int32: UInt64] = [:]
+    func startTime(pid: Int32) -> UInt64? { startTimes[pid] }
     func observeTermination(_ handler: @escaping @MainActor (Int32) -> Void) -> ObservationToken? {
         onTerminate = handler
         return ObservationToken {}
@@ -157,6 +159,50 @@ import Testing
         _ = token
     }
 
+    @Test func aReusedPIDIsResolvedAgain() throws {
+        let apps = directory()
+        system.addApp(pid: 900, bundleID: "com.first.app", path: "/Applications/First.app", name: "First")
+        system.startTimes[900] = 1
+        #expect(apps.identity(pid: 900, bundleID: nil)?.name == "First")
+        system.addApp(pid: 900, bundleID: "com.second.app", path: "/Applications/Second.app", name: "Second")
+        system.startTimes[900] = 2                                // same PID, another process
+        #expect(apps.identity(pid: 900, bundleID: nil)?.name == "Second")
+    }
+
+    @Test func pidsNoLongerListedLeaveTheCache() {
+        let apps = directory()
+        system.addApp(pid: 910, bundleID: "com.a.app", path: "/Applications/A.app", name: "A")
+        system.addApp(pid: 911, bundleID: "com.b.app", path: "/Applications/B.app", name: "B")
+        system.audio = [IslandAudioProcess(pid: 910, input: true, output: false),
+                        IslandAudioProcess(pid: 911, input: true, output: false)]
+        for p in apps.audioProcesses(clients: nil, date: Date(timeIntervalSinceReferenceDate: 1)) {
+            _ = apps.identity(pid: p.pid, bundleID: nil)
+        }
+        #expect(apps.cachedCount == 2)
+        system.audio = [IslandAudioProcess(pid: 911, input: true, output: false)]
+        _ = apps.audioProcesses(clients: nil, date: Date(timeIntervalSinceReferenceDate: 2))
+        #expect(apps.cachedCount == 1)
+        let lookups = system.processLookups
+        _ = apps.audioProcesses(clients: nil, date: Date(timeIntervalSinceReferenceDate: 2))   // same batch: no re-read
+        #expect(system.processLookups == lookups)
+    }
+
+    @Test func daemonsAreMacOSAndFaceTimesDaemonIsFaceTime() throws {
+        system.processes[920] = IslandRunningProcess(pid: 920, executablePath: "/usr/libexec/corespeechd")
+        system.processes[921] = IslandRunningProcess(pid: 921, executablePath: "/System/Library/PrivateFrameworks/AVConference.framework/avconferenced")
+        system.installed["com.apple.FaceTime"] = "/System/Applications/FaceTime.app"
+        system.infos["/System/Applications/FaceTime.app"] = IslandBundleInfo(bundleID: "com.apple.FaceTime", name: "FaceTime")
+        let apps = directory()
+        let daemon = try #require(apps.identity(pid: 920, bundleID: nil))
+        #expect(daemon.name == "macOS")
+        #expect(daemon.isSystem)
+        #expect(daemon.bundlePath == nil && daemon.bundleID == nil)
+        #expect(try #require(apps.identity(pid: 921, bundleID: nil)).name == "FaceTime")
+        // A tool in /usr/local is the user's, not macOS's.
+        system.processes[922] = IslandRunningProcess(pid: 922, executablePath: "/usr/local/bin/sox")
+        #expect(try #require(apps.identity(pid: 922, bundleID: nil)).name == "Sox")
+    }
+
     @Test func parsesTheProcessesText() {
         let parsed = IslandAudioProcess.parse("us.example.meet [4412] (in, out) · - [881] (in) · com.x.y (out)")
         #expect(parsed == [IslandAudioProcess(pid: 4412, bundleID: "us.example.meet", input: true, output: true),
@@ -170,7 +216,8 @@ import Testing
 @MainActor @Suite struct IslandPrivacyAppTests {
     let system = FakeAppSystem()
     let hub = FakeSensorHub(catalog: islandDescriptors())
-    let log = ActivityLog()
+    let scheduler = ManualScheduler()
+    let log: ActivityLog
     let sources: IslandSystemSources
     let clock = Clock()
 
@@ -178,12 +225,17 @@ import Testing
 
     init() {
         let clock = clock
+        log = ActivityLog(scheduler: scheduler)
         sources = IslandSystemSources(environment: .init(hub: hub, activities: log.center, verbs: VerbRegistry(),
                                                          appName: { $0 }, ownBundleID: "dev.qalm.app",
-                                                         apps: IslandAppDirectory(system: system), now: { clock.now }))
+                                                         apps: IslandAppDirectory(system: system), now: { clock.now },
+                                                         ownPID: 40))
         system.addApp(pid: 20, bundleID: "org.fake-\(UUID().uuidString.prefix(6)).meet", path: "/Applications/Meetly.app", name: "Meetly")
         system.addApp(pid: 30, bundleID: "net.voice.notes", path: "/Applications/Notes Vocales.app", name: "Notes vocales")
         system.addApp(pid: 40, bundleID: "dev.qalm.app", path: "/Applications/qalm.app", name: "qalm")
+        system.addApp(pid: 50, bundleID: "com.example.booth", path: "/Applications/Booth.app", name: "Booth")
+        system.processes[60] = IslandRunningProcess(pid: 60, executablePath: "/System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd")
+        system.parents[60] = 1
         hub.publish([MetricReading(id: "audio.input.inUse", value: .flag(false)),
                      MetricReading(id: "camera.inUse", value: .flag(false))])
         sources.update(enabled: [.privacy], needsFocusState: false)
@@ -195,6 +247,11 @@ import Testing
         return MetricReading(id: "audio.clients", value: .text(text))
     }
 
+    func on(mic: Bool = true, camera: Bool, _ processes: String) {
+        hub.publish([MetricReading(id: "audio.input.inUse", value: .flag(mic)),
+                     MetricReading(id: "camera.inUse", value: .flag(camera)), audio(processes)])
+    }
+
     func expectNoBundleIDs(_ activity: Activity, sourceLocation: SourceLocation = #_sourceLocation) {
         let texts = [activity.title, activity.subtitle ?? ""] + activity.rows.map(\.value)
         for text in texts {
@@ -202,60 +259,107 @@ import Testing
         }
     }
 
+    var current: Set<String> { Set(log.center.current.map(\.id)) }
+
     @Test func twoAppsShowTheMostRecentPlusOne() throws {
-        hub.publish([MetricReading(id: "audio.input.inUse", value: .flag(true)),
-                     audio("- [30] (in) · dev.qalm.app [40] (in)")])
+        on(camera: false, "- [30] (in) · dev.qalm.app [40] (in)")
         #expect(try #require(log.posts("privacy.mic").last).subtitle == "Notes vocales")
         hub.publish([audio("- [20] (in, out) · - [30] (in)")])
         let mic = try #require(log.posts("privacy.mic").last)
-        #expect(mic.subtitle == "Meetly +1")                     // most recent first
+        #expect(mic.subtitle == "\u{2068}Meetly\u{2069} +1")          // most recent first, name isolated
         #expect(mic.rows.first?.value == "Meetly, Notes vocales")
         #expect(IslandAppPresence.identity(forActivityID: "privacy.mic")?.name == "Meetly")
         expectNoBundleIDs(mic)
     }
 
-    @Test func micAndCameraInOneAppIsACallWithItsStart() throws {
-        hub.publish([MetricReading(id: "audio.input.inUse", value: .flag(true)),
-                     MetricReading(id: "camera.inUse", value: .flag(true)),
-                     audio("- [20] (in, out)")])
+    @Test func aTwoWayAppWithTheCameraIsACallWithItsStart() throws {
+        on(camera: true, "- [20] (in, out)")
         let call = try #require(log.posts("privacy.call").last)
         let start = clock.now
         #expect(call.readout == .stopwatch(since: start))       // the view counts up
         #expect(call.title == "Meetly")
         #expect(call.lifetime == .ongoing)
         #expect(log.posts("privacy.call.started").count == 1)
-        #expect(!log.center.current.contains { $0.id == "privacy.mic" || $0.id == "privacy.camera" })
+        #expect(!current.contains("privacy.mic") && !current.contains("privacy.camera"))
         #expect(IslandAppPresence.identity(forActivityID: "privacy.call")?.bundlePath == "/Applications/Meetly.app")
+        #expect(IslandAppPresence.icon(forActivityID: "privacy.call") != nil)
         expectNoBundleIDs(call)
-        clock.now += 60
-        hub.publish([audio("- [20] (in, out) · dev.qalm.app [40] (in)")])
-        #expect(log.posts("privacy.call").last?.readout == .stopwatch(since: start))   // same call
         #expect(IslandRanking.rank(of: call).rank == IslandRanking.rank(of: islandActivity("privacy.mic", .privacy, .ongoing)).rank)
     }
 
-    @Test func aSecondMicAppIsNoLongerOneCall() throws {
-        hub.publish([MetricReading(id: "audio.input.inUse", value: .flag(true)),
-                     MetricReading(id: "camera.inUse", value: .flag(true)),
-                     audio("- [20] (in)")])
-        #expect(log.posts("privacy.call").count == 1)
-        hub.publish([audio("- [20] (in) · - [30] (in)")])
+    @Test func videoOffAndOnKeepsTheCallAndItsStart() throws {
+        on(camera: true, "- [20] (in, out)")
+        let start = clock.now
+        clock.now += 120
+        hub.publish("camera.inUse", .flag(false))               // video off
+        #expect(current.contains("privacy.call"))
+        #expect(!current.contains("privacy.camera"))
+        clock.now += 60
+        hub.publish("camera.inUse", .flag(true))                // and on again
+        #expect(log.posts("privacy.call").allSatisfy { $0.readout == .stopwatch(since: start) })
+        #expect(log.posts("privacy.call.started").count == 1)    // no repeat notice
+        #expect(!log.ended.contains("privacy.call"))
+    }
+
+    @Test func dictationJoiningAndLeavingKeepsTheCall() throws {
+        on(camera: true, "- [20] (in, out)")
+        let start = clock.now
+        clock.now += 30
+        hub.publish([audio("- [20] (in, out) · - [60] (in)")])   // dictation (a macOS daemon) joins
+        #expect(current.contains("privacy.call"))
+        #expect(log.posts("privacy.mic").last?.subtitle == "macOS")
+        hub.publish([audio("- [20] (in, out)")])                 // and leaves
+        #expect(current.contains("privacy.call") && !current.contains("privacy.mic"))
+        #expect(log.posts("privacy.call").allSatisfy { $0.readout == .stopwatch(since: start) })
+        #expect(!log.ended.contains("privacy.call"))
+        hub.publish([audio("- [30] (in)")])                      // the call's app lets go of the mic
         #expect(log.ended.contains("privacy.call"))
-        #expect(log.posts("privacy.mic").last?.subtitle == "Notes vocales +1")
-        #expect(log.center.current.contains { $0.id == "privacy.camera" })   // never attributed alone
+    }
+
+    @Test func aRecorderWhileAnotherAppUsesTheCameraIsNoCall() {
+        on(camera: true, "- [30] (in) · - [50] (out)")          // Notes records, Booth shows the camera
+        #expect(log.posts("privacy.call").isEmpty)
+        #expect(current.isSuperset(of: ["privacy.mic", "privacy.camera"]))
+    }
+
+    @Test func aDaemonIsMacOSAndNeverACall() throws {
+        on(camera: true, "- [60] (in, out)")
+        #expect(log.posts("privacy.call").isEmpty)
+        let mic = try #require(log.posts("privacy.mic").last)
+        #expect(mic.subtitle == "macOS")
+        #expect(IslandAppPresence.icon(forActivityID: "privacy.mic") == nil)    // no app icon
+        #expect(!(mic.subtitle ?? "").localizedCaseInsensitiveContains("corespeechd"))
+    }
+
+    @Test func aProcessQalmStartedStillShows() throws {
+        system.processes[41] = IslandRunningProcess(pid: 41, executablePath: "/usr/local/bin/rec")
+        system.parents[41] = 40                                  // a child of qalm
+        on(camera: false, "- [41] (in) · dev.qalm.app [40] (in)")
+        #expect(try #require(log.posts("privacy.mic").last).subtitle == "qalm")
     }
 
     @Test func anAppThatQuitsEndsItsActivity() throws {
-        hub.publish([MetricReading(id: "audio.input.inUse", value: .flag(true)),
-                     MetricReading(id: "camera.inUse", value: .flag(true)),
-                     audio("- [20] (in, out)")])
+        on(camera: true, "- [20] (in, out)")
         #expect(log.posts("privacy.call").count == 1)
         system.terminate(20)                                     // Core Audio has not caught up yet
         #expect(log.ended.contains("privacy.call"))
         #expect(IslandAppPresence.identity(forActivityID: "privacy.call") == nil)
-        #expect(!log.center.current.contains { $0.id == "privacy.mic" })
-        hub.publish([audio("None"),   // and then it does
-                     MetricReading(id: "audio.input.inUse", value: .flag(false))])
-        #expect(!log.center.current.contains { $0.id == "privacy.mic" || $0.id == "privacy.call" })
+        #expect(!current.contains("privacy.mic"))
+        hub.publish([audio("None"), MetricReading(id: "audio.input.inUse", value: .flag(false))])
+        #expect(!current.contains("privacy.mic") && !current.contains("privacy.call"))
+    }
+
+    @Test func anExpiredStartNoticeLeavesNoIdentity() {
+        on(camera: false, "- [30] (in)")
+        #expect(IslandAppPresence.identity(forActivityID: "privacy.mic.started", now: clock.now) != nil)
+        #expect(IslandAppPresence.identity(forActivityID: "privacy.mic.started", now: clock.now + 10) == nil)
+    }
+
+    @Test func anUnreadableProcessListFallsBackToTheClients() throws {
+        system.audio = nil
+        hub.publish([MetricReading(id: "audio.input.inUse", value: .flag(true)),
+                     MetricReading(id: "audio.clients", value: .text("net.voice.notes (in)"))])
+        #expect(try #require(log.posts("privacy.mic").last).subtitle == "Notes vocales")
     }
 }
 

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import QalmCore
 
 /// Which app is behind an audio process (the microphone's users, the app playing sound), for
@@ -25,9 +25,16 @@ struct IslandAppIdentity: Equatable, Sendable {
     /// Localized, presentable name. Never a raw bundle ID.
     let name: String
     var role: MediaRole = .other
+    /// A macOS background process (dictation, a system daemon): shown as "macOS", no app icon,
+    /// never a call.
+    var isSystem = false
 
     /// The glyph a view draws when there is no app icon.
     static let fallbackSymbol = "app"
+
+    /// What every macOS daemon outside an app reads as.
+    static let system = IslandAppIdentity(key: "system.macos", bundleID: nil, bundlePath: nil, name: "macOS",
+                                          isSystem: true)
 }
 
 /// One running process as the system reports it.
@@ -57,12 +64,14 @@ struct IslandBundleInfo: Equatable, Sendable {
     func bundleInfo(atPath path: String) -> IslandBundleInfo?
     /// A running app's localized name.
     func runningName(bundleID: String) -> String?
-    /// Whether the app at `path` opens web pages (registered for https).
+    /// Whether the app at `path` is a web browser: it opens http and https and views HTML.
     func isBrowser(appPath: String) -> Bool
+    /// A process's start time (`kinfo_proc.p_starttime`, µs), to tell a reused PID apart.
+    func startTime(pid: Int32) -> UInt64?
     /// Every process with audio running now, with its PID (Core Audio's process objects:
     /// `kAudioHardwarePropertyProcessObjectList`, `kAudioProcessPropertyPID` / `BundleID` /
     /// `IsRunningInput` / `IsRunningOutput`). Read only when `audio.clients` changes. nil when
-    /// unavailable: callers fall back to `audio.clients` (bundle IDs only).
+    /// the list cannot be read: callers fall back to `audio.clients` (bundle IDs only).
     func audioProcesses() -> [IslandAudioProcess]?
     /// Calls `handler` with the PID of each app that terminates.
     func observeTermination(_ handler: @escaping @MainActor (Int32) -> Void) -> ObservationToken?
@@ -78,7 +87,12 @@ struct IslandBundleInfo: Equatable, Sendable {
 
     private let system: any IslandAppSystem
     private let capacity: Int
-    private var byPID: [Int32: IslandAppIdentity] = [:]
+    private var byPID: [Int32: (identity: IslandAppIdentity, start: UInt64?)] = [:]
+    /// Media role by app path (LaunchServices and Info.plist reads are done once per app).
+    private var roleByPath: [String: IslandAppIdentity.MediaRole] = [:]
+    /// The last Core Audio read and the `audio.clients` reading it answered (one read per batch,
+    /// shared by every source).
+    private var lastRead: (stamp: String, processes: [IslandAudioProcess])?
     private var byBundleID: [String: IslandAppIdentity] = [:]
     private var order: [Int32] = []
     private var bundleOrder: [String] = []
@@ -106,9 +120,22 @@ struct IslandBundleInfo: Equatable, Sendable {
     }
 
     /// The audio processes now (see `IslandAppSystem.audioProcesses`), else those `clients`
-    /// lists (no PIDs).
-    func audioProcesses(clients: MetricValue?) -> [IslandAudioProcess] {
-        system.audioProcesses() ?? IslandAudioProcess.parse(clients: clients)
+    /// lists (no PIDs). Core Audio is read once per `clients` reading (`date`), whichever source
+    /// asks first; PIDs no longer listed leave the cache.
+    func audioProcesses(clients: MetricValue?, date: Date?) -> [IslandAudioProcess] {
+        let stamp = "\(date?.timeIntervalSinceReferenceDate ?? -1)|\(SensorValues.text(clients) ?? "")"
+        if let lastRead, lastRead.stamp == stamp { return lastRead.processes }
+        let processes: [IslandAudioProcess]
+        if let live = system.audioProcesses() {
+            processes = live
+            let listed = Set(live.compactMap(\.pid))
+            for pid in byPID.keys where !listed.contains(pid) { byPID.removeValue(forKey: pid) }
+            order.removeAll { !listed.contains($0) }
+        } else {
+            processes = IslandAudioProcess.parse(clients: clients)
+        }
+        lastRead = (stamp, processes)
+        return processes
     }
 
     /// The app behind a process: by PID when known, else by its bundle ID. nil only without either.
@@ -116,12 +143,15 @@ struct IslandBundleInfo: Equatable, Sendable {
         let bundleID = bundleID.flatMap { $0.isEmpty ? nil : $0 }
         if let bundleID, bundleID.hasPrefix(Self.webKitPrefix) { return Self.webIdentity(bundleID) }
         if let pid, pid > 0 {
-            if let hit = byPID[pid] {
+            let start = system.startTime(pid: pid)
+            if let hit = byPID[pid], hit.start == nil || start == nil || hit.start == start {
                 touch(pid)
-                return hit
+                return hit.identity
             }
+            // A miss, or the PID now belongs to another process (reused): resolve afresh.
+            order.removeAll { $0 == pid }
             let resolved = resolve(pid: pid, hint: bundleID)
-            store(resolved, pid: pid)
+            store(resolved, pid: pid, start: start)
             return resolved
         }
         guard let bundleID else { return nil }
@@ -161,10 +191,17 @@ struct IslandBundleInfo: Equatable, Sendable {
             guard let parent = system.parentPID(of: current), parent > 1, parent != current else { break }
             current = parent
         }
+        // No app above it. FaceTime's call daemon reads as FaceTime (polish); other macOS daemons
+        // (dictation, the call stack) read as "macOS", never as their executable's name.
+        let file = first?.executablePath ?? first?.bundlePath
+        if let file {
+            let base = (file as NSString).lastPathComponent
+            if let alias = Self.systemAliases[base], system.appPath(bundleID: alias) != nil { return resolve(bundleID: alias) }
+            if Self.isSystemPath(file) { return .system }
+        }
         if let id = hint ?? first?.bundleID, system.appPath(bundleID: id) != nil || system.appPath(bundleID: IslandMediaSource.owningApp(id)) != nil {
             return resolve(bundleID: id)
         }
-        let file = first?.executablePath ?? first?.bundlePath
         let name = Self.presentable(first?.localizedName)
             ?? file.flatMap { Self.cleanedName(($0 as NSString).lastPathComponent) }
             ?? (hint ?? first?.bundleID).flatMap { Self.cleanedName($0) }
@@ -181,7 +218,11 @@ struct IslandBundleInfo: Equatable, Sendable {
                 return identity(appPath: app, runningName: nil)
             }
         }
-        let name = Self.presentable(system.runningName(bundleID: owner)) ?? Self.cleanedName(owner) ?? "App"
+        guard let name = Self.presentable(system.runningName(bundleID: owner)) else {
+            if raw.hasPrefix("com.apple.") { return .system }       // a macOS process with no app
+            return IslandAppIdentity(key: owner, bundleID: owner, bundlePath: nil, name: Self.cleanedName(owner) ?? "App",
+                                     role: Self.knownRole(owner))
+        }
         return IslandAppIdentity(key: owner, bundleID: owner, bundlePath: nil, name: name, role: Self.knownRole(owner))
     }
 
@@ -193,14 +234,22 @@ struct IslandBundleInfo: Equatable, Sendable {
             ?? Self.presentable(info?.name)
             ?? Self.cleanedName((appPath as NSString).lastPathComponent)
             ?? "App"
-        var role = Self.role(category: info?.category)
-        if role == .other, system.isBrowser(appPath: appPath) { role = .browser }
-        if role == .other { role = Self.knownRole(bundleID) }
+        let role: IslandAppIdentity.MediaRole
+        if let cached = roleByPath[appPath] {
+            role = cached
+        } else {
+            var found = Self.role(category: info?.category)
+            if found == .other, system.isBrowser(appPath: appPath) { found = .browser }
+            if found == .other { found = Self.knownRole(bundleID) }
+            if roleByPath.count >= capacity { roleByPath.removeAll() }
+            roleByPath[appPath] = found
+            role = found
+        }
         return IslandAppIdentity(key: bundleID ?? appPath, bundleID: bundleID, bundlePath: appPath, name: name, role: role)
     }
 
-    private func store(_ identity: IslandAppIdentity, pid: Int32) {
-        byPID[pid] = identity
+    private func store(_ identity: IslandAppIdentity, pid: Int32, start: UInt64?) {
+        byPID[pid] = (identity, start)
         order.append(pid)
         while order.count > capacity { byPID.removeValue(forKey: order.removeFirst()) }
     }
@@ -211,6 +260,16 @@ struct IslandBundleInfo: Equatable, Sendable {
     }
 
     // MARK: Pure helpers
+
+    /// macOS daemons that stand for an app (polish only).
+    nonisolated static let systemAliases: [String: String] = ["avconferenced": "com.apple.FaceTime"]
+
+    /// An executable of macOS itself (outside any app): /System, /usr (not /usr/local), /bin,
+    /// /sbin, /Library/Apple.
+    nonisolated static func isSystemPath(_ path: String) -> Bool {
+        if path.hasPrefix("/usr/local/") { return false }
+        return ["/System/", "/usr/", "/bin/", "/sbin/", "/Library/Apple/"].contains { path.hasPrefix($0) }
+    }
 
     nonisolated static func webIdentity(_ bundleID: String) -> IslandAppIdentity {
         IslandAppIdentity(key: IslandMediaSource.webAudioID, bundleID: nil, bundlePath: nil, name: "Web page", role: .browser)
@@ -283,14 +342,43 @@ struct IslandBundleInfo: Equatable, Sendable {
 }
 
 /// The app identity behind each activity a source posted, for the views (the app's icon).
-/// Read `identity(forActivityID:)`; an entry lives exactly as long as the activity.
+/// Read `identity(forActivityID:)`; an entry lives as long as the activity (an ongoing one until
+/// it ends, a transient until its time runs out: no timer, it simply stops answering).
 @MainActor enum IslandAppPresence {
-    private static var byActivity: [String: IslandAppIdentity] = [:]
+    private static var byActivity: [String: (identity: IslandAppIdentity, until: Date?)] = [:]
 
-    static func identity(forActivityID id: String) -> IslandAppIdentity? { byActivity[id] }
+    static func identity(forActivityID id: String, now: Date = Date()) -> IslandAppIdentity? {
+        guard let entry = byActivity[id] else { return nil }
+        if let until = entry.until, now >= until {
+            byActivity.removeValue(forKey: id)
+            return nil
+        }
+        return entry.identity
+    }
 
-    static func set(_ identity: IslandAppIdentity?, for id: String) {
-        if let identity { byActivity[id] = identity } else { byActivity.removeValue(forKey: id) }
+    static func set(_ identity: IslandAppIdentity?, for id: String, until: Date? = nil) {
+        if let identity { byActivity[id] = (identity, until) } else { byActivity.removeValue(forKey: id) }
+    }
+
+    /// The one call for a face: the app icon of the activity's app, from its bundle path (any
+    /// app, bundled or not), else its bundle ID; nil for none (draw
+    /// `IslandAppIdentity.fallbackSymbol`) and for macOS daemons.
+    static func icon(forActivityID id: String, now: Date = Date()) -> NSImage? {
+        guard let identity = identity(forActivityID: id, now: now), !identity.isSystem else { return nil }
+        if let path = identity.bundlePath { return pathIcon(path) }
+        return identity.bundleID.flatMap { IslandAppIcon.image(for: $0) }
+    }
+
+    private static var icons: [String: NSImage] = [:]
+    private static var iconOrder: [String] = []
+
+    private static func pathIcon(_ path: String) -> NSImage {
+        if let hit = icons[path] { return hit }
+        let image = NSWorkspace.shared.icon(forFile: path)
+        icons[path] = image
+        iconOrder.append(path)
+        if iconOrder.count > 8 { icons.removeValue(forKey: iconOrder.removeFirst()) }
+        return image
     }
 }
 
@@ -338,6 +426,7 @@ struct IslandAudioProcess: Equatable, Sendable {
     func bundleInfo(atPath path: String) -> IslandBundleInfo? { nil }
     func runningName(bundleID: String) -> String? { appName(bundleID) }
     func isBrowser(appPath: String) -> Bool { false }
+    func startTime(pid: Int32) -> UInt64? { nil }
     func audioProcesses() -> [IslandAudioProcess]? { nil }
     func observeTermination(_ handler: @escaping @MainActor (Int32) -> Void) -> ObservationToken? { nil }
 }

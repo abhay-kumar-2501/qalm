@@ -94,17 +94,18 @@ import QalmCore
     /// Media apps playing sound now, by identity key: output only, never qalm itself, never an
     /// app that also records (a call: the microphone already shows), never an app whose sound is
     /// not the point (see the type's notes).
-    static func playing(_ processes: [IslandAudioProcess], ownBundleID: String?,
+    static func playing(_ processes: [IslandAudioProcess], ownBundleID: String?, ownPID: Int32? = nil,
                         apps: IslandAppDirectory) -> [String: IslandAppIdentity] {
-        func isOwn(_ id: String?) -> Bool {
-            guard let ownBundleID, let id else { return false }
+        // Only qalm's own process: one it started still counts.
+        func isOwn(_ process: IslandAudioProcess) -> Bool {
+            if let ownPID, process.pid == ownPID { return true }
+            guard let ownBundleID, let id = process.bundleID else { return false }
             return id == ownBundleID || owningApp(id) == ownBundleID
         }
         var recording: Set<String> = []
         var out: [String: IslandAppIdentity] = [:]
-        for process in processes where !isOwn(process.bundleID) {
-            guard let identity = apps.identity(pid: process.pid, bundleID: process.bundleID),
-                  !isOwn(identity.bundleID) else { continue }
+        for process in processes where !isOwn(process) {
+            guard let identity = apps.identity(pid: process.pid, bundleID: process.bundleID), !identity.isSystem else { continue }
             if process.input {
                 recording.insert(identity.key)
             } else if process.output, identity.role != .other {
@@ -140,8 +141,8 @@ import QalmCore
             return demoPlaying
         }
         #endif
-        let now = Self.playing(apps.audioProcesses(clients: value(Self.clients)),
-                               ownBundleID: env.ownBundleID, apps: apps)
+        let now = Self.playing(apps.audioProcesses(clients: value(Self.clients), date: env.hub.latest(Self.clients)?.date),
+                               ownBundleID: env.ownBundleID, ownPID: env.ownPID, apps: apps)
         identities.merge(now) { _, new in new }
         if let shown = shownBundleID {
             identities = identities.filter { now[$0.key] != nil || $0.key == shown }

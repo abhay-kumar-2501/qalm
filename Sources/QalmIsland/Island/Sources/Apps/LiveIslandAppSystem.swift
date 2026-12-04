@@ -1,13 +1,16 @@
 import AppKit
 import CoreAudio
 import Darwin
+import UniformTypeIdentifiers
 import QalmCore
 
 /// `IslandAppSystem` over public system calls: Core Audio process objects, NSRunningApplication, `proc_pidpath`, `sysctl`
 /// (KERN_PROC_PID for the parent PID), LaunchServices via NSWorkspace, and Info.plist reads.
 /// Called only when an audio process is first seen (results are cached by `IslandAppDirectory`).
 @MainActor final class LiveIslandAppSystem: IslandAppSystem {
-    private static let webProbe = URL(string: "https://example.com")!
+    /// Apps that open http and https and view HTML (real browsers, not link pickers), refreshed
+    /// at most hourly.
+    private var browsers: (paths: Set<String>, at: Date)?
 
     func process(pid: Int32) -> IslandRunningProcess? {
         if let app = NSRunningApplication(processIdentifier: pid) {
@@ -20,12 +23,25 @@ import QalmCore
     }
 
     func parentPID(of pid: Int32) -> Int32? {
+        guard let info = Self.kinfo(pid) else { return nil }
+        let parent = info.kp_eproc.e_ppid
+        return parent > 0 ? parent : nil
+    }
+
+    func startTime(pid: Int32) -> UInt64? {
+        guard let info = Self.kinfo(pid) else { return nil }
+        let start = info.kp_proc.p_un.__p_starttime
+        return UInt64(start.tv_sec) * 1_000_000 + UInt64(start.tv_usec)
+    }
+
+    private static func kinfo(_ pid: Int32) -> kinfo_proc? {
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
-        let parent = info.kp_eproc.e_ppid
-        return parent > 0 ? parent : nil
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else {
+            return nil
+        }
+        return info
     }
 
     func appPath(bundleID: String) -> String? {
@@ -48,11 +64,24 @@ import QalmCore
     }
 
     func isBrowser(appPath: String) -> Bool {
-        NSWorkspace.shared.urlsForApplications(toOpen: Self.webProbe).contains { $0.path == appPath }
+        if let browsers, Date().timeIntervalSince(browsers.at) < 3600 { return browsers.paths.contains(appPath) }
+        let workspace = NSWorkspace.shared
+        func paths(_ urls: [URL]) -> Set<String> { Set(urls.map(\.path)) }
+        var found = paths(workspace.urlsForApplications(toOpen: URL(string: "https://example.com")!))
+        found.formIntersection(paths(workspace.urlsForApplications(toOpen: URL(string: "http://example.com")!)))
+        found.formIntersection(paths(workspace.urlsForApplications(toOpen: UTType.html)))
+        browsers = (found, Date())
+        return found.contains(appPath)
     }
 
     func audioProcesses() -> [IslandAudioProcess]? {
-        let all = CoreAudioProperty.objects(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList)
+        // A failed read is nil (not "nothing runs"), so the `audio.clients` fallback applies.
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var address = CoreAudioProperty.address(kAudioHardwarePropertyProcessObjectList)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return nil }
+        let all = CoreAudioProperty.objects(system, kAudioHardwarePropertyProcessObjectList)
+        if size > 0, all.isEmpty { return nil }
         return all.compactMap { process in
             let input = (CoreAudioProperty.value(process, kAudioProcessPropertyIsRunningInput, UInt32(0)) ?? 0) != 0
             let output = (CoreAudioProperty.value(process, kAudioProcessPropertyIsRunningOutput, UInt32(0)) ?? 0) != 0
