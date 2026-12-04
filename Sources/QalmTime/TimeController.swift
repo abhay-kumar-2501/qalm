@@ -326,10 +326,21 @@ enum ScheduleAccess: Equatable {
 
     // MARK: Finished timers
 
+    /// A timer noticed later than this after its end time (asleep, say) says when it finished.
+    static let lateAfter: TimeInterval = 60
+
+    /// "3:05 PM", in the user's format.
+    static func clockText(_ date: Date) -> String {
+        date.formatted(date: .omitted, time: .shortened)
+    }
+
     private func finish(_ timers: [CountdownTimer], missed: Bool) {
+        let t = now()
         for timer in timers {
             end("timer.running.\(timer.id)")
-            let info = FinishedTimer(id: timer.id, name: timer.name, total: timer.total, finishedWhileClosed: missed)
+            let late = t.timeIntervalSince(timer.end) > Self.lateAfter
+            let info = FinishedTimer(id: timer.id, name: timer.name, total: timer.total, finishedWhileClosed: missed,
+                                     lateEnd: late ? timer.end : nil)
             finished.removeAll { $0.id == timer.id }
             finished.append(info)
             if finished.count > 12 { finished.removeFirst(finished.count - 12) }
@@ -338,8 +349,15 @@ enum ScheduleAccess: Equatable {
         playSound()
         if listeningIsOff {
             for timer in timers {
-                notifyOrFallBack(title: timer.displayName,
-                                 body: missed ? "Finished while qalm was not running" : "Time is up")
+                let body: String
+                if missed {
+                    body = "Finished while qalm was not running"
+                } else if t.timeIntervalSince(timer.end) > Self.lateAfter {
+                    body = "Finished at \(Self.clockText(timer.end))"
+                } else {
+                    body = "Time is up"
+                }
+                notifyOrFallBack(title: timer.displayName, body: body)
             }
         }
     }
@@ -509,7 +527,8 @@ enum ScheduleAccess: Equatable {
             glyph: ActivityGlyph(symbol: "bell.fill", tint: .caution),
             readout: .text("00:00"),
             title: info.name ?? "Timer",
-            subtitle: info.finishedWhileClosed ? "Finished while qalm was not running" : "Finished",
+            subtitle: info.finishedWhileClosed ? "Finished while qalm was not running"
+                : info.lateEnd.map { "Finished at \(Self.clockText($0))" } ?? "Finished",
             actions: [
                 ActivityAction(id: "restart", title: "Restart", symbol: "arrow.counterclockwise") { [weak self] in self?.restartFinished(id) },
                 ActivityAction(id: "plusMinute", title: "+1 min", symbol: "plus.circle") { [weak self] in self?.extendFinished(id) },
