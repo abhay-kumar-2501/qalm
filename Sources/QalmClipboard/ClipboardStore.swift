@@ -39,6 +39,32 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         var items: [ClipboardItem]
     }
 
+    /// The index as read from disk: the header, and each item decoded on its own so one
+    /// malformed entry costs only itself, never the whole history.
+    private struct LenientIndex: Decodable {
+        var version: Int
+        var detectorVersion: Int?
+        var items: [ClipboardItem]
+        /// Entries that could not be decoded.
+        var skipped: Int
+
+        private struct Slot: Decodable {
+            let item: ClipboardItem?
+            init(from decoder: Decoder) throws { item = try? ClipboardItem(from: decoder) }
+        }
+
+        private enum Keys: String, CodingKey { case version, detectorVersion, items }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Keys.self)
+            version = (try? c.decode(Int.self, forKey: .version)) ?? 1
+            detectorVersion = try? c.decode(Int.self, forKey: .detectorVersion)
+            let slots = try c.decode([Slot].self, forKey: .items)
+            items = slots.compactMap(\.item)
+            skipped = slots.count - items.count
+        }
+    }
+
     /// Newest first.
     private(set) var items: [ClipboardItem] = []
     /// Bumped when search prefixes of stored items finish loading, so an open panel re-ranks.
@@ -85,10 +111,21 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     /// Reads the index, drops entries whose blobs are gone and deletes orphan blobs.
     func load() {
         ensureDirectory()
-        guard let data = try? Data(contentsOf: indexURL),
-              let file = try? JSONDecoder.clipboard.decode(IndexFile.self, from: data) else {
+        guard fileManager.fileExists(atPath: indexURL.path) else {
             removeOrphans(keeping: [])
             return
+        }
+        guard let data = try? Data(contentsOf: indexURL),
+              let file = try? JSONDecoder.clipboard.decode(LenientIndex.self, from: data) else {
+            // Unreadable or not an index at all: set it aside and start empty, but leave every
+            // item file where it is so nothing is lost for good.
+            log.error("The clipboard index is unreadable; keeping a copy and starting empty", category: "clipboard")
+            setIndexAside(move: true)
+            return
+        }
+        if file.skipped > 0 {
+            log.error("\(file.skipped) clipboard entries were unreadable and skipped", category: "clipboard")
+            setIndexAside(move: false)
         }
         items = file.items.filter { item in
             blobNames(of: item).allSatisfy { fileManager.fileExists(atPath: blobURL($0).path) }
@@ -100,12 +137,28 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         items.removeAll { item in
             SecretDetector.looksSecret(item.preview) || (fullScan && storedPayloadLooksSecret(item))
         }
-        removeOrphans(keeping: Set(items.flatMap(blobNames(of:))))
+        // With an entry skipped, its files are not "orphans": keep them all this time.
+        if file.skipped == 0 { removeOrphans(keeping: Set(items.flatMap(blobNames(of:)))) }
         let expired = removeExpired(now: Date())
-        if items.count != file.items.count || fullScan || file.version < IndexFile.currentVersion || expired > 0 {
+        if file.skipped > 0 || items.count != file.items.count || fullScan || file.version < IndexFile.currentVersion || expired > 0 {
             writeIndex()
         }
         loadSearchPrefixes()
+    }
+
+    /// Keeps the damaged index as `index.json.corrupt-<timestamp>` (moved, or copied when the
+    /// readable items are about to be written back over it).
+    private func setIndexAside(move: Bool) {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss"
+        var target = directory.appendingPathComponent("index.json.corrupt-" + formatter.string(from: Date()))
+        var n = 1
+        while fileManager.fileExists(atPath: target.path) {
+            n += 1
+            target = directory.appendingPathComponent("index.json.corrupt-\(formatter.string(from: Date()))-\(n)")
+        }
+        if move { try? fileManager.moveItem(at: indexURL, to: target) } else { try? fileManager.copyItem(at: indexURL, to: target) }
     }
 
     /// Every file an item owns.
@@ -549,7 +602,7 @@ struct ClipboardStoreLimits: Equatable, Sendable {
 
     private func removeOrphans(keeping names: Set<String>) {
         guard let files = try? fileManager.contentsOfDirectory(atPath: directory.path) else { return }
-        for file in files where file != "index.json" && !names.contains(file) {
+        for file in files where !file.hasPrefix("index.json") && !names.contains(file) {
             try? fileManager.removeItem(at: blobURL(file))
         }
     }
