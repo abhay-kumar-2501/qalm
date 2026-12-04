@@ -170,7 +170,7 @@ All `AppleSmartBattery` values are read with `IOServiceGetMatchingService(…, I
 
 Public `NSEvent.pressure` isn't usable as a scale: it is normalized, tied to click stages and only arrives while clicking. A scale feature requires X-class MultitouchSupport, so it fits a lab or toy section at most.
 
-**Contact layout as qalm reads it** (`ContactLayout.mtTouch96` in `QalmSensors/Force/ContactFrameParser.swift`, macOS 14 to 26, 96-byte stride; read-only, through `dlopen`). Offsets: 16 identifier (Int32), 20 state, 32/36 position x/y (normalised 0…1 from the bottom-left), 48 zTotal, 52 pressure (≈ grams, TrackWeight's claim), 56 angle (radians), 60/64 ellipse major/minor axis (mm). A recorded finger on macOS 26.5.2 (25F84) read angle 1.30 rad and axes 8.31 × 7.23 mm. Only touching contacts (states 3 to 5) become `ForceFrame.touches`: positions clamped to 0…1, axes clamped to 0…100 mm and a non-finite angle or axis read as 0 (they only draw the scale's pad diagram, so an odd value never drops the frame). The existing range checks on state, pressure, zTotal and position still drop a frame whose layout looks wrong. Positions are used only to draw the current frame; nothing is stored or written.
+**Contact layout as qalm reads it** (`ContactLayout.mtTouch96` in `QalmSensors/Force/ContactFrameParser.swift`, macOS 14 to 26, 96-byte stride; read-only, through `dlopen`). Offsets: 16 identifier (Int32), 20 state, 32/36 position x/y (normalised 0…1 from the bottom-left), 48 zTotal, 52 pressure (≈ grams, TrackWeight's claim), 56 angle (radians), 60/64 ellipse major/minor axis (mm). A recorded finger on macOS 26.5.2 (25F84) read angle 1.30 rad and axes 8.31 × 7.23 mm. Only touching contacts (states 3 to 5) become `ForceFrame.touches` and count in `contacts`, but `grams` and `normalized` sum the pressure of settled contacts only (state 4), since pressure ramps while a finger makes or breaks contact. A single contact above 2000 g is clamped to 2000 g instead of dropping the frame (a dropped frame looks like a lift-off). The device list and pointer are re-acquired from `MTDeviceCreateList` on every start and dropped on stop; a failed start is retried after "Undocumented sensors" is switched off and on. The touches carry positions clamped to 0…1, axes clamped to 0…100 mm and a non-finite angle or axis read as 0 (they only draw the scale's pad diagram, so an odd value never drops the frame). The existing range checks on state, pressure, zTotal and position still drop a frame whose layout looks wrong. Positions are used only to draw the current frame; nothing is stored or written.
 
 ## 11. Misc
 
@@ -216,7 +216,7 @@ enum Private {
 - Struct out-parameters (Night Shift `StatusData`): pass an over-allocated, zeroed buffer (64 bytes) and read fields by offset.
 - Gate every X source behind an OS-version allowlist (`ProcessInfo.operatingSystemVersion`). On an unknown major version, run one self-test sample and disable the source if the values are implausible.
 
-**Signatures verified on this Mac (macOS 26.5.2):**
+**Signatures verified on this Mac (macOS 26.5.2).** The MultitouchSupport ones were corrected to match OpenMultitouchSupport's header: the contact-frame callback returns `Void` and `MTDeviceStop` takes one argument (the earlier `Int32` return and second argument were harmless on arm64):
 ```swift
 // DisplayServices
 typealias DSGetBrightness = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32   // 0 = success
@@ -236,9 +236,10 @@ typealias IOReportChannelGetFormat    = @convention(c) (CFDictionary) -> UInt8  
 // MultitouchSupport
 typealias MTDeviceCreateList = @convention(c) () -> Unmanaged<CFArray>?
 typealias MTDeviceGetSensorSurfaceDimensions = @convention(c) (UnsafeMutableRawPointer, UnsafeMutablePointer<Int32>, UnsafeMutablePointer<Int32>) -> Int32
-typealias MTContactFrameCallback = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, Int32, Double, Int32) -> Int32
+typealias MTContactFrameCallback = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, Int32, Double, Int32) -> Void
 typealias MTRegisterContactFrameCallback = @convention(c) (UnsafeMutableRawPointer, MTContactFrameCallback) -> Void
-typealias MTDeviceStartStop = @convention(c) (UnsafeMutableRawPointer, Int32) -> Int32
+typealias MTDeviceStart = @convention(c) (UnsafeMutableRawPointer, Int32) -> Int32
+typealias MTDeviceStop = @convention(c) (UnsafeMutableRawPointer) -> Int32   // one argument
 // MediaRemote
 typealias MRGetNowPlayingInfo = @convention(c) (DispatchQueue, @escaping @convention(block) (CFDictionary?) -> Void) -> Void
 // IOKit HID (U, exported but not in Swift headers): declare with @_silgen_name

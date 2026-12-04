@@ -132,7 +132,7 @@ struct CoreHeatmap: View {
         let latest = trail.latest
         return ZStack(alignment: .topTrailing) {
             ForEach(Array(rows.order.enumerated()), id: \.offset) { i, element in
-                Text(latest.indices.contains(element) ? HUDFormat.value(latest[element], unit: unit, fractionDigits: 0) : "--")
+                Text(latest.indices.contains(element) ? TelemetryFormat.value(latest[element], unit: unit, fractionDigits: 0) : "--")
                     .font(.caption2).monospacedDigit().foregroundStyle(.secondary)
                     .frame(width: HeatmapGeometry.valueWidth, height: rowHeight, alignment: .trailing)
                     .offset(y: tops[i])
@@ -152,7 +152,7 @@ struct CoreHeatmap: View {
             // Empty buckets: the track at reduced opacity under every row.
             for top in tops {
                 context.fill(Path(CGRect(x: 0, y: top, width: size.width, height: rowHeight)),
-                             with: .color(InstrumentInk.track.opacity(0.5)))
+                             with: .color(InstrumentInk.track))
             }
             if let image {
                 for (i, element) in rows.order.enumerated() where i < tops.count {
@@ -203,7 +203,7 @@ struct CoreHeatmap: View {
         let value = trail.value(row: rows.order[row], column: column)
         let time = trail.date(ofColumn: column).map { Self.clock.string(from: $0) } ?? "--"
         let label = rows.labels.indices.contains(row) ? rows.labels[row] : "\(row + 1)"
-        return "\(label) · \(time) · " + (value.map { HUDFormat.value($0, unit: unit, fractionDigits: 0) } ?? "no data")
+        return "\(label) · \(time) · " + (value.map { TelemetryFormat.value($0, unit: unit, fractionDigits: 0) } ?? "no data")
     }
 
     private static let clock: DateFormatter = {

@@ -217,7 +217,7 @@ struct MirrorTrend: View {
 
         // Outer-edge ceilings.
         func label(_ ceiling: Double) -> GraphicsContext.ResolvedText {
-            context.resolve(Text(HUDFormat.value(ceiling, unit: unit, fractionDigits: 0))
+            context.resolve(Text(TelemetryFormat.value(ceiling, unit: unit, fractionDigits: 0))
                 .font(.caption2).monospacedDigit().foregroundStyle(.tertiary))
         }
         context.draw(label(ceilingA), at: CGPoint(x: 2, y: 0), anchor: .topLeading)

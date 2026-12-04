@@ -125,15 +125,15 @@ enum KitText {
     /// A number with its descriptor's unit and digits, or "--".
     static func value(_ number: Double?, _ descriptor: MetricDescriptor?, signed: Bool? = nil, digits: Int? = nil) -> String {
         guard let number, number.isFinite, let descriptor else { return "--" }
-        return HUDFormat.value(number, unit: descriptor.unit, fractionDigits: digits ?? descriptor.fractionDigits,
+        return TelemetryFormat.value(number, unit: descriptor.unit, fractionDigits: digits ?? descriptor.fractionDigits,
                                signed: signed ?? MetricPresentation.isSigned(descriptor))
     }
 
     /// Spoken form: "7.1 watts".
     static func spoken(_ number: Double?, _ descriptor: MetricDescriptor?, digits: Int? = nil) -> String {
         guard let number, number.isFinite, let descriptor else { return "no reading" }
-        let v = HUDFormat.value(number, unit: .none, fractionDigits: digits ?? descriptor.fractionDigits)
-        let unit = HUDAccessibilityText.spokenUnit(descriptor.unit)
+        let v = TelemetryFormat.plain(number, descriptor: descriptor, fractionDigits: digits)
+        let unit = TelemetryFormat.spokenUnit(descriptor.unit)
         return unit.isEmpty ? v : "\(v) \(unit)"
     }
 

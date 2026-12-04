@@ -73,18 +73,23 @@ enum ContactFrameParser {
     static let fullScale = 500.0
     /// More contacts than this in one frame means the layout or the count is wrong.
     static let maxContacts = 32
-    /// One contact above this is implausible (a deep click is a few hundred grams).
+    /// One contact above this is implausible (a deep click is a few hundred grams); its pressure
+    /// is clamped to this value.
     static let maxContactPressure = 2000.0
     /// Ellipse axes are clamped to this (the whole pad is about 120 mm wide). The axes and angle
     /// only draw the contact, so an odd value is clamped rather than dropping the frame.
     static let maxAxisMillimeters = 100.0
 
     /// MTTouchState: 0 not tracking, 1 starting, 2 hovering, 3 making, 4 touching, 5 breaking,
-    /// 6 lingering, 7 leaving. Making, touching and breaking are on the pad.
+    /// 6 lingering, 7 leaving. Making, touching and breaking are on the pad (presence).
     static func isTouching(_ state: Int32) -> Bool { (3...5).contains(state) }
 
+    /// Only a settled contact (state 4) carries weight: pressure while a finger is making or
+    /// breaking contact ramps up and down and would spike the sum.
+    static func isSettled(_ state: Int32) -> Bool { state == 4 }
+
     /// The contacts in `bytes`, or nil when any value is outside what the layout allows (a sign
-    /// that the layout is wrong on this OS).
+    /// that the layout is wrong on this OS). A pressure above `maxContactPressure` is clamped.
     static func contacts(_ bytes: UnsafeRawBufferPointer, count: Int, layout: ContactLayout) -> [ContactSample]? {
         guard count >= 0, count <= maxContacts, bytes.count >= count * layout.stride else { return nil }
         guard count > 0, let base = bytes.baseAddress else { return count == 0 ? [] : nil }
@@ -98,14 +103,16 @@ enum ContactFrameParser {
             let x = Double(contact.loadUnaligned(fromByteOffset: layout.positionXOffset, as: Float.self))
             let y = Double(contact.loadUnaligned(fromByteOffset: layout.positionYOffset, as: Float.self))
             guard (0...7).contains(state),
-                  pressure.isFinite, pressure >= 0, pressure <= maxContactPressure,
+                  pressure.isFinite, pressure >= 0,
                   zTotal.isFinite, zTotal >= 0,
                   x.isFinite, y.isFinite, (-1...2).contains(x), (-1...2).contains(y) else { return nil }
             let id = contact.loadUnaligned(fromByteOffset: layout.identifierOffset, as: Int32.self)
             let angle = Double(contact.loadUnaligned(fromByteOffset: layout.angleOffset, as: Float.self))
             let major = Double(contact.loadUnaligned(fromByteOffset: layout.majorAxisOffset, as: Float.self))
             let minor = Double(contact.loadUnaligned(fromByteOffset: layout.minorAxisOffset, as: Float.self))
-            result.append(ContactSample(state: state, pressure: pressure, zTotal: zTotal, id: id, x: x, y: y,
+            // One large pressure is clamped, not a reason to drop the frame (a dropped frame looks
+            // like a lift-off to the scale).
+            result.append(ContactSample(state: state, pressure: min(pressure, maxContactPressure), zTotal: zTotal, id: id, x: x, y: y,
                                         angle: angle.isFinite ? angle : 0,
                                         major: axis(major), minor: axis(minor)))
         }
@@ -118,12 +125,14 @@ enum ContactFrameParser {
 
     /// The frame, or nil when it must be dropped (bad count, NaN, negative or implausible values,
     /// a bad timestamp). A frame with no touching contact is kept: it says the finger lifted.
+    /// `grams` and `normalized` sum the pressure of settled contacts (state 4) only; `contacts`
+    /// and `touches` include states 3...5 (making, touching, breaking) for presence.
     static func parse(_ bytes: UnsafeRawBufferPointer, count: Int, timestamp: Double,
                       layout: ContactLayout) -> ForceFrame? {
         guard timestamp.isFinite, timestamp >= 0,
               let contacts = contacts(bytes, count: count, layout: layout) else { return nil }
         let touching = contacts.filter { isTouching($0.state) }
-        let sum = touching.reduce(0) { $0 + $1.pressure }
+        let sum = touching.filter { isSettled($0.state) }.reduce(0) { $0 + $1.pressure }
         return ForceFrame(grams: reportsGrams ? sum : nil,
                           normalized: min(max(sum / fullScale, 0), 1),
                           contacts: touching.count,

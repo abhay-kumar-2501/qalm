@@ -268,16 +268,20 @@ import UserNotifications
         menu.removeAllItems()
         guard let context, let runner else { return }
 
-        if runningIDs.contains(.launcher) {
-            menu.addItem(item("Open Command Bar", #selector(openCommandBar)))
-        }
-        menu.addItem(item("Shortcuts…", #selector(openCheatSheet)))
-        for feature in runner.runningModules {
+        // Every feature's items, in plain groups (Open, Tools, System), each with its shortcut when it has one.
+        let sections = runner.runningModules.map { feature -> (feature: FeatureID, items: [NSMenuItem]) in
             let items = feature.menuItems()
-            if !items.isEmpty {
-                if menu.items.count > 0 { menu.addItem(.separator()) }
-                items.forEach { menu.addItem($0) }
+            for item in items {
+                if let hotkey = StatusMenuLayout.hotkeyByTitle[item.title] {
+                    MenuShortcut.decorate(item, hotkey: hotkey, registry: context.hotkeys)
+                }
             }
+            return (type(of: feature).id, items)
+        }
+        for (index, group) in StatusMenuLayout.arrange(sections).enumerated() {
+            if index > 0 { menu.addItem(.separator()) }
+            menu.addItem(.sectionHeader(title: group.group.title))
+            group.items.forEach { menu.addItem($0) }
         }
 
         var warnings: [NSMenuItem] = []
@@ -295,6 +299,9 @@ import UserNotifications
         }
 
         menu.addItem(.separator())
+        let shortcuts = item("Shortcuts…", #selector(openCheatSheet))
+        MenuShortcut.decorate(shortcuts, hotkey: CheatSheet.hotkeyID, registry: context.hotkeys)
+        menu.addItem(shortcuts)
         menu.addItem(item("Settings…", #selector(openSettings), key: ","))
         #if DEBUG
         menu.addItem(item("Diagnostics", #selector(openDiagnostics)))
@@ -309,7 +316,6 @@ import UserNotifications
         return item
     }
 
-    @objc private func openCommandBar() { context?.commandBar.show(prefill: nil) }
     @objc func openCheatSheet() { cheatSheetController?.show() }
     @objc func openSettings() { settingsController?.show(tab: .general) }
     @objc private func openShortcuts() { settingsController?.show(tab: .shortcuts) }
