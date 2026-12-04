@@ -1,0 +1,114 @@
+import AppKit
+import CoreAudio
+import Darwin
+import UniformTypeIdentifiers
+import QalmCore
+
+/// `IslandAppSystem` over public system calls: Core Audio process objects, NSRunningApplication, `proc_pidpath`, `sysctl`
+/// (KERN_PROC_PID for the parent PID), LaunchServices via NSWorkspace, and Info.plist reads.
+/// Called only when an audio process is first seen (results are cached by `IslandAppDirectory`).
+@MainActor final class LiveIslandAppSystem: IslandAppSystem {
+    /// Apps that open http and https and view HTML (real browsers, not link pickers), refreshed
+    /// at most hourly.
+    private var browsers: (paths: Set<String>, at: Date)?
+
+    func process(pid: Int32) -> IslandRunningProcess? {
+        if let app = NSRunningApplication(processIdentifier: pid) {
+            return IslandRunningProcess(pid: pid, bundleID: app.bundleIdentifier, bundlePath: app.bundleURL?.path,
+                                        executablePath: app.executableURL?.path ?? Self.executablePath(pid),
+                                        localizedName: app.localizedName)
+        }
+        guard let path = Self.executablePath(pid) else { return nil }
+        return IslandRunningProcess(pid: pid, bundleID: nil, bundlePath: nil, executablePath: path, localizedName: nil)
+    }
+
+    func parentPID(of pid: Int32) -> Int32? {
+        guard let info = Self.kinfo(pid) else { return nil }
+        let parent = info.kp_eproc.e_ppid
+        return parent > 0 ? parent : nil
+    }
+
+    func startTime(pid: Int32) -> UInt64? {
+        guard let info = Self.kinfo(pid) else { return nil }
+        let start = info.kp_proc.p_un.__p_starttime
+        return UInt64(start.tv_sec) * 1_000_000 + UInt64(start.tv_usec)
+    }
+
+    private static func kinfo(_ pid: Int32) -> kinfo_proc? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else {
+            return nil
+        }
+        return info
+    }
+
+    func appPath(bundleID: String) -> String? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)?.path
+    }
+
+    func bundleInfo(atPath path: String) -> IslandBundleInfo? {
+        guard let bundle = Bundle(path: path) else { return nil }
+        let localized = bundle.localizedInfoDictionary ?? [:]
+        let info = bundle.infoDictionary ?? [:]
+        let name = (localized["CFBundleDisplayName"] ?? localized["CFBundleName"]
+            ?? info["CFBundleDisplayName"] ?? info["CFBundleName"]) as? String
+        return IslandBundleInfo(bundleID: bundle.bundleIdentifier,
+                                name: name ?? FileManager.default.displayName(atPath: path),
+                                category: info["LSApplicationCategoryType"] as? String)
+    }
+
+    func runningName(bundleID: String) -> String? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.localizedName
+    }
+
+    func isBrowser(appPath: String) -> Bool {
+        if let browsers, Date().timeIntervalSince(browsers.at) < 3600 { return browsers.paths.contains(appPath) }
+        let workspace = NSWorkspace.shared
+        func paths(_ urls: [URL]) -> Set<String> { Set(urls.map(\.path)) }
+        var found = paths(workspace.urlsForApplications(toOpen: URL(string: "https://example.com")!))
+        found.formIntersection(paths(workspace.urlsForApplications(toOpen: URL(string: "http://example.com")!)))
+        found.formIntersection(paths(workspace.urlsForApplications(toOpen: UTType.html)))
+        browsers = (found, Date())
+        return found.contains(appPath)
+    }
+
+    func audioProcesses() -> [IslandAudioProcess]? {
+        // A failed read is nil (not "nothing runs"), so the `audio.clients` fallback applies.
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var address = CoreAudioProperty.address(kAudioHardwarePropertyProcessObjectList)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return nil }
+        let all = CoreAudioProperty.objects(system, kAudioHardwarePropertyProcessObjectList)
+        if size > 0, all.isEmpty { return nil }
+        return all.compactMap { process in
+            let input = (CoreAudioProperty.value(process, kAudioProcessPropertyIsRunningInput, UInt32(0)) ?? 0) != 0
+            let output = (CoreAudioProperty.value(process, kAudioProcessPropertyIsRunningOutput, UInt32(0)) ?? 0) != 0
+            guard input || output else { return nil }
+            let pid = CoreAudioProperty.value(process, kAudioProcessPropertyPID, pid_t(0)) ?? 0
+            let bundleID = CoreAudioProperty.string(process, kAudioProcessPropertyBundleID).flatMap { $0.isEmpty ? nil : $0 }
+            guard pid > 0 || bundleID != nil else { return nil }
+            return IslandAudioProcess(pid: pid > 0 ? pid : nil, bundleID: bundleID, input: input, output: output)
+        }
+    }
+
+    func observeTermination(_ handler: @escaping @MainActor (Int32) -> Void) -> ObservationToken? {
+        let center = NSWorkspace.shared.notificationCenter
+        let token = center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil,
+                                       queue: .main) { note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            let pid = app.processIdentifier
+            MainActor.assumeIsolated { handler(pid) }
+        }
+        nonisolated(unsafe) let installed = token
+        return ObservationToken { center.removeObserver(installed) }
+    }
+
+    private static func executablePath(_ pid: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        guard length > 0 else { return nil }
+        return String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+}

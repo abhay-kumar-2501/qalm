@@ -164,12 +164,14 @@ import Testing
     }
 
     @Test func parsesTheClientsText() {
-        #expect(IslandMediaSource.playing(
-            .text("com.spotify.client (out) · com.apple.Music (in) · com.apple.podcasts (in, out) · dev.qalm.app (out)"),
-            ownBundleID: "dev.qalm.app") == ["com.spotify.client"])
-        #expect(IslandMediaSource.playing(.text("com.google.Chrome.helper.Renderer (out)"), ownBundleID: nil)
-            == ["com.google.Chrome"])
-        #expect(IslandMediaSource.playing(.text("None"), ownBundleID: nil).isEmpty)
+        let apps = IslandAppDirectory(system: IslandNamedAppSystem(appName: { Self.names[$0] ?? $0 }))
+        func playing(_ text: String, own: String? = nil) -> Set<String> {
+            Set(IslandMediaSource.playing(IslandAudioProcess.parse(text), ownBundleID: own, apps: apps).keys)
+        }
+        #expect(playing("com.spotify.client (out) · com.apple.Music (in) · com.apple.podcasts (in, out) · dev.qalm.app (out)",
+                        own: "dev.qalm.app") == ["com.spotify.client"])
+        #expect(playing("com.google.Chrome.helper.Renderer (out)") == ["com.google.Chrome"])
+        #expect(playing("None").isEmpty)
         #expect(IslandMediaSource.owningApp("com.tinyspeck.slackmacgap.helper") == "com.tinyspeck.slackmacgap")
         #expect(IslandMediaSource.owningApp("com.apple.Music") == "com.apple.Music")
         #expect(IslandMediaSource.bundleID(fromActivityID: "media.nowPlaying.com.apple.Music") == "com.apple.Music")

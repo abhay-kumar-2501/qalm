@@ -320,7 +320,7 @@ import Testing
         #expect(log.posts("privacy.mic.started").isEmpty)
         hub.publish("audio.clients", .text("dev.qalm.qalm (in) · us.zoom.xos (in, out)"))
         let mic = try #require(log.posts("privacy.mic").last)
-        #expect(mic.subtitle == "us.zoom.xos")                     // qalm never listed
+        #expect(mic.subtitle == "Xos")                     // qalm never listed
         #expect(CoreAudioTapSession.aggregateUIDPrefix == "dev.qalm.levelmeter.")   // = AudioProbe.ownLevelMeterUIDPrefix
         sources.stop()
     }
