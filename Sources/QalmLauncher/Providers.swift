@@ -62,13 +62,27 @@ import QalmCore
         self.runningBundleIDs = runningBundleIDs
     }
 
+    /// Yields the matches now and again whenever the app list changes (Spotlight finishes
+    /// gathering, an app is installed), until the host cancels the query.
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
         let text = query.text.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty, !isReservedPrefixQuery(text) else { return singleSnapshot([]) }
+        let changes = index.changes()
+        return producedStream { [weak self] continuation in
+            guard let self else { return }
+            continuation.yield(self.items(for: text))
+            for await _ in changes {
+                guard !Task.isCancelled else { return }
+                continuation.yield(self.items(for: text))
+            }
+        }
+    }
+
+    private func items(for text: String) -> [CommandItem] {
         let ranked = Ranking.rankApps(query: text, apps: index.apps, limit: maxResults)
-        guard !ranked.isEmpty else { return singleSnapshot([]) }
+        guard !ranked.isEmpty else { return [] }
         let running = runningBundleIDs()
-        return singleSnapshot(ranked.map { entry in
+        return ranked.map { entry in
             let url = entry.app.url
             let isRunning = entry.app.bundleID.map(running.contains) ?? false
             return CommandItem(
@@ -87,7 +101,7 @@ import QalmCore
                 accessory: isRunning ? .text("Running") : nil,
                 preview: .app(url),
                 secondaryInfo: [Actions.revealInfo])
-        })
+        }
     }
 }
 

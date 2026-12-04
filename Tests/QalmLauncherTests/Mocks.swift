@@ -324,6 +324,13 @@ final class FakeLiveFeed: Sendable {
     return snapshots
 }
 
+/// The first snapshot a provider yields for a query, for providers whose stream stays open
+/// while the bar is open (the apps provider re-yields when the index changes).
+@MainActor func firstSnapshot(_ provider: any CommandProvider, _ text: String) async -> [CommandItem] {
+    for await items in provider.results(for: CommandQuery(text: text, sequence: 1)) { return items }
+    return []
+}
+
 func isDismiss(_ outcome: CommandOutcome) -> Bool {
     if case .dismiss = outcome { return true }
     return false
