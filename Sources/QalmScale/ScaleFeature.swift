@@ -53,12 +53,14 @@ import SwiftUI
     }
 
     public func menuItems() -> [NSMenuItem] {
-        let action = ScaleMenuAction { [weak self] in self?.toggle() }
+        // Always opens (never closes): a menu click means "show me".
+        let action = ScaleMenuAction { [weak self] in self?.show() }
         menuTargets = [action]
         let item = NSMenuItem(title: "Trackpad Scale", action: #selector(ScaleMenuAction.run), keyEquivalent: "")
         item.target = action
         item.representedObject = action
         item.image = NSImage(systemSymbolName: "scalemass", accessibilityDescription: nil)
+        MenuShortcut.decorate(item, hotkey: Self.hotkeyID, registry: context.hotkeys)
         return [item]
     }
 

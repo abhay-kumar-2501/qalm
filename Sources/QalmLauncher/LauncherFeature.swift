@@ -117,5 +117,23 @@ import SwiftUI
                                      history: calcHistory))
     }
 
-    public func menuItems() -> [NSMenuItem] { [] }
+    public func menuItems() -> [NSMenuItem] {
+        let bar = context.commandBar
+        let action = LauncherMenuAction { bar.show(prefill: nil) }
+        menuTargets = [action]
+        let item = NSMenuItem(title: "Command Bar", action: #selector(LauncherMenuAction.run), keyEquivalent: "")
+        item.target = action
+        item.representedObject = action
+        item.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+        MenuShortcut.decorate(item, hotkey: Self.toggleHotkey, registry: context.hotkeys)
+        return [item]
+    }
+    private var menuTargets: [LauncherMenuAction] = []
+}
+
+/// Target object for the status-menu item (NSMenuItem holds its target weakly).
+@MainActor final class LauncherMenuAction: NSObject {
+    private let handler: () -> Void
+    init(_ handler: @escaping () -> Void) { self.handler = handler }
+    @objc func run() { handler() }
 }
