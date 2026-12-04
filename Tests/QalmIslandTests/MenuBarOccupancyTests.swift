@@ -72,12 +72,12 @@ import Testing
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 200, rightSpan: 200) == .wings(wing: 52, strip: 6))
         // 52 + the 7 pt ear = 59 fits the narrower side (span − 12): still equal.
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 71, rightSpan: 300) == .wings(wing: 52, strip: 6))
-        // One point less on the left: the left wing keeps to the symbol, the right one to the value.
+        // One point less on the left: no uneven pair; the symbol alone in the left wing (it fits there).
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 70, rightSpan: 300)
-                == .wings(IslandWings(left: 30, right: 52, strip: 6)))
-        // V2: a menu title right at the notch (no room even for the ear) no longer sends it under
-        // the notch: everything goes to the right wing and the left side keeps the bare notch edge.
-        let oneSided = IslandMode.wings(IslandWings(left: 0, right: 75, strip: 6, layout: .right, leftEar: 0))
+                == .wings(IslandWings(left: 30, right: 0, strip: 6, layout: .symbol(onLeft: true))))
+        // V2: a menu title right at the notch (no room even for the ear) never sends it under the
+        // notch: the symbol alone goes to the right wing, the left side keeps the bare notch edge.
+        let oneSided = IslandMode.wings(IslandWings(left: 0, right: 30, strip: 6, layout: .symbol(onLeft: false), leftEar: 0))
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 12, rightSpan: 300) == oneSided)
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 0, rightSpan: 300) == oneSided)
         // Only both sides tight: the strip, ears shrunk to fit.
@@ -118,7 +118,7 @@ import Testing
             let rect = geometry.rect(for: mode)
             #expect(rect.height == notch.height)                    // along the bezel, nothing hangs below
             #expect(rect.maxX - notch.maxX <= 108)                  // clear of the status items (120 − 12)
-            if leftSpan == nil { #expect(wings.layout == .right) }   // unread menus: nothing but the ear on the left
+            if leftSpan == nil { #expect(wings.layout == .symbol(onLeft: false)) }   // unread menus: nothing on the left
         }
     }
 
@@ -133,12 +133,14 @@ import Testing
 
     @Test func oneSidedWingsWhenOnlyOneSideHasRoom() {
         let content = IslandWingContent(left: 16, right: 30, bar: false)
-        // Left room 6: symbol and value share the right wing; the left ear takes the 6 pt it has.
+        // Left room 6: the symbol alone in the right wing (never symbol and value on one side);
+        // the left ear takes the 6 pt it has.
+        let side = IslandPlanner.wing(16)
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 18, rightSpan: 300)
-                == .wings(IslandWings(left: 0, right: 63, strip: 0, layout: .right, leftEar: 6)))
-        // Right room 6: both on the left.
+                == .wings(IslandWings(left: 0, right: side, strip: 0, layout: .symbol(onLeft: false), leftEar: 6)))
+        // Right room 6: the symbol alone on the left.
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 300, rightSpan: 18)
-                == .wings(IslandWings(left: 63, right: 0, strip: 0, layout: .left, rightEar: 6)))
+                == .wings(IslandWings(left: side, right: 0, strip: 0, layout: .symbol(onLeft: true), rightEar: 6)))
     }
 
     /// V2, the render "L10 / R200": a side under 15 pt used to need a full ear and the 8 pt margin
@@ -152,14 +154,14 @@ import Testing
                 Issue.record("left \(tight): \(left)")
                 continue
             }
-            #expect(wings.left == 0 && wings.layout == .right)
+            #expect(wings.left == 0 && wings.layout == .symbol(onLeft: false))
             #expect(wings.leftEar == min(IslandConstants.peekTopRadius, IslandPlanner.available(tight)))
             let right = IslandPlanner.collapsedMode(content, leftSpan: 200, rightSpan: tight)
             guard case .wings(let mirrored) = right else {
                 Issue.record("right \(tight): \(right)")
                 continue
             }
-            #expect(mirrored.right == 0 && mirrored.layout == .left)
+            #expect(mirrored.right == 0 && mirrored.layout == .symbol(onLeft: true))
             #expect(mirrored.rightEar == min(IslandConstants.peekTopRadius, IslandPlanner.available(tight)))
             // An idle face may use one side too, never the tab.
             if case .below = IslandPlanner.collapsedMode(content, leftSpan: tight, rightSpan: 200, idle: true) {

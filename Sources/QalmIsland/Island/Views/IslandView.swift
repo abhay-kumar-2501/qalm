@@ -220,7 +220,11 @@ struct IslandWingsContent: View {
     private var value: some View {
         HStack(spacing: IslandText.detailGap) {
             VStack(alignment: .trailing, spacing: -1) {
-                IslandValueView(value: face.value, size: wings.fontSize)
+                if face.batteryEntrance == .charge, let percent = face.battery?.percent {
+                    IslandChargeCount(percent: percent, size: wings.fontSize)
+                } else {
+                    IslandValueView(value: face.value, size: wings.fontSize)
+                }
                 if let detail = face.detail { IslandDetailText(text: detail) }
             }
             ForEach(badges) { badge in IslandBadgeDot(tone: IslandFace(badge.activity).tone) }
@@ -230,7 +234,6 @@ struct IslandWingsContent: View {
     @ViewBuilder private var leftContent: some View {
         switch wings.layout {
         case .split, .symbol(onLeft: true): leading
-        case .left: HStack(spacing: IslandConstants.symbolGap) { leading; trailing }
         case .right, .symbol(onLeft: false): EmptyView()
         }
     }
@@ -240,7 +243,7 @@ struct IslandWingsContent: View {
         case .split: trailing
         case .right: HStack(spacing: IslandConstants.symbolGap) { leading; trailing }
         case .symbol(onLeft: false): leading
-        case .left, .symbol(onLeft: true): EmptyView()
+        case .symbol(onLeft: true): EmptyView()
         }
     }
 }

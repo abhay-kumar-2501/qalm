@@ -94,8 +94,10 @@ struct IslandValueView: View {
             case .none:
                 EmptyView()
             case .text(let text):
+                // A value that changes in place (volume, brightness) rolls its digits on the shared spring.
                 Text(text)
                     .contentTransition(rendering.accessibility.reduceMotion ? .identity : .numericText())
+                    .animation(IslandMotion.value(reduceMotion: rendering.accessibility.reduceMotion), value: text)
             case .countdown(let until):
                 Text(timerInterval: min(Date(), until)...until, countsDown: true)
             case .stopwatch(let since):
@@ -113,6 +115,7 @@ struct IslandValueView: View {
 struct IslandLevelBar: View {
     let level: Double
     var height: CGFloat = 4
+    @Environment(\.hudRendering) private var rendering
 
     var body: some View {
         let fraction = min(max(level, 0), 1)
@@ -125,6 +128,8 @@ struct IslandLevelBar: View {
                         .opacity(fraction > 0 ? 1 : 0)
                 }
             }
+            // Rapid key repeats move the bar in place on the shared spring: it never jumps.
+            .animation(IslandMotion.value(reduceMotion: rendering.accessibility.reduceMotion), value: fraction)
             .frame(height: height)
             .accessibilityElement()
             .accessibilityLabel("Level")
@@ -142,24 +147,6 @@ struct IslandBadgeDot: View {
 
 /// Content fades in from an 8 pt blur shortly after the shape starts, and fades out quickly
 /// before it closes. Reduce Motion: a plain cross-fade.
-struct IslandBlurFade: ViewModifier {
-    let hidden: Bool
-    func body(content: Content) -> some View {
-        content.opacity(hidden ? 0 : 1).blur(radius: hidden ? IslandConstants.contentBlur : 0)
-    }
-}
-
-extension AnyTransition {
-    static func islandContent(reduceMotion: Bool) -> AnyTransition {
-        typealias C = IslandConstants
-        if reduceMotion { return .opacity.animation(.easeInOut(duration: C.crossFade)) }
-        return .asymmetric(
-            insertion: .modifier(active: IslandBlurFade(hidden: true), identity: IslandBlurFade(hidden: false))
-                .animation(.easeOut(duration: 0.22).delay(C.contentDelay)),
-            removal: .opacity.animation(.easeIn(duration: C.contentFadeOut)))
-    }
-}
-
 extension View {
     /// The shared glyph morph between the collapsed and expanded Island; nothing when there is no
     /// namespace (a view measured or rendered on its own).

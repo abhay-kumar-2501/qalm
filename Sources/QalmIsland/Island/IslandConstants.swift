@@ -102,20 +102,7 @@ enum IslandConstants {
 
     // MARK: Motion
 
-    /// Open: spring(response 0.38, damping 0.78). Close: spring(0.28, 0.9). Peek: spring(0.28, 0.85).
-    static let openResponse: Double = 0.38
-    static let openDamping: Double = 0.78
-    static let closeResponse: Double = 0.28
-    static let closeDamping: Double = 0.9
-    static let peekResponse: Double = 0.28
-    static let peekDamping: Double = 0.85
-    /// Content fades in this long after the shape starts, from an 8 pt blur.
-    static let contentDelay: Double = 0.12
-    static let contentBlur: CGFloat = 8
-    /// Content fades out this fast, before the shape closes.
-    static let contentFadeOut: Double = 0.08
-    /// Reduce Motion: a plain cross-fade of this length.
-    static let crossFade: Double = 0.2
+    // The springs, fades and content swap live in `IslandMotion` (one source for every transition).
     /// The panel shrinks to the new shape this long after a shrinking morph starts (the spring has settled).
     static let shrinkSettle: Double = 0.5
 
@@ -137,9 +124,8 @@ enum IslandConstants {
     /// A plug change must hold this long before it is announced: a fast plug-unplug shows once,
     /// for the state it settled in, or not at all when it ended where it started.
     static let plugDebounce: Double = 0.3
-    /// The charge sweep across the battery on connect, and the unplug fade.
-    static let chargeSweepSeconds: Double = 0.9
-    static let unplugFadeSeconds: Double = 0.6
+    /// The disconnect transient: shorter and quieter than the connect one (`IslandChargeSequence`).
+    static let unplugSeconds: Double = 1.6
     static let lowPowerSeconds: Double = 3
     static let criticalSeconds: Double = 8
     /// Volume and brightness readouts stay this long after the last change.

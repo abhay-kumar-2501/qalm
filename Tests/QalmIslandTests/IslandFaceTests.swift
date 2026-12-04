@@ -63,11 +63,9 @@ import Testing
     @Test func motionFollowsTheSpecAndReduceMotionCrossFades() {
         // Only checks which branch is picked; SwiftUI animations are opaque values.
         #expect(IslandStage.animation(from: .closed, to: .expanded(height: 150), reduceMotion: true)
-                == .easeInOut(duration: IslandConstants.crossFade))
-        #expect(IslandStage.animation(from: .closed, to: .expanded(height: 150), reduceMotion: false)
-                == .spring(response: IslandConstants.openResponse, dampingFraction: IslandConstants.openDamping))
-        #expect(IslandStage.animation(from: .closed, to: .wings(wing: 40, strip: 0), reduceMotion: false)
-                == .spring(response: IslandConstants.peekResponse, dampingFraction: IslandConstants.peekDamping))
+                == .easeInOut(duration: IslandMotion.crossFade))
+        #expect(IslandStage.animation(from: .closed, to: .expanded(height: 150), reduceMotion: false) == IslandMotion.spring)
+        #expect(IslandStage.animation(from: .closed, to: .wings(wing: 40, strip: 0), reduceMotion: false) == IslandMotion.spring)
     }
 }
 
@@ -117,18 +115,15 @@ import Testing
                     #expect(wings.left - pad >= pieces.left)
                     #expect(wings.right - pad >= value)
                     layouts.insert("split")
-                case .left:
-                    #expect(wings.left - pad >= pieces.left + IslandConstants.symbolGap + value)
-                    layouts.insert("left")
                 case .right:
-                    #expect(wings.right - pad >= pieces.left + IslandConstants.symbolGap + value)
-                    layouts.insert("right")
+                    Issue.record("\(face.title): a live face never puts both pieces on one side")
                 case .symbol(let onLeft):
                     #expect((onLeft ? wings.left : wings.right) - pad >= pieces.left)
+                    layouts.insert("symbol")
                 }
             }
         }
-        #expect(layouts == ["split", "left", "right"])
+        #expect(layouts == ["split", "symbol"])   // never both pieces on one side
     }
 }
 

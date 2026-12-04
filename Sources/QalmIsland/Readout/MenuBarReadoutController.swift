@@ -398,7 +398,7 @@ import SwiftUI
         // The shortcut as a real key equivalent drawn by the menu, from the current binding (none
         // when it is unbound), not typed into the title (E#8).
         let shortcut = Self.menuShortcut(for: context.hotkeys.state(of: Self.dashboardHotkey))
-        let telemetry = NSMenuItem(title: "Open Telemetry", action: #selector(openTelemetry),
+        let telemetry = NSMenuItem(title: "Open Mac Stats", action: #selector(openTelemetry),
                                    keyEquivalent: shortcut?.key ?? "")
         if let shortcut { telemetry.keyEquivalentModifierMask = shortcut.modifiers }
         telemetry.target = self

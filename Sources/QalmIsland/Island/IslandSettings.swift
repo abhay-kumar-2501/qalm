@@ -95,7 +95,7 @@ enum IslandKinds {
         case .nowPlaying: "Music and audio playing"
         case .timer: "Timers and stopwatch"
         case .claude: "Claude"
-        case .autopilot: "Autopilot"
+        case .autopilot: "Background tasks"
         case .automation: "Automations"
         case .clipboard: "Clipboard captures"
         case .capture: "Text from screen"

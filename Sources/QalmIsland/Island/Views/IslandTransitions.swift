@@ -4,9 +4,10 @@ import SwiftUI
 // The live transitions of the closed Island (round 2 H, "one shared animation language"): the
 // charger connect and disconnect transient, and the music face's waveform. The wings growing out
 // and back is the shape's own spring morph (`IslandStage.animation`); what is here plays inside
-// the wings. The entrances are one-shot SwiftUI animations started when their view appears (no
-// timer, nothing left running when the view goes). The ambient waveform repeats while the music
-// face is on screen as Core Animation layer animations, which the render server runs: no work on
+// the wings. The entrances are one-shot SwiftUI animations on the shared `IslandMotion` timing,
+// started when their view appears (no timer, nothing left running when the view goes). The
+// ambient waveform repeats only while the music face is visible (not in Low Power Mode) as Core
+// Animation layer animations at a capped frame rate, which the render server runs: no work on
 // the main thread per frame. Reduce Motion: none of it plays, the content cross-fades.
 
 /// How the battery glyph enters with the plug transient.
@@ -19,13 +20,16 @@ enum IslandBatteryEntrance: Sendable, Equatable {
 }
 
 /// What an entrance plays, given Reduce Motion. Pure, so the Reduce Motion path is tested.
+/// Timing comes from `IslandChargeSequence` and the shared `IslandMotion` spring.
 struct IslandEntranceMotion: Sendable, Equatable {
-    /// The fill starts empty and grows to the charge.
-    var fillFromEmpty = false
-    /// A highlight runs once across the fill.
+    /// A shimmer runs once across the fill (which stays at the current charge).
     var sweep = false
-    /// The bolt is drawn at first, then fades (and the color goes from green to the state's).
+    /// The bolt fades and scales in (connect).
+    var boltIn = false
+    /// The bolt is drawn at first, then fades (disconnect: the color goes from green to the state's).
     var fadeBolt = false
+    /// The percentage counts up to the charge.
+    var countUp = false
     var duration: Double = 0
 
     static let still = IslandEntranceMotion()
@@ -34,29 +38,54 @@ struct IslandEntranceMotion: Sendable, Equatable {
         guard !reduceMotion else { return .still }
         switch entrance {
         case .none: return .still
-        case .charge: return IslandEntranceMotion(fillFromEmpty: true, sweep: true, duration: IslandConstants.chargeSweepSeconds)
-        case .unplug: return IslandEntranceMotion(fadeBolt: true, duration: IslandConstants.unplugFadeSeconds)
+        case .charge: return IslandEntranceMotion(sweep: true, boltIn: true, countUp: true,
+                                                  duration: IslandChargeSequence.shimmerSeconds)
+        case .unplug: return IslandEntranceMotion(fadeBolt: true, duration: IslandChargeSequence.unplugFadeSeconds)
         }
     }
 }
 
-/// The light band that runs once across the battery fill on connect.
+/// The soft light band that runs once across the battery fill on connect.
 struct IslandChargeSweep: View {
     let width: CGFloat
     let duration: Double
     @State private var run = false
 
     var body: some View {
-        LinearGradient(colors: [.white.opacity(0), .white.opacity(0.65), .white.opacity(0)],
+        LinearGradient(colors: [.white.opacity(0), .white.opacity(0.45), .white.opacity(0)],
                        startPoint: .leading, endPoint: .trailing)
-            .frame(width: max(4, width * 0.45))
-            .offset(x: run ? width : -width * 0.45)
-            .opacity(run ? 0 : 1)
+            .frame(width: max(4, width * 0.5))
+            .offset(x: run ? width : -width * 0.5)
             .onAppear {
-                DispatchQueue.main.async { withAnimation(.easeInOut(duration: duration).delay(0.12)) { run = true } }
+                DispatchQueue.main.async { withAnimation(.easeInOut(duration: duration)) { run = true } }
             }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+    }
+}
+
+/// The connect transient's percentage: counts up to the charge once, as it appears, laid out at
+/// the width of "100%" so the wing never moves. Reduce Motion: the charge at once.
+struct IslandChargeCount: View {
+    let percent: Double
+    let size: CGFloat
+    @Environment(\.hudRendering) private var rendering
+    @State private var shown: Double?
+
+    var body: some View {
+        let sequence = IslandChargeSequence(connect: true, percent: percent,
+                                            reduceMotion: rendering.accessibility.reduceMotion)
+        IslandCountingText(value: shown ?? sequence.countFrom, font: IslandStyle.valueFont(size))
+            .foregroundStyle(IslandStyle.primary)
+            .lineLimit(1)
+            .onAppear {
+                guard shown == nil else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + IslandChargeSequence.revealStart) {
+                    withAnimation(.easeOut(duration: IslandChargeSequence.countUpSeconds)) { shown = percent }
+                }
+            }
+            .onChange(of: percent) { _, new in shown = new }
+            .accessibilityLabel("\(Int(percent.rounded()))%")
     }
 }
 
@@ -162,10 +191,26 @@ struct IslandAmbientBars: NSViewRepresentable {
     }
 }
 
-/// The layer-backed view behind `IslandAmbientBars`.
+/// The layer-backed view behind `IslandAmbientBars`. The breathing runs only while it is wanted
+/// and can be seen: in a window, not hidden, the window visible, and not in Low Power Mode; any
+/// of those failing removes the animations so the bars rest at their still heights and the
+/// render server does nothing. The animations ask for a low frame rate (they are slow).
 final class IslandAmbientBarsView: NSView {
+    /// The breathing's frame rate: slow motion needs few frames.
+    nonisolated static let frameRate = CAFrameRateRange(minimum: 8, maximum: 20, preferred: 15)
+
     private var bars: [CALayer] = []
-    private var animated = false
+    /// What the face asks for (false while paused or under Reduce Motion).
+    private var wanted = false
+    /// Low Power Mode, read now and on every change (tests set it).
+    var lowPower: () -> Bool = { ProcessInfo.processInfo.isLowPowerModeEnabled }
+    /// Visibility as the view sees it (tests set it; a detached view counts as not visible).
+    var isOnScreen: (NSView) -> Bool = { view in
+        guard let window = view.window, !view.isHiddenOrHasHiddenAncestor else { return false }
+        return window.occlusionState.contains(.visible)
+    }
+    private var powerObserver: NSObjectProtocol?
+    private var occlusionObserver: NSObjectProtocol?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -176,9 +221,17 @@ final class IslandAmbientBarsView: NSView {
             layer?.addSublayer(bar)
             bars.append(bar)
         }
+        powerObserver = NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refresh() }
+            }
     }
 
     required init?(coder: NSCoder) { nil }
+
+    isolated deinit {
+        [powerObserver, occlusionObserver].compactMap { $0 }.forEach(NotificationCenter.default.removeObserver)
+    }
 
     override var intrinsicContentSize: NSSize { NSSize(width: IslandWaveformView.width, height: IslandWaveformView.maxHeight) }
 
@@ -195,14 +248,38 @@ final class IslandAmbientBarsView: NSView {
         CATransaction.commit()
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
+        occlusionObserver = window.map { window in
+            NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.refresh() }
+                }
+        }
+        refresh()
+    }
+
+    override func viewDidHide() { super.viewDidHide(); refresh() }
+    override func viewDidUnhide() { super.viewDidUnhide(); refresh() }
+
     func configure(color: NSColor, animated: Bool) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         bars.forEach { $0.backgroundColor = color.cgColor }
         CATransaction.commit()
-        guard animated != self.animated else { return }
-        self.animated = animated
-        if animated {
+        wanted = animated
+        refresh()
+    }
+
+    /// Whether the breathing should run now.
+    var shouldAnimate: Bool { wanted && !lowPower() && isOnScreen(self) }
+
+    /// Starts or rests the breathing to match `shouldAnimate`. Idempotent.
+    func refresh() {
+        let run = shouldAnimate
+        guard run != (runningAnimations > 0) else { return }
+        if run {
             let now = CACurrentMediaTime()
             for (i, bar) in bars.enumerated() {
                 let breathe = CABasicAnimation(keyPath: "transform.scale.y")
@@ -213,7 +290,7 @@ final class IslandAmbientBarsView: NSView {
                 breathe.repeatCount = .infinity
                 breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 breathe.beginTime = now + Double(i) * IslandAmbientBars.stagger
-                breathe.isRemovedOnCompletion = false
+                breathe.preferredFrameRateRange = Self.frameRate
                 bar.add(breathe, forKey: "breathe")
             }
         } else {
@@ -221,8 +298,10 @@ final class IslandAmbientBarsView: NSView {
         }
     }
 
-    /// The breathing animations attached now (tests: none under Reduce Motion).
+    /// The breathing animations attached now (tests: none at rest).
     var runningAnimations: Int { bars.filter { $0.animation(forKey: "breathe") != nil }.count }
+    /// The frame rate each attached animation asks for (tests).
+    var animationFrameRates: [CAFrameRateRange] { bars.compactMap { $0.animation(forKey: "breathe")?.preferredFrameRateRange } }
 }
 
 // MARK: - Theme color

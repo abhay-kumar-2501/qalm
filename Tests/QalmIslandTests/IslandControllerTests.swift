@@ -137,7 +137,7 @@ import Testing
             Issue.record("expected wings, got \(surface.display.mode)")
             return
         }
-        #expect(wings.layout == .right && wings.leftEar == 0)
+        #expect(wings.layout == .symbol(onLeft: false) && wings.leftEar == 0)   // symmetric or symbol-only, never both on one side
         #expect(surface.display.visualState == .live)
         let rect = surface.display.geometry.rect(for: surface.display.mode)
         #expect(rect.minX == notch.minX)                          // clear of the menu title
@@ -199,7 +199,7 @@ import Testing
             Issue.record("expected wings on the left, got \(surface.display.mode)")
             return
         }
-        #expect(wings.layout == .left)
+        #expect(wings.layout == .symbol(onLeft: true))
         let rect = surface.display.geometry.rect(for: surface.display.mode)
         #expect(rect.maxX - notch.maxX <= 13)
         #expect(rect.height == notch.height)
@@ -222,7 +222,7 @@ import Testing
             Issue.record("expected wings, got \(surface.display.mode)")
             return
         }
-        #expect(narrow.layout == .right)
+        #expect(narrow.layout == .symbol(onLeft: false))
         #expect(notch.minX - surface.display.geometry.rect(for: surface.display.mode).minX <= 14)
         h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
         h.system.send(.appActivated)

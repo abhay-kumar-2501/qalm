@@ -174,14 +174,15 @@ import Testing
         #expect(IslandEntranceMotion.of(.charge, reduceMotion: true) == .still)
         #expect(IslandEntranceMotion.of(.unplug, reduceMotion: true) == .still)
         #expect(IslandEntranceMotion.of(.charge, reduceMotion: false).sweep)
-        #expect(IslandEntranceMotion.of(.charge, reduceMotion: false).fillFromEmpty)
+        #expect(IslandEntranceMotion.of(.charge, reduceMotion: false).boltIn)
+        #expect(IslandEntranceMotion.of(.charge, reduceMotion: false).countUp)
         #expect(IslandEntranceMotion.of(.unplug, reduceMotion: false).fadeBolt)
         #expect(IslandWaveformView.mode(nil, reduceMotion: true) == .ambient(animated: false))
         #expect(IslandWaveformView.mode(.needsPermission, reduceMotion: false) == .ambient(animated: true))
         #expect(IslandWaveformView.mode(.live, reduceMotion: true) == .live)
         // The wings growing out is a cross-fade too.
         #expect(IslandStage.animation(from: .closed, to: .below(ear: 0), reduceMotion: true)
-            == .easeInOut(duration: IslandConstants.crossFade))
+            == .easeInOut(duration: IslandMotion.crossFade))
     }
 
     // MARK: Full screen
@@ -347,7 +348,7 @@ import Testing
             Issue.record("expected wings")
             return
         }
-        #expect(wings.layout == .right)
+        #expect(wings.layout == .symbol(onLeft: false))
         #expect(wings.left == 0 && wings.leftEar == 0)
     }
 
@@ -377,6 +378,8 @@ import Testing
     @Test func theAmbientBarsAreLayerAnimations() {
         let view = IslandAmbientBarsView(frame: CGRect(x: 0, y: 0, width: IslandWaveformView.width,
                                                        height: IslandWaveformView.maxHeight))
+        view.isOnScreen = { _ in true }
+        view.lowPower = { false }
         view.configure(color: .systemGreen, animated: true)
         #expect(view.runningAnimations == IslandAmbientBars.rest.count)
         view.configure(color: .systemGreen, animated: false)
