@@ -4,9 +4,10 @@ import SwiftUI
 // The live transitions of the closed Island (round 2 H, "one shared animation language"): the
 // charger connect and disconnect transient, and the music face's waveform. The wings growing out
 // and back is the shape's own spring morph (`IslandStage.animation`); what is here plays inside
-// the wings. Every animation is a one-shot SwiftUI animation started when its view appears (no
-// timer, nothing left running when the view goes); the ambient waveform repeats only while the
-// music face is on screen. Reduce Motion: none of it plays, the content cross-fades.
+// the wings. The entrances are one-shot SwiftUI animations started when their view appears (no
+// timer, nothing left running when the view goes). The ambient waveform repeats while the music
+// face is on screen as Core Animation layer animations, which the render server runs: no work on
+// the main thread per frame. Reduce Motion: none of it plays, the content cross-fades.
 
 /// How the battery glyph enters with the plug transient.
 enum IslandBatteryEntrance: Sendable, Equatable {
@@ -127,36 +128,101 @@ struct IslandLiveBars: View {
     var body: some View {
         let levels = meter.levels
         let heights = IslandWaveformView.barHeights(level: Double(levels.displayLevel), peak: Double(levels.displayPeak))
+        // No per-tick animation: the levels are already smoothed, and an animation on every 30 Hz
+        // tick would only add frames to render.
         HStack(alignment: .center, spacing: IslandWaveformView.barGap) {
             ForEach(heights.indices, id: \.self) { i in
                 Capsule().fill(color).frame(width: IslandWaveformView.barWidth, height: heights[i])
             }
         }
-        .animation(smooth ? .linear(duration: 1 / AudioLevelMeter.publishHz) : nil, value: heights)
     }
 }
 
-/// The ambient bars: dimmer, a slow symmetric breathing with no relation to the sound.
-struct IslandAmbientBars: View {
+/// The ambient bars: dimmer, a slow symmetric breathing with no relation to the sound. Drawn as
+/// Core Animation layers whose repeating animation the render server runs, so a whole song costs
+/// the main thread nothing per frame.
+struct IslandAmbientBars: NSViewRepresentable {
     let color: Color
     let animated: Bool
-    @State private var phase = false
 
-    private static let rest: [CGFloat] = [0.45, 0.8, 0.65, 0.4]
+    /// Rest heights (fractions of the bar height), the breathing's low point and its timing.
+    nonisolated static let rest: [CGFloat] = [0.45, 0.8, 0.65, 0.4]
+    nonisolated static let low: CGFloat = 0.55
+    nonisolated static let period: Double = 0.9
+    nonisolated static let stagger: Double = 0.18
 
-    var body: some View {
-        HStack(alignment: .center, spacing: IslandWaveformView.barGap) {
-            ForEach(Self.rest.indices, id: \.self) { i in
-                Capsule()
-                    .fill(color.opacity(0.7))
-                    .frame(width: IslandWaveformView.barWidth, height: IslandWaveformView.maxHeight * Self.rest[i])
-                    .scaleEffect(y: animated && phase ? 0.55 : 1, anchor: .center)
-                    .animation(animated ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true).delay(Double(i) * 0.18)
-                               : nil, value: phase)
-            }
-        }
-        .onAppear { if animated { DispatchQueue.main.async { phase = true } } }
+    func makeNSView(context: Context) -> IslandAmbientBarsView { IslandAmbientBarsView() }
+
+    func updateNSView(_ view: IslandAmbientBarsView, context: Context) {
+        view.configure(color: NSColor(color).withAlphaComponent(0.7), animated: animated)
     }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: IslandAmbientBarsView, context: Context) -> CGSize? {
+        CGSize(width: IslandWaveformView.width, height: IslandWaveformView.maxHeight)
+    }
+}
+
+/// The layer-backed view behind `IslandAmbientBars`.
+final class IslandAmbientBarsView: NSView {
+    private var bars: [CALayer] = []
+    private var animated = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        for _ in IslandAmbientBars.rest {
+            let bar = CALayer()
+            bar.cornerRadius = IslandWaveformView.barWidth / 2
+            layer?.addSublayer(bar)
+            bars.append(bar)
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: IslandWaveformView.width, height: IslandWaveformView.maxHeight) }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (i, bar) in bars.enumerated() {
+            let height = IslandWaveformView.maxHeight * IslandAmbientBars.rest[i]
+            let x = CGFloat(i) * (IslandWaveformView.barWidth + IslandWaveformView.barGap)
+            bar.bounds = CGRect(x: 0, y: 0, width: IslandWaveformView.barWidth, height: height)
+            bar.position = CGPoint(x: x + IslandWaveformView.barWidth / 2, y: bounds.midY)
+        }
+        CATransaction.commit()
+    }
+
+    func configure(color: NSColor, animated: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bars.forEach { $0.backgroundColor = color.cgColor }
+        CATransaction.commit()
+        guard animated != self.animated else { return }
+        self.animated = animated
+        if animated {
+            let now = CACurrentMediaTime()
+            for (i, bar) in bars.enumerated() {
+                let breathe = CABasicAnimation(keyPath: "transform.scale.y")
+                breathe.fromValue = 1
+                breathe.toValue = IslandAmbientBars.low
+                breathe.duration = IslandAmbientBars.period
+                breathe.autoreverses = true
+                breathe.repeatCount = .infinity
+                breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                breathe.beginTime = now + Double(i) * IslandAmbientBars.stagger
+                breathe.isRemovedOnCompletion = false
+                bar.add(breathe, forKey: "breathe")
+            }
+        } else {
+            bars.forEach { $0.removeAnimation(forKey: "breathe") }
+        }
+    }
+
+    /// The breathing animations attached now (tests: none under Reduce Motion).
+    var runningAnimations: Int { bars.filter { $0.animation(forKey: "breathe") != nil }.count }
 }
 
 // MARK: - Theme color

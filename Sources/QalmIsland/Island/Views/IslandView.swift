@@ -52,9 +52,15 @@ struct IslandView: View {
 
     // MARK: Content
 
-    private var faceKey: String {
-        let content = display.content
-        if let primary = content.presentation.primary { return primary.id }
+    private var faceKey: String { Self.faceKey(display.content) }
+
+    /// The identity of the content drawn: a new key plays the entrance. The plug transient's key
+    /// carries its direction, so reversing within its 2.5 s plays the other entrance.
+    static func faceKey(_ content: IslandContentModel) -> String {
+        if let primary = content.presentation.primary {
+            guard primary.id == "power.plug" else { return primary.id }
+            return primary.id + (IslandPowerSource.isConnect(primary.activity) ? ".connect" : ".disconnect")
+        }
         if content.fallbackText != nil { return "readout" }
         return content.pinnedMetric == nil ? "idle" : "pinned"
     }

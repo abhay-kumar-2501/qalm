@@ -1,3 +1,5 @@
+import AppKit
+import ApplicationServices
 import Observation
 import QalmCore
 import SwiftUI
@@ -14,6 +16,9 @@ import SwiftUI
     private(set) var quietInFocus: Bool
     /// `island.liveMusicWaveform`, default off.
     private(set) var liveMusicWaveform: Bool
+    /// qalm may read other apps' menus (Accessibility), so wings never cover a menu title.
+    private(set) var accessibilityTrusted: Bool
+    @ObservationIgnored private let isTrusted: @MainActor () -> Bool
     private(set) var kinds: [ActivityKind: Bool] = [:]
     /// `system.focus` exists (open point 5); otherwise "Quiet in Focus" and the Focus switch are hidden.
     private(set) var focusAvailable: Bool
@@ -25,9 +30,12 @@ import SwiftUI
     @ObservationIgnored private let notifier: (any IslandNotifying)?
     @ObservationIgnored private var tokens: [ObservationToken] = []
 
-    init(context: AppContext, notifier: (any IslandNotifying)? = nil) {
+    init(context: AppContext, notifier: (any IslandNotifying)? = nil,
+         isTrusted: @escaping @MainActor () -> Bool = { AXIsProcessTrusted() }) {
         self.context = context
         self.notifier = notifier
+        self.isTrusted = isTrusted
+        accessibilityTrusted = isTrusted()
         let s = context.settings
         visible = s.get(.islandVisible)
         display = s.get(.islandDisplay)
@@ -86,6 +94,7 @@ import SwiftUI
 
     /// Reads whether notifications are allowed.
     func refreshNotifications() async {
+        accessibilityTrusted = isTrusted()
         guard let notifier else { return }
         notifications = await notifier.access()
     }
@@ -152,6 +161,20 @@ struct IslandMenuBarSettingsView: View {
                 }
 
                 Section {
+                    LabeledContent("Accessibility") {
+                        if model.accessibilityTrusted {
+                            Text("Allowed").foregroundStyle(.secondary)
+                        } else {
+                            Button("Open Settings") { NSWorkspace.shared.open(IslandAccessibility.settingsURL) }
+                        }
+                    }
+                } header: {
+                    Text("Menus")
+                } footer: {
+                    Text(IslandAccessibility.why)
+                }
+
+                Section {
                     Toggle("Live music waveform", isOn: binding(model.liveMusicWaveform, model.setLiveMusicWaveform))
                         .disabled(!model.isEnabled(.nowPlaying))
                 } footer: {
@@ -212,7 +235,7 @@ struct IslandMenuBarSettingsView: View {
     }
 
     /// The one-line why of the live waveform switch.
-    static let waveformFooter = "Moves with the music's real loudness. macOS asks for System Audio Recording once; qalm only measures the level on this Mac and never records. Off: a gentle ambient animation."
+    static let waveformFooter = "Moves with the music's real loudness. macOS asks for System Audio Recording once, and shows its recording indicator while live levels are on; qalm still only measures the level on this Mac and never records. Off: a gentle ambient animation."
 
     static func notificationsFooter(_ access: IslandNotificationAccess) -> String {
         let why = "Alerts and automations notify you when the Island can't be seen."

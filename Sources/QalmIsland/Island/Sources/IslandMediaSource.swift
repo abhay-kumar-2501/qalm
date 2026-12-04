@@ -12,7 +12,8 @@ import QalmCore
 ///   GPU process, shared by every WebKit app, reads "Web audio".
 /// - Only known players and browsers count: other apps (Electron apps, games, tools) often keep a
 ///   silent output running, which would read "Playing" forever.
-/// - A player counts once its output has run for `debounceSeconds` unbroken (alert sounds never
+/// - A player counts once its output has run for `debounceSeconds(for:)` unbroken: 0.3 s for a
+///   dedicated player (its sound is the music), 1.5 s for a browser (short page sounds never show;
 ///   show), and stays through gaps up to `graceSeconds` (a track change, a pause to seek); another
 ///   player taking over meanwhile shows at once. qalm itself and apps that also record (a call:
 ///   the microphone already shows) are left out.
@@ -21,7 +22,14 @@ import QalmCore
     nonisolated static let clients: MetricID = "audio.clients"
     nonisolated static let idPrefix = "media.nowPlaying"
     /// Output must run this long, unbroken, before the Island shows it.
-    nonisolated static let debounceSeconds: Double = 2
+    nonisolated static let playerDebounceSeconds: Double = 0.3
+    nonisolated static let browserDebounceSeconds: Double = 1.5
+
+    /// The wait before apps that just started playing show: a player's start is music at once, a
+    /// browser's may be a short page sound.
+    nonisolated static func debounceSeconds(for apps: Set<String>) -> Double {
+        apps.contains(where: players.contains) ? playerDebounceSeconds : browserDebounceSeconds
+    }
     /// The activity stays this long after the output stops (short gaps never flicker it).
     nonisolated static let graceSeconds: Double = 3
     /// WebKit's GPU process plays the sound of Safari and every other WebKit view.
@@ -161,14 +169,16 @@ import QalmCore
 
     private func arm(_ apps: Set<String>) {
         pendingSet = apps
-        pendingToken = env.scheduler?.schedule(after: Self.debounceSeconds) { [weak self] in self?.fire() }
+        pendingToken = env.scheduler?.schedule(after: Self.debounceSeconds(for: apps)) { [weak self] in self?.fire() }
     }
 
     private func fire() {
         pendingToken = nil
         let steady = pendingSet.intersection(current)
         pendingSet = []
-        guard let app = steady.sorted().first else {
+        // A dedicated player before a browser that happened to start with it.
+        guard let app = steady.sorted(by: { (Self.players.contains($0) ? 0 : 1, $0) < (Self.players.contains($1) ? 0 : 1, $1) })
+            .first else {
             // Whatever plays now started later: it gets its own full wait.
             if !current.isEmpty { arm(current) }
             return

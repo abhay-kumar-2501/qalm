@@ -163,17 +163,22 @@ import Testing
     }
 
     @Test func neverAsksAtLaunchOrWithoutConsent() {
-        // Launched with the switch already on and no verdict: no tap, so no system prompt.
+        // Switch off: music on a visible Island never taps, so never prompts.
+        meter.setIslandVisible(true)
+        meter.start(for: spotify)
+        #expect(backend.totalCalls == 0)
+        meter.stop()
+        // Relaunched with the switch already on and no verdict: nothing at launch; the switch is
+        // the consent, so the tap made when music next plays asks, with no extra button (item 10).
         settings.set(.islandLiveMusicWaveform, true)
         let ticker = self.ticker
         let launched = AudioLevelMeter(settings: settings, backend: backend, ticker: { ticker.make($0, $1) })
-        launched.setIslandVisible(true)
-        launched.start(for: spotify)
-        #expect(launched.state == .needsPermission)
         #expect(backend.starts == 0)
-        #expect(backend.processLookups == 0)
-        #expect(ticker.created == 0)
-        #expect(!launched.isAwaitingPermission)
+        launched.setIslandVisible(true)
+        #expect(backend.starts == 0)
+        launched.start(for: spotify)
+        #expect(backend.starts == 1)
+        #expect(launched.isAwaitingPermission)
         launched.stop()
     }
 
@@ -369,18 +374,26 @@ import Testing
         #expect(!meter.isAwaitingPermission)
     }
 
-    @Test func silenceAfterAskingMeansDenied() {
+    /// Review round 3: silence proves nothing, so it is only a soft "no live levels yet": nothing
+    /// is stored, and the next play tries again.
+    @Test func silenceAfterAskingIsSoftAndTheNextPlayTriesAgain() {
         settings.set(.islandLiveMusicWaveform, true)
         meter.setIslandVisible(true)
         meter.start(for: spotify)
-        meter.requestPermission()
         ticker.fire(Int(AudioLevelMeter.permissionVerdictSeconds * AudioLevelMeter.publishHz) - 1)
         #expect(meter.isTapping)
         ticker.fire()
         #expect(meter.state == .denied)
-        #expect(settings.get(.islandAudioCapturePermission) == .denied)
+        #expect(settings.get(.islandAudioCapturePermission) == .undetermined)   // nothing stored
         expectIdle()
         #expect(backend.observersActive == 1)
+        meter.setIslandVisible(false)                                   // hidden and shown: same play, no retry
+        meter.setIslandVisible(true)
+        #expect(backend.starts == 1)
+        meter.stop()                                                    // the next play
+        meter.start(for: spotify)
+        #expect(backend.starts == 2)
+        #expect(meter.isAwaitingPermission)
     }
 
     @Test func deniedNeverTapsUntilTheUserRetries() throws {
@@ -421,14 +434,21 @@ import Testing
         #expect(backend.starts == 2)                                   // switching on again is the ask
     }
 
-    @Test func grantedButSilentTapIsUnavailableNotDenied() {
+    /// Review round 3: a granted tap that hears silence (a pause) is not torn down for good: it
+    /// ticks at 2 Hz and live levels come back with the music.
+    @Test func grantedButSilentTapSlowsDownAndComesBackLive() throws {
         goLive()
         ticker.fire(Int(AudioLevelMeter.noSignalSeconds * AudioLevelMeter.publishHz))
         #expect(meter.state == .unavailable(.noSignal))
         #expect(settings.get(.islandAudioCapturePermission) == .granted)
-        expectIdle()
-        backend.send(.defaultOutputChanged)
-        #expect(backend.starts == 2)
+        #expect(meter.isTapping)
+        #expect(ticker.active == 1)
+        #expect(ticker.intervals.last == 1 / AudioLevelMeter.quietHz)
+        try #require(backend.live).feed(0.4)                            // the music is back
+        ticker.fire()
+        #expect(meter.state == .live)
+        #expect(ticker.intervals.last == 1 / AudioLevelMeter.publishHz)
+        #expect(backend.starts == 1)
     }
 
     @Test func heardSignalNeverGetsANoSignalVerdict() throws {

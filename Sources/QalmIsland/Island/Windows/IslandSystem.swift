@@ -42,6 +42,9 @@ struct IslandMenuEdge: Sendable, Equatable {
     /// Reads the frontmost app's menu bar off the main thread with a 150 ms timeout; nil without
     /// Accessibility or on failure.
     func readMenuEdge(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuEdge?) -> Void)
+    /// qalm may read other apps' menus (Accessibility): without it the Island cannot see where
+    /// an app's menus end, so a wing may cover a menu title.
+    var accessibilityTrusted: Bool { get }
     /// Starts the notification observers; the token removes them.
     func observe(_ handler: @escaping @MainActor (IslandSystemEvent) -> Void) -> ObservationToken
     /// Notification observers installed now (Diagnostics).
@@ -115,6 +118,8 @@ struct IslandMenuEdge: Sendable, Equatable {
               let number = valueRef as? NSNumber else { return nil }
         return number.boolValue
     }
+
+    var accessibilityTrusted: Bool { AXIsProcessTrusted() }
 
     func readMenuEdge(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuEdge?) -> Void) {
         guard AXIsProcessTrusted() else {

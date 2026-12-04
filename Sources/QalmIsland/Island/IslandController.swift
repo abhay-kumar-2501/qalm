@@ -98,7 +98,13 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// The next layout puts back what was showing without the morph or entrance (after unlock or
     /// wake an unchanged state never replays its animation).
     private var quietNextLayout = false
+    /// The face last planned; a new one re-reads the status items first (seen on device: qalm's own
+    /// readout item appeared after the last read, and a wing covered it).
+    private var plannedKey: String?
     #if QALM_ISLAND_DEMO
+    #if !DEBUG
+    #error("QALM_ISLAND_DEMO is for local debug builds only: it must never reach a release build.")
+    #endif
     private var demoToken: NSObjectProtocol?
     #endif
 
@@ -172,9 +178,25 @@ public struct IslandDiagnostics: Sendable, Equatable {
         rebuildDisplays()
         refreshOccupancy(readMenu: true)
         render()
+        offerAccessibilityOnce()
         #if QALM_ISLAND_DEMO
         installDemoHook()
         #endif
+    }
+
+    /// Without Accessibility the Island cannot read where an app's menus end. Once ever, a notice
+    /// says so and offers System Settings; after that only the Settings row remains.
+    private func offerAccessibilityOnce() {
+        let settings = context.settings
+        guard !deps.system.accessibilityTrusted, !settings.get(.islandAccessibilityHintShown) else { return }
+        settings.set(.islandAccessibilityHintShown, true)
+        context.notices.show(Notice(
+            id: IslandAccessibility.noticeID, title: "Keep the Island off your menus", message: IslandAccessibility.why,
+            symbol: "hand.raised",
+            actions: [Notice.Action(id: "island.accessibility.open", title: "Open Settings", role: .primary) {
+                          NSWorkspace.shared.open(IslandAccessibility.settingsURL)
+                      },
+                      Notice.Action(id: "island.accessibility.later", title: "Not now", role: .cancel)]))
     }
 
     func stop() {
@@ -189,6 +211,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         meter = nil
         content.meter = nil
         quietNextLayout = false
+        plannedKey = nil
         settingTokens.removeAll()
         activityToken = nil
         catalogToken = nil
@@ -392,6 +415,12 @@ public struct IslandDiagnostics: Sendable, Equatable {
         }
         let shownKey = presentation.primary?.id ?? "idle"
         widestValue = widestValue.filter { $0.key == shownKey }
+        if shownKey != plannedKey {
+            plannedKey = shownKey
+            // A status item may have appeared or widened since the last event (the readout's own
+            // item, an app's): one window-list read before the new face is planned.
+            if !isSuspended, presentation.primary != nil { refreshSpans() }
+        }
         refreshBattery(rerender: false)
         if displays.values.contains(where: { $0.pointer.isExpanded }) { refreshQuickActions() }
         for id in displayOrder { layout(id) }
@@ -475,7 +504,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
         // The frontmost app's menus run past the notch (macOS puts the overflow on its right):
         // a wing there would cover a menu title, so that side has no room.
         if menuTitlesPassNotch(geometry) { right = 0 }
-        return IslandPlanner.collapsedMode(wanted, leftSpan: span.left, rightSpan: right, idle: content.collapsedFaceIsIdle)
+        // The strip under the notch only for what must be seen now: an urgent item or a timer.
+        let primary = content.presentation.primary
+        let allowsBelow = primary.map { $0.rank.islandClass == .urgent || $0.activity.kind == .timer } ?? false
+        return IslandPlanner.collapsedMode(wanted, leftSpan: span.left, rightSpan: right, idle: content.collapsedFaceIsIdle,
+                                           allowsBelow: allowsBelow)
     }
 
     private func scheduleDeadline() {
@@ -578,6 +611,17 @@ public struct IslandDiagnostics: Sendable, Equatable {
         }
     }
 
+    /// The right spans from a fresh window list (status items only; no menu or full-screen read).
+    private func refreshSpans() {
+        let system = deps.system
+        let items = MenuBarOccupancy.statusItemRects(system.windowList(), primaryHeight: system.primaryScreenHeight)
+        for id in displayOrder {
+            guard let geometry = displays[id]?.model.geometry, let notch = geometry.notch else { continue }
+            let right = MenuBarOccupancy.rightSpan(notch: notch, band: geometry.band, statusItems: items)
+            spans[id] = (spans[id]?.left ?? leftSpan(for: geometry), right)
+        }
+    }
+
     /// Each display's menu bar state from one window list (the shared signal).
     private func updateMenuBarStates(windows: [IslandWindowInfo]) {
         let system = deps.system
@@ -663,7 +707,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
         occupancyRecheck = deps.scheduler.schedule(after: IslandConstants.spaceSettle) { [weak self] in
             guard let self, self.isRunning else { return }
             self.occupancyRecheck = nil
-            self.refreshOccupancy(readMenu: false)
+            // The menus too: an app that has just come forward may still be building its menu bar.
+            self.refreshOccupancy(readMenu: true)
             self.render()
         }
     }

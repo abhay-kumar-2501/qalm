@@ -286,8 +286,11 @@ enum IslandPlanner {
         max(0, (span ?? IslandConstants.unknownSpan) - IslandConstants.occupancyMargin)
     }
 
+    /// `allowsBelow`: the strip under the notch is for what must be seen now (an urgent item, a
+    /// timer); anything else with no room on either side stays the closed notch (it is in the
+    /// expanded Island), so a charging, music or keep-awake face never hangs over app content.
     static func collapsedMode(_ content: IslandWingContent, leftSpan: CGFloat?, rightSpan: CGFloat?,
-                              idle: Bool = false) -> IslandMode {
+                              idle: Bool = false, allowsBelow: Bool = true) -> IslandMode {
         let ear = IslandConstants.peekTopRadius
         let leftRoom = available(leftSpan)
         let rightRoom = available(rightSpan)
@@ -327,9 +330,10 @@ enum IslandPlanner {
                 right.append(IslandWings(left: 0, right: both, strip: strip, layout: .right, compact: compact))
                 left.append(IslandWings(left: both, right: 0, strip: strip, layout: .left, compact: compact))
             }
-            // Unknown left room (no Accessibility read): keep the left side to the ear when the
-            // right side can hold everything.
-            candidates = leftSpan == nil ? right + split + left : split + right + left
+            // A balanced split first, also while the left room is unknown (no Accessibility read):
+            // an unknown span counts as only a little room, so the split is taken there only when
+            // its left wing is that small, and the right side does not win by default.
+            candidates = split + right + left
         }
         if !idle {
             candidates.append(IslandWings(left: wing(content.left), right: 0, strip: strip, layout: .symbol(onLeft: true)))
@@ -338,7 +342,7 @@ enum IslandPlanner {
         for candidate in candidates {
             if let pick = ears(candidate) { return .wings(pick) }
         }
-        if idle { return .closed }
+        if idle || !allowsBelow { return .closed }
         return .below(ear: min(ear, leftRoom, rightRoom).rounded(.down))
     }
 }

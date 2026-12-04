@@ -571,13 +571,18 @@ import QalmCore
     }
 
     private func sync(announceStart: Bool, batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
-        let micOn = SensorValues.flag(value(Self.mic)) ?? false
+        // qalm itself recording (the live waveform's tap) is never "the microphone in use": with
+        // qalm the only client the flag is not news, and qalm is never listed.
+        let clients = SensorValues.inputClients(value(Self.clients))
+        let others = clients.filter { $0 != env.ownBundleID && IslandMediaSource.owningApp($0) != env.ownBundleID }
+        let onlyQalm = !clients.isEmpty && others.isEmpty
+        let micOn = (SensorValues.flag(value(Self.mic)) ?? false) && !onlyQalm
         let camOn = SensorValues.flag(value(Self.camera)) ?? false
         // A start counts only against a known earlier "off" (the first reading is the current state).
         let micStarted = announceStart && micOn && SensorValues.flag(previous[Self.mic]) == false && batch[Self.mic] != nil
         let camStarted = announceStart && camOn && SensorValues.flag(previous[Self.camera]) == false && batch[Self.camera] != nil
         if micOn {
-            let apps = SensorValues.inputClients(value(Self.clients)).map(env.appName)
+            let apps = others.map(env.appName)
             let rows: [(label: String, value: String)] = apps.isEmpty ? [] : [("Apps", apps.joined(separator: ", "))]
             var actions: [ActivityAction] = []
             if env.verbs.verb(Self.muteVerb) != nil {

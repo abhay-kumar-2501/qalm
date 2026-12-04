@@ -19,11 +19,13 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
 ///   visible Island with the switch on, so a sleeping or locked Mac can resume the tap.
 /// - While a tap runs, one 30 Hz main-actor tick copies the sink's levels into `levels`.
 /// - Permission: macOS has no public way to read the System Audio Recording state, so the meter
-///   never asks at launch and never guesses. Turning the switch on is the user's consent: with no
-///   verdict yet, the next tap (when music next shows) prompts. Otherwise, with no verdict it
-///   shows `.needsPermission` and creates no tap until `requestPermission()` (the Allow button);
-///   the first tap prompts. Real signal through the tap proves it granted; only exact silence for
-///   `permissionVerdictSeconds` after asking means denied (the face then offers Settings).
+///   never guesses. The switch being on is the user's consent: with no verdict yet, the tap made
+///   when music next shows prompts (never at launch itself, and never with the switch off). Real
+///   signal through the tap proves it granted (stored). Exact silence for
+///   `permissionVerdictSeconds` before any signal is only a soft "no live levels yet": nothing is
+///   stored, the face offers Settings and Try again, and the next play tries again.
+/// - Granted but silent for `noSignalSeconds` (a pause with the player's output running): the
+///   tap stays and the tick slows to `quietHz`; the first signal brings live levels back.
 @MainActor @Observable final class AudioLevelMeter {
     enum State: Equatable, Sendable {
         /// No music face, Island hidden, switch off, or the Mac asleep or locked.
@@ -32,7 +34,8 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
         /// Allow button that calls `requestPermission()`. While `isAwaitingPermission`, the tap
         /// exists and the system prompt may be up.
         case needsPermission
-        /// Asked, and the tap heard only silence: show "Allow in System Settings" and a retry.
+        /// Asked, and the tap heard only silence (likely not allowed; nothing is stored): show
+        /// "Allow in System Settings" and a retry. The next play tries again.
         case denied
         /// Levels are flowing.
         case live
@@ -45,8 +48,10 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
     /// After `requestPermission()`, this long without any signal means the permission was denied
     /// (the system prompt may stay up a while, so it is generous).
     nonisolated static let permissionVerdictSeconds: Double = 60
-    /// With permission granted before, this long without any signal tears the tap down.
+    /// With permission granted before, this long without any signal slows the tick to `quietHz`.
     nonisolated static let noSignalSeconds: Double = 30
+    /// The tick while a granted tap hears silence: enough to notice the music coming back.
+    nonisolated static let quietHz: Double = 2
     /// System Settings > Privacy & Security > Screen & System Audio Recording.
     nonisolated static let privacySettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture")!
 
@@ -64,8 +69,8 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
         set { settings.set(.islandLiveMusicWaveform, newValue) }
     }
 
-    /// True while a tap made by `requestPermission()` waits for its first signal.
-    var isAwaitingPermission: Bool { state == .needsPermission && permissionRequested && isTapping }
+    /// True while a tap made without a verdict yet waits for its first signal (the system prompt may be up).
+    var isAwaitingPermission: Bool { state == .needsPermission && isTapping }
 
     private var enabled: Bool
 
@@ -81,6 +86,10 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
     @ObservationIgnored private var suspensions: Set<Suspension> = []
     @ObservationIgnored private var failure: AudioTapUnavailableReason?
     @ObservationIgnored private var permissionRequested = false
+    /// The last tap made without a verdict heard only silence: no tap until the next play or Try again.
+    @ObservationIgnored private var softDenied = false
+    /// The tick runs at `quietHz` (granted, silent).
+    @ObservationIgnored private var quiet = false
 
     private enum Suspension: Hashable { case sleep, screensAsleep, locked }
 
@@ -94,6 +103,9 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
         self.backend = backend
         self.ticker = ticker
         self.enabled = settings.get(.islandLiveMusicWaveform)
+        // Relaunched with the switch on and no verdict yet: the switch is the consent, so the tap
+        // made when music next plays asks (nothing happens before that).
+        permissionRequested = enabled && settings.get(.islandAudioCapturePermission) == .undetermined
         settingToken = settings.observe(.islandLiveMusicWaveform) { [weak self] on in self?.switchChanged(on) }
     }
 
@@ -111,6 +123,7 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
         guard target != self.target else { return }
         teardown()
         failure = nil
+        softDenied = false                                   // a new play tries again
         self.target = target
         evaluate()
     }
@@ -134,6 +147,7 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
     func requestPermission() {
         guard state == .needsPermission || state == .denied, !isTapping else { return }
         permissionRequested = true
+        softDenied = false
         failure = nil
         evaluate()
     }
@@ -149,8 +163,9 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
     private func switchChanged(_ on: Bool) {
         guard on != enabled else { return }
         enabled = on
-        // On: the user's consent; asked lazily, when a tap is next needed (never at launch, and
-        // never again by itself after a denial: that takes "Try again").
+        softDenied = false
+        // On: the user's consent; asked lazily, when a tap is next needed (never again by itself
+        // after a stored denial from an earlier version: that takes "Try again").
         permissionRequested = on && settings.get(.islandAudioCapturePermission) == .undetermined
         evaluate()
     }
@@ -171,9 +186,11 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
             return
         }
         let permission = settings.get(.islandAudioCapturePermission)
-        if !permissionRequested, permission != .granted {
+        // With the switch on, no verdict yet means ask (the tap prompts); only a soft denial for
+        // this play, or a denial stored by an earlier version, waits for Try again.
+        if softDenied || (permission == .denied && !permissionRequested) {
             teardown()
-            setState(permission == .denied ? .denied : .needsPermission)
+            setState(.denied)
             return
         }
         guard session == nil else { return }
@@ -194,7 +211,7 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
         }
         tapped = Set(processes)
         silentTicks = 0
-        tickToken = ticker(1 / Self.publishHz) { [weak self] in self?.tick() }
+        startTicking(quiet: false)
         setState(permission == .granted ? .live : .needsPermission)
     }
 
@@ -235,26 +252,36 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
         let sink = session.sink
         let now = sink.levels
         if now != levels { levels = now }
-        if sink.hasHeardSignal {
-            if settings.get(.islandAudioCapturePermission) != .granted {
-                settings.set(.islandAudioCapturePermission, .granted)
-            }
+        let granted = settings.get(.islandAudioCapturePermission) == .granted
+        if granted ? sink.hasRecentSignal : sink.hasHeardSignal {
+            if !granted { settings.set(.islandAudioCapturePermission, .granted) }
             permissionRequested = false
+            silentTicks = 0
+            if quiet { startTicking(quiet: false) }
             setState(.live)
             return
         }
+        guard !quiet else { return }
         silentTicks += 1
-        let asked = settings.get(.islandAudioCapturePermission) != .granted
-        let limit = asked ? Self.permissionVerdictSeconds : Self.noSignalSeconds
+        let limit = granted ? Self.noSignalSeconds : Self.permissionVerdictSeconds
         guard Double(silentTicks) >= limit * Self.publishHz else { return }
-        teardown()
-        if asked {
-            settings.set(.islandAudioCapturePermission, .denied)
-            permissionRequested = false
-            setState(.denied)
+        if granted {
+            // A pause with the output running: keep the tap, tick slowly, come back on signal.
+            startTicking(quiet: true)
+            setState(.unavailable(.noSignal))
         } else {
-            fail(.noSignal)
+            // Likely not allowed, but silence proves nothing: store nothing, try on the next play.
+            teardown()
+            permissionRequested = false
+            softDenied = true
+            setState(.denied)
         }
+    }
+
+    private func startTicking(quiet: Bool) {
+        tickToken?.cancel()
+        self.quiet = quiet
+        tickToken = ticker(1 / (quiet ? Self.quietHz : Self.publishHz)) { [weak self] in self?.tick() }
     }
 
     private func fail(_ reason: AudioTapUnavailableReason) {
@@ -266,6 +293,7 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
     private func teardown() {
         tickToken?.cancel()
         tickToken = nil
+        quiet = false
         session?.stop()
         session = nil
         tapped = []

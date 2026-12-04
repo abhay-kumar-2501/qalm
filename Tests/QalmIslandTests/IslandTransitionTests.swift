@@ -300,4 +300,134 @@ import Testing
         #expect(zip(quiet, loud).allSatisfy { $0 < $1 })
         #expect(loud.allSatisfy { $0 <= IslandWaveformView.maxHeight })
     }
+
+    // MARK: Review round 3
+
+    /// 1: qalm's own tap is never "the microphone in use": with qalm the only input client the
+    /// flag is ignored and qalm is never listed (the probe also skips its aggregate device).
+    @Test func qalmsOwnTapNeverRaisesTheMicrophone() throws {
+        let hub = FakeSensorHub(catalog: islandDescriptors())
+        let log = ActivityLog()
+        let sources = IslandSystemSources(environment: .init(hub: hub, activities: log.center, verbs: VerbRegistry(),
+                                                             appName: { $0 }, scheduler: nil, ownBundleID: "dev.qalm.qalm"))
+        hub.publish("audio.input.inUse", .flag(false))
+        sources.update(enabled: [.privacy], needsFocusState: false)
+        hub.publish([MetricReading(id: "audio.input.inUse", value: .flag(true)),
+                     MetricReading(id: "audio.clients", value: .text("com.spotify.client (out) · dev.qalm.qalm (in)"))])
+        #expect(log.posts("privacy.mic").isEmpty)
+        #expect(log.posts("privacy.mic.started").isEmpty)
+        hub.publish("audio.clients", .text("dev.qalm.qalm (in) · us.zoom.xos (in, out)"))
+        let mic = try #require(log.posts("privacy.mic").last)
+        #expect(mic.subtitle == "us.zoom.xos")                     // qalm never listed
+        #expect(CoreAudioTapSession.aggregateUIDPrefix == "dev.qalm.levelmeter.")   // = AudioProbe.ownLevelMeterUIDPrefix
+        sources.stop()
+    }
+
+    /// 2a: with no room on either side, only an urgent item or a timer takes the strip under the
+    /// notch; charging, music and keep-awake stay the closed notch.
+    @Test func onlyUrgentItemsAndTimersHangUnderTheNotch() {
+        h.system.menuEdge = IslandMenuEdge(maxX: 640, cgY: 0)
+        h.system.addStatusItem(x: 830)
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.spotify)
+        #expect(surface.display.mode == .closed)
+        h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
+        if case .below = surface.display.mode {} else { Issue.record("a timer takes the strip, got \(surface.display.mode)") }
+        controller.stop()
+        let content = IslandWingContent(left: 18, right: 40, bar: false)
+        #expect(IslandPlanner.collapsedMode(content, leftSpan: 10, rightSpan: 10, allowsBelow: false) == .closed)
+    }
+
+    /// 2b(iii): an unknown left room no longer hands the right side the win before a balanced split.
+    @Test func anUnknownLeftRoomStillTriesTheBalancedSplitFirst() {
+        let content = IslandWingContent(left: 10, right: 30, bar: false)
+        guard case .wings(let wings) = IslandPlanner.collapsedMode(content, leftSpan: nil, rightSpan: 300) else {
+            Issue.record("expected wings")
+            return
+        }
+        #expect(wings.layout == .split)
+    }
+
+    /// 2b(i): the menu edge is read again when an activation settles (menus built late).
+    @Test func theMenuEdgeIsReadAgainWhenAnActivationSettles() {
+        let controller = h.makeController()
+        controller.start()
+        h.system.send(.appActivated)
+        let reads = h.system.menuReads
+        h.scheduler.advance(by: IslandConstants.spaceSettle)
+        #expect(h.system.menuReads == reads + 1)
+        controller.stop()
+    }
+
+    /// 2b(ii): without Accessibility, one notice, once ever.
+    @Test func theAccessibilityHintShowsOnceEver() {
+        h.system.accessibilityTrusted = false
+        let controller = h.makeController()
+        controller.start()
+        controller.stop()
+        controller.start()
+        #expect(h.base.notices.shown.filter { $0.id == IslandAccessibility.noticeID }.count == 1)
+        controller.stop()
+        let trusted = IslandHarness()
+        let other = trusted.makeController()
+        other.start()
+        #expect(trusted.base.notices.shown.isEmpty)
+        other.stop()
+    }
+
+    /// 5: the ambient bars run as Core Animation layer animations (none under Reduce Motion).
+    @Test func theAmbientBarsAreLayerAnimations() {
+        let view = IslandAmbientBarsView(frame: CGRect(x: 0, y: 0, width: IslandWaveformView.width,
+                                                       height: IslandWaveformView.maxHeight))
+        view.configure(color: .systemGreen, animated: true)
+        #expect(view.runningAnimations == IslandAmbientBars.rest.count)
+        view.configure(color: .systemGreen, animated: false)
+        #expect(view.runningAnimations == 0)
+    }
+
+    /// 6: the demo hook can never reach a shipped build: no build script, workflow or the
+    /// package defines its flag (and the source refuses it outside DEBUG).
+    @Test func noBuildEverDefinesTheDemoFlag() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let fm = FileManager.default
+        var files = [root.appendingPathComponent("Package.swift")]
+        for dir in ["scripts", ".github/workflows"] {
+            let url = root.appendingPathComponent(dir)
+            files += (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
+        }
+        #expect(files.count > 3)
+        let flag = "QALM_ISLAND" + "_DEMO"
+        for file in files {
+            let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            #expect(!text.contains(flag), "\(file.lastPathComponent) defines the demo flag")
+        }
+    }
+
+    /// 7: reversing the plug within its transient gives the face a new key, so the other entrance plays.
+    @Test func reversingThePlugPlaysTheOtherEntrance() {
+        func key(connect: Bool) -> String {
+            let content = IslandContentModel()
+            var arbiter = IslandArbiter()
+            arbiter.post(Activity(id: "power.plug", kind: .power, lifetime: .transient(seconds: IslandConstants.plugSeconds),
+                                  glyph: ActivityGlyph(symbol: connect ? "bolt.fill" : "battery.75percent"),
+                                  readout: .text("x"), title: "x"), now: t0)
+            content.presentation = arbiter.presentation()
+            return IslandView.faceKey(content)
+        }
+        #expect(key(connect: true) != key(connect: false))
+    }
+
+    /// Seen on device: qalm's own readout item appeared after the last window-list read and the
+    /// wing covered it. A new face re-reads the status items before it is planned.
+    @Test func aStatusItemThatAppearedSinceTheLastReadIsRespected() {
+        let controller = h.makeController()
+        controller.start()
+        h.system.addStatusItem(x: 900)                             // no event: the readout's item appears
+        h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
+        let rect = surface.display.geometry.rect(for: surface.display.mode)
+        #expect(rect.maxX <= 900 - IslandConstants.occupancyMargin + 0.5)
+        controller.stop()
+    }
 }

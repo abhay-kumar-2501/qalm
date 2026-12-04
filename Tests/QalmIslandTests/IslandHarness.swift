@@ -37,6 +37,7 @@ import QalmCore
     /// What Accessibility says about the frontmost app's focused window (nil: not granted).
     var focusedWindowFullScreen: Bool?
     var menuEdge: IslandMenuEdge?
+    var accessibilityTrusted = true
     private(set) var menuReads = 0
     private var handlers: [Int: @MainActor (IslandSystemEvent) -> Void] = [:]
     private var next = 0

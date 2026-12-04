@@ -140,11 +140,11 @@ import Testing
         let rect = surface.display.geometry.rect(for: surface.display.mode)
         #expect(rect.minX == notch.minX)                          // clear of the menu title
         #expect(rect.height == notch.height && rect.maxY == 956)  // along the bezel
-        // Both sides tight: the strip under the notch.
+        // Both sides tight: the plug transient stays the closed notch (round 3: the strip under
+        // the notch is only for urgent items and timers).
         h.system.addStatusItem(x: 830)
         h.system.send(.appsChanged)
-        #expect(surface.display.mode == .below(ear: 0))
-        #expect(surface.display.visualState == .peek)
+        #expect(surface.display.mode == .closed)
         controller.stop()
     }
 

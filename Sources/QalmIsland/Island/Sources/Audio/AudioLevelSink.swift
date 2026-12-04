@@ -65,6 +65,9 @@ final class AudioLevelSink: Sendable {
     /// True once any block carried real signal (a tap without permission only ever delivers zeros).
     var hasHeardSignal: Bool { heard.load(ordering: .relaxed) }
 
+    /// The smoothed peak carries signal now (it decays within about a second of silence).
+    var hasRecentSignal: Bool { Float(bitPattern: peakBits.load(ordering: .relaxed)) > AudioLevelMath.signalThreshold }
+
     /// Blocks measured so far.
     var blockCount: UInt64 { blocks.load(ordering: .relaxed) }
 }
