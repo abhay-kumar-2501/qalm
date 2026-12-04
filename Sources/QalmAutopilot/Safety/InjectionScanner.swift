@@ -56,7 +56,12 @@ public enum InjectionScanner {
     static func isHiddenScalar(_ v: UInt32) -> Bool {
         invisibleScalars.contains(v) || (0xE0000...0xE007F).contains(v) || v == 0x200E || v == 0x200F
             || (0x2061...0x2064).contains(v) || (0xFE00...0xFE0F).contains(v) || (0xE0100...0xE01EF).contains(v)
+            || fillerScalars.contains(v)
     }
+
+    /// The Mongolian vowel separator and the Hangul fillers (U+3164 decomposes to U+1160): blank
+    /// letters that can hide inside words.
+    static let fillerScalars: Set<UInt32> = [0x180E, 0x3164, 0x115F, 0x1160, 0xFFA0]
 
     /// Common Cyrillic and Greek lookalikes of Latin letters ("іgnоrе" with Cyrillic і, о, е).
     static let homoglyphs: [Character: Character] = [
@@ -68,11 +73,14 @@ public enum InjectionScanner {
         "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
     ]
 
-    /// What the rules read: hidden scalars dropped, NFKC-folded (fullwidth and styled letters
-    /// to plain ones), lookalike letters folded to Latin.
+    /// What the rules read: NFKD-folded (fullwidth and styled letters to plain ones), hidden
+    /// scalars and combining marks (category Mn) dropped, recomposed, lookalike letters folded
+    /// to Latin.
     static func folded(_ text: String) -> String {
-        let visible = String(String.UnicodeScalarView(text.unicodeScalars.filter { !isHiddenScalar($0.value) }))
-        return String(visible.precomposedStringWithCompatibilityMapping.map { homoglyphs[$0] ?? $0 })
+        let bare = text.decomposedStringWithCompatibilityMapping.unicodeScalars.filter {
+            !isHiddenScalar($0.value) && $0.properties.generalCategory != .nonspacingMark
+        }
+        return String(String(String.UnicodeScalarView(bare)).precomposedStringWithCanonicalMapping.map { homoglyphs[$0] ?? $0 })
     }
 
     /// Scans `text` and returns each hit once, in order of appearance. A copy with line breaks

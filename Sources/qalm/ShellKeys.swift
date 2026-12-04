@@ -17,10 +17,10 @@ extension FeatureID {
         case .windows: "Windows"
         case .clipboard: "Clipboard History"
         case .island: "Island & Menu Bar"
-        case .telemetry: "Telemetry"
+        case .telemetry: "Mac Stats"
         case .scale: "Trackpad Scale"
-        case .capture: "Capture"
-        case .control: "Control"
+        case .capture: "Snippets & Screen Text"
+        case .control: "System Commands"
         case .time: "Timers"
         case .autopilot: "Autopilot"
         case .automations: "Automations"
@@ -41,7 +41,7 @@ extension FeatureID {
         case .control: "slider.horizontal.3"
         case .time: "timer"
         case .autopilot: "airplane"
-        case .automations: "bolt.horizontal"
+        case .automations: "arrow.triangle.branch"
         case .sensors: "sensor"
         }
     }

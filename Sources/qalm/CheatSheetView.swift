@@ -228,18 +228,12 @@ struct CheatSheetPanelView: View {
         NativePanel(title: "Shortcuts",
                     footer: PanelFooter(context: "\(sheet.bound.count) keys · \(sheet.unbound.count) in the command bar"
                                             + (sheet.conflictCount > 0 ? " · \(sheet.conflictCount) in conflict" : ""),
-                                        keyHints: [KeyHint(keys: ["⎋"], action: "Close")])) {
+                                        keyHints: [KeyHint(keys: ["⎋"], action: "Close")]),
+                    onClose: close) {
             ScrollView {
                 CheatSheetView(model: model)
                     .padding(16)
             }
-        }
-        .background {
-            // Esc closes even when no control has focus.
-            Button("Close", action: close)
-                .keyboardShortcut(.cancelAction)
-                .opacity(0)
-                .accessibilityHidden(true)
         }
     }
 }
@@ -267,10 +261,10 @@ struct CheatSheetPanelView: View {
             panel.makeKeyAndOrderFront(nil)
             return
         }
-        let panel = self.panel ?? FloatingPanel(size: Self.size)
+        let panel = self.panel ?? FloatingPanel(size: Self.size, title: "Shortcuts")
         panel.onClose = { [weak panel] in panel?.setContent(nil as EmptyView?) }
         let model = CheatSheetModel(hotkeys: context.hotkeys)
-        panel.setContent(CheatSheetPanelView(model: model, close: { [weak panel] in panel?.close() }))
+        panel.setContent(CheatSheetPanelView(model: model, close: { [weak panel] in panel?.dismiss() }))
         self.panel = panel
         panel.show(.centeredOnMouseScreen)
     }

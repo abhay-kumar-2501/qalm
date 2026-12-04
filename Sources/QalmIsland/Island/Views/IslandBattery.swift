@@ -15,6 +15,8 @@ struct IslandBatteryState: Sendable, Equatable {
     var critical = false
     /// Seconds to full while charging, remaining on battery.
     var timeRemaining: TimeInterval?
+    /// macOS is still estimating the time (shown as "Estimating…", never an older value).
+    var timeEstimating = false
     var adapterWatts: Double?
     var systemWatts: Double?
     var cycles: Int?
@@ -57,18 +59,21 @@ struct IslandBatteryState: Sendable, Equatable {
     /// "82%".
     var percentText: String? { percent.map { "\(Int($0.rounded()))%" } }
 
-    /// "1:20" (hours and minutes) to full or remaining, when known.
+    /// "26 min", "1 h 20 min" to full or remaining when known; "Estimating…" while macOS estimates.
     var timeText: String? {
         // On AC but not charging (held or full) there is no time to show.
-        guard charging || !onAC, let seconds = timeRemaining, seconds.isFinite, seconds > 0 else { return nil }
-        let minutes = Int((seconds / 60).rounded())
-        return "\(minutes / 60):" + String(format: "%02d", minutes % 60)
+        guard charging || !onAC else { return nil }
+        if let seconds = timeRemaining, seconds.isFinite, seconds > 0 { return HUDFormat.durationText(seconds: seconds) }
+        return timeEstimating ? HUDFormat.estimatingText : nil
     }
 
-    /// "Charging", "On AC power", "On battery", with Low Power Mode.
+    /// "Charging · 26 min to full", "On AC power", "On battery · 3 h 5 min left", with Low Power Mode.
     var stateText: String {
         var text = charging ? "Charging" : onAC ? (fillFraction >= 1 ? "Charged" : "On AC power") : "On battery"
-        if let time = timeText { text += charging ? " · \(time) to full" : onAC ? "" : " · \(time) left" }
+        if let time = timeText {
+            if time == HUDFormat.estimatingText { text += " · \(time)" }
+            else { text += charging ? " · \(time) to full" : onAC ? "" : " · \(time) left" }
+        }
         if lowPowerMode { text += " · Low Power Mode" }
         return text
     }

@@ -110,19 +110,22 @@ struct IslandWingsContent: View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Color.clear.frame(width: ear)
+                // As a live activity reads: the glyph hugs the outer edge of the left wing and the
+                // value the outer edge of the right one, the notch between them.
                 IslandSymbolView(face: face)
                     .matchedGeometryEffect(id: "glyph", in: glyphs)
-                    .frame(width: wing)
+                    .padding(.horizontal, IslandConstants.wingPadding)
+                    .frame(width: wing, alignment: .leading)
                 Color.clear.frame(width: notch.width)
                 HStack(spacing: IslandText.detailGap) {
-                    VStack(spacing: -1) {
+                    VStack(alignment: .trailing, spacing: -1) {
                         IslandValueView(value: face.value)
                         if let detail = face.detail { IslandDetailText(text: detail) }
                     }
                     ForEach(badges) { badge in IslandBadgeDot(tone: IslandFace(badge.activity).tone) }
                 }
                 .padding(.horizontal, IslandConstants.wingPadding)
-                .frame(width: wing)
+                .frame(width: wing, alignment: .trailing)
                 Color.clear.frame(width: ear)
             }
             .frame(height: notch.height)
@@ -208,7 +211,7 @@ struct IslandExpandedContent: View {
         VStack(alignment: .leading, spacing: C.expandedGap) {
             Color.clear.frame(height: max(0, topInset - C.expandedGap))
             header
-                .frame(height: C.expandedHeaderHeight + (face?.subtitle == nil ? 0 : C.expandedSubtitleHeight))
+                .frame(minHeight: C.expandedHeaderHeight + (face?.subtitle == nil ? 0 : C.expandedSubtitleHeight))
             if let extra = face?.extraLine {
                 Text(extra)
                     .font(.system(size: C.minimumFontSize).monospacedDigit())
@@ -253,14 +256,26 @@ struct IslandExpandedContent: View {
                     .foregroundStyle(IslandStyle.primary)
                     .lineLimit(1)
                 if let subtitle = face.subtitle {
-                    Text(subtitle)
-                        .font(.system(size: C.minimumFontSize))
-                        .foregroundStyle(IslandStyle.secondary)
-                        .lineLimit(1)
+                    if face.isNotice {
+                        // A notice's message: secondary text that wraps, never truncated to one line.
+                        Text(subtitle)
+                            .font(.system(size: C.messageFontSize))
+                            .foregroundStyle(IslandStyle.secondary)
+                            .lineLimit(C.maxMessageLines)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.leading)
+                    } else {
+                        Text(subtitle)
+                            .font(.system(size: C.minimumFontSize))
+                            .foregroundStyle(IslandStyle.secondary)
+                            .lineLimit(1)
+                    }
                 }
             }
-            Spacer(minLength: 8)
-            if self.face == nil {
+            Spacer(minLength: face.isNotice ? 0 : 8)
+            if face.isNotice {
+                EmptyView()                                      // the value slot stays empty for notices
+            } else if self.face == nil {
                 Text(Date(), style: .time).font(IslandStyle.valueFont(18)).foregroundStyle(IslandStyle.primary)
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: IslandText.detailGap) {

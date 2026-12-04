@@ -59,6 +59,11 @@ struct LayoutWindow: Codable, Equatable, Sendable {
     var order: Int
     var display: DisplayRole
     var frame: LayoutFrame
+    /// Identify the window when the app has several: the title, and the window number (valid
+    /// until the window closes). `order` is only the last resort: the app's own window order
+    /// changes whenever a window is raised.
+    var title: String? = nil
+    var windowNumber: Int? = nil
 }
 
 struct WindowLayout: Codable, Equatable, Sendable {
@@ -140,6 +145,68 @@ struct LayoutWindowInfo: Equatable, Sendable {
     var frame: CGRect?
     var isOnScreen: Bool
     var isMinimized: Bool
+    var title: String = ""
+    var windowNumber: Int? = nil
+}
+
+/// Which live window each saved layout entry means. Pure.
+enum LayoutMatcher {
+    /// For every entry, the index in `live` of its window (nil when the app has none), no window
+    /// used twice. All entries are matched in a pass before the next, looser pass starts, so a
+    /// sure match is never taken by an earlier entry's guess:
+    /// 1. the same window number and the same title (an empty title on either side counts as the
+    ///    same: numbers reset after a reboot, so a number alone is not trusted);
+    /// 2. the same title (the nearest to the entry's saved frame among equals);
+    /// 3. the same position among the app's windows, a last resort.
+    static func assign(_ entries: [LayoutWindow], savedFrame: (LayoutWindow) -> CGRect?,
+                       in live: [LayoutWindowInfo]) -> [Int?] {
+        var result = [Int?](repeating: nil, count: entries.count)
+        var claimed = Set<Int>()
+        func free(_ entry: LayoutWindow) -> [Int] {
+            live.indices.filter { live[$0].bundleID == entry.bundleID && !claimed.contains($0) }
+        }
+        func take(_ index: Int, for entryIndex: Int) {
+            result[entryIndex] = index
+            claimed.insert(index)
+        }
+        func titlesAgree(_ entry: LayoutWindow, _ window: LayoutWindowInfo) -> Bool {
+            let saved = entry.title ?? ""
+            return saved.isEmpty || window.title.isEmpty || saved == window.title
+        }
+        for (i, entry) in entries.enumerated() {
+            guard let number = entry.windowNumber else { continue }
+            if let hit = free(entry).first(where: { live[$0].windowNumber == number && titlesAgree(entry, live[$0]) }) {
+                take(hit, for: i)
+            }
+        }
+        for (i, entry) in entries.enumerated() where result[i] == nil {
+            guard let title = entry.title, !title.isEmpty else { continue }
+            let same = free(entry).filter { live[$0].title == title }
+            guard !same.isEmpty else { continue }
+            if same.count == 1 || savedFrame(entry) == nil {
+                take(same[0], for: i)
+            } else if let saved = savedFrame(entry),
+                      let best = same.min(by: { distance(live[$0].frame, saved) < distance(live[$1].frame, saved) }) {
+                take(best, for: i)
+            }
+        }
+        for (i, entry) in entries.enumerated() where result[i] == nil {
+            if let hit = free(entry).first(where: { live[$0].order == entry.order }) { take(hit, for: i) }
+        }
+        return result
+    }
+
+    /// Where the entry's frame lands on the display it names (for comparing against live frames).
+    static func screenIndexFrame(_ entry: LayoutWindow, roles: [DisplayRole], screens: [AXScreen]) -> CGRect? {
+        guard let index = LayoutMath.screenIndex(for: entry.display, roles: roles), screens.indices.contains(index)
+        else { return nil }
+        return LayoutMath.frame(entry.frame, in: screens[index].visibleFrame)
+    }
+
+    private static func distance(_ a: CGRect?, _ b: CGRect) -> CGFloat {
+        guard let a else { return .infinity }
+        return abs(a.minX - b.minX) + abs(a.minY - b.minY) + abs(a.width - b.width) + abs(a.height - b.height)
+    }
 }
 
 @MainActor protocol LayoutWindowEnumerating: AnyObject {
@@ -153,12 +220,17 @@ enum LayoutCapture {
     static func capture(name: String, windows: [LayoutWindowInfo], screens: [AXScreen], now: Date = Date()) -> WindowLayout {
         let roles = LayoutMath.roles(for: screens)
         var entries: [LayoutWindow] = []
+        let counts = Dictionary(grouping: windows.filter { $0.isOnScreen && !$0.isMinimized }, by: \.bundleID).mapValues(\.count)
         for window in windows where window.isOnScreen && !window.isMinimized {
             guard let frame = window.frame, let index = ScreenGeometry.screenIndex(for: frame, in: screens) else {
                 continue
             }
             entries.append(LayoutWindow(bundleID: window.bundleID, order: window.order, display: roles[index],
-                                        frame: LayoutMath.fractions(of: frame, in: screens[index].visibleFrame)))
+                                        frame: LayoutMath.fractions(of: frame, in: screens[index].visibleFrame),
+                                        // A title can be private (a document name): it is saved only where it is needed, to tell
+                                        // an app's several windows apart.
+                                        title: (counts[window.bundleID] ?? 0) > 1 && !window.title.isEmpty ? window.title : nil,
+                                        windowNumber: window.windowNumber))
         }
         return WindowLayout(name: name, signature: LayoutMath.signature(screens), windows: entries, savedAt: now)
     }
@@ -196,23 +268,30 @@ struct LayoutApplyResult: Equatable, Sendable {
     @discardableResult
     func apply(_ layout: WindowLayout) -> LayoutApplyResult { applyRecordingMoves(layout).result }
 
-    /// `apply`, plus every moved window's frame before and after (one snap ghost each).
-    func applyRecordingMoves(_ layout: WindowLayout) -> (result: LayoutApplyResult, moves: [WindowMove]) {
+    /// `apply`, plus every moved window's frame before and after (one snap ghost each) and the
+    /// windows themselves with the frame each had, so a caller can put every one of them back.
+    func applyRecordingMoves(_ layout: WindowLayout)
+        -> (result: LayoutApplyResult, moves: [WindowMove], windows: [(window: any SnappableWindow, from: CGRect)]) {
         var moves: [WindowMove] = []
+        var touched: [(window: any SnappableWindow, from: CGRect)] = []
         var result = LayoutApplyResult()
         let axScreens = currentScreens()
         let roles = LayoutMath.roles(for: axScreens)
         result.arrangementChanged = LayoutMath.signature(axScreens) != layout.signature
         let live = enumerator.enumerateForLayout()
-        for entry in layout.windows {
+        let infos = live.map(\.info)
+        let assigned = LayoutMatcher.assign(layout.windows, savedFrame: { e in
+            LayoutMatcher.screenIndexFrame(e, roles: roles, screens: axScreens)
+        }, in: infos)
+        for (entryIndex, entry) in layout.windows.enumerated() {
             guard let screenIndex = LayoutMath.screenIndex(for: entry.display, roles: roles),
-                  let match = live.first(where: { $0.info.bundleID == entry.bundleID && $0.info.order == entry.order }),
-                  let current = match.window.frame()
+                  let matched = assigned[entryIndex],
+                  let current = live[matched].window.frame()
             else {
                 result.skipped += 1
                 continue
             }
-            let window = match.window
+            let window = live[matched].window
             let visible = axScreens[screenIndex].visibleFrame
             let target = LayoutMath.frame(entry.frame, in: visible)
             let resize = window.canSetSize && target.size != current.size
@@ -223,11 +302,14 @@ struct LayoutApplyResult: Equatable, Sendable {
             }
             if let placed = WindowSnapper.place(window, target: target, visible: visible, resize: resize) {
                 result.moved += 1
-                if !SnapGeometry.matches(placed, current) { moves.append(WindowMove(from: current, to: placed)) }
+                if !SnapGeometry.matches(placed, current) {
+                    moves.append(WindowMove(from: current, to: placed))
+                    touched.append((window, current))
+                }
             } else {
                 result.skipped += 1
             }
         }
-        return (result, moves)
+        return (result, moves, touched)
     }
 }

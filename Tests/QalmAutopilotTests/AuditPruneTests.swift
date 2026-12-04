@@ -23,7 +23,7 @@ func age(_ folder: URL, to date: Date) throws {
     private func make() -> (TempDir, URL, AuditStore) {
         let dir = tempDir
         let root = dir.folder("tasks")
-        return (dir, root, AuditStore(root: root, trash: fakeTrash(dir)))
+        return (dir, root, AuditStore(root: root, remove: fakeTrash(dir)))
     }
 
     private func task(_ store: AuditStore, _ root: URL, daysAgo: Double, bytes: Int = 0, from now: Date) throws -> String {
@@ -84,7 +84,7 @@ func age(_ folder: URL, to date: Date) throws {
 
         // The same when the Trash refuses the oldest one.
         struct Refused: Error {}
-        let refusing = AuditStore(root: root, trash: { _ in throw Refused() })
+        let refusing = AuditStore(root: root, remove: { _ in throw Refused() })
         #expect(refusing.prune(now: now, retention: limit).isEmpty)
         #expect(Set(store.taskDirectories().map(\.lastPathComponent)) == [live, middle, newest])
     }
@@ -122,7 +122,7 @@ func age(_ folder: URL, to date: Date) throws {
     @Test func startMarksInterruptedAndPrunesWithTheSettingsRetention() async throws {
         let h = Harness(model: TestModel([]))
         let root = h.dir.url.appendingPathComponent("tasks")
-        let store = AuditStore(root: root, trash: { _ in })
+        let store = AuditStore(root: root, remove: { _ in })
         let old = TaskID(), unfinished = TaskID()
         store.log(for: old).write("finished", ["outcome": "succeeded"])
         store.log(for: unfinished).write("instruction", ["instruction": "x"])
@@ -137,7 +137,7 @@ func age(_ folder: URL, to date: Date) throws {
         let trash = FakeTool("files_trash", effect: .destructive)
         let h = Harness(model: TestModel([Turns.plan(effects: [.destructive]), Turns.call("files_trash"), Turns.finish()]), tools: [trash])
         let root = h.dir.url.appendingPathComponent("tasks")
-        let store = AuditStore(root: root, trash: { _ in })
+        let store = AuditStore(root: root, remove: { _ in })
         let longAgo = Date().addingTimeInterval(-40 * 24 * 3600)
         let old = TaskID()
         store.log(for: old).write("finished", ["outcome": "succeeded"])

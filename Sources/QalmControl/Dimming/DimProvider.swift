@@ -9,6 +9,8 @@ import QalmCore
     private let controller: DimmingController
     private let isEnabled: @MainActor () -> Bool
     private let aspect: @MainActor (UInt32) -> CGFloat
+    /// Shows a refused command's message in plain words (the feature's notice path).
+    private let report: @MainActor (String) -> Void
 
     static let keywords = ["dim screen", "dim", "darker screen", "software dimming"]
     /// Slider detents of the row (spec 3.9): off and the 0.15 gamma floor.
@@ -16,7 +18,9 @@ import QalmCore
     static let caption = "Lowers contrast; saves no power."
 
     init(controller: DimmingController, isEnabled: @escaping @MainActor () -> Bool = { true },
-         aspect: @escaping @MainActor (UInt32) -> CGFloat = DimProvider.screenAspect) {
+         aspect: @escaping @MainActor (UInt32) -> CGFloat = DimProvider.screenAspect,
+         report: @escaping @MainActor (String) -> Void = { _ in }) {
+        self.report = report
         self.controller = controller
         self.isEnabled = isEnabled
         self.aspect = aspect
@@ -40,11 +44,12 @@ import QalmCore
 
     private func row(_ action: DimAction, displaySpec: String?, score: Double) -> CommandItem? {
         let controller = controller
+        let report = report
         if action == .off && displaySpec == nil {
             return CommandItem(id: "\(id):off", title: "Dim off",
                                subtitle: controller.isDimmed ? "Restore every display" : "Nothing is dimmed",
                                icon: .symbol("sun.max"), score: score,
-                               action: { _ in controller.off(); return .dismiss })
+                               action: { _ in Self.surface(controller.off(), report); return .dismiss })
         }
         guard let display = controller.resolve(displaySpec) else { return nil }
         let current = controller.level(of: display.id)
@@ -58,12 +63,12 @@ import QalmCore
                                action: { _ in .replaceQuery("dim ") },
                                accessory: .level(Double(current) / 100),
                                preview: screensPreview(),
-                               control: Self.slider(level: current, display: display, controller: controller))
+                               control: Self.slider(level: current, display: display, controller: controller, report: report))
         case .set(let percent):
             return CommandItem(id: "\(id):set", title: "Dim \(display.name) by \(percent)%",
                                subtitle: "\(now.capitalizedFirst). \(note)",
                                icon: .symbol("sun.min"), score: score,
-                               action: { _ in _ = controller.set(percent, on: display); return .dismiss })
+                               action: { _ in Self.surface(controller.set(percent, on: display), report); return .dismiss })
         case .darker, .brighter:
             let darker = action == .darker
             let next = DimmingFeature.stepped(current, darker: darker)
@@ -71,11 +76,11 @@ import QalmCore
                                title: next == 0 ? "Undim \(display.name)" : "Dim \(display.name) by \(next)%",
                                subtitle: now.capitalizedFirst,
                                icon: .symbol(darker ? "sun.min" : "sun.max"), score: score,
-                               action: { _ in _ = controller.step(darker: darker, on: display); return .keepOpen })
+                               action: { _ in Self.surface(controller.step(darker: darker, on: display), report); return .keepOpen })
         case .off:
             return CommandItem(id: "\(id):off.display", title: "Undim \(display.name)", subtitle: now.capitalizedFirst,
                                icon: .symbol("sun.max"), score: score,
-                               action: { _ in controller.off(display); return .dismiss })
+                               action: { _ in Self.surface(controller.off(display), report); return .dismiss })
         }
     }
 
@@ -87,6 +92,11 @@ import QalmCore
         return .screens(specs, caption: lines + [Self.caption])
     }
 
+    /// A refused write is never silent: its message goes to `report`.
+    static func surface(_ outcome: DimmingController.Outcome, _ report: @MainActor (String) -> Void) {
+        if case .failed(let message) = outcome { report(message) }
+    }
+
     // MARK: Shared with the panel
 
     /// "Off" at 0, else "40%".
@@ -95,10 +105,11 @@ import QalmCore
         return p == 0 ? "Off" : "\(p)%"
     }
 
-    static func slider(level: Int, display: DimDisplay, controller: DimmingController) -> CommandInlineControl {
+    static func slider(level: Int, display: DimDisplay, controller: DimmingController,
+                       report: @escaping @MainActor (String) -> Void = { _ in }) -> CommandInlineControl {
         .slider(value: Double(level), range: 0...100, step: Double(DimmingFeature.step), detents: detents,
                 format: { levelLabel($0) },
-                set: { _ = controller.set(Int($0.rounded()), on: display) })
+                set: { surface(controller.set(Int($0.rounded()), on: display), report) })
     }
 
     static func miniScreen(_ display: DimDisplay, level: Int, aspect: CGFloat) -> MiniScreenSpec {

@@ -96,9 +96,14 @@ run_checks() {
   check "CGEvent posting outside QalmCore/System/KeystrokePoster.swift" \
     '\.post\(tap:|CGEventPost|\.postToPid|CGEventPostToPid' \
     outside Sources/QalmCore/System/KeystrokePoster.swift
+  # M2: expired audit-log task folders are really deleted. The one allowed removeItem( is in
+  # Audit/TaskFolderRemoval.swift, which only takes a task-named folder directly inside the tasks
+  # root (symlinks unlinked, never followed). Only that exact file is excluded.
+  EXCL="Sources/QalmAutopilot/Audit/TaskFolderRemoval.swift"
   check "removeItem( in an Autopilot target (Trash only)" \
     'removeItem\(' \
     inside Sources/QalmAutopilot Sources/QalmAutopilotTools Sources/QalmAutopilotUI
+  EXCL=""
   check "context.force.start outside Sources/QalmScale" \
     'context\.force\.start|\.force\.start\(' outside Sources/QalmScale
 
@@ -131,6 +136,9 @@ run_checks() {
   check "I7 login or launch item outside the existing login-item code" \
     'SMAppService|LaunchAgents|LaunchDaemons|launchctl' anywhere
   EXCL=""; EXRE=""
+  # I9b (§8.3): the orchestrator acts on events, never timers or polling (`env.timer` included).
+  check "I9b timer or sleep in Sources/QalmAutopilot/Orchestrator" \
+    'Task\.sleep|scheduledTimer|asyncAfter|DispatchSourceTimer|\.timer\(' inside Sources/QalmAutopilot/Orchestrator
 
   # Eval targets (PRD 10.1). Sources/QalmAutopilotTestKit (fakes, cassettes, runner) and
   # Sources/qalm-eval are test and eval only: nothing else may import the kit or the tools' test
@@ -248,6 +256,10 @@ for t in QalmAutopilot QalmAutopilotTools QalmAutopilotUI; do
   expect_fail "removeItem in $t" "Sources/$t/Planted.swift" 'try fm.removeItem(at: u)'
 done
 expect_pass "removeItem allowed elsewhere" Sources/QalmCore/Planted.swift 'try fm.removeItem(at: u)'
+expect_pass "removeItem allowed in TaskFolderRemoval.swift" Sources/QalmAutopilot/Audit/TaskFolderRemoval.swift 'try fm.removeItem(at: u)'
+expect_fail "removeItem beside TaskFolderRemoval.swift" Sources/QalmAutopilot/Audit/Planted.swift 'try fm.removeItem(at: u)'
+expect_fail "removeItem in a file named like it elsewhere" Sources/QalmAutopilotTools/TaskFolderRemoval.swift 'try fm.removeItem(at: u)'
+expect_fail "removeItem in a prefixed name" Sources/QalmAutopilot/Audit/TaskFolderRemoval.swift.bak.swift 'try fm.removeItem(at: u)'
 # Rule 10
 expect_fail "force.start" Sources/QalmCore/Planted.swift 'context.force.start(x)'
 expect_fail "force.start 2" Sources/QalmClaude/Planted.swift 'self.force.start(x)'
@@ -281,6 +293,12 @@ for tok in 'SMAppService.mainApp.register()' 'let d = "~/Library/LaunchAgents"' 
 done
 expect_pass "I7 allowed in Models.swift" Sources/qalm/Models.swift 'SMAppService.mainApp.register()'
 expect_pass "I7 allowed in Components.swift" Sources/qalm/Components.swift 'SMAppService.openSystemSettingsLoginItems()'
+for tok in 'try await Task.sleep(for: d)' 'Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in }' \
+           'DispatchQueue.main.asyncAfter(deadline: t) {}' 'let t: DispatchSourceTimer = s'; do
+  expect_fail "I9b:$tok" Sources/QalmAutopilot/Orchestrator/Planted.swift "$tok"
+done
+expect_fail "I9b env.timer" Sources/QalmAutopilot/Orchestrator/Planted.swift 'try await env.timer(.seconds(1))'
+expect_pass "I9b sleep allowed outside Orchestrator" Sources/QalmAutopilot/Planted.swift 'try await Task.sleep(for: d)'
 # Eval targets
 expect_fail "test kit imported by the app" Sources/qalm/Planted.swift 'import QalmAutopilotTestKit'
 expect_fail "test kit imported by a feature" Sources/QalmAutopilot/Planted.swift '@testable import QalmAutopilotTestKit'

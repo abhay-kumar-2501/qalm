@@ -173,7 +173,7 @@ import UserNotifications
         notifyOfConflictsOnce()
 
         if !context.settings.get(.onboardingCompleted) {
-            onboarding.show(step: .welcome)
+            onboarding.show(step: OnboardingProgress.resumeStep(context.settings))
         } else if V2NoticeController.isDue(settings: context.settings, migratedNow: migration.migratedFromV1) {
             v2NoticePending = true   // shown after the user first opens the menu bar menu, not now
         }
@@ -197,6 +197,7 @@ import UserNotifications
         context?.commandBar.hide()
         runner?.stopAll()
         env?.center?.releaseAll()
+        env?.afterShutdown?()
         (context?.settings as? SettingsStore)?.flush()
         if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
         statusItem = nil
@@ -277,7 +278,7 @@ import UserNotifications
         menu.removeAllItems()
         guard let context, let runner else { return }
 
-        // Every feature's items, in plain groups (Open, Tools, Mac), each with its shortcut when it has one.
+        // Every feature's items, in plain groups (Open, Tools, System), each with its shortcut when it has one.
         let sections = runner.runningModules.map { feature -> (feature: FeatureID, items: [NSMenuItem]) in
             let items = feature.menuItems()
             for item in items {
@@ -325,8 +326,8 @@ import UserNotifications
         return item
     }
 
-    @objc private func openCheatSheet() { cheatSheetController?.show() }
-    @objc private func openSettings() { settingsController?.show(tab: .general) }
+    @objc func openCheatSheet() { cheatSheetController?.show() }
+    @objc func openSettings() { settingsController?.show(tab: .general) }
     @objc private func openShortcuts() { settingsController?.show(tab: .shortcuts) }
     @objc private func openOnboarding() { onboardingController?.show(step: .accessibility) }
     #if DEBUG
