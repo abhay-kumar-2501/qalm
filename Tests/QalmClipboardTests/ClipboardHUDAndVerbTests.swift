@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-import QalmCore
+@testable import QalmCore
 import SwiftUI
 import Testing
 @testable import QalmClipboard
