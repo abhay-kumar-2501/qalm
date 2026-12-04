@@ -65,4 +65,19 @@ import Testing
         #expect(provider.item(for: "show inst")?.title == "Show instruments")
         #expect(Instruments.actionTitle(settings: settings) == "Show instruments")
     }
+
+    @Test func aSwitchTurnedOnByHandWhileHiddenClearsTheHiddenState() {
+        let settings = store()
+        let tokens = Instruments.watch(settings)
+        defer { tokens.forEach { $0.cancel() } }
+        Instruments.setShown(false, settings: settings)
+        #expect(!Instruments.isShown(settings))          // hiding itself does not trip the watcher
+        settings.set(.islandReadoutEnabled, true)        // the readout, by hand
+        #expect(Instruments.isShown(settings))
+        #expect(settings.get(Instruments.savedKey).isEmpty)
+        #expect(settings.get(.featureEnabled(.telemetry)) == false)   // the others stay as they are now
+        Instruments.setShown(false, settings: settings)  // a fresh hide saves a fresh state
+        Instruments.setShown(true, settings: settings)
+        #expect(settings.get(.islandReadoutEnabled) == true && settings.get(.featureEnabled(.telemetry)) == false)
+    }
 }

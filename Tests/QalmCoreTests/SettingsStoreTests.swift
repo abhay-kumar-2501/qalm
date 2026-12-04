@@ -165,7 +165,7 @@ import Testing
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "UTC")
         formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
-        let expected = (2..<5).map { "settings.corrupt-" + formatter.string(from: Date(timeIntervalSince1970: 1_800_000_000 + Double($0) * 60)) + ".json" }
+        let expected = (2..<5).map { "settings.corrupt-" + formatter.string(from: Date(timeIntervalSince1970: 1_800_000_000 + Double($0) * 60)) + "-01.json" }
         #expect(backups.map(\.lastPathComponent) == expected)
     }
 
@@ -199,16 +199,55 @@ import Testing
         #expect(store.recoveredKeyCount == 0 && store.damagedBackup != nil)
     }
 
-    @Test func aBackupMeansAnExistingInstallSoOnboardingIsSkipped() throws {
+    @Test func aRecentBackupAndAFileAtLaunchMeanAnExistingInstallSoOnboardingIsSkipped() throws {
         let fresh = SettingsStore(fileURL: fileURL)
         #expect(OnboardingProgress.isDue(settings: fresh))
         try Data("{ not json".utf8).write(to: fileURL)
         let recovered = SettingsStore(fileURL: fileURL)
+        #expect(recovered.fileExistedAtLaunch && recovered.hasRecentBackup())
         #expect(!OnboardingProgress.isDue(settings: recovered))
-        // A later launch with a healthy file keeps skipping it while the backup exists.
-        recovered.flush()
-        let later = SettingsStore(fileURL: fileURL)
-        #expect(later.damagedBackup == nil && !OnboardingProgress.isDue(settings: later))
+    }
+
+    @Test func anOldBackupOrNoFileAtLaunchDoesNotSkipOnboarding() throws {
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        try Data("{ not json".utf8).write(to: fileURL)
+        _ = SettingsStore(fileURL: fileURL, clock: { now })
+        // 40 days later: the backup is old, and a healthy file is there.
+        now.addTimeInterval(40 * 86_400)
+        try Data("{}".utf8).write(to: fileURL)
+        let later = SettingsStore(fileURL: fileURL, clock: { now })
+        #expect(later.hasBackup && !later.hasRecentBackup())
+        #expect(OnboardingProgress.isDue(settings: later))
+        // A recent backup but no settings file at launch is not an existing install either.
+        try FileManager.default.removeItem(at: fileURL)
+        let noFile = SettingsStore(fileURL: fileURL, clock: { now })
+        now.addTimeInterval(-39 * 86_400)
+        #expect(!noFile.fileExistedAtLaunch && OnboardingProgress.isDue(settings: noFile))
+    }
+
+    @Test func truncatedNumbersAndLiteralsAreNotRecovered() throws {
+        try Data(#"{"a.ok": 7, "b.cut": 12"#.utf8).write(to: fileURL)
+        let store = SettingsStore(fileURL: fileURL)
+        #expect(store.recoveredKeyCount == 1)
+        #expect(store.get(SettingKey("a.ok", default: 0)) == 7)
+        #expect(store.get(SettingKey("b.cut", default: 0)) == 0)
+    }
+
+    @Test func aDamagedFileThatCannotBeMovedAsideIsNeverOverwritten() throws {
+        struct Refused: Error {}
+        try Data(#"{"a.ok": 7, "b.cut": "#.utf8).write(to: fileURL)
+        let before = try Data(contentsOf: fileURL)
+        let store = SettingsStore(fileURL: fileURL, moveFile: { _, _ in throw Refused() })
+        #expect(store.damagedBackup == nil)
+        store.set(SettingKey("x.v", default: 0), 5)
+        store.flush()
+        #expect(try Data(contentsOf: fileURL) == before)
+    }
+
+    @Test func theNoticeSaysWhenSomeSettingsWereRecovered() {
+        let url = URL(fileURLWithPath: "/tmp/b.json")
+        #expect(SettingsDamageNotice.make(backup: url, recovered: 0) { _ in }.message == "qalm's settings file was damaged; defaults restored.")
+        #expect(SettingsDamageNotice.make(backup: url, recovered: 3) { _ in }.message.contains("some settings recovered"))
     }
 
     final class Revealed: @unchecked Sendable { var url: URL? }

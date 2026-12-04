@@ -21,10 +21,30 @@ import Foundation
         !settings.get(hiddenKey)
     }
 
+    /// True while `setShown` is changing the switches itself, so the watcher ignores those writes.
+    private static var applying = false
+
+    /// A covered switch turned on by hand while hidden: the instruments count as shown again (a
+    /// hidden state with something on would be a lie), and the saved set, which no longer describes
+    /// anything to restore, is dropped. Called by the watcher.
+    public static func reconcile(_ settings: any SettingsStoring) {
+        guard !applying, settings.get(hiddenKey) else { return }
+        guard switches.contains(where: { settings.get($0) }) else { return }
+        settings.set(savedKey, [:])
+        settings.set(hiddenKey, false)
+    }
+
+    /// Watches the covered switches for `reconcile`. Keep the tokens for the life of the app.
+    public static func watch(_ settings: any SettingsStoring) -> [ObservationToken] {
+        switches.map { key in settings.observe(key) { _ in reconcile(settings) } }
+    }
+
     /// Hides (false) or restores (true). Hiding while already hidden changes nothing, so the saved
     /// state is never overwritten with the hidden one; restoring puts back each switch exactly as
     /// it was, then forgets the saved copy.
     public static func setShown(_ shown: Bool, settings: any SettingsStoring) {
+        applying = true
+        defer { applying = false }
         let hidden = settings.get(hiddenKey)
         if shown {
             guard hidden else { return }

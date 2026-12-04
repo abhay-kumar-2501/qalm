@@ -62,11 +62,11 @@ import Testing
         var running: Set<pid_t> = [100]
         var active = true
         var activated: [pid_t] = []
-        var hides = 0
+        var deactivations = 0
         lazy var focus = FocusReturn(
             ownPID: 1, frontmost: { [unowned self] in front }, isRunning: { [unowned self] in running.contains($0) },
             isActive: { [unowned self] in active }, activate: { [unowned self] in activated.append($0) },
-            hide: { [unowned self] in hides += 1 })
+            deactivate: { [unowned self] in deactivations += 1 })
     }
 
     @Test func closingTheLastWindowGivesFocusBackToThePreviousApp() {
@@ -74,14 +74,14 @@ import Testing
         w.focus.recordBeforeOpening()
         w.front = 1                               // qalm came forward
         w.focus.windowClosed(otherWindowOpen: false)
-        #expect(w.activated == [100] && w.hides == 0)
+        #expect(w.activated == [100] && w.deactivations == 0)
     }
 
     @Test func closingWhileAnotherQalmWindowIsOpenChangesNothing() {
         let w = World()
         w.focus.recordBeforeOpening()
         w.focus.windowClosed(otherWindowOpen: true)
-        #expect(w.activated.isEmpty && w.hides == 0)
+        #expect(w.activated.isEmpty && w.deactivations == 0)
         w.focus.windowClosed(otherWindowOpen: false)   // the last one: still remembers the app
         #expect(w.activated == [100])
     }
@@ -91,7 +91,7 @@ import Testing
         w.focus.recordBeforeOpening()
         w.running = []
         w.focus.windowClosed(otherWindowOpen: false)
-        #expect(w.activated.isEmpty && w.hides == 1)
+        #expect(w.activated.isEmpty && w.deactivations == 1)
     }
 
     @Test func nothingHappensWhenTheUserAlreadySwitchedAway() {
@@ -99,7 +99,22 @@ import Testing
         w.focus.recordBeforeOpening()
         w.active = false
         w.focus.windowClosed(otherWindowOpen: false)
-        #expect(w.activated.isEmpty && w.hides == 0)
+        #expect(w.activated.isEmpty && w.deactivations == 0)
+    }
+
+    @Test func focusReturnsToTheLastAppTheUserWasIn() {
+        let w = World()
+        w.running = [100, 200]
+        w.focus.recordBeforeOpening()             // came from 100
+        w.focus.noteActivated(200)                // then moved through app 200
+        w.focus.noteActivated(1)                  // qalm itself is ignored
+        w.focus.windowClosed(otherWindowOpen: false)
+        #expect(w.activated == [200])
+    }
+
+    @Test func floatingPanelsCannotBeHiddenWithTheApp() {
+        _ = NSApplication.shared
+        #expect(FloatingPanel(size: NSSize(width: 100, height: 100)).canHide == false)
     }
 
     @Test func qalmItselfIsNeverTheAppToReturnTo() {
@@ -107,6 +122,6 @@ import Testing
         w.front = 1
         w.focus.recordBeforeOpening()
         w.focus.windowClosed(otherWindowOpen: false)
-        #expect(w.activated.isEmpty && w.hides == 1)
+        #expect(w.activated.isEmpty && w.deactivations == 1)
     }
 }

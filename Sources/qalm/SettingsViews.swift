@@ -230,7 +230,7 @@ struct GeneralPane: View {
     var body: some View {
         Form {
             Section("Instruments") {
-                InstrumentsToggle(settings: env.context.settings, switches: switches)
+                InstrumentsToggle(settings: env.context.settings)
             }
             Section("Startup") {
                 LoginItemToggle(model: loginItem)
@@ -269,12 +269,11 @@ struct GeneralPane: View {
 /// readout in one step. The Island is not part of it.
 struct InstrumentsToggle: View {
     let settings: any SettingsStoring
-    let switches: FeatureSwitchWatcher
     @State private var shown: Bool
+    @State private var token: ObservationToken?
 
-    init(settings: any SettingsStoring, switches: FeatureSwitchWatcher) {
+    init(settings: any SettingsStoring) {
         self.settings = settings
-        self.switches = switches
         _shown = State(initialValue: Instruments.isShown(settings))
     }
 
@@ -287,9 +286,9 @@ struct InstrumentsToggle: View {
             Text("Mac Stats, Sensors, Trackpad Scale and the menu bar readout. Turning this off hides them all; turning it on brings back exactly what you had. The Island is not affected.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .onChange(of: switches.revision(.telemetry)) { _, _ in shown = Instruments.isShown(settings) }
-        .onChange(of: switches.revision(.sensors)) { _, _ in shown = Instruments.isShown(settings) }
-        .onChange(of: switches.revision(.scale)) { _, _ in shown = Instruments.isShown(settings) }
+        // Any covered switch, the readout included, turned on by hand clears the hidden state.
+        .onAppear { token = settings.observe(Instruments.hiddenKey) { shown = !$0 } }
+        .onDisappear { token?.cancel(); token = nil }
     }
 }
 

@@ -117,6 +117,7 @@ final class IslandPanel: NSPanel {
         level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         hidesOnDeactivate = false
+        canHide = false
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false   // the expanded shape draws its own shadow; none while closed

@@ -10,6 +10,7 @@ public enum SettingsReset {
         [
             // Shell markers
             SettingKey<Bool>.onboardingCompleted.name, SettingKey<Bool>.v2NoticeShown.name,
+            FeatureDefaultsMigration.markerKey.name,
             // Shortcut migration (resetting these would run the migration again)
             SettingKey<Int?>.hotkeySchemaVersion.name, SettingKey<[String: KeyCombo?]?>.hotkeyBindingsV1Backup.name,
             SettingKey<Bool>.hotkeyInputSourceNoticeShown.name,

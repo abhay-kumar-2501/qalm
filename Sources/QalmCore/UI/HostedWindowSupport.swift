@@ -22,51 +22,64 @@ import AppKit
 }
 
 /// Closing the last qalm window should not leave qalm as the active app with nothing to show:
-/// the app that was in front before qalm came forward gets focus back, or qalm hides when that
-/// app is gone. Everything it touches is passed in, so it can be tested without windows or apps.
+/// the app the user came from gets focus back, or qalm steps back (deactivates, never hides, so
+/// the Island and floating panels stay) when that app is gone. It follows app activations, so the
+/// app it returns to is the last non-qalm app that was in front. Everything it touches is passed
+/// in, so it can be tested without windows or apps.
 @MainActor public final class FocusReturn {
-    public static let shared = FocusReturn(
-        ownPID: ProcessInfo.processInfo.processIdentifier,
-        frontmost: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
-        isRunning: { NSRunningApplication(processIdentifier: $0).map { !$0.isTerminated } ?? false },
-        isActive: { NSApp.isActive },
-        activate: { pid in _ = NSRunningApplication(processIdentifier: pid)?.activate() },
-        hide: { NSApp.hide(nil) })
+    public static let shared: FocusReturn = {
+        let focus = FocusReturn(
+            ownPID: ProcessInfo.processInfo.processIdentifier,
+            frontmost: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+            isRunning: { NSRunningApplication(processIdentifier: $0).map { !$0.isTerminated } ?? false },
+            isActive: { NSApp.isActive },
+            activate: { pid in _ = NSRunningApplication(processIdentifier: pid)?.activate() },
+            deactivate: { NSApp.deactivate() })
+        // One observer for the life of the app; it only stores a process id.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { note in
+            let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+            MainActor.assumeIsolated { if let pid { focus.noteActivated(pid) } }
+        }
+        return focus
+    }()
 
     private let ownPID: pid_t
     private let frontmost: @MainActor () -> pid_t?
     private let isRunning: @MainActor (pid_t) -> Bool
     private let isActive: @MainActor () -> Bool
     private let activate: @MainActor (pid_t) -> Void
-    private let hide: @MainActor () -> Void
+    private let deactivate: @MainActor () -> Void
     private var previous: pid_t?
 
     public init(ownPID: pid_t, frontmost: @escaping @MainActor () -> pid_t?, isRunning: @escaping @MainActor (pid_t) -> Bool,
                 isActive: @escaping @MainActor () -> Bool, activate: @escaping @MainActor (pid_t) -> Void,
-                hide: @escaping @MainActor () -> Void) {
+                deactivate: @escaping @MainActor () -> Void) {
         self.ownPID = ownPID
         self.frontmost = frontmost
         self.isRunning = isRunning
         self.isActive = isActive
         self.activate = activate
-        self.hide = hide
+        self.deactivate = deactivate
     }
 
-    /// Call just before a qalm window brings qalm forward. Remembers the app in front, unless
-    /// that is qalm itself (another qalm window is already open).
+    /// An app came to the front. Remembered unless it is qalm itself.
+    public func noteActivated(_ pid: pid_t) {
+        if pid != ownPID { previous = pid }
+    }
+
+    /// Call just before a qalm window brings qalm forward: the app in front now is the one the
+    /// user came from (unless that is qalm itself).
     public func recordBeforeOpening() {
-        guard let front = frontmost(), front != ownPID else { return }
-        previous = front
+        if let front = frontmost() { noteActivated(front) }
     }
 
     /// Call as a qalm window closes. `otherWindowOpen`: another qalm window stays on screen, so
     /// nothing happens. Otherwise, and only if qalm is still the active app (the user did not
-    /// already switch away), focus goes back to the remembered app, or qalm hides.
+    /// already switch away), focus goes back to the remembered app, or qalm deactivates.
     public func windowClosed(otherWindowOpen: Bool) {
-        guard !otherWindowOpen else { return }
-        let target = previous
-        previous = nil
-        guard isActive() else { return }
-        if let target, isRunning(target) { activate(target) } else { hide() }
+        guard !otherWindowOpen, isActive() else { return }
+        if let previous, isRunning(previous) { activate(previous) } else { deactivate() }
     }
 }

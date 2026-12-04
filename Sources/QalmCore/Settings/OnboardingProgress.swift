@@ -21,17 +21,20 @@ public enum OnboardingProgress {
     /// not when a damaged-settings backup exists: that qalm ran here before, and only the settings
     /// file was lost, so the guide would make a returning user start over.
     @MainActor public static func isDue(settings: SettingsStore) -> Bool {
-        !settings.get(.onboardingCompleted) && !settings.hasBackup
+        if settings.get(.onboardingCompleted) { return false }
+        // A recent backup and a settings file that was there at launch: an existing install.
+        return !(settings.hasRecentBackup() && settings.fileExistedAtLaunch)
     }
 }
 
 /// The one-time notice after `settings.json` was found damaged and replaced.
 public enum SettingsDamageNotice {
     public static let message = "qalm's settings file was damaged; defaults restored."
+    public static let recoveredMessage = "qalm's settings file was damaged; some settings recovered, the rest restored to defaults."
 
     /// `reveal` shows the backup in Finder. Nil when the damaged file could not be kept.
-    @MainActor public static func make(backup: URL?, reveal: @escaping @MainActor @Sendable (URL) -> Void) -> Notice {
-        Notice(id: "settings.damaged", title: "Settings restored", message: message, symbol: "exclamationmark.triangle",
+    @MainActor public static func make(backup: URL?, recovered: Int = 0, reveal: @escaping @MainActor @Sendable (URL) -> Void) -> Notice {
+        Notice(id: "settings.damaged", title: "Settings restored", message: recovered > 0 ? recoveredMessage : message, symbol: "exclamationmark.triangle",
                actions: backup.map { url in
                    [Notice.Action(id: "settings.revealBackup", title: "Reveal backup", role: .primary) { reveal(url) }]
                } ?? [])

@@ -106,6 +106,7 @@ import SwiftUI
         super.init(contentRect: NSRect(origin: .zero, size: size), styleMask: style,
                    backing: .buffered, defer: true)
         level = .floating
+        canHide = false          // hiding qalm (Cmd-H) must not take a floating panel away
         applySpaces()
         isFloatingPanel = true
         hidesOnDeactivate = false

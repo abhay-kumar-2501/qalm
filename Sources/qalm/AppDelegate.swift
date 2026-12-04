@@ -29,6 +29,7 @@ import UserNotifications
     private var sensorHub: LiveSensorHub?
     private var sensorsToken: ObservationToken?
     private var hapticsToken: ObservationToken?
+    private var instrumentTokens: [ObservationToken] = []
     private var inputSourceWatcher: InputSourceWatcher?
     private var statusItem: NSStatusItem?
     private var statusBadge: StatusBadgeView?
@@ -55,6 +56,7 @@ import UserNotifications
         // Autopilot settings stored under their earlier names or shapes.
         if let store = context.settings as? SettingsStore {
             AutopilotSettingsMigration.run(on: store)
+            FeatureDefaultsMigration.run(on: store, settingsExisted: settingsExisted)   // Background tasks and Automations: keep what an existing user had
             AppearanceSettingsMigration.run(on: store)   // the qalm/System style and motion switches are gone
         }
 
@@ -93,6 +95,7 @@ import UserNotifications
                 await pasteBack.paste(.text(text), into: target, what: "The answer")
             }
         }
+        instrumentTokens = Instruments.watch(context.settings)
         // Trackpad feedback follows `appearance.haptics`.
         Haptics.isEnabled = context.settings.get(.appearanceHaptics)
         hapticsToken = context.settings.observe(.appearanceHaptics) { Haptics.isEnabled = $0 }
@@ -173,7 +176,7 @@ import UserNotifications
             store.set(.onboardingCompleted, true)
         }
         if let store = context.settings as? SettingsStore, store.damagedBackup != nil {
-            context.notices.show(SettingsDamageNotice.make(backup: store.damagedBackup) { url in
+            context.notices.show(SettingsDamageNotice.make(backup: store.damagedBackup, recovered: store.recoveredKeyCount) { url in
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             })
         }
@@ -192,6 +195,7 @@ import UserNotifications
         inputSourceWatcher?.stop()
         sensorsToken?.cancel()
         hapticsToken?.cancel()
+        instrumentTokens.forEach { $0.cancel() }
         sensorHub?.shutDown()
         settingsController?.close()
         v2NoticeController?.close()

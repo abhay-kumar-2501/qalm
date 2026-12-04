@@ -25,6 +25,11 @@ import Foundation
     /// How many "unexpected type" lines were logged (tests).
     private(set) var unexpectedTypeLogCount = 0
     private let clock: () -> Date
+    private let moveFile: (URL, URL) throws -> Void
+    /// `settings.json` was there when this store opened (damaged or not).
+    public let fileExistedAtLaunch: Bool
+    /// The damaged file could not be moved aside, so nothing is written over it.
+    private var writesBlocked = false
     /// The most damaged-settings backups kept next to `settings.json`.
     public static let maxBackups = 3
     /// Set when this launch found `settings.json` damaged: the backup it was moved to.
@@ -38,7 +43,10 @@ import Foundation
     }
 
     public init(fileURL: URL, log: Log = Log(), debounce: Duration = .milliseconds(500),
-                clock: @escaping () -> Date = Date.init) {
+                clock: @escaping () -> Date = Date.init,
+                moveFile: @escaping (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) }) {
+        self.moveFile = moveFile
+        self.fileExistedAtLaunch = FileManager.default.fileExists(atPath: fileURL.path)
         self.fileURL = fileURL
         self.log = log
         self.debounce = debounce
@@ -173,9 +181,11 @@ import Foundation
             // every setting that can still be read.
             let backup = moveDamagedFileAside()
             damagedBackup = backup
+            // Never write over a damaged file that could not be kept.
+            if backup == nil { writesBlocked = true }
             values = Self.salvage(data)
             recoveredKeyCount = values.count
-            if !values.isEmpty { scheduleSave() }
+            if !values.isEmpty && !writesBlocked { scheduleSave() }
         }
     }
 
@@ -198,6 +208,31 @@ import Foundation
     /// A backup exists: qalm ran here before, so this is not a first launch.
     public var hasBackup: Bool { !Self.backups(in: directory).isEmpty }
 
+    /// A backup from the last `days` days (by the time in its name; the one-name backup of
+    /// earlier versions by its file date).
+    public func hasRecentBackup(withinDays days: Int = 30) -> Bool {
+        let cutoff = clock().addingTimeInterval(-Double(days) * 86_400)
+        return Self.backups(in: directory).contains { (Self.backupDate($0) ?? .distantPast) >= cutoff }
+    }
+
+    static func backupDate(_ url: URL) -> Date? {
+        let name = url.lastPathComponent
+        let pattern = #"settings\.corrupt-(\d{8}T\d{6}Z)"#
+        if let range = name.range(of: pattern, options: .regularExpression) {
+            let stamp = String(name[range]).dropFirst("settings.corrupt-".count)
+            return Self.stampFormatter.date(from: String(stamp))
+        }
+        return (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+    }
+
+    private static let stampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        return f
+    }()
+
     /// Moves the damaged file to `settings.corrupt-<timestamp>.json` and deletes the oldest
     /// backups beyond `maxBackups`. Returns the new location (nil if the move failed).
     private func moveDamagedFileAside() -> URL? {
@@ -206,15 +241,15 @@ import Foundation
         formatter.timeZone = TimeZone(identifier: "UTC")
         formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
         let stamp = formatter.string(from: clock())
-        var target = directory.appendingPathComponent("\(Self.backupPrefix)-\(stamp).json")
         var n = 1
+        var target = directory.appendingPathComponent(String(format: "\(Self.backupPrefix)-\(stamp)-%02d.json", n))
         while FileManager.default.fileExists(atPath: target.path) {
             n += 1
-            target = directory.appendingPathComponent("\(Self.backupPrefix)-\(stamp)-\(n).json")
+            target = directory.appendingPathComponent(String(format: "\(Self.backupPrefix)-\(stamp)-%02d.json", n))
         }
         var moved: URL?
         do {
-            try FileManager.default.moveItem(at: fileURL, to: target)
+            try moveFile(fileURL, target)
             moved = target
         } catch {
             log.error("Could not move the damaged settings.json aside", category: "settings")
@@ -259,7 +294,9 @@ import Foundation
                 }
                 j += 1
             }
-            return inString || depth > 0 ? nil : (j > start ? j : nil)
+            // The data ended: a string or container is cut off, and a number, true, false or null
+            // with nothing after it may be cut off too.
+            return nil
         }
         skipSpace()
         guard i < bytes.count, bytes[i] == 0x7B else { return [:] }
@@ -296,6 +333,10 @@ import Foundation
     }
 
     private func save() {
+        guard !writesBlocked else {
+            log.error("Not writing settings.json: the damaged file could not be kept", category: "settings")
+            return
+        }
         do {
             let dir = fileURL.deletingLastPathComponent()
             try FileManager.default.createDirectory(
