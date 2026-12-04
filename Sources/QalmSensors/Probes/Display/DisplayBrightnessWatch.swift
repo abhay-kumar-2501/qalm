@@ -8,49 +8,73 @@ import QalmCore
 /// rather than noise or auto-brightness drifting with the room. Pure, so it is unit-tested.
 ///
 /// - The first sample is the current state, never a change (no echo at launch).
-/// - A burst starts when the slider moves by at least `jump` between two samples (one key step is
-///   1/16 of the range, a fine ⌥⇧ step 1/64), or, without a slider, when the luminance moves by
-///   at least `relativeJump` of itself. Auto-brightness moves far slower than that.
+/// - A burst starts only for a key-like step within `window` seconds: the slider moving by at
+///   least `keyStep` (3/4 of one 1/16 key step), or the luminance moving by at least
+///   `relativeKeyStep` of itself (one 1/16 step at the top of the range is about 13 %). The slider
+///   reports the animated level, so a key step arrives as a ramp spread over several samples;
+///   measured auto-brightness moves the slider about 0.002 per 0.2 s, and even a fast 2.5 %/s
+///   ramp stays under `keyStep` per window. A fine ⌥⇧ step (1/64) alone is not reported.
 /// - During a burst (until `burst` seconds after the last change) every change larger than the
 ///   noise floor is reported, so the readout follows the ramp to its final value.
 struct BrightnessChangeDetector: Sendable, Equatable {
-    static let jump = 0.015
-    static let relativeJump = 0.04
+    static let keyStep = 0.045
+    static let relativeKeyStep = 0.11
     static let sliderEpsilon = 0.002
     static let nitsEpsilon = 0.5
     static let burst: TimeInterval = 1.5
+    /// Covers one idle tick (1 s) plus a 0.2 s burst tick, so a step caught on the first burst
+    /// tick is compared with the last idle sample.
+    static let window: TimeInterval = 1.2
 
     private var lastNits: Double?
     private var lastSlider: Double?
+    private var recent: [Recent] = []
     private var burstUntil: TimeInterval = -.infinity
 
-    /// True when the luminance moved past the noise floor since the last sample (worth reading the slider).
+    private struct Recent: Sendable, Equatable {
+        let time: TimeInterval
+        let nits: Double
+        let slider: Double?
+    }
+
+    /// True when the luminance moved past the noise floor since the last sample.
     func nitsMoved(_ nits: Double) -> Bool {
         guard let lastNits else { return true }
         return abs(nits - lastNits) >= Self.nitsEpsilon
     }
 
+    /// True when the slider moved past the noise floor since it was last read.
+    func sliderMoved(_ slider: Double) -> Bool {
+        guard let lastSlider else { return false }
+        return abs(slider - lastSlider) >= Self.sliderEpsilon
+    }
+
     /// Feeds one sample (`slider` 0...1, nil when it was not read or is unavailable); returns
     /// true when it should be reported.
     mutating func ingest(nits: Double, slider: Double?, at time: TimeInterval) -> Bool {
+        let window = recent.filter { time - $0.time <= Self.window }
+        // An idle tick reads only the luminance: when it did not move, the slider did not either.
+        let still = lastNits.map { abs(nits - $0) < Self.nitsEpsilon } ?? false
         defer {
             lastNits = nits
             if let slider { lastSlider = slider }
+            recent = window + [Recent(time: time, nits: nits, slider: slider ?? (still ? lastSlider : nil))]
         }
         guard let previousNits = lastNits else { return false }   // the current state
         let nitsDelta = abs(nits - previousNits)
         let sliderDelta = slider.flatMap { new in lastSlider.map { abs(new - $0) } }
-        let jumped: Bool
-        if let sliderDelta {
-            jumped = sliderDelta >= Self.jump
-        } else {
-            jumped = nitsDelta >= max(Self.nitsEpsilon, Self.relativeJump * max(previousNits, 1))
-        }
-        if jumped {
+        let sliderSpan = slider.map { s in window.compactMap(\.slider).map { abs(s - $0) }.max() ?? 0 } ?? 0
+        let nitsSpan = window.map { abs(nits - $0.nits) / max(nits, $0.nits, 1) }.max() ?? 0
+        let bigEnough = window.contains { abs(nits - $0.nits) >= Self.nitsEpsilon * 4 }
+        // With the slider in hand it decides (the luminance curve makes slow ramps look steep at
+        // low levels); the luminance decides only when no slider was read in the window.
+        let haveSlider = slider != nil && window.contains { $0.slider != nil }
+        let keyLike = haveSlider ? sliderSpan >= Self.keyStep : nitsSpan >= Self.relativeKeyStep && bigEnough
+        let moved = nitsDelta >= Self.nitsEpsilon || (sliderDelta ?? 0) >= Self.sliderEpsilon
+        if moved, keyLike {   // a settled sample never starts a burst by itself
             burstUntil = time + Self.burst
             return true
         }
-        let moved = nitsDelta >= Self.nitsEpsilon || (sliderDelta ?? 0) >= Self.sliderEpsilon
         if moved, time <= burstUntil {
             burstUntil = time + Self.burst
             return true
@@ -59,19 +83,30 @@ struct BrightnessChangeDetector: Sendable, Equatable {
     }
 }
 
-/// Whether the watch should be sampling at all, plus the detector it feeds. Pure, so it is
-/// unit-tested with an injected clock. The watch is pointless while the screens are asleep, the
-/// system is asleep or the screen is locked; it resumes on wake/unlock with a fresh detector, so
-/// the first sample after resuming is a baseline and never an echoed change.
+/// Whether the watch should be sampling at all, how often, plus the detector it feeds. Pure, so
+/// it is unit-tested with an injected clock. The watch is pointless while the screens are asleep,
+/// the system is asleep or the screen is locked; it resumes on wake/unlock with a fresh detector
+/// and stays quiet for `settle` seconds (the panel re-adapts after wake, never a key press).
+///
+/// Cadence: idle, one luminance read (about 30 µs) per `idleInterval`; once the luminance or the
+/// slider moves, `burstInterval` with slider reads until `burstHold` seconds after the last move.
 struct BrightnessWatchState: Sendable, Equatable {
     enum Event: Sendable, Equatable {
         case screensSlept, screensWoke, systemSlept, systemWoke, locked, unlocked
     }
 
+    static let idleInterval: TimeInterval = 1.0
+    static let burstInterval: TimeInterval = 0.2
+    static let burstHold: TimeInterval = 2.0
+    static let settle: TimeInterval = 2.0
+
     private(set) var screensAsleep = false
     private(set) var systemAsleep = false
     private(set) var locked = false
     private(set) var detector = BrightnessChangeDetector()
+    private var sampledUntil: TimeInterval = -.infinity
+    private var quietUntil: TimeInterval?
+    private var resumed = false
 
     var isActive: Bool { !screensAsleep && !systemAsleep && !locked }
 
@@ -87,25 +122,61 @@ struct BrightnessWatchState: Sendable, Equatable {
         case .locked: locked = true
         case .unlocked: locked = false
         }
-        if isActive, !before { detector = BrightnessChangeDetector() }   // resume: next sample is a baseline
+        if isActive, !before {   // resume: next sample is a baseline, then settle
+            detector = BrightnessChangeDetector()
+            resumed = true
+            sampledUntil = -.infinity
+        }
         return isActive != before
     }
 
     /// True when `nits` moved enough to be worth reading the slider (always false while gated).
     func nitsMoved(_ nits: Double) -> Bool { isActive && detector.nitsMoved(nits) }
 
+    /// The timer interval wanted at `time`.
+    func interval(at time: TimeInterval) -> TimeInterval {
+        time <= sampledUntil ? Self.burstInterval : Self.idleInterval
+    }
+
+    /// Whether this tick should read the slider: during a burst, when the luminance moved, or
+    /// when there is no luminance to watch.
+    func readsSlider(nits: Double?, at time: TimeInterval) -> Bool {
+        guard isActive else { return false }
+        guard let nits else { return true }
+        return time <= sampledUntil || detector.nitsMoved(nits)
+    }
+
     /// Feeds one sample at `time`; false while gated, else the detector's verdict.
     mutating func ingest(nits: Double, slider: Double?, at time: TimeInterval) -> Bool {
         guard isActive else { return false }
         return detector.ingest(nits: nits, slider: slider, at: time)
     }
+
+    /// One watch tick. Without the luminance the nits are estimated from the slider (flagged).
+    /// Returns the event `[nits, slider %, estimated 0/1]` to emit, or nil.
+    mutating func step(nits measured: Double?, slider: Double?, at time: TimeInterval) -> [Double]? {
+        guard isActive else { return nil }
+        guard let nits = measured ?? slider.map(DisplayFormat.estimatedNits) else { return nil }
+        let moved = detector.nitsMoved(nits) || slider.map(detector.sliderMoved) == true
+        if resumed {
+            resumed = false
+            quietUntil = time + Self.settle
+        }
+        let report = detector.ingest(nits: nits, slider: slider, at: time)
+        if moved || report { sampledUntil = time + Self.burstHold }
+        if let quietUntil, time < quietUntil { return nil }
+        guard report else { return nil }
+        return BrightnessEvent.vector(nits: nits, slider: slider, estimated: measured == nil)
+    }
 }
 
 /// `display.brightnessEvents`: a cheap change watch on the built-in display's brightness, for
-/// the Island's brightness readout. There is no verified change notification, so while (and only
-/// while) someone listens it reads the panel's commanded luminance (`IOMFBBrightnessLevel`, one
-/// IORegistry property, about 30 µs) five times a second (but not while the screens or system are asleep or the screen is locked), reads the slider only when that moved,
-/// and emits `[nits, slider %]` only for a change `BrightnessChangeDetector` accepts. Nothing is
+/// the brightness readouts. There is no verified change notification, so while (and only while)
+/// someone listens it reads the panel's commanded luminance (`IOMFBBrightnessLevel`, one
+/// IORegistry property, about 30 µs) once a second, and only after that (or the slider) moves,
+/// five times a second with slider reads for 2 s (`BrightnessWatchState` cadence); never while
+/// the screens or system are asleep or the screen is locked. It emits `[nits, slider %,
+/// estimated]` only for a change `BrightnessChangeDetector` accepts. Nothing is
 /// sampled on a tier timer (`maxDemand` is `event`). Read-only: no setter is ever looked up.
 final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
     static let id = "display.brightnessWatch"
@@ -113,7 +184,6 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
     static let usesPrivateFramework = true
     static let title = "Display brightness changes (framebuffer, DisplayServices)"
     static let metricIDs: [MetricID] = ["display.brightnessEvents"]
-    static let interval: TimeInterval = 0.2
 
     typealias GetBrightness = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
 
@@ -122,6 +192,7 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
     private let queue = DispatchQueue(label: "qalm.sensors.brightnessWatch", qos: .utility)
     private let lock = NSLock()
     private var timer: (any DispatchSourceTimer)?
+    private var timerInterval: TimeInterval?
     private var state = BrightnessWatchState()
     private var emitter: (@Sendable ([MetricReading]) -> Void)?
     private var observers: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
@@ -164,20 +235,26 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         return Double(value)
     }
 
-    private func reading(nits: Double, slider: Double?, at date: Date) -> MetricReading {
-        MetricReading(id: "display.brightnessEvents", value: .vector(slider.map { [nits, $0 * 100] } ?? [nits]),
-                      date: date)
+    private func reading(_ vector: [Double], at date: Date) -> MetricReading {
+        MetricReading(id: "display.brightnessEvents", value: .vector(vector), date: date)
+    }
+
+    /// The current state as an event vector (measured nits, else the slider estimate).
+    private func current() -> [Double]? {
+        let slider = slider()
+        guard let nits = nits() ?? slider.map(DisplayFormat.estimatedNits) else { return nil }
+        return BrightnessEvent.vector(nits: nits, slider: slider, estimated: self.nits() == nil)
     }
 
     func discover() -> [MetricDescriptor] {
         lock.lock()
         defer { lock.unlock() }
         load()
-        guard display != nil, nits() != nil else { return [] }
+        guard display != nil, nits() != nil || slider() != nil else { return [] }
         return [.leaf("display.brightnessEvents", "Brightness changes", short: "BRTΔ", unit: .nits,
-                      source: .undocumentedKey("IORegistry IOMobileFramebufferShim.IOMFBBrightnessLevel ÷ 65536, watched at 5 Hz while listened to"),
+                      source: .undocumentedKey("IORegistry IOMobileFramebufferShim.IOMFBBrightnessLevel ÷ 65536, watched at 1 Hz, 5 Hz for 2 s after a move, while listened to"),
                       maxDemand: .event, range: 0...600, digits: 0,
-                      note: "[luminance, slider %], emitted when the brightness changes; read-only")]
+                      note: "[luminance, slider %, estimated], emitted when the brightness changes; read-only")]
     }
 
     /// The current state (a new subscriber's first value; never treated as a change).
@@ -185,8 +262,8 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         load()
-        guard let nits = nits() else { return [] }
-        return [reading(nits: nits, slider: slider(), at: Date())]
+        guard let vector = current() else { return [] }
+        return [reading(vector, at: Date())]
     }
 
     func startEvents(_ emit: @escaping @Sendable ([MetricReading]) -> Void) {
@@ -237,19 +314,25 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         updateTimer()
     }
 
-    /// Runs the poll exactly while listened to and not gated. On `queue`.
+    /// Runs the poll exactly while listened to and not gated, at the state's cadence. On `queue`.
     private func updateTimer() {
         let shouldRun = emitter != nil && state.isActive
-        if shouldRun, timer == nil {
-            let source = DispatchSource.makeTimerSource(queue: queue)
-            source.schedule(deadline: .now(), repeating: Self.interval, leeway: .milliseconds(50))
-            source.setEventHandler { [weak self] in self?.tick() }
-            timer = source
-            source.resume()
-        } else if !shouldRun, let timer {
-            timer.cancel()
-            self.timer = nil
+        guard shouldRun else {
+            timer?.cancel()
+            timer = nil
+            timerInterval = nil
+            return
         }
+        let interval = state.interval(at: ProcessInfo.processInfo.systemUptime)
+        guard timer == nil || timerInterval != interval else { return }
+        timer?.cancel()
+        let source = DispatchSource.makeTimerSource(queue: queue)
+        source.schedule(deadline: timer == nil ? .now() : .now() + interval, repeating: interval,
+                        leeway: .milliseconds(interval >= 1 ? 200 : 50))
+        source.setEventHandler { [weak self] in self?.tick() }
+        timer = source
+        timerInterval = interval
+        source.resume()
     }
 
     /// One watch tick, on `queue`.
@@ -257,15 +340,12 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         guard let emit = emitter, state.isActive else { return }
         lock.lock()
         load()
-        guard let nits = nits() else {
-            lock.unlock()
-            return
-        }
-        // The slider costs an XPC round trip: read it only when the luminance moved.
-        let slider = state.nitsMoved(nits) ? self.slider() : nil
-        let report = state.ingest(nits: nits, slider: slider, at: ProcessInfo.processInfo.systemUptime)
-        let out = report ? reading(nits: nits, slider: slider ?? self.slider(), at: Date()) : nil
+        let now = ProcessInfo.processInfo.systemUptime
+        let nits = nits()
+        let slider = state.readsSlider(nits: nits, at: now) ? self.slider() : nil
+        let out = state.step(nits: nits, slider: slider, at: now).map { reading($0, at: Date()) }
         lock.unlock()
+        updateTimer()
         if let out { emit([out]) }
     }
 }
