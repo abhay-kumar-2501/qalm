@@ -192,7 +192,7 @@ struct IslandWingsContent: View {
                                    @ViewBuilder content: () -> some View) -> some View {
         if width > 0 {
             content()
-                .padding(.horizontal, IslandConstants.wingPadding)
+                .padding(.horizontal, wings.padding)
                 .frame(width: width, alignment: alignment)
                 .clipped()
         }
@@ -202,7 +202,7 @@ struct IslandWingsContent: View {
     @ViewBuilder private func piece(_ piece: IslandWingPiece, width: CGFloat) -> some View {
         switch piece {
         case .glyph:
-            IslandSymbolView(face: face).islandGlyph(glyphs).frame(width: width)
+            IslandSymbolView(face: face, size: wings.glyphSize).islandGlyph(glyphs).frame(width: width)
         case .value:
             value.fixedSize(horizontal: true, vertical: false).frame(width: width, alignment: .trailing)
         case .waveform:
@@ -214,7 +214,7 @@ struct IslandWingsContent: View {
         }
     }
 
-    private var leading: some View { piece(pieces.leading, width: pieces.left) }
+    private var leading: some View { piece(pieces.leading, width: pieces.leadingWidth(glyphSize: wings.glyphSize)) }
     private var trailing: some View { piece(pieces.trailing, width: pieces.trailingWidth(compact: wings.compact)) }
 
     private var value: some View {

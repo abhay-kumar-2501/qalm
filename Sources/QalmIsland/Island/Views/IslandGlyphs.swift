@@ -34,7 +34,7 @@ struct IslandSymbolView: View {
     nonisolated static func side(_ size: CGFloat) -> CGFloat { size + 5 }
 
     /// Height of the battery glyph at `size`.
-    nonisolated static func batteryHeight(_ size: CGFloat) -> CGFloat { max(11, size * 0.92) }
+    nonisolated static func batteryHeight(_ size: CGFloat) -> CGFloat { max(9, size * 0.92) }
 
     /// The width this view takes at `size`: the one number the wing planner budgets and the wing
     /// frames the symbol at (V1), so what is drawn never outgrows the wing it was planned for.

@@ -430,4 +430,49 @@ import Testing
         #expect(rect.maxX <= 900 - IslandConstants.occupancyMargin + 0.5)
         controller.stop()
     }
+
+    /// Round 3 follow-up, seen on device: qalm's readout leaves about 43 pt right of the notch
+    /// and the left is unknown (no Accessibility). The plug transient (battery glyph, the % left
+    /// out) and music (the app icon) still show as a tight symbol-only wing on the right instead
+    /// of the closed notch; only with less room than that do they stay closed (2a).
+    @Test func aTightSymbolWingShowsWithTheReadoutBesideTheNotchAndUnknownMenus() throws {
+        let geometry = IslandGeometry(screen: defaultBuiltIn)
+        let notch = try #require(geometry.notch)
+        var battery = IslandBatteryState(percent: 64, charging: true, onAC: true)
+        battery.timeRemaining = nil
+        let plugged = Activity(id: "power.plug", kind: .power, lifetime: .transient(seconds: IslandConstants.plugSeconds),
+                               glyph: ActivityGlyph(symbol: "bolt.fill"), readout: .text("67 W"), title: "Charger connected")
+        let faces = [IslandContentModel.batteryWingFace(battery, primary: plugged).compactForWings(),
+                     IslandFace(Self.spotify).compactForWings()]
+        for face in faces {
+            let content = IslandText.wingContent(face)
+            let mode = IslandPlanner.collapsedMode(content, leftSpan: nil, rightSpan: 43, allowsBelow: false)
+            guard case .wings(let wings) = mode else {
+                Issue.record("\(face.title): expected a symbol wing, got \(mode)")
+                continue
+            }
+            #expect(wings.layout == .symbol(onLeft: false))
+            #expect(wings.leftEar == IslandConstants.peekTopRadius || wings.left == 0)
+            let rect = geometry.rect(for: mode)
+            #expect(rect.maxX <= notch.maxX + 43 - IslandConstants.occupancyMargin + 0.5)   // clear of the readout
+            #expect(content.leadingWidth(glyphSize: wings.glyphSize) + 2 * wings.padding <= wings.right)
+            // Not even that fits: the closed notch.
+            #expect(IslandPlanner.collapsedMode(content, leftSpan: 10, rightSpan: 20, allowsBelow: false) == .closed)
+        }
+    }
+
+    @Test func theMusicFaceUsesTheTightWingBesideTheReadout() {
+        h.system.addStatusItem(x: 825 + 43)                         // the readout, 43 pt right of the notch
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.spotify)
+        guard case .wings(let wings) = surface.display.mode else {
+            Issue.record("expected wings, got \(surface.display.mode)")
+            return
+        }
+        #expect(wings.layout == .symbol(onLeft: false))
+        let rect = surface.display.geometry.rect(for: surface.display.mode)
+        #expect(rect.maxX <= 825 + 43 - IslandConstants.occupancyMargin + 0.5)
+        controller.stop()
+    }
 }

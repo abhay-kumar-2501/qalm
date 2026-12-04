@@ -213,11 +213,14 @@ struct IslandWingContent: Sendable, Equatable {
     var right: CGFloat
     var compactRight: CGFloat
     var bar: Bool
+    /// The leading piece's width at `IslandConstants.tightGlyphSize` (the tight symbol-only wing).
+    var smallLeft: CGFloat
 
     init(left: CGFloat, right: CGFloat, compactRight: CGFloat? = nil, bar: Bool,
-         leading: IslandWingPiece = .glyph, trailing: IslandWingPiece = .value) {
+         leading: IslandWingPiece = .glyph, trailing: IslandWingPiece = .value, smallLeft: CGFloat? = nil) {
         self.leading = leading
         self.trailing = trailing
+        self.smallLeft = min(smallLeft ?? left, left)
         self.left = left
         self.right = right
         self.compactRight = min(compactRight ?? right, right)
@@ -226,6 +229,9 @@ struct IslandWingContent: Sendable, Equatable {
 
     /// The trailing piece's width at the wings' text size.
     func trailingWidth(compact: Bool) -> CGFloat { compact ? compactRight : right }
+
+    /// The leading piece's width with its glyph drawn at `glyphSize`.
+    func leadingWidth(glyphSize: CGFloat) -> CGFloat { glyphSize < IslandConstants.wingFontSize ? smallLeft : left }
 }
 
 /// The wings of a collapsed Island: each side's width (content plus padding; 0 = only the ear),
@@ -251,9 +257,16 @@ struct IslandWings: Sendable, Equatable {
     /// bare notch edge), so a menu title close to the notch never pushes the content under it (V2).
     var leftEar: CGFloat
     var rightEar: CGFloat
+    /// The size the glyph is drawn at, and the padding inside each wing (smaller in the tight
+    /// symbol-only wing).
+    var glyphSize: CGFloat
+    var padding: CGFloat
 
     init(left: CGFloat, right: CGFloat, strip: CGFloat, layout: Layout = .split, compact: Bool = false,
-         leftEar: CGFloat = IslandConstants.peekTopRadius, rightEar: CGFloat = IslandConstants.peekTopRadius) {
+         leftEar: CGFloat = IslandConstants.peekTopRadius, rightEar: CGFloat = IslandConstants.peekTopRadius,
+         glyphSize: CGFloat = IslandConstants.wingFontSize, padding: CGFloat = IslandConstants.wingPadding) {
+        self.glyphSize = glyphSize
+        self.padding = padding
         self.left = left
         self.right = right
         self.strip = strip
@@ -338,6 +351,21 @@ enum IslandPlanner {
         if !idle {
             candidates.append(IslandWings(left: wing(content.left), right: 0, strip: strip, layout: .symbol(onLeft: true)))
             candidates.append(IslandWings(left: 0, right: wing(content.left), strip: strip, layout: .symbol(onLeft: false)))
+            // Last before the closed notch: the symbol alone in a tight wing, at the wing size, then
+            // smaller, with the most padding that fits. Every option on a side whose room is
+            // known comes before the unknown side (no Accessibility: menus may be there).
+            var onLeft: [IslandWings] = [], onRight: [IslandWings] = []
+            for (width, size) in [(content.left, IslandConstants.wingFontSize),
+                                  (content.smallLeft, IslandConstants.tightGlyphSize)] {
+                for pad in IslandConstants.tightWingPaddings {
+                    let side = (width + 2 * pad).rounded(.up)
+                    onLeft.append(IslandWings(left: side, right: 0, strip: strip, layout: .symbol(onLeft: true),
+                                              glyphSize: size, padding: pad))
+                    onRight.append(IslandWings(left: 0, right: side, strip: strip, layout: .symbol(onLeft: false),
+                                               glyphSize: size, padding: pad))
+                }
+            }
+            candidates += leftSpan == nil ? onRight + onLeft : onLeft + onRight
         }
         for candidate in candidates {
             if let pick = ears(candidate) { return .wings(pick) }

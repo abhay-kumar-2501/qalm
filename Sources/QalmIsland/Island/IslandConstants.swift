@@ -17,6 +17,11 @@ enum IslandConstants {
 
     /// Inner padding of one wing (each side of its content).
     static let wingPadding: CGFloat = 6
+    /// The last wing before the closed notch: the symbol alone with the most of these paddings that fits, at the
+    /// wing size and then at `tightGlyphSize` (round 3: with qalm's readout beside the notch and
+    /// no Accessibility, the right side has about 43 pt, which a normal symbol wing does not fit).
+    static let tightWingPaddings: [CGFloat] = [3, 2, 1]
+    static let tightGlyphSize: CGFloat = 10
     /// A wing narrower than this is not drawn (the content moves under the notch instead).
     static let minimumWing: CGFloat = 24
     /// Widest a wing may grow.
