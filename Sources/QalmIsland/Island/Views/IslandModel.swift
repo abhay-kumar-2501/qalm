@@ -83,6 +83,9 @@ struct IslandFace: Sendable, Equatable {
     var waveform = false
     /// Drawn as this app's icon instead of the SF Symbol (the app playing audio).
     var appBundleID: String?
+    /// A mic, camera or call face: drawn as the icon of the app using it, when known
+    /// (`IslandAppPresence`), in the left wing; the live element stays on the right.
+    var privacyActivityID: String?
     /// The value before it was shortened for a wing (`IslandText.wingText`): the pill, which has
     /// room, shows this one.
     var fullValue: String?
@@ -125,6 +128,7 @@ struct IslandFace: Sendable, Equatable {
         progress = activity.glyph.progress
         title = activity.title
         appBundleID = IslandMediaSource.bundleID(fromActivityID: activity.id)
+        if activity.kind == .privacy { privacyActivityID = activity.id }
         waveform = activity.kind == .nowPlaying
         if activity.readout == .none, activity.kind == .notice || IslandRanking.isNoticeID(activity.id) {
             // A notice with a message and no value (NoticeCenter's form): never in the value slot

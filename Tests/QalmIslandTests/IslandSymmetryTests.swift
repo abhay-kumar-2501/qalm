@@ -27,6 +27,7 @@ import Testing
         return [
             ("mic", face("privacy.mic", .privacy, "mic.fill", .text("Live"), tint: .caution)),
             ("camera", face("privacy.camera", .privacy, "video.fill", .text("Live"))),
+            ("call", face("privacy.call", .privacy, "phone.fill", .stopwatch(since: Date().addingTimeInterval(-75)))),
             ("screen recording", face("capture.recording", .capture, "record.circle", .stopwatch(since: Date()))),
             ("charging transient", IslandContentModel.batteryWingFace(battery, primary: plug).compactForWings()),
             ("charging", IslandContentModel.batteryWingFace(battery, primary: charging).compactForWings()),
@@ -104,6 +105,14 @@ import Testing
         }
         let atTwo = (content.smallLeft + 4).rounded(.up) + ear
         #expect(IslandPlanner.collapsedMode(content, leftSpan: atTwo, rightSpan: atTwo, allowsBelow: false) == .closed)
+    }
+
+    /// Mic, camera and call faces carry their activity, so the left wing draws the app's icon.
+    @Test func privacyFacesDrawTheirAppOnTheLeft() {
+        for (name, face) in Self.faces where ["mic", "camera", "call"].contains(name) {
+            #expect(face.privacyActivityID?.hasPrefix("privacy.") == true, "\(name)")
+        }
+        #expect(Self.faces.first { $0.0 == "music" }?.1.privacyActivityID == nil)
     }
 
     // MARK: Shared motion

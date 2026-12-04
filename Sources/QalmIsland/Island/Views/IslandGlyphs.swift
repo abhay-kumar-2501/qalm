@@ -46,15 +46,29 @@ struct IslandSymbolView: View {
         if let battery = face.battery {
             IslandBatteryGlyph(state: battery, height: Self.batteryHeight(size), entrance: face.batteryEntrance)
         } else if let bundleID = face.appBundleID, let icon = IslandAppIcon.image(for: bundleID) {
-            Image(nsImage: icon)
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fit)
+            appIcon(icon)
+        } else if let id = face.privacyActivityID, let icon = IslandAppPresence.icon(forActivityID: id) {
+            appIcon(icon)
+        } else if let id = face.privacyActivityID, let identity = IslandAppPresence.identity(forActivityID: id),
+                  !identity.isSystem {
+            // A known app with no icon to draw: the generic app symbol, not the mic.
+            Image(systemName: IslandAppIdentity.fallbackSymbol)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(IslandStyle.primary)
                 .frame(width: Self.side(size), height: Self.side(size))
                 .accessibilityHidden(true)
         } else {
             symbol
         }
+    }
+
+    private func appIcon(_ icon: NSImage) -> some View {
+        Image(nsImage: icon)
+            .resizable()
+            .interpolation(.high)
+            .aspectRatio(contentMode: .fit)
+            .frame(width: Self.side(size), height: Self.side(size))
+            .accessibilityHidden(true)
     }
 
     private var symbol: some View {
@@ -101,7 +115,8 @@ struct IslandValueView: View {
             case .countdown(let until):
                 Text(timerInterval: min(Date(), until)...until, countsDown: true)
             case .stopwatch(let since):
-                Text(since, style: .timer)
+                // A call's or recording's elapsed time, ticking on its own (no per-second redraw of the face).
+                Text(timerInterval: min(since, Date())...Date.distantFuture, countsDown: false)
             }
         }
         .font(IslandStyle.valueFont(size))
