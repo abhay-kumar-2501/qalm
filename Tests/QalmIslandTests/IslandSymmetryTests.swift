@@ -206,31 +206,31 @@ import Testing
     // MARK: Ambient bars
 
     @Test func theAmbientBarsRestWhenHiddenOrInLowPowerAndUseACappedFrameRate() {
-        let view = IslandAmbientBarsView(frame: CGRect(x: 0, y: 0, width: IslandWaveformView.width,
+        let view = IslandMusicBarsView(frame: CGRect(x: 0, y: 0, width: IslandWaveformView.width,
                                                        height: IslandWaveformView.maxHeight))
         var visible = false
         var lowPower = false
         view.isOnScreen = { _ in visible }
         view.lowPower = { lowPower }
-        view.configure(color: .systemGreen, animated: true)
+        view.configure(color: .systemGreen, mode: .ambient, reduceMotion: false)
         #expect(view.runningAnimations == 0)                       // not on screen: at rest
         visible = true
         view.refresh()
-        #expect(view.runningAnimations == IslandAmbientBars.rest.count)
-        #expect(view.animationFrameRates.allSatisfy { $0.preferred == IslandAmbientBarsView.frameRate.preferred && $0.maximum == IslandAmbientBarsView.frameRate.maximum })
-        #expect(IslandAmbientBarsView.frameRate.maximum <= 30)
+        #expect(view.runningAnimations == IslandMusicBarsView.rest.count)
+        #expect(view.animationFrameRates.allSatisfy { $0.preferred == IslandMusicBarsView.ambientFrameRate.preferred && $0.maximum == IslandMusicBarsView.ambientFrameRate.maximum })
+        #expect(IslandMusicBarsView.ambientFrameRate.maximum <= 30)
         lowPower = true
         view.refresh()
         #expect(view.runningAnimations == 0)                       // Low Power Mode: at rest
         lowPower = false
         view.refresh()
-        #expect(view.runningAnimations == IslandAmbientBars.rest.count)
-        view.configure(color: .systemGreen, animated: false)       // paused or Reduce Motion
+        #expect(view.runningAnimations == IslandMusicBarsView.rest.count)
+        view.configure(color: .systemGreen, mode: .resting, reduceMotion: false)   // paused
         #expect(view.runningAnimations == 0)
         // A detached view (the face gone) never animates.
-        let detached = IslandAmbientBarsView(frame: .zero)
+        let detached = IslandMusicBarsView(frame: .zero)
         detached.lowPower = { false }
-        detached.configure(color: .systemGreen, animated: true)
+        detached.configure(color: .systemGreen, mode: .ambient, reduceMotion: false)
         #expect(detached.runningAnimations == 0)
     }
 

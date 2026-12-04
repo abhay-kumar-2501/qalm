@@ -372,13 +372,13 @@ import Testing
 
     /// 5: the ambient bars run as Core Animation layer animations (none under Reduce Motion).
     @Test func theAmbientBarsAreLayerAnimations() {
-        let view = IslandAmbientBarsView(frame: CGRect(x: 0, y: 0, width: IslandWaveformView.width,
+        let view = IslandMusicBarsView(frame: CGRect(x: 0, y: 0, width: IslandWaveformView.width,
                                                        height: IslandWaveformView.maxHeight))
         view.isOnScreen = { _ in true }
         view.lowPower = { false }
-        view.configure(color: .systemGreen, animated: true)
-        #expect(view.runningAnimations == IslandAmbientBars.rest.count)
-        view.configure(color: .systemGreen, animated: false)
+        view.configure(color: .systemGreen, mode: .ambient, reduceMotion: false)
+        #expect(view.runningAnimations == IslandMusicBarsView.rest.count)
+        view.configure(color: .systemGreen, mode: .ambient, reduceMotion: true)
         #expect(view.runningAnimations == 0)
     }
 

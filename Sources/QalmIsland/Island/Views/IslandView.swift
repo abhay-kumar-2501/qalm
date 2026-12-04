@@ -207,7 +207,7 @@ struct IslandWingsContent: View {
             value.fixedSize(horizontal: true, vertical: false).frame(width: width, alignment: .trailing)
         case .waveform:
             HStack(spacing: IslandText.detailGap) {
-                IslandWaveformView(meter: meter, bundleID: face.appBundleID)
+                IslandWaveformView(meter: meter, bundleID: face.appBundleID, playing: face.playing)
                 ForEach(badges) { badge in IslandBadgeDot(tone: IslandFace(badge.activity).tone) }
             }
             .frame(width: width, alignment: .trailing)
@@ -378,16 +378,23 @@ struct IslandExpandedContent: View {
     @ViewBuilder private var header: some View {
         let face = self.face ?? IslandFace(symbol: "calendar", tone: .plain, value: .none,
                                            title: Date().formatted(.dateTime.weekday(.wide).day().month(.wide)))
+        // Music: the playing app's icon fills the symbol's square (large, no backing circle).
+        let largeIcon = face.waveform && face.appBundleID.flatMap { IslandAppIcon.image(for: $0) } != nil
         HStack(spacing: C.expandedSymbolSpacing) {
-            IslandSymbolView(face: face, size: face.battery == nil ? 15 : 16)
+            IslandSymbolView(face: face, size: largeIcon ? C.expandedSymbolFrame - 5 : (face.battery == nil ? 15 : 16))
                 .islandGlyph(glyphs)
                 .frame(width: C.expandedSymbolFrame, height: C.expandedSymbolFrame)
-                .background(Circle().fill(IslandStyle.symbolBackground).opacity(face.battery == nil ? 1 : 0))
+                .background(Circle().fill(IslandStyle.symbolBackground).opacity(face.battery == nil && !largeIcon ? 1 : 0))
             VStack(alignment: .leading, spacing: 2) {
-                Text(face.title)
-                    .font(Font(IslandText.titleFont as CTFont))
-                    .foregroundStyle(IslandStyle.primary)
-                    .lineLimit(1)
+                if face.waveform {
+                    // A long or right-to-left app name scrolls, only when it does not fit.
+                    IslandMarqueeText(text: face.title, font: IslandText.titleFont)
+                } else {
+                    Text(face.title)
+                        .font(Font(IslandText.titleFont as CTFont))
+                        .foregroundStyle(IslandStyle.primary)
+                        .lineLimit(1)
+                }
                 if let subtitle = face.subtitle {
                     if face.isNotice {
                         // A notice's message: secondary text that wraps, never truncated to one line.

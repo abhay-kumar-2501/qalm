@@ -109,12 +109,15 @@ struct IslandSequenceClock<Content: View>: View {
 
 // MARK: - Music waveform
 
-/// The music face's level bars in the wing, in the player's color: live from the audio meter's
-/// levels while the meter is live, otherwise a slow, dimmer ambient breathing driven only by play
-/// state, labelled as such, so it never passes for live (spec H).
+/// The music face's level bars in the wing, in the player's tint, for any app that plays: live
+/// from the audio meter's levels while the meter is live, otherwise a slow, dimmer ambient
+/// breathing driven only by play state and labelled as such, so it never passes for live (spec
+/// H). Paused, the bars ease to a flat resting line on the shared spring; resuming eases them back.
 struct IslandWaveformView: View {
     let meter: AudioLevelMeter?
     let bundleID: String?
+    /// The player's output runs (false while it is paused, before the face goes).
+    var playing = true
     @Environment(\.hudRendering) private var rendering
 
     nonisolated static let barCount = 4
@@ -122,6 +125,8 @@ struct IslandWaveformView: View {
     nonisolated static let barGap: CGFloat = 2
     nonisolated static let maxHeight: CGFloat = 14
     nonisolated static let minHeight: CGFloat = 3
+    /// Paused: every bar this tall, a flat line.
+    nonisolated static let restingHeight: CGFloat = 2
     /// The width the wing planner budgets for the waveform (the bars are drawn at exactly this).
     nonisolated static let width: CGFloat = CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * barGap
 
@@ -135,91 +140,159 @@ struct IslandWaveformView: View {
         state == .live ? .live : .ambient(animated: !reduceMotion)
     }
 
-    /// Bar heights for a level and peak (0...1 each): the middle bars react most, the outer ones
-    /// less, the peak lifts alternate bars a little. Pure.
-    static func barHeights(level: Double, peak: Double, count: Int = barCount) -> [CGFloat] {
+    /// What the bars draw: the flat line while paused, else live levels or the ambient breathing.
+    static func barsMode(_ state: AudioLevelMeter.State?, playing: Bool) -> IslandMusicBarsMode {
+        guard playing else { return .resting }
+        return state == .live ? .live : .ambient
+    }
+
+    /// What VoiceOver reads for the bars: never "live" unless they are.
+    static func accessibilityValue(_ mode: IslandMusicBarsMode) -> String {
+        switch mode {
+        case .live: "Live levels"
+        case .ambient: "Ambient animation, not live"
+        case .resting: "Paused"
+        }
+    }
+
+    /// Bar fractions (0...1) for a level and peak (0...1 each): the middle bars react most, the
+    /// outer ones less, the peak lifts alternate bars a little. Pure.
+    static func barFractions(level: Double, peak: Double, count: Int = barCount) -> [Double] {
         let weights: [Double] = [0.62, 1.0, 0.84, 0.55]
         let lift = max(0, peak - level) * 0.35
         return (0..<count).map { i in
-            let w = weights[i % weights.count]
-            let v = min(max(level * w + (i % 2 == 1 ? lift : 0), 0), 1)
-            return minHeight + (maxHeight - minHeight) * CGFloat(v)
+            min(max(level * weights[i % weights.count] + (i % 2 == 1 ? lift : 0), 0), 1)
         }
     }
 
+    /// Bar heights for a level and peak. Pure.
+    static func barHeights(level: Double, peak: Double, count: Int = barCount) -> [CGFloat] {
+        barFractions(level: level, peak: peak, count: count).map(height(fraction:))
+    }
+
+    static func height(fraction: Double) -> CGFloat { minHeight + (maxHeight - minHeight) * CGFloat(min(max(fraction, 0), 1)) }
+
     var body: some View {
-        let color = IslandAppIcon.themeColor(for: bundleID)
-        let mode = Self.mode(bundleID == nil ? nil : meter?.state, reduceMotion: rendering.accessibility.reduceMotion)
-        Group {
-            switch mode {
-            case .live:
-                if let meter { IslandLiveBars(meter: meter, color: color, smooth: !rendering.accessibility.reduceMotion) }
-            case .ambient(let animated):
-                IslandAmbientBars(color: color, animated: animated)
-            }
-        }
-        .frame(width: Self.width, height: Self.maxHeight)
-        .accessibilityElement()
-        .accessibilityLabel("Playing")
-        .accessibilityValue(mode == .live ? "Live levels" : "Ambient animation, not live")
+        let mode = Self.barsMode(bundleID == nil ? nil : meter?.state, playing: playing)
+        IslandMusicBars(meter: mode == .live ? meter : nil, color: IslandMusicTint.color(for: bundleID),
+                        mode: mode, reduceMotion: rendering.accessibility.reduceMotion)
+            .frame(width: Self.width, height: Self.maxHeight)
+            .accessibilityElement()
+            .accessibilityLabel(playing ? "Playing" : "Paused")
+            .accessibilityValue(Self.accessibilityValue(mode))
     }
 }
 
-/// The live bars: the only view that reads the meter's levels, so the 30 Hz updates redraw these
-/// four bars and nothing else.
-struct IslandLiveBars: View {
-    let meter: AudioLevelMeter
-    let color: Color
-    let smooth: Bool
-
-    var body: some View {
-        let levels = meter.levels
-        let heights = IslandWaveformView.barHeights(level: Double(levels.displayLevel), peak: Double(levels.displayPeak))
-        // No per-tick animation: the levels are already smoothed, and an animation on every 30 Hz
-        // tick would only add frames to render.
-        HStack(alignment: .center, spacing: IslandWaveformView.barGap) {
-            ForEach(heights.indices, id: \.self) { i in
-                Capsule().fill(color).frame(width: IslandWaveformView.barWidth, height: heights[i])
-            }
-        }
-    }
+/// What the music bars draw.
+enum IslandMusicBarsMode: Sendable, Equatable {
+    /// The meter's real levels.
+    case live
+    /// A slow breathing tied to play state only (no permission, no local signal, web audio).
+    case ambient
+    /// Paused: a flat resting line.
+    case resting
 }
 
-/// The ambient bars: dimmer, a slow symmetric breathing with no relation to the sound. Drawn as
-/// Core Animation layers whose repeating animation the render server runs, so a whole song costs
-/// the main thread nothing per frame.
-struct IslandAmbientBars: NSViewRepresentable {
-    let color: Color
-    let animated: Bool
+/// Smooths raw bar fractions for drawing: a quick rise and a slower fall, changes smaller than a
+/// dead band ignored (no jitter), and quiet passages compressed so low volume stays calm. Pure.
+struct IslandBarSmoother: Sendable, Equatable {
+    nonisolated static let attackSeconds: Double = 0.05
+    nonisolated static let decaySeconds: Double = 0.3
+    /// Changes smaller than this (fraction of the bar) are ignored.
+    nonisolated static let deadBand: Double = 0.015
+    /// Below this the target is compressed (x² / knee), so soft music barely moves the bars.
+    nonisolated static let calmKnee: Double = 0.2
 
-    /// Rest heights (fractions of the bar height), the breathing's low point and its timing.
-    nonisolated static let rest: [CGFloat] = [0.45, 0.8, 0.65, 0.4]
-    nonisolated static let low: CGFloat = 0.55
-    nonisolated static let period: Double = 0.9
-    nonisolated static let stagger: Double = 0.18
+    private(set) var values: [Double]
 
-    func makeNSView(context: Context) -> IslandAmbientBarsView { IslandAmbientBarsView() }
+    init(count: Int = IslandWaveformView.barCount) { values = Array(repeating: 0, count: count) }
 
-    func updateNSView(_ view: IslandAmbientBarsView, context: Context) {
-        view.configure(color: NSColor(color).withAlphaComponent(0.7), animated: animated)
+    static func calm(_ x: Double) -> Double {
+        let x = min(max(x, 0), 1)
+        return x < calmKnee ? x * x / calmKnee : x
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: IslandAmbientBarsView, context: Context) -> CGSize? {
+    /// Moves every value toward its target over `dt` seconds; returns the new values.
+    @discardableResult mutating func step(toward targets: [Double], dt: Double, gain: Double = 1) -> [Double] {
+        let dt = min(max(dt, 0), 0.1)
+        for i in values.indices {
+            let target = Self.calm(i < targets.count ? targets[i] : 0) * min(max(gain, 0), 1)
+            let delta = target - values[i]
+            guard abs(delta) >= Self.deadBand else { continue }
+            let tau = delta > 0 ? Self.attackSeconds : Self.decaySeconds
+            values[i] += delta * (1 - exp(-dt / tau))
+        }
+        return values
+    }
+
+    mutating func reset() { values = values.map { _ in 0 } }
+}
+
+/// The bars as Core Animation layers (`IslandMusicBarsView`): no SwiftUI body runs per frame.
+struct IslandMusicBars: NSViewRepresentable {
+    let meter: AudioLevelMeter?
+    let color: NSColor
+    let mode: IslandMusicBarsMode
+    let reduceMotion: Bool
+
+    func makeNSView(context: Context) -> IslandMusicBarsView { IslandMusicBarsView() }
+
+    func updateNSView(_ view: IslandMusicBarsView, context: Context) {
+        // Read per frame by the view's display link, never by a SwiftUI body: the meter's 30 Hz
+        // updates invalidate no view.
+        if let meter {
+            view.levels = { [weak meter] in meter?.levels ?? .silent }
+        } else {
+            view.levels = nil
+        }
+        view.configure(color: color, mode: mode, reduceMotion: reduceMotion)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: IslandMusicBarsView, context: Context) -> CGSize? {
         CGSize(width: IslandWaveformView.width, height: IslandWaveformView.maxHeight)
     }
 }
 
-/// The layer-backed view behind `IslandAmbientBars`. The breathing runs only while it is wanted
-/// and can be seen: in a window, not hidden, the window visible, and not in Low Power Mode; any
-/// of those failing removes the animations so the bars rest at their still heights and the
-/// render server does nothing. The animations ask for a low frame rate (they are slow).
-final class IslandAmbientBarsView: NSView {
-    /// The breathing's frame rate: slow motion needs few frames.
-    nonisolated static let frameRate = CAFrameRateRange(minimum: 8, maximum: 20, preferred: 15)
+/// The layer-backed bars. Live: a display link capped at 30 fps reads the levels and sets the bar
+/// heights through `IslandBarSmoother`. Ambient: repeating layer animations the render server runs
+/// at 8–20 fps. Paused: the heights spring (the shared critically damped spring) to a flat line
+/// and nothing runs. Everything stops when the view is hidden, its window is occluded or detached,
+/// or in Low Power Mode: the bars rest at their still heights. Reduce Motion: still bars, a
+/// cross-fade on every change.
+final class IslandMusicBarsView: NSView {
+    /// The ambient breathing's frame rate: slow motion needs few frames.
+    nonisolated static let ambientFrameRate = CAFrameRateRange(minimum: 8, maximum: 20, preferred: 15)
+    /// The live levels' frame rate: the meter publishes at 30 Hz, so more frames add nothing.
+    nonisolated static let liveFrameRate = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+    /// Ambient rest heights (fractions of the bar height), the breathing's low point and its timing.
+    nonisolated static let rest: [CGFloat] = [0.45, 0.8, 0.65, 0.4]
+    nonisolated static let low: CGFloat = 0.55
+    nonisolated static let period: Double = 0.9
+    nonisolated static let stagger: Double = 0.18
+    nonisolated static let breatheKey = "breathe"
+    nonisolated static let settleKey = "settle"
+    nonisolated static let fadeKey = "fade"
 
     private var bars: [CALayer] = []
-    /// What the face asks for (false while paused or under Reduce Motion).
-    private var wanted = false
+    private(set) var mode: IslandMusicBarsMode = .ambient
+    private(set) var reduceMotion = false
+    private var color: NSColor?
+    /// The live levels (set while live).
+    var levels: (@MainActor () -> AudioLevels)?
+    private var smoother = IslandBarSmoother()
+    /// When live levels resumed after a pause: they rise on the shared spring's curve.
+    private var resumedAt: CFTimeInterval?
+    private var lastStep: CFTimeInterval?
+    private var link: CADisplayLink?
+    /// The live display link runs (tests: the link itself may be a fake).
+    private(set) var liveRunning = false
+    /// Makes the live display link (tests return nil and step by hand).
+    var makeLink: @MainActor (IslandMusicBarsView) -> CADisplayLink? = { view in
+        let link = view.displayLink(target: view, selector: #selector(IslandMusicBarsView.step(_:)))
+        link.preferredFrameRateRange = IslandMusicBarsView.liveFrameRate
+        link.add(to: .main, forMode: .common)
+        return link
+    }
     /// Low Power Mode, read now and on every change (tests set it).
     var lowPower: () -> Bool = { ProcessInfo.processInfo.isLowPowerModeEnabled }
     /// Visibility as the view sees it (tests set it; a detached view counts as not visible).
@@ -227,18 +300,22 @@ final class IslandAmbientBarsView: NSView {
         guard let window = view.window, !view.isHiddenOrHasHiddenAncestor else { return false }
         return window.occlusionState.contains(.visible)
     }
+    /// The clock (tests set it).
+    var now: () -> CFTimeInterval = { CACurrentMediaTime() }
     private var powerObserver: NSObjectProtocol?
     private var occlusionObserver: NSObjectProtocol?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        for _ in IslandAmbientBars.rest {
+        for _ in Self.rest {
             let bar = CALayer()
             bar.cornerRadius = IslandWaveformView.barWidth / 2
+            bar.actions = ["bounds": NSNull(), "position": NSNull()]
             layer?.addSublayer(bar)
             bars.append(bar)
         }
+        setHeights(stillHeights)
         powerObserver = NotificationCenter.default.addObserver(
             forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.refresh() }
@@ -248,6 +325,7 @@ final class IslandAmbientBarsView: NSView {
     required init?(coder: NSCoder) { nil }
 
     isolated deinit {
+        link?.invalidate()
         [powerObserver, occlusionObserver].compactMap { $0 }.forEach(NotificationCenter.default.removeObserver)
     }
 
@@ -258,9 +336,7 @@ final class IslandAmbientBarsView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (i, bar) in bars.enumerated() {
-            let height = IslandWaveformView.maxHeight * IslandAmbientBars.rest[i]
             let x = CGFloat(i) * (IslandWaveformView.barWidth + IslandWaveformView.barGap)
-            bar.bounds = CGRect(x: 0, y: 0, width: IslandWaveformView.barWidth, height: height)
             bar.position = CGPoint(x: x + IslandWaveformView.barWidth / 2, y: bounds.midY)
         }
         CATransaction.commit()
@@ -281,65 +357,247 @@ final class IslandAmbientBarsView: NSView {
     override func viewDidHide() { super.viewDidHide(); refresh() }
     override func viewDidUnhide() { super.viewDidUnhide(); refresh() }
 
-    func configure(color: NSColor, animated: Bool) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        bars.forEach { $0.backgroundColor = color.cgColor }
-        CATransaction.commit()
-        wanted = animated
-        refresh()
-    }
+    // MARK: State
 
-    /// Whether the breathing should run now.
-    var shouldAnimate: Bool { wanted && !lowPower() && isOnScreen(self) }
-
-    /// Starts or rests the breathing to match `shouldAnimate`. Idempotent.
-    func refresh() {
-        let run = shouldAnimate
-        guard run != (runningAnimations > 0) else { return }
-        if run {
-            let now = CACurrentMediaTime()
-            for (i, bar) in bars.enumerated() {
-                let breathe = CABasicAnimation(keyPath: "transform.scale.y")
-                breathe.fromValue = 1
-                breathe.toValue = IslandAmbientBars.low
-                breathe.duration = IslandAmbientBars.period
-                breathe.autoreverses = true
-                breathe.repeatCount = .infinity
-                breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                breathe.beginTime = now + Double(i) * IslandAmbientBars.stagger
-                breathe.preferredFrameRateRange = Self.frameRate
-                bar.add(breathe, forKey: "breathe")
-            }
-        } else {
-            bars.forEach { $0.removeAnimation(forKey: "breathe") }
+    /// The heights the bars rest at in the current mode when nothing runs.
+    var stillHeights: [CGFloat] {
+        switch mode {
+        case .resting: return bars.map { _ in IslandWaveformView.restingHeight }
+        case .ambient, .live: return Self.rest.map { IslandWaveformView.maxHeight * $0 }
         }
     }
 
-    /// The breathing animations attached now (tests: none at rest).
-    var runningAnimations: Int { bars.filter { $0.animation(forKey: "breathe") != nil }.count }
-    /// The frame rate each attached animation asks for (tests).
-    var animationFrameRates: [CAFrameRateRange] { bars.compactMap { $0.animation(forKey: "breathe")?.preferredFrameRateRange } }
-}
+    /// The model heights now (tests).
+    var barHeights: [CGFloat] { bars.map(\.bounds.height) }
 
-// MARK: - Theme color
-
-extension IslandAppIcon {
-    private static var colors: [String: Color] = [:]
-
-    /// The player's color for the waveform: its icon's dominant color, else the accent color.
-    /// Computed once per app (a handful at most).
-    static func themeColor(for bundleID: String?) -> Color {
-        guard let bundleID else { return .accentColor }
-        if let hit = colors[bundleID] { return hit }
-        let color = image(for: bundleID).flatMap(dominantColor).map {
-            Color(red: $0.r, green: $0.g, blue: $0.b)
-        } ?? .accentColor
-        if colors.count >= capacity { colors.removeAll() }
-        colors[bundleID] = color
-        return color
+    func configure(color: NSColor, mode: IslandMusicBarsMode, reduceMotion: Bool) {
+        let first = self.color == nil
+        let colorChanged = self.color != color
+        let modeChanged = self.mode != mode
+        self.color = color
+        self.reduceMotion = reduceMotion
+        if reduceMotion, !first, colorChanged || modeChanged {
+            // Reduce Motion: every change is a cross-fade, nothing moves.
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = IslandMotion.crossFade
+            layer?.add(fade, forKey: Self.fadeKey)
+        }
+        if colorChanged {
+            CATransaction.begin()
+            CATransaction.setDisableActions(first || reduceMotion)
+            CATransaction.setAnimationDuration(IslandMotion.crossFade)
+            let cg = (mode == .ambient ? color.withAlphaComponent(0.7) : color).cgColor
+            bars.forEach { $0.backgroundColor = cg }
+            CATransaction.commit()
+        } else if modeChanged {
+            let cg = (mode == .ambient ? color.withAlphaComponent(0.7) : color).cgColor
+            bars.forEach { $0.backgroundColor = cg }
+        }
+        if modeChanged {
+            let wasResting = self.mode == .resting
+            self.mode = mode
+            stopAll()
+            if mode == .live, wasResting { resumedAt = now() }
+            if mode == .live { smoother.reset() }
+            settle(to: stillHeights, animated: !first && !reduceMotion)
+        }
+        refresh()
     }
 
+    /// What should run now.
+    var shouldBreathe: Bool { mode == .ambient && !reduceMotion && !lowPower() && isOnScreen(self) }
+    var shouldRunLive: Bool { mode == .live && levels != nil && !reduceMotion && !lowPower() && isOnScreen(self) }
+
+    /// Starts or stops the breathing and the live link to match the state. Idempotent.
+    func refresh() {
+        if shouldBreathe != (runningAnimations > 0) {
+            if shouldBreathe { startBreathing() } else { bars.forEach { $0.removeAnimation(forKey: Self.breatheKey) } }
+        }
+        if shouldRunLive != liveRunning {
+            if shouldRunLive {
+                liveRunning = true
+                lastStep = nil
+                link = makeLink(self)
+            } else {
+                stopLive()
+            }
+        }
+    }
+
+    private func stopAll() {
+        bars.forEach { $0.removeAnimation(forKey: Self.breatheKey) }
+        stopLive()
+    }
+
+    private func stopLive() {
+        link?.invalidate()
+        link = nil
+        liveRunning = false
+    }
+
+    private func startBreathing() {
+        // Start after a pending settle, so the spring is never cut off.
+        let settling = bars.contains { $0.animation(forKey: Self.settleKey) != nil }
+        let start = now() + (settling ? Self.settleAnimation(from: 0, to: 1).duration : 0)
+        for (i, bar) in bars.enumerated() {
+            let breathe = CABasicAnimation(keyPath: "transform.scale.y")
+            breathe.fromValue = 1
+            breathe.toValue = Self.low
+            breathe.duration = Self.period
+            breathe.autoreverses = true
+            breathe.repeatCount = .infinity
+            breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            breathe.beginTime = start + Double(i) * Self.stagger
+            breathe.preferredFrameRateRange = Self.ambientFrameRate
+            bar.add(breathe, forKey: Self.breatheKey)
+        }
+    }
+
+    /// Moves the bars to `heights`: on the shared spring (critically damped, from where they are
+    /// drawn now), or at once.
+    private func settle(to heights: [CGFloat], animated: Bool) {
+        let from = bars.map { bar -> CGFloat in
+            guard let shown = bar.presentation() else { return bar.bounds.height }
+            return shown.bounds.height * CGFloat((shown.value(forKeyPath: "transform.scale.y") as? NSNumber)?.doubleValue ?? 1)
+        }
+        setHeights(heights)
+        guard animated else {
+            bars.forEach { $0.removeAnimation(forKey: Self.settleKey) }
+            return
+        }
+        for (i, bar) in bars.enumerated() where abs(from[i] - heights[i]) > 0.25 {
+            bar.add(Self.settleAnimation(from: from[i], to: heights[i]), forKey: Self.settleKey)
+        }
+    }
+
+    /// The shared spring as a layer animation: `IslandMotion.response`, no bounce.
+    static func settleAnimation(from: CGFloat, to: CGFloat) -> CASpringAnimation {
+        let spring = CASpringAnimation(perceptualDuration: IslandMotion.response, bounce: 0)
+        spring.keyPath = "bounds.size.height"
+        spring.fromValue = from
+        spring.toValue = to
+        spring.duration = spring.settlingDuration
+        return spring
+    }
+
+    private func setHeights(_ heights: [CGFloat]) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (bar, height) in zip(bars, heights) {
+            bar.bounds = CGRect(x: 0, y: 0, width: IslandWaveformView.barWidth, height: height)
+        }
+        CATransaction.commit()
+    }
+
+    // MARK: Live
+
+    @objc func step(_ link: CADisplayLink) { advance(at: link.timestamp) }
+
+    /// One live frame at `time`: read the levels, smooth them, set the heights. Rising after a
+    /// pause, the levels follow the shared spring's curve.
+    func advance(at time: CFTimeInterval) {
+        guard mode == .live, let levels else { return }
+        let dt = lastStep.map { time - $0 } ?? 1 / Double(Self.liveFrameRate.maximum)
+        lastStep = time
+        var gain = 1.0
+        if let resumedAt {
+            gain = IslandMotion.progress(at: time - resumedAt)
+            if gain > 0.999 { self.resumedAt = nil }
+        }
+        let now = levels()
+        let targets = IslandWaveformView.barFractions(level: Double(now.displayLevel), peak: Double(now.displayPeak))
+        let values = smoother.step(toward: targets, dt: dt, gain: gain)
+        if bars.contains(where: { $0.animation(forKey: Self.settleKey) != nil }) {
+            bars.forEach { $0.removeAnimation(forKey: Self.settleKey) }
+        }
+        setHeights(values.map(IslandWaveformView.height(fraction:)))
+    }
+
+    /// The breathing animations attached now (tests: none at rest).
+    var runningAnimations: Int { bars.filter { $0.animation(forKey: Self.breatheKey) != nil }.count }
+    /// The frame rate each attached breathing animation asks for (tests).
+    var animationFrameRates: [CAFrameRateRange] { bars.compactMap { $0.animation(forKey: Self.breatheKey)?.preferredFrameRateRange } }
+    /// The spring animations attached now (tests).
+    var settleAnimations: [CASpringAnimation] { bars.compactMap { $0.animation(forKey: Self.settleKey) as? CASpringAnimation } }
+    /// A Reduce Motion cross-fade is attached (tests).
+    var isCrossFading: Bool { layer?.animation(forKey: kCATransition) != nil || layer?.animation(forKey: Self.fadeKey) != nil }
+}
+
+// MARK: - Tint
+
+/// The bars' tint. There is no public API for another app's album art (MediaRemote is private),
+/// so the tint is the playing app's icon's dominant color, else the accent color, else white,
+/// always lifted to read on the Island's black (contrast at least 3:1, the non-text minimum).
+/// The Island is drawn dark in light and dark mode alike, so the accent is resolved dark.
+@MainActor enum IslandMusicTint {
+    struct RGB: Sendable, Equatable {
+        var r: Double, g: Double, b: Double
+    }
+
+    enum Source: Sendable, Equatable { case icon, accent, white }
+
+    nonisolated static let minimumContrast: Double = 3
+    nonisolated static let white = RGB(r: 1, g: 1, b: 1)
+
+    /// Icon colors by bundle ID (nil: the icon is grey or missing). A handful of apps at most.
+    private static var icons: [String: RGB?] = [:]
+
+    /// WCAG relative luminance of an sRGB color. Pure.
+    nonisolated static func luminance(_ c: RGB) -> Double {
+        func linear(_ v: Double) -> Double { v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+    }
+
+    /// Contrast ratio against pure black. Pure.
+    nonisolated static func contrastOnBlack(_ c: RGB) -> Double { (luminance(c) + 0.05) / 0.05 }
+
+    /// The color mixed toward white just enough to reach `minimumContrast` on black. Pure.
+    nonisolated static func readable(_ c: RGB) -> RGB {
+        var mix = 0.0
+        var out = c
+        while contrastOnBlack(out) < minimumContrast, mix < 1 {
+            mix = min(1, mix + 0.05)
+            out = RGB(r: c.r + (1 - c.r) * mix, g: c.g + (1 - c.g) * mix, b: c.b + (1 - c.b) * mix)
+        }
+        return out
+    }
+
+    /// The fallback chain: icon, accent, white; the winner made readable. Pure.
+    nonisolated static func resolve(icon: RGB?, accent: RGB?) -> (color: RGB, source: Source) {
+        if let icon { return (readable(icon), .icon) }
+        if let accent { return (readable(accent), .accent) }
+        return (white, .white)
+    }
+
+    /// The tint for the playing app (nil: web audio, no one app).
+    static func color(for bundleID: String?) -> NSColor {
+        let icon: RGB? = bundleID.flatMap { id in
+            if let hit = icons[id] { return hit }
+            let found = IslandAppIcon.image(for: id).flatMap(IslandAppIcon.dominantColor).map { RGB(r: $0.r, g: $0.g, b: $0.b) }
+            if icons.count >= IslandAppIcon.capacity { icons.removeAll() }
+            icons[id] = .some(found)
+            return found
+        }
+        let rgb = resolve(icon: icon, accent: icon == nil ? accent() : nil).color
+        return NSColor(srgbRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1)
+    }
+
+    /// The accent color as the dark Island draws it (read each time: the user may change it).
+    static func accent() -> RGB? {
+        var out: RGB?
+        (NSAppearance(named: .darkAqua) ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance {
+            if let c = NSColor.controlAccentColor.usingColorSpace(.sRGB) {
+                out = RGB(r: Double(c.redComponent), g: Double(c.greenComponent), b: Double(c.blueComponent))
+            }
+        }
+        return out
+    }
+}
+
+// MARK: - Icon color
+
+extension IslandAppIcon {
     /// The icon's dominant saturated color, drawn at 24 × 24.
     static func dominantColor(_ image: NSImage) -> (r: Double, g: Double, b: Double)? {
         let side = 24
