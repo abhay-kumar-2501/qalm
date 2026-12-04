@@ -15,7 +15,7 @@ import Foundation
     private static var readoutKey: SettingKey<Bool> { .islandReadoutEnabled }
 
     /// Every on/off setting the switch owns.
-    private static var switches: [SettingKey<Bool>] { features.map { .featureEnabled($0) } + [readoutKey] }
+    private static var switches: [SettingKey<Bool>] { features.map { SettingKey<Bool>.featureEnabled($0) } + [readoutKey] }
 
     public static func isShown(_ settings: any SettingsStoring) -> Bool {
         !settings.get(hiddenKey)

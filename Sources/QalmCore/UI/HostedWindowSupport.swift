@@ -30,7 +30,7 @@ import AppKit
         frontmost: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
         isRunning: { NSRunningApplication(processIdentifier: $0).map { !$0.isTerminated } ?? false },
         isActive: { NSApp.isActive },
-        activate: { NSRunningApplication(processIdentifier: $0)?.activate() },
+        activate: { pid in _ = NSRunningApplication(processIdentifier: pid)?.activate() },
         hide: { NSApp.hide(nil) })
 
     private let ownPID: pid_t
