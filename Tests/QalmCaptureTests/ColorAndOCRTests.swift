@@ -351,7 +351,9 @@ import Testing
     func observe(_ onChange: @escaping @MainActor (Permission, PermissionStatus) -> Void) -> ObservationToken { ObservationToken {} }
 }
 
-@MainActor @Suite struct OCROverlayTests {
+/// Serialized: these tests post app-wide notifications (screen change, space change, resign key) that every live
+/// overlay observes, so running them side by side cancelled another test's overlay.
+@MainActor @Suite(.serialized) struct OCROverlayTests {
     private func makeImage() -> CGImage {
         let context = CGContext(data: nil, width: 40, height: 30, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!

@@ -308,11 +308,33 @@ private struct PasteBackNoSecrets: SecretStoring {
     }
 
     @Test func stoppingTheCallerReturnsAtOnce() async {
-        let task = Task { await AppleScriptLane.run("delay 1\nreturn 1") }
-        try? await Task.sleep(for: .milliseconds(100))
+        // A script that is still running on the lane (a semaphore stands in for "delay 1"): Stop must not wait for it.
+        let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        let task = Task { await AppleScriptLane.run("delay 1", timeout: 5) { _ in started.signal(); release.wait(); return .succeeded("1") } }
+        #expect(await Task.detached { started.wait(timeout: .now() + 10) }.value == .success)
         let start = ContinuousClock.now
         task.cancel()
         #expect(await task.value == .cancelled)
         #expect(ContinuousClock.now - start < .milliseconds(500))
+        release.signal()
     }
+
+    @Test func aScriptCancelledBeforeItsTurnNeverRuns() async {
+        let ran = LockedFlag()
+        let task = Task { () -> AppleScriptLane.Outcome in
+            while !Task.isCancelled { await Task.yield() }
+            return await AppleScriptLane.run("beep", timeout: 5) { _ in ran.set(); return .succeeded(nil) }
+        }
+        task.cancel()
+        #expect(await task.value == .cancelled)
+        #expect(await AppleScriptLane.runsOnMainThread() == false)   // drains the lane: anything queued has run by now
+        #expect(ran.value == false)
+    }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    var value: Bool { lock.withLock { flag } }
+    func set() { lock.withLock { flag = true } }
 }

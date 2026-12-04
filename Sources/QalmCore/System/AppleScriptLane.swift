@@ -25,6 +25,21 @@ public enum AppleScriptLane {
     }
 
     public static func run(_ source: String, timeout: Int = defaultTimeout) async -> Outcome {
+        await run(source, timeout: timeout, execute: executeScript)
+    }
+
+    /// Compiles and runs `script` with `NSAppleScript`. Only ever called on the lane.
+    private static func executeScript(_ script: String) -> Outcome {
+        guard let compiled = NSAppleScript(source: script) else { return .couldNotCompile }
+        var errorInfo: NSDictionary?
+        let descriptor = compiled.executeAndReturnError(&errorInfo)
+        if let errorInfo { return .failed(errorInfo[NSAppleScript.errorNumber] as? Int ?? 0) }
+        return .succeeded(descriptor.stringValue)
+    }
+
+    /// `execute` runs the wrapped script on the lane; tests pass their own so that the cancel and
+    /// lane logic is checked without a real Apple Event (which needs a GUI session and can trap on a loaded runner).
+    static func run(_ source: String, timeout: Int = defaultTimeout, execute: @escaping @Sendable (String) -> Outcome) async -> Outcome {
         let once = Once()
         let script = wrapped(source, timeout: timeout)
         return await withTaskCancellationHandler {
@@ -33,17 +48,7 @@ public enum AppleScriptLane {
                 if Task.isCancelled { once.resume(.cancelled); return }
                 queue.async {
                     if once.isDone { return }   // cancelled before it started: do not run it
-                    guard let compiled = NSAppleScript(source: script) else {
-                        once.resume(.couldNotCompile)
-                        return
-                    }
-                    var errorInfo: NSDictionary?
-                    let descriptor = compiled.executeAndReturnError(&errorInfo)
-                    if let errorInfo {
-                        once.resume(.failed(errorInfo[NSAppleScript.errorNumber] as? Int ?? 0))
-                    } else {
-                        once.resume(.succeeded(descriptor.stringValue))
-                    }
+                    once.resume(execute(script))
                 }
             }
         } onCancel: {
