@@ -150,7 +150,7 @@ final class FakeRunner: ProcessRunning, @unchecked Sendable {
         context = AppContext(hotkeys: hotkeys, settings: settings, secrets: FakeSecrets(), permissions: FakePermissions(),
                              commandBar: commandBar, confirm: confirm, keystrokes: FakeKeystrokes(),
                              pasteboardGuard: PasteboardGuard(), fileSearch: FakeFileSearch(), power: FakePower(),
-                             log: Log(), sensors: hub, activities: activities)
+                             log: Log(), sensors: hub, activities: activities, settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
     }
 }
 

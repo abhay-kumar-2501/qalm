@@ -238,7 +238,7 @@ private final class Gate: @unchecked Sendable {
                                  settings: settings, secrets: PasteBackNoSecrets(), permissions: PermissionCenter(),
                                  commandBar: CommandBarController(), confirm: ConfirmationPresenter(),
                                  keystrokes: KeystrokePoster(), pasteboardGuard: PasteboardGuard(),
-                                 fileSearch: FileSearch(), power: PowerState(), log: Log())
+                                 fileSearch: FileSearch(), power: PowerState(), log: Log(), settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
         // Emoji, answers, snippets and Replace all reach for this one instance.
         #expect(context.pasteBack === context.pasteBack)
     }
