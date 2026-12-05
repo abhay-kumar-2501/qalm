@@ -60,7 +60,7 @@ import UserNotifications
         #expect(primary?.id.hasPrefix("ambient.alert.") == true)
         #expect(primary?.activity.subtitle == "Backup done")
         #expect(primary?.activity.lifetime == .transient(seconds: 8))
-        #expect(h.surfaces.live[0].last?.mode.isExpanded == true)   // a notice opens the Island once
+        #expect(h.surfaces.live[0].last?.mode.isExpanded == false)  // a notice never opens the Island by itself
         #expect(h.verbs.effect(of: "ambient.alert", ["text": .text("x")]) == .benign)
         feature.stop()
     }

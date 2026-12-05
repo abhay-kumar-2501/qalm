@@ -438,13 +438,10 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let presentation = arbiter.presentation()
         content.presentation = presentation
         if !isSuspended {
-            if arbiter.consumeAutoOpen() {
-                // Never where the menu bar is hidden (full screen): the Island does not open by itself there.
-                for id in displayOrder where !isFullScreen(id) { displays[id]?.pointer.autoOpen() }
-            }
-            // The Island a notice opened closes when the notice's transient ends (it may stay as a badge).
-            let noticeShown = presentation.primary.map { $0.rank.isNotice && $0.rank.islandClass != .ongoing } ?? false
-            if !noticeShown { displays.values.forEach { $0.pointer.autoOpenEnded() } }
+            // No event opens the detail card by itself (plug, charge complete, media, readout,
+            // notices, any post): events only play the wings. It opens on a click (or a hover, when
+            // "Open details on hover" is on).
+            _ = arbiter.consumeAutoOpen()
         }
         let shownKey = presentation.primary?.id ?? "idle"
         widestValue = widestValue.filter { $0.key == shownKey }
@@ -625,6 +622,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             let model = IslandDisplayModel(content: content, screen: screen)
             let pointer = IslandPointer(scheduler: deps.scheduler, expandOn: context.settings.get(.islandExpandOn))
             let id = screen.id
+            pointer.onHoverChange = { [weak model] hovering in model?.hovered = hovering }
             pointer.onChange = { [weak self] expanded in
                 if expanded { self?.refreshQuickActions() }
                 self?.render()
@@ -632,7 +630,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
             let events = IslandSurfaceEvents(
                 entered: { [weak self] in self?.displays[id]?.pointer.entered() },
                 exited: { [weak self] in self?.displays[id]?.pointer.exited() },
-                clicked: { [weak self] in self?.displays[id]?.pointer.clicked() })
+                clicked: { [weak self] in self?.displays[id]?.pointer.clicked() },
+                settledInside: { [weak self] in self?.displays[id]?.pointer.entered(intent: false) },
+                moved: { [weak self] in self?.displays[id]?.pointer.moved() })
             let surface = deps.surfaces.makeSurface(for: model, rendering: context.hud, events: events)
             displays[id] = DisplayEntry(model: model, surface: surface, pointer: pointer)
         }

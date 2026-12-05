@@ -172,6 +172,9 @@ import QalmCore
         activities = ActivityCenter(scheduler: scheduler)
         base = ReadoutContextHarness(catalog: catalog, power: power, activities: activities, verbs: verbs)
         base.settings.set(.islandReadoutEnabled, false)
+        // Most suites drive the expanded Island by hover: they opt in to "Open details on hover"
+        // (the default is click; `IslandClickToOpenTests` covers it).
+        base.settings.set(.islandExpandOn, .hover)
     }
 
     var context: AppContext { base.context }
