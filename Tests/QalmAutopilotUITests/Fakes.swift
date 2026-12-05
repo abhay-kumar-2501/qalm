@@ -207,6 +207,6 @@ func makeTempDirectory() -> URL {
         context = AppContext(hotkeys: hotkeys, settings: settings, secrets: FakeSecrets(), permissions: permissions,
                              commandBar: FakeCommandBar(), confirm: confirm, keystrokes: keystrokes,
                              pasteboardGuard: PasteboardGuard(), fileSearch: FakeFileSearch(), power: FakePower(), log: Log(),
-                             activities: activities, autopilot: engine)
+                             activities: activities, autopilot: engine, settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
     }
 }

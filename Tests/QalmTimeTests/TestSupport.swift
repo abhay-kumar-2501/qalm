@@ -239,7 +239,7 @@ struct FakeSecrets: SecretStoring {
         context = AppContext(hotkeys: hotkeys, settings: settings, secrets: FakeSecrets(),
                              permissions: permissions, commandBar: FakeCommandBar(), confirm: FakeConfirm(),
                              keystrokes: FakeKeystrokes(), pasteboardGuard: PasteboardGuard(),
-                             fileSearch: FakeFileSearch(), power: power, log: Log(), activities: center, notices: notices)
+                             fileSearch: FakeFileSearch(), power: power, log: Log(), activities: center, notices: notices, settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
         let clock = clock
         let dependencies = TimeDependencies(scheduler: scheduler, clock: { clock.now }, sound: sound,
                                             notifier: notifier, opener: opener, calendar: calendar,

@@ -72,7 +72,7 @@ final class ClipboardLike: RecordingFeature { override class var id: FeatureID {
                           settings: settings, secrets: StubSecrets(), permissions: PermissionCenter(),
                           commandBar: RecordingBar(), confirm: ConfirmationPresenter(),
                           keystrokes: KeystrokePoster(), pasteboardGuard: PasteboardGuard(),
-                          fileSearch: FileSearch(), power: PowerState(), log: Log())
+                          fileSearch: FileSearch(), power: PowerState(), log: Log(), settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
     }
 
     @Test func providersAreRegisteredAfterStartAndRemovedOnStop() {
