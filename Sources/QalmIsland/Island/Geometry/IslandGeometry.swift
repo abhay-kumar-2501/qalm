@@ -44,10 +44,16 @@ enum IslandMode: Sendable, Equatable {
     /// The wings had no room: the content sits in a strip under the notch; `ear` is the top
     /// radius the menu bar beside the notch can take.
     case below(ear: CGFloat)
-    /// Opened by hover or click. `neck`: how far the collapsed shape it opened from reaches past
-    /// the notch, so inside the menu bar band the open shape still covers it (B6) and a pointer
-    /// resting on a wing stays inside.
-    case expanded(height: CGFloat, neck: IslandNeck = .notch)
+    /// The details along the bezel: both sides widened equally along the top edge, square top
+    /// corners, the notch's bottom radius, at most a few points taller than the notch. Entered for
+    /// a few seconds by an event, or held by a click (`IslandPointer.isBezel`).
+    case bezel(IslandBezel)
+    /// The drop-down card (from the bezel bar's chevron): one width from the top of the screen to
+    /// its bottom, centered on the notch, so its top edge runs flush along the top of the screen
+    /// across its whole width and nothing floats under the menu bar. `side`: how far it reaches
+    /// past the notch on each side, the bezel bar's own reach (`IslandPlanner.bezel`, the one
+    /// width rule), so it hangs from the bar exactly as wide; nil: the default card width.
+    case expanded(height: CGFloat, side: CGFloat? = nil)
 
     /// Equal wings of `wing` points each, the symbol left and the value right.
     static func wings(wing: CGFloat, strip: CGFloat) -> IslandMode {
@@ -55,17 +61,8 @@ enum IslandMode: Sendable, Equatable {
     }
 
     var isExpanded: Bool { if case .expanded = self { true } else { false } }
+    var isBezel: Bool { if case .bezel = self { true } else { false } }
     var isClosed: Bool { self == .closed }
-}
-
-/// How far the part of the expanded Island inside the menu bar band reaches past the notch's left
-/// and right edges: the collapsed shape's own reach ("the notch or wing width", B6), else the open
-/// shape's ear where the measured free room allows it (none beside an unknown or crowded side).
-struct IslandNeck: Sendable, Equatable {
-    var left: CGFloat
-    var right: CGFloat
-
-    static let notch = IslandNeck(left: 0, right: 0)
 }
 
 /// The geometry-level state, for diagnostics and the hit-test tests.
@@ -75,7 +72,7 @@ enum IslandVisualState: Sendable, CaseIterable {
     init(_ mode: IslandMode) {
         switch mode {
         case .closed: self = .idle
-        case .wings: self = .live
+        case .wings, .bezel: self = .live
         case .below: self = .peek
         case .expanded: self = .expanded
         }
@@ -83,7 +80,7 @@ enum IslandVisualState: Sendable, CaseIterable {
 }
 
 /// What the SwiftUI shape animates to: its bounding size (top edge on the top of the screen on a
-/// notched display), its radii and whether it casts a shadow.
+/// notched display) and its radii. No Island shape casts a shadow or draws an edge stroke.
 struct IslandShapeSpec: Sendable, Equatable {
     var size: CGSize
     /// The concave ear at the top-left corner (convex top corners for the pill).
@@ -91,29 +88,20 @@ struct IslandShapeSpec: Sendable, Equatable {
     var bottomRadius: CGFloat
     /// True on a notched display: the top corners flare outward into the menu bar.
     var concaveTop: Bool
-    var shadow: Bool
-    /// The shape's center less the notch's center: non-zero for unequal wings.
+    /// The shape's center less the notch's center: always 0 (every shape is centered on the notch).
     var centerOffset: CGFloat = 0
-    /// The part inside the menu bar band when the shape is wider below it, in the shape's own
-    /// coordinates (origin top-left; the expanded Island keeps to the notch or the wings inside
-    /// the band, B6). Nil: one width throughout.
+    /// A narrower part inside the menu bar band (`IslandShape` can draw one); the geometry never
+    /// produces one any more: every shape is one width from the top of the screen down.
     var neck: CGRect?
-    /// The ear at the top-right corner when it differs from the left one (a side with no wing
-    /// and little room, V2); nil: the same as `topRadius`.
-    var topRadiusRight: CGFloat?
-    /// The shadow (and the edge stroke) are drawn only below this line, in the shape's own
-    /// coordinates: the bottom of the menu bar band, so nothing is drawn in the band beside the
-    /// neck, where a click must reach the menu bar (S1, V8). 0 for the pill, under the band.
-    var shadowTop: CGFloat = 0
 
-    /// The top-right ear.
-    var rightTopRadius: CGFloat { topRadiusRight ?? topRadius }
+    /// The top-right ear: always the top-left one (one width rule, both sides equal).
+    var rightTopRadius: CGFloat { topRadius }
 }
 
 /// Pure geometry of one display's Island: one continuous black shape whose top edge is the top of
 /// the screen and which contains the notch, in every mode; and the panel frame and hit rule C13
-/// rests on: the panel is an exact rectangle that is the visible shape's bounding box (plus room
-/// for the shadow under an expanded shape), so a menu bar click outside the Island is never taken,
+/// rests on: the panel is an exact rectangle that is the visible shape's bounding box, so a menu
+/// bar click outside the Island is never taken,
 /// and while nothing happens that rectangle is exactly the notch, where macOS draws nothing.
 struct IslandGeometry: Sendable, Equatable {
     let frame: CGRect
@@ -177,13 +165,13 @@ struct IslandGeometry: Sendable, Equatable {
         case .closed:
             return notch
         case .wings(let wings):
-            return CGRect(x: notch.minX - wings.left - wings.leftEar, y: top - notch.height - wings.strip,
-                          width: notch.width + wings.left + wings.right + wings.leftEar + wings.rightEar,
-                          height: notch.height + wings.strip)
+            return around(side: wings.side + wings.ear, height: notch.height + wings.strip)
         case .below(let ear):
             return around(side: ear, height: notch.height + IslandConstants.belowStrip)
-        case .expanded(let height, _):
-            return around(side: expandedSide, height: max(height, notch.height))
+        case .bezel(let bezel):
+            return around(side: bezel.side, height: bezel.height)
+        case .expanded(let height, let side):
+            return around(side: side ?? expandedSide, height: max(height, notch.height))
         }
     }
 
@@ -198,33 +186,30 @@ struct IslandGeometry: Sendable, Equatable {
         let size = rect(for: mode).size
         guard notch != nil else {
             let radius = mode.isExpanded ? IslandConstants.openBottomRadius : IslandConstants.pillHeight / 2
-            return IslandShapeSpec(size: size, topRadius: radius, bottomRadius: radius, concaveTop: false,
-                                   shadow: mode.isExpanded)
+            return IslandShapeSpec(size: size, topRadius: radius, bottomRadius: radius, concaveTop: false)
         }
         switch mode {
         case .closed:
             return IslandShapeSpec(size: size, topRadius: IslandConstants.closedTopRadius,
-                                   bottomRadius: IslandConstants.closedBottomRadius, concaveTop: true, shadow: false)
+                                   bottomRadius: IslandConstants.closedBottomRadius, concaveTop: true)
         case .wings(let wings):
-            let bounds = self.rect(for: mode)
-            return IslandShapeSpec(size: size, topRadius: wings.leftEar,
-                                   bottomRadius: IslandConstants.peekBottomRadius, concaveTop: true, shadow: false,
-                                   centerOffset: bounds.midX - (notch?.midX ?? bounds.midX),
-                                   topRadiusRight: wings.rightEar == wings.leftEar ? nil : wings.rightEar)
+            return IslandShapeSpec(size: size, topRadius: wings.ear, bottomRadius: IslandConstants.peekBottomRadius,
+                                   concaveTop: true)
         case .below(let ear):
             return IslandShapeSpec(size: size, topRadius: ear, bottomRadius: IslandConstants.peekBottomRadius,
-                                   concaveTop: true, shadow: false)
+                                   concaveTop: true)
+        case .bezel:
+            // Square top corners on the top edge of the screen (no ear), the notch's own bottom radius.
+            return IslandShapeSpec(size: size, topRadius: 0, bottomRadius: IslandConstants.closedBottomRadius,
+                                   concaveTop: true)
         case .expanded:
-            return IslandShapeSpec(size: size, topRadius: IslandConstants.openTopRadius,
-                                   bottomRadius: IslandConstants.openBottomRadius, concaveTop: true, shadow: true,
-                                   neck: localNeck(mode), shadowTop: min(size.height, neckHeight))
+            // Square top corners, like the bar it opens from: flush along the top across its width.
+            return IslandShapeSpec(size: size, topRadius: 0, bottomRadius: IslandConstants.openBottomRadius,
+                                   concaveTop: true)
         }
     }
 
-    /// Inside the menu bar band the expanded shape keeps to the notch, or to the wings it opened
-    /// from, so menus and status icons beside it stay uncovered and clickable; it widens only below
-    /// the band (B6). Global AppKit coordinates; nil when the shape is too short for a neck.
-    /// Height of the expanded shape's part inside the menu bar band (the band, at least the notch).
+    /// Height of the menu bar band the expanded content starts under (the band, at least the notch).
     var neckHeight: CGFloat { max(bandHeight, notch?.height ?? 0) }
 
     /// Where the expanded content starts (the bottom of the band; 0 for the pill), its side ear
@@ -232,59 +217,24 @@ struct IslandGeometry: Sendable, Equatable {
     /// controller and the view.
     var expandedTopInset: CGFloat { notch == nil ? 0 : neckHeight }
     var expandedEar: CGFloat { notch == nil ? 0 : IslandConstants.openTopRadius }
-    var expandedShapeWidth: CGFloat { rect(for: .expanded(height: IslandConstants.expandedMinHeight)).width }
-
-    func expandedNeck(_ mode: IslandMode) -> CGRect? {
-        guard case .expanded(let height, let reach) = mode, let notch else { return nil }
-        let ear = IslandConstants.openTopRadius
-        guard height > neckHeight + ear else { return nil }
-        let body = rect(for: mode)
-        // Exactly the measured reach: no minimum ear past it, which would lie on a menu title or a
-        // status item beside a crowded notch.
-        let minX = max(body.minX, notch.minX - reach.left)
-        let maxX = min(body.maxX, notch.maxX + reach.right)
-        return CGRect(x: minX, y: body.maxY - neckHeight, width: maxX - minX, height: neckHeight)
+    var expandedShapeWidth: CGFloat { expandedShapeWidth(side: nil) }
+    func expandedShapeWidth(side: CGFloat?) -> CGFloat {
+        rect(for: .expanded(height: IslandConstants.expandedMinHeight, side: side)).width
     }
 
-    /// The neck in the shape's own coordinates (origin top-left).
-    private func localNeck(_ mode: IslandMode) -> CGRect? {
-        guard let neck = expandedNeck(mode) else { return nil }
-        let body = rect(for: mode)
-        return CGRect(x: neck.minX - body.minX, y: 0, width: neck.width, height: neck.height)
-    }
+    /// What the visible shape covers in `mode` (global AppKit): its bounding rectangle, one
+    /// width from the top of the screen down. The pointer's tracking areas follow it.
+    func visibleRects(for mode: IslandMode) -> [CGRect] { [rect(for: mode)] }
 
-    /// What the visible shape covers in `mode` (global AppKit): the bounding rectangle, or the
-    /// neck and the body below it for the expanded shape. The pointer's tracking areas follow it.
-    func visibleRects(for mode: IslandMode) -> [CGRect] {
-        let rect = self.rect(for: mode)
-        guard let neck = expandedNeck(mode) else { return [rect] }
-        return [neck, CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height - neck.height)]
-    }
+    /// The panel frame for `mode`: exactly the shape's bounding rectangle (no shadow room: no
+    /// Island shape casts one).
+    func panelFrame(for mode: IslandMode) -> CGRect { rect(for: mode) }
 
-    /// The panel frame for `mode`: the shape's bounding rectangle, plus room for the shadow
-    /// under an expanded shape (never beside it in the menu bar band).
-    func panelFrame(for mode: IslandMode) -> CGRect {
-        let rect = rect(for: mode)
-        guard mode.isExpanded else { return rect }
-        let margin = IslandConstants.shadowMargin
-        if notch == nil {
-            // Below the band: the shadow may have room on every side but the top.
-            return CGRect(x: rect.minX - margin, y: rect.minY - margin, width: rect.width + 2 * margin,
-                          height: rect.height + margin)
-        }
-        return CGRect(x: rect.minX, y: rect.minY - margin, width: rect.width, height: rect.height + margin)
-    }
-
-    /// The rectangles that take the mouse in `mode` while shown: the panel frame, less the band
-    /// beside the expanded shape's neck, where nothing is drawn and a click goes through to the
-    /// menus and status icons (the panel's hit test returns nothing there). The shadow room under
-    /// an expanded shape is drawn (its shadow), so a click there lands on the panel, which takes it
-    /// and does nothing (`IslandRootView.hitTest`, nit 7).
+    /// The rectangles that take the mouse in `mode` while shown: the shape only. Beside it nothing
+    /// is drawn and a click goes through to the menus and status icons.
     func interactiveRects(mode: IslandMode, shown: Bool = true) -> [CGRect] {
         guard shown else { return [] }
-        let panel = panelFrame(for: mode)
-        guard let neck = expandedNeck(mode) else { return [panel] }
-        return [neck, CGRect(x: panel.minX, y: panel.minY, width: panel.width, height: neck.minY - panel.minY)]
+        return visibleRects(for: mode)
     }
 
     /// Hit test (spec 6.6 item 2).

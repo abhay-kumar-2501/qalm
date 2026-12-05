@@ -210,19 +210,19 @@ import Testing
         h.activities.post(long)
         let surface = h.surfaces.live[0]
         #expect(surface.last?.mode.isExpanded == false)          // a notice never opens it by itself
-        surface.events.clicked()
-        guard case .expanded(let height, _) = try #require(surface.last).mode else {
+        surface.openCard()
+        guard case .expanded(let height, let side) = try #require(surface.last).mode else {
             Issue.record("a click should open the Island")
             return
         }
-        let layout = controller.content.expandedLayout(topInset: 33, shapeWidth: 419, ear: 12)
+        let layout = controller.content.expandedLayout(topInset: 33, shapeWidth: surface.display.geometry.expandedShapeWidth(side: side), ear: 12)
         #expect(height == layout.height)                         // the rows the view draws
         // The same layout with a one-line message (no quick actions under a notice, C12).
         var short = try #require(controller.content.expandedFace)
         short.subtitle = "Claude answered."
         let plain = IslandText.expandedLayout(face: short, readout: false, trayRows: 0,
                                               actions: !controller.content.actions.isEmpty, topInset: 33,
-                                              shapeWidth: 419, ear: 12)
+                                              shapeWidth: surface.display.geometry.expandedShapeWidth(side: side), ear: 12)
         #expect(height > plain.height)
         #expect(controller.content.expandedFace?.value == IslandFace.Value.none)
         controller.stop()

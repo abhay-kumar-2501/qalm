@@ -98,6 +98,12 @@ import QalmCore
 
     var last: IslandSurfaceState? { states.last }
 
+    /// Opens the drop-down card as a person does: a click (the bezel bar), then its chevron.
+    func openCard() {
+        events.clicked()
+        events.openDetails()
+    }
+
     func apply(_ state: IslandSurfaceState) { states.append(state) }
     func tearDown() { tornDown = true }
 
@@ -168,7 +174,13 @@ import QalmCore
     let verbs = VerbRegistry()
     let base: ReadoutContextHarness
 
-    init(catalog: [MetricDescriptor] = islandDescriptors()) {
+    /// Events play the bezel bar for a few seconds. Off by default here: most suites check the
+    /// settled wings right after an event; `IslandBezelTimelineTests` and the symmetry property
+    /// test turn it on.
+    let autoBezel: Bool
+
+    init(catalog: [MetricDescriptor] = islandDescriptors(), autoBezel: Bool = false) {
+        self.autoBezel = autoBezel
         activities = ActivityCenter(scheduler: scheduler)
         base = ReadoutContextHarness(catalog: catalog, power: power, activities: activities, verbs: verbs)
         base.settings.set(.islandReadoutEnabled, false)
@@ -187,7 +199,8 @@ import QalmCore
         return IslandController.Dependencies(scheduler: scheduler, clock: { t0.addingTimeInterval(scheduler.now) },
                                              notifier: notifier, system: system, surfaces: surfaces,
                                              makeMeter: { AudioLevelMeter(settings: $0, backend: backend,
-                                                                          ticker: { ticker.make($0, $1) }) })
+                                                                          ticker: { ticker.make($0, $1) }) },
+                                             autoBezel: autoBezel)
     }
 
     func makeController() -> IslandController {

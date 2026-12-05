@@ -281,7 +281,7 @@ struct IslandTrayRow: Identifiable {
 
     /// The keep-awake activity's id (`KeepAwakeController.activityID`): while it is posted, keep
     /// awake is on.
-    static let keepAwakeID = "control.keepAwake"
+    nonisolated static let keepAwakeID = "control.keepAwake"
 
     /// The live music waveform's meter (`IslandController` owns it). Only the waveform view reads
     /// its levels; nothing else observes it through this model.
@@ -307,6 +307,29 @@ struct IslandTrayRow: Identifiable {
                               value: .text(metric.text), title: metric.text)
         }
         return nil
+    }
+
+    /// The face the bezel-expanded bar shows: the primary (full length) or the idle readout, else
+    /// the battery, else today's date (a click on the bare notch).
+    var bezelFace: IslandFace {
+        if let face = wingFace ?? expandedFace { return face }
+        return IslandFace(symbol: "calendar", tone: .plain, value: .none,
+                          title: Date().formatted(.dateTime.weekday(.wide).day().month(.wide)))
+    }
+
+    /// What the bezel-expanded bar says, per kind of activity (`IslandBezelLine`).
+    var bezelLine: IslandBezelLine {
+        let face = bezelFace
+        let primary = wingFace == nil ? nil : presentation.primary?.activity
+        let app = face.privacyActivityID.flatMap { IslandAppPresence.identity(forActivityID: $0)?.name }
+        return IslandBezelLine.make(face: face, activity: primary, appName: app)
+    }
+
+    /// A notice's primary action, drawn at the right end of the bezel bar (its own role first).
+    var bezelAction: IslandQuickAction? {
+        guard bezelLine.style == .notice else { return nil }
+        let own = actions
+        return own.first(where: \.prominent) ?? own.first
     }
 
     /// The face of the expanded Island: the primary, or the battery while idle.

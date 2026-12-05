@@ -109,7 +109,9 @@ import Testing
         let geometry = IslandGeometry(screen: defaultBuiltIn)
         let notch = try #require(geometry.notch)
         // Unread menus (nil): no lopsided wing; the readout is in the expanded Island.
-        #expect(IslandPlanner.collapsedMode(wanted, leftSpan: nil, rightSpan: 120, allowsBelow: false) == .closed)
+        if case .wings(let one) = IslandPlanner.collapsedMode(wanted, leftSpan: nil, rightSpan: 120, allowsBelow: false) {
+            #expect(one.left == one.right)                         // unread menus: the default, clamped by the right
+        } else { Issue.record("expected symmetric wings") }
         for leftSpan: CGFloat? in [500] {
             let mode = IslandPlanner.collapsedMode(wanted, leftSpan: leftSpan, rightSpan: 120)
             guard case .wings(let wings) = mode else {

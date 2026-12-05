@@ -37,7 +37,7 @@ import Testing
         #expect(h.hub.load.timedTiers.isEmpty)                  // no idle glyph polls anything
         #expect(h.hub.activeDemand(for: "cpu.load.perCore") == nil)
         #expect(h.scheduler.pending == 0)                       // idle: not a single one-shot
-        surface.events.clicked()                                 // pin it open
+        surface.openCard()                                 // pin it open
         #expect(surface.last?.mode.isExpanded == true)
         #expect(h.hub.activeDemand(for: "battery.percent") == .passive)   // the battery is only listened to
         #expect(h.hub.activeDemand(for: "power.systemLoad") == .live)     // the live draw, while open only
@@ -48,34 +48,30 @@ import Testing
         #expect(h.hub.activeSubscriptions.isEmpty)
     }
 
-    @Test func hoverOpensFromTheTopOfTheScreenAndLeavingClosesIt() throws {
-        h.system.menuEdge = nil                                 // menus unread: the open shape's left ear is none
+    @Test func hoverOpensTheBarFromTheTopOfTheScreenAndTheChevronTheCard() throws {
+        h.system.menuEdge = nil                                 // menus unread: the default width
         let controller = h.makeController()
         controller.start()
         surface.events.entered()
         h.scheduler.advance(by: 0.25)
+        let bar = try #require(surface.last)
+        #expect(bar.mode.isBezel)                               // hover: the bar, never the card
+        surface.events.openDetails()
         let state = try #require(surface.last)
         #expect(state.mode.isExpanded)
         let frame = try #require(surface.panelFrame)
         let shape = surface.display.geometry.rect(for: state.mode)
         #expect(shape.maxY == 956)                              // the top edge is the screen's top
         #expect(shape.contains(notch))                          // one shape, containing the notch
-        #expect(shape.width == 419)
+        #expect(shape.width == notch.width + 2 * IslandConstants.bezelDefaultSide)   // as wide as the bar it hangs from
         #expect(shape.height >= IslandConstants.expandedMinHeight && shape.height <= IslandConstants.expandedMaxHeight)
-        #expect(frame.contains(shape))
-        // B6: inside the menu bar band only the notch and its ears; wider only below the band.
-        let neck = try #require(surface.display.geometry.shape(for: state.mode).neck)
-        // Opened from the bare notch: its ear only on the measured right; none on the unknown left.
-        #expect(neck.width == notch.width + IslandConstants.openTopRadius)
-        #expect(neck.minX == notch.minX - shape.minX)                           // shape coordinates
-        #expect(neck.height == 33)
-        let visible = surface.display.geometry.visibleRects(for: state.mode)
-        let band = surface.display.geometry.band
-        for rect in visible where rect.intersects(band) {
-            #expect(rect.minX >= notch.minX - IslandConstants.openTopRadius && rect.maxX <= notch.maxX + IslandConstants.openTopRadius)
-        }
+        #expect(frame == shape)                                 // no shadow room
+        // One width from the top down: no neck, nothing floats under the menu bar.
+        #expect(surface.display.geometry.shape(for: state.mode).neck == nil)
+        #expect(surface.display.geometry.visibleRects(for: state.mode) == [shape])
+        #expect(abs((notch.minX - shape.minX) - (shape.maxX - notch.maxX)) <= 0.5)
         surface.events.exited()
-        h.scheduler.advance(by: 0.4)
+        h.scheduler.advance(by: 3.1)                            // the pinned card's timeout
         #expect(surface.last?.mode == .closed)
         #expect(surface.panelFrame == notch)
         controller.stop()
@@ -276,7 +272,7 @@ import Testing
         controller.start()
         controller.fallbackText = "21.6W 41°C 82%"
         #expect(surface.display.mode == .closed)                  // never a black tab under the notch
-        surface.events.clicked()
+        surface.openCard()
         #expect(surface.last?.mode.isExpanded == true)
         #expect(controller.content.idleReadout == "21.6W 41°C 82%")
         controller.stop()
@@ -409,7 +405,7 @@ import Testing
                               effect: .benign, describe: { _ in "" }, run: { _, _ in .done(nil) }))
         let controller = h.makeController()
         controller.start()
-        surface.events.clicked()
+        surface.openCard()
         #expect(controller.content.quickActions.map(\.id) == ["time.startTimer", "island.settings"])
         #expect(controller.content.quickActions.first?.title == "5-min timer")   // says what it starts
         #expect(controller.content.actions.count <= IslandConstants.maxActions)
@@ -425,7 +421,7 @@ import Testing
         h.verbs.register(verb("control.keepAwakeOff"))
         let controller = h.makeController()
         controller.start()
-        surface.events.clicked()
+        surface.openCard()
         let off = try #require(controller.content.quickActions.first { $0.id == "control.keepAwake" })
         #expect(off.title == "Keep awake" && off.isOn == false && !off.isFilled)   // V5: the fill is the state
         h.activities.post(islandActivity("control.keepAwake", .keepAwake, .ongoing, readout: .text("Awake")))
@@ -450,7 +446,7 @@ import Testing
         controller.start()
         h.activities.post(islandActivity("notice.readout.full", .notice, .ongoing))
         #expect(surface.last?.mode.isExpanded == false)        // a notice never opens it
-        surface.events.clicked()
+        surface.openCard()
         #expect(surface.last?.mode.isExpanded == true)
         #expect(!controller.content.quickActions.isEmpty)
         #expect(controller.content.actions.isEmpty)
@@ -467,17 +463,17 @@ import Testing
                                    title: "Keeping awake",
                                    actions: [ActivityAction(id: "stop", title: "Stop", symbol: "xmark") {}]))
         h.activities.post(islandActivity("claude.streaming", .claude, .ongoing))
-        surface.events.clicked()
+        surface.openCard()
         let rows = controller.content.trayRows
         #expect(rows.count == 2)
         #expect(rows.count <= IslandConstants.maxTrayRows)
         #expect(!rows.contains { $0.id == controller.content.presentation.primary?.id })
         #expect(rows.first { $0.id == "control.keepAwake" }?.actions.map(\.title) == ["Stop"])
-        guard case .expanded(let height, _) = surface.last?.mode ?? .closed else {
+        guard case .expanded(let height, let side) = surface.last?.mode ?? .closed else {
             Issue.record("expected expanded")
             return
         }
-        var layout = controller.content.expandedLayout(topInset: 33, shapeWidth: 419, ear: 12)
+        var layout = controller.content.expandedLayout(topInset: 33, shapeWidth: surface.display.geometry.expandedShapeWidth(side: side), ear: 12)
         #expect(height == layout.height)                          // the layout the view draws
         layout.trayRows = 0
         #expect(height > layout.height)                           // room for the rows
@@ -505,7 +501,7 @@ import Testing
         h.hub.publish("battery.percent", .number(64))
         let controller = h.makeController()
         controller.start()
-        surface.events.clicked()
+        surface.openCard()
         let face = controller.content.expandedFace
         #expect(face?.title == "Battery")
         #expect(face?.value == .text("64%"))
@@ -532,6 +528,7 @@ import Testing
         let resting = CGPoint(x: collapsed.maxX - 4, y: notch.midY)      // on the value, near the outer edge
         surface.events.entered()
         h.scheduler.advance(by: IslandConstants.hoverDwell)
+        surface.events.openDetails()                 // hover opens the bar; the chevron the card
         let open = try #require(surface.last?.mode)
         #expect(open.isExpanded)
         // Settle the real pointer position against what is now drawn: still inside, no exit.
@@ -691,7 +688,7 @@ import Testing
                               run: { params, _ in received.params = params; return .done(nil) }))
         let controller = h.makeController()
         controller.start()
-        surface.events.clicked()
+        surface.openCard()
         let timer = try #require(controller.content.quickActions.first { $0.id == "time.startTimer" })
         #expect(timer.title == "5-min timer")
         timer.run()
@@ -753,13 +750,13 @@ import Testing
         controller.start()
         controller.fallbackText = "21.6W 41°C 82%"
         h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
-        surface.events.clicked()
+        surface.openCard()
         #expect(controller.content.idleReadout == "21.6W 41°C 82%")
-        guard case .expanded(let height, _) = try #require(surface.last).mode else {
+        guard case .expanded(let height, let side) = try #require(surface.last).mode else {
             Issue.record("expected expanded")
             return
         }
-        var layout = controller.content.expandedLayout(topInset: 33, shapeWidth: 419, ear: 12)
+        var layout = controller.content.expandedLayout(topInset: 33, shapeWidth: surface.display.geometry.expandedShapeWidth(side: side), ear: 12)
         #expect(layout.readoutLine != nil)
         #expect(height == layout.height)
         layout.readoutLine = nil

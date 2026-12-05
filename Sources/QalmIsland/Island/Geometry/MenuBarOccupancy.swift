@@ -235,49 +235,58 @@ struct IslandWingContent: Sendable, Equatable {
     func leadingWidth(glyphSize: CGFloat) -> CGFloat { glyphSize < IslandConstants.wingFontSize ? smallLeft : left }
 }
 
-/// The wings of a collapsed Island: each side's width (content plus padding; 0 = only the ear),
-/// what sits where, and whether the value is drawn at the smallest size.
+/// The wings of a collapsed Island: one width for both sides (content plus padding), one ear,
+/// what sits where, and whether the value is drawn at the smallest size. There is one `side`
+/// value, so the two wings cannot differ (the one width rule, `IslandPlanner.symmetricSide`).
 struct IslandWings: Sendable, Equatable {
     enum Layout: Sendable, Equatable {
         /// The symbol in the left wing, the value in the right one.
         case split
-        /// Symbol and value together in the right wing: only for an idle face (the menu bar readout
-        /// or a pinned metric, which belong right of the notch), never for a live activity.
-        case right
-        /// The symbol alone, in the left wing (`onLeft`) or the right one.
+        /// The symbol alone, in the left wing (`onLeft`) or the right one; the other wing is the
+        /// same width and empty, so the notch stays centered.
         case symbol(onLeft: Bool)
     }
 
-    var left: CGFloat
-    var right: CGFloat
+    /// Each wing's width past the notch (before the ear).
+    var side: CGFloat
     var strip: CGFloat
     var layout: Layout
     var compact: Bool
-    /// Each side's concave ear. A side with no wing takes only the room it has, down to none (the
-    /// bare notch edge), so a menu title close to the notch never pushes the content under it (V2).
-    var leftEar: CGFloat
-    var rightEar: CGFloat
+    /// The concave ear at each top-outer corner.
+    var ear: CGFloat
     /// The size the glyph is drawn at, and the padding inside each wing (smaller in the tight
     /// symbol-only wing).
     var glyphSize: CGFloat
     var padding: CGFloat
 
+    /// `left` and `right` are kept for the call sites that name both; the wider one is used for
+    /// both sides (they are always equal from the planner).
     init(left: CGFloat, right: CGFloat, strip: CGFloat, layout: Layout = .split, compact: Bool = false,
-         leftEar: CGFloat = IslandConstants.peekTopRadius, rightEar: CGFloat = IslandConstants.peekTopRadius,
+         ear: CGFloat = IslandConstants.peekTopRadius,
          glyphSize: CGFloat = IslandConstants.wingFontSize, padding: CGFloat = IslandConstants.wingPadding) {
-        self.glyphSize = glyphSize
-        self.padding = padding
-        self.left = left
-        self.right = right
+        self.side = max(left, right)
         self.strip = strip
         self.layout = layout
         self.compact = compact
-        self.leftEar = leftEar
-        self.rightEar = rightEar
+        self.ear = ear
+        self.glyphSize = glyphSize
+        self.padding = padding
     }
+
+    var left: CGFloat { side }
+    var right: CGFloat { side }
+    var leftEar: CGFloat { ear }
+    var rightEar: CGFloat { ear }
 
     /// Value font size for this layout.
     var fontSize: CGFloat { compact ? IslandConstants.minimumFontSize : IslandConstants.wingFontSize }
+}
+
+/// The bezel-expanded bar: how far each side reaches past the notch (equal on both sides) and its
+/// height (the notch's, plus at most 8 pt).
+struct IslandBezel: Sendable, Equatable {
+    var side: CGFloat
+    var height: CGFloat
 }
 
 /// Picks the collapsed mode (spec 6.2 drop rules, round 2 H): equal wings along the bezel first
@@ -301,6 +310,20 @@ enum IslandPlanner {
         return max(0, span - IslandConstants.occupancyMargin)
     }
 
+    /// A measured span's free room after the margin; nil when not measured (unknown).
+    static func room(_ span: CGFloat?) -> CGFloat? { span.map { max(0, $0 - IslandConstants.occupancyMargin) } }
+
+    /// The one width rule for every shape beside the notch (compact wings, the bezel bar, hover):
+    /// `min(desired, leftLimit, rightLimit)`, one value used for BOTH sides, so the two sides can
+    /// never differ. A nil limit is an unknown side: it does not clamp (the default width), only a
+    /// known measurement does. Never under `floor`; whole points.
+    static func symmetricSide(desired: CGFloat, leftLimit: CGFloat?, rightLimit: CGFloat?, floor: CGFloat = 0) -> CGFloat {
+        var side = desired
+        if let leftLimit { side = min(side, leftLimit) }
+        if let rightLimit { side = min(side, rightLimit) }
+        return max(floor, side).rounded(.down)
+    }
+
     /// A live activity's wing on a shown menu bar: what the face needs, kept within this range.
     static let liveWingRange: ClosedRange<CGFloat> = 70...90
     /// The narrowest a live activity's wing gets when the menus reach toward the notch: the icon alone.
@@ -319,11 +342,10 @@ enum IslandPlanner {
         let full = wing(max(content.left, content.trailingWidth(compact: false)))
         let compact = wing(max(content.left, content.trailingWidth(compact: true)))
         let needed = full <= liveWingRange.upperBound ? full : compact
-        var width = min(max(needed, liveWingRange.lowerBound), liveWingRange.upperBound)
-        if let menuSpan {
-            let limit = (available(menuSpan) - ear).rounded(.down)
-            width = max(liveWingMinimum, min(width, limit))
-        }
+        let wanted = min(max(needed, liveWingRange.lowerBound), liveWingRange.upperBound)
+        // Status items under the right wing are covered while live: no right limit here.
+        let width = symmetricSide(desired: wanted, leftLimit: room(menuSpan).map { $0 - ear }, rightLimit: nil,
+                                  floor: liveWingMinimum)
         if content.right > 0, full <= width {
             return .wings(IslandWings(left: width, right: width, strip: strip, layout: .split))
         }
@@ -340,6 +362,20 @@ enum IslandPlanner {
                                   padding: padding))
     }
 
+    /// The bezel-expanded bar (the details along the bezel): both sides equal, as far as the
+    /// default reach (`bezelDefaultSide`; up to `bezelMaximumSide` once the menus are measured),
+    /// clamped by the free span left of the notch up to the frontmost app's last menu title
+    /// (`menuSpan`, Accessibility; nil: not known) and by the free span right of it up to the first
+    /// status item (`statusSpan`; nil: not known), never under `liveWingMinimum`, and never past
+    /// either edge of the display. Height: the notch's plus `bezelExtraHeight`.
+    static func bezel(notch: CGRect, frame: CGRect, menuSpan: CGFloat?, statusSpan: CGFloat?) -> IslandBezel {
+        let desired = menuSpan == nil ? IslandConstants.bezelDefaultSide : IslandConstants.bezelMaximumSide
+        var side = symmetricSide(desired: desired, leftLimit: room(menuSpan), rightLimit: room(statusSpan),
+                                 floor: liveWingMinimum)
+        side = max(0, min(side, notch.minX - frame.minX, frame.maxX - notch.maxX).rounded(.down))
+        return IslandBezel(side: side, height: notch.height + IslandConstants.bezelExtraHeight)
+    }
+
     /// The measured rules, for idle faces, urgent items, full screen and an auto-hidden bar (a live
     /// activity on a shown bar takes `liveWings`).
     /// `allowsBelow`: the strip under the notch is for what must be seen now (an urgent item, a
@@ -348,53 +384,26 @@ enum IslandPlanner {
     static func collapsedMode(_ content: IslandWingContent, leftSpan: CGFloat?, rightSpan: CGFloat?,
                               idle: Bool = false, allowsBelow: Bool = true) -> IslandMode {
         let ear = IslandConstants.peekTopRadius
-        let leftRoom = available(leftSpan)
-        let rightRoom = available(rightSpan)
+        // One room for both sides (the one width rule): an unknown side does not limit it, a
+        // measured one does; a candidate fits only when its one width and the ear fit that room.
+        let room = symmetricSide(desired: .greatestFiniteMagnitude, leftLimit: room(leftSpan), rightLimit: room(rightSpan))
         let strip = content.bar ? IslandConstants.barStrip : 0
-        // A side with a wing needs the wing and a full ear; a side without one only the ear it
-        // has room for (V2), so one tight side never sends the content under the notch.
-        func ears(_ wings: IslandWings) -> IslandWings? {
-            var wings = wings
-            guard wings.left <= IslandConstants.maximumWing, wings.right <= IslandConstants.maximumWing else { return nil }
-            if wings.left > 0 {
-                guard wings.left + ear <= leftRoom else { return nil }
-            } else {
-                wings.leftEar = min(ear, leftRoom).rounded(.down)
-            }
-            if wings.right > 0 {
-                guard wings.right + ear <= rightRoom else { return nil }
-            } else {
-                wings.rightEar = min(ear, rightRoom).rounded(.down)
-            }
-            return wings
-        }
         var candidates: [IslandWings] = []
-        let hasValue = content.right > 0
-        if hasValue {
-            // Symmetric only: the glyph left of the notch, the live element right of it, both
-            // wings the wider piece's width (the shorter side padded). When either side lacks
-            // measured room for that, the symmetric form is dropped for the safe symbol-only wing
-            // or the closed notch below: never an uneven pair, never both pieces on one side.
+        if content.right > 0 {
+            // The glyph left of the notch, the live element right of it, both wings the wider
+            // piece's width (the shorter side padded).
             for compact in [false, true] {
                 let equal = wing(max(content.left, content.trailingWidth(compact: compact)))
                 candidates.append(IslandWings(left: equal, right: equal, strip: strip, layout: .split, compact: compact))
             }
-            if idle {
-                for compact in [false, true] {
-                    let both = wing(content.left + IslandConstants.symbolGap + content.trailingWidth(compact: compact))
-                    candidates.append(IslandWings(left: 0, right: both, strip: strip, layout: .right, compact: compact))
-                }
-            }
         }
         if !idle {
-            // The icon alone, still symmetric: the glyph in the left wing and an equal, empty right
-            // wing, only when both sides have measured room; otherwise the closed notch (the content
-            // is in the expanded Island). Never a lopsided single wing for a live activity.
+            // The icon alone, still symmetric: the glyph in the left wing and an equal, empty right wing.
             candidates.append(IslandWings(left: wing(content.left), right: wing(content.left), strip: strip,
                                           layout: .symbol(onLeft: true)))
-            // Last before the closed notch: the same symmetric pair, tighter: the symbol at the wing
-            // size, then smaller, never with less than `minimumTightPadding` between the glyph and
-            // the ear's curve (a battery's nub touched it at 1 to 2 pt).
+            // Last before the closed notch: the same pair, tighter: the symbol at the wing size,
+            // then smaller, never with less than `minimumTightPadding` between the glyph and the
+            // ear's curve (a battery's nub touched it at 1 to 2 pt).
             for (width, size) in [(content.left, IslandConstants.wingFontSize),
                                   (content.smallLeft, IslandConstants.tightGlyphSize)] {
                 for pad in IslandConstants.tightWingPaddings where pad >= IslandConstants.minimumTightPadding {
@@ -404,10 +413,10 @@ enum IslandPlanner {
                 }
             }
         }
-        for candidate in candidates {
-            if let pick = ears(candidate) { return .wings(pick) }
+        for candidate in candidates where candidate.side <= IslandConstants.maximumWing && candidate.side + ear <= room {
+            return .wings(candidate)
         }
         if idle || !allowsBelow { return .closed }
-        return .below(ear: min(ear, leftRoom, rightRoom).rounded(.down))
+        return .below(ear: min(ear, room).rounded(.down))
     }
 }

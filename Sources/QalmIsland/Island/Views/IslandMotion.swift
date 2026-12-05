@@ -50,7 +50,9 @@ enum IslandMotion {
     /// shared spring; a contraction waits for the content to fade first. Reduce Motion: a cross-fade.
     static func shape(from old: IslandMode, to new: IslandMode, reduceMotion: Bool) -> Animation {
         if reduceMotion { return .easeInOut(duration: crossFade) }
-        if !new.isExpanded, old.isExpanded || (new.isClosed && !old.isClosed) {
+        // A contraction (the card or the bezel bar settling back, anything closing) waits for the
+        // content to fade first.
+        if !new.isExpanded, old.isExpanded || (old.isBezel && !new.isBezel) || (new.isClosed && !old.isClosed) {
             return spring.delay(contentFadeOut / 2)
         }
         return spring

@@ -363,11 +363,13 @@ import Testing
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 10, rightSpan: 10, allowsBelow: false) == .closed)
     }
 
-    /// An unknown left room (no Accessibility) is no room: no left wing, not even a small one.
-    @Test func anUnknownLeftRoomGetsNoWing() {
+    /// An unknown left room (no Accessibility) is the default width, limited only by the measured
+    /// right: the same width both sides, never a lopsided single wing.
+    @Test func anUnknownLeftRoomTakesTheDefaultBothSides() {
         let content = IslandWingContent(left: 10, right: 30, bar: false)
-        // And no lopsided single wing on the right either: closed (the content is in the expanded Island).
-        #expect(IslandPlanner.collapsedMode(content, leftSpan: nil, rightSpan: 300, allowsBelow: false) == .closed)
+        guard case .wings(let wings) = IslandPlanner.collapsedMode(content, leftSpan: nil, rightSpan: 300, allowsBelow: false)
+        else { Issue.record("expected wings"); return }
+        #expect(wings.left == wings.right && wings.layout == .split)
     }
 
     /// 2b(i): the menu edge is read again when an activation settles (menus built late).
@@ -465,7 +467,9 @@ import Testing
             let content = IslandText.wingContent(face)
             // Unknown menus, the readout 43 pt right of the notch: one side only, so the closed
             // notch now (no lopsided single wing); with both sides measured, the symmetric icon pair.
-            #expect(IslandPlanner.collapsedMode(content, leftSpan: nil, rightSpan: 43, allowsBelow: false) == .closed)
+            if case .wings(let one) = IslandPlanner.collapsedMode(content, leftSpan: nil, rightSpan: 43, allowsBelow: false) {
+                #expect(one.left == one.right && one.side + one.ear <= IslandPlanner.available(43))
+            }
             let pair = IslandPlanner.collapsedMode(content, leftSpan: 43, rightSpan: 43, allowsBelow: false)
             guard case .wings(let wings) = pair else {
                 #expect(pair == .closed, "\(face.title): \(pair)")    // too tight even for the pair

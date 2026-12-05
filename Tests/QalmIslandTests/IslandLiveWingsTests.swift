@@ -128,38 +128,30 @@ func liveWingWidth(_ mode: IslandMode) -> CGFloat? {
         controller.stop()
     }
 
-    /// Opened from live wings, the neck keeps exactly the wings' reach; 90 pt wings fit inside the
-    /// open body (419 pt), so the neck is never clipped by it.
-    @Test func theOpenNeckKeepsTheLiveWingsReach() throws {
+    /// Opened from live wings (click, then the chevron), the card covers them from the top of the
+    /// screen, one width, centered: a pointer resting on a wing stays inside.
+    @Test func theCardOpenedFromLiveWingsCoversThemFromTheTop() throws {
         h.system.menuEdge = nil
         let controller = h.makeController()
         controller.start()
         h.activities.post(IslandNeverCoverTests.music)
+        h.scheduler.advance(by: IslandConstants.bezelSeconds + 0.1)
         let geometry = surface.display.geometry
         let collapsed = geometry.rect(for: surface.display.mode)
         #expect(liveWingWidth(surface.display.mode) != nil)
         surface.events.clicked()
+        surface.events.openDetails()
         let open = surface.display.mode
         #expect(open.isExpanded)
-        let neck = try #require(geometry.expandedNeck(open))
-        #expect(neck.minX == collapsed.minX && neck.maxX == collapsed.maxX, "\(neck) vs \(collapsed)")
+        let card = geometry.rect(for: open)
+        #expect(card.minX <= collapsed.minX && card.maxX >= collapsed.maxX && card.maxY == collapsed.maxY)
         controller.stop()
-
-        let notch = try #require(geometry.notch)
-        let widest = IslandMode.wings(IslandWings(left: IslandPlanner.liveWingRange.upperBound,
-                                                  right: IslandPlanner.liveWingRange.upperBound, strip: 0))
-        let wings = geometry.rect(for: widest)
-        let reach = IslandNeck(left: notch.minX - wings.minX, right: wings.maxX - notch.maxX)
-        let wide = try #require(geometry.expandedNeck(.expanded(height: 200, neck: reach)))
-        #expect(wide.minX == wings.minX && wide.maxX == wings.maxX, "\(wide) vs \(wings)")
     }
 
-    /// Full screen and an auto-hidden bar keep the measured planner: with nothing measured, no
-    /// wing at all (live wings are never narrower than 36 pt).
+    /// Full screen and an auto-hidden bar keep the measured planner: with nothing measured, the
+    /// default width on both sides (the one width rule: an unknown side is never 0), symmetric.
     func expectWithinNotch(_ label: String) throws {
-        let notch = try #require(IslandGeometry(screen: defaultBuiltIn).notch)
-        let shape = surface.display.geometry.rect(for: surface.display.mode)
-        #expect(shape.minX >= notch.minX - 0.5 && shape.maxX <= notch.maxX + 0.5, "\(label): \(surface.display.mode)")
+        expectSymmetric(surface.display.mode, surface.display.geometry, label)
     }
 
     @Test func fullScreenKeepsTheMeasuredPlanner() throws {

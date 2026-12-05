@@ -115,8 +115,6 @@ import Testing
                     #expect(wings.left - pad >= pieces.left)
                     #expect(wings.right - pad >= value)
                     layouts.insert("split")
-                case .right:
-                    Issue.record("\(face.title): a live face never puts both pieces on one side")
                 case .symbol(let onLeft):
                     #expect((onLeft ? wings.left : wings.right) - pad >= pieces.left)
                     layouts.insert("symbol")

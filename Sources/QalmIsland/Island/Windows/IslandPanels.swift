@@ -35,6 +35,10 @@ struct IslandSurfaceEvents {
     var settledInside: @MainActor () -> Void = {}
     /// The pointer moved while inside the shape.
     var moved: @MainActor () -> Void = {}
+    /// The chevron at the end of the bezel bar: open the drop-down card.
+    var openDetails: @MainActor () -> Void = {}
+    /// Esc reached the Island's own panel (never a global key monitor).
+    var escape: @MainActor () -> Void = {}
 }
 
 /// One display's Island panel. The live one is `IslandWindowSurface`; tests use a fake.
@@ -67,6 +71,8 @@ struct IslandSurfaceEvents {
     /// moves, so a shape with unequal wings stays put on screen while the panel resizes.
     private(set) var panelOffset: CGFloat = 0
     @ObservationIgnored var onTap: (@MainActor () -> Void)?
+    /// The bezel bar's chevron.
+    @ObservationIgnored var onOpenDetails: (@MainActor () -> Void)?
 
     init(mode: IslandMode, shape: IslandShapeSpec, shown: Bool) {
         self.mode = mode
@@ -118,7 +124,7 @@ final class IslandPanel: NSPanel {
         canHide = false
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = false   // the expanded shape draws its own shadow; none while closed
+        hasShadow = false   // no Island shape casts a shadow
         // `ignoresMouseEvents` is left at its default, never set: a non-opaque window then lets
         // clicks through where nothing is drawn (the band beside the expanded shape's neck), and
         // the root view's hit test returns nothing there too (B6).
@@ -143,6 +149,8 @@ final class IslandRootView: NSView {
     /// Inside without the pointer moving (the shape grew under it): not a hover intent.
     var onSettleInside: (@MainActor () -> Void)?
     var onMove: (@MainActor () -> Void)?
+    /// Esc, when this panel receives it (`cancelOperation`); there is no global key monitor.
+    var onEscape: (@MainActor () -> Void)?
     private var areas: [NSTrackingArea] = []
     private var pointerInside = false
 
@@ -160,11 +168,6 @@ final class IslandRootView: NSView {
     var neck: CGRect? {
         didSet { if neck != oldValue { updateTrackingAreas() } }
     }
-    /// Where the expanded shape's shadow starts (the bottom of the band, in the shape's
-    /// coordinates, origin top-left); nil without a shadow. Below it the panel draws the shadow, so
-    /// a click there lands on the panel and is taken (and does nothing), as `interactiveRects`
-    /// says; above it, beside the neck, nothing is drawn and nothing is taken (nit 7).
-    var shadowTop: CGFloat?
 
     /// The shape's rectangle in this view's coordinates (origin bottom-left).
     var shapeRect: CGRect {
@@ -182,14 +185,17 @@ final class IslandRootView: NSView {
         return [neckRect, body]
     }
 
-    /// Clicks on the shape go to its controls. The band beside the neck is not the Island's: nil,
-    /// and nothing is drawn there, so the click reaches the menu bar. The shadow room below the
-    /// band is the panel's: taken, with no effect.
+    /// Clicks on the shape go to its controls. Anywhere else (the band beside the neck, a panel
+    /// still at a larger frame while a shape shrinks) is not the Island's: nil, and nothing is
+    /// drawn there, so the click passes through.
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = superview.map { convert(point, from: $0) } ?? point
         if trackedRects.contains(where: { $0.contains(local) }) { return super.hitTest(point) }
-        if let shadowTop, bounds.contains(local), local.y < bounds.height - shadowTop { return self }
         return nil
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if let onEscape { onEscape() } else { super.cancelOperation(sender) }
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -265,11 +271,13 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
         let geometry = display.geometry
         stage = IslandStage(mode: .closed, shape: geometry.shape(for: .closed), shown: !geometry.usesPill)
         stage.onTap = { events.clicked() }
+        stage.onOpenDetails = { events.openDetails() }
         let root = self.root
         root.onEnter = { events.entered() }
         root.onExit = { events.exited() }
         root.onSettleInside = { events.settledInside() }
         root.onMove = { events.moved() }
+        root.onEscape = { events.escape() }
         let host = IslandHostingView(rootView: IslandView(display: display, stage: stage).islandEnvironment(hud))
         host.sizingOptions = []
         host.translatesAutoresizingMaskIntoConstraints = false
@@ -351,7 +359,6 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
         stage.present(mode: mode, shape: shape, shown: shown, animation: animation)
         root.shapeSize = shown && last?.visible != false ? shape.size : .zero
         root.neck = shape.neck
-        root.shadowTop = shown && shape.shadow ? shape.shadowTop : nil
         root.shapeOffset = shape.centerOffset - stage.panelOffset
     }
 
@@ -396,6 +403,7 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
         pendingShrink?.cancel()
         pendingShrink = nil
         stage.onTap = nil
+        stage.onOpenDetails = nil
         panel.orderOut(nil)
         panel.contentView = nil
         panel.close()
