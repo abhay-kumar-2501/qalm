@@ -221,6 +221,28 @@ import Testing
 
     // MARK: Music
 
+    /// What users see on a shown bar (`IslandPlanner.liveWings`, #97): music is a symmetric pair,
+    /// app icon left and bars right, and pausing (the flat line) keeps the very same wings and face.
+    @Test func musicOnAShownBarIsASymmetricPairAndPausingKeepsIt() throws {
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.spotify)
+        let playing = surface.display.mode
+        let width = try #require(liveWingWidth(playing), "\(playing)")
+        guard case .wings(let wings) = playing else { Issue.record("\(playing)"); return }
+        #expect(wings.layout == .split)                            // icon left, bars right
+        #expect(width >= IslandPlanner.liveWingMinimum)
+        #expect(controller.content.collapsedFace?.playing == true)
+        let key = IslandView.faceKey(controller.content)
+        var paused = Self.spotify
+        paused.readout = .text(IslandMediaSource.pausedText)
+        h.activities.post(paused)
+        #expect(controller.content.collapsedFace?.playing == false)
+        #expect(surface.display.mode == playing)                   // no jump
+        #expect(IslandView.faceKey(controller.content) == key)     // no re-entrance: the bars ease flat
+        controller.stop()
+    }
+
     @Test func theMusicFaceDrawsTheWaveformAndTheMeterRunsOnlyWhileItShowsOnAVisibleIsland() {
         h.settings.set(.islandAudioCapturePermission, .granted)
         h.settings.set(.islandLiveMusicWaveform, true)
