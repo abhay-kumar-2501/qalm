@@ -48,7 +48,9 @@ import Testing
         controller.stop()
     }
 
-    @Test func anUnknownLeftTakesNoWingInAnyPlannerStep() {
+    /// The one width rule: an unknown left does not take the wings to 0; they are equal, at the
+    /// default width, clamped only by the measured right.
+    @Test func anUnknownLeftIsTheDefaultClampedOnlyByTheKnownRight() {
         let contents = [IslandWingContent(left: 18, right: 40, bar: false),
                         IslandWingContent(left: 18, right: 0, bar: false, smallLeft: 10),
                         IslandWingContent(left: 14, right: 30, compactRight: 24, bar: true, smallLeft: 10)]
@@ -60,10 +62,10 @@ import Testing
                                                                allowsBelow: allowsBelow)
                         switch mode {
                         case .wings(let wings):
-                            #expect(wings.left == 0 && wings.leftEar == 0, "\(content) right \(String(describing: right)): \(wings)")
-                            if right == nil { #expect(wings.right == 0 && wings.rightEar == 0) }
-                        case .below(let ear): #expect(ear == 0)
-                        default: break
+                            #expect(wings.left == wings.right && wings.left > 0)
+                            if let right { #expect(wings.side + wings.ear <= IslandPlanner.available(right)) }
+                        case .below(let ear): #expect(ear <= IslandConstants.peekTopRadius)
+                        default: #expect(right != nil || (idle && content.right == 0), "unknown sides take the default wings")
                         }
                     }
                 }
@@ -170,7 +172,7 @@ import Testing
         plug(true)
         #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
         check("plug")
-        surface.events.clicked()
+        surface.openCard()
         #expect(surface.display.mode.isExpanded)
         check("expanded")
         controller.stop()
@@ -265,8 +267,8 @@ import Testing
         let controller = h.makeController()
         controller.start()
         h.activities.post(Self.timer)
-        #expect(shape.minX >= notch.minX - 0.5, "full screen: \(surface.display.mode)")
-        #expect(shape.maxX <= notch.maxX + 0.5, "full screen: \(surface.display.mode)")
+        _ = (shape, notch)
+        expectSymmetric(surface.display.mode, surface.display.geometry, "full screen")   // the default, both sides
         controller.stop()
     }
 
@@ -275,8 +277,8 @@ import Testing
         let controller = h.makeController()
         controller.start()
         h.activities.post(Self.music)
-        #expect(shape.minX >= notch.minX - 0.5, "\(surface.display.mode)")
-        #expect(shape.maxX <= notch.maxX + 0.5, "\(surface.display.mode)")
+        _ = (shape, notch)
+        expectSymmetric(surface.display.mode, surface.display.geometry, "auto-hidden")
         controller.stop()
     }
 

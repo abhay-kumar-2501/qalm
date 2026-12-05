@@ -33,9 +33,6 @@ struct IslandView: View {
         let outline = IslandShape(spec: shape)
         return outline
             .fill(IslandStyle.fill)
-            .background(alignment: .top) {
-                if shape.shadow { IslandShadowLayer(outline: outline, shadowTop: shape.shadowTop) }
-            }
             .overlay(alignment: .top) {
                 content
                     // Hover affordance: the content grows slightly (inside the shape, which stays
@@ -45,13 +42,10 @@ struct IslandView: View {
                     .frame(width: shape.size.width, height: shape.size.height, alignment: .top)
                     .clipShape(outline)
             }
-            .overlay(alignment: .top) {
-                if shape.shadow { IslandEdgeStroke(outline: outline, top: shape.shadowTop) }
-            }
             .frame(width: shape.size.width, height: shape.size.height)
             .contentShape(outline)
             .onTapGesture { stage.onTap?() }
-            // Unequal wings: the shape sits off the panel's center by what it is off the notch's.
+            // The shape is centered on the notch; the panel is too (kept for a panel mid-move).
             .offset(x: shape.centerOffset - stage.panelOffset)
     }
 
@@ -96,13 +90,22 @@ struct IslandView: View {
                 .id("below." + faceKey)
                 .transition(contentTransition)
             }
-        case .expanded:
+        case .bezel(let bezel):
+            if let notch = geometry.notch {
+                // One identity for the whole bar: events arriving while it is out update it in place.
+                IslandBezelContent(face: content.bezelFace, line: content.bezelLine, bezel: bezel,
+                                   notchWidth: notch.width, action: content.bezelAction, meter: content.meter,
+                                   glyphs: glyphs, onOpenDetails: stage.onOpenDetails)
+                    .id("bezel")
+                    .transition(contentTransition)
+            }
+        case .expanded(_, let side):
+            let width = geometry.expandedShapeWidth(side: side)
             IslandExpandedContent(face: content.expandedFace, actions: content.actions, trayRows: content.trayRows,
                                   readout: content.expandedReadout,
-                                  layout: content.expandedLayout(topInset: geometry.expandedTopInset,
-                                                                 shapeWidth: geometry.expandedShapeWidth,
+                                  layout: content.expandedLayout(topInset: geometry.expandedTopInset, shapeWidth: width,
                                                                  ear: geometry.expandedEar),
-                                  ear: geometry.expandedEar, width: geometry.expandedShapeWidth, glyphs: glyphs)
+                                  ear: geometry.expandedEar, width: width, glyphs: glyphs)
                 .id("expanded." + faceKey)
                 .transition(contentTransition)
         }
@@ -127,44 +130,6 @@ struct IslandView: View {
     }
 }
 
-/// The expanded shape's shadow, drawn only below the menu bar band (S1, V8): nothing in the band
-/// beside the neck, so the window server sends a click there to the menu bar. Below the band it
-/// has room on every side (the mask reaches past the shape by the panel's shadow margin).
-struct IslandShadowLayer: View {
-    let outline: IslandShape
-    /// The bottom of the band, in the shape's coordinates.
-    let shadowTop: CGFloat
-
-    var body: some View {
-        let margin = IslandConstants.shadowMargin
-        outline
-            .fill(IslandStyle.fill)
-            .shadow(color: .black.opacity(IslandConstants.shadowOpacity), radius: IslandConstants.shadowRadius, y: 3)
-            .mask(alignment: .top) {
-                Rectangle()
-                    .padding(.top, shadowTop)
-                    .padding(.horizontal, -margin)
-                    .padding(.bottom, -margin)
-            }
-            .allowsHitTesting(false)
-    }
-}
-
-/// A hairline just inside the expanded shape's edge, so it reads against a dark window; below the
-/// band only, like the shadow.
-struct IslandEdgeStroke: View {
-    let outline: IslandShape
-    let top: CGFloat
-
-    var body: some View {
-        outline
-            .stroke(Color.white.opacity(0.08), lineWidth: 1)   // half of it inside: a 0.5 pt line
-            .clipShape(outline)
-            .mask(alignment: .top) { Rectangle().padding(.top, top) }
-            .allowsHitTesting(false)
-    }
-}
-
 /// Wings either side of the notch (round 2 H): as a live activity reads, the leading piece hugs the
 /// outer edge of the left wing and the trailing piece the outer edge of the right one, the notch
 /// between them; with room on one side only, both share that wing; or the leading piece alone. A
@@ -182,15 +147,15 @@ struct IslandWingsContent: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                Color.clear.frame(width: wings.leftEar)
+                Color.clear.frame(width: wings.ear)
                 wing(width: wings.left, alignment: .leading) { leftContent }
                 Color.clear.frame(width: notch.width)
                 wing(width: wings.right, alignment: .trailing) { rightContent }
-                Color.clear.frame(width: wings.rightEar)
+                Color.clear.frame(width: wings.ear)
             }
             .frame(height: notch.height)
             if let level = face.level, wings.strip > 0 {
-                let width = notch.width + wings.left + wings.right + wings.leftEar + wings.rightEar
+                let width = notch.width + 2 * (wings.side + wings.ear)
                 IslandLevelBar(level: level, label: face.title)
                     .frame(width: max(0, width - 2 * IslandConstants.peekBottomRadius))
                     .frame(height: wings.strip, alignment: .center)
@@ -245,14 +210,13 @@ struct IslandWingsContent: View {
     @ViewBuilder private var leftContent: some View {
         switch wings.layout {
         case .split, .symbol(onLeft: true): leading
-        case .right, .symbol(onLeft: false): Color.clear
+        case .symbol(onLeft: false): Color.clear
         }
     }
 
     @ViewBuilder private var rightContent: some View {
         switch wings.layout {
         case .split: trailing
-        case .right: HStack(spacing: IslandConstants.symbolGap) { leading; trailing }
         case .symbol(onLeft: false): leading
         case .symbol(onLeft: true): Color.clear   // the equal, empty right wing keeps the notch centered
         }

@@ -70,10 +70,17 @@ import Testing
         let notch = try #require(geometry.notch)
         for (name, face) in Self.faces {
             let content = IslandText.wingContent(face)
-            // Only one side measured with room: the closed notch, never a lopsided single wing.
+            // One width for both sides: an unknown side takes the default, a measured side limits
+            // both; too tight for any wing: the closed notch. Never a lopsided single wing.
             for spans: (CGFloat?, CGFloat?) in [(nil, 300), (14, 300), (300, 14), (nil, 14), (300, nil)] {
                 let mode = IslandPlanner.collapsedMode(content, leftSpan: spans.0, rightSpan: spans.1, allowsBelow: false)
-                #expect(mode == .closed, "\(name) \(String(describing: spans)): \(mode)")
+                let room = IslandPlanner.symmetricSide(desired: .greatestFiniteMagnitude, leftLimit: IslandPlanner.room(spans.0),
+                                                       rightLimit: IslandPlanner.room(spans.1))
+                if case .wings(let wings) = mode {
+                    #expect(wings.left == wings.right && wings.side + wings.ear <= room, "\(name) \(String(describing: spans))")
+                } else {
+                    #expect(mode == .closed && room < 40, "\(name) \(String(describing: spans)): \(mode)")
+                }
             }
             // Both sides measured, too tight for the value: the icon alone, still symmetric.
             let tight = content.leadingWidth(glyphSize: IslandConstants.wingFontSize) + 2 * IslandConstants.wingPadding

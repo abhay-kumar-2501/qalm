@@ -4,32 +4,37 @@ import Testing
 @testable import QalmIsland
 
 /// Pointer rules of 6.2 with the round-2 timings (B6, B10, B11): 250 ms hover intent, 350 ms
-/// collapse grace, pin, 3 s pin timeout, Space change and actions close it.
+/// collapse grace, pin, 3 s pin timeout (the card), Space change and actions close it. A click
+/// or the hover dwell opens the bezel bar (`isBezel`); the card (`isExpanded`) opens only from
+/// the bar's chevron, or where the bar cannot show (`clickOpensCard`).
 @MainActor @Suite struct IslandPointerTests {
     let scheduler = ManualScheduler()
 
-    func pointer(_ expandOn: IslandExpandOn = .hover) -> IslandPointer {
-        IslandPointer(scheduler: scheduler, expandOn: expandOn)
+    /// `card`: the display cannot show the bezel bar (no notch, a hidden bar): the card opens instead.
+    func pointer(_ expandOn: IslandExpandOn = .hover, card: Bool = false) -> IslandPointer {
+        let p = IslandPointer(scheduler: scheduler, expandOn: expandOn)
+        p.clickOpensCard = card
+        return p
     }
 
     @Test func hoverExpandsAfter250msAndCollapses350msAfterLeaving() {
         let p = pointer()
         var changes: [Bool] = []
-        p.onChange = { changes.append($0) }
+        p.onChange = { _ in changes.append(p.isOpen) }
         p.entered()
         scheduler.advance(by: 0.2)                  // passing over on the way to a menu: still closed
-        #expect(!p.isExpanded)
+        #expect(!p.isOpen)
         scheduler.advance(by: 0.05)
-        #expect(p.isExpanded && !p.isPinned)
+        #expect(p.isOpen && !p.isPinned)
         p.exited()
         p.entered()                 // back inside before the delay keeps it open
         scheduler.advance(by: 1)
-        #expect(p.isExpanded)
+        #expect(p.isOpen)
         p.exited()
         scheduler.advance(by: 0.3)                  // grazing the edge does not make it twitch
-        #expect(p.isExpanded)
+        #expect(p.isOpen)
         scheduler.advance(by: 0.05)
-        #expect(!p.isExpanded)
+        #expect(!p.isOpen)
         #expect(changes == [true, false])
         #expect(p.pendingOneShots == 0)
     }
@@ -40,7 +45,7 @@ import Testing
         scheduler.advance(by: 0.2)
         p.exited()
         scheduler.advance(by: 1)
-        #expect(!p.isExpanded)
+        #expect(!p.isOpen)
         #expect(scheduler.pending == 0)
     }
 
@@ -48,34 +53,35 @@ import Testing
         let p = pointer(.click)
         p.entered()
         scheduler.advance(by: 1)
-        #expect(!p.isExpanded)
+        #expect(!p.isOpen)
         p.clicked()
-        #expect(p.isExpanded && p.isPinned)
+        #expect(p.isOpen && p.isPinned)
     }
 
     @Test func pinnedTrayClosesOnSecondClick() {
         let p = pointer()
         p.entered()
         p.clicked()
-        #expect(p.isExpanded && p.isPinned)
+        #expect(p.isOpen && p.isPinned)
         p.clicked()
-        #expect(!p.isExpanded)
+        #expect(!p.isOpen)
     }
 
-    @Test func pinnedTrayClosesThreeSecondsAfterThePointerLeaves() {
-        let p = pointer()
+    @Test func pinnedCardClosesThreeSecondsAfterThePointerLeaves() {
+        let p = pointer(card: true)
         p.entered()
         p.clicked()
         p.exited()
         scheduler.advance(by: 2.5)
-        #expect(p.isExpanded)
+        #expect(p.isOpen)
         p.entered()                 // back inside: the timeout restarts on the next exit
         scheduler.advance(by: 5)
-        #expect(p.isExpanded)
+        #expect(p.isOpen)
         p.exited()
         scheduler.advance(by: 2.9)
-        #expect(p.isExpanded)
+        #expect(p.isOpen)
         scheduler.advance(by: 0.1)
+        #expect(!p.isOpen)
         #expect(!p.isExpanded)
         #expect(scheduler.requested.contains(IslandConstants.pinTimeout))
         #expect(IslandConstants.pinTimeout == 3)
@@ -85,12 +91,12 @@ import Testing
         let p = pointer()
         p.clicked()
         p.spaceChanged()
-        #expect(!p.isExpanded && !p.isPinned)
+        #expect(!p.isOpen && !p.isPinned)
         p.entered()
         scheduler.advance(by: 0.25)
-        #expect(p.isExpanded)
+        #expect(p.isOpen)
         p.spaceChanged()
-        #expect(!p.isExpanded)
+        #expect(!p.isOpen)
         #expect(scheduler.pending == 0)
     }
 
@@ -99,7 +105,7 @@ import Testing
         p.entered()
         p.clicked()
         p.actionRan()
-        #expect(!p.isExpanded && !p.isPinned)
+        #expect(!p.isOpen && !p.isPinned)
         #expect(scheduler.pending == 0)
     }
 
@@ -107,12 +113,12 @@ import Testing
         let p = pointer()
         p.clicked()
         p.appActivated()
-        #expect(!p.isExpanded)
+        #expect(!p.isOpen)
         // An unpinned (hover) tray is not affected.
         p.entered()
         scheduler.advance(by: 0.25)
         p.appActivated()
-        #expect(p.isExpanded)
+        #expect(p.isOpen)
     }
 
     @Test func clickOnHoverExpandedTrayPinsIt() {
@@ -120,10 +126,10 @@ import Testing
         p.entered()
         scheduler.advance(by: 0.25)
         p.clicked()
-        #expect(p.isExpanded && p.isPinned)
+        #expect(p.isOpen && p.isPinned)
         p.exited()
         scheduler.advance(by: 1)
-        #expect(p.isExpanded)
+        #expect(p.isOpen)
     }
 
     @Test func theDefaultOpensOnClickOnlyAndHoverIsJustAnAffordance() {
@@ -134,11 +140,11 @@ import Testing
         p.entered()
         p.moved()
         scheduler.advance(by: 5)
-        #expect(!p.isExpanded && p.isHovering)
+        #expect(!p.isOpen && p.isHovering)
         p.clicked()
-        #expect(p.isExpanded && p.isPinned && !p.isHovering)
+        #expect(p.isOpen && p.isPinned && !p.isHovering)
         p.clicked()
-        #expect(!p.isExpanded && p.isHovering)
+        #expect(!p.isOpen && p.isHovering)
         p.exited()
         #expect(!p.isHovering)
         #expect(hovers == [true, false, true, false])
@@ -148,34 +154,34 @@ import Testing
         let p = pointer(.hover)
         p.entered(intent: false)                // the shape grew under a pointer that did not move
         scheduler.advance(by: 5)
-        #expect(!p.isExpanded && p.isHovering)
+        #expect(!p.isOpen && p.isHovering)
         #expect(p.pendingOneShots == 0)
         p.moved()                               // the pointer really moves: now it is intent
         scheduler.advance(by: 0.25)
-        #expect(p.isExpanded)
+        #expect(p.isOpen)
     }
 
     @Test func closingWithThePointerStillOnTheShapeDoesNotReopenOnHover() {
         let p = pointer(.hover)
         p.entered()
         p.clicked()
-        #expect(p.isExpanded)
+        #expect(p.isOpen)
         p.clicked()
-        #expect(!p.isExpanded)
+        #expect(!p.isOpen)
         p.moved()
         scheduler.advance(by: 1)
-        #expect(!p.isExpanded)                  // stays closed until the pointer leaves
+        #expect(!p.isOpen)                  // stays closed until the pointer leaves
         p.exited()
         p.entered()
         scheduler.advance(by: 0.25)
-        #expect(p.isExpanded)                   // a new entry dwells again
+        #expect(p.isOpen)                   // a new entry dwells again
     }
 
     @Test func movingBeforeTheShapeSettlesUnderItDoesNothing() {
         let p = pointer(.hover)
         p.moved()                               // not inside: no dwell
         scheduler.advance(by: 1)
-        #expect(!p.isExpanded && p.pendingOneShots == 0)
+        #expect(!p.isOpen && p.pendingOneShots == 0)
     }
 
     @Test func resetCancelsEverything() {
@@ -184,7 +190,45 @@ import Testing
         p.clicked()
         p.exited()
         p.reset()
-        #expect(!p.isExpanded)
+        #expect(!p.isOpen)
         #expect(scheduler.pending == 0)
+    }
+
+    @Test func aClickOpensTheBarWhichStaysUntilClickedAgain() {
+        let p = pointer(.click)
+        p.clicked()
+        #expect(p.isBezel && p.isPinned && !p.isExpanded)
+        p.exited()
+        scheduler.advance(by: 30)
+        #expect(p.isBezel)                      // no timeout: it stays until a click
+        #expect(p.pendingOneShots == 0)
+        p.clicked()
+        #expect(!p.isOpen)
+    }
+
+    @Test func theChevronOpensTheCardAndEscClosesEverything() {
+        let p = pointer(.click)
+        p.clicked()
+        p.openDetails()
+        #expect(p.isExpanded && !p.isBezel && p.isPinned)
+        p.escape()
+        #expect(!p.isOpen)
+        p.clicked()
+        p.escape()
+        #expect(!p.isOpen)
+    }
+
+    @Test func whereTheBarCannotShowAClickOpensTheCardAndAHeldBarIsLetGo() {
+        let p = pointer(.click, card: true)
+        p.clicked()
+        #expect(p.isExpanded && !p.isBezel)
+        p.clicked()
+        let q = pointer(.click)
+        q.clicked()
+        #expect(q.isBezel)
+        var told = 0
+        q.onChange = { _ in told += 1 }
+        q.clickOpensCard = true                 // full screen, an auto-hidden bar: the bar goes quietly
+        #expect(!q.isOpen && told == 0)
     }
 }

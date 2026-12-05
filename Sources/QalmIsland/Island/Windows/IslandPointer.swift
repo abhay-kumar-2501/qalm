@@ -4,33 +4,54 @@ import QalmCore
 /// Pointer handling of one Island (spec 6.2), with no global monitor: it hears only the
 /// tracking area of its own panel (the visible shape; exactly the notch while closed) and clicks on it.
 ///
-/// - Click opens it (the default). Hover only marks `isHovering` (the wings' small affordance).
-/// - With "Open details on hover" (`island.expandOn` = `hover`), 250 ms of intent inside opens it,
-///   so a pointer passing over the wings on its way to a menu does not. Intent needs real pointer
+/// - Click toggles the bezel-expanded bar (`isBezel`): the details along the top edge. It stays
+///   until a second click, a click in another app (the frontmost app changes), a Space change or
+///   Esc (only when the Island's own panel receives it; never a global key monitor).
+/// - The drop-down card (`isExpanded`) opens only from the chevron at the end of that bar
+///   (`openDetails()`). Where the bar cannot show (no notch, a hidden menu bar:
+///   `clickOpensCard`), a click opens the card as before.
+/// - Hover only marks `isHovering` (the wings' small affordance). With "Open details on hover"
+///   (`island.expandOn` = `hover`), 250 ms of intent inside enters the bar (never the card), so a
+///   pointer passing over the wings on its way to a menu does not. Intent needs real pointer
 ///   movement: the shape growing under a resting pointer (`entered(intent: false)`) never counts.
-/// - Collapse: 350 ms after the pointer has left it.
-/// - A click pins it open; a pinned Island closes on a second click, when the frontmost app
-///   changes (the next click in another app), on a Space change, or 3 s after the pointer left.
+///   A hover-opened bar closes 350 ms after the pointer has left it; a click pins it.
+/// - A pinned card closes on a second click, when the frontmost app changes, on a Space change,
+///   or 3 s after the pointer left.
 /// - Running an action in it closes it.
-/// - Nothing opens it by itself: no activity, notice or event (they only play the wings).
+/// - Nothing opens it by itself: events play the bar for a few seconds from the controller, never here.
 ///
 /// Every delay is a one-shot from the injected scheduler; nothing repeats.
 @MainActor final class IslandPointer {
+    /// The drop-down card is open.
     private(set) var isExpanded = false
+    /// The bezel-expanded bar is held open by the pointer (a click, or the hover dwell).
+    private(set) var isBezel = false
     private(set) var isPinned = false
     /// The pointer is on the closed Island (the wings' hover affordance).
     private(set) var isHovering = false
     var expandOn: IslandExpandOn {
         didSet { if expandOn == .click { dwellToken = nil } }
     }
-    /// Called whenever `isExpanded` changes.
+    /// The display cannot show the bezel bar (no notch, a hidden menu bar): a click or the hover
+    /// dwell opens the card there, as before. Set by the controller on every layout; a bar held
+    /// open when it turns true is let go without `onChange` (the controller is laying out already).
+    var clickOpensCard = false {
+        didSet {
+            guard clickOpensCard, isBezel else { return }
+            isBezel = false
+            isPinned = false
+            collapseToken = nil
+            syncHover()
+        }
+    }
+    /// Called whenever `isExpanded` or `isBezel` changes, with `isExpanded`.
     var onChange: (@MainActor (Bool) -> Void)?
     /// Called whenever `isHovering` changes.
     var onHoverChange: (@MainActor (Bool) -> Void)?
 
     private let scheduler: any OneShotScheduling
     private var inside = false
-    /// The card closed while the pointer was still on the shape: no hover dwell until it leaves,
+    /// The Island closed while the pointer was still on the shape: no hover dwell until it leaves,
     /// so "Open details on hover" never reopens what the user just closed.
     private var suppressDwellUntilExit = false
     private var dwellToken: ObservationToken?
@@ -44,6 +65,9 @@ import QalmCore
 
     /// One-shots pending (diagnostics and tests).
     var pendingOneShots: Int { [dwellToken, collapseToken, pinToken].compactMap { $0 }.count }
+
+    /// Open in any form (the bar or the card).
+    var isOpen: Bool { isExpanded || isBezel }
 
     /// The pointer is inside the shape. `intent` is false when the shape grew under a pointer that
     /// did not move (a tracking-area update): that is never a hover intent.
@@ -62,11 +86,12 @@ import QalmCore
     }
 
     private func startDwell() {
-        guard !isExpanded, expandOn == .hover, dwellToken == nil, !suppressDwellUntilExit else { return }
+        guard !isOpen, expandOn == .hover, dwellToken == nil, !suppressDwellUntilExit else { return }
         dwellToken = scheduler.schedule(after: IslandConstants.hoverDwell) { [weak self] in
             guard let self else { return }
             self.dwellToken = nil
-            if self.inside, !self.isExpanded { self.expand(pinned: false) }
+            guard self.inside, !self.isOpen else { return }
+            if self.clickOpensCard { self.expand(pinned: false) } else { self.openBezel(pinned: false) }
         }
     }
 
@@ -75,6 +100,12 @@ import QalmCore
         suppressDwellUntilExit = false
         dwellToken = nil
         syncHover()
+        if isBezel {
+            // A clicked bar stays until a click elsewhere; a hovered one closes after the grace.
+            guard !isPinned else { return }
+            scheduleCollapse()
+            return
+        }
         guard isExpanded else { return }
         if isPinned {
             pinToken = scheduler.schedule(after: IslandConstants.pinTimeout) { [weak self] in
@@ -82,24 +113,43 @@ import QalmCore
                 self?.collapse()
             }
         } else {
-            collapseToken = scheduler.schedule(after: IslandConstants.collapseDelay) { [weak self] in
-                guard let self else { return }
-                self.collapseToken = nil
-                if !self.inside { self.collapse() }
-            }
+            scheduleCollapse()
+        }
+    }
+
+    private func scheduleCollapse() {
+        collapseToken = scheduler.schedule(after: IslandConstants.collapseDelay) { [weak self] in
+            guard let self else { return }
+            self.collapseToken = nil
+            if !self.inside { self.collapse() }
         }
     }
 
     func clicked() {
         dwellToken = nil
-        if isExpanded, isPinned {
+        if isExpanded {
+            if isPinned { collapse() } else { expand(pinned: true) }
+        } else if clickOpensCard {
+            expand(pinned: true)
+        } else if isBezel, isPinned {
             collapse()
         } else {
-            expand(pinned: true)
+            openBezel(pinned: true)
         }
     }
 
-    /// `NSWorkspace.didActivateApplicationNotification`.
+    /// The chevron at the end of the bezel bar: the drop-down card.
+    func openDetails() {
+        dwellToken = nil
+        expand(pinned: true)
+    }
+
+    /// Esc, delivered to the Island's own panel (never a global key monitor): whatever is open closes.
+    func escape() {
+        collapse()
+    }
+
+    /// `NSWorkspace.didActivateApplicationNotification`: a click in another app.
     func appActivated() {
         if isPinned { collapse() }
     }
@@ -121,11 +171,22 @@ import QalmCore
         dwellToken = nil
         collapseToken = nil
         pinToken = nil
-        let was = isExpanded
+        let was = isOpen
         isExpanded = false
+        isBezel = false
         isPinned = false
         syncHover()
         if was { onChange?(false) }
+    }
+
+    private func openBezel(pinned: Bool) {
+        collapseToken = nil
+        pinToken = nil
+        isPinned = pinned
+        guard !isBezel else { return }
+        isBezel = true
+        syncHover()
+        onChange?(isExpanded)
     }
 
     private func expand(pinned: Bool) {
@@ -134,6 +195,7 @@ import QalmCore
         isPinned = pinned
         guard !isExpanded else { return }
         isExpanded = true
+        isBezel = false
         syncHover()
         onChange?(true)
     }
@@ -143,15 +205,16 @@ import QalmCore
         collapseToken = nil
         pinToken = nil
         isPinned = false
-        guard isExpanded else { return }
+        guard isOpen else { return }
         if inside { suppressDwellUntilExit = true }
         isExpanded = false
+        isBezel = false
         syncHover()
         onChange?(false)
     }
 
     private func syncHover() {
-        let hovering = inside && !isExpanded
+        let hovering = inside && !isOpen
         guard hovering != isHovering else { return }
         isHovering = hovering
         onHoverChange?(hovering)

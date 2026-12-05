@@ -32,6 +32,7 @@ let everyMode: [IslandMode] = [
     .closed, .wings(wing: IslandConstants.minimumWing, strip: 0), .wings(wing: 60, strip: IslandConstants.barStrip),
     .wings(wing: IslandConstants.maximumWing, strip: 0), .below(ear: 0), .below(ear: IslandConstants.peekTopRadius),
     .expanded(height: IslandConstants.expandedMinHeight), .expanded(height: IslandConstants.expandedMaxHeight),
+    .bezel(IslandBezel(side: IslandPlanner.liveWingMinimum, height: 40)), .bezel(IslandBezel(side: 180, height: 40)),
 ]
 
 /// Spec 6.6 items 1 and 2, and the one-shape rule: the Island is one continuous shape whose top
@@ -44,7 +45,6 @@ let everyMode: [IslandMode] = [
         #expect(geometry.rect(for: .closed) == notch)
         #expect(geometry.panelFrame(for: .closed) == notch)
         #expect(geometry.shape(for: .closed).size == notch.size)
-        #expect(!geometry.shape(for: .closed).shadow)          // no shadow while closed
     }
 
     @Test func thisMacsNotch() throws {
@@ -55,7 +55,7 @@ let everyMode: [IslandMode] = [
         // Expanded: 419 wide (the 420 wanted, kept centred on whole points), top at the screen top.
         let open = geometry.rect(for: .expanded(height: 160))
         #expect(open == CGRect(x: 526, y: 796, width: 419, height: 160))
-        #expect(geometry.panelFrame(for: .expanded(height: 160)) == CGRect(x: 526, y: 782, width: 419, height: 174))
+        #expect(geometry.panelFrame(for: .expanded(height: 160)) == open)     // no shadow room: exactly the shape
         // Wings of 50 pt: the notch, 50 pt of content and the 7 pt ear each side.
         #expect(geometry.rect(for: .wings(wing: 50, strip: 0)) == CGRect(x: 589, y: 924, width: 293, height: 32))
         #expect(geometry.rect(for: .wings(wing: 50, strip: 6)) == CGRect(x: 589, y: 918, width: 293, height: 38))
@@ -76,7 +76,6 @@ let everyMode: [IslandMode] = [
             let shape = geometry.shape(for: mode)
             #expect(shape.concaveTop)
             #expect(shape.size == rect.size)
-            #expect(shape.shadow == mode.isExpanded)
         }
     }
 
@@ -87,7 +86,7 @@ let everyMode: [IslandMode] = [
         let peek = geometry.shape(for: .wings(wing: 40, strip: 0))
         #expect(peek.topRadius == 7 && peek.bottomRadius == 12)
         let open = geometry.shape(for: .expanded(height: 160))
-        #expect(open.topRadius == 12 && open.bottomRadius == 22)
+        #expect(open.topRadius == 0 && open.bottomRadius == 22)       // square top: flush with the top edge
     }
 
     /// The shape's path: the top edge is the screen top across the whole width (the ears flare
@@ -105,20 +104,6 @@ let everyMode: [IslandMode] = [
         let closed = IslandShape(topRadius: 6, bottomRadius: 10, concaveTop: true)
             .path(in: CGRect(x: 0, y: 0, width: 179, height: 32))
         #expect(CGRect(x: 0, y: 0, width: 179, height: 32).contains(closed.boundingRect))
-    }
-
-    /// Round 2 H: unequal wings. One side may be only the ear; the shape still hangs from the top
-    /// edge, contains the notch, and says how far it is off the notch's center.
-    @Test func unequalWingsKeepToTheSideWithRoom() throws {
-        let geometry = IslandGeometry(screen: defaultBuiltIn)
-        let right = IslandMode.wings(IslandWings(left: 0, right: 63, strip: 0, layout: .symbol(onLeft: false)))
-        #expect(geometry.rect(for: right) == CGRect(x: 639, y: 924, width: 256, height: 32))
-        #expect(geometry.shape(for: right).centerOffset == 31.5)
-        #expect(geometry.panelFrame(for: right) == geometry.rect(for: right))
-        let left = IslandMode.wings(IslandWings(left: 63, right: 0, strip: 0, layout: .symbol(onLeft: true)))
-        #expect(geometry.rect(for: left) == CGRect(x: 576, y: 924, width: 256, height: 32))
-        #expect(geometry.shape(for: left).centerOffset == -31.5)
-        #expect(geometry.shape(for: .wings(wing: 40, strip: 0)).centerOffset == 0)
     }
 
     /// B6: the expanded outline keeps to the notch inside the band and widens below it.
@@ -163,29 +148,22 @@ let everyMode: [IslandMode] = [
         }
     }
 
-    /// B6 and the hover-loop fix: inside the band the open shape covers the wings it opened from
-    /// (so a pointer resting on a wing stays inside), and nothing else of the band.
-    @Test func theOpenNeckKeepsTheWingsItOpenedFrom() throws {
+    /// The card is one width from the top of the screen down: its top edge is flush with the top
+    /// of the screen across its whole width (nothing floats under the menu bar), it is centered on
+    /// the notch, and it covers any wings it opened from (a pointer resting on one stays inside).
+    @Test func theCardIsOneWidthFromTheTop() throws {
         let geometry = IslandGeometry(screen: defaultBuiltIn)
         let notch = try #require(geometry.notch)
-        let wings = IslandMode.wings(IslandWings(left: 28, right: 73, strip: 0))
-        let collapsed = geometry.rect(for: wings)
-        let open = IslandMode.expanded(height: 160, neck: IslandNeck(left: notch.minX - collapsed.minX,
-                                                                     right: collapsed.maxX - notch.maxX))
-        let neck = try #require(geometry.expandedNeck(open))
-        #expect(neck.minX == collapsed.minX && neck.maxX == collapsed.maxX)
-        // A pointer resting on the right wing, near its outer edge, is still inside once open.
-        let resting = CGPoint(x: collapsed.maxX - 3, y: notch.midY)
-        #expect(geometry.visibleRects(for: open).contains { $0.contains(resting) })
-        #expect(geometry.acceptsMouse(resting, mode: open))
-        // The band beyond the wings is not the Island's: clicks there reach the menu bar.
-        let beside = CGPoint(x: collapsed.maxX + 20, y: notch.midY)
-        #expect(!geometry.acceptsMouse(beside, mode: open))
-        #expect(geometry.acceptsMouse(CGPoint(x: collapsed.maxX + 20, y: geometry.bandBottom - 20), mode: open))
-        // Opened from the bare notch with no reach given: exactly the notch (the controller adds
-        // the ears only where the measured room allows).
-        let plainNeck = try #require(geometry.expandedNeck(.expanded(height: 160)))
-        #expect(plainNeck.width == notch.width)
+        let collapsed = geometry.rect(for: .wings(IslandWings(left: 90, right: 90, strip: 0)))
+        let open = IslandMode.expanded(height: 160)
+        let card = geometry.rect(for: open)
+        #expect(geometry.visibleRects(for: open) == [card])
+        #expect(geometry.shape(for: open).neck == nil)
+        #expect(card.maxY == defaultBuiltIn.frame.maxY)
+        #expect(abs((notch.minX - card.minX) - (card.maxX - notch.maxX)) <= 0.5)
+        #expect(card.minX <= collapsed.minX && card.maxX >= collapsed.maxX)
+        #expect(geometry.acceptsMouse(CGPoint(x: collapsed.maxX - 3, y: notch.midY), mode: open))
+        #expect(!geometry.acceptsMouse(CGPoint(x: card.maxX + 1, y: notch.midY), mode: open))
     }
 
     /// For every point of a 1 pt grid across the menu bar band, `acceptsMouse` is true only inside
@@ -225,10 +203,13 @@ let everyMode: [IslandMode] = [
                 let content = IslandWingContent(left: 18, right: right, bar: right > 50)
                 let mode = IslandPlanner.collapsedMode(content, leftSpan: leftSpan, rightSpan: rightSpan)
                 let footprint = geometry.rect(for: mode).intersection(geometry.band)
-                let leftRoom = IslandPlanner.available(leftSpan)
-                let rightRoom = IslandPlanner.available(rightSpan)
-                #expect(notch.minX - footprint.minX <= leftRoom, "\(mode) left")
-                #expect(footprint.maxX - notch.maxX <= rightRoom, "\(mode) right")
+                // The one width rule: both sides within the room of every measured side.
+                let room = IslandPlanner.symmetricSide(desired: .greatestFiniteMagnitude,
+                                                       leftLimit: IslandPlanner.room(leftSpan),
+                                                       rightLimit: IslandPlanner.room(rightSpan))
+                #expect(notch.minX - footprint.minX <= room, "\(mode) left")
+                #expect(footprint.maxX - notch.maxX <= room, "\(mode) right")
+                #expect(abs((notch.minX - footprint.minX) - (footprint.maxX - notch.maxX)) <= 0.5, "\(mode)")
             }
         }
     }
@@ -296,17 +277,17 @@ let everyMode: [IslandMode] = [
         #expect(largest.contentHeight > largest.height)
     }
 
-    /// V2: each top corner has its own ear; a side with none keeps the bare notch edge.
-    @Test func eachSideHasItsOwnEar() {
-        let rect = CGRect(x: 0, y: 0, width: 260, height: 32)
-        let path = IslandShape(topRadius: 0, bottomRadius: 12, concaveTop: true, topRadiusRight: 7).path(in: rect)
-        #expect(path.contains(CGPoint(x: 0.5, y: 16)))            // the left edge runs straight down
-        #expect(path.contains(CGPoint(x: 257, y: 0.2)))           // the right ear meets the top edge
-        #expect(!path.contains(CGPoint(x: 258, y: 20)))           // and the body under it is inset
-        let spec = IslandGeometry(screen: defaultBuiltIn)
-            .shape(for: .wings(IslandWings(left: 0, right: 63, strip: 0, layout: .symbol(onLeft: false), leftEar: 0)))
-        #expect(spec.topRadius == 0 && spec.rightTopRadius == IslandConstants.peekTopRadius)
-        #expect(IslandGeometry(screen: defaultBuiltIn).shape(for: .wings(wing: 40, strip: 0)).topRadiusRight == nil)
+    /// The one width rule: wings have one side and one ear, so the two sides cannot differ (asked
+    /// for 0 and 63, both are 63).
+    @Test func bothSidesShareOneWidthAndOneEar() throws {
+        let geometry = IslandGeometry(screen: defaultBuiltIn)
+        let notch = try #require(geometry.notch)
+        let wings = IslandWings(left: 0, right: 63, strip: 0, layout: .symbol(onLeft: false))
+        #expect(wings.left == 63 && wings.right == 63 && wings.leftEar == wings.rightEar)
+        let rect = geometry.rect(for: .wings(wings))
+        #expect(notch.minX - rect.minX == rect.maxX - notch.maxX)
+        let spec = geometry.shape(for: .wings(wings))
+        #expect(spec.topRadius == spec.rightTopRadius && spec.centerOffset == 0)
     }
 
     @Test func displaySelectionFollowsTheSetting() {
@@ -329,7 +310,7 @@ let everyMode: [IslandMode] = [
     @Test func trackingAndHitTestingFollowTheNeckAndBody() {
         let root = IslandRootView(frame: CGRect(x: 0, y: 0, width: 419, height: 174))
         root.shapeSize = CGSize(width: 419, height: 160)
-        root.neck = CGRect(x: 85, y: 0, width: 294, height: 33)             // the wings it opened from
+        root.neck = CGRect(x: 85, y: 0, width: 294, height: 33)             // a neck, if a shape had one
         let rects = root.trackedRects
         #expect(rects.count == 2)
         let top: CGFloat = 174                                             // AppKit y: origin bottom-left
@@ -340,57 +321,52 @@ let everyMode: [IslandMode] = [
         #expect(!rects.contains { $0.contains(CGPoint(x: 200, y: 5)) })          // the shadow room under it
     }
 
-    /// Nit 7: the geometry says the shadow room under the open shape takes the mouse (its pixels
-    /// are drawn, so the window server sends the click to the panel); the panel now agrees and
-    /// takes it, instead of answering nil and dropping it. Beside the neck it still answers nil.
-    @Test func theShadowRoomIsTakenAsTheGeometrySays() throws {
+    /// The panel takes only the shape: no shadow room any more, so a click anywhere outside the
+    /// drawn shape (beside the neck, under the body) passes through, as the geometry says.
+    @Test func onlyTheShapeTakesTheMouse() throws {
         let geometry = IslandGeometry(screen: defaultBuiltIn)
         let mode = IslandMode.expanded(height: 160)
         let spec = geometry.shape(for: mode)
         let panel = geometry.panelFrame(for: mode)
+        #expect(panel == geometry.rect(for: mode))
         let root = IslandRootView(frame: CGRect(origin: .zero, size: panel.size))
         root.shapeSize = spec.size
         root.neck = spec.neck
-        root.shadowTop = spec.shadowTop
         for point in [CGPoint(x: 200, y: 5), CGPoint(x: 10, y: 120), CGPoint(x: 400, y: top(panel) - 10)] {
             let global = CGPoint(x: panel.minX + point.x, y: panel.minY + point.y)
             #expect((root.hitTest(point) != nil) == geometry.acceptsMouse(global, mode: mode), "\(point)")
         }
-        #expect(root.hitTest(CGPoint(x: 200, y: 5)) === root)                   // taken, does nothing
-        #expect(root.hitTest(CGPoint(x: 400, y: top(panel) - 10)) == nil)        // the band beside the neck
     }
 
     private func top(_ panel: CGRect) -> CGFloat { panel.height }
 }
 
-/// S1 and V8: the open shape's shadow is drawn only below the menu bar band. Any pixel with
-/// alpha in the band beside the neck would take a click meant for a menu or a status icon (the
-/// window server sends it to the panel, whose hit test drops it).
+/// No Island shape casts a shadow or draws an edge stroke: nothing is drawn outside the shape,
+/// neither in the band beside the open shape's neck (S1, V8) nor under its body.
 @MainActor @Suite struct IslandShadowTests {
-    @Test func theShadowDrawsNothingInTheBandBesideTheNeck() throws {
+    @Test func theOpenShapeDrawsNothingOutsideItself() throws {
         let geometry = IslandGeometry(screen: defaultBuiltIn)
         let mode = IslandMode.expanded(height: 160)
         let spec = geometry.shape(for: mode)
-        let panel = geometry.panelFrame(for: mode)
-        let neck = try #require(spec.neck)
-        #expect(spec.shadowTop == geometry.bandHeight)
+        #expect(spec.neck == nil)
+        let notch = try #require(geometry.notch)
+        let neck = CGRect(x: notch.minX - geometry.rect(for: mode).minX, y: 0, width: notch.width, height: 33)
         let display = IslandDisplayModel(content: IslandContentModel(), screen: defaultBuiltIn)
         display.mode = mode
         let stage = IslandStage(mode: mode, shape: spec, shown: true)
-        let view = IslandView(display: display, stage: stage)
-            .frame(width: panel.width, height: panel.height, alignment: .top)
-        let alpha = try Self.alphas(of: view, size: panel.size)
-        let band = Int(spec.shadowTop)
+        // Rendered with room under it: a shadow would show there.
+        let size = CGSize(width: spec.size.width, height: spec.size.height + 20)
+        let view = IslandView(display: display, stage: stage).frame(width: size.width, height: size.height, alignment: .top)
+        let alpha = try Self.alphas(of: view, size: size)
         var drawn: [CGPoint] = []
-        for y in 0..<band {
-            for x in stride(from: 0, to: Int(panel.width), by: 2)
-            where CGFloat(x) < neck.minX - 4 || CGFloat(x) > neck.maxX + 4 {
-                if alpha(x, y) > 0 { drawn.append(CGPoint(x: x, y: y)) }
-            }
+        // The top row is drawn across the whole width (flush with the top of the screen).
+        for x in stride(from: 0, to: Int(size.width), by: 2) where alpha(x, 0) == 0 { drawn.append(CGPoint(x: x, y: 0)) }
+        _ = neck
+        for y in Int(spec.size.height) + 1..<Int(size.height) {
+            for x in stride(from: 0, to: Int(size.width), by: 2) where alpha(x, y) > 0 { drawn.append(CGPoint(x: x, y: y)) }
         }
-        #expect(drawn.isEmpty, "drawn in the band at \(drawn.prefix(5))")
-        // The shadow is still there below the shape.
-        #expect(alpha(Int(panel.width / 2), Int(spec.size.height) + 4) > 0)
+        #expect(drawn.isEmpty, "wrong pixels at \(drawn.prefix(5))")
+        #expect(alpha(Int(size.width / 2), Int(spec.size.height) - 4) == 255)   // the body itself is opaque
     }
 
     /// Renders `view` at 1x and returns its alpha at (x, y), y from the top.

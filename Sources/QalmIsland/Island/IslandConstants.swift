@@ -69,10 +69,20 @@ enum IslandConstants {
     static let messageFontSize: CGFloat = 12
     /// Most actions offered in the expanded Island.
     static let maxActions = 3
-    /// Room under the expanded shape for its shadow (inside the panel).
-    static let shadowMargin: CGFloat = 14
-    static let shadowRadius: CGFloat = 8
-    static let shadowOpacity: Double = 0.35
+
+    // MARK: Bezel-expanded (the details along the top edge)
+
+    /// Each side's reach past the notch when nothing measured limits it (no Accessibility read of
+    /// the menus); with a measured menu span it may reach `bezelMaximumSide`.
+    static let bezelDefaultSide: CGFloat = 180
+    static let bezelMaximumSide: CGFloat = 200
+    /// How much taller than the notch the bar is (at most 8 pt, so it stays a bezel, not a card).
+    static let bezelExtraHeight: CGFloat = 6
+    /// Inset of the bar's content from its outer edges (past the bottom corner's curve).
+    static let bezelPadding: CGFloat = 12
+    /// An event (plug, unplug, music starting, a call, a timer done, a notice) shows its details
+    /// along the bezel this long, then the bar settles back into the compact wings.
+    static let bezelSeconds: Double = 3
 
     // MARK: No-notch pill
 
