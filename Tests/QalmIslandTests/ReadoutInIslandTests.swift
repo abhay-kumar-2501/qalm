@@ -27,6 +27,33 @@ import Testing
         #expect(MenuBarReadoutController.keepsReadoutInIsland(setting: true, islandVisible: true))
         #expect(!MenuBarReadoutController.keepsReadoutInIsland(setting: true, islandVisible: false))
         #expect(!MenuBarReadoutController.keepsReadoutInIsland(setting: false, islandVisible: true))
+        #expect(!MenuBarReadoutController.keepsReadoutInIsland(setting: true, islandVisible: true, canHost: false))
+    }
+
+    @Test func theStatusItemStaysWhileTheIslandCannotHostTheReadout() {
+        let harness = ReadoutContextHarness()
+        let readout = MenuBarReadoutController(context: harness.context)
+        readout.islandCanHost = false
+        readout.start()
+        defer { readout.stop() }
+        #expect(!readout.isInIsland && readout.isStatusItemShown)
+        readout.islandCanHost = true                  // a notch, or the idle pill, is there
+        #expect(readout.isInIsland && !readout.isStatusItemShown)
+        readout.islandCanHost = false                 // suspended, shared, full screen, notch-less display
+        #expect(!readout.isInIsland && readout.isStatusItemShown)
+    }
+
+    @Test func theAppMenuKeepsTheReadoutActionsWhilePinned() {
+        let harness = ReadoutContextHarness()
+        let readout = MenuBarReadoutController(context: harness.context)
+        #expect(readout.fallbackMenuItems.isEmpty)
+        readout.start()
+        defer { readout.stop() }
+        let titles = readout.fallbackMenuItems.map(\.title)
+        #expect(titles.contains("Open Mac Stats"))
+        #expect(titles.contains("Choose Fields…"))
+        readout.islandCanHost = false
+        #expect(readout.fallbackMenuItems.isEmpty)
     }
 
     @Test func onByDefault() {
@@ -84,7 +111,76 @@ import Testing
     }
 
     @Test func theFooterIsOneSentence() {
-        #expect(IslandMenuBarSettingsView.readoutInIslandFooter == "Frees the space beside the notch for live activities.")
+        #expect(IslandMenuBarSettingsView.readoutInIslandFooter == "Frees the space beside the notch for live activities. While one is showing, open the Island to see the readout.")
+    }
+}
+
+@MainActor @Suite struct IslandReadoutHostTests {
+    let h = IslandHarness()
+
+    private func run(_ body: (IslandController, () -> [Bool]) -> Void) {
+        let controller = h.makeController()
+        var seen: [Bool] = []
+        controller.onReadoutHostChange = { seen.append($0) }
+        controller.start()
+        body(controller) { seen }
+        controller.stop()
+    }
+
+    @Test func aNotchedMainDisplayHostsTheReadout() {
+        run { controller, _ in #expect(controller.canHostReadout) }
+    }
+
+    @Test func aNotchlessMainDisplayDoesNotUnlessThePillIsOn() {
+        h.system.screens = [plainScreen(CGRect(x: 0, y: 0, width: 1920, height: 1080), id: 7, isMain: true)]
+        h.system.primaryScreenHeight = 1080
+        h.system.windows.append(IslandWindowInfo(number: 5, layer: 24, bounds: CGRect(x: 0, y: 0, width: 1920, height: 25),
+                                                 ownerPID: 1, ownerName: nil))   // the menu bar shows
+        run { controller, seen in
+            #expect(!controller.canHostReadout)
+            h.settings.set(.islandPillWhenIdle, true)
+            #expect(controller.canHostReadout)
+            h.settings.set(.islandPillWhenIdle, false)
+            #expect(!controller.canHostReadout)
+            #expect(seen() == [false, true, false])
+        }
+    }
+
+    @Test func anExternalMainWithTheLidClosedOrTheNotchedDisplayAsideDoesNot() {
+        // Clamshell: only the external display, and it is main.
+        h.system.screens = [plainScreen(CGRect(x: 0, y: 0, width: 1920, height: 1080), id: 7, isMain: true)]
+        run { controller, _ in #expect(!controller.canHostReadout) }
+        // Notched built-in display open, but the external one holds the main menu bar.
+        var builtIn = defaultBuiltIn
+        builtIn.isMain = false
+        h.system.screens = [builtIn, plainScreen(CGRect(x: 1470, y: 0, width: 1920, height: 1080), id: 7, isMain: true)]
+        run { controller, _ in #expect(!controller.canHostReadout) }
+    }
+
+    @Test func displayChangesAreFollowed() {
+        run { controller, seen in
+            #expect(controller.canHostReadout)
+            h.system.screens = [plainScreen(CGRect(x: 0, y: 0, width: 1920, height: 1080), id: 7, isMain: true)]
+            h.system.send(.screensChanged)                      // lid closed
+            #expect(!controller.canHostReadout)
+            h.system.screens = [defaultBuiltIn]
+            h.system.send(.screensChanged)                      // lid open again
+            #expect(controller.canHostReadout)
+            #expect(seen() == [true, false, true])
+        }
+    }
+
+    @Test func aSuspendedIslandOrOneHiddenFromSharingDoesNot() {
+        run { controller, seen in
+            h.power.isScreenAsleepOrLocked = true
+            #expect(!controller.canHostReadout)
+            h.power.isScreenAsleepOrLocked = false
+            #expect(controller.canHostReadout)
+            h.settings.set(.islandHideWhileSharing, true)
+            #expect(!controller.canHostReadout)
+            h.settings.set(.islandHideWhileSharing, false)
+            #expect(seen() == [true, false, true, false, true])
+        }
     }
 }
 

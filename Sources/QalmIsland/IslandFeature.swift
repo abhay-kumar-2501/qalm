@@ -97,16 +97,19 @@ import SwiftUI
 
     private func startIsland() {
         guard island == nil else { return }
+        readout?.islandCanHost = true
         let controller = IslandController(context: context, dependencies: deps.island)
         controller.fallbackWithoutBattery = fallback?.withoutBattery
         controller.fallbackText = fallback?.full
         island = controller
+        controller.onReadoutHostChange = { [weak self] host in self?.readout?.islandCanHost = host }
         controller.start()
     }
 
     private func stopIsland() {
         island?.stop()
         island = nil
+        readout?.islandCanHost = false
     }
 
     /// Diagnostics (debug builds): Island windows on screen and listeners installed.

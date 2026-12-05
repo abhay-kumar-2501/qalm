@@ -202,6 +202,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
         if let demoToken { DistributedNotificationCenter.default().removeObserver(demoToken) }
         demoToken = nil
         #endif
+        if lastReadoutHost == true { onReadoutHostChange?(false) }
+        lastReadoutHost = nil
         meter?.stop()
         meter?.setIslandVisible(false)
         meter = nil
@@ -405,6 +407,29 @@ public struct IslandDiagnostics: Sendable, Equatable {
         return "qalm"
     }
 
+    // MARK: Readout host
+
+    /// Told when `canHostReadout` changes (and once at the first render).
+    var onReadoutHostChange: (@MainActor (Bool) -> Void)?
+    private var lastReadoutHost: Bool?
+
+    /// Whether the Island can show qalm's readout where the active menu bar is: it is running and
+    /// not suspended or hidden from screen sharing, and the display holding that menu bar (the main
+    /// display) has an Island, with a notch or with the idle pill on, and its bar showing.
+    var canHostReadout: Bool {
+        guard isRunning, !isSuspended, !context.settings.get(.islandHideWhileSharing) else { return false }
+        guard let main = deps.system.screens.first(where: \.isMain) ?? deps.system.screens.first,
+              let entry = displays[main.id], displayOrder.contains(main.id), !barHidden(main.id) else { return false }
+        return entry.model.geometry.notch != nil || context.settings.get(.islandPillWhenIdle)
+    }
+
+    private func syncReadoutHost() {
+        let host = canHostReadout
+        guard host != lastReadoutHost else { return }
+        lastReadoutHost = host
+        onReadoutHostChange?(host)
+    }
+
     // MARK: Rendering
 
     /// Pushes the arbiter's presentation to every display and re-arms the one deadline.
@@ -433,6 +458,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         if displays.values.contains(where: { $0.pointer.isExpanded }) { refreshQuickActions() }
         for id in displayOrder { layout(id) }
         quietNextLayout = false
+        syncReadoutHost()
         syncMeter()
         updateBatteryDetails()
         scheduleDeadline()
@@ -803,6 +829,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
                                                        geometry: entry.model.geometry))
             }
             content.presentation = arbiter.presentation()
+            syncReadoutHost()
             syncMeter()
         } else if !locked, isSuspended {
             isSuspended = false

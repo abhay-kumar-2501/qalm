@@ -40,11 +40,23 @@ import SwiftUI
 
     /// The full readout as the first row of the app's own menu while at `.island`, else empty.
     var fallbackMenuItems: [NSMenuItem] {
-        guard let text = islandText?.full else { return [] }
-        let row = NSMenuItem(title: text, action: nil, keyEquivalent: "")
-        row.isEnabled = false
-        row.toolTip = "Menu bar readout"
-        return [row, .separator()]
+        guard islandText != nil || ladder.isPinnedToIsland else { return [] }
+        var items: [NSMenuItem] = []
+        if let text = islandText?.full, !text.isEmpty {
+            let row = NSMenuItem(title: text, action: nil, keyEquivalent: "")
+            row.isEnabled = false
+            row.toolTip = "Menu bar readout"
+            items.append(row)
+        }
+        // With no menu bar item to click, the readout's own actions live here.
+        let shortcut = Self.menuShortcut(for: context.hotkeys.state(of: Self.dashboardHotkey))
+        let stats = NSMenuItem(title: "Open Mac Stats", action: #selector(openTelemetry), keyEquivalent: shortcut?.key ?? "")
+        if let shortcut { stats.keyEquivalentModifierMask = shortcut.modifiers }
+        stats.target = self
+        let choose = NSMenuItem(title: "Choose Fields…", action: #selector(chooseFields), keyEquivalent: "")
+        choose.target = self
+        items += [stats, choose, .separator()]
+        return items
     }
 
     private let context: AppContext
@@ -72,7 +84,16 @@ import SwiftUI
 
     /// Whether the readout lives in the Island by choice: the setting is on and the Island is
     /// shown. With the Island hidden the readout always returns to the menu bar.
-    static func keepsReadoutInIsland(setting: Bool, islandVisible: Bool) -> Bool { setting && islandVisible }
+    static func keepsReadoutInIsland(setting: Bool, islandVisible: Bool, canHost: Bool = true) -> Bool {
+        setting && islandVisible && canHost
+    }
+
+    /// Whether the Island can show the readout now (a notch or the idle pill on the display with the
+    /// active menu bar, not suspended or hidden). The Island feature keeps this current; while it
+    /// is false the status item stays on the menu bar. Standalone, it is true.
+    var islandCanHost = true {
+        didSet { if islandCanHost != oldValue { placementMayHaveChanged() } }
+    }
 
     /// True while the status item is hidden and the Island shows the readout.
     var isInIsland: Bool { ladder.isPinnedToIsland }
@@ -186,7 +207,8 @@ import SwiftUI
     /// Pins the ladder to the Island level and hides the status item, or releases both.
     private func syncPlacement(notify: Bool) {
         let wanted = Self.keepsReadoutInIsland(setting: context.settings.get(.islandReadoutInIsland),
-                                               islandVisible: context.settings.get(.islandVisible))
+                                               islandVisible: context.settings.get(.islandVisible),
+                                               canHost: islandCanHost)
         // Always set: macOS remembers an item's visibility between launches, so a hidden item left
         // by an earlier run must not stay hidden.
         statusItem?.isVisible = !wanted
@@ -302,6 +324,12 @@ import SwiftUI
     /// Rebuilds the button when a formatted field changed.
     private func apply(widthMayChange: Bool = false) {
         guard let button = statusItem?.button else { return }
+        if ladder.isPinnedToIsland {
+            // The item is hidden: no image or title to build, only the Island's text.
+            lastDisplay = nil
+            updateIslandState(level: .island, fullText: output(level: .full).text)
+            return
+        }
         let level = ladder.level
         let colorByState = context.settings.get(.readoutColorByState)
         let shown = output(level: level)

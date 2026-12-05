@@ -269,7 +269,7 @@ struct IslandMenuBarSettingsView: View {
     /// The one-line why of the live waveform switch.
     static let waveformFooter = "Moves with the music's real loudness. macOS asks for System Audio Recording once, and shows its recording indicator while live levels are on; qalm still only measures the level on this Mac and never records. Off: a gentle ambient animation."
 
-    static let readoutInIslandFooter = "Frees the space beside the notch for live activities."
+    static let readoutInIslandFooter = "Frees the space beside the notch for live activities. While one is showing, open the Island to see the readout."
 
     static func notificationsFooter(_ access: IslandNotificationAccess) -> String {
         let why = "Alerts and automations notify you when the Island can't be seen."
