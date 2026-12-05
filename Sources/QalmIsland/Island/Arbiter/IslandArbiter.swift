@@ -229,7 +229,8 @@ struct IslandArbiter {
         evaluate(now: now)
     }
 
-    /// True once after a notice arrived: the tray opens by itself (6.4 table, `notice.*`).
+    /// True once after a notice arrived (6.4 table, `notice.*`). Only a signal now: the
+    /// controller discards it, since no event opens the tray by itself (#99).
     mutating func consumeAutoOpen() -> Bool {
         defer { pendingAutoOpen = false }
         return pendingAutoOpen

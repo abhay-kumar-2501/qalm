@@ -30,6 +30,9 @@ import QalmCore
 
     private let scheduler: any OneShotScheduling
     private var inside = false
+    /// The card closed while the pointer was still on the shape: no hover dwell until it leaves,
+    /// so "Open details on hover" never reopens what the user just closed.
+    private var suppressDwellUntilExit = false
     private var dwellToken: ObservationToken?
     private var collapseToken: ObservationToken?
     private var pinToken: ObservationToken?
@@ -59,7 +62,7 @@ import QalmCore
     }
 
     private func startDwell() {
-        guard !isExpanded, expandOn == .hover, dwellToken == nil else { return }
+        guard !isExpanded, expandOn == .hover, dwellToken == nil, !suppressDwellUntilExit else { return }
         dwellToken = scheduler.schedule(after: IslandConstants.hoverDwell) { [weak self] in
             guard let self else { return }
             self.dwellToken = nil
@@ -69,6 +72,7 @@ import QalmCore
 
     func exited() {
         inside = false
+        suppressDwellUntilExit = false
         dwellToken = nil
         syncHover()
         guard isExpanded else { return }
@@ -113,6 +117,7 @@ import QalmCore
     /// Collapses and cancels every one-shot (lock, rebuild, Island off).
     func reset() {
         inside = false
+        suppressDwellUntilExit = false
         dwellToken = nil
         collapseToken = nil
         pinToken = nil
@@ -139,6 +144,7 @@ import QalmCore
         pinToken = nil
         isPinned = false
         guard isExpanded else { return }
+        if inside { suppressDwellUntilExit = true }
         isExpanded = false
         syncHover()
         onChange?(false)

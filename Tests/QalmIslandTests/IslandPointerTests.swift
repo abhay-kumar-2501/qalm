@@ -155,6 +155,22 @@ import Testing
         #expect(p.isExpanded)
     }
 
+    @Test func closingWithThePointerStillOnTheShapeDoesNotReopenOnHover() {
+        let p = pointer(.hover)
+        p.entered()
+        p.clicked()
+        #expect(p.isExpanded)
+        p.clicked()
+        #expect(!p.isExpanded)
+        p.moved()
+        scheduler.advance(by: 1)
+        #expect(!p.isExpanded)                  // stays closed until the pointer leaves
+        p.exited()
+        p.entered()
+        scheduler.advance(by: 0.25)
+        #expect(p.isExpanded)                   // a new entry dwells again
+    }
+
     @Test func movingBeforeTheShapeSettlesUnderItDoesNothing() {
         let p = pointer(.hover)
         p.moved()                               // not inside: no dwell

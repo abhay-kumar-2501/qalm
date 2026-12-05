@@ -25,6 +25,7 @@ struct IslandView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilityText)
+        .accessibilityHint(accessibilityHint)
     }
 
     private var island: some View {
@@ -39,7 +40,7 @@ struct IslandView: View {
                 content
                     // Hover affordance: the content grows slightly (inside the shape, which stays
                     // exactly the bezel's size); a click opens the details.
-                    .scaleEffect(display.hovered ? IslandConstants.hoverContentScale : 1)
+                    .scaleEffect(display.hovered ? IslandConstants.hoverContentScale : 1, anchor: .top)
                     .animation(IslandMotion.value(reduceMotion: reduceMotion), value: display.hovered)
                     .frame(width: shape.size.width, height: shape.size.height, alignment: .top)
                     .clipShape(outline)
@@ -112,6 +113,12 @@ struct IslandView: View {
     /// unchanged state does not play its entrance again).
     private var contentTransition: AnyTransition {
         stage.animatesContent ? .islandContent(reduceMotion: reduceMotion) : .identity
+    }
+
+    /// The closed Island opens only on a click: say so when there is something to act on.
+    private var accessibilityHint: String {
+        let hasActions = !(display.content.presentation.primary?.activity.actions.isEmpty ?? true)
+        return hasActions && !display.mode.isExpanded ? "Click for details" : ""
     }
 
     private var accessibilityText: String {
