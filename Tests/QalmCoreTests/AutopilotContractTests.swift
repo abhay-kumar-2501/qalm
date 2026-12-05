@@ -170,7 +170,7 @@ private final class RecordingJournal: UndoJournaling {
                                  settings: settings, secrets: NoSecrets(), permissions: PermissionCenter(),
                                  commandBar: CommandBarController(), confirm: ConfirmationPresenter(),
                                  keystrokes: KeystrokePoster(), pasteboardGuard: PasteboardGuard(),
-                                 fileSearch: FileSearch(), power: PowerState(), log: Log())
+                                 fileSearch: FileSearch(), power: PowerState(), log: Log(), settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
         #expect(context.sensors is NoSensors)
         #expect(context.activities is ActivityCenter)
         #expect(context.force is NoTrackpadForce)

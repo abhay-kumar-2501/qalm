@@ -276,7 +276,7 @@ struct FakeSecrets: SecretStoring {
                              permissions: permissions, commandBar: FakeCommandBar(), confirm: confirm,
                              keystrokes: FakeKeystrokes(), pasteboardGuard: PasteboardGuard(),
                              fileSearch: FakeFileSearch(), power: FakePower(), log: Log(),
-                             navigator: navigator, activities: activities, notices: notices)
+                             navigator: navigator, activities: activities, notices: notices, settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
     }
 }
 

@@ -168,7 +168,7 @@ struct RecordedCall: Equatable {
                              keystrokes: FakeKeystrokes(), pasteboardGuard: PasteboardGuard(),
                              fileSearch: FakeFileSearch(), power: FakePower(), log: Log(),
                              sensors: hub, activities: activities, verbs: registry, autopilot: autopilot,
-                             notices: notices)
+                             notices: notices, settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
         for leaf in ["power.source", "battery.percent", "power.adapter.watts", "thermal.state", "display.external.list",
                      "lid.closed", "audio.devices", "audio.output.device", "bluetooth.connectEvents", "audio.input.inUse",
                      "wifi.ssid", "network.vpn", "system.sleepState", "system.sessionLocked", "system.runningApps",

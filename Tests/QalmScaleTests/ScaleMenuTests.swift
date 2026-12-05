@@ -53,7 +53,7 @@ import Testing
         ScaleFeature(context: AppContext(
             hotkeys: hotkeys, settings: FakeSettings(), secrets: NoSecrets(), permissions: Permissions(),
             commandBar: Bar(), confirm: Confirm(), keystrokes: Keys(), pasteboardGuard: PasteboardGuard(),
-            fileSearch: Files(), power: Power(), log: Log()))
+            fileSearch: Files(), power: Power(), log: Log(), settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true)))
     }
 
     @Test func menuItemShowsTheShortcut() throws {

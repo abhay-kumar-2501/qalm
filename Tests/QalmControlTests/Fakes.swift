@@ -379,7 +379,7 @@ struct FakeSecrets: SecretStoring {
                              permissions: permissions, commandBar: host, confirm: confirm,
                              keystrokes: keys, pasteboardGuard: PasteboardGuard(),
                              fileSearch: FakeFileSearch(), power: power, log: Log(),
-                             sensors: hub, activities: activities, verbs: verbs, notices: notices)
+                             sensors: hub, activities: activities, verbs: verbs, notices: notices, settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
         let clock = clock
         let panel = panel
         let dark = dark

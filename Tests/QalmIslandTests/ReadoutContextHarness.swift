@@ -22,7 +22,7 @@ import QalmCore
                              confirm: HarnessConfirm(), keystrokes: HarnessKeystrokes(),
                              pasteboardGuard: PasteboardGuard(), fileSearch: HarnessFileSearch(),
                              power: power ?? HarnessPower(), log: Log(), navigator: navigator, sensors: hub,
-                             activities: activities, verbs: verbs, notices: notices)
+                             activities: activities, verbs: verbs, notices: notices, settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
     }
 }
 

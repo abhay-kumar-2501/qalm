@@ -64,7 +64,7 @@ struct FakeSecrets: SecretStoring {
     AppContext(hotkeys: hotkeys, settings: settings, secrets: FakeSecrets(), permissions: FakePermissions(),
                commandBar: FakeCommandBar(), confirm: FakeConfirm(), keystrokes: FakeKeystrokes(),
                pasteboardGuard: PasteboardGuard(), fileSearch: FakeFileSearch(), power: FakePower(), log: Log(),
-               autopilot: autopilot)
+               autopilot: autopilot, settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
 }
 
 // MARK: Catalogue
