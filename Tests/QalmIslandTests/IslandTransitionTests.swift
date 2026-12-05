@@ -207,17 +207,15 @@ import Testing
     }
 
     /// Seen on device: with many menus (PowerPoint) macOS puts the last titles right of the
-    /// notch, and the right wing covered "Window". That side now has no room.
-    @Test func menusRunningPastTheNotchKeepTheWingOffThem() {
+    /// notch. Round 4: both wings shrink to the icon-only minimum, still equal and beside the notch.
+    @Test func menusRunningPastTheNotchShrinkTheWingsToTheMinimum() {
         h.system.menuEdge = IslandMenuEdge(maxX: 900, cgY: 0)     // the last title ends right of the notch
         onBattery()
         let controller = h.makeController()
         controller.start()
         plug(true)
         h.scheduler.advance(by: IslandConstants.plugDebounce)
-        let rect = surface.display.geometry.rect(for: surface.display.mode)
-        #expect(rect.maxX <= 825 || rect.minY < 924)              // no wing right of the notch in the band
-        if case .wings = surface.display.mode { Issue.record("a wing would cover the menu title") }
+        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
         controller.stop()
     }
 
@@ -325,17 +323,19 @@ import Testing
         sources.stop()
     }
 
-    /// 2a: with no room on either side, only an urgent item or a timer takes the strip under the
-    /// notch; charging, music and keep-awake stay the closed notch.
-    @Test func onlyUrgentItemsAndTimersHangUnderTheNotch() {
+    /// Round 4: with no room on either side, only an urgent item takes the strip under the notch;
+    /// music and a timer keep equal wings at the minimum.
+    @Test func onlyUrgentItemsHangUnderTheNotch() {
         h.system.menuEdge = IslandMenuEdge(maxX: 640, cgY: 0)
         h.system.addStatusItem(x: 830)
         let controller = h.makeController()
         controller.start()
         h.activities.post(Self.spotify)
-        #expect(surface.display.mode == .closed)
+        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
         h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
-        if case .below = surface.display.mode {} else { Issue.record("a timer takes the strip, got \(surface.display.mode)") }
+        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
+        h.activities.post(islandActivity("autopilot.needsYou", .autopilot, .ongoing, urgency: .urgent))
+        if case .below = surface.display.mode {} else { Issue.record("urgent takes the strip, got \(surface.display.mode)") }
         controller.stop()
         let content = IslandWingContent(left: 18, right: 40, bar: false)
         #expect(IslandPlanner.collapsedMode(content, leftSpan: 10, rightSpan: 10, allowsBelow: false) == .closed)
@@ -415,15 +415,14 @@ import Testing
         #expect(key(connect: true) != key(connect: false))
     }
 
-    /// Seen on device: qalm's own readout item appeared after the last window-list read and the
-    /// wing covered it. A new face re-reads the status items before it is planned.
-    @Test func aStatusItemThatAppearedSinceTheLastReadIsRespected() {
+    /// Round 4: a status item under the right wing (qalm's readout) is covered while the activity
+    /// is live; it never closes or shrinks the wings.
+    @Test func aStatusItemBesideTheNotchKeepsTheDefaultWings() {
         let controller = h.makeController()
         controller.start()
         h.system.addStatusItem(x: 900)                             // no event: the readout's item appears
         h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
-        let rect = surface.display.geometry.rect(for: surface.display.mode)
-        #expect(rect.maxX <= 900 - IslandConstants.occupancyMargin + 0.5)
+        #expect(liveWingWidth(surface.display.mode).map(IslandPlanner.liveWingRange.contains) == true, "\(surface.display.mode)")
         controller.stop()
     }
 
@@ -465,8 +464,8 @@ import Testing
         h.system.menuEdge = nil                                     // menus unread (no Accessibility)
         h.system.send(.appActivated)
         h.activities.post(Self.spotify)
-        // One measured side only: no lopsided wing, the closed notch (music is in the expanded Island).
-        #expect(surface.display.mode == .closed)
+        // Round 4: unknown menus are the default width, equal on both sides.
+        #expect(liveWingWidth(surface.display.mode).map(IslandPlanner.liveWingRange.contains) == true, "\(surface.display.mode)")
         controller.stop()
     }
 }
