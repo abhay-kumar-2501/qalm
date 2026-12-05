@@ -512,9 +512,14 @@ public struct IslandDiagnostics: Sendable, Equatable {
         wanted.right = max(wanted.right, widestValue[key] ?? 0)
         wanted.compactRight = min(wanted.compactRight, wanted.right)
         widestValue[key] = wanted.right
+        let primary = content.presentation.primary
+        // A live activity on a shown bar: always equal wings along the bezel; the menus measured
+        // with Accessibility only shrink them (never closed, never under the notch).
+        if !content.collapsedFaceIsIdle, !barHidden(id), primary?.rank.islandClass != .urgent {
+            return IslandPlanner.liveWings(wanted, menuSpan: liveMenuSpan(geometry))
+        }
         let span = measuredSpans(id, geometry: geometry)
         // The strip under the notch only for what must be seen now: an urgent item or a timer.
-        let primary = content.presentation.primary
         let allowsBelow = primary.map { $0.rank.islandClass == .urgent || $0.activity.kind == .timer } ?? false
         return IslandPlanner.collapsedMode(wanted, leftSpan: span.left, rightSpan: span.right,
                                            idle: content.collapsedFaceIsIdle, allowsBelow: allowsBelow)
@@ -709,6 +714,22 @@ public struct IslandDiagnostics: Sendable, Equatable {
         guard geometry.frame.minX <= edge.maxX, edge.maxX <= geometry.frame.maxX,
               geometry.frame.minY <= y, y <= geometry.frame.maxY else { return nil }
         return MenuBarOccupancy.leftSpan(notch: notch, lastMenuTitleMaxX: edge.maxX)
+    }
+
+    /// The free span left of the notch that a live activity's wings shrink to (0 when the menus
+    /// run past the notch). Nil only when no menu edge was read (no Accessibility): the default
+    /// width. The frontmost app's menus start at the same offset from every display's left edge,
+    /// so an edge read on another display is moved onto this one; an edge on no known display is 0.
+    private func liveMenuSpan(_ geometry: IslandGeometry) -> CGFloat? {
+        guard let edge = menuEdge else { return nil }
+        guard let notch = geometry.notch else { return 0 }
+        let y = deps.system.primaryScreenHeight - edge.cgY - 1
+        func holds(_ frame: CGRect) -> Bool {
+            frame.minX <= edge.maxX && edge.maxX <= frame.maxX && frame.minY <= y && y <= frame.maxY
+        }
+        let source = holds(geometry.frame) ? geometry.frame : deps.system.screens.map(\.frame).first(where: holds)
+        guard let source else { return 0 }
+        return MenuBarOccupancy.leftSpan(notch: notch, lastMenuTitleMaxX: edge.maxX - source.minX + geometry.frame.minX)
     }
 
     private func systemEvent(_ event: IslandSystemEvent) {

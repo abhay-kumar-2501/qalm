@@ -301,6 +301,47 @@ enum IslandPlanner {
         return max(0, span - IslandConstants.occupancyMargin)
     }
 
+    /// A live activity's wing on a shown menu bar: what the face needs, kept within this range.
+    static let liveWingRange: ClosedRange<CGFloat> = 70...90
+    /// The narrowest a live activity's wing gets when the menus reach toward the notch: the icon alone.
+    static let liveWingMinimum: CGFloat = 36
+
+    /// A live activity on a shown menu bar (round 4, the user's correction): always two equal wings
+    /// along the bezel, merged with the notch, never closed or under it. `menuSpan` (nil without
+    /// Accessibility: the default width) is the free span left of the notch up to the frontmost
+    /// app's last menu title (0 when the menus run past the notch); it only shrinks both wings
+    /// equally, down to `liveWingMinimum`. Status items under the right wing are covered while
+    /// the activity is live. Full screen, an auto-hidden bar, urgent notices and idle faces keep
+    /// `collapsedMode`.
+    static func liveWings(_ content: IslandWingContent, menuSpan: CGFloat?) -> IslandMode {
+        let ear = IslandConstants.peekTopRadius
+        let strip = content.bar ? IslandConstants.barStrip : 0
+        let full = wing(max(content.left, content.trailingWidth(compact: false)))
+        let compact = wing(max(content.left, content.trailingWidth(compact: true)))
+        let needed = full <= liveWingRange.upperBound ? full : compact
+        var width = min(max(needed, liveWingRange.lowerBound), liveWingRange.upperBound)
+        if let menuSpan {
+            let limit = (available(menuSpan) - ear).rounded(.down)
+            width = max(liveWingMinimum, min(width, limit))
+        }
+        if content.right > 0, full <= width {
+            return .wings(IslandWings(left: width, right: width, strip: strip, layout: .split))
+        }
+        if content.right > 0, compact <= width {
+            return .wings(IslandWings(left: width, right: width, strip: strip, layout: .split, compact: true))
+        }
+        // The icon alone in the left wing and an equal, empty right wing: smaller only if it must be.
+        let pad = IslandConstants.minimumTightPadding
+        let small = content.left + 2 * pad > width
+        let glyph = small ? content.smallLeft : content.left
+        let padding = min(IslandConstants.wingPadding, max(pad, ((width - glyph) / 2).rounded(.down)))
+        return .wings(IslandWings(left: width, right: width, strip: strip, layout: .symbol(onLeft: true),
+                                  glyphSize: small ? IslandConstants.tightGlyphSize : IslandConstants.wingFontSize,
+                                  padding: padding))
+    }
+
+    /// The measured rules, for idle faces, urgent items, full screen and an auto-hidden bar (a live
+    /// activity on a shown bar takes `liveWings`).
     /// `allowsBelow`: the strip under the notch is for what must be seen now (an urgent item, a
     /// timer); anything else with no room on either side stays the closed notch (it is in the
     /// expanded Island), so a charging, music or keep-awake face never hangs over app content.
