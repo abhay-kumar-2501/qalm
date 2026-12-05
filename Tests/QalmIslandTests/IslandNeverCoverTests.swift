@@ -174,7 +174,9 @@ import Testing
         check("plug")
         surface.openCard()
         #expect(surface.display.mode.isExpanded)
-        check("expanded")
+        // The card a person opens is never cramped (at least the default width): it may reach
+        // over the menus while open, symmetric and flush with the top.
+        expectSymmetric(surface.display.mode, geometry, "card")
         controller.stop()
     }
 
@@ -338,3 +340,37 @@ import Testing
 }
 
 @MainActor final class AnswerCount { var value = 0 }
+
+/// The never-cover rules with the bar along the bezel on: an event's bar never reaches a measured
+/// menu title or status item (the one width rule clamps both sides to the tighter one), and where
+/// that leaves under 80 pt a side, events keep the wings.
+@MainActor @Suite struct IslandNeverCoverAutoBezelTests {
+    @Test func theAutoBarNeverCoversAMeasuredMenuOrStatusItem() {
+        let margin = IslandConstants.occupancyMargin
+        for (menuEnd, statusX) in [(CGFloat(300), CGFloat(1100)), (500, 1000), (560, 900), (600, 870), (640, 830), (300, 845)] {
+            let h = IslandHarness(autoBezel: true)
+            h.settings.set(.islandExpandOn, .click)
+            h.system.menuEdge = IslandMenuEdge(maxX: menuEnd, cgY: 0)
+            h.system.addStatusItem(x: statusX)
+            let controller = h.makeController()
+            controller.start()
+            for activity in [IslandNeverCoverTests.music,
+                             Activity(id: "power.plug", kind: .power, lifetime: .transient(seconds: 10),
+                                      glyph: ActivityGlyph(symbol: "bolt.fill"), readout: .text("96 W"), title: "Charger"),
+                             islandActivity("timer.finished.a", .timer, .transient(seconds: 10), urgency: .urgent)] {
+                h.activities.post(activity)
+                let surface = h.surfaces.live[0]
+                let mode = surface.display.mode
+                let geometry = surface.display.geometry
+                expectSymmetric(mode, geometry, "menus \(menuEnd) status \(statusX) \(activity.id)")
+                if case .bezel(let bar) = mode {
+                    let rect = geometry.rect(for: mode)
+                    #expect(bar.side >= IslandConstants.bezelAutoMinimumSide)
+                    #expect(rect.minX >= menuEnd + margin - 0.5, "menus \(menuEnd): \(rect)")
+                    #expect(rect.maxX <= statusX - margin + 0.5, "status \(statusX): \(rect)")
+                }
+            }
+            controller.stop()
+        }
+    }
+}

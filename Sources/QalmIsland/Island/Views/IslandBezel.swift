@@ -29,6 +29,15 @@ struct IslandBezelLine: Sendable, Equatable {
     /// A live dot after the name (mic, camera, call).
     var liveDot = false
 
+    /// What VoiceOver reads for the bar: the activity, then what each side says.
+    func summary(face: IslandFace) -> String {
+        var parts = [face.title]
+        if let leftText, leftText != face.title { parts.append(leftText) }
+        if let rightText { parts.append(rightText) }
+        else if case .text(let text) = rightValue, text != face.title { parts.append(text) }
+        return parts.filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
     /// `appName`: the app holding the mic or camera, when known. `time`: a time of day in the
     /// locale's format ("17:00", "5:00 PM").
     static func make(face: IslandFace, activity: Activity?, appName: String? = nil,
@@ -105,6 +114,8 @@ struct IslandBezelContent: View {
                 .frame(width: bezel.side, alignment: .trailing)
         }
         .frame(height: bezel.height)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(line.summary(face: face))
     }
 
     private var symbol: some View {

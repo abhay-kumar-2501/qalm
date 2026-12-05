@@ -82,8 +82,10 @@ struct SeededGenerator: RandomNumberGenerator {
             expectSymmetric(.bezel(bezel), geometry, label + " bezel")            // also the hover state
             expectSymmetric(.expanded(height: CGFloat.random(in: 100...240, using: &rng), side: bezel.side), geometry,
                             label + " card")
-            // The card hangs from the bar exactly as wide.
-            #expect(geometry.rect(for: .expanded(height: 160, side: bezel.side)).width == geometry.rect(for: .bezel(bezel)).width)
+            // The card hangs from the bar, as wide as it and never narrower than the default card.
+            let cardSide = max(bezel.side, geometry.expandedSide)
+            expectSymmetric(.expanded(height: 160, side: cardSide), geometry, label + " wide card")
+            #expect(geometry.rect(for: .expanded(height: 160, side: cardSide)).width >= geometry.rect(for: .bezel(bezel)).width)
         }
     }
 
@@ -109,8 +111,9 @@ struct SeededGenerator: RandomNumberGenerator {
 
     /// One run: a screen, the menus, the status items, the readout, an activity, a state.
     static func run(screen: IslandScreen, menuEnd: CGFloat?, statusStart: CGFloat?, readout: Bool, activity: Activity?,
-                    state: State, label: String, fullScreen: Bool = false, autoHides: Bool = false) {
-        let h = IslandHarness(autoBezel: true)
+                    state: State, label: String, fullScreen: Bool = false, autoHides: Bool = false,
+                    autoBezel: Bool = true) {
+        let h = IslandHarness(autoBezel: autoBezel)
         h.settings.set(.islandExpandOn, state == .hover ? .hover : .click)
         h.system.screens = [screen]
         h.system.primaryScreenHeight = screen.frame.height
@@ -164,7 +167,8 @@ struct SeededGenerator: RandomNumberGenerator {
                 ? CGFloat.random(in: (notchMinX + notchWidth)...(w - 40), using: &rng) : nil
             Self.run(screen: screen, menuEnd: menuEnd, statusStart: statusStart, readout: Bool.random(using: &rng),
                 activity: Bool.random(using: &rng) || Bool.random(using: &rng) ? Self.kinds.randomElement(using: &rng) : nil,
-                state: State.allCases.randomElement(using: &rng)!, label: "#\(i) w\(width) menus \(String(describing: menuEnd))")
+                state: State.allCases.randomElement(using: &rng)!, label: "#\(i) w\(width) menus \(String(describing: menuEnd))",
+                autoBezel: i % 2 == 0)
         }
     }
 

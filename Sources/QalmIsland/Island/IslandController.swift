@@ -80,6 +80,10 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// Each activity's last event signature (`bezelSignature`): a re-post that says the same thing
     /// (a charging percentage tick, a media update) is not a new event.
     private var bezelSignatures: [String: String] = [:]
+    /// When each kind of event last played the bar (`bezelKind`), for `bezelKindInterval`.
+    private var lastBezelByKind: [String: Date] = [:]
+    /// When the bar's current run began (its first event), for `bezelMaximumRun`.
+    private var autoBezelRunStart: Date?
 
     private(set) var isRunning = false
     /// Locked, asleep or screensaver (6.3): windows out, transients discarded, one-shots stopped.
@@ -233,7 +237,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
         deadlineToken = nil
         deadline = nil
         autoBezelToken = nil
+        autoBezelRunStart = nil
         bezelSignatures.removeAll()
+        lastBezelByKind.removeAll()
         sources.onFocusChange = nil
         sources.stop()
         for entry in displays.values {
@@ -349,6 +355,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
 
     private func configChanged() {
         guard isRunning else { return }
+        // Focus turning on ends a bar an event had put out (events never play it in Focus).
+        if sources.focusActive { endAutoBezel() }
         sources.update(enabled: enabledKinds, needsFocusState: context.settings.get(.islandQuietInFocus))
         arbiter.update(config: makeConfig(), now: deps.clock())
         render()
@@ -435,25 +443,70 @@ public struct IslandDiagnostics: Sendable, Equatable {
         return nil
     }
 
+    /// The kind an event is rate-limited by (`bezelKindInterval`).
+    static func bezelKind(_ activity: Activity) -> String {
+        if activity.id == "power.plug" { return "power" }
+        if activity.kind == .nowPlaying { return "music" }
+        if activity.kind == .privacy { return "privacy" }
+        if activity.id.hasPrefix("timer.") { return "timer" }
+        return "notice"
+    }
+
     /// A post that is a new event (its signature changed) and is now the primary plays the bezel bar.
+    /// A pause keeps the music's signature, so resuming within the media grace (the activity is
+    /// still posted, "Paused") is not a new event; after the grace it ends and a new start is.
     private func noteBezelEvent(_ activity: Activity) {
         let signature = Self.bezelSignature(activity)
         let previous = bezelSignatures[activity.id]
-        if let signature { bezelSignatures[activity.id] = signature } else { bezelSignatures.removeValue(forKey: activity.id) }
+        if let signature {
+            bezelSignatures[activity.id] = signature
+        } else if activity.kind != .nowPlaying {
+            bezelSignatures.removeValue(forKey: activity.id)
+        }
         guard let signature, signature != previous, arbiter.presentation().primary?.id == activity.id else { return }
-        startAutoBezel()
+        startAutoBezel(kind: Self.bezelKind(activity))
     }
 
-    /// Shows the primary's details along the bezel for `bezelSeconds`, or extends the showing ones.
-    /// Never in Focus (as notices never open themselves in Focus), never while locked; where the
-    /// bar cannot show (full screen, an auto-hidden bar, no notch) the layout keeps the wings.
-    private func startAutoBezel() {
+    /// Shows the primary's details along the bezel for `bezelSeconds`, or extends the showing ones,
+    /// never past `bezelMaximumRun` from the run's first event. The same kind plays it at most once
+    /// in `bezelKindInterval`. Never in Focus (as notices never open themselves in Focus), never
+    /// while locked; where the bar cannot show (full screen, an auto-hidden bar, no notch, a side
+    /// under `bezelAutoMinimumSide`) the layout keeps the wings.
+    private func startAutoBezel(kind: String) {
         guard deps.autoBezel, !isSuspended, !sources.focusActive else { return }
-        autoBezelToken = deps.scheduler.schedule(after: IslandConstants.bezelSeconds) { [weak self] in
+        let now = deps.clock()
+        if let last = lastBezelByKind[kind], now.timeIntervalSince(last) < IslandConstants.bezelKindInterval { return }
+        lastBezelByKind[kind] = now
+        let start = autoBezelToken == nil ? now : (autoBezelRunStart ?? now)
+        autoBezelRunStart = start
+        let end = min(now.addingTimeInterval(IslandConstants.bezelSeconds),
+                      start.addingTimeInterval(IslandConstants.bezelMaximumRun))
+        let delay = end.timeIntervalSince(now)
+        guard delay > 0 else { return }
+        autoBezelToken = deps.scheduler.schedule(after: delay) { [weak self] in
             guard let self else { return }
             self.autoBezelToken = nil
+            self.autoBezelRunStart = nil
             self.render()
         }
+    }
+
+    /// Ends a bar an event put out (a click on it, a Space change, Focus).
+    private func endAutoBezel() {
+        autoBezelToken = nil
+        autoBezelRunStart = nil
+    }
+
+    /// A click on the Island. While the bar shows only because of an event, the click ends it
+    /// (back to the wings) instead of pinning it; otherwise the pointer handles it.
+    private func clicked(_ id: UInt32) {
+        guard let entry = displays[id] else { return }
+        if isAutoBezelActive, entry.model.mode.isBezel, !entry.pointer.isOpen {
+            endAutoBezel()
+            render()
+            return
+        }
+        entry.pointer.clicked()
     }
 
     /// The bezel bar is out because of an event.
@@ -499,7 +552,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             // No event opens the detail card by itself (plug, charge complete, media, readout,
             // notices, any post): a notice shows along the bezel for a few seconds (the arbiter
             // never signals one in Focus); the card opens only from the bar's chevron.
-            if arbiter.consumeAutoOpen() { startAutoBezel() }
+            if arbiter.consumeAutoOpen() { startAutoBezel(kind: "notice") }
         }
         let shownKey = presentation.primary?.id ?? "idle"
         widestValue = widestValue.filter { $0.key == shownKey }
@@ -554,12 +607,14 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let bezelAllowed = geometry.notch != nil && !barHidden(id)
         entry.pointer.clickOpensCard = !bezelAllowed
         let autoBezel = isAutoBezelActive && content.wingContent != nil && !content.collapsedFaceIsIdle
+            && (geometry.notch.map { bezelPlan(id, geometry: geometry, notch: $0).side >= IslandConstants.bezelAutoMinimumSide } ?? false)
         let mode: IslandMode
         if expanded {
             // The card is one width from the top of the screen down (no neck): its top edge runs
             // flush along the top of the screen, centered on the notch, so nothing floats.
             // The height of the rows the view draws, from the same layout it draws them with (V4).
-            let side = geometry.notch.map { bezelPlan(id, geometry: geometry, notch: $0).side }
+            // As wide as the bar it opens from, and never narrower than the default card.
+            let side = geometry.notch.map { max(bezelPlan(id, geometry: geometry, notch: $0).side, geometry.expandedSide) }
             let layout = content.expandedLayout(topInset: geometry.expandedTopInset,
                                                 shapeWidth: geometry.expandedShapeWidth(side: side), ear: geometry.expandedEar)
             mode = .expanded(height: layout.height, side: side)
@@ -619,10 +674,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
     }
 
     /// The bar along the bezel (and the card hanging from it): the one width rule on the measured
-    /// menus (left) and status items (right).
+    /// menus (left; an edge read on another display is moved onto this one) and the measured right
+    /// span (`measuredSpans`: the status items, 0 when the menus run past the notch).
     private func bezelPlan(_ id: UInt32, geometry: IslandGeometry, notch: CGRect) -> IslandBezel {
         IslandPlanner.bezel(notch: notch, frame: geometry.frame, menuSpan: liveMenuSpan(geometry),
-                            statusSpan: spans[id]?.right ?? nil)
+                            statusSpan: measuredSpans(id, geometry: geometry).right)
     }
 
     private func barHidden(_ id: UInt32) -> Bool { (menuBarStates[id] ?? .shown) != .shown }
@@ -684,7 +740,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             let events = IslandSurfaceEvents(
                 entered: { [weak self] in self?.displays[id]?.pointer.entered() },
                 exited: { [weak self] in self?.displays[id]?.pointer.exited() },
-                clicked: { [weak self] in self?.displays[id]?.pointer.clicked() },
+                clicked: { [weak self] in self?.clicked(id) },
                 settledInside: { [weak self] in self?.displays[id]?.pointer.entered(intent: false) },
                 moved: { [weak self] in self?.displays[id]?.pointer.moved() },
                 openDetails: { [weak self] in self?.displays[id]?.pointer.openDetails() },
@@ -831,6 +887,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             // may land after the Space change, which must not cancel its settle read, S3).
             scheduleOccupancyRecheck()
         case .spaceChanged:
+            endAutoBezel()
             displays.values.forEach { $0.pointer.spaceChanged() }
             refreshOccupancy(readMenu: false)
             scheduleOccupancyRecheck()
@@ -893,7 +950,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             arbiter.discardTransients()
             deadlineToken = nil
             deadline = nil
-            autoBezelToken = nil
+            endAutoBezel()
             occupancyRecheck = nil
             statusItemsRemeasure = nil
             glyphTokens.removeAll()

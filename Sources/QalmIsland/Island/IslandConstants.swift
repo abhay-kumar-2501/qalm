@@ -83,6 +83,14 @@ enum IslandConstants {
     /// An event (plug, unplug, music starting, a call, a timer done, a notice) shows its details
     /// along the bezel this long, then the bar settles back into the compact wings.
     static let bezelSeconds: Double = 3
+    /// However many events arrive, one run of the bar lasts at most this long from its first event.
+    static let bezelMaximumRun: Double = 6
+    /// The same kind of event (the charger, music, the mic or camera, a timer, a notice) plays the
+    /// bar at most once in this long; the wings still show every change.
+    static let bezelKindInterval: Double = 30
+    /// An event plays the bar only when each side would reach at least this far (a crowded menu
+    /// bar keeps the wings; a click still shows the bar).
+    static let bezelAutoMinimumSide: CGFloat = 80
 
     // MARK: No-notch pill
 

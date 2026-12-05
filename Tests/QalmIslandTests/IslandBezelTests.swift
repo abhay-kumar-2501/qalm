@@ -238,20 +238,127 @@ import Testing
         paused.readout = .text(IslandMediaSource.pausedText)
         h.activities.post(paused)
         #expect(!bezel)                                  // a pause is not an event
-        h.activities.post(music)                         // playing again is
+        h.activities.post(music)                         // resuming within the media grace is not either
+        #expect(!bezel)
+        controller.stop()
+    }
+
+    @Test func trackChangesShowButTheSameKindAtMostOnceIn30Seconds() {
+        let controller = started()
+        var music = Activity(id: "media.nowPlaying.com.apple.Music", kind: .nowPlaying, lifetime: .ongoing,
+                             glyph: ActivityGlyph(symbol: "music.note"), readout: .text("Playing"), title: "Song A")
+        h.activities.post(music)
+        #expect(bezel)
+        h.scheduler.advance(by: 10)
+        music.title = "Song B"                           // a track change inside 30 s: the wings only
+        h.activities.post(music)
+        #expect(!bezel)
+        h.scheduler.advance(by: 21)
+        music.title = "Song C"                           // after 30 s: shown
+        h.activities.post(music)
         #expect(bezel)
         controller.stop()
     }
 
-    @Test func aClickTogglesTheBarAndItStays() {
+    @Test func micAndCameraFlapsDoNotRetrigger() {
+        let controller = started()
+        let mic = islandActivity("privacy.mic.started", .privacy, .transient(seconds: 3), readout: .text("Live"))
+        h.activities.post(mic)
+        #expect(bezel)
+        h.scheduler.advance(by: 4)
+        #expect(!bezel)
+        h.activities.post(mic)                           // the mic flaps back on within 30 s
+        #expect(!bezel)
+        controller.stop()
+    }
+
+    @Test func aRunOfEventsLastsAtMostSixSeconds() {
+        let controller = started()
+        h.activities.post(plug)
+        h.scheduler.advance(by: 2.5)
+        h.activities.post(timerDone)                     // extends to 5.5 s
+        h.scheduler.advance(by: 2.5)
+        h.activities.post(Activity(id: "notice.saved", kind: .notice, lifetime: .transient(seconds: 20),
+                                   glyph: ActivityGlyph(symbol: "bell"), title: "Saved", subtitle: "Done"))
+        h.scheduler.advance(by: 0.9)                     // 5.9 s: still out
+        #expect(bezel)
+        h.scheduler.advance(by: 0.2)                     // 6.1 s: the cap, whatever else arrived
+        #expect(!bezel)
+        #expect(entries == 1)
+        controller.stop()
+    }
+
+    @Test func aClickOnTheAutoBarEndsItInsteadOfPinningIt() {
+        let controller = started()
+        h.activities.post(plug)
+        #expect(bezel && controller.isAutoBezelActive)
+        surface.events.clicked()
+        #expect(!bezel)
+        #expect(!controller.isAutoBezelActive)
+        surface.events.clicked()                         // a click now opens (and pins) the bar
+        #expect(bezel)
+        controller.stop()
+    }
+
+    @Test func aCrowdedMenuBarKeepsTheWingsForEventsButAClickShowsTheBar() {
+        h.system.menuEdge = IslandMenuEdge(maxX: 560, cgY: 0)   // menus end 86 pt before the notch: side 74
+        let controller = started()
+        h.activities.post(plug)
+        #expect(!bezel)
+        if case .wings = mode {} else { Issue.record("expected the wings, got \(String(describing: mode))") }
+        surface.events.clicked()
+        #expect(bezel)
+        controller.stop()
+    }
+
+    @Test func aSpaceChangeAndFocusEndTheAutoBar() {
+        let controller = started()
+        h.activities.post(plug)
+        h.system.send(.spaceChanged)
+        #expect(!bezel && !controller.isAutoBezelActive)
+        h.activities.post(timerDone)
+        #expect(bezel)
+        h.hub.publish("system.focus", .text("Work"))
+        #expect(!bezel && !controller.isAutoBezelActive)
+        controller.stop()
+    }
+
+    @Test func theCardIsNeverNarrowerThanTheDefaultEvenWithCrowdedMenus() throws {
+        h.system.menuEdge = IslandMenuEdge(maxX: 640, cgY: 0)   // menus at the notch: the bar is 36 pt a side
+        let controller = started()
+        surface.openCard()
+        let geometry = surface.display.geometry
+        let notch = try #require(geometry.notch)
+        let open = try #require(mode)
+        let card = geometry.rect(for: open)
+        #expect(card.width == geometry.expandedShapeWidth)       // the old 419 pt card
+        #expect(abs((notch.minX - card.minX) - (card.maxX - notch.maxX)) <= 0.5)
+        #expect(card.maxY == geometry.frame.maxY && geometry.visibleRects(for: open) == [card])
+        controller.stop()
+    }
+
+    @Test func theBarReadsAsOneSummaryForVoiceOver() {
+        var state = IslandBatteryState()
+        state.percent = 64
+        state.onAC = false
+        state.timeRemaining = 7200
+        let face = IslandFace.battery(state, title: "On battery")
+        let line = IslandBezelLine.make(face: face, activity: nil)
+        #expect(line.summary(face: face).hasPrefix("On battery, 64%, "))
+    }
+
+    @Test func aClickTogglesTheBarWhichClosesThreeSecondsAfterThePointerLeft() {
         let controller = started()
         surface.events.clicked()
         #expect(bezel)
-        surface.events.exited()
-        h.scheduler.advance(by: 30)
-        #expect(bezel)                                   // stays until a click
+        surface.events.clicked()
+        #expect(!bezel)
         surface.events.entered()
         surface.events.clicked()
+        surface.events.exited()
+        h.scheduler.advance(by: 2.9)
+        #expect(bezel)
+        h.scheduler.advance(by: 0.2)                     // `pinTimeout` after leaving, as the card (#80)
         #expect(!bezel)
         #expect(!everExpanded)
         controller.stop()

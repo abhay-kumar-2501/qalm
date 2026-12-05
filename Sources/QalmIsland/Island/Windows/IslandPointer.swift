@@ -4,9 +4,10 @@ import QalmCore
 /// Pointer handling of one Island (spec 6.2), with no global monitor: it hears only the
 /// tracking area of its own panel (the visible shape; exactly the notch while closed) and clicks on it.
 ///
-/// - Click toggles the bezel-expanded bar (`isBezel`): the details along the top edge. It stays
-///   until a second click, a click in another app (the frontmost app changes), a Space change or
-///   Esc (only when the Island's own panel receives it; never a global key monitor).
+/// - Click toggles the bezel-expanded bar (`isBezel`): the details along the top edge. It closes
+///   on a second click, a click in another app (the frontmost app changes), a Space change, Esc
+///   (only when the Island's own panel receives it; never a global key monitor), or 3 s after
+///   the pointer left it (as the card, #80).
 /// - The drop-down card (`isExpanded`) opens only from the chevron at the end of that bar
 ///   (`openDetails()`). Where the bar cannot show (no notch, a hidden menu bar:
 ///   `clickOpensCard`), a click opens the card as before.
@@ -100,13 +101,9 @@ import QalmCore
         suppressDwellUntilExit = false
         dwellToken = nil
         syncHover()
-        if isBezel {
-            // A clicked bar stays until a click elsewhere; a hovered one closes after the grace.
-            guard !isPinned else { return }
-            scheduleCollapse()
-            return
-        }
-        guard isExpanded else { return }
+        // A clicked (pinned) bar or card closes `pinTimeout` after the pointer left (#80); a
+        // hovered one after the short grace.
+        guard isOpen else { return }
         if isPinned {
             pinToken = scheduler.schedule(after: IslandConstants.pinTimeout) { [weak self] in
                 self?.pinToken = nil

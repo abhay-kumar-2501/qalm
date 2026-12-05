@@ -194,16 +194,24 @@ import Testing
         #expect(scheduler.pending == 0)
     }
 
-    @Test func aClickOpensTheBarWhichStaysUntilClickedAgain() {
+    @Test func aClickedBarClosesOnASecondClickOrThreeSecondsAfterThePointerLeft() {
         let p = pointer(.click)
         p.clicked()
         #expect(p.isBezel && p.isPinned && !p.isExpanded)
-        p.exited()
-        scheduler.advance(by: 30)
-        #expect(p.isBezel)                      // no timeout: it stays until a click
-        #expect(p.pendingOneShots == 0)
         p.clicked()
         #expect(!p.isOpen)
+        p.entered()
+        p.clicked()
+        p.exited()
+        scheduler.advance(by: 2.9)
+        #expect(p.isBezel)
+        p.entered()                             // back inside: the timeout restarts on the next exit
+        scheduler.advance(by: 5)
+        #expect(p.isBezel)
+        p.exited()
+        scheduler.advance(by: IslandConstants.pinTimeout)
+        #expect(!p.isOpen)
+        #expect(p.pendingOneShots == 0)
     }
 
     @Test func theChevronOpensTheCardAndEscClosesEverything() {
