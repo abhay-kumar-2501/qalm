@@ -16,9 +16,12 @@ import Testing
     init() {
         log = ActivityLog(scheduler: scheduler)
         let names = ["com.spotify.client": "Spotify", "com.google.Chrome": "Google Chrome", "com.apple.Music": "Music"]
-        sources = IslandSystemSources(environment: .init(hub: hub, activities: log.center, verbs: VerbRegistry(),
-                                                         appName: { names[$0] ?? $0 },
-                                                         scheduler: scheduler, ownBundleID: "dev.qalm.app"))
+        var env = IslandSystemSources.Environment(hub: hub, activities: log.center, verbs: VerbRegistry(),
+                                                  appName: { names[$0] ?? $0 },
+                                                  scheduler: scheduler, ownBundleID: "dev.qalm.app")
+        let clock = scheduler
+        env.now = { Date(timeIntervalSinceReferenceDate: clock.now) }   // the fake clock
+        sources = IslandSystemSources(environment: env)
         sources.update(enabled: [.nowPlaying], needsFocusState: false)
     }
 
@@ -98,6 +101,8 @@ import Testing
         clients("com.apple.Music (out) · com.spotify.client (out)")   // Spotify starts while Music plays
         #expect(scheduler.pending == 1)
         scheduler.advance(by: IslandMediaSource.playerDebounceSeconds + 0.05)
+        #expect(log.ended.isEmpty)                                // Music has not held 3 s yet
+        scheduler.advance(by: IslandMediaSource.minimumHoldSeconds)
         #expect(log.ended == ["media.nowPlaying.com.apple.Music"])
         #expect(try #require(shown.last).id == "media.nowPlaying.com.spotify.client")
         // A short browser sound never steals it.
@@ -105,6 +110,29 @@ import Testing
         scheduler.advance(by: 0.5)
         clients("com.apple.Music (out) · com.spotify.client (out)")
         scheduler.advance(by: 5)
+        #expect(try #require(shown.last).id == "media.nowPlaying.com.spotify.client")
+        #expect(scheduler.pending == 0)
+    }
+
+    @Test func twoPlayersDroppingOutBrieflyNeverSwap() throws {
+        clients("com.apple.Music (out)")
+        scheduler.advance(by: 5)
+        clients("com.apple.Music (out) · com.spotify.client (out)")
+        scheduler.advance(by: 1)
+        #expect(try #require(shown.last).id == "media.nowPlaying.com.spotify.client")   // a real start wins
+        scheduler.advance(by: 5)
+        let swaps = log.ended.count
+        // Music drops out briefly: no newcomer.
+        clients("com.spotify.client (out)")
+        scheduler.advance(by: 0.5)
+        clients("com.apple.Music (out) · com.spotify.client (out)")
+        scheduler.advance(by: 5)
+        // Spotify (shown) drops out briefly while Music keeps playing: it waits out its grace.
+        clients("com.apple.Music (out)")
+        scheduler.advance(by: 0.5)
+        clients("com.apple.Music (out) · com.spotify.client (out)")
+        scheduler.advance(by: 10)
+        #expect(log.ended.count == swaps)
         #expect(try #require(shown.last).id == "media.nowPlaying.com.spotify.client")
         #expect(scheduler.pending == 0)
     }
@@ -172,17 +200,80 @@ import Testing
         #expect(view.animationFrameRates.allSatisfy { $0.maximum <= 20 && $0.minimum >= 8 })
     }
 
-    @Test func reduceMotionDrawsStillBarsAndCrossFadesChanges() {
+    @Test func reduceMotionKeepsLiveLevelsWithoutAnimationAndCrossFadesChanges() {
         let view = Self.bars()
-        view.levels = { AudioLevels(rms: 0.5, peak: 0.5) }
+        final class Box { var level = AudioLevels(rms: 0.5, peak: 0.5) }
+        let box = Box()
+        view.levels = { box.level }
         view.configure(color: .systemGreen, mode: .ambient, reduceMotion: true)
-        #expect(view.runningAnimations == 0)
+        #expect(view.runningAnimations == 0)                      // no breathing
         view.configure(color: .systemGreen, mode: .live, reduceMotion: true)
-        #expect(!view.liveRunning)
         #expect(view.isCrossFading)
+        #expect(view.liveRunning)                                 // a level meter is information: it keeps updating
+        view.advance(at: 1)
+        let expected = IslandWaveformView.barFractions(level: Double(box.level.displayLevel), peak: Double(box.level.displayPeak))
+            .map(IslandBarSmoother.calm).map(IslandWaveformView.height(fraction:))
+        #expect(view.barHeights == expected)                      // the level at once: no smoothing
+        box.level = .silent
+        view.advance(at: 1.04)
+        #expect(view.barHeights.allSatisfy { $0 == IslandWaveformView.minHeight })   // no decay tail
+        #expect(view.settleAnimations.isEmpty && view.runningAnimations == 0)
+        #expect(IslandWaveformView.accessibilityValue(.live) == "Live levels")
         view.configure(color: .systemGreen, mode: .resting, reduceMotion: true)
         #expect(view.settleAnimations.isEmpty)                    // no spring, the line lands at once
         #expect(view.barHeights.allSatisfy { $0 == IslandWaveformView.restingHeight })
+    }
+
+    @Test func stoppingWhileLiveRestsAtStillHeightsAndLowPowerIsLabelled() {
+        var lowPower = false
+        let view = Self.bars()
+        view.lowPower = { lowPower }
+        view.levels = { AudioLevels(rms: 0.5, peak: 0.7) }
+        view.configure(color: .systemGreen, mode: .live, reduceMotion: false)
+        for i in 1...20 { view.advance(at: Double(i) / 30) }
+        #expect(view.barHeights != view.stillHeights)
+        lowPower = true
+        view.refresh()
+        #expect(!view.liveRunning)
+        #expect(view.barHeights == view.stillHeights)             // never frozen mid-level
+        #expect(view.settleAnimations.isEmpty)
+        #expect(IslandWaveformView.accessibilityValue(.live, lowPower: true).contains("Low Power"))
+    }
+
+    @Test func steadyLevelsDrawNothing() {
+        let view = Self.bars()
+        view.levels = { AudioLevels(rms: 0.3, peak: 0.3) }
+        view.configure(color: .systemGreen, mode: .live, reduceMotion: false)
+        for i in 1...120 { view.advance(at: Double(i) / 30) }     // settles inside the dead band
+        let count = view.drawCount
+        for i in 121...150 { view.advance(at: Double(i) / 30) }
+        #expect(view.drawCount == count)
+    }
+
+    @Test func theTintFollowsASystemColorChange() {
+        let view = Self.bars()
+        view.configure(color: .systemGreen, mode: .ambient, reduceMotion: false)
+        view.tint = { .systemOrange }
+        let before = view.barColor
+        view.systemColorsChanged()                                // what NSSystemColorsDidChange calls
+        #expect(view.barColor != nil && view.barColor != before)
+    }
+
+    @Test func removingTheViewFromARealWindowStopsTheRealLink() {
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 40, height: 20), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = IslandMusicBarsView(frame: CGRect(x: 0, y: 0, width: IslandWaveformView.width,
+                                                     height: IslandWaveformView.maxHeight))
+        view.isOnScreen = { $0.window != nil }                    // the window is never ordered in
+        view.lowPower = { false }
+        view.levels = { AudioLevels(rms: 0.5, peak: 0.5) }
+        window.contentView?.addSubview(view)
+        view.configure(color: .systemGreen, mode: .live, reduceMotion: false)
+        #expect(view.liveRunning && view.hasLink)                 // the real display link
+        view.removeFromSuperview()
+        #expect(!view.liveRunning && !view.hasLink)
+        window.close()
     }
 
     @Test func theSmootherIsCalmAndJitterFree() {
@@ -246,6 +337,12 @@ import Testing
         #expect(IslandMarqueeText.offset(overflow: 80, rightToLeft: false, scrolled: false) == 0)
         #expect(IslandMarqueeText.offset(overflow: 80, rightToLeft: false, scrolled: true) == -80)
         #expect(IslandMarqueeText.offset(overflow: 80, rightToLeft: true, scrolled: false) == -80)
+        // A right-to-left layout mirrors offsets: only text running against the layout starts far.
+        #expect(IslandMarqueeText.offset(overflow: 80, rightToLeft: true, layoutRightToLeft: true, scrolled: false) == 0)
+        #expect(IslandMarqueeText.offset(overflow: 80, rightToLeft: true, layoutRightToLeft: true, scrolled: true) == -80)
+        #expect(IslandMarqueeText.offset(overflow: 80, rightToLeft: false, layoutRightToLeft: true, scrolled: false) == -80)
+        #expect(IslandMarqueeText.restingAlignment(rightToLeft: true, layoutRightToLeft: true) == .leading)
+        #expect(IslandMarqueeText.restingAlignment(rightToLeft: true, layoutRightToLeft: false) == .trailing)
         #expect(IslandMarqueeText.isRightToLeft("מוזיקה"))
         #expect(IslandMarqueeText.isRightToLeft("موسيقى"))
         #expect(!IslandMarqueeText.isRightToLeft("Spotify"))

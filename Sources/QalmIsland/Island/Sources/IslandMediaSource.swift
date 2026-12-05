@@ -27,7 +27,11 @@ import QalmCore
 ///   "Paused" (the bars ease to a flat line) until the grace runs out and it ends; sound coming
 ///   back re-posts "Playing".
 /// - Two players: the most recent to start wins. A player that starts while another shows takes
-///   over once it has played its own debounce unbroken (a short page sound never steals it).
+///   over once it has played its own debounce unbroken (a short page sound never steals it) and
+///   the shown one has held for `minimumHoldSeconds`. Only a real start counts: an app that
+///   played within the last `graceSeconds` (a brief dropout) is no newcomer, and the shown app
+///   dropping out briefly while another keeps playing waits out its grace, so two players never
+///   swap back and forth.
 /// - One-shots: one at a time per stage: the debounce while a player has just started, or the
 ///   pause and then the rest of the grace while the shown one is silent.
 @MainActor final class IslandMediaSource: IslandActivitySource {
@@ -46,6 +50,8 @@ import QalmCore
     nonisolated static let graceSeconds: Double = 3
     /// Silent this long, the shown player reads "Paused" (longer than a track change's gap).
     nonisolated static let pauseSeconds: Double = 1.2
+    /// The shown player holds at least this long before a newer one replaces it.
+    nonisolated static let minimumHoldSeconds: Double = 3
     /// The readout of a paused player (`IslandFace.playing` reads it).
     nonisolated static let pausedText = "Paused"
     /// WebKit's GPU process plays the sound of Safari and every other WebKit view.
@@ -75,6 +81,10 @@ import QalmCore
     private var pausedShown = false
     /// The apps playing at the last evaluation (a newcomer is one not in it).
     private var lastPlaying: Set<String> = []
+    /// When apps stopped playing, kept for `graceSeconds` (a brief dropout is no new start).
+    private var stoppedAt: [String: Date] = [:]
+    /// When the shown app started showing (not reset by its Paused / Playing re-posts).
+    private var shownAt: Date?
 
     /// Pending one-shots (the debounce or the grace), for the budget tests and Diagnostics.
     var pendingOneShots: Int { (pendingToken == nil ? 0 : 1) + (graceToken == nil ? 0 : 1) }
@@ -144,6 +154,8 @@ import QalmCore
         shownBundleID = nil
         pausedShown = false
         lastPlaying = []
+        stoppedAt = [:]
+        shownAt = nil
         identities = [:]
     }
 
@@ -178,9 +190,24 @@ import QalmCore
     }
     #endif
 
+    /// Apps that really started playing now: not shown, not playing a moment ago, and not
+    /// playing within the last `graceSeconds`.
+    private func newcomers(_ now: Set<String>, at time: Date) -> Set<String> {
+        now.filter { key in
+            key != shownBundleID && !lastPlaying.contains(key)
+                && (stoppedAt[key].map { time.timeIntervalSince($0) > Self.graceSeconds } ?? true)
+        }
+    }
+
     private func evaluate() {
         let now = current
-        defer { lastPlaying = now }
+        let time = env.now()
+        let started = newcomers(now, at: time)
+        defer {
+            for key in lastPlaying.subtracting(now) { stoppedAt[key] = time }
+            stoppedAt = stoppedAt.filter { time.timeIntervalSince($0.value) <= Self.graceSeconds }
+            lastPlaying = now
+        }
         if let shown = shownBundleID {
             if now.contains(shown) {
                 graceToken = nil
@@ -188,14 +215,15 @@ import QalmCore
                 // A player that just started while this one plays: the most recent wins, after its
                 // own unbroken debounce. A break restarts its wait.
                 pendingSet.formIntersection(now)
-                let newcomers = now.subtracting(lastPlaying).subtracting([shown])
+                let newcomers = started
                 if !newcomers.isEmpty {
                     arm(pendingSet.union(newcomers))
                 } else if pendingSet.isEmpty {
                     pendingToken = nil
                 }
-            } else if let other = now.sorted().first {
-                // Another player took over while this one showed: no fresh wait.
+            } else if let other = started.sorted().first {
+                // A player that just started took over while this one stopped: no fresh wait. One
+                // that was already playing alongside waits out this one's grace (a brief dropout).
                 pendingToken = nil
                 pendingSet = []
                 graceToken = nil
@@ -239,6 +267,7 @@ import QalmCore
         guard let shown = shownBundleID else { return }
         end(Self.activityID(bundleID: shown))
         shownBundleID = nil
+        shownAt = nil
         pausedShown = false
         evaluate()
     }
@@ -262,6 +291,15 @@ import QalmCore
             if shown == nil, !playing.isEmpty { arm(playing) }
             return
         }
+        if let shown, playing.contains(shown), let shownAt {
+            let held = env.now().timeIntervalSince(shownAt)
+            if held < Self.minimumHoldSeconds {
+                // The shown player has not held long enough: the newcomer waits for it.
+                pendingSet = steady
+                pendingToken = env.scheduler?.schedule(after: Self.minimumHoldSeconds - held) { [weak self] in self?.fire() }
+                return
+            }
+        }
         if let shown {
             // The most recent player wins over the one showing.
             graceToken = nil
@@ -271,6 +309,7 @@ import QalmCore
     }
 
     private func show(_ key: String, paused: Bool = false) {
+        if shownBundleID != key { shownAt = env.now() }
         shownBundleID = key
         pausedShown = paused
         let identity = identities[key]

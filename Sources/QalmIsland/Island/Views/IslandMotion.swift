@@ -179,7 +179,7 @@ struct IslandMarqueeText: View {
     let font: NSFont
     var color: Color = IslandStyle.primary
     @Environment(\.hudRendering) private var rendering
-    @State private var scrolled = false
+    @Environment(\.layoutDirection) private var layoutDirection
 
     /// The wait at each end, and the glide's speed.
     nonisolated static let pauseSeconds: Double = 1.5
@@ -193,10 +193,19 @@ struct IslandMarqueeText: View {
     /// Whether the marquee scrolls at all. Pure.
     nonisolated static func scrolls(overflow: CGFloat, reduceMotion: Bool) -> Bool { overflow > 0 && !reduceMotion }
 
-    /// The text's horizontal offset in its frame: from its beginning (0, or −overflow for
-    /// right-to-left text, whose beginning is its right end) to its end. Pure.
-    nonisolated static func offset(overflow: CGFloat, rightToLeft: Bool, scrolled: Bool) -> CGFloat {
-        rightToLeft ? (scrolled ? 0 : -overflow) : (scrolled ? -overflow : 0)
+    /// The text's horizontal offset in its frame: from its beginning to its end. The beginning is
+    /// the frame's leading edge when the text runs the layout's way, else the far end (SwiftUI
+    /// mirrors offsets in a right-to-left layout, so only the mismatch matters). Pure.
+    nonisolated static func offset(overflow: CGFloat, rightToLeft: Bool, layoutRightToLeft: Bool = false,
+                                   scrolled: Bool) -> CGFloat {
+        let againstLayout = rightToLeft != layoutRightToLeft
+        return againstLayout ? (scrolled ? 0 : -overflow) : (scrolled ? -overflow : 0)
+    }
+
+    /// Where the text sits when it fits or truncates: its beginning at the frame's leading edge
+    /// when it runs the layout's way, else at the trailing edge. Pure.
+    nonisolated static func restingAlignment(rightToLeft: Bool, layoutRightToLeft: Bool) -> Alignment {
+        rightToLeft != layoutRightToLeft ? .trailing : .leading
     }
 
     /// Whether the text's first strong character runs right to left (Arabic, Hebrew), from Core
@@ -209,29 +218,50 @@ struct IslandMarqueeText: View {
     }
 
     var body: some View {
-        let textWidth = ceil(NSAttributedString(string: text, attributes: [.font: font]).size().width)
-        let rightToLeft = Self.isRightToLeft(text)
         GeometryReader { geometry in
-            let overflow = Self.overflow(textWidth: textWidth, available: geometry.size.width)
-            if Self.scrolls(overflow: overflow, reduceMotion: rendering.accessibility.reduceMotion) {
-                label
-                    .fixedSize()
-                    .offset(x: Self.offset(overflow: overflow, rightToLeft: rightToLeft, scrolled: scrolled))
-                    .animation(.easeInOut(duration: max(1, Double(overflow) / Self.pointsPerSecond))
-                        .delay(Self.pauseSeconds).repeatForever(autoreverses: true), value: scrolled)
-                    .frame(width: geometry.size.width, alignment: .leading)
-                    .clipped()
-                    .onAppear { scrolled = true }
-                    .onDisappear { scrolled = false }
-            } else {
-                label
-                    .truncationMode(.tail)
-                    .frame(width: geometry.size.width, alignment: rightToLeft ? .trailing : .leading)
-            }
+            // A new title is a new line with its own scroll state: it starts at its beginning,
+            // never mid-glide from the old one.
+            IslandMarqueeLine(text: text, font: font, color: color, available: geometry.size.width,
+                              reduceMotion: rendering.accessibility.reduceMotion,
+                              layoutRightToLeft: layoutDirection == .rightToLeft)
+                .id(text)
         }
         .frame(height: IslandText.lineHeight(font))
         .accessibilityElement()
         .accessibilityLabel(text)
+    }
+}
+
+/// One title in `IslandMarqueeText`, at the width it has.
+private struct IslandMarqueeLine: View {
+    let text: String
+    let font: NSFont
+    let color: Color
+    let available: CGFloat
+    let reduceMotion: Bool
+    let layoutRightToLeft: Bool
+    @State private var scrolled = false
+
+    var body: some View {
+        let textWidth = ceil(NSAttributedString(string: text, attributes: [.font: font]).size().width)
+        let rightToLeft = IslandMarqueeText.isRightToLeft(text)
+        let overflow = IslandMarqueeText.overflow(textWidth: textWidth, available: available)
+        if IslandMarqueeText.scrolls(overflow: overflow, reduceMotion: reduceMotion) {
+            label
+                .fixedSize()
+                .offset(x: IslandMarqueeText.offset(overflow: overflow, rightToLeft: rightToLeft,
+                                                    layoutRightToLeft: layoutRightToLeft, scrolled: scrolled))
+                .animation(.easeInOut(duration: max(1, Double(overflow) / IslandMarqueeText.pointsPerSecond))
+                    .delay(IslandMarqueeText.pauseSeconds).repeatForever(autoreverses: true), value: scrolled)
+                .frame(width: available, alignment: .leading)
+                .clipped()
+                .onAppear { scrolled = true }
+        } else {
+            label
+                .truncationMode(.tail)
+                .frame(width: available, alignment: IslandMarqueeText.restingAlignment(
+                    rightToLeft: rightToLeft, layoutRightToLeft: layoutRightToLeft))
+        }
     }
 
     private var label: some View {

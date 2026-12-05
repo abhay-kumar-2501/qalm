@@ -147,9 +147,9 @@ struct IslandWaveformView: View {
     }
 
     /// What VoiceOver reads for the bars: never "live" unless they are.
-    static func accessibilityValue(_ mode: IslandMusicBarsMode) -> String {
+    static func accessibilityValue(_ mode: IslandMusicBarsMode, lowPower: Bool = false) -> String {
         switch mode {
-        case .live: "Live levels"
+        case .live: lowPower ? "Live levels paused for Low Power Mode" : "Live levels"
         case .ambient: "Ambient animation, not live"
         case .resting: "Paused"
         }
@@ -174,12 +174,12 @@ struct IslandWaveformView: View {
 
     var body: some View {
         let mode = Self.barsMode(bundleID == nil ? nil : meter?.state, playing: playing)
-        IslandMusicBars(meter: mode == .live ? meter : nil, color: IslandMusicTint.color(for: bundleID),
+        IslandMusicBars(meter: mode == .live ? meter : nil, bundleID: bundleID,
                         mode: mode, reduceMotion: rendering.accessibility.reduceMotion)
             .frame(width: Self.width, height: Self.maxHeight)
             .accessibilityElement()
             .accessibilityLabel(playing ? "Playing" : "Paused")
-            .accessibilityValue(Self.accessibilityValue(mode))
+            .accessibilityValue(Self.accessibilityValue(mode, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
     }
 }
 
@@ -231,7 +231,7 @@ struct IslandBarSmoother: Sendable, Equatable {
 /// The bars as Core Animation layers (`IslandMusicBarsView`): no SwiftUI body runs per frame.
 struct IslandMusicBars: NSViewRepresentable {
     let meter: AudioLevelMeter?
-    let color: NSColor
+    let bundleID: String?
     let mode: IslandMusicBarsMode
     let reduceMotion: Bool
 
@@ -245,7 +245,10 @@ struct IslandMusicBars: NSViewRepresentable {
         } else {
             view.levels = nil
         }
-        view.configure(color: color, mode: mode, reduceMotion: reduceMotion)
+        // Re-read when the system colors change (the accent may be the tint).
+        let bundleID = self.bundleID
+        view.tint = { IslandMusicTint.color(for: bundleID) }
+        view.configure(color: IslandMusicTint.color(for: bundleID), mode: mode, reduceMotion: reduceMotion)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: IslandMusicBarsView, context: Context) -> CGSize? {
@@ -257,8 +260,9 @@ struct IslandMusicBars: NSViewRepresentable {
 /// heights through `IslandBarSmoother`. Ambient: repeating layer animations the render server runs
 /// at 8–20 fps. Paused: the heights spring (the shared critically damped spring) to a flat line
 /// and nothing runs. Everything stops when the view is hidden, its window is occluded or detached,
-/// or in Low Power Mode: the bars rest at their still heights. Reduce Motion: still bars, a
-/// cross-fade on every change.
+/// or in Low Power Mode: the bars rest at their still heights. Reduce Motion: no breathing and no
+/// springs, every change a cross-fade; live levels still update (a level meter is information,
+/// not decoration), unsmoothed.
 final class IslandMusicBarsView: NSView {
     /// The ambient breathing's frame rate: slow motion needs few frames.
     nonisolated static let ambientFrameRate = CAFrameRateRange(minimum: 8, maximum: 20, preferred: 15)
@@ -302,8 +306,15 @@ final class IslandMusicBarsView: NSView {
     }
     /// The clock (tests set it).
     var now: () -> CFTimeInterval = { CACurrentMediaTime() }
+    /// The tint, re-read when the system colors (the accent) change.
+    var tint: (@MainActor () -> NSColor)?
+    /// Heights last drawn: an unchanged frame draws nothing.
+    private var drawn: [CGFloat] = []
+    /// Height updates committed (tests: nothing drawn while the levels are steady).
+    private(set) var drawCount = 0
     private var powerObserver: NSObjectProtocol?
     private var occlusionObserver: NSObjectProtocol?
+    private var colorsObserver: NSObjectProtocol?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -320,13 +331,28 @@ final class IslandMusicBarsView: NSView {
             forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.refresh() }
             }
+        colorsObserver = NotificationCenter.default.addObserver(
+            forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.systemColorsChanged() }
+            }
     }
 
     required init?(coder: NSCoder) { nil }
 
+    /// The accent changed: re-tint (the icon color is unaffected; `tint` decides).
+    func systemColorsChanged() {
+        guard let tint else { return }
+        configure(color: tint(), mode: mode, reduceMotion: reduceMotion)
+    }
+
+    /// The bars' color now (tests).
+    var barColor: CGColor? { bars.first?.backgroundColor }
+    /// A real display link exists (tests).
+    var hasLink: Bool { link != nil }
+
     isolated deinit {
         link?.invalidate()
-        [powerObserver, occlusionObserver].compactMap { $0 }.forEach(NotificationCenter.default.removeObserver)
+        [powerObserver, occlusionObserver, colorsObserver].compactMap { $0 }.forEach(NotificationCenter.default.removeObserver)
     }
 
     override var intrinsicContentSize: NSSize { NSSize(width: IslandWaveformView.width, height: IslandWaveformView.maxHeight) }
@@ -407,7 +433,7 @@ final class IslandMusicBarsView: NSView {
 
     /// What should run now.
     var shouldBreathe: Bool { mode == .ambient && !reduceMotion && !lowPower() && isOnScreen(self) }
-    var shouldRunLive: Bool { mode == .live && levels != nil && !reduceMotion && !lowPower() && isOnScreen(self) }
+    var shouldRunLive: Bool { mode == .live && levels != nil && !lowPower() && isOnScreen(self) }
 
     /// Starts or stops the breathing and the live link to match the state. Idempotent.
     func refresh() {
@@ -421,6 +447,11 @@ final class IslandMusicBarsView: NSView {
                 link = makeLink(self)
             } else {
                 stopLive()
+                // Stopped while live (Low Power Mode, hidden, covered): rest at the still heights.
+                if mode == .live {
+                    smoother.reset()
+                    setHeights(stillHeights)
+                }
             }
         }
     }
@@ -482,6 +513,9 @@ final class IslandMusicBarsView: NSView {
     }
 
     private func setHeights(_ heights: [CGFloat]) {
+        guard heights != drawn else { return }
+        drawn = heights
+        drawCount += 1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (bar, height) in zip(bars, heights) {
@@ -500,14 +534,21 @@ final class IslandMusicBarsView: NSView {
         guard mode == .live, let levels else { return }
         let dt = lastStep.map { time - $0 } ?? 1 / Double(Self.liveFrameRate.maximum)
         lastStep = time
-        var gain = 1.0
-        if let resumedAt {
-            gain = IslandMotion.progress(at: time - resumedAt)
-            if gain > 0.999 { self.resumedAt = nil }
-        }
         let now = levels()
         let targets = IslandWaveformView.barFractions(level: Double(now.displayLevel), peak: Double(now.displayPeak))
-        let values = smoother.step(toward: targets, dt: dt, gain: gain)
+        let values: [Double]
+        if reduceMotion {
+            // Reduce Motion: the level as it is, no smoothing, no rise after a pause.
+            resumedAt = nil
+            values = targets.map(IslandBarSmoother.calm)
+        } else {
+            var gain = 1.0
+            if let resumedAt {
+                gain = IslandMotion.progress(at: time - resumedAt)
+                if gain > 0.999 { self.resumedAt = nil }
+            }
+            values = smoother.step(toward: targets, dt: dt, gain: gain)
+        }
         if bars.contains(where: { $0.animation(forKey: Self.settleKey) != nil }) {
             bars.forEach { $0.removeAnimation(forKey: Self.settleKey) }
         }

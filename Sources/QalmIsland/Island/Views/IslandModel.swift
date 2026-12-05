@@ -359,7 +359,7 @@ struct IslandTrayRow: Identifiable {
         case .live: return "Live waveform"
         case .needsPermission: return awaiting ? "Waiting for permission…" : "Ambient animation · Allow live levels"
         case .denied: return "Ambient animation · Allow in System Settings"
-        case .unavailable(.noSignal): return "Ambient animation · No local sound to measure"
+        case .unavailable(.noSignal): return "Ambient animation · No sound heard yet"
         case .off, .unavailable: return "Ambient animation, not live"
         }
     }
