@@ -9,6 +9,7 @@ public extension FileManager {
     /// (QalmAutomations, under the isolation check) can still write its files next to
     /// `settings.json`.
     func ensureDirectory(at url: URL) throws {
+        RealDirectoryTrap.trapIfTestTouchesRealDirectory(url)
         var isDirectory: ObjCBool = false
         if fileExists(atPath: url.path, isDirectory: &isDirectory) {
             guard isDirectory.boolValue else {

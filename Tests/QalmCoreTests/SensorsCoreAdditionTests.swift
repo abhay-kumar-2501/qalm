@@ -17,11 +17,13 @@ import Testing
         return AppContext(hotkeys: hotkeys, settings: settings, secrets: NoSecrets(), permissions: PermissionCenter(),
                           commandBar: CommandBarController(), confirm: ConfirmationPresenter(),
                           keystrokes: KeystrokePoster(), pasteboardGuard: PasteboardGuard(),
-                          fileSearch: FileSearch(), power: PowerState(), log: Log())
+                          fileSearch: FileSearch(), power: PowerState(), log: Log(),
+                          settingsDirectory: makeTempDirectory().appendingPathComponent("qalm", isDirectory: true))
     }
 
-    @Test func settingsDirectoryDefaultsToApplicationSupport() {
-        #expect(makeContext().settingsDirectory == SettingsStore.defaultDirectory)
+    @Test func liveContextDefaultsToApplicationSupport() {
+        // Only AppContext.live may default to the real folder (building one here would touch it).
+        #expect(AppContext.liveSettingsDirectory == SettingsStore.defaultDirectory)
     }
 
     @Test func ensureDirectoryCreatesOwnerOnlyAndIsIdempotent() throws {

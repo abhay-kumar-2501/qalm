@@ -307,7 +307,7 @@ func collect(_ stream: AsyncThrowingStream<StreamEvent, Error>) async -> [Stream
         context = AppContext(hotkeys: hotkeys, settings: settings, secrets: secrets ?? FakeSecrets(key: key),
                              permissions: FakePermissions(), commandBar: FakeCommandBar(), confirm: confirmer,
                              keystrokes: FakeKeystrokes(), pasteboardGuard: PasteboardGuard(), fileSearch: fileSearch,
-                             power: FakePower(), log: Log(), activities: activities, notices: notices)
+                             power: FakePower(), log: Log(), activities: activities, notices: notices, settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
     }
 }
 

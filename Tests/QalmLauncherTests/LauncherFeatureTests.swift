@@ -19,7 +19,7 @@ import Testing
             context = AppContext(hotkeys: hotkeys, settings: settings, secrets: NoSecrets(), permissions: NoPermissions(),
                                  commandBar: MockHost(), confirm: MockConfirm(), keystrokes: MockKeystrokes(),
                                  pasteboardGuard: PasteboardGuard(), fileSearch: MockFileSearch(), power: StaticPower(),
-                                 log: Log(), verbs: verbs)
+                                 log: Log(), verbs: verbs, settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
             feature = LauncherFeature(context: context, workspace: workspace, scriptRunner: runner,
                                       outputPresenter: presenter, appScopes: [],
                                       scriptFolders: { [] })   // never the user's script folders

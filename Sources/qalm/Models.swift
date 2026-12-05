@@ -1,4 +1,5 @@
 import AppKit
+import os
 import QalmCore
 import Observation
 import ServiceManagement
@@ -150,8 +151,11 @@ import ServiceManagement
 /// "Remove All qalm Data". Runs inside the normal quit, after every feature has stopped and the
 /// sensor hub has shut down (so nothing is still writing or running), and before settings are saved.
 @MainActor enum DataRemoval {
+    private static let removalLog = Logger(subsystem: "dev.qalm.qalm", category: "data-removal")
+
     /// Arms the removal and quits. `applicationWillTerminate` calls `env.afterShutdown`.
     static func quitAndRemove(env: ShellEnvironment) {
+        removalLog.notice("qalm: data removal confirmed by user")
         env.afterShutdown = { perform(env: env) }
         NSApp.terminate(nil)
     }
@@ -163,17 +167,21 @@ import ServiceManagement
         // Only a deleted folder makes it safe to forget settings in memory (so the save-on-quit does
         // not write the file back). Otherwise they are saved as usual and nothing is half-wiped.
         if outcome.folderRemoved { (env.context.settings as? SettingsStore)?.discardAllWithoutSaving() }
-        if !outcome.isComplete { alert(for: outcome) }
+        if !outcome.isComplete || !outcome.movedAsideTo.isEmpty { alert(for: outcome) }
     }
 
     static func alert(for outcome: AppDataRemoval.Outcome) -> Void {
         let alert = NSAlert()
-        alert.messageText = "qalm couldn't remove everything"
+        alert.messageText = outcome.isComplete ? "qalm data was moved aside" : "qalm couldn't remove everything"
         var lines: [String] = []
-        if !outcome.folderRemoved {
-            lines.append("qalm's folder (~/Library/Application Support/qalm) could not be deleted, so your settings were kept. Delete it yourself in Finder.")
+        // The Trash was not available, so the data sits at a location we must name exactly.
+        for url in outcome.movedAsideTo {
+            lines.append("Your qalm data was moved to \(url.path)")
         }
-        if !outcome.temporaryRemoved { lines.append("Some temporary files could not be deleted.") }
+        if !outcome.folderRemoved {
+            lines.append("qalm's folder (~/Library/Application Support/qalm) could not be moved to the Trash, so your settings were kept. Move it to the Trash yourself in Finder.")
+        }
+        if !outcome.temporaryRemoved { lines.append("Some temporary files could not be moved to the Trash.") }
         if !outcome.keysNotRemoved.isEmpty {
             lines.append("Your API key could not be removed. Open Keychain Access, search for dev.qalm.qalm and delete it.")
         }

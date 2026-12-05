@@ -45,6 +45,7 @@ import Foundation
     public init(fileURL: URL, log: Log = Log(), debounce: Duration = .milliseconds(500),
                 clock: @escaping () -> Date = Date.init,
                 moveFile: @escaping (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) }) {
+        RealDirectoryTrap.trapIfTestTouchesRealDirectory(fileURL.deletingLastPathComponent())
         self.moveFile = moveFile
         self.fileExistedAtLaunch = FileManager.default.fileExists(atPath: fileURL.path)
         self.fileURL = fileURL
@@ -339,6 +340,7 @@ import Foundation
         }
         do {
             let dir = fileURL.deletingLastPathComponent()
+            RealDirectoryTrap.trapIfTestTouchesRealDirectory(dir)
             try FileManager.default.createDirectory(
                 at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let encoder = JSONEncoder()

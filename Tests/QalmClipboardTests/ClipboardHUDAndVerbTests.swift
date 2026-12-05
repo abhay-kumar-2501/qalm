@@ -65,7 +65,7 @@ private struct StubSecrets: SecretStoring {
     let context = AppContext(hotkeys: hotkeys, settings: StubSettings(), secrets: StubSecrets(),
                              permissions: StubPermissions(), commandBar: bar, confirm: StubConfirmer(),
                              keystrokes: StubKeystrokes(), pasteboardGuard: PasteboardGuard(), fileSearch: StubFileSearch(),
-                             power: FakePower(), log: Log())
+                             power: FakePower(), log: Log(), settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
     return (context, bar)
 }
 

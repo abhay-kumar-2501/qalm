@@ -94,7 +94,7 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
                 autopilotTools: (any AutopilotToolRegistering)? = nil,
                 hud: HUDEnvironment? = nil,
                 notices: (any NoticePresenting)? = nil,
-                settingsDirectory: URL = SettingsStore.defaultDirectory) {
+                settingsDirectory: URL) {
         self.hotkeys = hotkeys
         self.settings = settings
         self.secrets = secrets
@@ -119,9 +119,12 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
         self.settingsDirectory = settingsDirectory
     }
 
+    /// The folder the real app uses. Only `live` defaults to it; every other context must be given a folder.
+    public static var liveSettingsDirectory: URL { SettingsStore.defaultDirectory }
+
     /// Builds the production context: settings in Application Support, the login Keychain,
     /// Carbon hotkeys, the real command bar and so on. Call once, from the app shell.
-    public static func live(settingsDirectory: URL = SettingsStore.defaultDirectory) -> AppContext {
+    public static func live(settingsDirectory: URL = AppContext.liveSettingsDirectory) -> AppContext {
         let log = Log()
         let settings = SettingsStore(directory: settingsDirectory, log: log)
         let permissions = PermissionCenter()
