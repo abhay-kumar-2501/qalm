@@ -64,6 +64,7 @@ import SwiftUI
                 self?.island?.fallbackWithoutBattery = text?.withoutBattery
                 self?.island?.fallbackText = text?.full
             }
+            readout.onPlacementChanged = { [weak self] in self?.island?.remeasureStatusItems() }
             readout.start()
             self.readout = readout
         }
@@ -86,6 +87,7 @@ import SwiftUI
         levels = nil
         stopIsland()
         readout?.onIslandFallback = nil
+        readout?.onPlacementChanged = nil
         readout?.stop()
         readout = nil
         fallback = nil
@@ -95,16 +97,19 @@ import SwiftUI
 
     private func startIsland() {
         guard island == nil else { return }
+        readout?.islandCanHost = true
         let controller = IslandController(context: context, dependencies: deps.island)
         controller.fallbackWithoutBattery = fallback?.withoutBattery
         controller.fallbackText = fallback?.full
         island = controller
+        controller.onReadoutHostChange = { [weak self] host in self?.readout?.islandCanHost = host }
         controller.start()
     }
 
     private func stopIsland() {
         island?.stop()
         island = nil
+        readout?.islandCanHost = false
     }
 
     /// Diagnostics (debug builds): Island windows on screen and listeners installed.
