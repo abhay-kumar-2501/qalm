@@ -261,6 +261,23 @@ private final class RequestBox: @unchecked Sendable {
         for wrong in ["", "remov", "removed", "remove all", "yes", "re move"] { #expect(!AppDataRemoval.confirmationMatches(wrong)) }
     }
 
+    @Test func anAppUnderAFolderCalledPackageTestsIsNotATestProcess() {
+        let exe = "/Users/x/PackageTests/qalm.app/Contents/MacOS/qalm"
+        #expect(!RealDirectoryTrap.looksLikeTestProcess(environment: [:], processName: "qalm", arguments: [exe],
+                                                        bundlePaths: ["/Users/x/PackageTests/qalm.app"], hasXCTestCase: false))
+        #expect(RealDirectoryTrap.looksLikeTestProcess(environment: [:], processName: "qalm", arguments: [exe, "/b/qalmPackageTests.xctest"],
+                                                       bundlePaths: [], hasXCTestCase: false))
+        #expect(RealDirectoryTrap.looksLikeTestProcess(environment: [:], processName: "swiftpm-testing-helper", arguments: [],
+                                                       bundlePaths: [], hasXCTestCase: false))
+        #expect(RealDirectoryTrap.looksLikeTestProcess(environment: ["SWIFT_TESTING": "1"], processName: "qalm", arguments: [],
+                                                       bundlePaths: [], hasXCTestCase: false))
+    }
+
+    @Test func returnNeverConfirmsRemoval() {
+        #expect(AppDataRemoval.sheetDefaultButton == .cancel)
+        #expect(!AppDataRemoval.confirmationMatches(""))   // the Remove button is disabled until "remove" is typed
+    }
+
     @Test func theRealFolderIsRecognisedWhateverTheSpelling() {
         let real = SettingsStore.defaultDirectory
         #expect(RealDirectoryTrap.isRealDirectory(real))

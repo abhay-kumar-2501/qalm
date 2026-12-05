@@ -27,6 +27,10 @@ public enum AppDataRemoval {
     /// The word the user must type before "Remove All qalm Data" is allowed. Case and surrounding spaces don't matter.
     public static let confirmationWord = "remove"
 
+    /// The button Return presses in the confirmation sheet. Never the destructive one.
+    public enum SheetButton: Equatable, Sendable { case cancel, remove }
+    public static let sheetDefaultButton: SheetButton = .cancel
+
     public static func confirmationMatches(_ typed: String) -> Bool {
         typed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == confirmationWord
     }

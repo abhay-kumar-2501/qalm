@@ -3,18 +3,28 @@ import Foundation
 /// Keeps test processes away from the user's real qalm folder (`~/Library/Application Support/qalm`).
 public enum RealDirectoryTrap {
     /// True when this process is a test run (XCTest or Swift Testing). `swift test` on Command Line
-    /// Tools sets none of the XCTest markers for a Swift Testing run, so the test bundle and runner
-    /// names are checked too.
-    public static var isTestProcess: Bool {
+    /// Tools sets none of the XCTest markers for a Swift Testing run, so the runner name, the
+    /// arguments after the executable, and loaded test bundles are checked too. Worked out once.
+    public static let isTestProcess: Bool = {
         let info = ProcessInfo.processInfo
-        let env = info.environment
-        if env["XCTestConfigurationFilePath"] != nil || env["SWIFT_TESTING"] != nil
-            || NSClassFromString("XCTestCase") != nil { return true }
+        return looksLikeTestProcess(environment: info.environment, processName: info.processName,
+                                    arguments: info.arguments, bundlePaths: Bundle.allBundles.map(\.bundlePath),
+                                    hasXCTestCase: NSClassFromString("XCTestCase") != nil)
+    }()
+
+    /// The decision behind `isTestProcess`, with its inputs passed in. Only the arguments after the
+    /// executable are looked at, and only by exact name or `.xctest` suffix, so an app that merely
+    /// lives under a folder called `PackageTests` is never mistaken for a test run.
+    static func looksLikeTestProcess(environment: [String: String], processName: String, arguments: [String],
+                                     bundlePaths: [String], hasXCTestCase: Bool) -> Bool {
+        if environment["XCTestConfigurationFilePath"] != nil || environment["SWIFT_TESTING"] != nil || hasXCTestCase { return true }
         let runners = ["xctest", "swiftpm-testing-helper"]
-        if runners.contains(info.processName) { return true }
-        let markers = [".xctest", "PackageTests", "swiftpm-testing-helper"]
-        if info.arguments.contains(where: { arg in markers.contains { arg.contains($0) } }) { return true }
-        return Bundle.allBundles.contains { $0.bundlePath.hasSuffix(".xctest") }
+        if runners.contains(processName) { return true }
+        let isRunnerArgument: (String) -> Bool = { arg in
+            arg.hasSuffix(".xctest") || runners.contains((arg as NSString).lastPathComponent)
+        }
+        if arguments.dropFirst().contains(where: isRunnerArgument) { return true }
+        return bundlePaths.contains { $0.hasSuffix(".xctest") }
     }
 
     /// True when `url` is the real qalm folder or inside it (symlinks and `..` resolved).

@@ -520,13 +520,16 @@ private struct RemoveDataSheet: View {
                 }
                 .disabled(!AppDataRemoval.confirmationMatches(typed))
                 Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
+                    .keyboardShortcut(.defaultAction)   // Cancel is what Return presses (AppDataRemoval.sheetDefaultButton)
             }
-            // Esc and Command-W close the sheet without removing anything.
-            Button("") { dismiss() }.keyboardShortcut(.cancelAction).opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
-            Button("") { dismiss() }.keyboardShortcut("w", modifiers: .command).opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
         }
         .padding(20)
         .frame(width: 440)
+        .background {
+            // Esc and Command-W close the sheet without removing anything. They sit in the
+            // background so they take no space.
+            Button("") { dismiss() }.keyboardShortcut(.cancelAction).opacity(0).accessibilityHidden(true)
+            Button("") { dismiss() }.keyboardShortcut("w", modifiers: .command).opacity(0).accessibilityHidden(true)
+        }
     }
 }
