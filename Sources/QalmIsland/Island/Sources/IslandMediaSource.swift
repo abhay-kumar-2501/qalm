@@ -23,7 +23,17 @@ import QalmCore
 ///   show), and stays through gaps up to `graceSeconds` (a track change, a pause to seek); another
 ///   player taking over meanwhile shows at once. qalm itself and apps that also record (a call:
 ///   the microphone already shows) are left out.
-/// - One-shots: the debounce while a player has just started, or the grace while it just stopped.
+/// - Silent for `pauseSeconds` (paused, or the app quit mid-song), the activity is re-posted as
+///   "Paused" (the bars ease to a flat line) until the grace runs out and it ends; sound coming
+///   back re-posts "Playing".
+/// - Two players: the most recent to start wins. A player that starts while another shows takes
+///   over once it has played its own debounce unbroken (a short page sound never steals it) and
+///   the shown one has held for `minimumHoldSeconds`. Only a real start counts: an app that
+///   played within the last `graceSeconds` (a brief dropout) is no newcomer, and the shown app
+///   dropping out briefly while another keeps playing waits out its grace, so two players never
+///   swap back and forth.
+/// - One-shots: one at a time per stage: the debounce while a player has just started, or the
+///   pause and then the rest of the grace while the shown one is silent.
 @MainActor final class IslandMediaSource: IslandActivitySource {
     nonisolated static let clients: MetricID = "audio.clients"
     nonisolated static let idPrefix = "media.nowPlaying"
@@ -38,6 +48,12 @@ import QalmCore
     }
     /// The activity stays this long after the output stops (short gaps never flicker it).
     nonisolated static let graceSeconds: Double = 3
+    /// Silent this long, the shown player reads "Paused" (longer than a track change's gap).
+    nonisolated static let pauseSeconds: Double = 1.2
+    /// The shown player holds at least this long before a newer one replaces it.
+    nonisolated static let minimumHoldSeconds: Double = 3
+    /// The readout of a paused player (`IslandFace.playing` reads it).
+    nonisolated static let pausedText = "Paused"
     /// WebKit's GPU process plays the sound of Safari and every other WebKit view.
     nonisolated static let webAudioID = "com.apple.WebKit.GPU"
 
@@ -59,8 +75,16 @@ import QalmCore
     /// Players playing since the pending debounce was armed (each must still play when it fires).
     private var pendingSet: Set<String> = []
     private var pendingToken: ObservationToken?
-    /// While the shown player is silent: ends it when it runs out.
+    /// While the shown player is silent: marks it paused, then ends it when the grace runs out.
     private var graceToken: ObservationToken?
+    /// The shown player was re-posted as paused.
+    private var pausedShown = false
+    /// The apps playing at the last evaluation (a newcomer is one not in it).
+    private var lastPlaying: Set<String> = []
+    /// When apps stopped playing, kept for `graceSeconds` (a brief dropout is no new start).
+    private var stoppedAt: [String: Date] = [:]
+    /// When the shown app started showing (not reset by its Paused / Playing re-posts).
+    private var shownAt: Date?
 
     /// Pending one-shots (the debounce or the grace), for the budget tests and Diagnostics.
     var pendingOneShots: Int { (pendingToken == nil ? 0 : 1) + (graceToken == nil ? 0 : 1) }
@@ -128,6 +152,10 @@ import QalmCore
         graceToken = nil
         pendingSet = []
         shownBundleID = nil
+        pausedShown = false
+        lastPlaying = []
+        stoppedAt = [:]
+        shownAt = nil
         identities = [:]
     }
 
@@ -162,20 +190,55 @@ import QalmCore
     }
     #endif
 
+    /// Apps that really started playing now: not shown, not playing a moment ago, and not
+    /// playing within the last `graceSeconds`.
+    private func newcomers(_ now: Set<String>, at time: Date) -> Set<String> {
+        now.filter { key in
+            key != shownBundleID && !lastPlaying.contains(key)
+                && (stoppedAt[key].map { time.timeIntervalSince($0) > Self.graceSeconds } ?? true)
+        }
+    }
+
     private func evaluate() {
         let now = current
+        let time = env.now()
+        let started = newcomers(now, at: time)
+        defer {
+            for key in lastPlaying.subtracting(now) { stoppedAt[key] = time }
+            stoppedAt = stoppedAt.filter { time.timeIntervalSince($0.value) <= Self.graceSeconds }
+            lastPlaying = now
+        }
         if let shown = shownBundleID {
-            pendingToken = nil
-            pendingSet = []
             if now.contains(shown) {
                 graceToken = nil
-            } else if let other = now.sorted().first {
-                // Another player took over while this one showed: no fresh wait.
+                if pausedShown { show(shown) }                    // resumed: "Playing" again
+                // A player that just started while this one plays: the most recent wins, after its
+                // own unbroken debounce. A break restarts its wait.
+                pendingSet.formIntersection(now)
+                let newcomers = started
+                if !newcomers.isEmpty {
+                    arm(pendingSet.union(newcomers))
+                } else if pendingSet.isEmpty {
+                    pendingToken = nil
+                }
+            } else if let other = started.sorted().first {
+                // A player that just started took over while this one stopped: no fresh wait. One
+                // that was already playing alongside waits out this one's grace (a brief dropout).
+                pendingToken = nil
+                pendingSet = []
                 graceToken = nil
                 end(Self.activityID(bundleID: shown))
                 show(other)
-            } else if graceToken == nil {
-                graceToken = env.scheduler?.schedule(after: Self.graceSeconds) { [weak self] in self?.graceEnded() }
+            } else {
+                pendingToken = nil
+                pendingSet = []
+                if graceToken == nil, !pausedShown {
+                    graceToken = env.scheduler?.schedule(after: Self.pauseSeconds) { [weak self] in self?.paused() }
+                } else if graceToken == nil {
+                    graceToken = env.scheduler?.schedule(after: Self.graceSeconds - Self.pauseSeconds) { [weak self] in
+                        self?.graceEnded()
+                    }
+                }
             }
             return
         }
@@ -189,11 +252,23 @@ import QalmCore
         if pendingToken == nil || pendingSet.isEmpty { arm(now) }
     }
 
+    /// Silent for `pauseSeconds`: "Paused" (the bars rest flat) for the rest of the grace.
+    private func paused() {
+        graceToken = nil
+        guard let shown = shownBundleID else { return }
+        show(shown, paused: true)
+        graceToken = env.scheduler?.schedule(after: Self.graceSeconds - Self.pauseSeconds) { [weak self] in
+            self?.graceEnded()
+        }
+    }
+
     private func graceEnded() {
         graceToken = nil
         guard let shown = shownBundleID else { return }
         end(Self.activityID(bundleID: shown))
         shownBundleID = nil
+        shownAt = nil
+        pausedShown = false
         evaluate()
     }
 
@@ -205,26 +280,44 @@ import QalmCore
 
     private func fire() {
         pendingToken = nil
-        let steady = pendingSet.intersection(current)
+        let playing = current
+        let shown = shownBundleID
+        let steady = pendingSet.intersection(playing).subtracting(shown.map { [$0] } ?? [])
         pendingSet = []
         // A dedicated player before a browser that happened to start with it.
         guard let app = steady.sorted(by: { (role($0) == .player ? 0 : 1, $0) < (role($1) == .player ? 0 : 1, $1) })
             .first else {
             // Whatever plays now started later: it gets its own full wait.
-            if !current.isEmpty { arm(current) }
+            if shown == nil, !playing.isEmpty { arm(playing) }
             return
+        }
+        if let shown, playing.contains(shown), let shownAt {
+            let held = env.now().timeIntervalSince(shownAt)
+            if held < Self.minimumHoldSeconds {
+                // The shown player has not held long enough: the newcomer waits for it.
+                pendingSet = steady
+                pendingToken = env.scheduler?.schedule(after: Self.minimumHoldSeconds - held) { [weak self] in self?.fire() }
+                return
+            }
+        }
+        if let shown {
+            // The most recent player wins over the one showing.
+            graceToken = nil
+            end(Self.activityID(bundleID: shown))
         }
         show(app)
     }
 
-    private func show(_ key: String) {
+    private func show(_ key: String, paused: Bool = false) {
+        if shownBundleID != key { shownAt = env.now() }
         shownBundleID = key
+        pausedShown = paused
         let identity = identities[key]
         let web = key == Self.webAudioID
         let id = Self.activityID(bundleID: key)
         post(Activity(id: id, kind: .nowPlaying, lifetime: .ongoing,
-                      glyph: ActivityGlyph(symbol: web ? "globe" : "play.fill", tint: .primary),
-                      readout: .text("Playing"), title: web ? "Web audio" : (identity?.name ?? "App"),
+                      glyph: ActivityGlyph(symbol: web ? "globe" : (paused ? "pause.fill" : "play.fill"), tint: .primary),
+                      readout: .text(paused ? Self.pausedText : "Playing"), title: web ? "Web audio" : (identity?.name ?? "App"),
                       subtitle: identity?.role == .player || web ? nil : "Playing audio"))
         IslandAppPresence.set(web ? nil : identity, for: id)
     }

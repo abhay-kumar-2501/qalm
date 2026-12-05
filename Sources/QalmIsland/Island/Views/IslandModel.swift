@@ -81,6 +81,8 @@ struct IslandFace: Sendable, Equatable {
     var batteryEntrance: IslandBatteryEntrance = .none
     /// The wings draw a level waveform in `appBundleID`'s color instead of the value (music).
     var waveform = false
+    /// Music: the player's output runs. False while it is paused (the bars rest flat).
+    var playing = true
     /// Drawn as this app's icon instead of the SF Symbol (the app playing audio).
     var appBundleID: String?
     /// A mic, camera or call face: drawn as the icon of the app using it, when known
@@ -130,6 +132,7 @@ struct IslandFace: Sendable, Equatable {
         appBundleID = IslandMediaSource.bundleID(fromActivityID: activity.id)
         if activity.kind == .privacy { privacyActivityID = activity.id }
         waveform = activity.kind == .nowPlaying
+        playing = !(waveform && activity.readout == .text(IslandMediaSource.pausedText))
         if activity.readout == .none, activity.kind == .notice || IslandRanking.isNoticeID(activity.id) {
             // A notice with a message and no value (NoticeCenter's form): never in the value slot
             // (that holds short values such as "96%"); the title, then the message wrapped.
@@ -356,6 +359,7 @@ struct IslandTrayRow: Identifiable {
         case .live: return "Live waveform"
         case .needsPermission: return awaiting ? "Waiting for permission…" : "Ambient animation · Allow live levels"
         case .denied: return "Ambient animation · Allow in System Settings"
+        case .unavailable(.noSignal): return "Ambient animation · No sound heard yet"
         case .off, .unavailable: return "Ambient animation, not live"
         }
     }

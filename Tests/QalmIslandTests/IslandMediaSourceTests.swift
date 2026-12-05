@@ -120,16 +120,18 @@ import Testing
     /// Review round 3: a dedicated player shows in about 0.3 s; a browser keeps the longer wait
     /// (a short page sound never shows).
     @Test func playersShowFastBrowsersWaitLonger() {
+        // Counted as "Playing" posts: a silent player is re-posted "Paused" before it ends.
+        var playing: Int { shown.filter { $0.readout == .text("Playing") }.count }
         clients("com.apple.Music (out)")
         scheduler.advance(by: 0.35)
-        #expect(shown.count == 1)
+        #expect(playing == 1)
         clients("None")
         scheduler.advance(by: 5)
         clients("com.google.Chrome.helper (out)")
         scheduler.advance(by: 0.35)
-        #expect(shown.count == 1)                                 // the browser still waits
+        #expect(playing == 1)                                     // the browser still waits
         scheduler.advance(by: IslandMediaSource.browserDebounceSeconds)
-        #expect(shown.count == 2)
+        #expect(playing == 2)
     }
 
     @Test func silentHelpersQalmAndCallsAreLeftOut() {
