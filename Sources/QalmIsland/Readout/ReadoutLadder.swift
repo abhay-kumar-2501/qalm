@@ -114,7 +114,11 @@ struct ReadoutLadder: Equatable {
     }
 
     var levels: [Level] { Self.levels(fieldCount: fieldCount) }
-    var level: Level { levels[index] }
+    /// The level shown: `.island` while pinned there by choice, else the ladder's own.
+    var level: Level { isPinnedToIsland ? .island : levels[index] }
+    /// True while the user keeps the readout in the Island: the ladder holds its own level
+    /// underneath and ignores observations, so unpinning restores that level.
+    private(set) var isPinnedToIsland = false
     var isAtBottom: Bool { index == levels.count - 1 }
 
     /// Fields shown at the current level.
@@ -132,7 +136,7 @@ struct ReadoutLadder: Equatable {
     /// Feeds one observation. Returns true when the level changed.
     @discardableResult
     mutating func observe(hidden: Bool, now: Date) -> Bool {
-        guard !isFrozen else { return false }
+        guard !isFrozen, !isPinnedToIsland else { return false }
         if hidden {
             holdStart = now
             guard !isAtBottom else { return false }
@@ -180,6 +184,17 @@ struct ReadoutLadder: Equatable {
         isFrozen = false
         holdStart = now
         dropStart = nil
+    }
+
+    /// Keeps the readout in the Island by choice (or releases it). The level underneath is kept.
+    /// Returns true when the shown level changed. Unpinning starts a fresh hold from `now`.
+    @discardableResult
+    mutating func pinToIsland(_ pinned: Bool, now: Date) -> Bool {
+        guard pinned != isPinnedToIsland else { return false }
+        let before = level
+        isPinnedToIsland = pinned
+        if !pinned { holdStart = now; dropStart = nil }
+        return level != before
     }
 
     /// The field list changed: start again from `full`.

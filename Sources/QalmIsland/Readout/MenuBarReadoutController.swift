@@ -40,11 +40,23 @@ import SwiftUI
 
     /// The full readout as the first row of the app's own menu while at `.island`, else empty.
     var fallbackMenuItems: [NSMenuItem] {
-        guard let text = islandText?.full else { return [] }
-        let row = NSMenuItem(title: text, action: nil, keyEquivalent: "")
-        row.isEnabled = false
-        row.toolTip = "Menu bar readout"
-        return [row, .separator()]
+        guard islandText != nil || ladder.isPinnedToIsland else { return [] }
+        var items: [NSMenuItem] = []
+        if let text = islandText?.full, !text.isEmpty {
+            let row = NSMenuItem(title: text, action: nil, keyEquivalent: "")
+            row.isEnabled = false
+            row.toolTip = "Menu bar readout"
+            items.append(row)
+        }
+        // With no menu bar item to click, the readout's own actions live here.
+        let shortcut = Self.menuShortcut(for: context.hotkeys.state(of: Self.dashboardHotkey))
+        let stats = NSMenuItem(title: "Open Mac Stats", action: #selector(openTelemetry), keyEquivalent: shortcut?.key ?? "")
+        if let shortcut { stats.keyEquivalentModifierMask = shortcut.modifiers }
+        stats.target = self
+        let choose = NSMenuItem(title: "Choose Fields…", action: #selector(chooseFields), keyEquivalent: "")
+        choose.target = self
+        items += [stats, choose, .separator()]
+        return items
     }
 
     private let context: AppContext
@@ -68,6 +80,27 @@ import SwiftUI
     private var lastDisplay: Display?
     private var lastEvaluation: Date?
     private var islandText: IslandFallback?
+    private var placementTokens: [ObservationToken] = []
+
+    /// Whether the readout lives in the Island by choice: the setting is on and the Island is
+    /// shown. With the Island hidden the readout always returns to the menu bar.
+    static func keepsReadoutInIsland(setting: Bool, islandVisible: Bool, canHost: Bool = true) -> Bool {
+        setting && islandVisible && canHost
+    }
+
+    /// Whether the Island can show the readout now (a notch or the idle pill on the display with the
+    /// active menu bar, not suspended or hidden). The Island feature keeps this current; while it
+    /// is false the status item stays on the menu bar. Standalone, it is true.
+    var islandCanHost = true {
+        didSet { if islandCanHost != oldValue { placementMayHaveChanged() } }
+    }
+
+    /// True while the status item is hidden and the Island shows the readout.
+    var isInIsland: Bool { ladder.isPinnedToIsland }
+    /// The status item is on the menu bar.
+    var isStatusItemShown: Bool { statusItem?.isVisible ?? false }
+    /// Called after the status item hides or shows, so the Island measures the menu bar again.
+    var onPlacementChanged: (@MainActor () -> Void)?
 
     /// What is on the button; the string is rebuilt only when this changes.
     private struct Display: Equatable {
@@ -130,6 +163,11 @@ import SwiftUI
         lastDisplay = nil
         resubscribe()
         observeSettings()
+        placementTokens = [
+            context.settings.observe(.islandReadoutInIsland) { [weak self] _ in self?.placementMayHaveChanged() },
+            context.settings.observe(.islandVisible) { [weak self] _ in self?.placementMayHaveChanged() },
+        ]
+        syncPlacement(notify: false)
         observeSystem()
         apply()
         scheduleCheck(settle: 1)   // the button window does not exist until the item has been laid out
@@ -138,6 +176,7 @@ import SwiftUI
     private func deactivate() {
         let wasIsland = islandText != nil
         settingTokens.removeAll()
+        placementTokens.removeAll()
         readingsToken = nil
         chargingToken = nil
         checkToken = nil
@@ -145,6 +184,7 @@ import SwiftUI
         for entry in notificationObservers { entry.center.removeObserver(entry.token) }
         notificationObservers.removeAll()
         if let item = statusItem {
+            item.isVisible = true   // leave no remembered "hidden" behind
             item.menu = nil
             NSStatusBar.system.removeStatusItem(item)
         }
@@ -152,8 +192,32 @@ import SwiftUI
         lastDisplay = nil
         lastEvaluation = nil
         islandText = nil
+        ladder.pinToIsland(false, now: now())
         ladder.reset(fieldCount: 0)
         if wasIsland { onIslandFallback?(nil) }
+    }
+
+    // MARK: Placement
+
+    private func placementMayHaveChanged() {
+        guard statusItem != nil else { return }
+        syncPlacement(notify: true)
+    }
+
+    /// Pins the ladder to the Island level and hides the status item, or releases both.
+    private func syncPlacement(notify: Bool) {
+        let wanted = Self.keepsReadoutInIsland(setting: context.settings.get(.islandReadoutInIsland),
+                                               islandVisible: context.settings.get(.islandVisible),
+                                               canHost: islandCanHost)
+        // Always set: macOS remembers an item's visibility between launches, so a hidden item left
+        // by an earlier run must not stay hidden.
+        statusItem?.isVisible = !wanted
+        guard wanted != ladder.isPinnedToIsland else { return }
+        ladder.pinToIsland(wanted, now: now())
+        holdToken = nil
+        apply(widthMayChange: true)
+        if !wanted { scheduleCheck(settle: 0.5) }   // back on the bar: is there room again?
+        if notify { onPlacementChanged?() }
     }
 
     // MARK: Observation
@@ -260,6 +324,12 @@ import SwiftUI
     /// Rebuilds the button when a formatted field changed.
     private func apply(widthMayChange: Bool = false) {
         guard let button = statusItem?.button else { return }
+        if ladder.isPinnedToIsland {
+            // The item is hidden: no image or title to build, only the Island's text.
+            lastDisplay = nil
+            updateIslandState(level: .island, fullText: output(level: .full).text)
+            return
+        }
         let level = ladder.level
         let colorByState = context.settings.get(.readoutColorByState)
         let shown = output(level: level)
@@ -305,7 +375,7 @@ import SwiftUI
 
     private func showFullNoticeOnce() {
         // Only after the real crowding test: never while the menu bar is hidden (A3).
-        guard !ladder.isFrozen, !context.settings.get(.readoutFullNoticeShown) else { return }
+        guard !ladder.isFrozen, !ladder.isPinnedToIsland, !context.settings.get(.readoutFullNoticeShown) else { return }
         context.settings.set(.readoutFullNoticeShown, true)
         context.notices.show(Self.fullNotice { [weak self] in self?.context.navigator.openSettings(.island) })
     }
@@ -337,7 +407,7 @@ import SwiftUI
 
     private func evaluateVisibility() {
         // With sensors off there is nothing to show, so there is nothing to fit.
-        guard let button = statusItem?.button, !fields.isEmpty else { return }
+        guard let button = statusItem?.button, !fields.isEmpty, !ladder.isPinnedToIsland else { return }
         lastEvaluation = now()
         let window = button.window
         // The display whose menu bar holds the item, whichever it is (B1): with separate Spaces

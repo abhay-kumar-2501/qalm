@@ -202,6 +202,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
         if let demoToken { DistributedNotificationCenter.default().removeObserver(demoToken) }
         demoToken = nil
         #endif
+        if lastReadoutHost == true { onReadoutHostChange?(false) }
+        lastReadoutHost = nil
         meter?.stop()
         meter?.setIslandVisible(false)
         meter = nil
@@ -405,6 +407,29 @@ public struct IslandDiagnostics: Sendable, Equatable {
         return "qalm"
     }
 
+    // MARK: Readout host
+
+    /// Told when `canHostReadout` changes (and once at the first render).
+    var onReadoutHostChange: (@MainActor (Bool) -> Void)?
+    private var lastReadoutHost: Bool?
+
+    /// Whether the Island can show qalm's readout where the active menu bar is: it is running and
+    /// not suspended or hidden from screen sharing, and the display holding that menu bar (the main
+    /// display) has an Island, with a notch or with the idle pill on, and its bar showing.
+    var canHostReadout: Bool {
+        guard isRunning, !isSuspended, !context.settings.get(.islandHideWhileSharing) else { return false }
+        guard let main = deps.system.screens.first(where: \.isMain) ?? deps.system.screens.first,
+              let entry = displays[main.id], displayOrder.contains(main.id), !barHidden(main.id) else { return false }
+        return entry.model.geometry.notch != nil || context.settings.get(.islandPillWhenIdle)
+    }
+
+    private func syncReadoutHost() {
+        let host = canHostReadout
+        guard host != lastReadoutHost else { return }
+        lastReadoutHost = host
+        onReadoutHostChange?(host)
+    }
+
     // MARK: Rendering
 
     /// Pushes the arbiter's presentation to every display and re-arms the one deadline.
@@ -433,6 +458,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         if displays.values.contains(where: { $0.pointer.isExpanded }) { refreshQuickActions() }
         for id in displayOrder { layout(id) }
         quietNextLayout = false
+        syncReadoutHost()
         syncMeter()
         updateBatteryDetails()
         scheduleDeadline()
@@ -512,9 +538,14 @@ public struct IslandDiagnostics: Sendable, Equatable {
         wanted.right = max(wanted.right, widestValue[key] ?? 0)
         wanted.compactRight = min(wanted.compactRight, wanted.right)
         widestValue[key] = wanted.right
+        let primary = content.presentation.primary
+        // A live activity on a shown bar: always equal wings along the bezel; the menus measured
+        // with Accessibility only shrink them (never closed, never under the notch).
+        if !content.collapsedFaceIsIdle, !barHidden(id), primary?.rank.islandClass != .urgent {
+            return IslandPlanner.liveWings(wanted, menuSpan: liveMenuSpan(geometry))
+        }
         let span = measuredSpans(id, geometry: geometry)
         // The strip under the notch only for what must be seen now: an urgent item or a timer.
-        let primary = content.presentation.primary
         let allowsBelow = primary.map { $0.rank.islandClass == .urgent || $0.activity.kind == .timer } ?? false
         return IslandPlanner.collapsedMode(wanted, leftSpan: span.left, rightSpan: span.right,
                                            idle: content.collapsedFaceIsIdle, allowsBelow: allowsBelow)
@@ -711,6 +742,22 @@ public struct IslandDiagnostics: Sendable, Equatable {
         return MenuBarOccupancy.leftSpan(notch: notch, lastMenuTitleMaxX: edge.maxX)
     }
 
+    /// The free span left of the notch that a live activity's wings shrink to (0 when the menus
+    /// run past the notch). Nil only when no menu edge was read (no Accessibility): the default
+    /// width. The frontmost app's menus start at the same offset from every display's left edge,
+    /// so an edge read on another display is moved onto this one; an edge on no known display is 0.
+    private func liveMenuSpan(_ geometry: IslandGeometry) -> CGFloat? {
+        guard let edge = menuEdge else { return nil }
+        guard let notch = geometry.notch else { return 0 }
+        let y = deps.system.primaryScreenHeight - edge.cgY - 1
+        func holds(_ frame: CGRect) -> Bool {
+            frame.minX <= edge.maxX && edge.maxX <= frame.maxX && frame.minY <= y && y <= frame.maxY
+        }
+        let source = holds(geometry.frame) ? geometry.frame : deps.system.screens.map(\.frame).first(where: holds)
+        guard let source else { return 0 }
+        return MenuBarOccupancy.leftSpan(notch: notch, lastMenuTitleMaxX: edge.maxX - source.minX + geometry.frame.minX)
+    }
+
     private func systemEvent(_ event: IslandSystemEvent) {
         guard isRunning else { return }
         switch event {
@@ -738,6 +785,13 @@ public struct IslandDiagnostics: Sendable, Equatable {
             return
         }
         render()
+    }
+
+    /// The menu bar's status items changed outside any window event (the readout hid or came
+    /// back): measure the spans again once things settle.
+    func remeasureStatusItems() {
+        guard isRunning else { return }
+        scheduleStatusItemsRemeasure()
     }
 
     /// Re-arms the one-shot: a burst of status item moves or resizes is one window-list read.
@@ -796,6 +850,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
                                                        geometry: entry.model.geometry))
             }
             content.presentation = arbiter.presentation()
+            syncReadoutHost()
             syncMeter()
         } else if !locked, isSuspended {
             isSuspended = false

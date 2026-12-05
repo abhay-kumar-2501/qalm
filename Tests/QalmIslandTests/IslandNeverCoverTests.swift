@@ -4,9 +4,9 @@ import QalmCore
 import Testing
 @testable import QalmIsland
 
-/// The wings go only where the free menu bar space is certain: never over a menu title (no
-/// Accessibility: the left is unknown) and never over a status item (missing, stale or
-/// straddling reads of the right).
+/// Idle faces, urgent items, full screen and an auto-hidden bar take wings only where the free
+/// menu bar space is certain. A live activity on a shown bar always takes equal wings (round 4):
+/// unknown or crowded reads never close it; measured menus only shrink it.
 @MainActor @Suite struct IslandNeverCoverTests {
     let h = IslandHarness()
     var surface: FakeSurface { h.surfaces.live[0] }
@@ -24,19 +24,19 @@ import Testing
                        MetricReading(id: "battery.isCharging", value: .flag(on))])
     }
 
-    // MARK: (a) no Accessibility: never a left wing
+    // MARK: (a) no Accessibility: live activities take the default wings (round 4)
 
-    @Test func noAccessibilityNeverPutsAWingOverTheMenus() {
+    @Test func noAccessibilityGivesLiveActivitiesTheDefaultWings() {
         h.system.accessibilityTrusted = false
         h.system.menuEdge = nil
         h.system.addStatusItem(x: 825 + 20)            // little room on the right: the tight wing step runs
         let controller = h.makeController()
         controller.start()
         func check(_ label: String) {
-            #expect(shape.minX >= notch.minX - 0.5, "\(label): \(surface.display.mode) reaches over the menus")
-            #expect(shape.maxX <= 825 + 20 - IslandConstants.occupancyMargin + 0.5, "\(label): over a status item")
+            let side = liveWingWidth(surface.display.mode)
+            #expect(side.map(IslandPlanner.liveWingRange.contains) == true, "\(label): \(surface.display.mode)")
         }
-        check("idle")
+        #expect(surface.display.mode == .closed, "idle")
         h.activities.post(islandActivity("keepAwake.active", .keepAwake, .ongoing, readout: .text("1:00")))
         check("keep awake")
         h.activities.post(Self.music)
@@ -71,30 +71,30 @@ import Testing
         }
     }
 
-    // MARK: (b) the right side: missing or crowded reads give no room
+    // MARK: (b) the right side: status items never close a live activity (round 4)
 
-    @Test func noStatusItemReadMeansNoRightWing() {
+    @Test func noStatusItemReadStillGivesTheDefaultWings() {
         h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)   // plenty of room on the left
         h.system.windows = []
         let controller = h.makeController()
         controller.start()
         h.activities.post(Self.music)
-        #expect(shape.maxX <= notch.maxX + 0.5, "\(surface.display.mode)")
+        #expect(liveWingWidth(surface.display.mode).map(IslandPlanner.liveWingRange.contains) == true, "\(surface.display.mode)")
         controller.stop()
     }
 
-    @Test func aStatusItemStraddlingTheNotchEdgeLeavesNoRightRoom() {
+    @Test func aStatusItemStraddlingTheNotchEdgeIsCoveredWhileLive() {
         h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
         h.system.windows = []
         h.system.addStatusItem(x: 825 - 6, width: 200)        // the readout, partly behind the notch
         let controller = h.makeController()
         controller.start()
         h.activities.post(Self.music)
-        #expect(shape.maxX <= notch.maxX + 0.5, "\(surface.display.mode)")
+        #expect(liveWingWidth(surface.display.mode).map(IslandPlanner.liveWingRange.contains) == true, "\(surface.display.mode)")
         controller.stop()
     }
 
-    @Test func theReadoutWideningIsMeasuredAgain() {
+    @Test func theReadoutWideningKeepsTheLiveWings() {
         h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
         let controller = h.makeController()
         controller.start()
@@ -102,7 +102,7 @@ import Testing
         h.system.addStatusItem(x: 825 + 8, width: 179)        // qalm's readout grows into the free span
         h.system.send(.statusItemsChanged)
         h.scheduler.advance(by: IslandConstants.statusItemsSettle)
-        #expect(shape.maxX <= notch.maxX + 0.5, "\(surface.display.mode)")
+        #expect(liveWingWidth(surface.display.mode).map(IslandPlanner.liveWingRange.contains) == true, "\(surface.display.mode)")
         controller.stop()
     }
 
@@ -138,9 +138,9 @@ import Testing
     // MARK: The fixture from a screenshot: 1000 pt wide, menus up to the notch, status items right
 
     /// A MacBook Air M4 at 2000 px (1000 pt): the frontmost app's menus end 9 pt left of the notch,
-    /// the first status item 14 pt right of it, the clock at the right edge. Neither side has room
-    /// past the margin, so nothing may be drawn in the menu bar band beside the notch, closed or open.
-    @Test func aCrowdedMenuBarKeepsTheIslandToTheNotchClosedAndExpanded() throws {
+    /// the first status item 14 pt right of it, the clock at the right edge. Round 4: live wings
+    /// shrink to the minimum on both sides, and the open shape keeps that reach in the band.
+    @Test func aCrowdedMenuBarShrinksLiveWingsToTheMinimum() throws {
         let screen = notchedScreen(width: 1000, height: 650, notchMinX: 439, notchWidth: 122, safeTop: 22, band: 24)
         h.system.screens = [screen]
         h.system.primaryScreenHeight = 650
@@ -159,14 +159,17 @@ import Testing
             for rect in geometry.visibleRects(for: surface.display.mode) {
                 let part = rect.intersection(band)
                 guard !part.isNull, part.height > 0.5 else { continue }
-                #expect(part.minX >= notch.minX - 0.5, "\(label): \(part) over the menus")
-                #expect(part.maxX <= notch.maxX + IslandPlanner.available(14) + 0.5, "\(label): \(part) over a status item")
+                let reach = IslandPlanner.liveWingMinimum + IslandConstants.peekTopRadius
+                #expect(part.minX >= notch.minX - reach - 0.5, "\(label): \(part)")
+                #expect(part.maxX <= notch.maxX + reach + 0.5, "\(label): \(part)")
             }
         }
         h.activities.post(Self.music)
-        check("music, closed")
+        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
+        check("music")
         plug(true)
-        check("plug, closed")
+        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
+        check("plug")
         surface.events.clicked()
         #expect(surface.display.mode.isExpanded)
         check("expanded")
