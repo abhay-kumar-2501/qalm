@@ -126,22 +126,40 @@ import Testing
         #expect(p.isExpanded)
     }
 
-    @Test func autoOpenedTrayClosesWhenItsNoticeEndsUnlessThePointerIsIn() {
-        let p = pointer()
-        p.autoOpen()
-        #expect(p.isExpanded && p.isAutoOpened)
-        scheduler.advance(by: 5)
-        #expect(p.isExpanded)
-        p.autoOpenEnded()
-        #expect(!p.isExpanded)
-
-        p.autoOpen()
+    @Test func theDefaultOpensOnClickOnlyAndHoverIsJustAnAffordance() {
+        #expect(SettingKey<IslandExpandOn>.islandExpandOn.defaultValue == .click)
+        let p = pointer(.click)
+        var hovers: [Bool] = []
+        p.onHoverChange = { hovers.append($0) }
         p.entered()
-        p.autoOpenEnded()
-        #expect(p.isExpanded)
+        p.moved()
+        scheduler.advance(by: 5)
+        #expect(!p.isExpanded && p.isHovering)
+        p.clicked()
+        #expect(p.isExpanded && p.isPinned && !p.isHovering)
+        p.clicked()
+        #expect(!p.isExpanded && p.isHovering)
         p.exited()
-        scheduler.advance(by: 0.4)
-        #expect(!p.isExpanded)
+        #expect(!p.isHovering)
+        #expect(hovers == [true, false, true, false])
+    }
+
+    @Test func wingsGrowingUnderARestingPointerNeverOpenIt() {
+        let p = pointer(.hover)
+        p.entered(intent: false)                // the shape grew under a pointer that did not move
+        scheduler.advance(by: 5)
+        #expect(!p.isExpanded && p.isHovering)
+        #expect(p.pendingOneShots == 0)
+        p.moved()                               // the pointer really moves: now it is intent
+        scheduler.advance(by: 0.25)
+        #expect(p.isExpanded)
+    }
+
+    @Test func movingBeforeTheShapeSettlesUnderItDoesNothing() {
+        let p = pointer(.hover)
+        p.moved()                               // not inside: no dwell
+        scheduler.advance(by: 1)
+        #expect(!p.isExpanded && p.pendingOneShots == 0)
     }
 
     @Test func resetCancelsEverything() {

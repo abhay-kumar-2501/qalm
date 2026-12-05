@@ -27,9 +27,14 @@ struct IslandSurfaceState: Equatable {
 
 /// Pointer events from one display's panel.
 struct IslandSurfaceEvents {
+    /// The pointer moved into the shape.
     var entered: @MainActor () -> Void
     var exited: @MainActor () -> Void
     var clicked: @MainActor () -> Void
+    /// The shape grew (or moved) under a pointer that did not move: inside, but no hover intent.
+    var settledInside: @MainActor () -> Void = {}
+    /// The pointer moved while inside the shape.
+    var moved: @MainActor () -> Void = {}
 }
 
 /// One display's Island panel. The live one is `IslandWindowSurface`; tests use a fake.
@@ -135,6 +140,9 @@ final class IslandPanel: NSPanel {
 final class IslandRootView: NSView {
     var onEnter: (@MainActor () -> Void)?
     var onExit: (@MainActor () -> Void)?
+    /// Inside without the pointer moving (the shape grew under it): not a hover intent.
+    var onSettleInside: (@MainActor () -> Void)?
+    var onMove: (@MainActor () -> Void)?
     private var areas: [NSTrackingArea] = []
     private var pointerInside = false
 
@@ -193,33 +201,40 @@ final class IslandRootView: NSView {
         super.updateTrackingAreas()
         for old in areas { removeTrackingArea(old) }
         areas = trackedRects.map { rect in
-            NSTrackingArea(rect: rect, options: [.mouseEnteredAndExited, .activeAlways], owner: self, userInfo: nil)
+            NSTrackingArea(rect: rect, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways], owner: self, userInfo: nil)
         }
         for new in areas { addTrackingArea(new) }
         guard !areas.isEmpty else {
-            setInside(false)
+            setInside(false, intent: true)
             return
         }
         // A new area sends no event for where the pointer already is: settle it from the
         // pointer's position in this window (our own window; no global monitor).
-        if let window { settle(at: convert(window.mouseLocationOutsideOfEventStream, from: nil)) }
+        // A shape growing under a resting pointer is not the pointer moving in (no hover intent).
+        if let window { settle(at: convert(window.mouseLocationOutsideOfEventStream, from: nil), intent: false) }
     }
 
     /// Inside when the point is in any tracked rectangle (moving from the neck to the body is
     /// not an exit).
-    private func settle(at point: CGPoint) {
-        setInside(trackedRects.contains { $0.contains(point) })
+    private func settle(at point: CGPoint, intent: Bool) {
+        setInside(trackedRects.contains { $0.contains(point) }, intent: intent)
     }
 
-    private func setInside(_ inside: Bool) {
-        guard inside != pointerInside else { return }
+    private func setInside(_ inside: Bool, intent: Bool) {
+        guard inside != pointerInside else {
+            if inside, intent { onMove?() }   // a real entry while already settled inside
+            return
+        }
         pointerInside = inside
-        if inside { onEnter?() } else { onExit?() }
+        if !inside { onExit?() } else if intent { onEnter?() } else { onSettleInside?() }
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseEntered(with event: NSEvent) { setInside(true) }
-    override func mouseExited(with event: NSEvent) { settle(at: convert(event.locationInWindow, from: nil)) }
+    override func mouseEntered(with event: NSEvent) { setInside(true, intent: true) }
+    override func mouseExited(with event: NSEvent) { settle(at: convert(event.locationInWindow, from: nil), intent: true) }
+    override func mouseMoved(with event: NSEvent) {
+        if pointerInside { onMove?() }
+    }
 }
 
 /// A hosting view whose buttons work on the first click in a non-activating panel, and which never
@@ -253,6 +268,8 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
         let root = self.root
         root.onEnter = { events.entered() }
         root.onExit = { events.exited() }
+        root.onSettleInside = { events.settledInside() }
+        root.onMove = { events.moved() }
         let host = IslandHostingView(rootView: IslandView(display: display, stage: stage).islandEnvironment(hud))
         host.sizingOptions = []
         host.translatesAutoresizingMaskIntoConstraints = false

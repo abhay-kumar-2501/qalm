@@ -209,8 +209,10 @@ import Testing
         long.actions = [ActivityAction(id: Notice.dismissActionID, title: "Dismiss", symbol: "") {}]
         h.activities.post(long)
         let surface = h.surfaces.live[0]
+        #expect(surface.last?.mode.isExpanded == false)          // a notice never opens it by itself
+        surface.events.clicked()
         guard case .expanded(let height, _) = try #require(surface.last).mode else {
-            Issue.record("the notice should open the Island")
+            Issue.record("a click should open the Island")
             return
         }
         let layout = controller.content.expandedLayout(topInset: 33, shapeWidth: 419, ear: 12)

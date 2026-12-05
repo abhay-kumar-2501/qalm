@@ -448,6 +448,8 @@ struct IslandTrayRow: Identifiable {
     var screen: IslandScreen
     var geometry: IslandGeometry
     var mode: IslandMode = .closed
+    /// The pointer is on the closed Island: its content grows slightly (the click affordance).
+    var hovered = false
 
     init(content: IslandContentModel, screen: IslandScreen) {
         self.content = content

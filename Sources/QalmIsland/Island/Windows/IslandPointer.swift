@@ -4,25 +4,29 @@ import QalmCore
 /// Pointer handling of one Island (spec 6.2), with no global monitor: it hears only the
 /// tracking area of its own panel (the visible shape; exactly the notch while closed) and clicks on it.
 ///
-/// - Hover: 250 ms of intent inside the Island opens it (when `island.expandOn` is `hover`), so a
-///   pointer passing over the wings on its way to a menu does not open it.
+/// - Click opens it (the default). Hover only marks `isHovering` (the wings' small affordance).
+/// - With "Open details on hover" (`island.expandOn` = `hover`), 250 ms of intent inside opens it,
+///   so a pointer passing over the wings on its way to a menu does not. Intent needs real pointer
+///   movement: the shape growing under a resting pointer (`entered(intent: false)`) never counts.
 /// - Collapse: 350 ms after the pointer has left it.
 /// - A click pins it open; a pinned Island closes on a second click, when the frontmost app
 ///   changes (the next click in another app), on a Space change, or 3 s after the pointer left.
 /// - Running an action in it closes it.
-/// - A notice may open it by itself; it closes again when the notice's transient ends, unless the
-///   pointer went in.
+/// - Nothing opens it by itself: no activity, notice or event (they only play the wings).
 ///
 /// Every delay is a one-shot from the injected scheduler; nothing repeats.
 @MainActor final class IslandPointer {
     private(set) var isExpanded = false
     private(set) var isPinned = false
-    private(set) var isAutoOpened = false
+    /// The pointer is on the closed Island (the wings' hover affordance).
+    private(set) var isHovering = false
     var expandOn: IslandExpandOn {
         didSet { if expandOn == .click { dwellToken = nil } }
     }
     /// Called whenever `isExpanded` changes.
     var onChange: (@MainActor (Bool) -> Void)?
+    /// Called whenever `isHovering` changes.
+    var onHoverChange: (@MainActor (Bool) -> Void)?
 
     private let scheduler: any OneShotScheduling
     private var inside = false
@@ -38,30 +42,42 @@ import QalmCore
     /// One-shots pending (diagnostics and tests).
     var pendingOneShots: Int { [dwellToken, collapseToken, pinToken].compactMap { $0 }.count }
 
-    func entered() {
+    /// The pointer is inside the shape. `intent` is false when the shape grew under a pointer that
+    /// did not move (a tracking-area update): that is never a hover intent.
+    func entered(intent: Bool = true) {
         inside = true
         collapseToken = nil
         pinToken = nil
-        if isExpanded { isAutoOpened = false }
-        if !isExpanded, expandOn == .hover, dwellToken == nil {
-            dwellToken = scheduler.schedule(after: IslandConstants.hoverDwell) { [weak self] in
-                guard let self else { return }
-                self.dwellToken = nil
-                if self.inside, !self.isExpanded { self.expand(pinned: false, auto: false) }
-            }
+        syncHover()
+        if intent { startDwell() }
+    }
+
+    /// The pointer moved inside the shape: real intent, even when it was already inside.
+    func moved() {
+        guard inside else { return }
+        startDwell()
+    }
+
+    private func startDwell() {
+        guard !isExpanded, expandOn == .hover, dwellToken == nil else { return }
+        dwellToken = scheduler.schedule(after: IslandConstants.hoverDwell) { [weak self] in
+            guard let self else { return }
+            self.dwellToken = nil
+            if self.inside, !self.isExpanded { self.expand(pinned: false) }
         }
     }
 
     func exited() {
         inside = false
         dwellToken = nil
+        syncHover()
         guard isExpanded else { return }
         if isPinned {
             pinToken = scheduler.schedule(after: IslandConstants.pinTimeout) { [weak self] in
                 self?.pinToken = nil
                 self?.collapse()
             }
-        } else if !isAutoOpened {
+        } else {
             collapseToken = scheduler.schedule(after: IslandConstants.collapseDelay) { [weak self] in
                 guard let self else { return }
                 self.collapseToken = nil
@@ -75,7 +91,7 @@ import QalmCore
         if isExpanded, isPinned {
             collapse()
         } else {
-            expand(pinned: true, auto: false)
+            expand(pinned: true)
         }
     }
 
@@ -94,18 +110,6 @@ import QalmCore
         collapse()
     }
 
-    /// A notice opened the tray by itself.
-    func autoOpen() {
-        guard !isExpanded else { return }
-        expand(pinned: false, auto: true)
-    }
-
-    /// The notice that opened the tray is no longer shown.
-    func autoOpenEnded() {
-        guard isAutoOpened, !isPinned, !inside else { return }
-        collapse()
-    }
-
     /// Collapses and cancels every one-shot (lock, rebuild, Island off).
     func reset() {
         inside = false
@@ -115,17 +119,17 @@ import QalmCore
         let was = isExpanded
         isExpanded = false
         isPinned = false
-        isAutoOpened = false
+        syncHover()
         if was { onChange?(false) }
     }
 
-    private func expand(pinned: Bool, auto: Bool) {
+    private func expand(pinned: Bool) {
         collapseToken = nil
         pinToken = nil
         isPinned = pinned
-        isAutoOpened = auto
         guard !isExpanded else { return }
         isExpanded = true
+        syncHover()
         onChange?(true)
     }
 
@@ -134,9 +138,16 @@ import QalmCore
         collapseToken = nil
         pinToken = nil
         isPinned = false
-        isAutoOpened = false
         guard isExpanded else { return }
         isExpanded = false
+        syncHover()
         onChange?(false)
+    }
+
+    private func syncHover() {
+        let hovering = inside && !isExpanded
+        guard hovering != isHovering else { return }
+        isHovering = hovering
+        onHoverChange?(hovering)
     }
 }

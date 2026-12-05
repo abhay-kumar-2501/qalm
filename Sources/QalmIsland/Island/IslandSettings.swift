@@ -1,7 +1,8 @@
 import Foundation
 import QalmCore
 
-/// `island.expandOn`: what opens the tray.
+/// `island.expandOn`: what opens the detail card. Click by default; `hover` is the
+/// "Open details on hover" setting (a stored `hover` from before is kept).
 enum IslandExpandOn: String, Codable, Sendable, CaseIterable {
     case hover, click
 
@@ -67,7 +68,7 @@ extension SettingKey where Value == Bool {
 }
 
 extension SettingKey where Value == IslandExpandOn {
-    static var islandExpandOn: SettingKey<IslandExpandOn> { SettingKey("island.expandOn", default: .hover) }
+    static var islandExpandOn: SettingKey<IslandExpandOn> { SettingKey("island.expandOn", default: .click) }
 }
 
 extension SettingKey where Value == IslandDisplayMode {

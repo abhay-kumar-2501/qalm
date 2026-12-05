@@ -344,11 +344,11 @@ import Testing
 
     // MARK: Settings and content
 
-    @Test func noticeOpensTheIslandOnceAndClosesWhenItsTransientEnds() {
+    @Test func noticeNeverOpensTheIslandAndSettlesToABadge() {
         let controller = h.makeController()
         controller.start()
         h.activities.post(islandActivity("notice.readout.full", .notice, .ongoing))
-        #expect(surface.last?.mode.isExpanded == true)
+        #expect(surface.last?.mode.isExpanded == false)
         h.scheduler.advance(by: 8)
         #expect(surface.last?.mode.isExpanded == false)
         #expect(controller.content.presentation.primary?.id == "notice.readout.full")   // a badge-only primary now
@@ -449,6 +449,8 @@ import Testing
         let controller = h.makeController()
         controller.start()
         h.activities.post(islandActivity("notice.readout.full", .notice, .ongoing))
+        #expect(surface.last?.mode.isExpanded == false)        // a notice never opens it
+        surface.events.clicked()
         #expect(surface.last?.mode.isExpanded == true)
         #expect(!controller.content.quickActions.isEmpty)
         #expect(controller.content.actions.isEmpty)

@@ -150,9 +150,9 @@ struct IslandMenuBarSettingsView: View {
                     Picker("Display", selection: binding(model.display, model.setDisplay)) {
                         ForEach(IslandDisplayMode.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
-                    Picker("Open on", selection: binding(model.expandOn, model.setExpandOn)) {
-                        ForEach(IslandExpandOn.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
+                    Toggle("Open details on hover", isOn: binding(model.expandOn == .hover) {
+                        model.setExpandOn($0 ? .hover : .click)
+                    })
                     if let metric = model.pinnedMetric {
                         LabeledContent("Pinned metric") {
                             HStack {

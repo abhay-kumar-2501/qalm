@@ -37,6 +37,10 @@ struct IslandView: View {
             }
             .overlay(alignment: .top) {
                 content
+                    // Hover affordance: the content grows slightly (inside the shape, which stays
+                    // exactly the bezel's size); a click opens the details.
+                    .scaleEffect(display.hovered ? IslandConstants.hoverContentScale : 1)
+                    .animation(IslandMotion.value(reduceMotion: reduceMotion), value: display.hovered)
                     .frame(width: shape.size.width, height: shape.size.height, alignment: .top)
                     .clipShape(outline)
             }
