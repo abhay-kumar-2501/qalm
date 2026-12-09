@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import QalmCore
 @testable import QalmIsland
@@ -85,4 +86,18 @@ private struct HarnessSecrets: SecretStoring {
     var isLowPowerMode: Bool { false }
     var isScreenAsleepOrLocked: Bool { false }
     func observe(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken { ObservationToken {} }
+}
+
+/// A menu bar that is never hidden, for the readout's tests: no window server read.
+@MainActor final class FakeMenuBarPresence: MenuBarPresenceReading {
+    var hidden = false
+    func isMenuBarHidden(displayFrame: CGRect) -> Bool { hidden }
+}
+
+extension MenuBarReadoutController.Host {
+    /// Fakes only: a private status bar and notification centers, no displays, a fake menu bar.
+    @MainActor static func fake() -> MenuBarReadoutController.Host {
+        .init(presence: FakeMenuBarPresence(), statusBar: NSStatusBar(), screenCenter: NotificationCenter(),
+              workspaceCenter: NotificationCenter(), screens: { [] })
+    }
 }

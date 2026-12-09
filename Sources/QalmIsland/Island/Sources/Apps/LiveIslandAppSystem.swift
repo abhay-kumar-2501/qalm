@@ -11,6 +11,10 @@ import QalmCore
     /// Apps that open http and https and view HTML (real browsers, not link pickers), refreshed
     /// at most hourly.
     private var browsers: (paths: Set<String>, at: Date)?
+    /// How many live systems this process has made; the test harness asserts it never moves.
+    private(set) static var created = 0
+
+    init() { Self.created += 1 }
 
     func process(pid: Int32) -> IslandRunningProcess? {
         if let app = NSRunningApplication(processIdentifier: pid) {

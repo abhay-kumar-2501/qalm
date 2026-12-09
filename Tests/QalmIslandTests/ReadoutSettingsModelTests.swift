@@ -130,7 +130,7 @@ import Testing
 @MainActor @Suite struct ReadoutMenuTests {
     @Test func openTelemetryUsesTheDashboardRoute() throws {
         let harness = ReadoutContextHarness()
-        let readout = MenuBarReadoutController(context: harness.context)
+        let readout = MenuBarReadoutController(context: harness.context, host: .fake())
         let menu = NSMenu()
         readout.menuNeedsUpdate(menu)
         let item = try #require(menu.items.first { $0.title.hasPrefix("Open Mac Stats") })
