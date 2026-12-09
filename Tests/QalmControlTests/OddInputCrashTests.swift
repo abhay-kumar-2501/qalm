@@ -47,6 +47,43 @@ struct OddDurationTests {
     }
 }
 
+@MainActor struct FarFutureKeepAwakeTests {
+    @Test func remainingTextNeverTrapsOnAFarFutureEnd() {
+        let now = Date(timeIntervalSinceReferenceDate: 1_000)
+        for until in [Date.distantFuture, now.addingTimeInterval(1e300), now.addingTimeInterval(.infinity)] {
+            #expect(!KeepAwakeDurations.remainingText(until: until, now: now).isEmpty)
+        }
+    }
+
+    @Test(arguments: ["awake 200h", "awake 10081", "awake for 169h", "awake display 169h"])
+    func aTooLongHoldShowsAHint(_ query: String) async throws {
+        let h = ControlHarness()
+        let items = await rows(h.provider("control.awake"), query)
+        #expect(try #require(items.first).title == "Keep awake goes up to 7 days")
+    }
+
+    @Test func nonsenseStillShowsNothing() async {
+        let h = ControlHarness()
+        #expect(await rows(h.provider("control.awake"), "awake banana").isEmpty)
+        #expect(await rows(h.provider("control.awake"), "awake nan").isEmpty)
+        #expect(await rows(h.provider("control.awake"), "awake 8d").isEmpty)
+    }
+
+    @Test func theEndLabelNamesTheDayBeyondTomorrow() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let us = Locale(identifier: "en_US")
+        let now = Date(timeIntervalSinceReferenceDate: 12 * 3600)   // Mon 1 Jan 2001, noon UTC
+        func word(_ hours: Double) -> String {
+            ControlPanelModel.dayWord(now.addingTimeInterval(hours * 3600), now: now, calendar: calendar, locale: us)
+        }
+        #expect(word(2) == "")
+        #expect(word(24) == " tomorrow")
+        #expect(word(72) == " Thu")
+        #expect(word(10 * 24) == " Jan 11")
+    }
+}
+
 @MainActor struct OddVolumeInputTests {
     @Test(arguments: ["nan", "inf", "-inf", "1e400", "NaN%", "infinity"])
     func volumeRowIsAbsent(_ argument: String) async {

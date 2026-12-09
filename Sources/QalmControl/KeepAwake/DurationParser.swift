@@ -8,11 +8,11 @@ enum DurationParser {
 
     /// Seconds for a duration, or nil when `text` is not one, is under a second, or is over 7 days.
     /// `nan`, `inf` and huge numbers are not durations.
-    static func seconds(_ text: String) -> TimeInterval? {
+    static func seconds(_ text: String, limit: TimeInterval = maxSeconds) -> TimeInterval? {
         let s = text.lowercased().filter { !$0.isWhitespace }
         guard !s.isEmpty else { return nil }
         // A bare number means minutes.
-        if let minutes = Double(s) { return valid(minutes * 60) }
+        if let minutes = Double(s) { return valid(minutes * 60, limit: limit) }
 
         var total: TimeInterval = 0
         var number = ""
@@ -47,12 +47,17 @@ enum DurationParser {
             }
         }
         if !number.isEmpty || !unit.isEmpty { guard flush() else { return nil } }
-        return sawUnit ? valid(total) : nil
+        return sawUnit ? valid(total, limit: limit) : nil
     }
 
     /// `value` when it is a finite length between 1 second and 7 days, else nil.
-    private static func valid(_ value: TimeInterval) -> TimeInterval? {
-        value.isFinite && value >= 1 && value <= maxSeconds ? value : nil
+    static func valid(_ value: TimeInterval, limit: TimeInterval = maxSeconds) -> TimeInterval? {
+        value.isFinite && value >= 1 && value <= limit ? value : nil
+    }
+
+    /// True for a real duration that is just longer than the 7 day limit (`200h`, `10081`).
+    static func isTooLong(_ text: String) -> Bool {
+        seconds(text) == nil && seconds(text, limit: .greatestFiniteMagnitude) != nil
     }
 
     /// Hour and minute of a clock time (`17:00`, `9:05`, `5pm`, `5:30 pm`, `noon`, `midnight`).
@@ -136,6 +141,15 @@ enum AwakeCommand: Equatable, Sendable {
         if words.first == "for" { words.removeFirst() }
         guard let seconds = DurationParser.seconds(words.joined()) else { return nil }
         return .hold(.duration(seconds), display: display)
+    }
+}
+
+extension AwakeCommand {
+    /// True when `arguments` is a duration beyond the 7 day limit, so the bar can say so.
+    static func isTooLong(arguments: String) -> Bool {
+        let words = arguments.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+            .filter { !["display", "screen", "displays", "too", "for"].contains($0) }
+        return DurationParser.isTooLong(words.joined())
     }
 }
 
