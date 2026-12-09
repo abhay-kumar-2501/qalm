@@ -407,6 +407,48 @@ final class SystemShortcutSwitch: SystemShortcutProviding, @unchecked Sendable {
         #expect(!registrar.registered.values.contains(.k(KeyCode.space, co)))
     }
 
+    @Test func aKeyAnotherAppHoldsKeepsItsWarningWhileRecording() {
+        registrar.refused[.k(KeyCode.space, co)] = -9878
+        let center = makeCenter()
+        #expect(center.state(of: "launcher.toggle") == .conflict(.k(KeyCode.space, co), .registrationFailed(osStatus: -9878)))
+        let states = center.all.map(\.state)
+        var changes = 0
+        let token = center.observeStates { _, _ in changes += 1 }
+        center.suspendAll()
+        #expect(center.all.map(\.state) == states)            // the warning stays while recording
+        center.resumeAll()
+        #expect(center.all.map(\.state) == states)
+        #expect(changes == 0)                                  // no flicker, no repeated log or alerts
+        token.cancel()
+    }
+
+    // Review: the user's own v1 choice beats a v1 default on the same key.
+    @Test func aV1BackupKeyBeatsTheV1DefaultOnThatKey() {
+        // The v1 user moved center to ⌃⌥D, first third's v1 default.
+        let backup: [String: KeyCombo?] = ["windows.center": .k(KeyCode.d, co)]
+        let declared = v2Defaults.map { HotkeyDescriptor(id: $0.id, title: "", feature: $0.feature, defaultCombo: $0.combo) }
+        let result = HotkeyPreset.v1Legacy.overrides(declared: declared, v1Backup: backup)
+        #expect(result["windows.center"] == .some(.k(KeyCode.d, co)))
+        #expect(result["windows.firstThird"] == .some(nil))
+        settings.set(.hotkeyBindingsV1Backup, backup)
+        let center = makeCenter()
+        center.applyPreset(.v1Legacy)
+        #expect(center.state(of: "windows.center") == .active(.k(KeyCode.d, co)))
+        #expect(center.conflicts.isEmpty)
+    }
+
+    // Review: a settings file that can't be read is never migrated.
+    @Test func anUnreadableSettingsFileIsNotMigrated() throws {
+        let url = makeTempDirectory().appendingPathComponent("settings.json")
+        try Data(#"{"hotkeys.bindings": {}}"#.utf8).write(to: url)
+        let store = SettingsStore(fileURL: url, readFile: { _ in throw CocoaError(.fileReadNoPermission) })
+        #expect(store.writesBlocked)
+        let r = HotkeyMigration.migrateIfNeeded(settings: store, isExistingInstall: true)
+        #expect(!r.migratedFromV1)                             // so no v2 notice either
+        #expect(store.get(.hotkeySchemaVersion) == nil)
+        #expect(store.get(.hotkeyBindingsV1Backup) == nil)
+    }
+
     // ST-21
     @Test func aRefusedRegistrationIsExplainedWithoutAnErrorCode() {
         let text = HotkeyConflict.registrationFailed(osStatus: -9878).message

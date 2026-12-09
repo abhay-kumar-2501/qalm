@@ -41,8 +41,9 @@ import QalmWindows
     /// The v2 notice is due but waits for the user's first use of the menu bar menu: qalm never
     /// takes focus at launch.
     private var v2NoticePending = false
-    /// The menu item under the pointer or keyboard as the menu closes: set means the user picked
-    /// something, so the v2 notice must not come forward over what they opened.
+    /// The last menu item highlighted since the menu opened: set means the user may have picked
+    /// something, so the v2 notice must not come forward over what they opened. Only
+    /// `menuWillOpen` clears it, since AppKit can un-highlight the item before `menuDidClose`.
     private var highlightedMenuItem: NSMenuItem?
     #if DEBUG
     private var diagnosticsController: DiagnosticsController?
@@ -198,7 +199,8 @@ import QalmWindows
         }
         if !context.settings.get(.onboardingCompleted) {
             onboarding.show(step: OnboardingProgress.resumeStep(context.settings))
-        } else if V2NoticeController.isDue(settings: context.settings, migratedNow: migration.migratedFromV1) {
+        } else if !((context.settings as? SettingsStore)?.writesBlocked ?? false),
+                  V2NoticeController.isDue(settings: context.settings, migratedNow: migration.migratedFromV1) {
             v2NoticePending = true   // shown after the user first opens the menu bar menu, not now
         }
     }
@@ -293,7 +295,9 @@ import QalmWindows
 
     func menuWillOpen(_ menu: NSMenu) { highlightedMenuItem = nil }
 
-    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) { highlightedMenuItem = item }
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        if let item { highlightedMenuItem = item }
+    }
 
     /// Rebuilt every time it opens, so feature items and warnings are always current.
     func menuDidClose(_ menu: NSMenu) {

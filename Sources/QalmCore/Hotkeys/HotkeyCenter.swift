@@ -244,6 +244,12 @@ public extension SettingKey where Value == [String: [String]] {
                     newState = .conflict(combo, .registrationFailed(osStatus: status))
                 }
             }
+            // Registration was skipped, so a combo another app holds keeps its warning until
+            // `resumeAll()` tries it again.
+            if isSuspendedForRecording, case .active(let combo) = newState,
+               case .conflict(let held, .registrationFailed(_)) = entry.state, held == combo {
+                newState = entry.state
+            }
             let changed = entry.state != newState
             entry.state = newState
             entries[id] = entry
