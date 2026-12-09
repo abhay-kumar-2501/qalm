@@ -7,8 +7,7 @@ import Testing
     private final class Box { var calls: [String] = [] }
 
     private func make(help: Bool = true, active: Bool = true, box: Box = Box()) -> MainMenuController {
-        MainMenuController(about: { box.calls.append("about") },
-                           settings: { box.calls.append("settings") },
+        MainMenuController(settings: { box.calls.append("settings") },
                            help: help ? { box.calls.append("help") } : nil,
                            isAppActive: { active },
                            terminate: { box.calls.append("quit") })
@@ -43,6 +42,14 @@ import Testing
         #expect(make(help: false).buildMenu().items.map(\.submenu?.title) == ["qalm", "Edit", "Window"])
     }
 
+    /// The menu bar is never drawn, so an item with no key equivalent cannot be reached.
+    @Test func everyItemHasAKeyEquivalent() {
+        for item in allItems(make().buildMenu()) where !item.isSeparatorItem && item.submenu == nil {
+            #expect(!item.keyEquivalent.isEmpty, "\(item.title) is unreachable")
+        }
+        #expect(find("qalm Help", in: make().buildMenu()) == nil)
+    }
+
     @Test func noHideOrFindItems() {
         let titles = allItems(make().buildMenu()).map(\.title)
         for banned in ["Hide qalm", "Hide Others", "Show All", "Find", "Find…", "Find Next", "Find Previous"] {
@@ -57,23 +64,20 @@ import Testing
         check("Copy", #selector(NSText.copy(_:)), "c")
         check("Paste", #selector(NSText.paste(_:)), "v")
         check("Paste and Match Style", #selector(NSTextView.pasteAsPlainText(_:)), "v", [.command, .option, .shift])
-        check("Delete", #selector(NSText.delete(_:)), "")
         check("Select All", #selector(NSText.selectAll(_:)), "a")
     }
 
     @Test func windowMenuClosesWithPerformClose() {
         check("Close", #selector(NSWindow.performClose(_:)), "w")
         check("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")
-        check("Zoom", #selector(NSWindow.performZoom(_:)), "")
-        check("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)), "")
     }
 
     @Test func qalmItemsReachTheirActions() throws {
         let box = Box()
         let c = make(box: box)
         let menu = c.buildMenu()
-        for (title, key, expected) in [("About qalm", "", "about"), ("Settings…", ",", "settings"),
-                                       ("qalm Help", "?", "help"), ("Quit qalm", "q", "quit")] {
+        for (title, key, expected) in [("Settings…", ",", "settings"),
+                                       ("Keyboard Shortcuts", "?", "help"), ("Quit qalm", "q", "quit")] {
             let item = try #require(find(title, in: menu))
             #expect(item.keyEquivalent == key)
             let target = try #require(item.target as? NSObject)

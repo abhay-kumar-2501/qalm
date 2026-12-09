@@ -133,7 +133,7 @@ struct FeatureSwitchRow: View {
     }
 
     private var dependencyNote: String? {
-        if id == .sensors { return "Turning this off blanks Mac Stats, the Trackpad Scale and the Island." }
+        if id == .sensors { return "Turning this off leaves Mac Stats, the Trackpad Scale and the Island's live values with nothing to show." }
         guard id.needsSensors else { return nil }
         return settings.get(.featureEnabled(.sensors))
             ? "Needs Sensors."
@@ -185,7 +185,7 @@ extension FeatureID {
         case .scale: "Weigh small things on the trackpad."
         case .capture: "Keep snippets and read text from anywhere on the screen."
         case .control: "Quick commands such as lock, sleep, keep awake and volume."
-        case .time: "Timers and countdowns."
+        case .time: "Timers, a stopwatch, focus sessions and your schedule."
         case .autopilot: "Lets Claude carry out longer tasks on your Mac, with your approval."
         case .automations: "Rules that do something when an event happens on your Mac."
         case .sensors: "Reads your Mac's battery, power and temperature for the features that show them."
@@ -243,7 +243,7 @@ struct GeneralPane: View {
                 ForEach(FeatureID.allCases, id: \.self) { id in
                     FeatureSwitchRow(id: id, title: id.plainName, env: env, switches: switches)
                 }
-                Text("Switching a feature off releases its shortcuts and stops its work straight away.")
+                Text("Switching a feature off releases its shortcuts and stops its work right away.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Permissions") {
@@ -450,7 +450,7 @@ struct AboutPane: View {
             }
             Section("Start over or remove") {
                 Button("Reset All Settings…") { confirmReset = true }
-                Text("Puts options, shortcuts and switches back to their defaults. Kept: your API key, clipboard history, its privacy choices and its pause, quicklinks, calculator history, recent emoji and colours, timers, scale calibration, and the Automations pause.")
+                Text("Puts options, shortcuts and switches back to their defaults. Kept: \(Self.keptList).")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Remove All qalm Data…", role: .destructive) { confirmRemove = true }
                 Text("Moves qalm's settings and history to the Trash and deletes the saved API key, then quits qalm. To fully uninstall, also drag qalm to the Trash.")
@@ -462,12 +462,15 @@ struct AboutPane: View {
             Button("Reset All Settings", role: .destructive, action: resetAll)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Options, shortcuts and switches go back to their defaults. Your API key, clipboard history, its privacy choices and its pause, quicklinks, calculator history, recent emoji and colours, timers, scale calibration and the Automations pause are kept.")
+            Text("Options, shortcuts and switches go back to their defaults. Kept: \(Self.keptList).")
         }
         .sheet(isPresented: $confirmRemove) {
             RemoveDataSheet(onRemove: removeAll)
         }
     }
+
+    /// What Reset All Settings leaves alone, in plain words (see `SettingsReset.kept`).
+    private static let keptList = "your API key, clipboard history with its privacy choices and pause, quicklinks, calculator history, recent emoji and colors, pinned currencies, script folders and approvals, command bar suggestions, timers and focus history, scale calibration, the Background Tasks spending count, and the Automations pause"
 
     private func resetAll() {
         (env.context.settings as? SettingsStore)?.resetAll(keeping: SettingsReset.kept)
@@ -506,7 +509,7 @@ private struct RemoveDataSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Remove all qalm data?").font(.headline)
-            Text("qalm quits, then moves everything it keeps on this Mac to the Trash: settings, clipboard history, scripts, snippets, window layouts, automations, task logs and temporary files. Your saved API key is deleted and qalm stops opening at login. Your data will be moved to the Trash, so you can put it back from there.")
+            Text("qalm quits, then moves everything it keeps on this Mac to the Trash (settings, clipboard history, scripts, snippets, window layouts, automations, task logs and temporary files), so you can put it back from there. Your saved API key is deleted and qalm stops opening at login.")
                 .fixedSize(horizontal: false, vertical: true)
             Text("Type \(AppDataRemoval.confirmationWord) to continue.").foregroundStyle(.secondary)
             TextField("", text: $typed, prompt: Text(AppDataRemoval.confirmationWord))

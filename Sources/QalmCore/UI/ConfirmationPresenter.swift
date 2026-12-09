@@ -30,7 +30,10 @@ public struct ConfirmationRequest: Sendable {
 @MainActor public final class ConfirmationPresenter: ConfirmationPresenting {
     public init() {}
 
-    public func confirm(_ request: ConfirmationRequest) async -> Bool {
+    /// The alert, unshown. Buttons in order: Cancel (Return), the confirm button (⌘Return), and a
+    /// hidden one that only owns Esc. A button holding Return loses AppKit's automatic Esc, so
+    /// Esc needs a button of its own.
+    static func makeAlert(_ request: ConfirmationRequest) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = request.title
         alert.informativeText = request.message
@@ -43,11 +46,24 @@ public struct ConfirmationRequest: Sendable {
         confirmButton.keyEquivalent = "\r"
         confirmButton.keyEquivalentModifierMask = [.command]
         if request.style == .destructive { confirmButton.hasDestructiveAction = true }
+        let escape = alert.addButton(withTitle: "Cancel")
+        escape.keyEquivalent = "\u{1b}"
+        escape.keyEquivalentModifierMask = []
+        escape.isHidden = true
 
         if let detail = request.detail, !detail.isEmpty {
             alert.accessoryView = Self.detailView(detail)
         }
+        return alert
+    }
 
+    /// Only the second button (the confirm button) confirms; Cancel and Esc do not.
+    static func isConfirmed(_ response: NSApplication.ModalResponse) -> Bool {
+        response == .alertSecondButtonReturn
+    }
+
+    public func confirm(_ request: ConfirmationRequest) async -> Bool {
+        let alert = Self.makeAlert(request)
         let previous = NSWorkspace.shared.frontmostApplication
         NSApp.activate()
         alert.window.level = .modalPanel
@@ -55,8 +71,7 @@ public struct ConfirmationRequest: Sendable {
         if let previous, previous != NSRunningApplication.current, !previous.isTerminated {
             previous.activate()
         }
-        // First added button is .alertFirstButtonReturn (Cancel).
-        return response == .alertSecondButtonReturn
+        return Self.isConfirmed(response)
     }
 
     private static func detailView(_ text: String) -> NSView {
