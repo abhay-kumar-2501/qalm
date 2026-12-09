@@ -72,20 +72,40 @@ import Testing
         #expect(apps.queries == ["sa"])
     }
 
-    @Test func aHugeQueryReachesProvidersCapped() async {
-        let provider = FixedProvider(id: "launcher.files", items: [cmd("launcher.files:a", 0.5)])
-        let bar = makeBar([provider])
-        let huge = String(repeating: "abcdefghij", count: 10_000)   // 100 KB
-        bar.queryChanged(huge)
+    @Test func aLongQueryIsWholeForAskAndCappedForTheHeavyProviders() async {
+        let ask = FixedProvider(id: "claude.ask", items: [cmd("claude.ask:q", 0, fallback: true)])
+        let files = FixedProvider(id: "launcher.files", items: [cmd("launcher.files:a", 0.5)])
+        let bar = makeBar([ask, files])
+        let pasted = String(repeating: "abcdefghij", count: 100)   // 1,000 characters
+        bar.queryChanged(pasted)
         await drainMainActor()
-        #expect(provider.queries.last?.count == CommandBarController.providerQueryLimit)
-        #expect(bar.model.query == huge)
+        #expect(ask.queries.last == pasted)
+        #expect(files.queries.last?.count == CommandBarController.providerQueryLimit)
+        #expect(bar.model.query == pasted)
+    }
+
+    @Test func aLongQueryReachesTheChosenActionWhole() async {
+        let seen = Box<String?>(nil)
+        let action: CommandAction = { context in
+            seen.value = context.query.text
+            return .keepOpen
+        }
+        let ask = CommandItem(id: "claude.ask:q", title: "Ask Claude", score: 0.5, action: action)
+        let bar = makeBar([FixedProvider(id: "claude.ask", items: [ask])])
+        let pasted = String(repeating: "x", count: 1_000)
+        bar.queryChanged(pasted)
+        await drainMainActor()
+        bar.handle(.runPrimary)
+        await drainMainActor()
+        #expect(seen.value == pasted)
     }
 
     @Test func runningAppsAreReadOncePerShowNotOncePerRebuild() async {
         let reads = Box(0)
         let apps = FixedProvider(id: "launcher.apps", items: [cmd("launcher.apps:a", 0.5)])
         let bar = makeBar([apps])
+        let center = NotificationCenter()
+        bar.workspaceCenter = center
         bar.runningAppPaths = { reads.value += 1; return ["/Applications/A.app"] }
         bar.queryChanged("a")
         await drainMainActor()
@@ -96,7 +116,7 @@ import Testing
         #expect(reads.value == 1)
         #expect(bar.model.runningAppPaths == ["/Applications/A.app"])
         // An app launching or quitting makes the next rebuild read again.
-        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didLaunchApplicationNotification, object: nil)
+        center.post(name: NSWorkspace.didLaunchApplicationNotification, object: nil)
         await eventually { !bar.runningAppsFresh }
         bar.queryChanged("abcd")
         await drainMainActor()

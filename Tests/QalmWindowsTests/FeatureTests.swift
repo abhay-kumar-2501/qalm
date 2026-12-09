@@ -664,10 +664,11 @@ import Testing
         let list = WindowsSettings.shortcutList([
             entry("windows.topLeft", "Top left quarter", .windows, .active(rebound)),
             entry("windows.restore", "Restore window", .windows, .unbound),
+            entry("windows.center", "Center", .windows, .conflict(rebound, .duplicateInQalm("windows.topLeft"))),
             entry("launcher.show", "Show command bar", .launcher, .active(rebound)),
         ])
         #expect(list.rows == [.init(title: "Top left quarter", keys: "⌃⌥C")])
-        #expect(list.unboundCount == 1)
+        #expect(list.unboundCount == 2)
     }
 
     // MARK: - Switcher grid gate

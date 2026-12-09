@@ -132,6 +132,18 @@ import Testing
         #expect(windows.allSatisfy { $0.focusCount == 0 })
     }
 
+    @Test func commandBackspaceClearsATypedFilterBeforeItClosesAnything() {
+        let (switcher, _) = makeSwitcher()
+        switcher.hotkeyPressed(forward: true)
+        #expect(switcher.handle(.text("th")))
+        #expect(switcher.model.session?.filter == "th")
+        #expect(switcher.handle(.closeWindow))
+        #expect(switcher.model.session?.filter == "")
+        #expect(windows.allSatisfy { $0.closeCount == 0 })
+        #expect(switcher.handle(.closeWindow))
+        #expect(windows.reduce(0) { $0 + $1.closeCount } == 1)
+    }
+
     @Test func closingTheLastRowClosesThePanel() {
         let all = rows(["only"])
         let only = FakeSwitchable("only")

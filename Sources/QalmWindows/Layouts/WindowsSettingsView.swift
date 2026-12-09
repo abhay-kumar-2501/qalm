@@ -18,6 +18,7 @@ struct WindowsSettingsView: View {
 
     @State private var renaming: String?
     @State private var deleting: String?
+    @State private var shortcutWatch: ObservationToken?
     @State private var shortcuts = WindowsSettings.ShortcutList(rows: [], unboundCount: 0)
     @State private var draft = ""
     @State private var renameFailed = false
@@ -89,7 +90,7 @@ struct WindowsSettingsView: View {
                 Text("Keys")
             } footer: {
                 if shortcuts.unboundCount > 0 {
-                    Text("Other window actions have no shortcut yet. Set one in Shortcuts, or run them from the command bar as “Window: …”.")
+                    Text("Other window actions have no working shortcut. Set one in Shortcuts, or run them from the command bar as “Window: …”.")
                 }
             }
         }
@@ -99,8 +100,10 @@ struct WindowsSettingsView: View {
             thumbnails = settings.get(.windowsThumbnails)
             style = settings.get(.windowsSwitcherStyle)
             refreshPermission()
-            shortcuts = WindowsSettings.shortcutList(hotkeys?.all ?? [])
+            refreshShortcuts()
+            shortcutWatch = hotkeys?.observeStates { _, _ in refreshShortcuts() }
         }
+        .onDisappear { shortcutWatch = nil }
         .confirmationDialog("Delete this layout?", isPresented: Binding(get: { deleting != nil },
                                                                          set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible, presenting: deleting) { name in
@@ -109,6 +112,10 @@ struct WindowsSettingsView: View {
         } message: { _ in
             Text("This can’t be undone.")
         }
+    }
+
+    private func refreshShortcuts() {
+        shortcuts = WindowsSettings.shortcutList(hotkeys?.all ?? [])
     }
 
     private func refreshPermission() {

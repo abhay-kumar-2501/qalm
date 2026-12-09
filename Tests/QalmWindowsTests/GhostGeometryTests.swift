@@ -162,7 +162,8 @@ import Testing
         let ghost = SnapGhost(screens: FakeScreens([]), showsSizeLabel: { false }, reduceMotion: { false })
         ghost.show(from: nil, to: rect(0, 0, 100, 100), delay: 0.001)
         #expect(ghost.borrowedCount == 1)
-        for _ in 0..<2_000 where ghost.borrowedCount > 0 { await Task.yield() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ghost.borrowedCount > 0, ContinuousClock.now < deadline { await Task.yield() }
         #expect(ghost.borrowedCount == 0)
     }
 }

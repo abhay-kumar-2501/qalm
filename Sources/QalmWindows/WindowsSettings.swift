@@ -21,7 +21,7 @@ extension SettingKey where Value == SwitcherStyle {
 }
 
 enum WindowsSettings {
-    /// The Windows shortcuts that have a key, and how many have none.
+    /// The Windows shortcuts that work, and how many have none (unset, or clashing with another).
     struct ShortcutList: Equatable {
         struct Row: Equatable { let title: String; let keys: String }
         var rows: [Row]
@@ -32,10 +32,13 @@ enum WindowsSettings {
     static func shortcutList(_ all: [(descriptor: HotkeyDescriptor, state: HotkeyState)]) -> ShortcutList {
         var list = ShortcutList(rows: [], unboundCount: 0)
         for (descriptor, state) in all where descriptor.feature == .windows {
-            if let combo = state.combo {
+            switch state {
+            case .active(let combo), .suspended(let combo):
                 list.rows.append(.init(title: descriptor.title, keys: combo.displayString))
-            } else {
+            case .unbound, .conflict:
                 list.unboundCount += 1
+            case .featureDisabled:
+                break
             }
         }
         return list

@@ -154,9 +154,10 @@ import SwiftUI
     static func key(for event: NSEvent) -> SwitcherKey? {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags.contains(.command) {
+            // ⌘W is matched by the letter, not the key position (like `FloatingPanel`'s close shortcut).
+            if event.charactersIgnoringModifiers?.lowercased() == "w" { return .cancel }   // closes the switcher
             switch Int(event.keyCode) {
-            case 13: return .cancel                 // W: closes the switcher, like Esc
-            case 51: return .closeWindow            // ⌫: closes the selected window
+            case 51: return .closeWindow            // ⌫: clears the filter, else closes the selected window
             case 46: return .minimize               // M
             case 4: return .hideApp                 // H
             case 5: return .toggleStyle             // G

@@ -37,6 +37,26 @@ import Testing
         #expect(tiny.minY == 0)
     }
 
+    @Test func theTopEdgeIsFixedWhileTheResultsGrowAndShrink() {
+        let visible = CGRect(x: 0, y: 70, width: 1000, height: 600)
+        let top = CommandBarLayout.topEdge(visible: visible)
+        #expect(top <= visible.maxY)
+        #expect(top - CommandBarLayout.maxHeight >= visible.minY)   // the tallest panel fits under it
+        for height in [96, 334, CommandBarLayout.maxHeight] as [CGFloat] {
+            let frame = CommandBarLayout.fittedFrame(x: 120, top: top, height: height, visible: visible)
+            #expect(frame.maxY == top)
+        }
+        // A tall screen keeps the usual 75% line.
+        let tall = CGRect(x: 0, y: 0, width: 1000, height: 1200)
+        #expect(CommandBarLayout.topEdge(visible: tall) == 900)
+    }
+
+    @Test func theFrameIsClampedToANarrowScreen() {
+        let visible = CGRect(x: 0, y: 0, width: 700, height: 800)
+        let frame = CommandBarLayout.fittedFrame(x: 170, top: 600, height: 200, visible: visible)
+        #expect(frame.minX == 0)
+    }
+
     @Test func emptyQueryWithoutSuggestionsIsFieldPlusActionBar() {
         #expect(CommandBarLayout.height([]) == 96)
         #expect(CommandBarLayout.bodyHeight([]) == 0)
