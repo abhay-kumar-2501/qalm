@@ -16,7 +16,9 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to the same pull request replaces the older run. Pushes to main are never canceled:
+  # every commit on main must finish its run.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-test:
@@ -80,7 +82,9 @@ jobs:
         # A hung test must not hold the only self-hosted runner until the job limit.
         timeout-minutes: 25
         continue-on-error: ${{ steps.cache.outputs.mode == 'cache' }}
-        run: scripts/test.sh
+        shell: bash
+        # The log is kept so a failure that the clean retry then clears still shows up by name.
+        run: scripts/test.sh 2>&1 | tee "$RUNNER_TEMP/test-first.log"
 
       - name: Clean retry (cached build or test failed)
         # Stale incremental state must never turn a run red: wipe this branch's cache and run the build
@@ -96,6 +100,13 @@ jobs:
           echo "::warning title=Clean retry::$msg"
           echo "### Clean retry" >> "$GITHUB_STEP_SUMMARY"
           echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$RUNNER_TEMP/test-first.log" ]; then
+            failed="$(grep -E '^[^[:alnum:]]*Test .* (failed|recorded an issue)|^Test Case .* failed|error: -\[' "$RUNNER_TEMP/test-first.log" | sort -u | head -50 || true)"
+            if [ -n "$failed" ]; then
+              echo "Tests that failed in the first run (check for flaky tests):" >> "$GITHUB_STEP_SUMMARY"
+              printf '```\n%s\n```\n' "$failed" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
           scripts/ci-cache.sh wipe
           swift build -c release --arch arm64 -Xswiftc -warnings-as-errors
           scripts/test.sh

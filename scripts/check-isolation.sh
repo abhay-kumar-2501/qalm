@@ -77,7 +77,7 @@ run_checks() {
     'dlopen|dlsym|PrivateFrameworks|@_silgen_name|IOConnectCallStructMethod|IOHIDEventSystemClient|MTDevice|IOReport' \
     outside Sources/QalmSensors
   check "global event monitoring is forbidden (C5)" \
-    'CGEventTap|addGlobalMonitorForEvents' anywhere
+    'CGEventTap|CGEvent\.tapCreate|IOHIDManager|addGlobalMonitorForEvents' anywhere
   check "sensor/preference write call is forbidden (C11)" \
     'IORegistryEntrySetCFProperty|CFPreferencesSet' anywhere
   check "SMC command other than 5, 8, 9 (C11)" \
@@ -214,6 +214,10 @@ done
 # Rule 2
 expect_fail "CGEventTap" Sources/QalmCore/Planted.swift 'let t = CGEventTapCreate(a)'
 expect_fail "CGEventTap in Sensors" Sources/QalmSensors/Planted.swift 'let t = CGEventTapCreate(a)'
+expect_fail "CGEvent.tapCreate" Sources/QalmCore/Planted.swift 'let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: m, callback: cb, userInfo: nil)'
+expect_fail "CGEvent.tapCreateForPid" Sources/QalmCore/Planted.swift 'let t = CGEvent.tapCreateForPid(pid: p, place: .headInsertEventTap, options: .listenOnly, eventsOfInterest: m, callback: cb, userInfo: nil)'
+expect_fail "IOHIDManagerOpen" Sources/QalmCore/Planted.swift 'let r = IOHIDManagerOpen(mgr, IOOptionBits(kIOHIDOptionsTypeNone))'
+expect_fail "IOHIDManagerCreate in Sensors" Sources/QalmSensors/Planted.swift 'let m = IOHIDManagerCreate(kCFAllocatorDefault, 0)'
 expect_fail "addGlobalMonitor" Sources/QalmIsland/Planted.swift 'NSEvent.addGlobalMonitorForEvents(matching: .any) { _ in }'
 # Rule 3
 expect_fail "IORegistrySet" Sources/QalmSensors/Planted.swift 'IORegistryEntrySetCFProperty(e, k, v)'

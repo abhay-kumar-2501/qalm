@@ -104,7 +104,7 @@ Rules:
 | Luminance | `display.brightnessEvents` | U | no change notification exists: a 5 Hz read of the commanded luminance runs only while the Island's brightness readout listens; reports user changes only | Island brightness readout |
 | Dynamic range and timing | `display.edrHeadroom`, `display.edrPotential`, `display.refreshRate` | V | - | - |
 | Geometry | `display.resolution`, `display.backingScale`, `display.physicalSize`, `display.ppi`, `display.notch` | V | `notch` = rectangle and menu bar height | Island placement |
-| Colour | `display.colorProfile`, `display.trueTone`, `display.nightShift`, `display.nightShiftStrength` | V | - | - |
+| Color | `display.colorProfile`, `display.trueTone`, `display.nightShift`, `display.nightShiftStrength` | V | - | - |
 | Identity | `display.vendorModel`, `display.panelID` | V | - | display info panel |
 | External displays | `display.external.list` | V | public `NSScreen` and `CGDisplay`; carries connect and disconnect events | Island placement, triggers |
 | External displays | `display.modes`, `display.external.edid`, `display.external.ddc` | U | not probed (no external display was connected) | display info panel; later: resolution switch, DDC |
@@ -209,10 +209,10 @@ Crosswalk from SENSORS.md (113 table rows in 11 sections). Every row lands in ex
 
 | SENSORS.md section | Rows | Category | Mapping notes |
 |---|---|---|---|
-| 1 Display | 15 | Display | Slider → `display.brightness`; nits → `display.nits`; the four cap values → `display.nitsCap` (drill-down fields); auto-brightness, can-change, ambient lux, resolution, physical size, refresh, EDR, colour profile, vendor and model, True Tone, Night Shift (two leaves), panel identity → the leaves of the same name |
+| 1 Display | 15 | Display | Slider → `display.brightness`; nits → `display.nits`; the four cap values → `display.nitsCap` (drill-down fields); auto-brightness, can-change, ambient lux, resolution, physical size, refresh, EDR, color profile, vendor and model, True Tone, Night Shift (two leaves), panel identity → the leaves of the same name |
 | 2 Notch geometry | 7 | Display | Frame, safe area, both auxiliary areas, notch rectangle and menu bar height → `display.notch` (one leaf with fields); the overlay test is a finding (window level), not data |
 | 3 Audio | 12 | Audio and capture (11), Peripherals (1) | AirPods battery → `bluetooth.device.battery`; the rest → `audio.*` |
-| 4 Battery and power | 20 | Power (19), Thermal (1) | Battery temperature → `thermal.battery`; percent, raw charge, design capacity, health, cycles, voltage, amperage, battery power, system power in, system load, adapter loss, adapter, charging state (`battery.isCharging`, `chargerData`, `notChargingReason`), time remaining, optimised charging (`battery.chargeLimit` U, `optimizedChargingPlan` N), Low Power Mode, gauge chip, lifetime, other keys (`cellHealth`, `failureStatus`, `dailySoc`) |
+| 4 Battery and power | 20 | Power (19), Thermal (1) | Battery temperature → `thermal.battery`; percent, raw charge, design capacity, health, cycles, voltage, amperage, battery power, system power in, system load, adapter loss, adapter, charging state (`battery.isCharging`, `chargerData`, `notChargingReason`), time remaining, optimized charging (`battery.chargeLimit` U, `optimizedChargingPlan` N), Low Power Mode, gauge chip, lifetime, other keys (`cellHealth`, `failureStatus`, `dailySoc`) |
 | 5 Thermal and power | 12 | Thermal (5), Compute (3), Power (3), Input devices (1) | State, pressure, die temperatures, SMC temperatures, fans (N) → Thermal; IOReport power, cluster frequency, DVFS tables → Compute; SMC power → `power.smcRails`; HID rails → `power.hidRails` (N); `powermetrics` → `power.perProcessEnergy` (N); SMC lid → cross-check of `lid.closed` |
 | 6 CPU, GPU and memory | 9 | Compute (6), Memory (3) | Chip and model also feed `system.chip` and `system.model` (System state owns them; Compute shows them as a view) |
 | 7 Storage | 5 | Storage (4), Security (1) | The misleading encrypted flag is not used; encryption is `security.fileVault` |
@@ -223,13 +223,13 @@ Crosswalk from SENSORS.md (113 table rows in 11 sections). Every row lands in ex
 
 Leaves that are not in SENSORS.md (public APIs it did not probe, added so the tree is exhaustive): `display.modes`, `display.external.*`, `power.assertions`, `cpu.top`, `network.ipv4/ipv6/router/dns`, `network.quality`, `usb.devices`, `lid.angle`, `system.frontmostApp`, `system.runningApps`, `system.sleepState`, `system.sessionLocked`, `system.idleTime`, `system.clock`, `system.calendar.nextEvent`, `system.focus`, `system.appFootprint`, `security.firewall*`, `security.xprotectVersion`, `security.secureBoot`, `security.appGrants`.
 
-A unit test (`TaxonomyTests`) enforces the tree: every descriptor in the live catalogue has exactly one category; every category has a dashboard page; every V leaf is placed on its page's layout; no ID is declared by two probes; and every metric a view references exists in the catalogue.
+A unit test (`TaxonomyTests`) enforces the tree: every descriptor in the live catalog has exactly one category; every category has a dashboard page; every V leaf is placed on its page's layout; no ID is declared by two probes; and every metric a view references exists in the catalog.
 
 ## 0B. Feature taxonomy
 
 One tree for everything qalm does. Each feature is in exactly one branch; each lowest-level branch has exactly one target directory and one owner (section 15). Two layers sit under the features and are not branches: **Foundation** (`QalmCore`: HUD kit, hotkey engine, contracts) and **Data** (`QalmSensors`: the taxonomy in 0A). Features own capabilities ("verbs"); Automations and Autopilot own none and call other features' verbs.
 
-Behaviour classes: **R** read-only; **U** user-initiated, and either identical to a macOS control or undone when qalm quits; **E** event-initiated by a rule the user wrote; **A** agent action inside a task the user started, under the Autopilot policy. Release: **v1** built; **v2** this release; **later** specified enough to place, not built now.
+Behavior classes: **R** read-only; **U** user-initiated, and either identical to a macOS control or undone when qalm quits; **E** event-initiated by a rule the user wrote; **A** agent action inside a task the user started, under the Autopilot policy. Release: **v1** built; **v2** this release; **later** specified enough to place, not built now.
 
 | Branch | Feature | Target | Class | Release |
 |---|---|---|---|---|
@@ -258,10 +258,10 @@ Behaviour classes: **R** read-only; **U** user-initiated, and either identical t
 | | Extensions model for third-party providers (10.20) | | - | later, out of scope |
 | **4 Create & capture** | Clipboard history (v1) | `QalmClipboard` | R/U | v1 |
 | | Snippets library (10.15) | `QalmCapture` | U | v2 |
-| | Text from screen (10.4), colour picker (10.5) | `QalmCapture` | U | v2 |
+| | Text from screen (10.4), color picker (10.5) | `QalmCapture` | U | v2 |
 | | Trackpad scale (9) | `QalmScale` | R | v2 |
 | | Floating notes window (10.20) | `QalmCapture` | U | later |
-| **5 Plan & time** | Timer, stopwatch, Pomodoro (10.1) | `QalmTime` | U | v2 |
+| **5 Plan & Time** | Timer, stopwatch, Pomodoro (10.1) | `QalmTime` | U | v2 |
 | | My Schedule and the next-event feed (10.18) | | R | v2 |
 | **6 AI: Assist** | Claude chat, selection actions, tools, "Ask Claude" row (v1); one key (2.5); `read_telemetry` (10.8) | `QalmClaude` | U | v1, changed in v2 |
 | **7 AI: Autopilot** (instruction-initiated) | 7.1 Engine: loop, policy, audit, Accessibility and capture drivers (10A) | `QalmAutopilot` | A | v2 (tiers 1 to 3) |
@@ -277,7 +277,7 @@ Behaviour classes: **R** read-only; **U** user-initiated, and either identical t
 Boundary rules that keep the branches exclusive:
 
 - **Observe never changes anything; Control never displays telemetry.** The network test is in Observe because its output is a measurement; the display info panel is Observe, display dimming is Control.
-- **Ambient shows, never owns.** The Island and the menu bar are surfaces for leaves (0A) and for activities other features post. A timer belongs to Plan & time, its countdown on the Island is a view.
+- **Ambient shows, never owns.** The Island and the menu bar are surfaces for leaves (0A) and for activities other features post. A timer belongs to Plan & Time, its countdown on the Island is a view.
 - **Assist answers, Autopilot acts, Automations react.** Assist is a conversation the user is in. Autopilot is *instruction-initiated*: one natural-language task, planned and carried out by the agent. Automations are *event-initiated*: the Mac's state fires actions the user defined in advance; no model decides anything at run time. The two share nothing but the feature verbs they call. The one link: an Automation action may be "Run Autopilot task <saved task>" (10B.3).
 - **Verbs belong to the feature that owns the capability** (3.7). Neither Automations nor Autopilot contains code that changes audio, windows, power or files directly when a verb exists.
 
@@ -322,7 +322,7 @@ One rule to learn: **hold ⌃⌥, press one key.**
 | `windows.leftHalf` / `rightHalf` | Left / right, cycling 1/2 → 2/3 → 1/3 → 1/2 | ⌃⌥← / ⌃⌥→ | 123 / 124 | same |
 | `windows.topHalf` / `bottomHalf` | Top half / bottom half (no cycling) | ⌃⌥↑ / ⌃⌥↓ | 126 / 125 | same keys, cycled |
 | `windows.maximize` | Fill the visible frame; press again to restore | ⌃⌥Return | 36 | same key, no restore |
-| `windows.center` | Centre without resizing | ⌃⌥C | 8 | same |
+| `windows.center` | Center without resizing | ⌃⌥C | 8 | same |
 
 Actions that keep their ID but have **no default binding** in v2. Each is a command-bar command and can be bound in Settings > Shortcuts:
 
@@ -335,7 +335,7 @@ Actions that keep their ID but have **no default binding** in v2. Each is a comm
 | `claude.chat` / `claude.selection` | Open chat directly / selection actions directly | ⌃⌥⌘C / ⌃⌥⌘A |
 | `shell.cheatSheet` (new) | Shortcut cheat sheet | - |
 | `island.toggleExpanded` (new) | Expand or collapse the Island | - |
-| `time.timer`, `time.stopwatch`, `time.schedule`, `time.panel` (Plan & time panel, 10.18), `control.keepAwake`, `control.micMute`, `control.audioOutput`, `control.dim`, `capture.ocr`, `capture.colorPicker`, `capture.snippets`, `telemetry.networkTest`, `telemetry.specCard`, `automations.pause` (new) | Sections 10 and 10B | - |
+| `time.timer`, `time.stopwatch`, `time.schedule`, `time.panel` (Plan & Time panel, 10.18), `control.keepAwake`, `control.micMute`, `control.audioOutput`, `control.dim`, `capture.ocr`, `capture.colorPicker`, `capture.snippets`, `telemetry.networkTest`, `telemetry.specCard`, `automations.pause` (new) | Sections 10 and 10B | - |
 
 Thirteen keys carry a default (fourteen bindings with ⌃⌥⇧Tab), down from 21 bindings on two prefixes.
 
@@ -354,7 +354,7 @@ System column: measured on the target Mac with `CopySymbolicHotKeys` (230 entrie
 | ⌃⌥P | None. Registers (measured) | Emacs/Meta terminals: `backward-list`. Xcode uses ⌃⌥⌘P, a different combo. None found in the installed apps | Used: Autopilot panel |
 | ⌃⌥← → ↑ ↓ | None. Registers | None found (v1 §4.2). Rectangle and Magnet use the same keys for the same purpose; neither is installed | Used: snapping |
 | ⌃⌥Return | None (⌃Return alone is the context-menu key) | **Excel for Mac: while editing a cell, a secondary binding for "new line in cell"** (the primary is ⌥Return). v1 already used this combo | Used: maximize. ⌥Return keeps working in Excel; no pass-through by default, because that would switch maximize off in Excel for a key few people use. Listed in the Shortcuts pane's notes |
-| ⌃⌥C | None. Registers | Emacs/Meta terminals: `exit-recursive-edit`. None found in the installed apps | Used: centre (as v1). No real clash |
+| ⌃⌥C | None. Registers | Emacs/Meta terminals: `exit-recursive-edit`. None found in the installed apps | Used: center (as v1). No real clash |
 | ⌃⌥⌘Space | None. Registers | None found | Reserved as the offered fallback for the command bar (section 2.3); never bound by default |
 | ⌃⌥ U I J K F G, ⌃⌥⌘ ← → C A V | None | - | Free again in v2; no longer registered unless the user binds them |
 
@@ -539,7 +539,7 @@ public enum Permission: String, Sendable, CaseIterable {
 }
 ```
 
-`sensors`, `activities` and `force` are `var`s like `navigator`, set by the shell before any feature starts, so `AppContext.live()` in Core needs no knowledge of `QalmSensors`. `sensors.enabled` off replaces the hub with `NoSensors`, whose catalogue is empty; every consumer then shows its "sensors off" state.
+`sensors`, `activities` and `force` are `var`s like `navigator`, set by the shell before any feature starts, so `AppContext.live()` in Core needs no knowledge of `QalmSensors`. `sensors.enabled` off replaces the hub with `NoSensors`, whose catalog is empty; every consumer then shows its "sensors off" state.
 
 ### 3.3 Sensor contracts (`QalmCore/Sensors`)
 
@@ -806,7 +806,7 @@ protocol SensorProbe: Sendable {
 |---|---|---|
 | Dashboard, current page | on screen and not occluded | `live` for the page's metrics; `fast` for the ones marked fast on that page |
 | Dashboard, other pages | - | nothing |
-| Dashboard occluded, on another Space, or minimised | no | drops to `ambient` after 2 s (checked with `NSWindow.occlusionState`) |
+| Dashboard occluded, on another Space, or minimized | no | drops to `ambient` after 2 s (checked with `NSWindow.occlusionState`) |
 | Island, expanded | yes | `live` for its four status tiles |
 | Island, collapsed | yes | `event` for its activities; `ambient` only if an idle glyph shows a polled metric (default: per-core load bars) |
 | Menu bar readout | yes | `ambient` for the chosen fields; `event` where the field is event-driven (battery percent) |
@@ -822,7 +822,7 @@ So the background worst case is one 5-second timer that reads about 20 values. 1
 
 - A ring buffer per metric with `keepsHistory`: 720 slots of `(Float32 value, UInt32 milliseconds since the hub started)`, 8 bytes each, 5.8 KB per metric. Fast-tier metrics get 2,400 slots (10 minutes at 4 Hz). Vector metrics keep one buffer per element.
 - Samples older than 10 minutes are skipped when read; nothing is written to disk.
-- Core set sampled at `ambient` in the background so the dashboard opens with 10 minutes of context (120 points at 5 s): CPU total, P-cluster and E-cluster load, GPU utilisation, memory pressure, memory used, swap used, battery percent, battery power, system power, battery temperature, hottest SoC sensor, network down and up rate, disk read and write rate, display brightness.
+- Core set sampled at `ambient` in the background so the dashboard opens with 10 minutes of context (120 points at 5 s): CPU total, P-cluster and E-cluster load, GPU utilization, memory pressure, memory used, swap used, battery percent, battery power, system power, battery temperature, hottest SoC sensor, network down and up rate, disk read and write rate, display brightness.
 - Budget: about 180 numeric buffers ≈ 1.1 MB, plus 24 fast buffers ≈ 0.5 MB.
 
 ### 4.4 Undocumented reads: gating and quarantine
@@ -835,7 +835,7 @@ So the background worst case is one 5-second timer that reads about 20 values. 1
 - Calling conventions follow the "Recommended Swift implementation notes" in SENSORS.md: signatures as verified there; Objective-C private classes through `NSClassFromString`, `responds(to:)` and `method(for:)` cast to a C function type; struct out-parameters into an over-allocated zeroed buffer; `dlsym` lookups rather than `@_silgen_name`, so a missing symbol degrades instead of failing at load.
 - The MultitouchSupport force path follows the same quarantine.
 
-### 4.5 Metric catalogue
+### 4.5 Metric catalog
 
 The category of every metric is fixed by the data taxonomy (0A); the tables below are grouped by probe, which is not always the same thing (the battery temperature is read by the battery probe and belongs to Thermal). Reconciled with `docs/SENSORS.md` (probes run on this Mac, macOS 26.5.2, no root). Source classes as in that file: **P** public API (including command-line tools shipped with macOS, marked CLI); **U** undocumented keys or symbols reached through a public framework (IORegistry properties, the AppleSMC user client, `IOHIDEventSystemClient`, sysctl and notify names); **X** private framework via `dlopen`. U and X are the "undocumented sensors". Status: **V** verified in SENSORS.md with a plausible value; **?** not probed or inconclusive, so it ships only if the owner verifies it during the build, and is otherwise dropped, never faked. Tier is the fastest demand the probe accepts.
 
@@ -850,7 +850,7 @@ The category of every metric is fixed by the data taxonomy (0A); the tables belo
 | `display.ambientLux` | lux | IORegistry entry matched by the property `CurrentLux` (114), not by class name | U | V | live |
 | `display.edrHeadroom`, `display.edrPotential` | × | `NSScreen.maximumExtendedDynamicRangeColorComponentValue` (1.0), `maximumPotential…` (2.0) | P | V | event + live |
 | `display.refreshRate` | Hz | `NSScreen.maximumFramesPerSecond`, min and max refresh interval (60 Hz fixed; no ProMotion) | P | V | event |
-| `display.resolution`, `display.backingScale`, `display.physicalSize`, `display.ppi`, `display.colorProfile` | text | `NSScreen`, `CGDisplayScreenSize` (290.6 × 189.0 mm), colour space name ("Color LCD") | P | V | event |
+| `display.resolution`, `display.backingScale`, `display.physicalSize`, `display.ppi`, `display.colorProfile` | text | `NSScreen`, `CGDisplayScreenSize` (290.6 × 189.0 mm), color space name ("Color LCD") | P | V | event |
 | `display.trueTone` | flag | CoreBrightness `CBTrueToneClient -enabled` | X | V | slow |
 | `display.nightShift`, `display.nightShiftStrength` | flag, % | CoreBrightness `CBBlueLightClient -getBlueLightStatus:` (the `enabled` byte only; the struct is reverse-engineered), `-getStrength:` | X | V | slow |
 | `display.external.list` (count; per display name, mode, refresh) | text | `NSScreen`, `CGDisplay*` | P | V | event |
@@ -922,7 +922,7 @@ SMC access: one connection, `IOConnectCallStructMethod` selector 2 with `data8` 
 
 | Metric ID | Unit | Source | Class | Status | Tier |
 |---|---|---|---|---|---|
-| `gpu.utilization`, `gpu.renderer`, `gpu.tiler`, `gpu.memoryInUse` | %, bytes | IORegistry `IOAccelerator` → `PerformanceStatistics` | U | V | fast (utilisation), live (memory) |
+| `gpu.utilization`, `gpu.renderer`, `gpu.tiler`, `gpu.memoryInUse` | %, bytes | IORegistry `IOAccelerator` → `PerformanceStatistics` | U | V | fast (utilization), live (memory) |
 | `gpu.frequency` | MHz | IOReport "GPU Stats" residency with the `sgx` `perf-states` table, de-duplicated | X + U | V | live |
 | `gpu.power`, `soc.power.dram`, `soc.power.display`, `soc.power.ane` | W | IOReport "Energy Model" (the GPU channel is in nJ, the others in mJ) | X | V | live |
 | `gpu.name`, `gpu.cores` | text, count | Metal device name, registry (8 cores) | P | V | once |
@@ -1025,7 +1025,7 @@ Leaves of the taxonomy not tabled above, with their sources:
 | `system.idleTime`, `system.calendar.nextEvent`, `system.sleepReason`, `system.powerLog`, `system.appFootprint` | `CGEventSourceSecondsSinceLastEventType` read on demand; EventKit; `IOPMrootDomain` `Last Sleep Reason`; `pmset -g log`; `task_info` on this process | P / U / CLI | ? for the first two, V otherwise |
 | `usb.devices`, `bluetooth.device.rssi`, `bluetooth.ioBluetooth` | IOKit USB registry; `IOBluetooth` with permission | P | ? |
 
-The 10 not-available leaves of 0A and `display.brightnessEvents` have no probe and are not in the catalogue. Totals are in the coverage table of 0A: 239 leaves, of which 203 verified, 26 unverified (section 16) and 10 not available.
+The 10 not-available leaves of 0A and `display.brightnessEvents` have no probe and are not in the catalog. Totals are in the coverage table of 0A: 239 leaves, of which 203 verified, 26 unverified (section 16) and 10 not available.
 
 ### 4.6 Acceptance
 
@@ -1033,35 +1033,35 @@ The 10 not-available leaves of 0A and `display.brightnessEvents` have no probe a
 2. Opening the dashboard starts `live` and `fast` timers within 100 ms; closing it stops them within 100 ms (unit test on a fake clock, plus the Diagnostics counter).
 3. Switching `sensors.undocumented` off removes every U and X metric from `catalog` at once; `vmmap` of a fresh launch with it off shows no private framework mapped by qalm's own `dlopen` calls (a debug counter of `PrivateSymbol.load` calls reads 0).
 4. A probe whose symbol is missing (test: ask for a symbol that does not exist) yields no metrics and no crash.
-5. Simulated crash: write an `inflight` entry by hand and launch. The probe is quarantined, one notice appears, the rest of the catalogue is intact.
+5. Simulated crash: write an `inflight` entry by hand and launch. The probe is quarantined, one notice appears, the rest of the catalog is intact.
 6. Range checks: a fake probe returning 900 °C publishes nothing.
 7. On battery, `fast` runs at 2 Hz; in Low Power Mode nothing runs above 0.5 Hz; with the screen locked no sensor timer fires for 5 minutes.
 8. No setter: the isolation script finds none of the write calls listed under C11 in `Sources/QalmSensors`.
 9. `scripts/check-isolation.sh` passes, and fails when a `dlopen` is added to another target (tested by the script's own self-test).
-10. Every metric in the catalogue that is listed as verified in `docs/SENSORS.md` shows a plausible value on the target Mac; every other one is either hidden or labelled.
+10. Every metric in the catalog that is listed as verified in `docs/SENSORS.md` shows a plausible value on the target Mac; every other one is either hidden or labelled.
 
 ## 5. Visual language: qalm
 
-The product is now **qalm** (said "calm"), and its look changes with the name. The visual language is defined in [`docs/BRAND.md`](BRAND.md), section "UI system" (its section 10), with the palette in its section 9 and the logo in sections 4 to 8. This section does not repeat the reasoning; it lists the concrete SwiftUI token set and the component specs that implement it. On look, BRAND.md wins; on behaviour, contracts and IDs, this spec wins.
+The product is now **qalm** (said "calm"), and its look changes with the name. The visual language is defined in [`docs/BRAND.md`](BRAND.md), section "UI system" (its section 10), with the palette in its section 9 and the logo in sections 4 to 8. This section does not repeat the reasoning; it lists the concrete SwiftUI token set and the component specs that implement it. On look, BRAND.md wins; on behavior, contracts and IDs, this spec wins.
 
 The idea in one line: a still pond with a single ripple. The panels are calm, frosted and spacious; detail is revealed as the user looks closer; values ease toward their targets; and the rule that kept the old design honest still holds: **every decorative element is static, and every moving element is data.**
 
-What does not change: behaviour, contracts, metric and activity IDs, shortcuts, budgets and the work split. Component and token type names are the ones in the code (`HUDTheme`, `HUDColor`, `HUDFont`, `HUDMetrics`, `HUDMotion`, `HUDTint`, `HUDPanel`, `PanelChrome.hud`, `appearance.style = hud`). Strings shown in this spec in capitals (`MIC LIVE`, `STABLE`, `SYS NORMAL`) are unchanged as strings; 5.3 says how they are drawn. Where another section says cyan, amber, red or green, read `accent`, `caution`, `warning` and `normal`.
+What does not change: behavior, contracts, metric and activity IDs, shortcuts, budgets and the work split. Component and token type names are the ones in the code (`HUDTheme`, `HUDColor`, `HUDFont`, `HUDMetrics`, `HUDMotion`, `HUDTint`, `HUDPanel`, `PanelChrome.hud`, `appearance.style = hud`). Strings shown in this spec in capitals (`MIC LIVE`, `STABLE`, `SYS NORMAL`) are unchanged as strings; 5.3 says how they are drawn. Where another section says cyan, amber, red or green, read `accent`, `caution`, `warning` and `normal`.
 
 ### 5.1 Principles
 
-1. **Follows the system appearance.** Every colour has a light and a dark value. The one exception is the Island, which always uses the dark palette over `void`, like the hardware notch it extends.
-2. **One accent.** `accent` (pond) is live data and the selected item. `caution` (honey), `warning` (clay) and `normal` (moss) appear only for a real state. Primary text is the value itself. A colour never changes meaning between panels.
+1. **Follows the system appearance.** Every color has a light and a dark value. The one exception is the Island, which always uses the dark palette over `void`, like the hardware notch it extends.
+2. **One accent.** `accent` (pond) is live data and the selected item. `caution` (honey), `warning` (clay) and `normal` (moss) appear only for a real state. Primary text is the value itself. A color never changes meaning between panels.
 3. Numbers use tabular digits and **always** carry a unit. No bare numbers anywhere.
 4. Labels are small and lowercase; values are larger and stronger. The eye should land on the value.
 5. Soft geometry: continuous corners, round caps, 1 pt hairlines, 1.5 pt data strokes, 3 pt gauge arcs. No corner brackets, scanlines, glow or filled blobs.
-6. Progressive disclosure in three depths: the value and unit at a glance; trend, range and state on focus or hover; source, rate, age, buffer and thresholds in the inspector. The detail is all still there, one step away, at the tertiary colour.
+6. Progressive disclosure in three depths: the value and unit at a glance; trend, range and state on focus or hover; source, rate, age, buffer and thresholds in the inspector. The detail is all still there, one step away, at the tertiary color.
 7. Still by default. Motion has a cause, runs once and settles (5.7).
 8. Instruments mean something. A gauge, tape or tide is used only where its shape matches the data (5.6).
 
-### 5.2 Colour tokens
+### 5.2 Color tokens
 
-One value restyles the app. Every colour, font, radius, texture and curve is read from `HUDTheme.current`, in one file (`QalmCore/UI/HUD/HUDTheme.swift`); the token namespaces (`HUDHex`, `HUDColor`, `HUDFont`, `HUDMetrics`, `HUDMotion`) and every component read from it and define no value themselves. The structure is already in the code with provisional values; the qalm look is this theme:
+One value restyles the app. Every color, font, radius, texture and curve is read from `HUDTheme.current`, in one file (`QalmCore/UI/HUD/HUDTheme.swift`); the token namespaces (`HUDHex`, `HUDColor`, `HUDFont`, `HUDMetrics`, `HUDMotion`) and every component read from it and define no value themselves. The structure is already in the code with provisional values; the qalm look is this theme:
 
 ```swift
 public struct HUDTheme: Sendable {
@@ -1123,15 +1123,15 @@ extension HUDTheme {
 public enum HUDTint: Sendable { case primary, accent, caution, muted, normal, warning }   // unchanged
 ```
 
-sRGB values. The figure beside each token is its lowest WCAG contrast ratio across the surfaces of that appearance (`canvas`, `panel`, `raised`, `inset`, and `void` in dark); the full table is in BRAND.md section 9. Every text and state colour meets 4.5:1 on every surface in both appearances; `brand` meets 3:1 and is never used for text.
+sRGB values. The figure beside each token is its lowest WCAG contrast ratio across the surfaces of that appearance (`canvas`, `panel`, `raised`, `inset`, and `void` in dark); the full table is in BRAND.md section 9. Every text and state color meets 4.5:1 on every surface in both appearances; `brand` meets 3:1 and is never used for text.
 
-`HUDColor` resolves each token from `palette` or `darkPalette` by the view's colour scheme (a dynamic colour underneath), so no call site changes. `HUDHex` exposes both palettes so the contrast test covers both. `HUDTint` is unchanged: `.primary` → `textPrimary`, `.accent` → `accent`, `.caution` → `caution`, `.muted` → `muted`, `.normal` → `normal`, `.warning` → `warning`.
+`HUDColor` resolves each token from `palette` or `darkPalette` by the view's color scheme (a dynamic color underneath), so no call site changes. `HUDHex` exposes both palettes so the contrast test covers both. `HUDTint` is unchanged: `.primary` → `textPrimary`, `.accent` → `accent`, `.caution` → `caution`, `.muted` → `muted`, `.normal` → `normal`, `.warning` → `warning`.
 
-State is never carried by colour alone. Every state has a word and a ripple count on its status light (5.6): normal is a drop, caution a drop with one ring, warning a drop with two rings and a 2 pt left bar on its card.
+State is never carried by color alone. Every state has a word and a ripple count on its status light (5.6): normal is a drop, caution a drop with one ring, warning a drop with two rings and a 2 pt left bar on its card.
 
 State words are fixed and used everywhere: `NORMAL`, `CAUTION`, `WARNING` (drawn lowercase, 5.3). A metric's state comes from its descriptor thresholds (`warnAbove` and `warnBelow` give caution; `criticalAbove` and `criticalBelow` give warning).
 
-Series assignment is fixed so charts read the same everywhere: series 1 `accent`, solid (P-cores, download, read, power in); series 2 `dusk`, dashed 4-3 (upload, write, power out); series 3 `muted` (E-cores). Series 2 no longer shares the caution colour.
+Series assignment is fixed so charts read the same everywhere: series 1 `accent`, solid (P-cores, download, read, power in); series 2 `dusk`, dashed 4-3 (upload, write, power out); series 3 `muted` (E-cores). Series 2 no longer shares the caution color.
 
 ### 5.3 Type
 
@@ -1221,9 +1221,9 @@ Instruments. Each is used only for data whose shape matches it:
 
 | Component | Calm name | What it shows here | Spec |
 |---|---|---|---|
-| `HUDEngineGauge` | Gauge | One bounded quantity with limits: CPU load, GPU load, SoC temperature, memory pressure | 240° arc, 3 pt round-capped `lineStrong` track, value arc in tint ending in a 3 pt drop; ticks at 0/25/50/75/100% outside the track (depth two); the caution range as a faint `caution` arc 4 pt outside the track and the warning limit as a short `warning` notch; value in `value` digits with its unit in the centre, unboxed |
-| `HUDTape` | Tape | A value where the trend and the neighbourhood matter: battery percent, power in watts, display nits, Wi-Fi RSSI | Vertical strip 44 pt wide in an `inset` well, radius 8: a scale that glides behind a fixed pointer capsule holding the digital value, fading to nothing over the top and bottom 16 pt so it reads as depth; minor ticks every unit step, labels every fifth; a trend mark beside the pointer whose length is the change predicted over the next 60 s from the last 30 s of history; caution and warning bands as 2 pt strokes on the scale's edge |
-| `HUDAttitude` | Tide | The **energy tide** of the Mac: a round pond whose water level is `battery.power`, clamped to ±30 W and mapped to ±20 pt about the centre line. Charging raises the water; running on battery lowers it. A float (a small ring) rests at the 60-second average. The surface is level, with a 1.5 pt swell that advances one step per sample, not continuously. Caption: `FILLING +21.6 W · FULL IN 3:12` or `DRAINING -7.1 W · EMPTY IN 6:40` | 120 pt circle on the Overview page, `inset` bed; water is `accent` at 0.18 opacity with a 1.5 pt `accent` surface line; level marks every 5 W on the left edge in `textTertiary`; the float in `textSecondary`. One accessibility element: "Charging at 21.6 watts, full in 3 hours 12 minutes" |
+| `HUDEngineGauge` | Gauge | One bounded quantity with limits: CPU load, GPU load, SoC temperature, memory pressure | 240° arc, 3 pt round-capped `lineStrong` track, value arc in tint ending in a 3 pt drop; ticks at 0/25/50/75/100% outside the track (depth two); the caution range as a faint `caution` arc 4 pt outside the track and the warning limit as a short `warning` notch; value in `value` digits with its unit in the center, unboxed |
+| `HUDTape` | Tape | A value where the trend and the neighborhood matter: battery percent, power in watts, display nits, Wi-Fi RSSI | Vertical strip 44 pt wide in an `inset` well, radius 8: a scale that glides behind a fixed pointer capsule holding the digital value, fading to nothing over the top and bottom 16 pt so it reads as depth; minor ticks every unit step, labels every fifth; a trend mark beside the pointer whose length is the change predicted over the next 60 s from the last 30 s of history; caution and warning bands as 2 pt strokes on the scale's edge |
+| `HUDAttitude` | Tide | The **energy tide** of the Mac: a round pond whose water level is `battery.power`, clamped to ±30 W and mapped to ±20 pt about the center line. Charging raises the water; running on battery lowers it. A float (a small ring) rests at the 60-second average. The surface is level, with a 1.5 pt swell that advances one step per sample, not continuously. Caption: `FILLING +21.6 W · FULL IN 3:12` or `DRAINING -7.1 W · EMPTY IN 6:40` | 120 pt circle on the Overview page, `inset` bed; water is `accent` at 0.18 opacity with a 1.5 pt `accent` surface line; level marks every 5 W on the left edge in `textTertiary`; the float in `textSecondary`. One accessibility element: "Charging at 21.6 watts, full in 3 hours 12 minutes" |
 | `HUDAnnunciator` | Status lights | A grid of labelled lights, each bound to one condition. A hollow `lineStrong` ring when off; a drop in `accent` for advisory, a drop with one ring in `caution`, a drop with two rings in `warning`. Lamps: `LOW BATT`, `THERMAL`, `MEM PRESS`, `DISK FULL`, `MIC LIVE`, `CAM LIVE`, `VPN`, `LOW PWR`, `AWAKE`, `NO LINK`, `SENSOR OFF` | 64 × 20 pt cells: a 6 pt light, then the label in `label` font; at most 12. A light never blinks; a newly lit light sends two ripples (5.7) |
 | `HUDCoreBars` | Reeds | One thin vertical bar per CPU core, P-cores `accent`, E-cores `muted`, grouped with a gap and `P` / `E` captions | Round-capped bars 4 pt wide; also the Island's default right-wing glyph at 10 pt tall |
 | `HUDCompassStrip` | Channel strip | Wi-Fi: the channel across the band, with the pointer on the current channel and the width drawn as a capsule behind it | 16 pt tall strip, network page only |
@@ -1269,7 +1269,7 @@ Rules:
 - **Reduce Motion** (`accessibilityReduceMotion`): every spring and curve becomes `fade`; no stagger, no fill-from-zero, no ripple (the origin shows a ring that fades in place), no breathing (the element is simply lit), no numeric roll, no scale or blur on surfacing; tapes and the tide jump; the Island cross-fades between sizes.
 - **Increase Contrast**: lines and secondary text use the `hc` tokens, backgrounds are opaque, chart fills are removed, cards gain an edge, depth marks are always shown, the focus ring is 3 pt.
 - **Reduce Transparency**: opaque backgrounds, no tray fade.
-- **Differentiate Without Colour**: met by default (state has a word and a ripple count; series 2 is always dashed). With the setting on, status lights also show the state glyph (`MetricState.glyph`: ▲ caution, ✕ warning) before the label, as now.
+- **Differentiate Without Color**: met by default (state has a word and a ripple count; series 2 is always dashed). With the setting on, status lights also show the state glyph (`MetricState.glyph`: ▲ caution, ✕ warning) before the label, as now.
 
 Haptics and sound (`HUDTheme.Feedback`) follow BRAND.md section 10.6: trackpad haptics only for the user's own action (`.alignment`, `.levelChange`, `.generic`), and three optional synthesised sounds (`drop`, `surface`, `settle`) that are off by default. No audio files are shipped.
 
@@ -1300,7 +1300,7 @@ Setting `appearance.style`: `hud` (default; the qalm look described here) or `sy
 6. Switching `appearance.style` to `system` returns every v1 panel to its v1 look without a relaunch.
 7. VoiceOver reads a gauge as label, value, unit and state in one phrase, and the tide as one sentence. A label drawn lowercase is still spoken from its original string.
 8. The tide rises with the charger connected and falls on battery, and the caption's watts equal `battery.power` (unit test on the mapping, numerically the same as before: +30 W → +20, 0 W → level, clamped beyond).
-9. One switch point: a source test fails if a colour literal, `Font.system(`, a literal corner radius or an `Animation` constructor appears in any target outside `HUDTheme.swift`, or if `repeatForever` appears anywhere.
+9. One switch point: a source test fails if a color literal, `Font.system(`, a literal corner radius or an `Animation` constructor appears in any target outside `HUDTheme.swift`, or if `repeatForever` appears anywhere.
 10. A `BreathGroup` never runs more than six cycles, and a unit test on the group's schedule confirms it ends within 60 s at the resting rate.
 11. Both appearances: every `HUDColor` token resolves to its `palette` value under the light scheme and its `darkPalette` value under the dark scheme; the Island's views are pinned to the dark scheme and render the same under either system appearance.
 
@@ -1313,7 +1313,7 @@ The Island is **one continuous pure-black shape whose top edge is the top of the
 | State | What the user sees | Shape (this Mac) |
 |---|---|---|
 | **Closed** | Exactly the notch: nothing visible. No glyphs while nothing is happening | the notch rect, radii 6 / 10, no shadow |
-| **Peek (wings)** | Equal wings either side of the notch, centred on it: the symbol on the left, the exact value on the right (sentence case, SF Pro, monospaced digits). Volume and brightness add a thin level bar under the notch | about 240–290 × 32–38 pt, radii 7 / 12 |
+| **Peek (wings)** | Equal wings either side of the notch, centerd on it: the symbol on the left, the exact value on the right (sentence case, SF Pro, monospaced digits). Volume and brightness add a thin level bar under the notch | about 240–290 × 32–38 pt, radii 7 / 12 |
 | **Peek (under the notch)** | When the menu bar has no room for both wings: the same content in a strip under the notch | notch width + ears × 54 pt |
 | **Expanded** | Opened by hover (100 ms intent) or click: the primary activity only (symbol, title, value, one subtitle line, a level bar, one detail line for the battery) and at most three native buttons | about 420 × 130–170 pt, radii 12 / 22, soft shadow |
 
@@ -1325,7 +1325,7 @@ The battery (power activities and the idle expanded view) is a custom glyph: rou
 
 One borderless, non-activating `NSPanel` per display: `canBecomeKey == false`, `canBecomeMain == false`, never activates qalm, level `.statusBar + 1`, `[.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]`, no window shadow.
 
-The panel frame is the visible shape's bounding box (plus room for the shadow under an expanded shape, never beside it in the menu bar band), centred on the notch with its top on the top of the screen. It grows before a morph and shrinks after the morph settles, so the window is never animated together with SwiftUI. This gives rule C13 as a unit-tested pure function: a point in the menu bar band is taken only inside the Island's visible shape, which is exactly the notch while closed and stays within the free spans of `MenuBarOccupancy` while peeking.
+The panel frame is the visible shape's bounding box (plus room for the shadow under an expanded shape, never beside it in the menu bar band), centerd on the notch with its top on the top of the screen. It grows before a morph and shrinks after the morph settles, so the window is never animated together with SwiftUI. This gives rule C13 as a unit-tested pure function: a point in the menu bar band is taken only inside the Island's visible shape, which is exactly the notch while closed and stays within the free spans of `MenuBarOccupancy` while peeking.
 
 Pointer handling, with no global monitor: one tracking area on the shape being shown (not the panel). Hover 100 ms → expand (`island.expandOn`: hover or click). Collapse 70 ms after the pointer leaves the shape (a tiny grace so grazing the edge does not flicker). A click pins it open; a pinned Island closes on a second click, when the frontmost app changes, or after 20 s without the pointer inside. Buttons use `acceptsFirstMouse`.
 
@@ -1341,9 +1341,9 @@ So the Island never covers a menu title or status item it knows about, and where
 ### 6.3 Displays, full screen, lock
 
 - **Which display.** Setting `island.display`: `notch` (default: the built-in display when it has a notch and is active), `main` (the display with the menu bar and key window), or `all`. Rebuilt on `NSApplication.didChangeScreenParametersNotification`.
-- **No notch** (external display, or the lid closed): a floating pill, 28 pt tall, centred horizontally, 6 pt below the menu bar band. It is one window that accepts the mouse and is an exact rectangle below the band. When idle the pill is hidden (setting `island.pillWhenIdle`, default off) so it does not sit on window title bars; it appears for transients and ongoing activities and expands downward the same way.
+- **No notch** (external display, or the lid closed): a floating pill, 28 pt tall, centerd horizontally, 6 pt below the menu bar band. It is one window that accepts the mouse and is an exact rectangle below the band. When idle the pill is hidden (setting `island.pillWhenIdle`, default off) so it does not sit on window title bars; it appears for transients and ongoing activities and expands downward the same way.
 - **Notch size** is always computed from the screen, so other "scaled" resolutions work. On a display mode that hides the notch area (macOS's "scale to fit below built-in camera" for an app, or a mode without `safeAreaInsets`), the Island uses the pill.
-- **Full screen.** The panels' collection behaviour is `[.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]`, so they are not shown on a full-screen app's Space. For apps that cover the screen without a full-screen Space (games, some video players), the Island also hides when, on `activeSpaceDidChange` or app activation, the frontmost app owns a layer-0 window whose bounds equal the display's full frame (one `CGWindowListCopyWindowInfo` call per such event). While hidden, an **urgent** activity (timer finished, battery at 5%) is delivered as a user notification instead.
+- **Full screen.** The panels' collection behavior is `[.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]`, so they are not shown on a full-screen app's Space. For apps that cover the screen without a full-screen Space (games, some video players), the Island also hides when, on `activeSpaceDidChange` or app activation, the frontmost app owns a layer-0 window whose bounds equal the display's full frame (one `CGWindowListCopyWindowInfo` call per such event). While hidden, an **urgent** activity (timer finished, battery at 5%) is delivered as a user notification instead.
 - **Menu bar auto-hide.** The Island stays at the notch; the wings follow the same occupancy rule (the span reads as free while the bar is hidden).
 - **Screen locked, asleep or screensaver**: all three windows are ordered out, transients are discarded, timers stop. On wake the state is rebuilt from `ActivityCenter.current`.
 - **Screenshots and sharing.** The windows keep the default `sharingType`, so the Island appears in screenshots and screen sharing like any other window. Setting `island.hideWhileSharing` (default off) sets `sharingType = .none`.
@@ -1439,16 +1439,16 @@ A `FloatingPanel` with `PanelChrome.hud` (the frosted qalm panel of 5.5), 960 ×
 ├ SRC 14 probes · 1.0 Hz / 4.0 Hz · 212 metrics · 1.4 MB ───────── ⌘1-9 page  ↵ detail  ⌘C copy  ⌘E export ┤
 ```
 
-(The sketch predates the `PERI` page; the rail has thirteen entries. It shows layout only: in the qalm look corners are continuous, labels are drawn lowercase, the panel is frosted, and the centre instrument is the tide of 5.6, a pond whose water level is the battery power with a float at the 60-second average.) Three columns: a 72 pt page rail, the page grid, and a 280 pt detail inspector (collapsible with ⌘I).
+(The sketch predates the `PERI` page; the rail has thirteen entries. It shows layout only: in the qalm look corners are continuous, labels are drawn lowercase, the panel is frosted, and the center instrument is the tide of 5.6, a pond whose water level is the battery power with a float at the 60-second average.) Three columns: a 72 pt page rail, the page grid, and a 280 pt detail inspector (collapsible with ⌘I).
 
 ### 7.2 Pages
 
 | Page | Code | Contents |
 |---|---|---|
-| Overview | `PFD` | Three instruments in a row, with space between them: power tape on the left (`power.systemLoad`, with `battery.power` as the trend), the tide (`HUDAttitude`) in the centre, battery tape on the right. Below: four gauges (CPU, GPU, memory pressure, SoC temperature), the status lights (`HUDAnnunciator`), and one network sparkline (down and up) |
+| Overview | `PFD` | Three instruments in a row, with space between them: power tape on the left (`power.systemLoad`, with `battery.power` as the trend), the tide (`HUDAttitude`) in the center, battery tape on the right. Below: four gauges (CPU, GPU, memory pressure, SoC temperature), the status lights (`HUDAnnunciator`), and one network sparkline (down and up) |
 | Battery & Power | `ELEC` | Battery tape; power flow line (adapter → system load → battery, each in watts, with adapter loss); voltage, amperage and per-cell voltages with imbalance; health, cycles, capacities; adapter name and contract; not-charging reason; who is holding power assertions; charge advisor card (10.7) |
 | Thermal | `TEMP` | Thermal state and pressure; SoC maximum as a gauge; one row per sensor group (P-cluster, E-cluster, GPU, SSD, battery, ambient, Wi-Fi) with sparkline; the full sensor list behind "All sensors"; `PASSIVE · NO FAN` |
-| CPU & GPU | `ENG` | `HUDCoreBars` at full size with per-core history; P and E cluster load, frequency and power; GPU utilisation, frequency, power, memory; load average; top five processes |
+| CPU & GPU | `ENG` | `HUDCoreBars` at full size with per-core history; P and E cluster load, frequency and power; GPU utilization, frequency, power, memory; load average; top five processes |
 | Memory | `MEM` | Segmented bar (app, wired, compressed, cached, free); pressure gauge and history; swap; compression and swap-out rates |
 | Storage | `STOR` | Capacity bar; read and write rate sparklines, latency; SMART card (wear, data written, power-on hours, unsafe shutdowns, temperature); model and firmware |
 | Network | `COM` | Throughput sparkline; Wi-Fi RSSI tape, noise, SNR, Tx rate, PHY, channel on the `HUDCompassStrip`; interface, VPN; addresses (masked until clicked); network quality card (10.6) |
@@ -1520,7 +1520,7 @@ A second `NSStatusItem` (variable length), separate from the app's menu icon, sh
 ```
 
 - Default **on**, with three fields: `power.systemLoad` (shown as `battery.power` with a bolt while charging), `thermal.soc.max`, `battery.percent`. With undocumented sensors off the defaults become `battery.percent`, `cpu.load.total`, `memory.pressure`.
-- Settings > Island & Menu Bar: an ordered list of fields picked from the catalogue (any numeric metric), each with a format: glyph, short label or bare; "Compact" (no spaces between value and unit, default on); colour by state (default on: the field turns amber or red at caution or warning, otherwise it uses the menu bar's own text colour so it follows light and dark menu bars).
+- Settings > Island & Menu Bar: an ordered list of fields picked from the catalog (any numeric metric), each with a format: glyph, short label or bare; "Compact" (no spaces between value and unit, default on); color by state (default on: the field turns amber or red at caution or warning, otherwise it uses the menu bar's own text color so it follows light and dark menu bars).
 - Rendering: one `NSAttributedString` on the status button, SF Mono 11 pt medium with tabular digits; each field is padded to its descriptor's fixed width so the item never changes width as values change (width changes make every item to its left jump).
 - Updates: `ambient` tier (5 s on AC, 10 s on battery), or the metric's event where it has one. The string is rebuilt only when a formatted field actually changes.
 - Clicking it opens a menu: the same fields in full ("System load 7.05 W"), a mini table of the other pinned metrics, "Open Telemetry (⌃⌥D)", "Choose fields…".
@@ -1547,7 +1547,7 @@ The ladder runs upward again when space returns (checked on the same events), re
 3. With the menu bar crowded (launch enough menu bar apps or pick four wide fields), the ladder runs: fields drop, then the glyph, then the Island wing and the notice; freeing space restores the fields.
 4. With the readout on and every panel closed, the hub runs no tier faster than `ambient`.
 5. Switching the readout off removes the status item and its subscriptions.
-6. The text is legible on a light and a dark menu bar (wallpaper-tinted bar included), and state colours appear only at caution and warning.
+6. The text is legible on a light and a dark menu bar (wallpaper-tinted bar included), and state colors appear only at caution and warning.
 
 ## 9. Trackpad scale (`QalmScale`, ⌃⌥S)
 
@@ -1591,7 +1591,7 @@ One flow only: **a fingertip rests on the empty pad, the item is set down beside
 - 3 minutes without contact pauses the stream ("Paused to save power. Click to resume."); a click, Tare or Calibrate… resumes it.
 - The panel redraws at most 30 times a second. Frames are reduced to one reading each, never stored, never leave the process.
 - One one-shot timer covers frame loss (0.3 s), the no-touch hint (10 s) and the idle pause; a pending timer that fires early re-arms itself instead of being rebuilt per frame.
-- The panel (360 × 420 pt, borderless) opens centred under the pointer, so stray clicks from a resting finger land in it.
+- The panel (360 × 420 pt, borderless) opens centerd under the pointer, so stray clicks from a resting finger land in it.
 
 ### 9.5 Calibration (optional, per Mac: piecewise-linear through the origin)
 
@@ -1628,15 +1628,15 @@ Footer: "Roughly ±5 g, best between 20 and 300 g. Less accurate near the edges.
 
 ## 10. Feature additions by branch
 
-Each feature below has its own switch, is a command-bar command (and, where it fits, an Island quick action), and exposes its capability as a verb (3.7). None has a default shortcut, so the shortcut set stays at thirteen keys; all can be bound. Every action is user-initiated and changes no stored system setting. The branch, target, owner and release of each are fixed by the feature taxonomy (0B): 10.1 and 10.18 are Plan & time (`QalmTime`); 10.2, 10.3, 10.10, 10.11 and 10.19 are Control; 10.4, 10.5 and 10.15 are Create & capture (`QalmCapture`); 10.6, 10.7, 10.9 and 10.12 are Observe (`QalmTelemetry`); 10.8 is AI: Assist; 10.13, 10.14, 10.16 and 10.17 are Launch & find.
+Each feature below has its own switch, is a command-bar command (and, where it fits, an Island quick action), and exposes its capability as a verb (3.7). None has a default shortcut, so the shortcut set stays at thirteen keys; all can be bound. Every action is user-initiated and changes no stored system setting. The branch, target, owner and release of each are fixed by the feature taxonomy (0B): 10.1 and 10.18 are Plan & Time (`QalmTime`); 10.2, 10.3, 10.10, 10.11 and 10.19 are Control; 10.4, 10.5 and 10.15 are Create & capture (`QalmCapture`); 10.6, 10.7, 10.9 and 10.12 are Observe (`QalmTelemetry`); 10.8 is AI: Assist; 10.13, 10.14, 10.16 and 10.17 are Launch & find.
 
 | # | Extra | Why it earns a place | How | Guard rails |
 |---|---|---|---|---|
 | 10.1 | **Timer and stopwatch** | The most-used small tool there is, and the Island is the right place for a countdown | `timer 5m tea`, `timer 25:00`, `timer 1h30m`, `stopwatch`, `timers`. Up to five; end dates persist in `settings.json` and are restored on relaunch and after wake. One one-shot `Timer` to the nearest end. Finish: urgent Island activity, a system sound, and a user notification when the Island is hidden | No repeating timer; the countdown text is `Text(timerInterval:)` |
 | 10.2 | **Keep awake** | Downloads, presentations, long builds. Amphetamine is installed on this Mac for exactly this | `awake 1h`, `awake until 17:00`, `awake` (until switched off), with "display too" as a variant. `IOPMAssertionCreateWithName` with `PreventUserIdleSystemSleep` or `PreventUserIdleDisplaySleep` | An assertion, not a setting: released on toggle, on expiry, on quit and by the kernel if the app dies. Auto-released on battery at 15%. Closing the lid still sleeps. An `AWAKE` lamp and Island badge show while held |
-| 10.3 | **Audio control** | Switching output and muting the mic are daily, and both are two levels deep in macOS | `output` lists output devices (Return selects, via `kAudioHardwarePropertyDefaultOutputDevice`); `input` likewise; `mute mic` toggles `kAudioDevicePropertyMute` on the default input (falls back to gain 0 with the old gain remembered) | Same effect as Control Centre's own controls. While muted by qalm an Island badge and a `MIC MUTED` lamp stay lit; quitting offers to unmute. The only place `AudioObjectSetPropertyData` is allowed |
+| 10.3 | **Audio control** | Switching output and muting the mic are daily, and both are two levels deep in macOS | `output` lists output devices (Return selects, via `kAudioHardwarePropertyDefaultOutputDevice`); `input` likewise; `mute mic` toggles `kAudioDevicePropertyMute` on the default input (falls back to gain 0 with the old gain remembered) | Same effect as Control Center's own controls. While muted by qalm an Island badge and a `MIC MUTED` lamp stay lit; quitting offers to unmute. The only place `AudioObjectSetPropertyData` is allowed |
 | 10.4 | **Text from screen (OCR)** | Copying text out of images, videos, PDFs and screen shares | `ocr`: capture the display under the pointer with `SCScreenshotManager`, show the frozen frame in the app's own full-screen borderless window, the user drags a rectangle (events in our own window; no global monitor), Esc cancels; `VNRecognizeTextRequest` (accurate, automatic language) on the crop; the text goes to the pasteboard | Needs Screen Recording (already an optional v1 permission). The image is never stored or sent. Result activity: `OCR 214 ch` |
-| 10.5 | **Colour picker** | Constant need for anyone touching design or CSS | `color`: `NSColorSampler` (the system loupe; public, no permission). Copies `#RRGGBB`; ⌘K offers `rgb()`, HSL, SwiftUI `Color(…)` and Display P3. Last 12 colours kept as swatches | - |
+| 10.5 | **Color picker** | Constant need for anyone touching design or CSS | `color`: `NSColorSampler` (the system loupe; public, no permission). Copies `#RRGGBB`; ⌘K offers `rgb()`, HSL, SwiftUI `Color(…)` and Display P3. Last 12 colors kept as swatches | - |
 | 10.6 | **Network quality test** | "Is it my Wi-Fi or the site?" answered in 15 s with real numbers | `net test`: `/usr/bin/networkQuality -c`, parsed JSON: download, upload, responsiveness (RPM), base RTT. Live progress on the Island; result card on the `COM` page with history of the last 10 runs | On demand only. Warns about data use and asks first when the path is expensive or constrained (hotspot, Low Data Mode). Cancel kills the process |
 | 10.7 | **Charge advisor** | Battery longevity without a helper that writes SMC keys | Read-only card on `ELEC`: health, cycles, cell imbalance, time spent at 100% on the adapter since launch, and plain advice. Optional "Tell me at 80%" (off by default): an Island activity when a charging battery crosses the chosen level. A button opens System Settings > Battery | Advises; never limits charging. No SMC write exists in the code |
 | 10.8 | **Ask Claude about this Mac** | Turns the telemetry into answers: "why is it warm?", "what's draining the battery?" | A new Claude tool `read_telemetry(categories)` in `QalmClaude`, policy `.auto`, backed by `sensors.snapshot`. Returns the same JSON as export | Never includes `isIdentifying` metrics. Runs only inside a conversation the user started. Listed in "What leaves the Mac" |
@@ -1663,14 +1663,14 @@ Acceptance:
 
 - `dim 60`, `dim down`, `dim up`, `dim off`; a slider in the Island tray while it is on. Per display.
 - How: a public gamma table, `CGSetDisplayTransferByFormula(display, 0, f, 1, 0, f, 1, 0, f, 1)` with `f` from 1.0 down to a floor of 0.15, so the screen can never go black. Reapplied after `didChangeScreenParameters` and wake, which reset gamma.
-- Undone by `CGDisplayRestoreColorSyncSettings()` on `dim off`, when the feature is switched off, and on quit. If the process dies, the window server drops the app's gamma table by itself (documented Quartz behaviour; checked again on macOS 26 in section 14).
+- Undone by `CGDisplayRestoreColorSyncSettings()` on `dim off`, when the feature is switched off, and on quit. If the process dies, the window server drops the app's gamma table by itself (documented Quartz behavior; checked again on macOS 26 in section 14).
 - A `DIM` lamp and an Island badge stay lit while it is on, so a dark screen is never a mystery.
 - What it is for: going below the minimum backlight at night, and dimming external displays that have no DDC. It scales pixel values, so it lowers contrast and saves no power; the panel says so.
 - Not offered: XDR or HDR "brightness upscaling". This panel has no XDR mode (EDR headroom 1.0, potential 2.0 for HDR content only).
 
 ### 10.12 Display info panel (Observe, v2)
 
-The `DSP` page's inspector for a display: panel identity (vendor, model, panel ID), physical size and pixel density, the current mode and every available mode (`CGDisplayCopyAllDisplayModes`, read-only list with HiDPI marked), refresh rate, colour profile, nits now, the nits caps, EDR headroom, notch geometry. For external displays: name, connection, modes and, when readable, the decoded EDID (manufacturer, year, native resolution, colour primaries). EDID could not be probed (no external display was connected), so that block is U and hidden until verified.
+The `DSP` page's inspector for a display: panel identity (vendor, model, panel ID), physical size and pixel density, the current mode and every available mode (`CGDisplayCopyAllDisplayModes`, read-only list with HiDPI marked), refresh rate, color profile, nits now, the nits caps, EDR headroom, notch geometry. For external displays: name, connection, modes and, when readable, the decoded EDID (manufacturer, year, native resolution, color primaries). EDID could not be probed (no external display was connected), so that block is U and hidden until verified.
 
 ### 10.13 Script commands (Launch & find, v2)
 
@@ -1700,13 +1700,13 @@ The user's own shell scripts, run from the command bar.
 
 The last 50 calculator and unit results (expression, result, time) in `settings.json`. `=` with nothing after it lists them; Return copies a result; ⌘Return puts the expression back in the bar. `ans` in an expression is the last result.
 
-### 10.18 My Schedule (Plan & time, v2)
+### 10.18 My Schedule (Plan & Time, v2)
 
-`schedule` or `today`: the next 10 events from today and tomorrow (EventKit, read-only; the Calendar permission is asked for the first time the command is used). Rows show time, title, calendar colour and location. Return opens the event's meeting link if its URL, location or notes contain one for a known service; otherwise it opens Calendar at that day. The same module feeds the Island's `calendar.next` activity. It never creates or edits events (Autopilot's calendar tool is separate and has its own rules).
+`schedule` or `today`: the next 10 events from today and tomorrow (EventKit, read-only; the Calendar permission is asked for the first time the command is used). Rows show time, title, calendar color and location. Return opens the event's meeting link if its URL, location or notes contain one for a known service; otherwise it opens Calendar at that day. The same module feeds the Island's `calendar.next` activity. It never creates or edits events (Autopilot's calendar tool is separate and has its own rules).
 
 Pomodoro is `pomodoro`: a preset chain of timers (25 min focus, 5 min break, a 15 min break after four; lengths in Settings) shown on the Island as `Focus 18:22`, `Short break 04:10` or `Long break 12:00` (sentence case).
 
-**Plan & time panel.** One floating panel (760 × 540, resizable, minimum 680 × 500; it does not close when it loses key) with four tabs, Timers, Stopwatch, Focus and Schedule (⌘1…⌘4; the last tab is remembered). It opens from the menu bar item "Plan & Time", the command-bar keywords `clock` and `plan`, the secondary action "Open in Plan & time" on the `timer`, `timers`, `stopwatch`, `pomodoro` and `schedule` rows, and the hotkey `time.panel`, which has **no default binding** (the defaults stay at thirteen keys). Timers: a 280 pt countdown dial (a dial setter while no timer exists), an entry row parsed like `timer`, preset and recent lengths, the running and finished timers. Stopwatch: an analog face with a lap hand, a system-driven readout, laps with Fastest and Slowest marks and Copy laps. Focus: the cycle and phase rings and the focus stats (today, sessions, streak, last 7 days, 30-day completion). Schedule: read only; the Up next card, a day strip and the agenda, with the calendar store observed only while that tab is on screen. Hands and arcs are Core Animation layers run by the render server; every animation is removed while the panel is closed, covered or the screen is locked, and nothing runs while it is closed. While the panel is on screen the Island treats the timer kind as having a surface (`setSurface("time.panel", of: .timer, visible: true)`), so only urgent finished timers echo there.
+**Plan & Time panel.** One floating panel (760 × 540, resizable, minimum 680 × 500; it does not close when it loses key) with four tabs, Timers, Stopwatch, Focus and Schedule (⌘1…⌘4; the last tab is remembered). It opens from the menu bar item "Plan & Time", the command-bar keywords `clock` and `plan`, the secondary action "Open in Plan & Time" on the `timer`, `timers`, `stopwatch`, `pomodoro` and `schedule` rows, and the hotkey `time.panel`, which has **no default binding** (the defaults stay at thirteen keys). Timers: a 280 pt countdown dial (a dial setter while no timer exists), an entry row parsed like `timer`, preset and recent lengths, the running and finished timers. Stopwatch: an analog face with a lap hand, a system-driven readout, laps with Fastest and Slowest marks and Copy laps. Focus: the cycle and phase rings and the focus stats (today, sessions, streak, last 7 days, 30-day completion). Schedule: read only; the Up next card, a day strip and the agenda, with the calendar store observed only while that tab is on screen. Hands and arcs are Core Animation layers run by the render server; every animation is removed while the panel is closed, covered or the screen is locked, and nothing runs while it is closed. While the panel is on screen the Island treats the timer kind as having a surface (`setSurface("time.panel", of: .timer, visible: true)`), so only urgent finished timers echo there.
 
 New settings keys: `time.panel.tab` (`String`, last tab, default `timers`), `time.focusLedger` (focus time per day, last 90 days: `{days: [{day "yyyy-MM-dd", focusSeconds, completed, interrupted}]}`), `time.recentDurations` (`[Double]`, the last six custom timer lengths in seconds). `time.timers` gains an optional `stopwatch.laps` (`[Double]`, cumulative seconds, at most 99); books stored without it still load.
 
@@ -1745,11 +1745,11 @@ Acceptance for 10.11 to 10.19:
 
 A background agent for everyday chores. The user types an instruction ("move the screenshots on my Desktop into folders by month"); Autopilot plans it, carries it out without taking the screen or the keyboard, shows its progress on the Island, and stops to ask before anything that cannot be undone. It is **instruction-initiated**: nothing starts unless the user typed the task (or an Automation the user trusted runs a saved task, 10B.3).
 
-Scope for v2: local, daily tasks in the catalogue in 10A.6 and tasks shaped like them. **Excluded in v2, refused with a plain explanation:** purchases, ride or food ordering, payments and anything involving money; sending email or messages (Autopilot prepares drafts); submitting web forms; creating accounts or signing in; accepting terms; installing software; anything in System Settings; anything needing a password, payment details or a verification code.
+Scope for v2: local, daily tasks in the catalog in 10A.6 and tasks shaped like them. **Excluded in v2, refused with a plain explanation:** purchases, ride or food ordering, payments and anything involving money; sending email or messages (Autopilot prepares drafts); submitting web forms; creating accounts or signing in; accepting terms; installing software; anything in System Settings; anything needing a password, payment details or a verification code.
 
 ### 10A.2 Interaction
 
-- **Starting a task.** In the command bar, a query that reads as an instruction (three or more words beginning with an imperative verb from a fixed list: add, move, rename, draft, open, find, summarise, compress, play, make, create, set, copy, organise, remind…) gets a row "Run with Autopilot: <query>" (score 0.55, above the "Ask Claude" fallback, below real matches). The prefix `do ` forces it. ⌘Return on the "Ask Claude" row does the same, and the chat panel has "Hand to Autopilot".
+- **Starting a task.** In the command bar, a query that reads as an instruction (three or more words beginning with an imperative verb from a fixed list: add, move, rename, draft, open, find, summarize, compress, play, make, create, set, copy, organize, remind…) gets a row "Run with Autopilot: <query>" (score 0.55, above the "Ask Claude" fallback, below real matches). The prefix `do ` forces it. ⌘Return on the "Ask Claude" row does the same, and the chat panel has "Hand to Autopilot".
 - **Plan card.** Before anything runs, a HUD card shows the plan the model proposed: numbered steps, the apps and folders it will touch, the tier of each step (`API`, `AX`, `VISION`), and which steps will ask for confirmation. Return starts it; Esc discards it; the text is editable ("…but only PNGs"). Approving the plan fixes the task's **scope** (apps, folders, effect classes); see 10A.5. Setting "Skip the plan card for tasks that only use direct APIs and need no confirmation" (default off).
 - **While it runs.** The user keeps working. The Island shows `autopilot.running`: the Autopilot glyph, `3/7`; the tray shows the task, the current step in words, the current app's icon, the tier chip, elapsed time, cost so far, **Pause** and **Stop**. When Autopilot needs the user it posts `autopilot.needsYou` (urgent): a confirmation, a question, or a hand-over. When it ends it posts a result card for 8 s: what was done, links to the results, **Undo** where an undo journal exists, **Open log**.
 - **Task panel (⌃⌥P).** A HUD panel listing Running, Queued (up to 5) and Finished (last 50) tasks. Selecting one shows its step log: for every step the intent, tool, tier, arguments in plain words, result, duration, tokens and cost, and a thumbnail of each screenshot taken; plus every confirmation with what was shown and what the user answered. `⌘.` stops the running task; Space pauses; ⌘E exports the log.
@@ -1765,7 +1765,7 @@ The engine offers the model tools from the lowest tier that can do the job, and 
 |---|---|---|---|
 | 1 Direct APIs | EventKit (calendar, reminders), `FileManager`, Spotlight (`FileSearching`), PDFKit and `NSAttributedString` readers, `NSWorkspace` (open apps, documents, URLs without activating), `/usr/bin/shortcuts`, `/usr/bin/ditto`, Apple events to Mail, Notes, Finder, Safari, Music and Spotify, URL schemes, and feature verbs (3.7) | none: nothing on screen changes except the result | yes |
 | 2 Accessibility | The target app's AX tree, read and acted on while the app stays in the background: `AXPress`, set `AXValue`, `AXShowMenu`, menu items by path. No pointer movement, no key events, no `activate` | none. If the target app is the one the user is typing in, the step waits (10A.4) | yes |
-| 3 Vision | Screenshots of the target **window only** (`SCScreenshotManager` with a window filter; works for covered and background windows, not minimised ones), sent to the model when the AX tree is poor. Acting still goes through tier 2: the model names a point, the engine resolves it to the AX element at that point (`AXUIElementCopyElementAtPosition`) and presses that | none. Needs Screen Recording | yes |
+| 3 Vision | Screenshots of the target **window only** (`SCScreenshotManager` with a window filter; works for covered and background windows, not minimized ones), sent to the model when the AX tree is poor. Acting still goes through tier 2: the model names a point, the engine resolves it to the AX element at that point (`AXUIElementCopyElementAtPosition`) and presses that | none. Needs Screen Recording | yes |
 | 4 Foreground takeover | The Anthropic computer-use tool driving the real pointer and keyboard | takes the screen, with permission each time | **later** (10A.8) |
 
 Tier 1 tools (`QalmAutopilotTools`). Every tool has a strict JSON schema and a fixed effect class (10A.5); the model has no say in the class.
@@ -1849,7 +1849,7 @@ Apps are launched with `activates = false`. If an app activates itself anyway, t
 
 **Coexistence.** Tiers 1 to 3 create no event tap, post no synthetic input and never take focus. v1 rule C2 is amended for it (section 1).
 
-### 10A.6 Task catalogue: the v2 acceptance scenarios
+### 10A.6 Task catalog: the v2 acceptance scenarios
 
 Each must pass on the target Mac, start to finish, with the user typing in another app throughout. "Stretch" rows are the first to be cut.
 
@@ -1861,7 +1861,7 @@ Each must pass on the target Mac, start to finish, with the user typing in anoth
 | 4 | "Draft a reply to the last email from my professor saying I'll submit by Monday" | Tier 1: `mail_find`, `mail_create_reply_draft` | who "my professor" is, once (remembered as a named place) | a reply draft is open in Mail; nothing was sent |
 | 5 | "Open my standup setup: the editor on project X, Terminal, and the team doc" | Tier 1: `documents_open`, `apps_open`, `urls_open` | unknown names, once | the three are open; the user's app is still frontmost |
 | 6 | "Find last month's invoice PDF and attach it to a new email to <contact>" | Tier 1: `files_search`, `contacts_find`, `mail_create_draft` | which file if several match; the address if Contacts is not allowed | a draft with the attachment and recipient is open; not sent |
-| 7 | "Summarise my open Safari tabs into a note" | Tier 1: `safari_tabs`, `safari_tab_text` (untrusted), `notes_create` | nothing, unless the scanner fires | a note with one section per tab exists |
+| 7 | "Summarize my open Safari tabs into a note" | Tier 1: `safari_tabs`, `safari_tab_text` (untrusted), `notes_create` | nothing, unless the scanner fires | a note with one section per tab exists |
 | 8 | "Compress this folder and put the zip on my Desktop" | Tier 1: `finder_selection`, `files_zip` | nothing | the zip is on the Desktop and opens |
 | 9 | "Play my focus playlist and set the volume to 30%" | Tier 1: `music_play_playlist`, `verb_run(control.setVolume)` | the playlist, once | it is playing at 30% |
 | 10 | "Make a reminder list from the action items in this document" | Tier 1: `frontmost_document`, `files_read_text`, `reminders_create_list`, `reminders_create` | nothing | a list with one reminder per action item exists; Undo removes it |
@@ -1940,7 +1940,7 @@ An action is a verb ID and parameters from the Core registry (3.7). The engine c
 | Keep awake on, off, for a duration | `control.keepAwake` | Control | benign |
 | Pause media | `control.pauseMedia` (Music or Spotify, the Apple-event route; ships only if open point 4 passes) | Control | benign |
 | Show an Island alert; post a notification | `ambient.alert`, `ambient.notify` | Ambient | benign |
-| Start a timer | `time.startTimer` | Plan & time | benign |
+| Start a timer | `time.startTimer` | Plan & Time | benign |
 | Clear clipboard history (unpinned) | `clipboard.clearHistory` | Create & capture | destructive |
 | Ask Claude with a templated prompt; output to the Island or a notification | `claude.ask` | AI: Assist | outward (sends the prompt). **Any tool call Claude makes inside an automation asks for confirmation, including tools that run without asking in chat.** No silent tool use |
 | Run a saved Autopilot task | `autopilot.runSaved` | AI: Autopilot | outward. Always needs the rule's trust confirmation, and inside the run every Autopilot confirmation in 10A.5 still applies |
@@ -2050,7 +2050,7 @@ Info.plist additions in `scripts/build-app.sh`: `NSCalendarsFullAccessUsageDescr
 |---|---|
 | `qalm.app` | The app, bundle ID `dev.qalm.qalm` |
 | Keychain (login), service `dev.qalm.qalm`, account `anthropic-api-key` | The API key |
-| `~/Library/Application Support/qalm/` | `settings.json` (now also bindings backup, calibration, timers, colour swatches, readout fields), `live-queries.json`, `Clipboard/`, `sensors-quarantine.json`, `snippets.json`, `window-layouts.json`, `automations.json`, `automation-log.json`, `Scripts/`, `Autopilot/tasks/` (logs and screenshots, 30 days or 200 MB) |
+| `~/Library/Application Support/qalm/` | `settings.json` (now also bindings backup, calibration, timers, color swatches, readout fields), `live-queries.json`, `Clipboard/`, `sensors-quarantine.json`, `snippets.json`, `window-layouts.json`, `automations.json`, `automation-log.json`, `Scripts/`, `Autopilot/tasks/` (logs and screenshots, 30 days or 200 MB) |
 
 Nothing else is written by qalm itself: telemetry history is memory-only, exports go only where the user saves them. Autopilot tasks and Automation actions change the files and app data the user asked them to, and every such change is in their logs.
 
@@ -2117,17 +2117,17 @@ Manual:
 - [ ] **N2. Input source.** Add a second input source: ⌃⌥Space switches sources at once and the notice appears; choose ⌃⌥⌘Space; remove the source; reset. Then remove the extra source so the Mac is as before.
 - [ ] **N3. Menu bar is never blocked.** With the Island idle, live, peeking and expanded: click every app menu title in Finder, Safari and an app with many menus (Excel), and every status item, including those nearest the notch. Each opens on the first click. Repeat with the menu bar set to hide automatically.
 - [ ] **N4. Focus is never taken.** While typing in TextEdit, trigger a volume change, a snap, a clipboard capture, a timer finishing and a hover-expand: no character is lost and TextEdit stays key.
-- [ ] **N5. macOS's own indicators still work.** Volume and brightness keys show the system indicators; the orange and green privacy dots appear; Control Centre's Now Playing works; AirPods connect banners appear.
+- [ ] **N5. macOS's own indicators still work.** Volume and brightness keys show the system indicators; the orange and green privacy dots appear; Control Center's Now Playing works; AirPods connect banners appear.
 - [ ] **N6. Full screen.** In a native full-screen Safari window, a full-screen video and Roblox: no Island or pill is visible; moving the pointer to the top shows the menu bar as usual.
 - [ ] **N7. Displays.** Connect and disconnect an external display, change the built-in resolution, close the lid with the external connected: the Island or pill is right each time; no orphan window.
 - [ ] **N8. Trackpad untouched.** Before, during and after a scale session: tap to click, force click (Look Up), three-finger drag or swipe, and haptics behave as before; with the scale closed no force data is being read (Diagnostics).
-- [ ] **N9. Accessibility.** Reduce Motion, Increase Contrast, Reduce Transparency and Differentiate Without Colour each change the HUD as section 5 says; VoiceOver can read the dashboard and the Island's tray.
+- [ ] **N9. Accessibility.** Reduce Motion, Increase Contrast, Reduce Transparency and Differentiate Without Color each change the HUD as section 5 says; VoiceOver can read the dashboard and the Island's tray.
 - [ ] **N10. Screen sharing.** In a Zoom share, the Island and dashboard appear as normal windows (or not at all with "hide while sharing"), and sharing is not disturbed.
 - [ ] **N11. One hour.** After an hour of normal use with the dashboard opened and closed several times: budgets hold on AC and on battery; the case is no warmer than without qalm (SoC maximum within 2 °C of a control run).
 - [ ] **N12. Sleep.** Lid closed for 10 minutes: no wake attributed to qalm in `pmset -g log`; on wake the Island returns and timers are correct.
 - [ ] **N14. Autopilot in the background.** Run scenarios 2, 4 and 7 while typing continuously in TextEdit: no character is lost, TextEdit stays frontmost, no window is raised or moved, and the draft in scenario 4 is not sent. Press ⌃⌥P then `⌘.` mid-task: it stops at once.
 - [ ] **N15. Autopilot refuses.** Ask it to "buy more iCloud storage", "send that email now" and "sign in to my bank": each is declined or handed over with a plain reason, and nothing is submitted.
-- [ ] **N16. Automations in daily use.** Enable templates 1, 3 and 7 for a day: each fires on its event, once; the pause switch in the menu stops them; the log explains every run; macOS's own behaviour on plug, AirPods connect and idle is unchanged.
+- [ ] **N16. Automations in daily use.** Enable templates 1, 3 and 7 for a day: each fires on its event, once; the pause switch in the menu stops them; the log explains every run; macOS's own behavior on plug, AirPods connect and idle is unchanged.
 - [ ] **N13. Rename.** On a Mac with MACE data: section 11.4 steps happen in order, the key and history survive, and the old folder is gone.
 
 ## 15. Work split and schedule
@@ -2138,9 +2138,9 @@ The scope grew from the original four to six engineers: nine people now, because
 |---|---|---|---|
 | Lead | `QalmCore`, `qalm` (shell), `scripts/` | Foundation; 10 Setup | Sensor, activity, verb and Autopilot contracts with fakes (`FakeSensorHub`, scripted model); HUD kit and shared instruments; `FloatingPanel` chrome; hotkey claiming, pass-through, input-source watcher, migration; the Anthropic client move; notices; isolation script; rename and data move; cheat sheet; onboarding; Settings shell; integration |
 | A | `QalmSensors` | Data (all of 0A) | Hub, scheduler (including `passive`), history, quarantine; every probe; the workspace, session, clock and calendar leaves; force stream; Sensors pane; `TaxonomyTests` |
-| B | `QalmIsland`, `QalmTime` | 9 Ambient; 5 Plan & time | Island windows, arbiter, tray, system activity sources, pill, occupancy; menu bar readout and ladder; alerts verb; timers, stopwatch, Pomodoro, My Schedule |
+| B | `QalmIsland`, `QalmTime` | 9 Ambient; 5 Plan & Time | Island windows, arbiter, tray, system activity sources, pill, occupancy; menu bar readout and ladder; alerts verb; timers, stopwatch, Pomodoro, My Schedule |
 | C | `QalmTelemetry` | 1 Observe | Dashboard pages and inspector; attitude, annunciator and compass components; export; display info panel; charge advisor; network test; spec card |
-| D | `QalmScale`, `QalmCapture`, `QalmClipboard`, `QalmClaude` | 4 Create & capture; 6 AI: Assist | Scale; text from screen; colour picker; snippets; clipboard restyle and verb; `claude.invoke`; `read_telemetry`; `claude.ask` verb; chat and popover restyle |
+| D | `QalmScale`, `QalmCapture`, `QalmClipboard`, `QalmClaude` | 4 Create & capture; 6 AI: Assist | Scale; text from screen; color picker; snippets; clipboard restyle and verb; `claude.invoke`; `read_telemetry`; `claude.ask` verb; chat and popover restyle |
 | E | `QalmLauncher`, `QalmWindows`, `QalmControl` | 3 Launch & find; 2 Control | Script commands, quicklinks, emoji, calculator history, command bar restyle; snapping changes, window commands, layouts, switcher restyle; keep-awake, audio control, dimming, system commands move; their verbs |
 | F | `QalmAutopilot` | 7.1 Autopilot engine | Loop and states, planner, verification, budgets, policy and effect classes, AX classifier, scope lock, taint and injection scanner, AX and capture drivers, undo journal, audit log |
 | G | `QalmAutopilotTools`, `QalmAutopilotUI` | 7.2 Autopilot tools and task UI | Tier 1 tools (calendar, reminders, files, Mail, Notes, Safari, Music, Finder, contacts, verbs); named places; command bar entry and plan card; task panel; confirmation, question and hand-over UI; Island posts; Autopilot settings |
@@ -2152,7 +2152,7 @@ No file has two owners. A verb is written by the owner of its feature, never by 
 |---|---|---|---|---|---|---|---|---|---|
 | 1 | Contracts, fakes, HUD tokens, client move | Hub and scheduler on fakes; public probes | Geometry and hit tests; windows on the notch; status-item check on macOS 26 | Dashboard shell on the fake hub | **Force spike with a kitchen scale**; signal processing | Hotkey defaults; snapping changes | Engine states and loop against a scripted model | Calendar, reminders and file tools with tests | Rule model, JSON, edge logic on the fake hub |
 | 2 | Basic HUD components; hotkey claiming, pass-through; verb registry | Battery, display, thermal probes; quarantine | Arbiter; collapsed and peek; timers | Overview page; drill-down | Scale panel; `claude.invoke` | Window commands and layouts; keep-awake; audio control | Policy table, effect classes, scope lock; AX driver | Mail, Notes, Safari, Music, Finder tools; named places | Conditions, limits, loop guard, pause |
-| 3 | Tape, engine gauge, core bars; migration | IOReport, GPU, storage, SMART | Tray; power, audio, privacy sources; Pomodoro | `ELEC`, `TEMP`, `ENG`, `MEM`; attitude, annunciator | Calibration; colour picker; snippets | Script commands; dimming | AX classifier; verification; budgets; Stop path | Command bar entry, plan card, Island posts | Trust, run log; actions through verbs |
+| 3 | Tape, engine gauge, core bars; migration | IOReport, GPU, storage, SMART | Tray; power, audio, privacy sources; Pomodoro | `ELEC`, `TEMP`, `ENG`, `MEM`; attitude, annunciator | Calibration; color picker; snippets | Script commands; dimming | AX classifier; verification; budgets; Stop path | Command bar entry, plan card, Island posts | Trust, run log; actions through verbs |
 | 4 | Input-source watcher; notices; panel chrome | Peripherals, input, system, security, workspace and calendar leaves; force stream | Feature activities; occupancy; My Schedule | `STOR`, `COM`, `PERI`, `DSP`, `AUD`, `INPT`, `SYS`, `SEC` | Text from screen; `read_telemetry`; clipboard restyle | Quicklinks, emoji, calculator history; system commands move | Taint, injection scanner, credential filter; capture driver | Task panel, confirmations, hand-over | Editor, Test run |
 | 5 | Shell: onboarding, Settings, cheat sheet, rename | Back-off, budgets, `passive`; unverified leaves decided | Pill, displays, full screen; readout and ladder | Export; advisor; network test; spec card; display info | Chat and popover restyle; `claude.ask` verb | Restyle bar and switcher; verbs | Undo journal, audit log; scenarios 1 to 5 | Scenarios 6 to 10; Autopilot settings | Templates; import and export |
 | 6 | Integration | Acceptance 4.6; `TaxonomyTests` | Acceptance 6.6, 8.3 | Acceptance 7.7 | Acceptance 9.7, 10 | Acceptance 2.9, 10 | Acceptance 10A.7 (3, 4, 5, 6, 9, 10) | Acceptance 10A.7 (1, 7, 8, 11, 12) | Acceptance 10B.8 |
@@ -2175,13 +2175,13 @@ Unverified rows from 4.5 and elsewhere. Each has an owner and a default if it fa
 | 7 | `IOBluetooth` with the plist key and permission: device list, connect notifications, `openConnection()` for AirPods | A and D, day 2 | Bluetooth stays on `system_profiler` + CoreAudio; quick-connect is cut |
 | 8 | HID accessory battery (`BatteryPercent`) with a Magic accessory connected | A | Row absent |
 | 9 | Firewall, XProtect version, secure boot reads without root; `power.assertions`; `cpu.top` cost | A | Row absent |
-| 10 | Charge-limit and optimised-charging state when a limit is set | A | The advisor omits that line |
+| 10 | Charge-limit and optimized-charging state when a limit is set | A | The advisor omits that line |
 | 11 | The meaning of `BLNitsCap` (420 against a 500-nit rating) | A | Shown only in the drill-down as "cap (meaning inferred)" |
 | 12 | The slider-to-nits fallback curve beyond the one checked point | A | Fallback values stay labelled `ESTIMATED` |
 | 13 | App column of the conflict table (2.2) in the installed apps, and the hotkeys of Claude, ChatGPT and Wispr Flow | E, N1 | Add a pass-through default or change the one clashing key, recorded in 2.2 |
 | 14 | Whether ⌃⌥V's default Excel pass-through is the right call for this user, who has Excel installed | product | Alternative: no pass-through, since Excel's primary Paste Special key (⌃⌘V) is unaffected |
 | 16 | "Set brightness" as an Automation action: only software dimming is offered, because the real backlight can be set only through a private write | product | Stays dimming-only; a real-brightness verb would need an explicit exception to C11 |
-| 17 | AX actions on background windows work for the catalogue's stretch scenarios (Preview export) and Mail drafts stay open without activating Mail | F and G, day 2 | The stretch scenarios are cut; draft tools use "save and do not open" |
+| 17 | AX actions on background windows work for the catalog's stretch scenarios (Preview export) and Mail drafts stay open without activating Mail | F and G, day 2 | The stretch scenarios are cut; draft tools use "save and do not open" |
 | 18 | Window-filtered screenshots of covered and other-Space windows on macOS 26; self-activating apps on background launch | F | Tier 3 is limited to windows on the current Space; the engine restores the user's app once |
 | 19 | Gamma-table dimming: restored by the window server on process death on macOS 26; interaction with Night Shift and True Tone | E | Dimming ships only with a verified restore; otherwise cut |
 | 20 | Calendar, Reminders, Contacts and Files-and-Folders prompts appear for a hand-built, ad-hoc signed bundle with the plist strings | Lead, day 1 | A self-signed identity becomes required for development builds |
@@ -2212,16 +2212,16 @@ The section 3 contracts are frozen as merged in `feat/v2-core-foundation`. Where
 | `AutopilotToolCallContext` (3.8) | New `originApp: AutopilotTaskOrigin?`, initializer parameter with default `nil` | `frontmost_document` reads the task's origin from the call; the `dev.qalm.autopilot.taskOrigin` notification is gone |
 | `SensorHubProviding` (3.3) | New requirements, each with a default in a protocol extension (`Sensors/SensorHubRequests.swift`): `historyCapacity(_:) -> Int` (default from the descriptor: 0, 720 or 2,400), `history(_:element:)` (default reads `"<id>[<n>]"`), `onDemandRead(_:) -> OnDemandRead?` (default nil), `refresh(_:) async -> [MetricReading]` (default: one snapshot of the metrics' categories, narrowed), `reveal(_:) async -> MetricReading?` (default nil) and `record(_:)` (default no-op). `OnDemandRead` is `.load`, `.reveal` or `.recorded`; `MetricHistory` holds the slot counts, the 10-minute window and `elementID(_:_:)` | 4.5's "on demand" leaves had no way in: `system.powerLog` (`pmset -g log`, 5 to 12 s) loads only on the user's click; `system.serial` is read only by "Reveal" and the hub keeps nothing of it; the network test hands `network.quality` to the hub. The inspector showed a hard-coded 720 for every buffer |
 | `TrackpadForceProviding` (3.3) | New `deviceFamilyID: Int?` and `surface: TrackpadSurface?`, nil by default in a protocol extension. `TrackpadSurface` (`isBuiltIn`, width and height in mm, `label`) | 9.5 stores `deviceFamilyID` and the surface with a calibration |
-| `ForceFrame` (3.3) | New `touches: [ForceContact]`, an initializer parameter defaulting to `[]`, so every existing call site compiles unchanged. `ForceContact` (`id`, `x`, `y` normalised 0…1 from the bottom-left, `pressure`, `majorAxis` and `minorAxis` in mm, `angle` in radians). `FakeTrackpadForce.emit(touches:timestamp:)` builds such a frame | The scale's pad diagram draws the current frame's contacts and per-finger force (Scale design spec D1). Positions are only drawn: never stored, never turned into gestures, never leave the process |
+| `ForceFrame` (3.3) | New `touches: [ForceContact]`, an initializer parameter defaulting to `[]`, so every existing call site compiles unchanged. `ForceContact` (`id`, `x`, `y` normalized 0…1 from the bottom-left, `pressure`, `majorAxis` and `minorAxis` in mm, `angle` in radians). `FakeTrackpadForce.emit(touches:timestamp:)` builds such a frame | The scale's pad diagram draws the current frame's contacts and per-finger force (Scale design spec D1). Positions are only drawn: never stored, never turned into gestures, never leave the process |
 | `AppContext` (3.2) | New `settingsDirectory: URL`, initializer parameter defaulting to `SettingsStore.defaultDirectory`; `live(settingsDirectory:)` passes its value. `FileManager.ensureDirectory(at:)` (creates with 0700, idempotent, leaves an existing folder as it is) and `AppContext.ensureDirectory(_:)` for a subfolder | Features stop hard-coding Application Support; QalmAutomations may not call `createDirectory` (isolation check) yet must create its folder |
-| `ActivityEvent` (3.4) | New case `expired(id:)`: `ActivityCenter` sends it when a transient's time runs out; `ended(id:)` now means only an explicit `end(id:)` | The Island times transients itself and had to guess whether an `ended` at about the post time plus its seconds was the bus's clock or a dismissal; now it ignores `expired` for a transient it is still showing or queueing and always honours `ended` |
+| `ActivityEvent` (3.4) | New case `expired(id:)`: `ActivityCenter` sends it when a transient's time runs out; `ended(id:)` now means only an explicit `end(id:)` | The Island times transients itself and had to guess whether an `ended` at about the post time plus its seconds was the bus's clock or a dismissal; now it ignores `expired` for a transient it is still showing or queueing and always honors `ended` |
 | `ActivityPosting` (3.4) | New requirements `setSurface(_:of:visible:)` and `visibleSurfaces: Set<ActivityKind>`, defaults in a protocol extension (no-op, empty), and a new `ActivityEvent.surfaceChanged(ActivityKind, visible:)`. `ActivityCenter` keeps visible surfaces by name, also while nobody listens, and tells observers when a kind's visibility flips | 6.4 rule 8 (no echo) had no way in: the arbiter's hook was never fed. A feature calls `context.activities.setSurface("claude.chat", of: .claude, visible:)` when its panel shows and hides; the Island then suppresses that kind's transients and hides its ongoing activities until the surface goes. Urgent activities and notices still show. Claude, Clipboard, Autopilot and Telemetry adopt it in their own targets |
 | `AppNavigating` (3.2) | New requirement `openTelemetryDashboard()`, default `openSettings(.telemetry)` in a protocol extension; `NoAppNavigation` counts the requests (`telemetryDashboardRequests`). The shell's navigator calls `TelemetryFeature.showDashboard()` (public, false while the feature is off) and falls back to the pane | The readout menu's "Open Telemetry (⌃⌥D)" (8.1) had no route to the dashboard and opened Settings > Telemetry instead |
 
 **Filled in where section 3 left the shape open**
 
 - **Sensors (3.3).** `SensorLoad` has `timedTiers`, `runningProbes`, `timers`, `samplesPerSecond`, `forceSubscribers` and `privateSymbolLoads`. Additive conformances: `MetricID` is `Comparable` and has `init(_:)`; `MetricUnit` is `Hashable`; `MetricSample` and `ForceFrame` are `Equatable`; `MetricValue` has accessors. `MetricState` (`normal`, `caution`, `warning`) and `MetricDescriptor.state(for:)` implement the threshold rule of 5.2. `SampleDemand.isTimed` is false for `passive` and `event`. Public memberwise initializers exist on every struct.
-- **Taxonomy in Core.** `MetricTaxonomy.leaves` lists the 239 leaves of 0A with category, status (V, U, N) and sub-branch, so views and the Automations trigger picker can name leaves without importing `QalmSensors`. Core's tests check ID uniqueness and the coverage counts. A's `TaxonomyTests` check the live catalogue against it. A new leaf is added here first, by A through the lead.
+- **Taxonomy in Core.** `MetricTaxonomy.leaves` lists the 239 leaves of 0A with category, status (V, U, N) and sub-branch, so views and the Automations trigger picker can name leaves without importing `QalmSensors`. Core's tests check ID uniqueness and the coverage counts. A's `TaxonomyTests` check the live catalog against it. A new leaf is added here first, by A through the lead.
 - **Fakes.** `FakeSensorHub` (scripted `publish`, `activeDemand(for:)`, a `load` computed from live subscriptions, the `.passive` rule), `FakeTrackpadForce`, `ScriptedAutopilotModel`, `RecordingNoticePresenter`, `NoSensors`, `NoTrackpadForce`, `NoAutopilot`.
 - **Activities (3.4).** `Activity`, `ActivityGlyph` and `ActivityAction` have public initializers. `Activity.init` keeps the first three actions. `ActivityCenter` drops transients and schedules nothing while nobody listens, but remembers `ongoing` activities so an Island switched on later can show them. `observerCount` is public. Transient expiry goes through an injectable `OneShotScheduling`.
 - **Verbs (3.7).** `VerbValue` has one case per parameter kind: `text`, `number`, `flag`, `choice`, `app(bundleID:)`, `file`, `url`, `duration(seconds:)`. It is `Codable` and has `fits(_:)`. `Initiator` is `.user`, `.automation(ruleID:)` or `.autopilot(taskID:)`. `VerbOutcome` is `Equatable`. `Verb` has a convenience initializer with a fixed `VerbEffect` and `validate(_:)`. A protocol extension adds `run(_:_:context:)`, which validates the parameters and never runs a verb that is missing or switched off, and also `effect(of:_:)` and `verbs(of:)`. The first feature to register an ID owns it.
@@ -2229,7 +2229,7 @@ The section 3 contracts are frozen as merged in `feat/v2-core-foundation`. Where
 - **Anthropic client (3.8).** Moved to `QalmCore/Anthropic` with only access control changed. `Usage` gained a public initializer. `MessagesRequest` and `RequestPurpose` (`chat`, `quick`) are unchanged. Autopilot's request needs, such as other limits or effort, come to the lead as a Core change rather than a fork.
 - **Notices (3.6).** `Notice` has an id, title, message, symbol, urgency and up to three `Notice.Action`s. Each action also dismisses the notice. `NoticeCenter` posts an `ongoing` `.notice` activity (id `notice.<id>`) while the activity bus has a listener, and otherwise shows a non-activating HUD panel at the top right. "Once" is the caller's setting.
 - **HUD (3.5, 5).** `HUDHex` holds the raw values and the WCAG contrast helper. `HUDAccessibility` holds the four flags. `HUDRendering` combines them with `appearance.style`, `appearance.glow`, `appearance.grid` and `appearance.scanlines`, and its `showsGlow`, `showsGrid`, `showsScanlines` and `opaqueBackground` encode 5.5 and 5.7. Components read it as `@Environment(\.hudRendering)`. `HUDMotion.resolved(_:for:)`, `bootDelay(row:for:)` and `pulseCount(for:)` implement Reduce Motion. `HUDFormat` formats numbers. `MetricState.glyph` and `tint` are on the state.
-- **Hotkeys (2.3, 2.4, 2.8).** The setting keys are `hotkeys.passthrough`, `hotkeys.schemaVersion` (`Int?`), `hotkeys.bindings.v1` and `hotkeys.inputSourceNoticeShown`. `HotkeyMigration` has `run(bindings:fromVersion:)` (pure) and `migrateIfNeeded(settings:isExistingInstall:)` (the shell's entry). `HotkeyPreset` has `.v2` and `.v1Legacy`, plus `v1Defaults` and `overrides(declared:)`. `HotkeyCenter` has `descriptors` and `applyPreset(_:)`. `InputSourceWatcher` takes the revalidate closure and the notification centre by injection.
+- **Hotkeys (2.3, 2.4, 2.8).** The setting keys are `hotkeys.passthrough`, `hotkeys.schemaVersion` (`Int?`), `hotkeys.bindings.v1` and `hotkeys.inputSourceNoticeShown`. `HotkeyMigration` has `run(bindings:fromVersion:)` (pure) and `migrateIfNeeded(settings:isExistingInstall:)` (the shell's entry). `HotkeyPreset` has `.v2` and `.v1Legacy`, plus `v1Defaults` and `overrides(declared:)`. `HotkeyCenter` has `descriptors` and `applyPreset(_:)`. `InputSourceWatcher` takes the revalidate closure and the notification center by injection.
 - **Placement.** `FeatureID.autopilot` is shared by `AutopilotFeature`, `AutopilotToolsFeature` and `AutopilotUIFeature`, one `FeatureModule` per target. One switch controls all three, and the shell tracks running modules by object. Each new target ships a placeholder `FeatureModule` with the names above. `QalmSensors` exposes `LiveSensorHub(power:settings:log:)` (A may change this initializer) and `SensorsFeature`.
 - **Autopilot settings (10A.4, 10A.5, 11.1).** One set of keys and value types in `QalmCore/Autopilot/AutopilotSettings.swift`, read and written by the engine, the tools and the Settings pane: `autopilot.budget.toolRounds` (`Int`, 25), `autopilot.budget.activeSeconds` (`Double`, 300; the pane shows minutes), `autopilot.budget.taskUSD` (`Double`, 0.50), `autopilot.budget.dailyUSD` (`Double`, 5), `autopilot.priceTable` (`AutopilotPriceTable`, default the built-in rows; a model without a row is charged at the built-in or default model's price, never free), `autopilot.allowedRoots` (`[String]`, `~/Desktop`, `~/Documents`, `~/Downloads`), `autopilot.appAccess` (`[String: AutopilotAppAccessLevel]`), `autopilot.deniedAppOverrides` (`[String]`; the pane writes it with `appAccess` when the user lifts a default deny), `autopilot.places` (`[AutopilotPlace]`), `autopilot.neverSendScreenshots`, `autopilot.skipPlanCard`, `autopilot.contacts.enabled`, `autopilot.mail.openDrafts` (`Bool`, off), `autopilot.log.retentionDays` (`Int`, 30) and `autopilot.log.maxMB` (`Int`, 200). Static names are prefixed `autopilot…` (`.autopilotToolRounds`). Also `AutopilotAppAccessDefaults` (the default act, launch and deny tables with reasons, `level(for:category:)`, `denyReason(for:category:)`, `needsWarning`), `AutopilotModelPrice`, `AutopilotRoots` and `AutopilotSettingRanges` (what the pane offers and the engine clamps to). Target-private keys stay in their target (`autopilot.spend.daily`, `autopilot.firstRunAcknowledged`, `autopilot.island.showDoneCard`).
 - **Autopilot step log and origin (3.8).** `AutopilotStepLogEntry` (kind `instruction`, `plan`, `step`, `confirmation`, `classification`, `usage`, `error` or `note`; step number, intent, tool, tier, arguments, result, error flag, duration, tokens, cost, the confirmation's prompt, details, answer and taint, screenshot file names). `AutopilotTaskOrigin` (`pid`, `bundleID`).
@@ -2286,6 +2286,6 @@ Contract revision r3, Autopilot v3 PRD section 12.1, landed in phase 1a. `Autopi
 
 **Checkpoints and resume (phase 1d, PRD 4.9).** Each task folder gains `task.json` (`qalm.task/3`: submission, plan with per-step status, commitments, grants used, budgets, state; written temp + fsync + rename after every state change), `blackboard.json` (`qalm.blackboard/1`, after every step), `steps/<n>/conversation.jsonl` (each turn, redacted, images left out; a resumed step appends a fresh conversation after a `start` line) and `intent.json` (`qalm.intent/1`: tool, input hash, idempotency key; written before a changing call, cleared after its post-condition). `journal.jsonl` lines become `{seq, phase, entry}` with phases `pending`, `applied`, `abandoned`; v2 lines (a bare `UndoEntry`) read as applied. A v2 task folder (no `task.json`) stays readable history and is never resumable. `files_make_folder` declares `idempotency: .idempotent`. `task.json` keeps the taint tracker (untrusted values and their sources), so a resumed task flags the same values. `TrashService` gains `directory(for:)` (default nil).
 
-**Behaviour that changed with r3 (phase 1a).** Verification fails closed: a changing step counts as done only when its deterministic post-condition holds or the independent verifier returns a parsed `pass` (structured output `{verdict, evidence, missing}`, fresh context, never the actor's reasoning). Errors, refusals, timeouts (30 s per call), schema mismatches and `uncertain` get one retry, then one escalation from Haiku 5.5 to Sonnet 5.5; still indefinite, the step is unverified and the user is asked ("It worked", "Try again", "Stop"), and it is never retried blind. A definite `fail` keeps v2's two retries, then asks. The verifier's version is logged with every verdict. The AX-action and injection classifiers use structured outputs; a failed AX classification now counts as outward (asks first), and a failed injection classification still counts as confirmed.
+**Behavior that changed with r3 (phase 1a).** Verification fails closed: a changing step counts as done only when its deterministic post-condition holds or the independent verifier returns a parsed `pass` (structured output `{verdict, evidence, missing}`, fresh context, never the actor's reasoning). Errors, refusals, timeouts (30 s per call), schema mismatches and `uncertain` get one retry, then one escalation from Haiku 5.5 to Sonnet 5.5; still indefinite, the step is unverified and the user is asked ("It worked", "Try again", "Stop"), and it is never retried blind. A definite `fail` keeps v2's two retries, then asks. The verifier's version is logged with every verdict. The AX-action and injection classifiers use structured outputs; a failed AX classification now counts as outward (asks first), and a failed injection classification still counts as confirmed.
 
 **Grants, autonomy levels and rate limits (phase 2a, PRD 8.1, 8.2).** Additive: `ActionClass` gains the PRD 8.2 constants (`readLocal` … `secretEntry`, plus `destructiveOther` and `outwardOther`, never grantable), `grantability` (fixed in code: `purchase.commit`, `secret.entry`, `schedule.create`, `memory.write` and unknown classes are never grantable), `title`, `receiptVerb` and `grantTargetKinds`. `AutonomyLevel` gains `title` and `explanation`. `AutonomyGrant` gains `lastUsedAt`, `RecipientRule`, `Target.Kind`, `summary(appName:)` and `isExpired(at:)`; `Constraints` gains `recipients`, `recipientDomains`, `attachments`, `maxPerRun`, `olderThanDays`, `sourceFolders` (all optional, so older files decode). `AutopilotTaskSnapshot.autonomy` (nil). `AutopilotControlling` gains `grants`, `saveGrant(_:) -> String?`, `revokeGrant(id:)` and `setAutonomy(_:for:)` (defaults: empty, refuses, no-ops); only the UI calls them. Settings keys `autopilot.autonomy.level` (default level 2) and `autopilot.rate.{outwardPerTask, outwardPerDay, outwardPerMinute, fileOpsPerTask}` (20, 100, 5, 500) with `AutopilotRateLimits`. On disk: `Autopilot/grants.json` (`qalm.grants/1`: grants and the last day's use times); `task.json` gains the injection flag, rate counts, per-grant item counts and receipt lines (optional). Every tool declares `actionClass(for:)`. Level 0 refuses every changing call until dry run lands (phase 2b); the rule-of-two grant veto is a stub until then.
