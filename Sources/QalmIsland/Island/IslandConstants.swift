@@ -38,6 +38,17 @@ enum IslandConstants {
     static let belowStrip: CGFloat = 22
     /// Kept clear between a wing and the nearest menu title or status item.
     static let occupancyMargin: CGFloat = 12
+    /// Kept clear between the Island and a macOS privacy indicator (spec 6: a few points; the
+    /// expand spring overshoots under 1.3 pt).
+    static let indicatorClearance: CGFloat = 4
+    /// Room left for a privacy indicator macOS is about to show (a mic or camera just started and
+    /// the window list does not have it yet): about one pill-shaped status item.
+    static let indicatorReserve: CGFloat = 44
+    /// Re-reads of the window list after a mic, camera or call starts or ends, while macOS fades
+    /// its indicator in or out (one-shots, never a poll).
+    static let indicatorSettleReads: [Double] = [0.25, 0.75]
+    /// A shape change within this long of the last window-list read uses that read.
+    static let spansReadInterval: Double = 0.1
     /// Gap between the symbol and the value when both share one wing.
     static let symbolGap: CGFloat = 5
     /// Longest text a wing shows (round 2 E#9): longer values are cut at the source, a multi-field

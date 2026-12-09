@@ -192,7 +192,7 @@ struct IslandFace: Sendable, Equatable {
     static let outputRowLabel = "Output"
 
     /// This face as a wing shows it: a text value cut to a few characters, in sentence case. A
-    /// device name drops its owner ("Abhay's AirPods Pro" reads "AirPods"), and when even its
+    /// device name drops its owner ("Alex's AirPods Pro" reads "AirPods"), and when even its
     /// first word would be cut the wing shows the symbol alone (V6).
     @MainActor func compactForWings() -> IslandFace {
         guard case .text(let text) = value else { return self }
