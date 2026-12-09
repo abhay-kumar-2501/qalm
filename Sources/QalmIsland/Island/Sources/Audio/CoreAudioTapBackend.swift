@@ -56,6 +56,7 @@ import QalmCore
         }
         let lockEvents: [(String, AudioSystemEvent)] = [
             ("com.apple.screenIsLocked", .screenLocked), ("com.apple.screenIsUnlocked", .screenUnlocked),
+            (PowerState.screenSaverDidStart, .screenSaverStarted), (PowerState.screenSaverDidStop, .screenSaverStopped),
         ]
         for (name, event) in lockEvents {
             distributedTokens.append(distributed.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { _ in

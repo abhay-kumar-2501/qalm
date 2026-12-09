@@ -15,6 +15,9 @@ enum IslandSystemEvent: Sendable, Equatable {
     case appsChanged
     /// One of qalm's own status item windows (the menu bar readout) moved or changed width.
     case statusItemsChanged
+    /// A menu began (true) or ended (false) tracking in any app: the HIToolbox distributed
+    /// notifications `com.apple.HIToolbox.begin/endMenuTrackingNotification`.
+    case menuTracking(Bool)
 }
 
 /// The last frame seen per status bar window, so a notification with an unchanged frame is dropped.
@@ -189,6 +192,11 @@ struct IslandMenuEdge: Sendable, Equatable {
         add(workspace, NSWorkspace.activeSpaceDidChangeNotification, .spaceChanged)
         add(workspace, NSWorkspace.didLaunchApplicationNotification, .appsChanged)
         add(workspace, NSWorkspace.didTerminateApplicationNotification, .appsChanged)
+        // An open menu (any app's, a status item's) holds hover off, so the Island never opens
+        // over a menu being used. Notifications only; no event monitor.
+        let distributed = DistributedNotificationCenter.default()
+        add(distributed, Notification.Name("com.apple.HIToolbox.beginMenuTrackingNotification"), .menuTracking(true))
+        add(distributed, Notification.Name("com.apple.HIToolbox.endMenuTrackingNotification"), .menuTracking(false))
         // The readout widening or narrowing moves every status item left of it: re-measure, only
         // when a status bar window's frame really changed (the controller coalesces bursts).
         let frames = StatusWindowFrames()
