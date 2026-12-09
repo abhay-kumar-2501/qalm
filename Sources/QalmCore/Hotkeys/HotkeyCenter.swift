@@ -59,6 +59,9 @@ public extension SettingKey where Value == [String: [String]] {
     private var frontmostBundleID: String?
     /// `hotkeys.passthrough` inverted: bundle ID -> hotkey IDs released in that app.
     private var passthroughByBundle: [String: Set<String>] = [:]
+    /// A shortcut recorder is listening (`suspendAll()`): nothing is registered with the system,
+    /// so the key press reaches the recorder instead of firing a qalm action. States are kept.
+    public private(set) var isSuspendedForRecording = false
 
     /// Production centre: Carbon registration and the live `CopySymbolicHotKeys` table.
     public convenience init(settings: any SettingsStoring, log: Log = Log()) {
@@ -84,6 +87,11 @@ public extension SettingKey where Value == [String: [String]] {
             })
         }
         settingTokens.append(settings.observe(.hotkeyExcludedBundleIDs) { [weak self] _ in
+            self?.revalidateAll()
+        })
+        // Any change to the overrides, including "Reset All Settings" and a preset, takes effect
+        // at once: old custom keys are released and the defaults registered.
+        settingTokens.append(settings.observe(.hotkeyBindings) { [weak self] _ in
             self?.revalidateAll()
         })
         rebuildPassthrough()
@@ -141,8 +149,7 @@ public extension SettingKey where Value == [String: [String]] {
         guard let entry = entries[id] else { return .unbound }
         if let combo {
             if let conflict = validate(combo, for: id) {
-                let why = conflict.explanation(titleOf: { $0.rawValue })
-                log.info("Refused \(combo.displayString) for \(public: id.rawValue): \(why)", category: "hotkeys")
+                log.info("Refused \(combo.displayString) for \(public: id.rawValue): \(public: conflict.logDescription)", category: "hotkeys")
                 return .conflict(combo, conflict)
             }
         }
@@ -218,7 +225,7 @@ public extension SettingKey where Value == [String: [String]] {
         // Pass 2: unregister everything that should no longer hold its registration.
         for id in order {
             guard var entry = entries[id], let registered = entry.registered else { continue }
-            if desired[id] != .active(registered) {
+            if desired[id] != .active(registered) || isSuspendedForRecording {
                 registrar.unregister(id: entry.carbonID)
                 entry.registered = nil
                 entries[id] = entry
@@ -228,7 +235,8 @@ public extension SettingKey where Value == [String: [String]] {
         // Pass 3: register (step 4) and publish states.
         for id in order {
             guard var entry = entries[id], var newState = desired[id] else { continue }
-            if case .active(let combo) = newState, entry.registered != combo {
+            // While a recorder listens, registration waits for `resumeAll()`.
+            if case .active(let combo) = newState, entry.registered != combo, !isSuspendedForRecording {
                 let status = registrar.register(combo, id: entry.carbonID)
                 if status == 0 {
                     entry.registered = combo
@@ -241,12 +249,27 @@ public extension SettingKey where Value == [String: [String]] {
             entries[id] = entry
             if changed {
                 if case .conflict(let combo, let conflict) = newState {
-                    let why = conflict.explanation(titleOf: { $0.rawValue })
-                    log.error("Hotkey \(public: id.rawValue) \(combo.displayString): \(why)", category: "hotkeys")
+                    log.error("Hotkey \(public: id.rawValue) \(combo.displayString): \(public: conflict.logDescription)", category: "hotkeys")
                 }
                 stateObservers.all.forEach { $0(id, newState) }
             }
         }
+    }
+
+    /// Releases every hotkey while a shortcut recorder listens, so it can capture a combo qalm
+    /// already uses. Each hotkey keeps its state; `resumeAll()` registers them again. Calling it
+    /// twice is the same as once.
+    public func suspendAll() {
+        guard !isSuspendedForRecording else { return }
+        isSuspendedForRecording = true
+        revalidateAll()
+    }
+
+    /// Ends `suspendAll()`: every active hotkey is registered with the system again.
+    public func resumeAll() {
+        guard isSuspendedForRecording else { return }
+        isSuspendedForRecording = false
+        revalidateAll()
     }
 
     /// Unregisters every hotkey (Quit). Carbon hotkeys also die with the process.
@@ -274,8 +297,10 @@ public extension SettingKey where Value == [String: [String]] {
 
     /// Replaces every override with the preset's (Settings > Shortcuts > Preset, and the v2
     /// notice's "Keep my v1 shortcuts"). The caller asks for confirmation first.
+    /// The v1 layout keeps the custom keys a v1 user had (`hotkeys.bindings.v1`).
     public func applyPreset(_ preset: HotkeyPreset) {
-        settings.set(.hotkeyBindings, preset.overrides(declared: descriptors))
+        settings.set(.hotkeyBindings, preset.overrides(declared: descriptors,
+                                                       v1Backup: settings.get(.hotkeyBindingsV1Backup)))
         revalidateAll()
     }
 

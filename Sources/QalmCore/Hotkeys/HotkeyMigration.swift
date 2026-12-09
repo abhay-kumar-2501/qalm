@@ -105,14 +105,19 @@ public enum HotkeyPreset: String, Sendable, CaseIterable, Identifiable {
     ]
 
     /// The complete `hotkeys.bindings` for this preset, given the hotkeys declared now.
-    public func overrides(declared: [HotkeyDescriptor]) -> [String: KeyCombo?] {
+    ///
+    /// - Parameter v1Backup: the overrides a v1 user had (`hotkeys.bindings.v1`). The v1 layout
+    ///   puts them on top of the v1 defaults, so "Keep my v1 shortcuts" keeps their custom keys,
+    ///   including the ones they cleared.
+    public func overrides(declared: [HotkeyDescriptor], v1Backup: [String: KeyCombo?]? = nil) -> [String: KeyCombo?] {
         switch self {
         case .v2:
             return [:]
         case .v1Legacy:
             var result: [String: KeyCombo?] = Self.v1Defaults.mapValues { .some($0) }
-            let v1Combos = Set(Self.v1Defaults.values)
-            for descriptor in declared where Self.v1Defaults[descriptor.id.rawValue] == nil {
+            for (id, combo) in v1Backup ?? [:] { result[id] = .some(combo) }   // `.some(nil)` keeps "unbound"
+            let v1Combos = Set(result.values.compactMap { $0 })
+            for descriptor in declared where result.index(forKey: descriptor.id.rawValue) == nil {
                 if let combo = descriptor.defaultCombo, v1Combos.contains(combo) {
                     result[descriptor.id.rawValue] = .some(nil)    // collides with a v1 key: unbound
                 }

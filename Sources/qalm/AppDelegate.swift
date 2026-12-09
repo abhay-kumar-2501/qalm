@@ -15,7 +15,6 @@ import QalmSensors
 import QalmTelemetry
 import QalmTime
 import QalmWindows
-import UserNotifications
 
 /// App shell: builds the context, migrates hotkey bindings, installs the sensor hub, constructs
 /// the features, wires their command providers, starts the enabled ones, and owns the status
@@ -42,6 +41,9 @@ import UserNotifications
     /// The v2 notice is due but waits for the user's first use of the menu bar menu: qalm never
     /// takes focus at launch.
     private var v2NoticePending = false
+    /// The menu item under the pointer or keyboard as the menu closes: set means the user picked
+    /// something, so the v2 notice must not come forward over what they opened.
+    private var highlightedMenuItem: NSMenuItem?
     #if DEBUG
     private var diagnosticsController: DiagnosticsController?
     #endif
@@ -50,9 +52,10 @@ import UserNotifications
         KeyboardLayout.refresh()   // read the keyboard layout once; input source changes refresh it
         let context = AppContext.live()
         self.context = context
-        // Saves are debounced, so nothing has written settings.json yet: this still tells a first launch.
-        let settingsExisted = FileManager.default.fileExists(
-            atPath: context.settingsDirectory.appendingPathComponent("settings.json").path)
+        // Whether settings.json was there when the store opened. Not a disk check now: a damaged
+        // file has already been moved aside, and that user is not new.
+        let settingsExisted = (context.settings as? SettingsStore)?.fileExistedAtLaunch
+            ?? FileManager.default.fileExists(atPath: context.settingsDirectory.appendingPathComponent("settings.json").path)
 
         // Autopilot settings stored under their earlier names or shapes.
         if let store = context.settings as? SettingsStore {
@@ -175,14 +178,23 @@ import UserNotifications
         notifyOfConflictsOnce()
 
         if let store = context.settings as? SettingsStore,
-           !store.get(.onboardingCompleted), !OnboardingProgress.isDue(settings: store) {
-            // A returning user whose settings file was damaged: no welcome guide.
+           !store.get(.onboardingCompleted), !OnboardingProgress.isDue(settings: store) || store.writesBlocked {
+            // A returning user whose settings file was damaged or can't be read: no welcome guide.
             store.set(.onboardingCompleted, true)
         }
-        if let store = context.settings as? SettingsStore, store.damagedBackup != nil {
-            context.notices.show(SettingsDamageNotice.make(backup: store.damagedBackup, recovered: store.recoveredKeyCount) { url in
-                NSWorkspace.shared.activateFileViewerSelecting([url])
-            })
+        if let store = context.settings as? SettingsStore {
+            let notices = context.notices
+            if store.writesBlocked {
+                // The file is kept as it is; say so, since changes made now won't be saved.
+                notices.show(SettingsFileNotice.blocked(file: store.fileURL) { url in
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                })
+            } else if store.damagedBackup != nil {
+                notices.show(SettingsDamageNotice.make(backup: store.damagedBackup, recovered: store.recoveredKeyCount) { url in
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                })
+            }
+            store.onSaveFailure = { [weak notices] in notices?.show(SettingsFileNotice.saveFailed()) }
         }
         if !context.settings.get(.onboardingCompleted) {
             onboarding.show(step: OnboardingProgress.resumeStep(context.settings))
@@ -279,10 +291,17 @@ import UserNotifications
         button.toolTip = conflicted ? "qalm: \(count) shortcut conflict\(count == 1 ? "" : "s")" : "qalm"
     }
 
+    func menuWillOpen(_ menu: NSMenu) { highlightedMenuItem = nil }
+
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) { highlightedMenuItem = item }
+
     /// Rebuilt every time it opens, so feature items and warnings are always current.
     func menuDidClose(_ menu: NSMenu) {
-        // The user opened the menu themselves: now the notice may come forward.
-        guard v2NoticePending else { return }
+        let picked = highlightedMenuItem != nil
+        highlightedMenuItem = nil
+        // The user opened the menu themselves: now the notice may come forward. Not when they
+        // picked an item, or it would jump over what they just opened; it waits for the next close.
+        guard v2NoticePending, !picked else { return }
         v2NoticePending = false
         v2NoticeController?.show()
     }
@@ -323,7 +342,7 @@ import UserNotifications
 
         menu.addItem(.separator())
         menu.addItem(item(Instruments.actionTitle(settings: context.settings), #selector(toggleInstruments)))
-        let shortcuts = item("Shortcuts…", #selector(openCheatSheet))
+        let shortcuts = item(CheatSheetController.title + "…", #selector(openCheatSheet))
         MenuShortcut.decorate(shortcuts, hotkey: CheatSheet.hotkeyID, registry: context.hotkeys)
         menu.addItem(shortcuts)
         menu.addItem(item("Settings…", #selector(openSettings), key: ","))
@@ -351,20 +370,15 @@ import UserNotifications
     @objc private func openDiagnostics() { diagnosticsController?.show() }
     #endif
 
-    // MARK: Conflict notification
+    // MARK: Conflict notice
 
-    /// One notification per launch (spec 4.3). Skipped when not running as an app bundle.
+    /// One notice per launch (spec 4.3), through qalm's own notices: no notification permission
+    /// prompt at launch, and the menu bar badge stays as the lasting sign.
     private func notifyOfConflictsOnce() {
-        let count = conflictCount
-        guard count > 0, Bundle.main.bundleURL.pathExtension == "app" else { return }
-        let center = UNUserNotificationCenter.current()
-        Task { @MainActor in
-            guard (try? await center.requestAuthorization(options: [.alert])) == true else { return }
-            let content = UNMutableNotificationContent()
-            content.title = "qalm: shortcut conflict"
-            content.body = "\(count) shortcut\(count == 1 ? " is" : "s are") switched off because something else on this Mac uses \(count == 1 ? "it" : "them"). Open Settings > Shortcuts from the menu bar."
-            try? await center.add(UNNotificationRequest(identifier: "qalm.conflicts", content: content, trigger: nil))
-        }
+        guard let context, let notice = ShortcutConflictNotice.make(count: conflictCount, openSettings: { [weak self] in
+            self?.openShortcuts()
+        }) else { return }
+        context.notices.show(notice)
     }
 }
 

@@ -1,5 +1,7 @@
 import AppKit
+import CoreLocation
 import Foundation
+import Security
 import Testing
 @testable import QalmCore
 
@@ -90,6 +92,37 @@ private let goodKey = "sk-ant-api03-abcdef"
         for _ in 0..<20 { await Task.yield() }
         #expect(model.status == .idle)             // and the cancelled task does not bring it back
         #expect(model.saved)
+    }
+
+    @Test func aKeychainThatDoesNotAnswerNeverReadsAsNoKey() {
+        final class Locked: SecretPresenceChecking, @unchecked Sendable {
+            var answer = SecretPresence.unreadable
+            func read(account: String) throws -> String? { throw KeychainError(status: errSecInteractionNotAllowed) }
+            func write(_ value: String, account: String) throws {}
+            func delete(account: String) throws {}
+            func presence(account: String) -> SecretPresence { answer }
+        }
+        let secrets = Locked()
+        let model = APIKeyDraftModel(secrets: secrets, checker: checker(status: 200))
+        model.refresh()
+        #expect(!model.saved)
+        #expect(model.status == .failure(APIKeyDraftModel.readFailed))
+        #expect(APIKeyDraftModel.readFailed.hasPrefix("Couldn't read the keychain"))
+        // Unlocked later: the message goes away and the saved key shows.
+        secrets.answer = .stored
+        model.refresh()
+        #expect(model.saved && model.status == .idle)
+    }
+
+    @Test func keychainStatusesMapToThreeAnswers() {
+        #expect(KeychainStore.presence(for: errSecSuccess) == .stored)
+        #expect(KeychainStore.presence(for: errSecItemNotFound) == .absent)
+        #expect(KeychainStore.presence(for: errSecInteractionNotAllowed) == .unreadable)
+        #expect(KeychainStore.presence(for: errSecAuthFailed) == .unreadable)
+    }
+
+    @Test func theBusyMessageIsTwoSentences() {
+        #expect(APIKeyCheckResult.busy.message == "Anthropic is busy. Try again later.")
     }
 
     @Test func constructingTheModelDoesNotQueryTheKeychain() {
@@ -372,6 +405,13 @@ private final class RequestBox: @unchecked Sendable {
         #expect(seen[.location] == .granted)
         #expect(seen[.contacts] == .granted)
         token.cancel()
+    }
+
+    @Test func aWhenInUseLocationGrantCountsAsGranted() {
+        #expect(PermissionCenter.map(CLAuthorizationStatus.authorizedWhenInUse) == .granted)
+        #expect(PermissionCenter.map(CLAuthorizationStatus.authorizedAlways) == .granted)
+        #expect(PermissionCenter.map(CLAuthorizationStatus.denied) == .denied)
+        #expect(PermissionCenter.map(CLAuthorizationStatus.notDetermined) == .notDetermined)
     }
 
     @Test func unchangedStatusIsNotReported() {
