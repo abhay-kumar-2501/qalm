@@ -28,26 +28,43 @@ struct AudioDevice: Equatable, Sendable, Identifiable {
     func setMuted(_ muted: Bool, _ id: UInt32, _ scope: AudioScope) -> Bool
 }
 
-/// Where the pre-mute mic gain survives a crash: the gain to bring back, per device UID. One
-/// record per mic, so muting a second mic never overwrites the level the first one needs back.
+/// Where qalm's mic mutes survive a crash, a quit or an unplugged mic, per device UID: the gain
+/// to bring back for a mic muted by gain, and the mics muted by their own mute switch. One record
+/// per mic, so muting a second mic never overwrites what the first one needs back.
 @MainActor protocol MicGainStoring: AnyObject {
     func load() -> [String: Double]
     func save(uid: String, gain: Double)
     func clear(uid: String)
+    /// Mics qalm muted with their own mute switch and has not unmuted yet.
+    func loadSwitchHolds() -> Set<String>
+    func saveSwitchHold(uid: String)
+    func clearSwitchHold(uid: String)
 }
 
 /// Default for tests and previews: nothing outlives the process.
 @MainActor final class InMemoryMicGainStore: MicGainStoring {
     private var records: [String: Double]
-    init(_ records: [String: Double] = [:]) { self.records = records }
+    private var switchHolds: Set<String>
+    init(_ records: [String: Double] = [:], switchHolds: Set<String> = []) {
+        self.records = records
+        self.switchHolds = switchHolds
+    }
     func load() -> [String: Double] { records }
     func save(uid: String, gain: Double) { records[uid] = gain }
     func clear(uid: String) { records.removeValue(forKey: uid) }
+    func loadSwitchHolds() -> Set<String> { switchHolds }
+    func saveSwitchHold(uid: String) { switchHolds.insert(uid) }
+    func clearSwitchHold(uid: String) { switchHolds.remove(uid) }
 }
 
 extension SettingKey where Value == [String: Double] {
     /// The mic gain to put back, per device UID, while qalm holds a mic muted by gain.
     static let controlMicGainBeforeMute = SettingKey<[String: Double]>("control.mic.gainBeforeMute", default: [:])
+}
+
+extension SettingKey where Value == [String] {
+    /// UIDs of the mics qalm muted with their own mute switch and has not unmuted yet.
+    static let controlMicMutedBySwitch = SettingKey<[String]>("control.mic.mutedBySwitch", default: [])
 }
 
 /// The records live in settings.json (`control.mic.gainBeforeMute`), not UserDefaults: written
@@ -82,6 +99,24 @@ extension SettingKey where Value == [String: Double] {
         var records = load()
         guard records.removeValue(forKey: uid) != nil else { return }
         settings.set(.controlMicGainBeforeMute, records)
+        flush()
+    }
+
+    func loadSwitchHolds() -> Set<String> { Set(settings.get(.controlMicMutedBySwitch)) }
+
+    func saveSwitchHold(uid: String) {
+        var holds = settings.get(.controlMicMutedBySwitch)
+        guard !holds.contains(uid) else { return }
+        holds.append(uid)
+        settings.set(.controlMicMutedBySwitch, holds)
+        flush()
+    }
+
+    func clearSwitchHold(uid: String) {
+        var holds = settings.get(.controlMicMutedBySwitch)
+        guard holds.contains(uid) else { return }
+        holds.removeAll { $0 == uid }
+        settings.set(.controlMicMutedBySwitch, holds)
         flush()
     }
 
@@ -151,45 +186,72 @@ extension SettingKey where Value == [String: Double] {
         self.gainStore = gainStore
     }
 
-    /// True while a saved gain record waits for its device (unplugged since the crash or the switch).
+    /// True while a saved record (a gain to put back, or a mute switch to turn off) waits for
+    /// its device (unplugged since the crash, the quit or the switch).
     var hasPendingGainRecovery: Bool {
         let held = micMutedByQalm?.uid
-        return gainStore.load().keys.contains { $0 != held }
+        return gainStore.load().keys.contains { $0 != held } || gainStore.loadSwitchHolds().contains { $0 != held }
     }
 
-    /// Recovery after a crash: qalm muted a mic by gain and never put the level back. If that mic
-    /// is still at gain 0, qalm takes the mute over again (`micMutedByQalm`, badge and Unmute work,
-    /// and the old level returns on unmute or quit), so nothing changes silently mid-call. When
-    /// qalm already holds another mic, or qalm was putting this one back when it went away, the
-    /// level is simply put back. If the user has set a level since, the record is dropped. A
-    /// device that is not attached keeps its record; call again when one appears.
+    /// Recovery after a crash, a quit or a switch while a mic was unplugged: qalm muted a mic (by
+    /// gain or by its mute switch) and never undid it. If that mic is still muted, qalm takes the
+    /// mute over again (`micMutedByQalm`, badge and Unmute work, and it is undone on unmute or
+    /// quit), so a mic is never unmuted silently mid-call. When qalm already holds another mic, or
+    /// qalm was undoing this one this session when it went away, the mute is simply undone. If the
+    /// user has changed the mic since, the record is dropped. A device that is not attached keeps
+    /// its record; call again when one appears.
     func recoverMicGain() {
-        let saved = gainStore.load()
-        guard !saved.isEmpty else { return }
+        let records: [MicMute] = gainStore.load().map { MicMute.gain(uid: $0.key, previous: $0.value) }
+            + gainStore.loadSwitchHolds().map { MicMute.muteControl(uid: $0) }
+        guard !records.isEmpty else { return }
         let inputs = audio.devices().filter(\.hasInput)
         let defaultUID = audio.defaultDevice(.input).flatMap { id in inputs.first { $0.id == id }?.uid }
         // The current input first, so it is the one taken over when several records wait.
-        let ordered = saved.sorted { a, b in
-            (a.key == defaultUID) != (b.key == defaultUID) ? a.key == defaultUID : a.key < b.key
+        let ordered = records.sorted { a, b in
+            (a.uid == defaultUID) != (b.uid == defaultUID) ? a.uid == defaultUID : a.uid < b.uid
         }
         var changed = false
-        for (uid, gain) in ordered where uid != micMutedByQalm?.uid {
-            guard let device = inputs.first(where: { $0.uid == uid }) else { continue }
-            guard let now = audio.volume(of: device.id, .input), now < Self.silentGain else {
-                owedRestores.remove(uid)
-                gainStore.clear(uid: uid)
+        for record in ordered where record.uid != micMutedByQalm?.uid {
+            guard let device = inputs.first(where: { $0.uid == record.uid }) else { continue }
+            guard isStillMuted(record, device.id) else {
+                owedRestores.remove(record.uid)
+                forget(record)
                 continue
             }
-            if micMutedByQalm == nil, !owedRestores.contains(uid) {
-                micMutedByQalm = .gain(uid: uid, previous: gain)
+            if micMutedByQalm == nil, !owedRestores.contains(record.uid) {
+                micMutedByQalm = record
                 postMicActivity()
                 changed = true
-            } else if audio.setVolume(gain, of: device.id, .input) {
-                owedRestores.remove(uid)
-                gainStore.clear(uid: uid)
+            } else if undo(record, device.id) {
+                owedRestores.remove(record.uid)
+                forget(record)
             }
         }
         if changed { onChange?() }
+    }
+
+    /// Whether the mic still shows qalm's mute: gain near 0, or its mute switch on.
+    private func isStillMuted(_ record: MicMute, _ id: UInt32) -> Bool {
+        switch record {
+        case .gain: return audio.volume(of: id, .input).map { $0 < Self.silentGain } ?? false
+        case .muteControl: return audio.isMuted(id, .input) == true
+        }
+    }
+
+    /// Puts the mic back: its level, or its mute switch off. True when done.
+    private func undo(_ record: MicMute, _ id: UInt32) -> Bool {
+        switch record {
+        case .muteControl: return audio.setMuted(false, id, .input)
+        case .gain(_, let previous): return audio.setVolume(previous, of: id, .input)
+        }
+    }
+
+    /// Drops the saved record of a mute that is undone or no longer applies.
+    private func forget(_ record: MicMute) {
+        switch record {
+        case .muteControl(let uid): gainStore.clearSwitchHold(uid: uid)
+        case .gain(let uid, _): gainStore.clear(uid: uid)
+        }
     }
 
     // MARK: Devices
@@ -307,12 +369,17 @@ extension SettingKey where Value == [String: Double] {
         // The user switched inputs since qalm muted one: put that one back first, so its mute or
         // level is never left behind. If it is unplugged, its gain record waits for it.
         if let held = micMutedByQalm, !undoQalmMute() {
+            // No longer tracked, so its badge goes now: if the new mute fails, nothing stays lit.
             owedRestores.insert(held.uid)
             micMutedByQalm = nil
+            activities.end(id: Self.micActivityID)
+            onChange?()
         }
         if byControl {
             guard audio.setMuted(true, id, .input) else { return .failed("qalm couldn't mute the microphone") }
             micMutedByQalm = .muteControl(uid: uid)
+            owedRestores.remove(uid)
+            gainStore.saveSwitchHold(uid: uid)
         } else if let gain {
             guard audio.setVolume(0, of: id, .input) else { return .failed("qalm couldn't mute the microphone") }
             // Still at 0 from a mute qalm never put back: the saved level is the one to restore.
@@ -359,16 +426,10 @@ extension SettingKey where Value == [String: Double] {
     /// (new `AudioObjectID`) still works. True when undone; on failure nothing changes.
     private func undoQalmMute() -> Bool {
         guard let record = micMutedByQalm else { return true }
-        guard let id = inputID(uid: record.uid) else { return false }
-        let ok: Bool
-        switch record {
-        case .muteControl: ok = audio.setMuted(false, id, .input)
-        case .gain(_, let previous): ok = audio.setVolume(previous, of: id, .input)
-        }
-        guard ok else { return false }
+        guard let id = inputID(uid: record.uid), undo(record, id) else { return false }
         micMutedByQalm = nil
         owedRestores.remove(record.uid)
-        gainStore.clear(uid: record.uid)
+        forget(record)
         activities.end(id: Self.micActivityID)
         return true
     }

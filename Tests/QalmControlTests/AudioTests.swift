@@ -358,6 +358,72 @@ import Testing
         #expect(!activities.isLive(AudioController.micActivityID))
     }
 
+    @Test func aMuteSwitchMicUnpluggedAtTheSwitchIsUnmutedWhenItReturns() {
+        let store = InMemoryMicGainStore()
+        let audio = FakeAudio.standard()                             // AirPods have a mute switch
+        let c = AudioController(audio: audio, activities: RecordingActivities(), gainStore: store)
+        _ = c.setMicMuted(true)
+        #expect(store.loadSwitchHolds() == ["pods"])                 // saved, not memory only
+        let pods = audio.deviceList.remove(at: 2)                    // unplugged
+        audio.defaults[.input] = 2
+        #expect(c.setMicMuted(true) == .done("Mic muted"))           // the USB mic, by gain
+        #expect(c.hasPendingGainRecovery)
+        audio.deviceList.insert(pods, at: 2)                         // back, still muted
+        c.recoverMicGain()
+        #expect(audio.state[Self.key(3)]?.muted == false)
+        #expect(store.loadSwitchHolds().isEmpty)
+        #expect(c.micMutedByQalm == .gain(uid: "usb", previous: 0.6))
+        #expect(!c.hasPendingGainRecovery)
+    }
+
+    @Test func aMuteSwitchMicUnpluggedAtQuitIsPutBackAfterTheNextLaunch() {
+        let settings = MemorySettings()
+        let audio = FakeAudio.standard()
+        let first = AudioController(audio: audio, activities: RecordingActivities(),
+                                    gainStore: SettingsMicGainStore(settings: settings, legacyDefaults: nil))
+        _ = first.setMicMuted(true)
+        let pods = audio.deviceList.remove(at: 2)                    // unplugged
+        first.restoreMic()                                           // quit: can't reach it
+        #expect(settings.get(.controlMicMutedBySwitch) == ["pods"])  // survives in settings.json
+        // Next launch, the AirPods come back still muted: qalm owns the mute again, Unmute works.
+        audio.deviceList.insert(pods, at: 2)
+        let activities = RecordingActivities()
+        let second = AudioController(audio: audio, activities: activities,
+                                     gainStore: SettingsMicGainStore(settings: settings, legacyDefaults: nil))
+        #expect(second.hasPendingGainRecovery)
+        second.recoverMicGain()
+        #expect(second.micMutedByQalm == .muteControl(uid: "pods"))
+        #expect(activities.isLive(AudioController.micActivityID))
+        #expect(second.setMicMuted(false) == .done("Mic unmuted"))
+        #expect(audio.state[Self.key(3)]?.muted == false)
+        #expect(settings.get(.controlMicMutedBySwitch).isEmpty)
+    }
+
+    @Test func aMuteSwitchRecordIsDroppedWhenTheUserUnmutedTheMicElsewhere() {
+        let store = InMemoryMicGainStore(switchHolds: ["pods"])
+        let audio = FakeAudio.standard()                             // AirPods not muted
+        let c = AudioController(audio: audio, activities: RecordingActivities(), gainStore: store)
+        c.recoverMicGain()
+        #expect(c.micMutedByQalm == nil)
+        #expect(store.loadSwitchHolds().isEmpty)
+        #expect(!audio.writes.contains { $0.hasPrefix("mute.") })
+    }
+
+    @Test func aFailedNewMuteNeverLeavesTheBadgeLit() {
+        let store = InMemoryMicGainStore()
+        let audio = Self.twoGainMics()
+        let activities = RecordingActivities()
+        let c = AudioController(audio: audio, activities: activities, gainStore: store)
+        _ = c.setMicMuted(true)                                      // USB at 0
+        audio.deviceList.remove(at: 1)                               // unplugged
+        audio.defaults[.input] = 3
+        audio.state[Self.key(3)]?.volumeSettable = false             // the AirPods refuse
+        #expect(c.setMicMuted(true) == .failed("qalm couldn't mute the microphone"))
+        #expect(c.micMutedByQalm == nil)
+        #expect(!activities.isLive(AudioController.micActivityID))
+        #expect(store.load() == ["usb": 0.6])                        // still waits for the USB mic
+    }
+
     @Test func unmuteFindsAGainMicPluggedInAgainByItsUID() {
         let store = InMemoryMicGainStore()
         let audio = FakeAudio.standard()
@@ -460,5 +526,21 @@ import Testing
 
     @Test func resetAllSettingsKeepsTheRecord() {
         #expect(SettingsReset.moduleKept.contains(SettingKey<[String: Double]>.controlMicGainBeforeMute.name))
+        #expect(SettingsReset.moduleKept.contains(SettingKey<[String]>.controlMicMutedBySwitch.name))
+    }
+
+    @Test func muteSwitchHoldsLiveInSettingsAndEveryChangeIsWrittenAtOnce() {
+        let settings = MemorySettings()
+        let flushes = FlushCounter()
+        let store = SettingsMicGainStore(settings: settings, flush: { flushes.count += 1 }, legacyDefaults: nil)
+        store.saveSwitchHold(uid: "pods")
+        store.saveSwitchHold(uid: "pods")                            // no duplicate, no write
+        #expect(settings.get(.controlMicMutedBySwitch) == ["pods"])
+        #expect(store.loadSwitchHolds() == ["pods"])
+        store.clearSwitchHold(uid: "nope")
+        store.clearSwitchHold(uid: "pods")
+        #expect(store.loadSwitchHolds().isEmpty)
+        #expect(flushes.count == 2)
+        #expect(SettingKey<[String]>.controlMicMutedBySwitch.name == "control.mic.mutedBySwitch")
     }
 }

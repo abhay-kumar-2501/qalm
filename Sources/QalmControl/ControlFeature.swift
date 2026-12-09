@@ -126,7 +126,7 @@ enum ControlPart: String, CaseIterable, Sendable {
         dimming = DimmingController(gamma: deps.gamma, activities: context.activities,
                                     center: deps.notificationCenter, workspaceCenter: deps.workspaceCenter)
         keepAwake.onChange = { [weak self] in self?.keepAwakeChanged() }
-        audio.onChange = { [weak self] in self?.refreshModel() }
+        audio.onChange = { [weak self] in self?.audioChanged() }
         dimming.onChange = { [weak self] in self?.refreshModel() }
         // The panel follows the same `onChange` callbacks (forwarded from `refreshModel`): no
         // observer of its own.
@@ -373,11 +373,25 @@ enum ControlPart: String, CaseIterable, Sendable {
         }
     }
 
-    /// Puts back a mic level left at 0 by a crash. When the mic is not attached yet, waits for an
-    /// input device to appear (an event, no polling) and drops the subscription once done.
+    /// Puts back a mic qalm left muted (a crash, a quit or a switch while it was unplugged), then
+    /// waits for any that is not attached yet.
     private func recoverMicGain() {
         audio.recoverMicGain()
-        guard audio.hasPendingGainRecovery, micRecoveryToken == nil, isEnabled(.audio) else { return }
+        watchForMicRecovery()
+    }
+
+    /// Any audio change can leave a mic waiting to be put back (muting another mic while the first
+    /// is unplugged), so the wait starts from here too, not only at start or on a hub swap.
+    private func audioChanged() {
+        refreshModel()
+        watchForMicRecovery()
+    }
+
+    /// While a saved record waits for its mic, waits for an input device to appear (an event, no
+    /// polling) and drops the subscription once nothing waits. Never calls back into `audio`
+    /// itself, so an `onChange` from recovery cannot loop.
+    private func watchForMicRecovery() {
+        guard isRunning, micRecoveryToken == nil, isEnabled(.audio), audio.hasPendingGainRecovery else { return }
         micRecoveryToken = context.sensors.subscribe(["audio.input.device"], demand: .live) { [weak self] _ in
             guard let self else { return }
             self.audio.recoverMicGain()
@@ -460,12 +474,12 @@ enum ControlPart: String, CaseIterable, Sendable {
                                             isRequired: false)],
                  effect: .benign, affects: affects,
                  describe: { [weak self] params in
-                     guard let span = Self.awakeSpan(params) else { return Self.notATime(params) }
+                     guard let span = Self.awakeSpan(params) else { return Self.awakeProblem(params) }
                      let display = params["display"]?.flag ?? self?.context.settings.get(.controlKeepAwakeDisplay) ?? true
                      return span.title(display: display)
                  },
                  run: { feature, params in
-                     guard let span = Self.awakeSpan(params) else { return .failed(Self.notATime(params)) }
+                     guard let span = Self.awakeSpan(params) else { return .failed(Self.awakeProblem(params)) }
                      let display = params["display"]?.flag ?? feature.context.settings.get(.controlKeepAwakeDisplay)
                      return Self.outcome(feature.keepAwake.start(display: display, until: span.endDate(from: feature.deps.now())),
                                          span: span, display: display)
@@ -487,17 +501,28 @@ enum ControlPart: String, CaseIterable, Sendable {
     }
 
     /// The span a `control.keepAwake` call asks for: `until` (a time of day) wins over
-    /// `duration`; neither holds until turned off. nil when `until` is not a time.
+    /// `duration`; neither holds until turned off. nil when `until` is not a time or the duration
+    /// is out of range (`awakeProblem` says which).
     private static func awakeSpan(_ params: [String: VerbValue]) -> AwakeSpan? {
         if let text = params["until"]?.text?.trimmingCharacters(in: .whitespaces), !text.isEmpty {
             return DurationParser.clockTime(text).map { .until(hour: $0.hour, minute: $0.minute) }
         }
-        // Capped to what the command bar accepts (1 second to 7 days), so a rule or tool sending
-        // 1e300 or infinity cannot hold the Mac awake for good. Not-a-number is ignored.
-        if let seconds = params["duration"]?.seconds, seconds > 0 {
-            return .duration(min(max(seconds, 1), Self.longestAwake))
+        // A duration must be 1 second to 7 days (a fraction of a second counts as 1). Anything
+        // else, such as not-a-number, infinity, zero or 1e300 from a rule or tool, is refused:
+        // it must never fall through to "until turned off".
+        if let seconds = params["duration"]?.seconds {
+            guard seconds.isFinite, seconds > 0, seconds <= Self.longestAwake else { return nil }
+            return .duration(max(seconds, 1))
         }
         return .indefinite
+    }
+
+    /// Why `awakeSpan` refused the call.
+    private static func awakeProblem(_ params: [String: VerbValue]) -> String {
+        if let text = params["until"]?.text?.trimmingCharacters(in: .whitespaces), !text.isEmpty {
+            return notATime(params)
+        }
+        return "Keep awake can last from 1 second to 7 days"
     }
 
     /// The longest timed keep-awake: 7 days, as the command bar's parser allows.

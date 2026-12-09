@@ -143,15 +143,18 @@ import Testing
         #expect(h.gamma.factors.isEmpty)
     }
 
-    @Test func aHugeKeepAwakeDurationFromAVerbIsCappedAtSevenDays() async {
+    @Test func aKeepAwakeDurationOutOfRangeIsRefusedNeverHeldForGood() async {
         let h = ControlHarness()
         h.feature.start()
         let rule = VerbContext(initiator: .automation(ruleID: "r"))
         let week: TimeInterval = 604_800
-        for huge in [1e300, Double.infinity, week + 1] {
-            _ = await h.verbs.run("control.keepAwake", ["duration": .duration(seconds: huge)], context: rule)
-            #expect(h.feature.keepAwake.state == .on(display: true, until: h.clock.now.addingTimeInterval(week)), "\(huge)")
+        for bad in [Double.nan, .infinity, -.infinity, 1e300, week + 1, 0, -5] {
+            let result = await h.verbs.run("control.keepAwake", ["duration": .duration(seconds: bad)], context: rule)
+            #expect(result == .failed("Keep awake can last from 1 second to 7 days"), "\(bad)")
+            #expect(!h.feature.keepAwake.isOn, "\(bad)")
         }
+        _ = await h.verbs.run("control.keepAwake", ["duration": .duration(seconds: week)], context: rule)
+        #expect(h.feature.keepAwake.state == .on(display: true, until: h.clock.now.addingTimeInterval(week)))
         _ = await h.verbs.run("control.keepAwake", ["duration": .duration(seconds: 0.2)], context: rule)
         #expect(h.feature.keepAwake.state == .on(display: true, until: h.clock.now.addingTimeInterval(1)))
         #expect(ControlFeature.longestAwake == week)
@@ -355,6 +358,29 @@ import Testing
         #expect(newHub.activeSubscriptions.count == 2)
         #expect(model.isOpen && h.panel.isVisible)
         #expect(model.focus == .micMute)
+    }
+
+    /// The real wiring, not the controller alone: the first mic, muted by gain, is unplugged; the
+    /// user mutes the built-in one; the first mic's level comes back when the hub sees it return.
+    @Test func aFirstMicUnpluggedWhileMutedGetsItsLevelBackThroughTheFeature() {
+        let store = InMemoryMicGainStore()
+        let h = ControlHarness(micGainStore: store)
+        h.audio.defaults[.input] = 2                                 // USB mic, muted by gain
+        h.feature.start()
+        #expect(h.hub.activeSubscriptions.isEmpty)                   // nothing waits at launch
+        _ = h.feature.audio.setMicMuted(true)
+        let usb = h.audio.deviceList.remove(at: 1)                   // unplugged
+        h.audio.defaults[.input] = 3
+        _ = h.feature.audio.setMicMuted(true)                        // the AirPods
+        #expect(store.load()["usb"] == 0.6)
+        #expect(h.hub.activeSubscriptions.map(\.ids) == [["audio.input.device"]])
+
+        h.audio.deviceList.insert(usb, at: 1)                        // plugged back in
+        h.hub.publish("audio.input.device", .text("USB Mic"))
+        #expect(h.audio.state[FakeAudio.key(2, .input)]?.volume == 0.6)
+        #expect(store.load()["usb"] == nil)
+        #expect(h.feature.audio.micMutedByQalm == .muteControl(uid: "pods"))
+        #expect(h.hub.activeSubscriptions.isEmpty)                   // dropped once nothing waits
     }
 
     @Test func aHubSwapWhileStoppedDoesNothing() {

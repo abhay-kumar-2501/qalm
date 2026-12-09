@@ -40,6 +40,8 @@ public enum SettingsReset {
         // Control: the mic level to put back after qalm muted a mic by gain (not a preference;
         // losing it would leave that mic at zero)
         "control.mic.gainBeforeMute",
+        // ...and the mics qalm muted with their own mute switch (losing it would leave them muted)
+        "control.mic.mutedBySwitch",
     ]
 
     public static let kept: Set<String> = Set(coreKept + moduleKept)
