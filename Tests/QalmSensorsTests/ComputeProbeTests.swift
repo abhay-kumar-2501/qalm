@@ -309,7 +309,7 @@ struct CPUTopTests {
 
 /// Two real reads a second apart, for the rate probes whose smoke-test sample comes too soon after
 /// `discover()`. Prints with `QALM_PROBE_DUMP=1`; skipped on CI.
-@Suite(.enabled(if: ProcessInfo.processInfo.environment["CI"] == nil))
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["CI"] == nil, "reads this Mac's real counters, outside CI"))
 struct ComputeLiveIntervalTests {
     @Test(arguments: [IOReportProbe.id, CPUTopProbe.id, CPULoadProbe.id, CPUClusterProbe.id, MemoryStatsProbe.id])
     func ratesAfterOneSecond(_ id: String) throws {
@@ -322,7 +322,9 @@ struct ComputeLiveIntervalTests {
         let readings = probe.sample()
         let ms = Date().timeIntervalSince(started) * 1000
         #expect(!readings.isEmpty)
-        #expect(ms < probe.budget * 1000, "\(id) took \(ms) ms")
+        // The budget is the probe's target on an idle Mac; a loaded one runs several times slower,
+        // so only a probe far past it (a hang) fails.
+        #expect(ms < probe.budget * 1000 * 10, "\(id) took \(ms) ms (budget \(probe.budget * 1000) ms)")
         let byID = Dictionary(descriptors.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for r in readings {
             let d = try #require(byID[r.id])

@@ -585,3 +585,17 @@ extension Harness {
         #expect(r.records(id, "rate_limit").first?["kind"]?.stringValue == "fileOps")
     }
 }
+
+/// Test folders must survive the engine's credential filter untouched: a task that reads a
+/// listing naming a test file only counts it as read content if the filter leaves the path alone
+/// (a random digit run in the folder name used to be rewritten as a card number now and then).
+@Suite struct TempDirNameTests {
+    @Test func aFolderNameNeverReadsAsACardNumberOrCode() {
+        for _ in 0..<5_000 {
+            let name = TempDir.uniqueName()
+            #expect(!name.contains(where: \.isNumber), "\(name)")
+            let listing = "Found /private/var/folders/xx/T/qalm-autopilot-tests-\(name)/Root/Desktop/a.pdf here"
+            #expect(CredentialFilter.redact(listing) == listing, "\(name)")
+        }
+    }
+}

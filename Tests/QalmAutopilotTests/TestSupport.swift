@@ -22,9 +22,21 @@ import Testing
 final class TempDir: Sendable {
     let url: URL
 
+    /// A unique folder name with no digits. The engine passes tool output through the credential
+    /// filter before it records what the task read (`CredentialFilter.redact`), and a random UUID
+    /// now and then holds a run of digits that reads as a card number or a code. A path in a fake
+    /// listing was then rewritten, so the engine never saw it as read content and a test that
+    /// depends on that failed one run in many. A fixed alphabet cannot.
+    static func uniqueName() -> String {
+        String(UUID().uuidString.map { char -> Character in
+            guard let digit = char.wholeNumberValue, char.isASCII else { return char }
+            return Character(UnicodeScalar(UInt8(ascii: "g") + UInt8(digit)))
+        })
+    }
+
     init() {
         let base = FileManager.default.temporaryDirectory
-            .appendingPathComponent("qalm-autopilot-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("qalm-autopilot-tests-\(Self.uniqueName())", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         url = base.resolvingSymlinksInPath()
     }

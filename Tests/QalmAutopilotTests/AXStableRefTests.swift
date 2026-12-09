@@ -6,7 +6,7 @@ import Testing
 
 /// Phase 0 of the UI-tree design: refs are stable and never reused, internal reads do not
 /// renumber them, and a confirmed AX action runs on the element the user saw or not at all.
-@Suite struct AXStableRefTests {
+@Suite(.timeLimit(.minutes(5))) struct AXStableRefTests {
     private let preview = "com.apple.Preview"
 
     /// window "Export" > [field "To", button "Share", button "Cancel"]: refs 1, 2, 3, 4.
