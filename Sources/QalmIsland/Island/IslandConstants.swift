@@ -28,8 +28,12 @@ enum IslandConstants {
     static let minimumWing: CGFloat = 24
     /// Widest a wing may grow.
     static let maximumWing: CGFloat = 100
-    /// The thin level-bar strip under the notch row of a volume or brightness readout.
+    /// The thin level-bar strip under the notch row (no face asks for it since the levels moved
+    /// their bar into the right wing; kept for the planner's `bar` seam).
     static let barStrip: CGFloat = 6
+    /// The volume or brightness bar under its value in the right wing, and the gap above it.
+    static let wingLevelBarHeight: CGFloat = 3
+    static let wingLevelBarGap: CGFloat = 2
     /// The strip under the notch when the wings have no room.
     static let belowStrip: CGFloat = 22
     /// Kept clear between a wing and the nearest menu title or status item.

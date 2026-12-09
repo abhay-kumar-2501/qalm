@@ -28,6 +28,8 @@ import Testing
          settings: InMemorySettings = InMemorySettings()) {
         self.hub = hub
         self.settings = settings
+        // The pill is an option now (the default is the Island): these suites exercise it.
+        settings.set(.levelsPlacement, .nextToHUD)
         box.windows = windows
         let box = self.box, screen = self.screen, scheduler = self.scheduler
         companion = LevelsCompanion(hub: hub, settings: settings, dependencies: .init(
@@ -141,14 +143,15 @@ private let decoy = HUDLocator.Window(bundleID: "com.apple.controlcenter", layer
         #expect(rig.presenter.shows.last?.readout.text == "Muted · MacBook Air Speakers")
     }
 
-    @Test func anotherAppSettingTheVolumeShowsNoPill() {
+    @Test func everyLevelChangeShowsFineStepsAndAnyDeviceCurveIncluded() {
+        // The old key-like-step test hid ⇧⌥ quarter steps rounded by a device's curve, and
+        // devices whose steps are not 1/16: every change of the level now shows, in order.
         let rig = Rig()
-        rig.publish(LevelsCompanion.volume, .number(40.2))   // not a whole key step
-        rig.publish(LevelsCompanion.volume, .number(41))     // an app easing it
-        #expect(rig.presenter.shows.isEmpty)
-        #expect(LevelsCompanion.isKeyStep(from: 41, to: 47.25))
-        #expect(LevelsCompanion.isKeyStep(from: 50, to: 50 + 100.0 / 64))
-        #expect(!LevelsCompanion.isKeyStep(from: 50, to: 50.5))
+        for v in [38.9, 40.2, 41, 42.5625] {
+            rig.publish(LevelsCompanion.volume, .number(v))
+        }
+        #expect(rig.presenter.shows.count == 4)
+        #expect(rig.presenter.shows.last?.readout.text == "\u{2212}20 dB · 43% · MacBook Air Speakers")
     }
 
     @Test func deviceSwitchShowsTheNewDeviceWithoutTheOldLevelsAndIgnoresTheStorm() {
@@ -235,9 +238,23 @@ private let decoy = HUDLocator.Window(bundleID: "com.apple.controlcenter", layer
         #expect(rig.presenter.shows.isEmpty)
     }
 
-    @Test func atDefaultsOneKeyPressShowsExactlyOneQalmReadout() {
-        #expect(InMemorySettings().get(.levelsPlacement) == .nextToHUD)
+    @Test func theDefaultIsTheIslandAndAStoredChoiceIsKept() {
+        #expect(InMemorySettings().get(.levelsPlacement) == .island)
+        let stored = InMemorySettings()
+        stored.set(.levelsPlacement, .nextToHUD)
+        #expect(stored.get(.levelsPlacement) == .nextToHUD)
+        // At the default the pill never subscribes: no separate widget.
+        let hub = FakeSensorHub()
+        let companion = LevelsCompanion(hub: hub, settings: InMemorySettings(), dependencies: .init(
+            scheduler: ManualScheduler(), clock: { 0 }, windows: { [] }, screen: { nil }, presenter: FakePresenter()))
+        companion.start()
+        #expect(!companion.isSubscribed)
+        #expect(hub.activeSubscriptions.isEmpty)
+    }
+
+    @Test func besideThePopUpOneKeyPressShowsExactlyOneQalmReadout() {
         let h = IslandHarness()
+        h.settings.set(.levelsPlacement, .nextToHUD)
         h.system.addStatusItem(x: 1001)
         h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
         let controller = h.makeController()
@@ -269,8 +286,8 @@ private let decoy = HUDLocator.Window(bundleID: "com.apple.controlcenter", layer
         sources.update(enabled: [.brightness], needsFocusState: false)
         hub.publish("display.brightnessEvents", .vector([240, 77.5, 1]))
         let posted = log.posts("display.brightness").last
-        #expect(posted?.subtitle == "78%")
-        #expect(posted?.rows.first?.value == "≈ 240 nits")
+        #expect(posted?.subtitle == "≈ 240 nits")   // never a plain number for an estimate
+        #expect(posted?.rows.first?.value == "78%")
         hub.publish("display.brightnessEvents", .vector([260, 80, 0]))
         #expect(log.posts("display.brightness").last?.subtitle == "260 nits")
     }

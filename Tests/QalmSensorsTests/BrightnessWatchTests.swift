@@ -229,7 +229,7 @@ struct BrightnessWatchLiveTests {
         #expect(state.step(nits: 215, slider: 0.7125, at: 103) != nil)      // a key press after it
     }
 
-    @Test func cadenceIsOneHertzIdleFiveHertzForTwoSecondsAfterAMove() {
+    @Test func cadenceIsOneHertzIdleFiveHertzForOneSecondAfterAMove() {
         var state = BrightnessWatchState()
         _ = state.step(nits: 190, slider: 0.65, at: 0)
         #expect(state.interval(at: 0) == BrightnessWatchState.burstInterval)   // first sample counts as a move
@@ -241,6 +241,99 @@ struct BrightnessWatchLiveTests {
         _ = state.step(nits: 200, slider: 0.67, at: 4)
         #expect(state.interval(at: 4) == BrightnessWatchState.burstInterval)
         #expect(state.readsSlider(nits: 200, at: 4.2))
-        #expect(state.interval(at: 6.01) == BrightnessWatchState.idleInterval)  // back after 2 s quiet
+        #expect(state.interval(at: 5.01) == BrightnessWatchState.idleInterval)  // back after 1 s quiet
+    }
+
+    // MARK: Live tracking (PR 1b)
+
+    @Test func aReportedChangeTracksAtThirtyHertzUntilOneSecondAfterTheLast() {
+        var state = BrightnessWatchState()
+        _ = state.step(nits: 190, slider: 0.65, at: 0)
+        _ = state.step(nits: 190, slider: nil, at: 1.5)                       // idle tick, nothing moved
+        #expect(state.interval(at: 1.5) == BrightnessWatchState.idleInterval)
+        #expect(state.step(nits: 215, slider: 0.7125, at: 2.5) != nil)       // a key press, caught by the idle read
+        #expect(state.interval(at: 2.5) == BrightnessWatchState.liveInterval)
+        #expect(BrightnessWatchState.liveInterval <= 1.0 / 30 + 1e-9)
+        #expect(state.interval(at: 3.49) == BrightnessWatchState.liveInterval)
+        #expect(state.interval(at: 3.51) == BrightnessWatchState.idleInterval)  // stops ~1 s after the last
+    }
+
+    @Test func aHeldKeyIsReportedStepByStepInOrderAndTheFinalValueAlwaysLands() {
+        // Held brightness-up, sampled at 30 Hz: three 1/16 steps animate in, then a slow tail that
+        // moves under the noise floor per sample but adds up. Every report is in order and the
+        // last report is the settled value.
+        var state = BrightnessWatchState()
+        _ = state.step(nits: 120, slider: 0.5, at: 0)
+        var slider = 0.5
+        var time = 1.0
+        var reported: [Double] = []
+        let target = 0.5 + 3 * 0.0625
+        while slider < target - 1e-9 {
+            slider = min(target, slider + 0.008)
+            if let out = state.step(nits: 500 * pow(slider, 2.2), slider: slider, at: time) { reported.append(out[1]) }
+            time += BrightnessWatchState.liveInterval
+        }
+        var nits = 500 * pow(slider, 2.2)
+        for _ in 0..<6 {   // the tail: under `sliderEpsilon` and `nitsEpsilon` per sample
+            slider += 0.0015
+            nits += 0.3
+            if let out = state.step(nits: nits, slider: slider, at: time) { reported.append(out[1]) }
+            time += BrightnessWatchState.liveInterval
+        }
+        #expect(reported.count >= 15)
+        #expect(reported == reported.sorted())                     // in order
+        #expect(abs((reported.last ?? 0) - slider * 100) < 0.2)     // the final value shows
+    }
+
+    @Test func theSystemNotificationStartsLookingAtOnceButNeverWhileGated() {
+        var state = BrightnessWatchState()
+        _ = state.step(nits: 190, slider: 0.65, at: 0)
+        #expect(state.interval(at: 5) == BrightnessWatchState.idleInterval)
+        state.notified(at: 5)
+        #expect(state.interval(at: 5) == BrightnessWatchState.burstInterval)
+        #expect(state.readsSlider(nits: 190, at: 5.1))
+        #expect(state.interval(at: 6.01) == BrightnessWatchState.idleInterval)
+        state.apply(.locked)
+        state.notified(at: 7)
+        #expect(!state.readsSlider(nits: 190, at: 7))
+    }
+
+    @Test func idleCostsOnlyTheOneHertzLuminanceRead() {
+        var state = BrightnessWatchState()
+        _ = state.step(nits: 190, slider: 0.65, at: 0)
+        for i in 2...30 {
+            let t = Double(i)
+            #expect(!state.readsSlider(nits: 190, at: t))
+            #expect(state.step(nits: 190, slider: nil, at: t) == nil)
+            #expect(state.interval(at: t) == BrightnessWatchState.idleInterval)
+        }
+    }
+
+    @Test func roomDriftAfterAKeyPressLetsTheFastCadenceEnd() {
+        // A key press is reported, then auto-brightness keeps drifting under the noise floor per
+        // 30 Hz sample: the drift catches up at most until the burst ends, never renews it.
+        var state = BrightnessWatchState()
+        _ = state.step(nits: 190, slider: 0.65, at: 0)
+        #expect(state.step(nits: 215, slider: 0.7125, at: 1) != nil)
+        var t = 1.0, slider = 0.7125, nits = 215.0
+        var lastReport = 1.0
+        while t < 8 {
+            t += BrightnessWatchState.liveInterval
+            slider += 0.0003   // ~0.0018 per 0.2 s
+            nits += 0.12
+            if state.step(nits: nits, slider: slider, at: t) != nil { lastReport = t }
+        }
+        #expect(lastReport < 1 + BrightnessChangeDetector.burst + 0.05)
+        #expect(state.interval(at: t) != BrightnessWatchState.liveInterval)
+    }
+
+    @Test func autoBrightnessNeverTriggersTheThirtyHertzCadence() {
+        var state = BrightnessWatchState()
+        for i in 0...40 {
+            let t = Double(i) * 0.2
+            let slider = 0.651 - Double(i) * 0.0018
+            _ = state.step(nits: 190 - Double(i) * 0.7, slider: slider, at: t)
+            #expect(state.interval(at: t) != BrightnessWatchState.liveInterval)
+        }
     }
 }
