@@ -417,7 +417,7 @@ import Testing
         h.scheduler.advance(by: IslandConstants.hoverDwell)
         surface.events.clicked()
         #expect(!bezel && !everExpanded)
-        surface.events.moved()
+        surface.events.moved(CGPoint(x: 610, y: 950))
         h.scheduler.advance(by: 1)
         #expect(!bezel)
         surface.events.exited()

@@ -176,31 +176,65 @@ import Testing
         #expect(p.pendingOneShots == 0)
     }
 
-    /// A resting hand's jitter (under 2 pt) is filtered before `moved()`: the dwell is not
-    /// restarted, so the bar still opens `hoverDwell` after the pointer came to rest.
-    @Test func jitterUnderTwoPointsDoesNotRestartTheDwell() {
-        #expect(!IslandPointer.isRealMove(deltaX: 0.5, deltaY: 0.5))
-        #expect(!IslandPointer.isRealMove(deltaX: -1.2, deltaY: 0.7))
-        #expect(IslandPointer.isRealMove(deltaX: 1, deltaY: -1))
-        #expect(IslandPointer.isRealMove(deltaX: 0, deltaY: 3))
+    // `moved(to:)` judges real movement from an anchor in screen points (2 pt, |dx| + |dy|), not
+    // per event: jitter never counts, a slow drift or slide adds up.
+    private let rest = CGPoint(x: 735, y: 945)
+    private let step = IslandConstants.hoverDwell / 6
+
+    @Test func jitterOfOnePointAroundARestingPointerOpensAtTheDwell() {
         let p = pointer(.hover)
         p.entered()
-        let jitter: [(CGFloat, CGFloat)] = [(0.4, 0), (0, -0.6), (0.9, 0.9), (-1, 0.5), (0.3, -0.3), (0.1, 1.5)]
-        for (dx, dy) in jitter {
-            scheduler.advance(by: IslandConstants.hoverDwell / 8)
-            if IslandPointer.isRealMove(deltaX: dx, deltaY: dy) { p.moved() }   // as the panel forwards it
+        let offsets: [CGFloat] = [0, 1, -1, 0.5, -0.5, 1]
+        for (i, dx) in offsets.enumerated() {
+            if i > 0 { scheduler.advance(by: step) }
+            p.moved(to: CGPoint(x: rest.x + dx, y: rest.y + (i.isMultiple(of: 2) ? 0 : 0.5)))
         }
-        scheduler.advance(by: IslandConstants.hoverDwell / 4 + 0.001)
-        #expect(p.isBezel)                      // opened `hoverDwell` after entry despite the jitter
-        // A real move does restart it.
-        let q = pointer(.hover)
-        q.entered()
-        scheduler.advance(by: IslandConstants.hoverDwell - 0.02)
-        if IslandPointer.isRealMove(deltaX: 3, deltaY: 0) { q.moved() }
-        scheduler.advance(by: 0.02)
-        #expect(!q.isOpen)
+        #expect(!p.isOpen)
+        scheduler.advance(by: IslandConstants.hoverDwell - step * 5 + 0.001)
+        #expect(p.isBezel)                      // `hoverDwell` after entry: the jitter restarted nothing
+    }
+
+    @Test func aSlowDriftAfterTheShapeGrewStartsTheDwell() {
+        let p = pointer(.hover)
+        p.entered(intent: false)                // the wings grew under the pointer
+        for i in 0..<4 {                        // drifting 1 pt per event
+            p.moved(to: CGPoint(x: rest.x + CGFloat(i), y: rest.y))
+            scheduler.advance(by: 0.01)
+        }
+        #expect(p.pendingOneShots == 1)         // 2 pt from the anchor: the dwell started
         scheduler.advance(by: IslandConstants.hoverDwell)
-        #expect(q.isBezel)
+        #expect(p.isBezel)
+    }
+
+    @Test func aSteadySlowSlideDoesNotOpenWhileSliding() {
+        let p = pointer(.hover)
+        p.entered()
+        for i in 0..<40 {                       // 1.5 pt per event, along the top edge
+            scheduler.advance(by: IslandConstants.hoverDwell / 4)
+            p.moved(to: CGPoint(x: rest.x + CGFloat(i) * 1.5, y: rest.y))
+            #expect(!p.isOpen)
+        }
+        scheduler.advance(by: IslandConstants.hoverDwell)
+        #expect(p.isBezel)                      // it settled: now it opens
+    }
+
+    @Test func thePanelResizingUnderAStillPointerIsNoMove() {
+        let p = pointer(.hover)
+        p.entered()
+        p.moved(to: rest)
+        scheduler.advance(by: IslandConstants.hoverDwell - 0.02)
+        // The panel resized (the shape grew or shrank); the pointer's screen point is unchanged.
+        p.moved(to: rest)
+        p.moved(to: rest)
+        scheduler.advance(by: 0.02)
+        #expect(p.isBezel)                      // no move forwarded: the dwell from entry held
+        // A settle (the shape grew under it) re-anchors; the same screen point is still no move.
+        let q = pointer(.hover)
+        q.entered(intent: false)
+        q.moved(to: rest)
+        q.moved(to: rest)
+        scheduler.advance(by: 1)
+        #expect(!q.isOpen && q.pendingOneShots == 0)
     }
 
     @Test func whereHoverMayNotOpenOnlyAClickDoes() {
