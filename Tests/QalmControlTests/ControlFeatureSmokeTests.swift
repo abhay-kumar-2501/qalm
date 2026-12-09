@@ -143,6 +143,20 @@ import Testing
         #expect(h.gamma.factors.isEmpty)
     }
 
+    @Test func aHugeKeepAwakeDurationFromAVerbIsCappedAtSevenDays() async {
+        let h = ControlHarness()
+        h.feature.start()
+        let rule = VerbContext(initiator: .automation(ruleID: "r"))
+        let week: TimeInterval = 604_800
+        for huge in [1e300, Double.infinity, week + 1] {
+            _ = await h.verbs.run("control.keepAwake", ["duration": .duration(seconds: huge)], context: rule)
+            #expect(h.feature.keepAwake.state == .on(display: true, until: h.clock.now.addingTimeInterval(week)), "\(huge)")
+        }
+        _ = await h.verbs.run("control.keepAwake", ["duration": .duration(seconds: 0.2)], context: rule)
+        #expect(h.feature.keepAwake.state == .on(display: true, until: h.clock.now.addingTimeInterval(1)))
+        #expect(ControlFeature.longestAwake == week)
+    }
+
     @Test func emptyTrashVerbDoesNotConfirm() async {
         let h = ControlHarness()
         h.feature.start()

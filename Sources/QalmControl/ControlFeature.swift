@@ -492,9 +492,16 @@ enum ControlPart: String, CaseIterable, Sendable {
         if let text = params["until"]?.text?.trimmingCharacters(in: .whitespaces), !text.isEmpty {
             return DurationParser.clockTime(text).map { .until(hour: $0.hour, minute: $0.minute) }
         }
-        if let seconds = params["duration"]?.seconds, seconds > 0 { return .duration(seconds) }
+        // Capped to what the command bar accepts (1 second to 7 days), so a rule or tool sending
+        // 1e300 or infinity cannot hold the Mac awake for good. Not-a-number is ignored.
+        if let seconds = params["duration"]?.seconds, seconds > 0 {
+            return .duration(min(max(seconds, 1), Self.longestAwake))
+        }
         return .indefinite
     }
+
+    /// The longest timed keep-awake: 7 days, as the command bar's parser allows.
+    static let longestAwake: TimeInterval = 604_800
 
     private static func notATime(_ params: [String: VerbValue]) -> String {
         "\"\(params["until"]?.text ?? "")\" is not a time of day (try 17:00 or 5pm)"
