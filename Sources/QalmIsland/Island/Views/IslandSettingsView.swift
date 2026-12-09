@@ -165,7 +165,7 @@ struct IslandMenuBarSettingsView: View {
             } header: {
                 Text("Island")
             } footer: {
-                Text("While nothing is happening the Island is exactly the notch. It never takes a click meant for the menu bar and never takes focus from your app.")
+                Text("While nothing is happening the Island is exactly the notch. It never takes a click meant for the menu bar and never takes focus from your app. Hover opens the details along the top edge only when the menu bar shows and has room (not while a menu is open, or with an auto-hidden or full-screen menu bar); a click always works.")
             }
 
             if model.visible {
