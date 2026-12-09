@@ -74,7 +74,7 @@ func liveWingWidth(_ mode: IslandMode) -> CGFloat? {
     @Test func noAccessibilityShowsEveryLiveActivityBesideTheNotch() {
         h.system.accessibilityTrusted = false
         h.system.menuEdge = nil
-        h.system.addStatusItem(x: 825 + 20)                     // qalm's readout right beside the notch
+        h.system.addStatusItem(x: 825 + 120)                    // room on the right (status items are never covered)
         let controller = h.makeController()
         controller.start()
         func check(_ label: String) {

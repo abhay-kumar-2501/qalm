@@ -99,7 +99,7 @@ struct IslandView: View {
                     .id("bezel")
                     .transition(contentTransition)
             }
-        case .expanded(_, let side):
+        case .expanded(_, let side, _):
             let width = geometry.expandedShapeWidth(side: side)
             IslandExpandedContent(face: content.expandedFace, actions: content.actions, trayRows: content.trayRows,
                                   readout: content.expandedReadout,
@@ -178,7 +178,20 @@ struct IslandWingsContent: View {
     @ViewBuilder private func piece(_ piece: IslandWingPiece, width: CGFloat) -> some View {
         switch piece {
         case .glyph:
-            IslandSymbolView(face: face, size: wings.glyphSize).islandGlyph(glyphs).frame(width: width)
+            if let device = face.wingDevice, wings.glyphSize >= IslandConstants.wingFontSize {
+                // A volume readout on another output: the glyph, then the device's short name.
+                HStack(spacing: IslandConstants.symbolGap) {
+                    IslandSymbolView(face: face, size: wings.glyphSize).islandGlyph(glyphs)
+                    Text(device)
+                        .font(.system(size: IslandConstants.minimumFontSize, weight: .medium))
+                        .foregroundStyle(IslandStyle.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                .frame(width: width)
+            } else {
+                IslandSymbolView(face: face, size: wings.glyphSize).islandGlyph(glyphs).frame(width: width)
+            }
         case .value:
             value.fixedSize(horizontal: true, vertical: false).frame(width: width, alignment: .trailing)
         case .waveform:
@@ -195,15 +208,29 @@ struct IslandWingsContent: View {
 
     private var value: some View {
         HStack(spacing: IslandText.detailGap) {
-            VStack(alignment: .trailing, spacing: -1) {
-                if face.batteryEntrance == .charge, let percent = face.battery?.percent {
-                    IslandChargeCount(percent: percent, size: wings.fontSize)
-                } else {
-                    IslandValueView(value: face.value, size: wings.fontSize)
+            if let level = face.level {
+                // Volume and brightness: the value in the levels' rounded teal face, its level
+                // bar right under it, both tracking every key press in place.
+                VStack(alignment: .trailing, spacing: IslandConstants.wingLevelBarGap) {
+                    IslandValueView(value: face.value, size: wings.fontSize, color: IslandStyle.levelTint, rounded: true)
+                    IslandLevelBar(level: level, height: IslandConstants.wingLevelBarHeight, label: face.title,
+                                   tint: IslandStyle.levelTint)
                 }
-                if let detail = face.detail { IslandDetailText(text: detail) }
+            } else {
+                plainValue
             }
             ForEach(badges) { badge in IslandBadgeDot(tone: IslandFace(badge.activity).tone) }
+        }
+    }
+
+    private var plainValue: some View {
+        VStack(alignment: .trailing, spacing: -1) {
+            if face.batteryEntrance == .charge, let percent = face.battery?.percent {
+                IslandChargeCount(percent: percent, size: wings.fontSize)
+            } else {
+                IslandValueView(value: face.value, size: wings.fontSize)
+            }
+            if let detail = face.detail { IslandDetailText(text: detail) }
         }
     }
 

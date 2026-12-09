@@ -9,25 +9,55 @@ import Foundation
         NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
     }
 
+    /// The levels' face (`IslandStyle.levelFont`): SF Pro Rounded semibold, monospaced digits.
+    static func levelFont(size: CGFloat = IslandConstants.wingFontSize) -> NSFont {
+        let base = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+        guard let descriptor = base.fontDescriptor.withDesign(.rounded) else { return base }
+        return NSFont(descriptor: descriptor, size: size) ?? base
+    }
+
     static func width(_ text: String, size: CGFloat = IslandConstants.wingFontSize,
-                      weight: NSFont.Weight = .medium) -> CGFloat {
+                      weight: NSFont.Weight = .medium, rounded: Bool = false) -> CGFloat {
         guard !text.isEmpty else { return 0 }
-        let attributed = NSAttributedString(string: text, attributes: [.font: font(size: size, weight: weight)])
+        let font = rounded ? levelFont(size: size) : font(size: size, weight: weight)
+        let attributed = NSAttributedString(string: text, attributes: [.font: font])
         return ceil(attributed.size().width)
     }
 
     /// `text` with every digit as 0: digits are monospaced, so the width only changes when the
     /// number of digits does (62% and 64% measure the same, the wing does not move while a key is held).
-    static func template(_ text: String) -> String {
+    nonisolated static func template(_ text: String) -> String {
         String(text.map { $0.isNumber && $0.isASCII ? "0" : $0 })
+    }
+
+    /// The output device's short name beside a volume glyph: 11 pt medium.
+    static func deviceWidth(_ name: String) -> CGFloat {
+        width(name, size: IslandConstants.minimumFontSize, weight: .medium)
+    }
+
+    /// A level's text at its widest: the first number as three digits ("62% AirPods" measures as
+    /// "000% AirPods", "≈ 85 nits" as "≈ 000 nits"), so the wing never grows while a key is held.
+    nonisolated static func levelTemplate(_ text: String) -> String {
+        var out = ""
+        var index = text.startIndex
+        while index < text.endIndex, !(text[index].isNumber && text[index].isASCII) {
+            out.append(text[index]); index = text.index(after: index)
+        }
+        guard index < text.endIndex else { return text }
+        var digits = 0
+        while index < text.endIndex, text[index].isNumber, text[index].isASCII {
+            digits += 1; index = text.index(after: index)
+        }
+        out += String(repeating: "0", count: max(3, digits))
+        return template(out + text[index...])
     }
 
     /// Width of a face's value as drawn in a wing.
     static func valueWidth(_ value: IslandFace.Value, now: Date = Date(),
-                           size: CGFloat = IslandConstants.wingFontSize) -> CGFloat {
+                           size: CGFloat = IslandConstants.wingFontSize, rounded: Bool = false) -> CGFloat {
         switch value {
         case .none: return 0
-        case .text(let text): return width(template(text), size: size)
+        case .text(let text): return width(template(text), size: size, rounded: rounded)
         case .countdown(let until): return width(until.timeIntervalSince(now) >= 3600 ? "0:00:00" : "00:00", size: size)
         case .stopwatch: return width("0:00:00", size: size)
         }
@@ -75,7 +105,7 @@ import Foundation
     /// Gap between a value and its secondary detail.
     static let detailGap: CGFloat = 4
 
-    /// A device name without its owner (V6): "Abhay's AirPods Pro" reads "AirPods Pro", as the
+    /// A device name without its owner (V6): "Alex's AirPods Pro" reads "AirPods Pro", as the
     /// wing has room for one short word and the owner is the least useful one. Unchanged when the
     /// first word is not a possessive or nothing would be left.
     nonisolated static func withoutOwner(_ name: String) -> String {
@@ -122,17 +152,28 @@ import Foundation
     /// What the wings must hold for `face`, with `badges` privacy dots after the value: each
     /// piece's width as it is drawn (V1), the symbol's from `IslandSymbolView` itself.
     static func wingContent(_ face: IslandFace, badges: Int = 0) -> IslandWingContent {
+        let isLevel = face.level != nil
         func measure(_ size: CGFloat) -> CGFloat {
-            var value = valueWidth(face.value, size: size)
-            // A level never resizes the wings as it moves: room for "100%" from the start.
-            if face.level != nil { value = max(value, width("100%", size: size)) }
+            // A level's value is drawn in the levels' rounded face, its bar under it (no strip).
+            var value = valueWidth(face.value, size: size, rounded: isLevel)
+            // A level never resizes the wings as it moves: room for three digits from the start,
+            // for "Muted" beside a percentage (mute toggles in place), and for the "≈" of an
+            // estimate beside a measured luminance (the read can come and go).
+            if isLevel, case .text(let text) = face.value {
+                var widest = [levelTemplate(text)]
+                if text.hasSuffix("%") || text == "Muted" { widest += ["000%", "Muted"] }
+                if text.hasSuffix("nits"), !text.hasPrefix("≈") { widest.append(levelTemplate("≈ " + text)) }
+                for candidate in widest { value = max(value, width(candidate, size: size, rounded: true)) }
+            }
             if let detail = face.detail {
                 // Stacked under the value in the wing (the notch row holds two short lines).
                 value = max(value, width(template(detail), size: IslandConstants.minimumFontSize, weight: .medium))
             }
             return value + CGFloat(badges) * badgeSlot
         }
+        // A volume readout's device name follows the glyph in the left wing.
         let left = IslandSymbolView.width(battery: face.battery != nil)
+            + (face.wingDevice.map { IslandConstants.symbolGap + deviceWidth($0) } ?? 0)
         let smallLeft = IslandSymbolView.width(battery: face.battery != nil, size: IslandConstants.tightGlyphSize)
         if face.waveform {
             // A declared width (the bars are drawn at exactly this size), whatever the value says.
@@ -141,8 +182,10 @@ import Foundation
                                      smallLeft: smallLeft)
         }
         let hasValue = face.value != .none || badges > 0
+        // A level's bar sits under its value inside the right wing, so the shape stays the same
+        // symmetric wings as every live activity (no strip under the notch).
         return IslandWingContent(left: left, right: hasValue ? measure(IslandConstants.wingFontSize) : 0,
                                  compactRight: hasValue ? measure(IslandConstants.minimumFontSize) : 0,
-                                 bar: face.level != nil, smallLeft: smallLeft)
+                                 bar: false, smallLeft: smallLeft)
     }
 }

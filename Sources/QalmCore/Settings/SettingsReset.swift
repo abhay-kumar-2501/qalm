@@ -29,8 +29,9 @@ public enum SettingsReset {
         // Launcher: things the user made or collected
         "launcher.quicklinks", "launcher.calcHistory", "launcher.emojiRecents", "launcher.currency.pinned",
         "launcher.scriptFolders", "launcher.scriptHashes",
-        // Scale calibration (v2; the old scale.calibration, scale.history and scale.maxRaw are retired)
-        "scale.calibration.v2",
+        // Scale calibration (v3; v2 stays until it is migrated; the old scale.calibration,
+        // scale.history and scale.maxRaw are retired)
+        "scale.calibration.v3", "scale.calibration.v2",
         "capture.recentColors",
         "time.timers", "time.recentDurations", "time.focusLedger",
         "autopilot.spend.daily",

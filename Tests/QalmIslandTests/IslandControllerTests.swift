@@ -88,7 +88,7 @@ import Testing
             Issue.record("expected wings, got \(surface.display.mode)")
             return
         }
-        #expect(wings.strip == IslandConstants.barStrip)         // the level bar under the notch
+        #expect(wings.strip == 0)   // the level bar is under the value in the right wing: no strip
         let rect = surface.display.geometry.rect(for: surface.display.mode)
         #expect(notch.minX - rect.minX == rect.maxX - notch.maxX)   // equal wings while both sides have room
         #expect(wings.left >= IslandConstants.minimumWing)
@@ -132,10 +132,10 @@ import Testing
         h.activities.post(islandActivity("power.plug", .power, .transient(seconds: 4), readout: .text("67 W")))
         #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
         _ = notch
-        // A status item close on the right too: still the same pair (covered while live).
+        // A status item close on the right too: never covered (PR 1b), so the notch alone.
         h.system.addStatusItem(x: 830)
         h.system.send(.appsChanged)
-        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
+        #expect(surface.display.mode == .closed, "\(surface.display.mode)")
         controller.stop()
     }
 
@@ -187,10 +187,10 @@ import Testing
         // 13 pt on the right: too tight for the symmetric pair; a timer takes the strip under the notch.
         if case .wings(let wings) = surface.display.mode { #expect(wings.left == wings.right) }
         _ = notch
-        // Menus close to the notch: both wings shrink to the minimum, never under the notch.
+        // Menus close to the notch too; the item 25 pt right is never covered (PR 1b): the notch alone.
         h.system.menuEdge = IslandMenuEdge(maxX: 620, cgY: 0)
         h.system.send(.appActivated)
-        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
+        #expect(surface.display.mode == .closed, "\(surface.display.mode)")
         controller.stop()
     }
 
@@ -469,7 +469,7 @@ import Testing
         #expect(rows.count <= IslandConstants.maxTrayRows)
         #expect(!rows.contains { $0.id == controller.content.presentation.primary?.id })
         #expect(rows.first { $0.id == "control.keepAwake" }?.actions.map(\.title) == ["Stop"])
-        guard case .expanded(let height, let side) = surface.last?.mode ?? .closed else {
+        guard case .expanded(let height, let side, _) = surface.last?.mode ?? .closed else {
             Issue.record("expected expanded")
             return
         }
@@ -755,7 +755,7 @@ import Testing
         h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
         surface.openCard()
         #expect(controller.content.idleReadout == "21.6W 41°C 82%")
-        guard case .expanded(let height, let side) = try #require(surface.last).mode else {
+        guard case .expanded(let height, let side, _) = try #require(surface.last).mode else {
             Issue.record("expected expanded")
             return
         }

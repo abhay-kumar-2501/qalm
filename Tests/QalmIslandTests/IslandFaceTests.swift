@@ -54,10 +54,11 @@ import Testing
         #expect(wide.right == IslandText.width("AirPods Pro"))
         #expect(narrow.right < wide.right)
         #expect(narrow.left == IslandSymbolView.width(battery: false))
-        // A level reserves room for 100% so the wings never move while a key is held.
+        // A level reserves room for 100% (in the levels' rounded face) so the wings never move
+        // while a key is held; its bar sits under the value in the right wing, not in a strip.
         let level = IslandText.wingContent(IslandFace(symbol: "s", tone: .plain, value: .text("6%"), level: 0.06, title: "V"))
-        #expect(level.right == IslandText.width("100%"))
-        #expect(level.bar)
+        #expect(level.right == max(IslandText.width("000%", rounded: true), IslandText.width("Muted", rounded: true)))
+        #expect(!level.bar)
     }
 
     @Test func motionFollowsTheSpecAndReduceMotionCrossFades() {
@@ -176,22 +177,22 @@ import Testing
         #expect(!content.actions.contains { $0.id == IslandContentModel.keepAwakeID })
     }
 
-    /// V6: "Abhay's AirPods Pro" read "Abhay's" in the wing: the owner goes, and a name whose first
+    /// V6: "Alex's AirPods Pro" read "Alex's" in the wing: the owner goes, and a name whose first
     /// word would still be cut shows the symbol alone. The pill keeps the whole name.
     @Test func aDeviceNameDropsItsOwnerInTheWings() {
         func route(_ name: String) -> IslandFace {
             IslandFace(Activity(id: "audio.route", kind: .audio, lifetime: .transient(seconds: 3),
                                 glyph: ActivityGlyph(symbol: "headphones"), readout: .none, title: "Output", subtitle: name))
         }
-        let airPods = route("Abhay\u{2019}s AirPods Pro")
+        let airPods = route("Alex\u{2019}s AirPods Pro")
         #expect(airPods.valueIsName)
         #expect(airPods.compactForWings().value == .text("AirPods"))
-        #expect(airPods.compactForWings().pillValue == .text("Abhay\u{2019}s AirPods Pro"))
-        #expect(route("Abhay's Bluetoothheadset").compactForWings().value == .none)
-        #expect(IslandText.withoutOwner("Abhay's AirPods Pro") == "AirPods Pro")
+        #expect(airPods.compactForWings().pillValue == .text("Alex\u{2019}s AirPods Pro"))
+        #expect(route("Alex's Bluetoothheadset").compactForWings().value == .none)
+        #expect(IslandText.withoutOwner("Alex's AirPods Pro") == "AirPods Pro")
         #expect(IslandText.withoutOwner("MacBook Pro Speakers") == "MacBook Pro Speakers")
         #expect(IslandText.withoutOwner("James' Beats") == "Beats")
-        #expect(IslandText.withoutOwner("Abhay's") == "Abhay's")
+        #expect(IslandText.withoutOwner("Alex's") == "Alex's")
         // A value that is not a name keeps the usual rule.
         #expect(IslandFace(symbol: "s", tone: .plain, value: .text("Bluetoothheadset"), title: "T").compactForWings().value
                 == .text("Bluetoo…"))
@@ -204,7 +205,7 @@ import Testing
         #expect(IslandFace(symbol: "timer", tone: .plain, value: .text("4:12"), title: "Tea").pillTitle() == "Tea")
         let long = IslandFace(Activity(id: "audio.route", kind: .audio, lifetime: .transient(seconds: 3),
                                        glyph: ActivityGlyph(symbol: "headphones"), readout: .none, title: "Output",
-                                       subtitle: "Abhay's AirPods Pro Max in the living room")).compactForWings()
+                                       subtitle: "Alex's AirPods Pro Max in the living room")).compactForWings()
         #expect(long.pillTitle() == nil)
     }
 

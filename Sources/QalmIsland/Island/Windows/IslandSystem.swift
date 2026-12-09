@@ -72,6 +72,10 @@ struct IslandMenuEdge: Sendable, Equatable {
 
 @MainActor final class LiveIslandSystem: IslandSystemProviding {
     private(set) var observerCount = 0
+    /// How many live systems this process has made; the test harness asserts it never moves.
+    private(set) static var created = 0
+
+    init() { Self.created += 1 }
 
     var screens: [IslandScreen] {
         let main = NSScreen.main
@@ -91,6 +95,7 @@ struct IslandMenuEdge: Sendable, Equatable {
         guard let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
+        var bundles: [Int32: String?] = [:]
         return raw.compactMap { entry in
             guard let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue,
                   let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
@@ -98,8 +103,17 @@ struct IslandMenuEdge: Sendable, Equatable {
             // Window numbers stay Int: some (our own status items) do not fit `CGWindowID`.
             let number = (entry[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0
             let pid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
-            return IslandWindowInfo(number: number, layer: layer, bounds: bounds, ownerPID: pid,
-                                    ownerName: entry[kCGWindowOwnerName as String] as? String)
+            var info = IslandWindowInfo(number: number, layer: layer, bounds: bounds, ownerPID: pid,
+                                        ownerName: entry[kCGWindowOwnerName as String] as? String)
+            if layer == MenuBarOccupancy.statusItemLayer {
+                // What the item is (never-cover rules): its name when macOS gives it, its owner's bundle.
+                info.name = entry[kCGWindowName as String] as? String
+                if bundles[pid] == nil {
+                    bundles[pid] = .some(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier)
+                }
+                info.ownerBundleID = bundles[pid] ?? nil
+            }
+            return info
         }
     }
 
