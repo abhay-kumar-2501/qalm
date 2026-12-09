@@ -1,4 +1,5 @@
 import AppKit
+import QalmCore
 import SwiftUI
 
 /// "Copied. Press ⌘V to paste." after picking an item without Accessibility. The history panel
@@ -23,7 +24,8 @@ import SwiftUI
             onOpenSettings: { [weak self] in
                 self?.hide()
                 openSettings()
-            }))
+            },
+            onClose: { [weak self] in self?.hide() }))
         panel.contentView = host
         let size = host.fittingSize
         let mouse = NSEvent.mouseLocation
@@ -77,8 +79,11 @@ private final class FirstClickHostingView<Content: View>: NSHostingView<Content>
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+/// The notice is never key (⌘V must reach the user's app), so it can't take Esc or ⌘W: it has
+/// a visible close button and hides by itself.
 struct ClipboardNoticeView: View {
     let onOpenSettings: () -> Void
+    var onClose: () -> Void = {}
 
     var body: some View {
         HStack(spacing: 12) {
@@ -92,8 +97,10 @@ struct ClipboardNoticeView: View {
             }
             Button(ClipboardNotice.actionTitle, action: onOpenSettings)
                 .controlSize(.regular)
+            PanelCloseButton(action: onClose)
         }
-        .padding(.horizontal, 16)
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
         .padding(.vertical, 12)
         .fixedSize()
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.regularMaterial))

@@ -4,7 +4,7 @@ import SwiftUI
 import Vision
 
 /// Where the panel opens (design spec 6.1): the frame last used on that display, kept on
-/// screen; else centred 62 % up the visible frame of the mouse's screen. Pure.
+/// screen; else centered 62 % up the visible frame of the mouse's screen. Pure.
 enum ClipboardPlacement {
     static func frame(saved: NSRect?, visible: NSRect, defaultSize: NSSize, minimumSize: NSSize) -> NSRect {
         if let saved, saved.width >= minimumSize.width, saved.height >= minimumSize.height,
@@ -73,8 +73,10 @@ private extension NSRect {
 
     var isVisible: Bool { panel?.isVisible ?? false }
 
+    /// The hotkey: a second press closes the panel the way the user does (fade out, focus back
+    /// to their app), like Esc.
     func toggle() {
-        if isVisible { close() } else { show() }
+        if isVisible { dismiss() } else { show() }
     }
 
     func show(target: NSRunningApplication? = nil) {
@@ -229,8 +231,10 @@ private extension NSRect {
     /// Writes once (marked as qalm's own write), then closes, then pastes into the target app
     /// unless `copyOnly`. Without Accessibility the panel still closes at once (so ⌘V reaches
     /// the user's app, not the search field) and a notice that never takes focus says what to do.
+    /// The paste goes through the app's one paste path: ⌘V is posted only once the target app
+    /// is in front and the clipboard still holds the item, and the item stays on the clipboard.
     private func deliver(_ content: PasteContent, copyOnly: Bool, touching id: UUID? = nil) {
-        write(content)
+        let written = write(content)
         if let id { store.touch(id: id) }
         if copyOnly {
             close()
@@ -241,45 +245,59 @@ private extension NSRect {
             presentPasteHint()
             return
         }
-        let target = targetApp
+        let target = targetApp?.processIdentifier
         close()
-        Task { @MainActor [context] in
-            if let target, !target.isActive { target.activate() }
-            // Give the previous window a moment to become key again.
-            try? await Task.sleep(for: .milliseconds(80))
-            do {
-                try context.keystrokes.post(.paste)
-            } catch KeystrokeError.secureInputActive {
-                // A password field is focused: the item stays on the clipboard for the user.
-                context.notices.show(Notice(id: "clipboard.secureField", title: PasteBack.secureFieldTitle,
-                                            message: "The item is on the clipboard. Press ⌘V to paste it.",
-                                            symbol: "lock.fill", actions: []))
-            } catch {
-                context.log.error("Could not post the paste keystroke", category: "clipboard")
-                NSSound.beep()
-            }
+        let pasteBack = context.pasteBack
+        Task { @MainActor in
+            await pasteBack.paste(alreadyWritten: written, into: target, what: "The item")
         }
     }
 
     /// Every pasteboard write of the panel: marked so the monitor does not record it again.
-    private func write(_ content: PasteContent) {
+    @discardableResult
+    private func write(_ content: PasteContent) -> Int {
         let count = pasteboard.write(content)
         context.pasteboardGuard.markOwnWrite(changeCount: count)
+        return count
     }
 
     // MARK: Image actions
 
-    /// Save…: an `NSSavePanel` at floating level, no sheet, after the history panel closes.
+    /// Save…: an `NSSavePanel`, no sheet, after the history panel closes. The history panel never
+    /// activates qalm, so qalm comes forward first (else the dialog opens behind the user's app
+    /// and gets no keys), and focus goes back to their app when it closes. A failed write says so.
     private func save(_ item: ClipboardItem) {
-        guard let data = store.data(for: item) else { return }
+        guard let data = store.data(for: item) else {
+            model?.flash("That image could not be read.")
+            return
+        }
         close()
         let savePanel = NSSavePanel()
         savePanel.allowedContentTypes = [.png]
         savePanel.nameFieldStringValue = "Image.png"
-        savePanel.level = .floating
-        savePanel.begin { response in
-            guard response == .OK, let url = savePanel.url else { return }
-            try? data.write(to: url, options: .atomic)
+        savePanel.level = .modalPanel
+        FocusReturn.shared.recordBeforeOpening()
+        NSApp.activate()
+        savePanel.begin { [weak self] response in
+            if response == .OK, let url = savePanel.url, let notice = Self.writeImage(data, to: url) {
+                self?.context.notices.show(notice)
+            }
+            let otherOpen = NSApp.windows.contains { $0 !== savePanel && $0.isVisible && $0.styleMask.contains(.titled) }
+            FocusReturn.shared.windowClosed(otherWindowOpen: otherOpen)
+        }
+    }
+
+    static let saveFailedNoticeID = "clipboard.saveFailed"
+
+    /// Writes a saved image. Returns the notice to show when that fails, else nil.
+    static func writeImage(_ data: Data, to url: URL) -> Notice? {
+        do {
+            try data.write(to: url, options: .atomic)
+            return nil
+        } catch {
+            return Notice(id: saveFailedNoticeID, title: "Image not saved",
+                          message: "qalm couldn't save the image there. Try another folder.",
+                          symbol: "exclamationmark.triangle")
         }
     }
 

@@ -27,6 +27,8 @@ import Testing
     var keyWindowWaits = 0
     var activated: [pid_t] = []
     var waitedFor: [pid_t?] = []
+    /// When set, the next wait for the target holds until the test opens this gate.
+    var hold: Gate?
     init(_ pid: pid_t?) { frontmostPID = pid }
     func activate(pid: pid_t) {
         activated.append(pid)
@@ -34,6 +36,10 @@ import Testing
     }
     func waitUntilFrontmost(pid: pid_t?, timeout: Duration) async -> Bool {
         waitedFor.append(pid)
+        if let gate = hold {
+            hold = nil
+            await gate.sleep(timeout)
+        }
         return pid == nil ? frontmostPID != nil : frontmostPID == pid
     }
     func waitUntilNoOwnKeyWindow(timeout: Duration) async {
@@ -231,6 +237,134 @@ private final class Gate: @unchecked Sendable {
         #expect(pasteboard.string(forType: .string) == "mine")              // not "first"
     }
 
+    /// The restore carries the Transient marker. A later paste must not read it back as private
+    /// content and leave its own text on the clipboard for good.
+    @Test func twoPasteBacksInARowRestoreTheOriginalBothTimes() async {
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString("mine", forType: .string)
+        let gate = Gate()
+        let notices = RecordingNoticePresenter()
+        let (paster, keys) = make(gate: gate, notices: notices)
+        for text in ["first", "second"] {
+            #expect(await paster.paste(.text(text), into: 42) == .pasted)
+            await waitForRestoreSleep(gate)
+            #expect(gate.waiting == 1)
+            gate.open()
+            await paster.settle()
+            #expect(pasteboard.string(forType: .string) == "mine")
+        }
+        #expect(keys.clipboardAtPost == ["first", "second"])
+        #expect(notices.shown.isEmpty)   // no "was private, so it was left alone"
+    }
+
+    /// A second paste asked for while the first is still waiting for its app runs after it, so
+    /// it never captures the first one's content as the user's clipboard.
+    @Test func twoConcurrentPastesRestoreTheOriginal() async {
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString("mine", forType: .string)
+        let front = Front(7)
+        let hold = Gate()
+        front.hold = hold
+        let gate = Gate()
+        let notices = RecordingNoticePresenter()
+        let (paster, keys) = make(front: front, gate: gate, notices: notices)
+        let first = Task { @MainActor in await paster.paste(.text("first"), into: 42) }
+        for _ in 0..<50 where hold.waiting == 0 { await Task.yield() }
+        #expect(hold.waiting == 1)                                          // the first is mid-paste
+        let second = Task { @MainActor in await paster.paste(.text("second"), into: 42) }
+        for _ in 0..<20 { await Task.yield() }
+        hold.open()
+        #expect(await first.value == .pasted)
+        #expect(await second.value == .pasted)
+        #expect(keys.clipboardAtPost == ["first", "second"])
+        #expect(notices.shown.isEmpty)
+        await waitForRestoreSleep(gate)
+        gate.open()
+        await paster.settle()
+        #expect(pasteboard.string(forType: .string) == "mine")
+    }
+
+    /// Text plus an app's own format: putting back only the text would change what the user
+    /// copied, so nothing is put back and the notice says why.
+    @Test func aMixedClipboardIsNotPartlyRestored() async {
+        defer { pasteboard.releaseGlobally() }
+        let item = NSPasteboardItem()
+        item.setString("cell text", forType: .string)
+        item.setData(Data("cells".utf8), forType: NSPasteboard.PasteboardType("com.example.spreadsheet-cells"))
+        pasteboard.clearContents()
+        pasteboard.writeObjects([item])
+        let gate = Gate()
+        let notices = RecordingNoticePresenter()
+        let (paster, keys) = make(gate: gate, notices: notices)
+        #expect(await paster.paste(.text("answer"), into: 42) == .pasted)
+        #expect(keys.posted == [.paste])
+        #expect(gate.waiting == 0)                                          // no restore scheduled
+        #expect(pasteboard.string(forType: .string) == "answer")
+        #expect(notices.shown.first?.id == PasteBack.noRestoreNoticeID)
+        #expect(notices.shown.first?.message.contains("a kind qalm cannot put back") == true)
+    }
+
+    // MARK: Content the caller already wrote (the clipboard history panel)
+
+    @Test func anAlreadyWrittenItemIsPastedAndKept() async {
+        defer { pasteboard.releaseGlobally() }
+        let gate = Gate()
+        let front = Front(7)
+        let (paster, keys) = make(front: front, gate: gate)
+        pasteboard.clearContents()
+        pasteboard.setString("picked", forType: .string)
+        #expect(await paster.paste(alreadyWritten: pasteboard.changeCount, into: 42) == .pasted)
+        #expect(front.activated == [42])
+        #expect(keys.clipboardAtPost == ["picked"])
+        #expect(gate.waiting == 0)                                          // never restored over
+        #expect(pasteboard.string(forType: .string) == "picked")
+    }
+
+    @Test func anAlreadyWrittenItemIsNotPastedIntoTheWrongApp() async {
+        defer { pasteboard.releaseGlobally() }
+        let front = Front(7)
+        front.stuck = true
+        let notices = RecordingNoticePresenter()
+        let (paster, keys) = make(front: front, notices: notices)
+        pasteboard.clearContents()
+        pasteboard.setString("picked", forType: .string)
+        #expect(await paster.paste(alreadyWritten: pasteboard.changeCount, into: 42) == .targetNotFrontmost)
+        #expect(keys.posted.isEmpty)
+        #expect(pasteboard.string(forType: .string) == "picked")
+        #expect(notices.shown.first?.title == "Copied, not pasted")
+    }
+
+    @Test func anAlreadyWrittenItemReplacedMeanwhileIsNotPasted() async {
+        defer { pasteboard.releaseGlobally() }
+        let (paster, keys) = make()
+        pasteboard.clearContents()
+        pasteboard.setString("picked", forType: .string)
+        let written = pasteboard.changeCount
+        pasteboard.clearContents()
+        pasteboard.setString("copied by the user", forType: .string)
+        #expect(await paster.paste(alreadyWritten: written, into: 42) == .clipboardChanged)
+        #expect(keys.posted.isEmpty)
+    }
+
+    /// Picking an item keeps it: a restore still pending from an earlier paste is dropped.
+    @Test func anAlreadyWrittenItemCancelsAPendingRestore() async {
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString("mine", forType: .string)
+        let gate = Gate()
+        let (paster, _) = make(gate: gate)
+        #expect(await paster.paste(.text("emoji"), into: 42) == .pasted)
+        await waitForRestoreSleep(gate)
+        pasteboard.clearContents()
+        pasteboard.setString("picked", forType: .string)
+        #expect(await paster.paste(alreadyWritten: pasteboard.changeCount, into: 42) == .pasted)
+        gate.open()
+        await paster.settle()
+        #expect(pasteboard.string(forType: .string) == "picked")
+    }
+
     @Test func oneSharedPathAcrossFeatures() {
         let settings = SettingsStore(fileURL: makeTempDirectory().appendingPathComponent("settings.json"))
         let context = AppContext(hotkeys: HotkeyCenter(settings: settings, systemShortcuts: FakeSystemShortcuts(),
@@ -306,6 +440,11 @@ private final class Gate: @unchecked Sendable {
         pasteboard.writeObjects([item])
         let snapshot = try? PasteboardSnapshot.capture(pasteboard).get()
         #expect(snapshot?.items.first?.map(\.type) == [NSPasteboard.PasteboardType.string.rawValue])
+        #expect(snapshot?.hadOtherContent == true)   // the private type would be lost
+        pasteboard.clearContents()
+        pasteboard.setString("text", forType: .string)
+        pasteboard.setData(Data(), forType: LocalPasteboard.autoGeneratedType)
+        #expect((try? PasteboardSnapshot.capture(pasteboard).get())?.hadOtherContent == false)   // a marker is not content
         pasteboard.clearContents()
         pasteboard.setData(Data("x".utf8), forType: NSPasteboard.PasteboardType("com.example.private-format"))
         #expect((try? PasteboardSnapshot.capture(pasteboard).get())?.hadOtherContent == true)

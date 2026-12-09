@@ -122,16 +122,17 @@ import SwiftUI
 
     public func menuItems() -> [NSMenuItem] {
         guard store != nil else { return [] }
-        let open = ActionMenuItem(title: "Clipboard History") { [weak self] in
+        let open = ActionMenuItem(title: "Clipboard History", symbol: "doc.on.clipboard") { [weak self] in
             self?.monitor?.tick()
             self?.store?.pruneExpired()
             self?.controller?.show()
         }
         let paused = isPaused
-        let pause = ActionMenuItem(title: paused ? "Resume Clipboard History" : "Pause Clipboard History") { [weak self] in
+        let pause = ActionMenuItem(title: paused ? "Resume Clipboard History" : "Pause Clipboard History",
+                                   symbol: paused ? "play.circle" : "pause.circle") { [weak self] in
             self?.setPaused(!paused)
         }
-        let clear = ActionMenuItem(title: "Clear Clipboard History…") { [weak self] in
+        let clear = ActionMenuItem(title: "Clear Clipboard History…", symbol: "trash") { [weak self] in
             Task { @MainActor in await self?.confirmAndClear() }
         }
         return [open, pause, clear]
@@ -214,10 +215,11 @@ import SwiftUI
 @MainActor private final class ActionMenuItem: NSMenuItem {
     private let handler: () -> Void
 
-    init(title: String, handler: @escaping () -> Void) {
+    init(title: String, symbol: String, handler: @escaping () -> Void) {
         self.handler = handler
         super.init(title: title, action: #selector(run), keyEquivalent: "")
         target = self
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
