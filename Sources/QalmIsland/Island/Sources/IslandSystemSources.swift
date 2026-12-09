@@ -488,13 +488,23 @@ import QalmCore
         let muted = SensorValues.flag(value(Self.muted)) ?? false
         let level = muted ? 0 : (percent(Self.volume) ?? 0) / 100
         var rows: [(label: String, value: String)] = []
-        if let device = SensorValues.text(value(Self.device)) { rows.append(("Device", device)) }
+        if let device = SensorValues.text(value(Self.device)) {
+            // Not the built-in speakers: an "Output" row, which the wing shows after the level.
+            let builtIn = Self.isBuiltIn(transport: SensorValues.text(value(Self.transport)))
+            rows.append((builtIn ? "Device" : IslandFace.outputRowLabel, device))
+        }
         if let db = formatted(Self.volumeDB, unit: .decibels, digits: 1) { rows.append(("Level", db)) }
         if let format = formatText() { rows.append(("Format", format)) }
         post(Activity(id: "audio.volume", kind: .audio, lifetime: .transient(seconds: IslandConstants.volumeSeconds),
                       glyph: ActivityGlyph(symbol: Self.volumeSymbol(level: level, muted: muted), tint: .primary),
                       readout: .level(level), title: "Volume",
                       subtitle: muted ? "Muted" : IslandFace.percent(level), rows: rows))
+    }
+
+    /// The output is the Mac's own (or its connection is unknown: never named in the wing then).
+    static func isBuiltIn(transport: String?) -> Bool {
+        guard let transport, !transport.isEmpty else { return true }
+        return transport.lowercased().contains("built")
     }
 
     static func routeSymbol(transport: String?) -> String {
@@ -547,15 +557,9 @@ import QalmCore
         let slider = event.percent
         let level = slider.map { $0 / 100 } ?? min(event.nits / Self.referenceNits, 1)
         var rows: [(label: String, value: String)] = []
-        let subtitle: String
-        if event.estimated, let slider {
-            // An estimate is never shown as a plain number: the level, then "≈ N nits".
-            subtitle = IslandFace.percent(slider / 100)
-            rows.append(("Luminance", Self.nitsText(event.nits, estimated: true)))
-        } else {
-            subtitle = Self.nitsText(event.nits)
-            if let slider { rows.append(("Brightness", IslandFace.percent(slider / 100))) }
-        }
+        // The luminance is the value ("312 nits"); an estimate is never a plain number ("≈ 312 nits").
+        let subtitle = Self.nitsText(event.nits, estimated: event.estimated)
+        if let slider { rows.append(("Brightness", IslandFace.percent(slider / 100))) }
         post(Activity(id: "display.brightness", kind: .brightness,
                       lifetime: .transient(seconds: IslandConstants.brightnessSeconds),
                       glyph: ActivityGlyph(symbol: level < 0.5 ? "sun.min.fill" : "sun.max.fill", tint: .primary),

@@ -11,11 +11,12 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
 
     public var title: String { self == .grams ? "Grams" : "Ounces" }
 
-    /// `123 g` or `4.3 oz`.
+    /// `123 g` or `4.3 oz`; never negative.
     public func format(_ grams: Double) -> String {
+        let grams = max(0, grams)
         switch self {
-        case .grams: "\(Int(grams.rounded())) g"
-        case .ounces: String(format: "%.1f oz", grams / Self.gramsPerOunce)
+        case .grams: return "\(Int(grams.rounded())) g"
+        case .ounces: return String(format: "%.1f oz", grams / Self.gramsPerOunce)
         }
     }
 }
@@ -42,6 +43,8 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
     public static let idleTimeout: TimeInterval = 180
     public static let noFrameHintDelay: TimeInterval = 10
     static let publishInterval: TimeInterval = 1.0 / 30
+    /// Ready this long with the coins off (steady) before the return-to-zero check reads the raw step.
+    static let returnCheckDelay: TimeInterval = 1.0
 
     public private(set) var reading: ScaleReading = .idle
     public private(set) var isOpen = false
@@ -51,7 +54,9 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
     public private(set) var showsNoTouchHint = false
     public private(set) var record: CalibrationRecord?
     /// The calibration sheet, while it is up.
-    public var calibration: CalibrationFlow?
+    public var calibration: CalibrationFlow? {
+        didSet { applyEngineModel() }
+    }
     public var unit: ScaleUnit {
         didSet { if unit != oldValue { settings.set(ScaleSettings.unit, unit) } }
     }
@@ -75,10 +80,17 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
     @ObservationIgnored private var lastContactArrival: TimeInterval = 0
     @ObservationIgnored private var lastFrameTime: TimeInterval = 0
     @ObservationIgnored private var lastPublish: TimeInterval = -.infinity
+    /// Calibration bookkeeping, in the frames' time base.
+    @ObservationIgnored private var zeroArmed = false
+    @ObservationIgnored private var lastStage: CalibrationFlow.Stage?
+    @ObservationIgnored private var stageSince: TimeInterval = 0
+    @ObservationIgnored private var pendingCapture: (raw: Double, time: TimeInterval)?
 
     /// How many force subscriptions this session holds (0 or 1).
     public var subscriptionCount: Int { token == nil ? 0 : 1 }
     public var isCalibrated: Bool { record != nil }
+    /// Raw step to grams for this Mac: the saved calibration, or raw ≈ grams capped at 300 g.
+    public var model: ScaleModel { record?.model ?? .uncalibrated }
 
     init(force: any TrackpadForceProviding, settings: any SettingsStoring,
                 scheduler: any OneShotScheduling = RunLoopScheduler(),
@@ -97,6 +109,7 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
         self.store = CalibrationStore(settings: settings, force: force, model: model)
         self.unit = settings.get(ScaleSettings.unit)
         ScaleSettings.removeRetiredKeys(from: settings)
+        store.cleanUp()
     }
 
     // MARK: Lifecycle
@@ -167,10 +180,22 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
         token = nil
     }
 
-    /// The stored record, if its gain is usable; the engine's gain follows it live.
+    /// The stored record, if usable; the engine's model follows it live.
     private func loadCalibration() {
         record = store.record
-        engine.gain = record?.gain ?? 1
+        applyEngineModel()
+        if isOpen {                      // a locked value follows the new model at once
+            var next = engine.reading
+            if calibration == nil { next.raw = nil }
+            if next != reading { reading = next }
+        }
+    }
+
+    /// While a calibration is running, only the raw ceiling judges "too heavy": an older calibration's limit must
+    /// not stop a new, heavier one. Otherwise the saved model (or the uncalibrated one) applies.
+    private func applyEngineModel() {
+        let wanted = calibration?.stage == nil ? model : .calibrating
+        if engine.model != wanted { engine.model = wanted }
     }
 
     // MARK: Frames
@@ -193,32 +218,104 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
             showsNoTouchHint = false
             if force.deviceFamilyID != nil { loadCalibration() }   // the device is resolved now
         }
-        let before = (engine.state.kind, engine.lockCount)
-        engine.ingest(raw: raw, contacts: frame.contacts, time: frame.timestamp)
+        let before = Snapshot(engine)
+        engine.ingest(raw: raw, contacts: frame.contacts, time: frame.timestamp, ids: frame.touches.map(\.id))
         afterStep(before: before, time: frame.timestamp)
         armTimer()
     }
 
-    private func afterStep(before: (kind: Int, locks: Int), time: TimeInterval) {
+    /// What the engine looked like before a step, to see what the step changed.
+    private struct Snapshot {
+        let kind: Int
+        let locks: Int
+        let anchorLost: Int
+        init(_ engine: ScaleEngine) {
+            kind = engine.state.kind
+            locks = engine.lockCount
+            anchorLost = engine.anchorLostCount
+        }
+    }
+
+    private func afterStep(before: Snapshot, time: TimeInterval) {
         let changed = engine.state.kind != before.kind
-        if engine.lockCount != before.locks {
+        let locked = engine.lockCount != before.locks
+        if locked {
             haptic()
-            if case .locked(let grams) = engine.state { announce("\(unit.format(max(0, grams))), stable") }
-            if let raw = engine.lockedRaw, calibration != nil {
-                calibration?.captured(rawStep: raw)
-                saveCalibrationIfAccepted()
+            if case .locked(let grams) = engine.state {
+                announce("\(isCalibrated ? "" : "about ")\(unit.format(grams)), stable")
             }
         }
+        driveCalibration(before: before, locked: locked, changed: changed, time: time)
+        guard changed || time - lastPublish >= Self.publishInterval else { return }
+        lastPublish = time
+        var next = engine.reading
+        if calibration == nil { next.raw = nil }
+        if next != reading { reading = next }
+    }
+
+    /// Feeds the calibration screens what the engine just did: the zero, a lock that has lasted
+    /// `captureHold`, "too shaky", the return to zero, the timeouts, and a lifted finger (which
+    /// starts over). The calibration never waits silently: every wait ends in a message.
+    private func driveCalibration(before: Snapshot, locked: Bool, changed: Bool, time: TimeInterval) {
+        guard let stage = calibration?.stage else {
+            zeroArmed = false
+            pendingCapture = nil
+            return
+        }
+        let state = engine.state
+        if stage != lastStage {
+            lastStage = stage
+            stageSince = time
+            pendingCapture = nil
+        }
+        if engine.anchorLostCount != before.anchorLost {
+            calibration?.restart()
+            return
+        }
         if changed {
-            switch engine.state {
-            case .ready, .idle, .lifted: calibration?.itemRemoved()
+            switch state {
+            case .idle, .lifted:
+                calibration?.restart()
+                return
             default: break
             }
         }
-        guard changed || time - lastPublish >= Self.publishInterval else { return }
-        lastPublish = time
-        let next = engine.reading
-        if next != reading { reading = next }
+        // A lock counts once it is still the lock `captureHold` later.
+        if locked, let raw = engine.lockedRaw { pendingCapture = (raw, time) }
+        if case .locked = state {} else { pendingCapture = nil }
+        switch stage {
+        case .zero:
+            if !zeroArmed {
+                // The zero must be taken after Start: begin a fresh touch (the finger may already rest).
+                zeroArmed = true
+                engine.reset()
+                engine.model = .calibrating
+                reading = engine.reading
+            } else if state == .ready, let since = engine.readySince, time - since >= CalibrationFlow.zeroHold {
+                calibration?.zeroSet()
+            }
+        case .first, .second:
+            if state == .tooShaky {
+                calibration?.unsteady()
+            } else if let pending = pendingCapture, time - pending.time >= CalibrationFlow.captureHold {
+                pendingCapture = nil
+                calibration?.captured(rawStep: pending.raw)
+            } else if time - stageSince >= CalibrationFlow.stepTimeout {
+                calibration?.timedOut()
+            }
+        case .back:
+            if state == .tooShaky {
+                calibration?.unsteady()
+            } else if let pending = pendingCapture, time - pending.time >= CalibrationFlow.captureHold {
+                pendingCapture = nil
+                calibration?.captured(rawStep: pending.raw)
+            } else if state == .ready, let since = engine.readySince, time - since >= Self.returnCheckDelay,
+                      let net = engine.netRaw {
+                calibration?.returned(rawStep: net)
+            }
+            if calibration?.stage == .back, time - stageSince >= CalibrationFlow.returnTimeout { calibration?.timedOut() }
+        }
+        saveCalibrationIfAccepted()
     }
 
     // MARK: The one timer: frame loss, the no-touch hint and the idle pause
@@ -259,7 +356,7 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
         let current = uptime()
         if availability == .ok, !sawFrame, current - openedAt >= Self.noFrameHintDelay { showsNoTouchHint = true }
         if engine.state.hasContact, current - lastArrival >= ScaleEngine.frameLoss {
-            let before = (engine.state.kind, engine.lockCount)
+            let before = Snapshot(engine)
             let frameTime = lastFrameTime + (current - lastArrival)
             engine.tick(now: frameTime)
             afterStep(before: before, time: frameTime)
@@ -285,7 +382,7 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
         reading = engine.reading
     }
 
-    /// Calibrate…: shows the sheet (and resumes a paused stream).
+    /// Calibrate…: shows the screens (and resumes a paused stream).
     public func beginCalibration() {
         guard isOpen, availability == .ok else { return }
         if isPaused { resume() }
@@ -294,20 +391,19 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
 
     public func cancelCalibration() { calibration = nil }
 
-    /// Esc: cancels calibration when it is up (returns true); otherwise the panel closes.
+    /// Esc: backs out of calibration when it is up (returns true, saved calibration untouched);
+    /// otherwise the panel closes.
     public func escape() -> Bool {
         guard calibration != nil else { return false }
         calibration = nil
         return true
     }
 
-    /// "Saved for this Mac": an accepted result is stored as soon as it is computed.
+    /// An accepted result is stored as soon as it is computed and applies to the open panel at once.
     private func saveCalibrationIfAccepted() {
-        guard let flow = calibration, case .result(.accepted(let gain)) = flow.step else { return }
-        let record = CalibrationRecord(gain: gain, reference: flow.reference.name, date: now())
+        guard let flow = calibration, let record = flow.record(date: now()) else { return }
         store.save(record)
-        self.record = record
-        engine.gain = gain
+        loadCalibration()
     }
 
     public func resetCalibration() {
@@ -315,6 +411,13 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
         loadCalibration()
     }
 
-    /// `123 g`, for ⌘C.
-    public var copyText: String? { reading.grams.map { unit.format($0) } }
+    /// The reading as shown: `≈ 52 g` until calibrated, `Over 150 g` out of range, `—` without one.
+    public var numberText: String {
+        if case .over(let limit) = reading.state { return "Over \(unit.format(limit))" }
+        guard let grams = reading.grams else { return "—" }
+        return (isCalibrated ? "" : "≈ ") + unit.format(grams)
+    }
+
+    /// `≈ 52 g`, for ⌘C.
+    public var copyText: String? { reading.grams == nil ? nil : numberText }
 }

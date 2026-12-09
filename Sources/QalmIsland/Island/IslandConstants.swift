@@ -28,8 +28,12 @@ enum IslandConstants {
     static let minimumWing: CGFloat = 24
     /// Widest a wing may grow.
     static let maximumWing: CGFloat = 100
-    /// The thin level-bar strip under the notch row of a volume or brightness readout.
+    /// The thin level-bar strip under the notch row (no face asks for it since the levels moved
+    /// their bar into the right wing; kept for the planner's `bar` seam).
     static let barStrip: CGFloat = 6
+    /// The volume or brightness bar under its value in the right wing, and the gap above it.
+    static let wingLevelBarHeight: CGFloat = 3
+    static let wingLevelBarGap: CGFloat = 2
     /// The strip under the notch when the wings have no room.
     static let belowStrip: CGFloat = 22
     /// Kept clear between a wing and the nearest menu title or status item.
@@ -118,12 +122,15 @@ enum IslandConstants {
 
     /// Hover intent before the Island opens: long enough that a pointer passing over the wings on
     /// its way to a menu or status icon does not open it (B6).
-    static let hoverDwell: Double = 0.25
+    static let hoverDwell: Double = 0.18
     /// The Island starts closing this long after the pointer leaves its shape, so a pointer
     /// grazing the edge does not make it twitch (B11).
-    static let collapseDelay: Double = 0.35
+    static let collapseDelay: Double = 0.3
     /// A clicked-open Island closes this long after the pointer leaves it (B10).
     static let pinTimeout: Double = 3
+    /// A menu tracking begin with no end this long after it stops holding hover off (a missed end
+    /// notification); a one-shot, cancelled by the end.
+    static let menuTrackingTimeout: Double = 30
     /// After a Space change the window list is read once more this much later (full-screen
     /// transitions animate); a one-shot, cancelled by the next event.
     static let spaceSettle: Double = 0.5
