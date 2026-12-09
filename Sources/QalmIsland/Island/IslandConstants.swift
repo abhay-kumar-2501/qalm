@@ -126,6 +126,10 @@ enum IslandConstants {
     /// Status item moves and resizes (the readout's width changes on ticks) are re-measured once,
     /// this long after the last one: a trailing one-shot, cancelled on suspend and stop.
     static let statusItemsSettle: Double = 0.15
+    /// While the Island is out beside the notch (a live activity, the bar, the card), the window
+    /// list is read again this often, so an indicator or status item that came without any event
+    /// qalm sees is given way to (C1). Never while the Island is closed or idle.
+    static let liveRecheckInterval: Double = 2
 
     // MARK: Motion
 

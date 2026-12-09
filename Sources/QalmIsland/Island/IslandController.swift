@@ -102,6 +102,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
     private var occupancyRecheck: ObservationToken?
     /// One status-item re-measure after a burst of move/resize notifications (trailing debounce).
     private var statusItemsRemeasure: ObservationToken?
+    /// The next window-list read while the Island is out (`liveRecheckInterval`, C1).
+    private var liveRecheck: ObservationToken?
     /// The frontmost app's focused window is in full screen (`AXFullScreen`), read on events
     /// while the menu bar auto-hides; nil without Accessibility (N1).
     private var frontmostFullScreen: Bool?
@@ -267,6 +269,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         menuBarStates.removeAll()
         occupancyRecheck = nil
         statusItemsRemeasure = nil
+        liveRecheck = nil
         frontmostFullScreen = nil
         fullScreenReadGeneration += 1
         spans.removeAll()
@@ -282,7 +285,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let listeners = (activityToken == nil ? 0 : 1) + (catalogToken == nil ? 0 : 1) + sensors
             + deps.system.observerCount + (powerToken == nil ? 0 : 1)
         let oneShots = (deadlineToken == nil ? 0 : 1) + (autoBezelToken == nil ? 0 : 1) + (occupancyRecheck == nil ? 0 : 1)
-            + (statusItemsRemeasure == nil ? 0 : 1) + (menuTrackingReset == nil ? 0 : 1) + sources.pendingOneShots
+            + (statusItemsRemeasure == nil ? 0 : 1) + (menuTrackingReset == nil ? 0 : 1) + (liveRecheck == nil ? 0 : 1)
+            + sources.pendingOneShots
             + displays.values.reduce(0) { $0 + $1.pointer.pendingOneShots }
         return IslandDiagnostics(windowsOnScreen: displays.values.reduce(0) { $0 + $1.surface.windowsOnScreen },
                                  listenersInstalled: listeners, sensorSubscriptions: sensors, oneShotsPending: oneShots)
@@ -583,6 +587,39 @@ public struct IslandDiagnostics: Sendable, Equatable {
         syncMeter()
         updateBatteryDetails()
         scheduleDeadline()
+        syncLiveRecheck()
+    }
+
+    /// The Island is out on some display: a live activity beside the notch, the bar or the card
+    /// (not the closed notch, not an idle readout).
+    private var isOut: Bool {
+        !isSuspended && displayOrder.contains { id in
+            guard isVisible(id), let mode = displays[id]?.model.mode, !mode.isClosed else { return false }
+            return mode.isBezel || mode.isExpanded || !content.collapsedFaceIsIdle
+        }
+    }
+
+    /// While the Island is out, re-reads the window list every `liveRecheckInterval` (one cheap
+    /// read on the main actor, as every other occupancy read), so a privacy indicator or status
+    /// item that appeared without any event qalm sees is never grown over: the spans change and
+    /// both sides shrink equally on the next render. Stops as soon as the Island closes.
+    private func syncLiveRecheck() {
+        guard isRunning, isOut else {
+            liveRecheck = nil
+            return
+        }
+        guard liveRecheck == nil else { return }
+        liveRecheck = deps.scheduler.schedule(after: IslandConstants.liveRecheckInterval) { [weak self] in
+            guard let self else { return }
+            self.liveRecheck = nil
+            guard self.isRunning, !self.isSuspended else { return }
+            let before = self.spans
+            self.refreshSpans()
+            let changed = before.count != self.spans.count || before.contains { id, span in
+                self.spans[id].map { $0.left != span.left || $0.right != span.right } ?? true
+            }
+            if changed { self.render() } else { self.syncLiveRecheck() }
+        }
     }
 
     /// The music face shows (as the primary, beside the notch or open) for an app with its own
@@ -982,6 +1019,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             endAutoBezel()
             occupancyRecheck = nil
             statusItemsRemeasure = nil
+            liveRecheck = nil
             glyphTokens.removeAll()
             batteryTokens.removeAll()
             batteryDetailTokens.removeAll()

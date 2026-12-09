@@ -586,7 +586,7 @@ import Testing
         h.activities.post(islandActivity("claude.streaming", .claude, .ongoing))
         #expect(surface.last?.visible == true)
         h.system.send(.spaceChanged)                             // still mid-animation: the bar is there
-        #expect(controller.diagnostics.oneShotsPending == 1)
+        #expect(controller.diagnostics.oneShotsPending == 2)     // the settle read and the 2 s live re-read
         h.system.windows = [IslandWindowInfo(number: 42, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 923),
                                              ownerPID: 77, ownerName: "Keynote")]
         h.scheduler.advance(by: 0.49)
@@ -613,7 +613,7 @@ import Testing
         h.system.send(.spaceChanged)
         h.scheduler.advance(by: 0.2)
         h.system.send(.appActivated)                             // the app comes forward mid-animation
-        #expect(controller.diagnostics.oneShotsPending == 1)
+        #expect(controller.diagnostics.oneShotsPending == 2)     // the settle read and the 2 s live re-read
         h.system.windows = [IslandWindowInfo(number: 42, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 923),
                                              ownerPID: 77, ownerName: "Keynote")]
         h.scheduler.advance(by: 0.49)
