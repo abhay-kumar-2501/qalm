@@ -558,7 +558,10 @@ import Testing
         #expect(surface.last?.visible == true)                   // keep awake is not live, but shows here
         surface.events.entered()
         h.scheduler.advance(by: IslandConstants.hoverDwell)
-        #expect(surface.last?.mode.isExpanded == true)           // hover works
+        #expect(surface.display.hovered)                         // hover works: the affordance
+        #expect(surface.last?.mode.isExpanded == false)          // never the card on hover
+        surface.events.clicked()
+        #expect(surface.last?.mode.isExpanded == true)           // the bar cannot show: a click opens the card
         controller.stop()
     }
 

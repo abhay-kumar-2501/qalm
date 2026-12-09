@@ -3,10 +3,10 @@ import QalmCore
 import Testing
 @testable import QalmIsland
 
-/// Pointer rules of 6.2 with the round-2 timings (B6, B10, B11): 250 ms hover intent, 350 ms
-/// collapse grace, pin, 3 s pin timeout (the card), Space change and actions close it. A click
-/// or the hover dwell opens the bezel bar (`isBezel`); the card (`isExpanded`) opens only from
-/// the bar's chevron, or where the bar cannot show (`clickOpensCard`).
+/// Pointer rules of 6.2: 180 ms hover intent, 300 ms collapse grace, pin, 3 s pin timeout, Space
+/// change and actions close it. A click or the hover dwell opens the bezel bar (`isBezel`); the
+/// card (`isExpanded`) opens only from the bar's chevron, or on a click where the bar cannot show
+/// (`clickOpensCard`). Hover never opens the card.
 @MainActor @Suite struct IslandPointerTests {
     let scheduler = ManualScheduler()
 
@@ -17,23 +17,24 @@ import Testing
         return p
     }
 
-    @Test func hoverExpandsAfter250msAndCollapses350msAfterLeaving() {
+    @Test func hoverOpensTheBarAfter180msAndCloses300msAfterLeaving() {
+        #expect(IslandConstants.hoverDwell == 0.18 && IslandConstants.collapseDelay == 0.3)
         let p = pointer()
         var changes: [Bool] = []
         p.onChange = { _ in changes.append(p.isOpen) }
         p.entered()
-        scheduler.advance(by: 0.2)                  // passing over on the way to a menu: still closed
+        scheduler.advance(by: 0.17)                 // passing over on the way to a menu: still closed
         #expect(!p.isOpen)
-        scheduler.advance(by: 0.05)
-        #expect(p.isOpen && !p.isPinned)
+        scheduler.advance(by: 0.01)
+        #expect(p.isBezel && !p.isExpanded && !p.isPinned)
         p.exited()
         p.entered()                 // back inside before the delay keeps it open
         scheduler.advance(by: 1)
         #expect(p.isOpen)
         p.exited()
-        scheduler.advance(by: 0.3)                  // grazing the edge does not make it twitch
+        scheduler.advance(by: 0.29)                 // grazing the edge does not make it twitch
         #expect(p.isOpen)
-        scheduler.advance(by: 0.05)
+        scheduler.advance(by: 0.01)
         #expect(!p.isOpen)
         #expect(changes == [true, false])
         #expect(p.pendingOneShots == 0)
@@ -42,7 +43,7 @@ import Testing
     @Test func leavingBeforeTheDwellDoesNotExpand() {
         let p = pointer()
         p.entered()
-        scheduler.advance(by: 0.2)
+        scheduler.advance(by: 0.17)
         p.exited()
         scheduler.advance(by: 1)
         #expect(!p.isOpen)
@@ -93,7 +94,7 @@ import Testing
         p.spaceChanged()
         #expect(!p.isOpen && !p.isPinned)
         p.entered()
-        scheduler.advance(by: 0.25)
+        scheduler.advance(by: IslandConstants.hoverDwell)
         #expect(p.isOpen)
         p.spaceChanged()
         #expect(!p.isOpen)
@@ -116,7 +117,7 @@ import Testing
         #expect(!p.isOpen)
         // An unpinned (hover) tray is not affected.
         p.entered()
-        scheduler.advance(by: 0.25)
+        scheduler.advance(by: IslandConstants.hoverDwell)
         p.appActivated()
         #expect(p.isOpen)
     }
@@ -124,7 +125,7 @@ import Testing
     @Test func clickOnHoverExpandedTrayPinsIt() {
         let p = pointer()
         p.entered()
-        scheduler.advance(by: 0.25)
+        scheduler.advance(by: IslandConstants.hoverDwell)
         p.clicked()
         #expect(p.isOpen && p.isPinned)
         p.exited()
@@ -132,8 +133,35 @@ import Testing
         #expect(p.isOpen)
     }
 
-    @Test func theDefaultOpensOnClickOnlyAndHoverIsJustAnAffordance() {
-        #expect(SettingKey<IslandExpandOn>.islandExpandOn.defaultValue == .click)
+    @Test func hoverOpensTheBarByDefault() {
+        #expect(SettingKey<IslandExpandOn>.islandExpandOn.defaultValue == .hover)
+    }
+
+    @Test func hoverNeverOpensTheCard() {
+        let p = pointer(.hover)
+        p.entered()
+        scheduler.advance(by: 5)
+        #expect(p.isBezel && !p.isExpanded)     // the bar, never the card
+        p.moved()
+        scheduler.advance(by: 5)
+        #expect(!p.isExpanded)
+        // Where the bar cannot show, hover opens nothing (a click still opens the card).
+        let q = pointer(.hover, card: true)
+        q.entered()
+        q.moved()
+        scheduler.advance(by: 5)
+        #expect(!q.isOpen && q.isHovering && q.pendingOneShots == 0)
+        q.clicked()
+        #expect(q.isExpanded && q.isPinned)
+        // The bar going away mid-dwell (full screen) opens nothing either.
+        let r = pointer(.hover)
+        r.entered()
+        r.clickOpensCard = true
+        scheduler.advance(by: 1)
+        #expect(!r.isOpen)
+    }
+
+    @Test func clickModeOpensOnClickOnlyAndHoverIsJustAnAffordance() {
         let p = pointer(.click)
         var hovers: [Bool] = []
         p.onHoverChange = { hovers.append($0) }
@@ -157,7 +185,7 @@ import Testing
         #expect(!p.isOpen && p.isHovering)
         #expect(p.pendingOneShots == 0)
         p.moved()                               // the pointer really moves: now it is intent
-        scheduler.advance(by: 0.25)
+        scheduler.advance(by: IslandConstants.hoverDwell)
         #expect(p.isOpen)
     }
 
@@ -173,7 +201,7 @@ import Testing
         #expect(!p.isOpen)                  // stays closed until the pointer leaves
         p.exited()
         p.entered()
-        scheduler.advance(by: 0.25)
+        scheduler.advance(by: IslandConstants.hoverDwell)
         #expect(p.isOpen)                   // a new entry dwells again
     }
 

@@ -11,11 +11,12 @@ import QalmCore
 /// - The drop-down card (`isExpanded`) opens only from the chevron at the end of that bar
 ///   (`openDetails()`). Where the bar cannot show (no notch, a hidden menu bar:
 ///   `clickOpensCard`), a click opens the card as before.
-/// - Hover only marks `isHovering` (the wings' small affordance). With "Open details on hover"
-///   (`island.expandOn` = `hover`), 250 ms of intent inside enters the bar (never the card), so a
-///   pointer passing over the wings on its way to a menu does not. Intent needs real pointer
-///   movement: the shape growing under a resting pointer (`entered(intent: false)`) never counts.
-///   A hover-opened bar closes 350 ms after the pointer has left it; a click pins it.
+/// - Hover marks `isHovering` (the wings' small affordance). With "Open details on hover"
+///   (`island.expandOn` = `hover`, the default), `hoverDwell` of intent inside enters the bar,
+///   never the card (where the bar cannot show, hover opens nothing), so a pointer passing over
+///   the wings on its way to a menu does not. Intent needs real pointer movement: the shape
+///   growing under a resting pointer (`entered(intent: false)`) never counts. A hover-opened bar
+///   closes `collapseDelay` after the pointer has left it; a click pins it.
 /// - A pinned card closes on a second click, when the frontmost app changes, on a Space change,
 ///   or 3 s after the pointer left.
 /// - Running an action in it closes it.
@@ -87,12 +88,13 @@ import QalmCore
     }
 
     private func startDwell() {
-        guard !isOpen, expandOn == .hover, dwellToken == nil, !suppressDwellUntilExit else { return }
+        guard !isOpen, expandOn == .hover, !clickOpensCard, dwellToken == nil, !suppressDwellUntilExit else { return }
         dwellToken = scheduler.schedule(after: IslandConstants.hoverDwell) { [weak self] in
             guard let self else { return }
             self.dwellToken = nil
-            guard self.inside, !self.isOpen else { return }
-            if self.clickOpensCard { self.expand(pinned: false) } else { self.openBezel(pinned: false) }
+            // Hover only ever enters the bar, never the card.
+            guard self.inside, !self.isOpen, !self.clickOpensCard else { return }
+            self.openBezel(pinned: false)
         }
     }
 

@@ -107,10 +107,10 @@ enum IslandConstants {
 
     /// Hover intent before the Island opens: long enough that a pointer passing over the wings on
     /// its way to a menu or status icon does not open it (B6).
-    static let hoverDwell: Double = 0.25
+    static let hoverDwell: Double = 0.18
     /// The Island starts closing this long after the pointer leaves its shape, so a pointer
     /// grazing the edge does not make it twitch (B11).
-    static let collapseDelay: Double = 0.35
+    static let collapseDelay: Double = 0.3
     /// A clicked-open Island closes this long after the pointer leaves it (B10).
     static let pinTimeout: Double = 3
     /// After a Space change the window list is read once more this much later (full-screen
