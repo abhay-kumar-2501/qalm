@@ -25,4 +25,25 @@ import Testing
         #expect(!CFRunLoopSourceIsValid(source))
         #expect(!CFRunLoopContainsSource(CFRunLoopGetMain(), source, .commonModes))
     }
+
+    /// Review of #102: a screen saver that has not locked counts as asleep, so the Island orders
+    /// out and live work (the music bars, a meter's tap) stops as for a lock. Posting the real
+    /// distributed notification would reach every app, so the handler is called directly.
+    @Test func theScreenSaverCountsAsAsleep() {
+        let state = PowerState()
+        final class Count { var value = 0 }
+        let count = Count()
+        let token = state.observe { count.value += 1 }
+        let before = state.isScreenAsleepOrLocked
+        state.screenSaverChanged(active: true)
+        #expect(state.isScreenAsleepOrLocked)
+        #expect(count.value == (before ? 0 : 1))
+        state.screenSaverChanged(active: true)                    // repeated: no new change
+        #expect(count.value == (before ? 0 : 1))
+        state.screenSaverChanged(active: false)
+        #expect(state.isScreenAsleepOrLocked == before)
+        #expect(PowerState.screenSaverDidStart == "com.apple.screensaver.didstart")
+        #expect(PowerState.screenSaverDidStop == "com.apple.screensaver.didstop")
+        token.cancel()
+    }
 }

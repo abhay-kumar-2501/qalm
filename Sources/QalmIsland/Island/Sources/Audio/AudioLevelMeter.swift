@@ -26,6 +26,8 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
 ///   stored, the face offers Settings and Try again, and the next play tries again.
 /// - Granted but silent for `noSignalSeconds` (a pause with the player's output running): the
 ///   tap stays and the tick slows to `quietHz`; the first signal brings live levels back.
+/// - A granted tap is `.unavailable(.noSignal)` (the ambient animation) until it hears signal, and
+///   falls back to it after `liveFallbackSeconds` of exact silence while live.
 @MainActor @Observable final class AudioLevelMeter {
     enum State: Equatable, Sendable {
         /// No music face, Island hidden, switch off, or the Mac asleep or locked.
@@ -48,6 +50,9 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
     /// After `requestPermission()`, this long without any signal means the permission was denied
     /// (the system prompt may stay up a while, so it is generous).
     nonisolated static let permissionVerdictSeconds: Double = 60
+    /// While live, this long of exact silence (permission revoked, or the tap returns zeros while
+    /// the player's output runs) falls back to the ambient animation; the tick stays at 30 Hz.
+    nonisolated static let liveFallbackSeconds: Double = 2
     /// With permission granted before, this long without any signal slows the tick to `quietHz`.
     nonisolated static let noSignalSeconds: Double = 30
     /// The tick while a granted tap hears silence: enough to notice the music coming back.
@@ -91,7 +96,7 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
     /// The tick runs at `quietHz` (granted, silent).
     @ObservationIgnored private var quiet = false
 
-    private enum Suspension: Hashable { case sleep, screensAsleep, locked }
+    private enum Suspension: Hashable { case sleep, screensAsleep, locked, screenSaver }
 
     /// The app's meter: real Core Audio, a main-run-loop timer counted in `ActiveTimers`.
     convenience init(settings: any SettingsStoring) {
@@ -212,7 +217,9 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
         tapped = Set(processes)
         silentTicks = 0
         startTicking(quiet: false)
-        setState(permission == .granted ? .live : .needsPermission)
+        // Never live before this tap has heard signal: a revoked permission or a silent tap gives
+        // exact zeros, and claiming live would hold the bars flat. Ambient until the first signal.
+        setState(permission == .granted ? .unavailable(.noSignal) : .needsPermission)
     }
 
     private func handle(_ event: AudioSystemEvent) {
@@ -223,6 +230,8 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
         case .screensDidWake: suspensions.remove(.screensAsleep)
         case .screenLocked: suspensions.insert(.locked)
         case .screenUnlocked: suspensions.remove(.locked)
+        case .screenSaverStarted: suspensions.insert(.screenSaver)
+        case .screenSaverStopped: suspensions.remove(.screenSaver)
         case .defaultOutputChanged:
             // The aggregate device is clocked by the old output: rebuild on the new one.
             guard session != nil || failure != nil else { return }
@@ -263,6 +272,10 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
         }
         guard !quiet else { return }
         silentTicks += 1
+        if granted, state == .live, Double(silentTicks) >= Self.liveFallbackSeconds * Self.publishHz {
+            // Silent while "live": the ambient animation, the tick still at 30 Hz.
+            setState(.unavailable(.noSignal))
+        }
         let limit = granted ? Self.noSignalSeconds : Self.permissionVerdictSeconds
         guard Double(silentTicks) >= limit * Self.publishHz else { return }
         if granted {
