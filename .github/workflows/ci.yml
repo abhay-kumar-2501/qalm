@@ -77,6 +77,8 @@ jobs:
       - name: Test
         id: test
         if: steps.build.outcome == 'success'
+        # A hung test must not hold the only self-hosted runner until the job limit.
+        timeout-minutes: 25
         continue-on-error: ${{ steps.cache.outputs.mode == 'cache' }}
         run: scripts/test.sh
 
@@ -84,6 +86,7 @@ jobs:
         # Stale incremental state must never turn a run red: wipe this branch's cache and run the build
         # and the tests once more from nothing. Only this result counts.
         if: ${{ !cancelled() && steps.cache.outputs.mode == 'cache' && (steps.build.outcome == 'failure' || steps.test.outcome == 'failure') }}
+        timeout-minutes: 35
         shell: bash
         env:
           QALM_CI_CACHE_DIR: ${{ steps.cache.outputs.dir }}

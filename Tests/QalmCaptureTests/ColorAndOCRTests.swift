@@ -370,12 +370,31 @@ import Testing
         return task
     }
 
+    typealias Selection = (selection: CGRect, viewSize: CGSize)?
+
+    /// Awaits the overlay task with a hard bound: a race between the task finishing and a watchdog. Whichever
+    /// comes first resumes the continuation exactly once. On timeout the overlay is cancelled and the (possibly
+    /// still pending) task is abandoned, so this can never hang the runner; the test then fails on `timedOut`.
+    private func result(of task: Task<Selection, Never>, from overlay: OCROverlay,
+                        timeout: Duration = .seconds(5)) async -> (timedOut: Bool, value: Selection) {
+        await withCheckedContinuation { (continuation: CheckedContinuation<(timedOut: Bool, value: Selection), Never>) in
+            let once = ResumeOnce(continuation)
+            Task { @MainActor in once.resume((false, await task.value)) }
+            Task { @MainActor in
+                try? await Task.sleep(for: timeout)
+                overlay.cancel()
+                once.resume((true, nil))
+            }
+        }
+    }
+
     @Test func theFrameCancelsWhenItLosesKey() async {
         let overlay = OCROverlay()
         guard let task = await start(overlay), let panel = overlay.panel else { return }
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
-        let result = await task.value
-        #expect(result == nil)
+        let outcome = await result(of: task, from: overlay)
+        #expect(!outcome.timedOut)
+        #expect(outcome.value == nil)
         #expect(overlay.panel == nil)                      // the window is gone, not stuck
     }
 
@@ -383,7 +402,9 @@ import Testing
         let overlay = OCROverlay()
         guard let task = await start(overlay) else { return }
         NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        #expect(await task.value == nil)
+        let outcome = await result(of: task, from: overlay)
+        #expect(!outcome.timedOut)
+        #expect(outcome.value == nil)
         #expect(overlay.panel == nil)
     }
 
@@ -391,7 +412,9 @@ import Testing
         let overlay = OCROverlay()
         guard let task = await start(overlay) else { return }
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: NSWorkspace.shared)
-        #expect(await task.value == nil)
+        let outcome = await result(of: task, from: overlay)
+        #expect(!outcome.timedOut)
+        #expect(outcome.value == nil)
         #expect(overlay.panel == nil)
     }
 
@@ -401,6 +424,20 @@ import Testing
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: NSWindow())
         #expect(overlay.panel != nil)
         overlay.cancel()
-        #expect(await task.value == nil)
+        let outcome = await result(of: task, from: overlay)
+        #expect(!outcome.timedOut)
+        #expect(outcome.value == nil)
+    }
+}
+
+/// Resumes a continuation at most once; later calls are ignored.
+@MainActor private final class ResumeOnce {
+    private var continuation: CheckedContinuation<(timedOut: Bool, value: (selection: CGRect, viewSize: CGSize)?), Never>?
+    init(_ continuation: CheckedContinuation<(timedOut: Bool, value: (selection: CGRect, viewSize: CGSize)?), Never>) {
+        self.continuation = continuation
+    }
+    func resume(_ result: (timedOut: Bool, value: (selection: CGRect, viewSize: CGSize)?)) {
+        continuation?.resume(returning: result)
+        continuation = nil
     }
 }
