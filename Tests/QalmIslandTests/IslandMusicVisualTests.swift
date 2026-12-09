@@ -276,6 +276,83 @@ import Testing
         window.close()
     }
 
+    // MARK: Visibility (the bars sat still while Spotify played)
+
+    @Test func aNonActivatingPanelOnScreenShowsTheBarsWhateverItsOcclusionSays() {
+        func state(_ ordered: Bool, _ screen: Bool, _ occlusion: Bool, _ panel: Bool) -> Bool {
+            IslandBarsWindowState(ordered: ordered, onScreen: screen, occlusionVisible: occlusion, nonactivatingPanel: panel).shows
+        }
+        #expect(state(true, true, false, true))                   // the Island panel, occlusion without .visible
+        #expect(state(true, true, true, false))                   // any window the system calls visible
+        #expect(!state(true, true, false, false))                 // an ordinary covered window
+        #expect(!state(false, true, true, true))                  // ordered out
+        #expect(!state(true, false, true, true))                  // on no display
+        let panel = IslandPanel()
+        #expect(IslandBarsWindowState(window: panel).nonactivatingPanel)
+        #expect(!IslandBarsWindowState(window: panel).ordered)    // never ordered in
+    }
+
+    /// The bars in the real Island panel (never ordered in: its ordering and occlusion are
+    /// injected, its style is read): playing moves them, pausing rests them, resuming moves them
+    /// again, and ordering the panel out or in is noticed without any occlusion change.
+    @Test func barsInTheIslandPanelMoveWhilePlayingEvenWithoutOcclusionVisible() {
+        let panel = IslandPanel()
+        let view = IslandMusicBarsView(frame: CGRect(x: 0, y: 0, width: IslandWaveformView.width,
+                                                     height: IslandWaveformView.maxHeight))
+        view.lowPower = { false }
+        view.makeLink = { _ in nil }
+        var ordered = true
+        view.windowState = { window in
+            var state = IslandBarsWindowState(window: window)
+            state.ordered = ordered
+            state.onScreen = true
+            state.occlusionVisible = false                        // what macOS reported for the panel
+            return state
+        }
+        panel.contentView?.addSubview(view)
+        // Playing, no System Audio Recording: the meter is never live, so the bars breathe.
+        let mode = IslandWaveformView.barsMode(.needsPermission, playing: true)
+        #expect(mode == .ambient)
+        view.configure(color: .systemGreen, mode: mode, reduceMotion: false)
+        #expect(view.runningAnimations == IslandMusicBarsView.rest.count)
+        #expect(view.animationFrameRates.count == IslandMusicBarsView.rest.count)
+        view.configure(color: .systemGreen, mode: IslandWaveformView.barsMode(.needsPermission, playing: false),
+                       reduceMotion: false)
+        #expect(view.runningAnimations == 0)                      // paused: the flat line
+        #expect(view.barHeights.allSatisfy { $0 == IslandWaveformView.restingHeight })
+        view.configure(color: .systemGreen, mode: mode, reduceMotion: false)
+        #expect(view.runningAnimations == IslandMusicBarsView.rest.count)   // resumed: moving again
+        ordered = false
+        panel.orderOut(nil)                                       // posts the ordering change
+        #expect(view.runningAnimations == 0)
+        ordered = true
+        NotificationCenter.default.post(name: .islandPanelDidChangeOrdering, object: panel)
+        #expect(view.runningAnimations == IslandMusicBarsView.rest.count)
+        // Live levels in the same panel: the link runs and the heights follow the levels.
+        view.levels = { AudioLevels(rms: 0.6, peak: 0.8) }
+        view.configure(color: .systemGreen, mode: .live, reduceMotion: false)
+        #expect(view.liveRunning && view.runningAnimations == 0)
+        let before = view.barHeights
+        var t = 0.0
+        for _ in 0..<10 { t += 1.0 / 30; view.advance(at: t) }
+        #expect(view.barHeights != before)
+        view.removeFromSuperview()
+        #expect(!view.liveRunning)
+    }
+
+    @Test func playingWithoutAudioPermissionNeverReadsPausedWhileTheOutputRuns() throws {
+        clients("com.spotify.client (out)")
+        scheduler.advance(by: 1)
+        #expect(shown.last?.readout == .text("Playing"))
+        // No tap, so no levels: the play state comes from the app's output alone.
+        for _ in 0..<20 {
+            clients("com.spotify.client (out)")
+            scheduler.advance(by: 1)
+        }
+        #expect(!shown.contains { $0.readout == .text(IslandMediaSource.pausedText) })
+        #expect(try #require(shown.last).readout == .text("Playing"))
+    }
+
     @Test func theSmootherIsCalmAndJitterFree() {
         var smoother = IslandBarSmoother(count: 1)
         smoother.step(toward: [0.8], dt: 1.0 / 30)
