@@ -64,11 +64,10 @@ import QalmCore
     private var sensorsOnMirror = true
     private var undocumentedMirror = true
     private var wifiNameMirror = false
+    private var allBluetoothMirror = false
 
-    var sensorsEnabled: Bool {
-        get { sensorsOnMirror }
-        set { settings.set(.featureEnabled(.sensors), newValue) }
-    }
+    /// Read-only here: the one switch for Sensors lives with the other features' switches.
+    var sensorsEnabled: Bool { sensorsOnMirror }
 
     var undocumented: Bool {
         get { undocumentedMirror }
@@ -82,6 +81,16 @@ import QalmCore
         set {
             settings.set(SettingKey<Bool>.sensorsShowWiFiName, newValue)
             if newValue, permissions?.status(.location) == .notDetermined { permissions?.request(.location) }
+        }
+    }
+
+    /// Opt-in; lists every Bluetooth device, not just the ones connected. macOS asks for Bluetooth
+    /// access the first time it is switched on.
+    var allBluetoothDevices: Bool {
+        get { allBluetoothMirror }
+        set {
+            settings.set(SettingKey<Bool>.sensorsAllBluetoothDevices, newValue)
+            if newValue, permissions?.status(.bluetooth) == .notDetermined { permissions?.request(.bluetooth) }
         }
     }
 
@@ -101,6 +110,7 @@ import QalmCore
         sensorsOnMirror = settings.get(.featureEnabled(.sensors))
         undocumentedMirror = settings.get(SettingKey<Bool>.sensorsUndocumented)
         wifiNameMirror = settings.get(SettingKey<Bool>.sensorsShowWiFiName)
+        allBluetoothMirror = settings.get(SettingKey<Bool>.sensorsAllBluetoothDevices)
         locationStatusMirror = permissions?.status(.location) ?? .notDetermined
         let hub = hubProvider()
         if hub !== observedHub {
@@ -122,7 +132,7 @@ import QalmCore
     static func forceRow(quarantined: Bool, sensorsOn: Bool, undocumentedOn: Bool, available: Bool) -> Row {
         let state: ProbeState = !sensorsOn ? .sensorsOff : !undocumentedOn ? .off
             : quarantined ? .quarantined : available ? .active : .hidden
-        return Row(id: LiveTrackpadForce.probeID, title: "Trackpad force for the scale (MultitouchSupport)",
+        return Row(id: LiveTrackpadForce.probeID, title: "Trackpad force for the scale",
                    sourceClass: "X", leaves: [Leaf(id: "trackpad.force", verified: false)], state: state)
     }
 
@@ -137,8 +147,40 @@ import QalmCore
             else if quarantined.contains(f.id) { state = .quarantined }
             else if f.metricIDs.contains(where: { catalog.contains($0) && probeOf($0) == f.id }) { state = .active }
             else { state = .hidden }
-            return Row(id: f.id, title: f.title, sourceClass: f.sourceClass, leaves: leaves, state: state)
+            return Row(id: f.id, title: displayTitle(forProbe: f.id, fallback: f.title), sourceClass: f.sourceClass, leaves: leaves, state: state)
         }
+    }
+
+    /// What Settings shows for a probe. The factory titles name frameworks (for Diagnostics);
+    /// these say what the reading is in plain words.
+    static let displayTitles: [String: String] = [
+        "cpu.clusters": "CPU core groups and speeds",
+        "cpu.top": "Busiest apps by CPU",
+        "gpu.accelerator": "Graphics load",
+        "soc.ioreport": "CPU, graphics and chip power and speed",
+        "display.backlight": "Display brightness",
+        "display.brightnessWatch": "Display brightness changes",
+        "display.corebrightness": "True Tone and Night Shift",
+        "display.registry": "Ambient light and display details",
+        "keyboard.backlight": "Keyboard backlight",
+        "lid": "Lid open or closed, and its angle",
+        "trackpad.multitouch": "Trackpad details",
+        "memory.pressure": "Memory pressure",
+        "battery.electrical": "Battery and system power",
+        "battery.registry": "Battery health and charger",
+        "security.cli.xprotect": "XProtect version",
+        "storage.identity": "SSD model and firmware",
+        "storage.smart": "SSD health",
+        "storage.throughput": "Disk speed",
+        "system.serialMask": "Serial number (partly hidden)",
+        "system.wakeInfo": "Last sleep, wake and why",
+        "thermal.hid": "Chip and SSD temperatures",
+        "smc": "Temperatures and power",
+        "thermal.pressure": "Heat pressure",
+    ]
+
+    static func displayTitle(forProbe id: String, fallback: String) -> String {
+        displayTitles[id] ?? fallback
     }
 
     var quarantinedRows: [Row] { rows.filter { $0.state == .quarantined } }

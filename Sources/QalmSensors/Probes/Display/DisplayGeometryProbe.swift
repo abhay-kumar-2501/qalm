@@ -105,7 +105,7 @@ final class DisplayGeometryProbe: SensorProbe, @unchecked Sendable {
                   note: "Looks-like size in points, backing store in pixels, and the native panel size"),
             .leaf("display.backingScale", "Backing scale", short: "SCL", unit: x,
                   source: .publicAPI("NSScreen.backingScaleFactor"), maxDemand: .event, digits: 1),
-            .leaf("display.colorProfile", "Colour profile", short: "ICC", unit: .none,
+            .leaf("display.colorProfile", "Color profile", short: "ICC", unit: .none,
                   source: .publicAPI("NSScreen.colorSpace.localizedName"), maxDemand: .event),
             .leaf("display.vendorModel", "Vendor and model", short: "VND", unit: .none,
                   source: .publicAPI("CGDisplayVendorNumber, CGDisplayModelNumber"), maxDemand: .event,

@@ -320,8 +320,8 @@ import Testing
 
 // MARK: - Render smoke tests
 
-/// Hosts the new views and the page heroes offscreen. Needs a window server, so it is skipped on
-/// CI runners. Increased contrast cannot be injected (the environment value is read-only), so
+/// Hosts the new views and the page heroes offscreen. Needs a window server, so it is skipped on a Mac with no
+/// display. Increased contrast cannot be injected (the environment value is read-only), so
 /// that path is exercised by the kit's own drawing code only.
 @MainActor @Suite struct SecondaryHeroRenderTests {
 
@@ -478,7 +478,7 @@ import Testing
 
     // MARK: Kit views
 
-    @Test(.disabled(if: RenderSmokeTests.onCI, "needs a window server"))
+    @Test(.enabled(if: !NSScreen.screens.isEmpty))
     func mirrorTrendDrawsWithAndWithoutSeries() async throws {
         let down = wave(base: 100_000, amplitude: 4_000_000), up = wave(base: 10_000, amplitude: 300_000)
         func readout(_ id: MetricID, _ label: String, _ symbol: String?) -> MirrorTrend.Readout {
@@ -494,7 +494,7 @@ import Testing
         try await expectDrawn(MirrorTrend(first: Array(down.prefix(1)), second: [], unit: .bytesPerSecond), minimum: 1, "one-sample MirrorTrend", height: 220)
     }
 
-    @Test(.disabled(if: RenderSmokeTests.onCI, "needs a window server"))
+    @Test(.enabled(if: !NSScreen.screens.isEmpty))
     func signalCardDrawsWithAndWithoutParts() async throws {
         let facts: [SignalCard.Fact] = [.init(id: "wifi.phyMode", text: "802.11ax", spoken: "Wi-Fi standard, 802.11ax"),
                                         .init(id: "wifi.channel", text: "ch 44", spoken: "Channel 44")]
@@ -506,7 +506,7 @@ import Testing
         try await expectDrawn(SignalCard(), minimum: 1, "empty SignalCard", height: 300)
     }
 
-    @Test(.disabled(if: RenderSmokeTests.onCI, "needs a window server"))
+    @Test(.enabled(if: !NSScreen.screens.isEmpty))
     func luminanceScaleDrawsWithAndWithoutParts() async throws {
         let chips: [LuminanceScale.Chip] = [.init(id: "display.autoBrightness", label: "Auto-brightness", on: true),
                                             .init(id: "display.trueTone", label: "True Tone", on: false)]
@@ -517,7 +517,7 @@ import Testing
         try await expectDrawn(LuminanceScale(), minimum: 1, "empty LuminanceScale", width: 640, height: 260)
     }
 
-    @Test(.disabled(if: RenderSmokeTests.onCI, "needs a window server"))
+    @Test(.enabled(if: !NSScreen.screens.isEmpty))
     func lidViewDrawsEveryPose() async throws {
         try await expectDrawn(LidView(angle: 112, closed: false, selected: "lid.angle"), "open lid", height: 160)
         try await expectDrawn(LidView(angle: 0, closed: true), "closed lid", height: 160)
@@ -526,7 +526,7 @@ import Testing
         try await expectDrawn(LidView(angle: nil, closed: nil), minimum: 1, "empty LidView", height: 160)
     }
 
-    @Test(.disabled(if: RenderSmokeTests.onCI, "needs a window server"))
+    @Test(.enabled(if: !NSScreen.screens.isEmpty))
     func eventListDrawsRowsAndLevels() async throws {
         let log = EventLines.rows((1...12).map { "14:\(10 + $0) \($0 % 3 == 0 ? "Wake" : "Sleep")" }.joined(separator: "\n"))
         try await expectDrawn(EventList(rows: log), "EventList", height: 300)
@@ -537,7 +537,7 @@ import Testing
 
     // MARK: Page heroes
 
-    @Test(.disabled(if: RenderSmokeTests.onCI, "needs a window server"))
+    @Test(.enabled(if: !NSScreen.screens.isEmpty))
     func everySecondaryHeroDrawsWithData() async throws {
         let categories: [MetricCategory] = [.memory, .storage, .connectivity, .display, .input, .system, .security, .peripherals, .audioCapture]
         for category in categories {
@@ -552,7 +552,7 @@ import Testing
         }
     }
 
-    @Test(.disabled(if: RenderSmokeTests.onCI, "needs a window server"))
+    @Test(.enabled(if: !NSScreen.screens.isEmpty))
     func heroesWithoutAnyMetricDrawNothingOfTheirOwn() async throws {
         // Pages whose hero is only its own metrics: nothing at all is drawn without them.
         let silent: [MetricCategory] = [.memory, .storage, .input, .security, .peripherals, .audioCapture]
@@ -573,7 +573,7 @@ import Testing
         }
     }
 
-    @Test(.disabled(if: RenderSmokeTests.onCI, "needs a window server"))
+    @Test(.enabled(if: !NSScreen.screens.isEmpty))
     func heroesDegradeWhenOnlySomeMetricsExist() async throws {
         let cases: [(MetricCategory, Set<MetricID>)] = [
             (.memory, ["memory.pressure", "memory.pressureLevel", "memory.swapTotal", "memory.total", "memory.free"]),
@@ -592,7 +592,7 @@ import Testing
         }
     }
 
-    @Test(.disabled(if: RenderSmokeTests.onCI, "needs a window server"))
+    @Test(.enabled(if: !NSScreen.screens.isEmpty))
     func otherCategoriesAreNotDrawnHere() throws {
         let (model, _) = heroModel(.power, withData: false)
         for dark in [false, true] {

@@ -10,7 +10,7 @@ struct SensorsSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Read sensors", isOn: $model.sensorsEnabled)
+                EmptyView()
             } header: {
                 Text("Sensors")
             } footer: {
@@ -55,6 +55,12 @@ struct SensorsSettingsView: View {
                         Button("Open System Settings") { model.openLocationSettings() }
                     }
                 }
+                Toggle("List all Bluetooth devices", isOn: $model.allBluetoothDevices)
+                    .disabled(!model.sensorsEnabled)
+                Text("Includes devices that are paired but not connected. macOS asks for Bluetooth access the first time.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             } header: {
                 Text("Optional")
             }

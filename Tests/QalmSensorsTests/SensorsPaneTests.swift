@@ -48,4 +48,54 @@ import Testing
         #expect(model.rows.first { $0.id == "test.undocumented" }?.state == .off)
         #expect(hub.catalog.isEmpty)
     }
+
+    @Test func everyExtraReadingHasAPlainTitleWithoutFrameworkNames() {
+        let undocumented = ProbeRegistry.all.filter(\.isUndocumented)
+        #expect(!undocumented.isEmpty)
+        for f in undocumented {
+            let title = SensorsPaneModel.displayTitle(forProbe: f.id, fallback: f.title)
+            #expect(SensorsPaneModel.displayTitles[f.id] != nil, "\(f.id) has no plain title")
+            #expect(!title.contains("("), "\(title) names a framework")
+            for jargon in ["AppleSMC", "DVFS", "MultitouchSupport", "IORegistry", "IOReport", "CoreBrightness", "IOHID"] {
+                #expect(!title.contains(jargon), "\(title) says \(jargon)")
+            }
+        }
+        let force = SensorsPaneModel.forceRow(quarantined: false, sensorsOn: true, undocumentedOn: true, available: true)
+        #expect(!force.title.contains("MultitouchSupport"))
+    }
+
+    @Test func theBluetoothOptInWritesItsSettingAndAsksForBluetoothOnce() {
+        let f = HubFixture()
+        let permissions = FakePermissionsForPane()
+        let model = SensorsPaneModel(settings: f.settings, permissions: permissions) { nil }
+        #expect(!model.allBluetoothDevices)
+        model.allBluetoothDevices = true
+        #expect(f.settings.get(SettingKey<Bool>.sensorsAllBluetoothDevices))
+        #expect(model.allBluetoothDevices)
+        #expect(permissions.requested == [.bluetooth])
+    }
+
+    @Test func theMasterSwitchIsNotDuplicatedHere() {
+        // `feature.sensors.enabled` has one switch (in the feature list); the pane only reads it.
+        let f = HubFixture()
+        let model = SensorsPaneModel(settings: f.settings, permissions: nil) { nil }
+        f.settings.set(.featureEnabled(.sensors), false)
+        model.refresh()
+        #expect(!model.sensorsEnabled)
+    }
+
+    @Test func powerSourceWordsAreAdapterNotAC() {
+        #expect(PowerSourcesProbe.adapterText == "Power adapter")
+        #expect(PowerSourcesProbe.chargeHoldText.contains("holding the charge"))
+    }
+}
+
+@MainActor private final class FakePermissionsForPane: PermissionChecking {
+    var requested: [Permission] = []
+    func status(_ permission: Permission) -> PermissionStatus { .notDetermined }
+    func request(_ permission: Permission) { requested.append(permission) }
+    func openSystemSettings(for permission: Permission) {}
+    func observe(_ onChange: @escaping @MainActor (Permission, PermissionStatus) -> Void) -> ObservationToken {
+        ObservationToken {}
+    }
 }

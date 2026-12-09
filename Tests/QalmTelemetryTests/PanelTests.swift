@@ -44,8 +44,8 @@ import Testing
 
     @Test func advisorOmitsWhatItDoesNotKnowAndNeverLimitsCharging() {
         #expect(ChargeAdvisor.advise(ChargeFacts()).isEmpty)
-        let limit = ChargeAdvisor.advise(ChargeFacts(chargeLimitPercent: 80))
-        #expect(limit[0].text == "macOS is holding charge at 80%.")
+        let limit = ChargeAdvisor.advise(ChargeFacts(isHoldingCharge: true))
+        #expect(limit[0].text == "Optimized Battery Charging is holding the charge for now.")
     }
 
     @Test func fullChargeClockCountsOnlyFullOnAdapterAndCapsGaps() {
@@ -74,6 +74,7 @@ import Testing
 
     @Test func powerSourceIsReadFromTextFlagOrNumber() {
         #expect(PowerSourceReading.isOnAdapter(.text("AC Power")) == true)
+        #expect(PowerSourceReading.isOnAdapter(.text("Power adapter")) == true)
         #expect(PowerSourceReading.isOnAdapter(.text("Battery Power")) == false)
         #expect(PowerSourceReading.isOnAdapter(.flag(true)) == true)
         #expect(PowerSourceReading.isOnAdapter(.number(0)) == false)
@@ -115,6 +116,16 @@ import Testing
         #expect(activity.actions.map(\.id) == ["openBatterySettings"])
         h.hub.publish("battery.percent", .number(82))
         #expect(h.activities.posted.count == 1)
+    }
+
+    @Test func holdingLineAppearsForTheProbesEngagedText() {
+        let h = Harness(catalog: [Catalog.descriptor("battery.chargeLimit", .none, history: false)])
+        let tracker = tracker(h)
+        h.hub.publish("battery.chargeLimit", .text("Optimized Battery Charging is holding the charge"))
+        #expect(tracker.facts().isHoldingCharge)
+        #expect(ChargeAdvisor.advise(tracker.facts()).map(\.text).contains("Optimized Battery Charging is holding the charge for now."))
+        h.hub.publish("battery.chargeLimit", .text("Not engaged"))
+        #expect(!tracker.facts().isHoldingCharge)
     }
 
     @Test func factsConvertCellImbalanceToMillivolts() {

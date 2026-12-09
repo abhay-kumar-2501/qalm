@@ -101,7 +101,7 @@ extension PowerFlowData {
         }
         let source = reader.value("power.source")?.text
         let adapterWatts = reader.number("power.adapter.watts")
-        let onAC = source.map { $0.uppercased() == "AC" } ?? ((systemIn ?? 0) > 0.5)
+        let onAC = source.map { $0.uppercased() == "AC" || $0.lowercased().contains("adapter") } ?? ((systemIn ?? 0) > 0.5)
         let charging = reader.flag("battery.isCharging") ?? ((battery ?? 0) > 0.05)
         let percent = reader.number("battery.percent")
         let word: String

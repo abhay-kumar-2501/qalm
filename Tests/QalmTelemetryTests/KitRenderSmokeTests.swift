@@ -6,7 +6,7 @@ import Testing
 
 /// Hosts each kit view and the four showcase pages offscreen with fixture data, in light and
 /// dark, with full data and with the undocumented metrics missing. A crash or a blank drawing
-/// fails. Needs a window server, so it is skipped on CI runners.
+/// fails. Needs a window server, so it is skipped on a Mac with no display.
 @MainActor @Suite struct KitRenderSmokeTests {
     /// What the Mac shows with "Undocumented sensors" off: no SoC rails, no adapter telemetry,
     /// no core map, no die sensors, no cluster temperatures.
@@ -32,7 +32,7 @@ import Testing
         }
     }
 
-    @Test(.disabled(if: RenderSmokeTests.onCI, "needs a window server"))
+    @Test(.enabled(if: !NSScreen.screens.isEmpty))
     func kitViewsDrawWithAndWithoutData() async throws {
         for excluding in [Set<MetricID>(), Self.undocumented] {
             let (h, model) = rig(excluding: excluding)
@@ -60,7 +60,7 @@ import Testing
         }
     }
 
-    @Test(.disabled(if: RenderSmokeTests.onCI, "needs a window server"))
+    @Test(.enabled(if: !NSScreen.screens.isEmpty))
     func smallKitPartsDraw() {
         let d = Catalog.descriptor("thermal.soc.max", .celsius, range: 20...110, warnAbove: 95, criticalAbove: 105)
         let samples = (0..<300).map { MetricSample(date: Date().addingTimeInterval(Double($0 - 300) * 2), value: 40 + sin(Double($0) / 9) * 8) }
@@ -77,7 +77,7 @@ import Testing
                     CGSize(width: 400, height: 140), "die sensors")
     }
 
-    @Test(.disabled(if: RenderSmokeTests.onCI, "needs a window server"))
+    @Test(.enabled(if: !NSScreen.screens.isEmpty))
     func showcasePagesDrawAtTheDefaultSizeAndNarrow() async throws {
         let (h, model) = rig()
         for page in [TelemetryPage.overview, .category(.power), .category(.thermal), .category(.compute)] {

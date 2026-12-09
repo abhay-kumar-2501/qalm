@@ -229,14 +229,48 @@ enum TelemetryFrame {
         savePanel.canCreateDirectories = true
         let isJSON = suggestedName.hasSuffix(".json")
         if let type = UTType(filenameExtension: isJSON ? "json" : "md") { savePanel.allowedContentTypes = [type] }
-        let log = context.log
-        savePanel.begin { response in
-            guard response == .OK, let url = savePanel.url else { return }
-            do {
+        let context = self.context
+        SavePanelFlow.present(savePanel, otherWindowOpen: { [weak self] in self?.panel?.isVisible == true }) { url in
+            SavePanelFlow.write(to: url, notices: context.notices, log: context.log, what: "snapshot") {
                 try text.write(to: url, atomically: true, encoding: .utf8)
-            } catch {
-                log.error("Snapshot save failed: \(error.localizedDescription)", category: "telemetry")
             }
+        }
+    }
+}
+
+/// Shows a save panel from one of qalm's non-activating panels so it can actually be used: qalm
+/// comes forward first (otherwise the dialog is hidden or gets no keys), the dialog sits above the
+/// floating panels, and when it closes the app the user came from gets focus back.
+@MainActor struct SavePanelFlow {
+    static func present(_ savePanel: NSSavePanel, otherWindowOpen: @escaping @MainActor @Sendable () -> Bool,
+                        onURL: @escaping @MainActor @Sendable (URL) -> Void) {
+        present(focus: .shared, activate: { NSApp.activate() }, otherWindowOpen: otherWindowOpen, show: { done in
+            savePanel.level = .modalPanel
+            savePanel.begin { response in
+                done(response == .OK ? savePanel.url : nil)
+            }
+        }, onURL: onURL)
+    }
+
+    /// The sequence, with every outside effect passed in so a test can run it.
+    static func present(focus: FocusReturn, activate: @MainActor () -> Void,
+                        otherWindowOpen: @escaping @MainActor @Sendable () -> Bool,
+                        show: (@escaping @MainActor @Sendable (URL?) -> Void) -> Void,
+                        onURL: @escaping @MainActor @Sendable (URL) -> Void) {
+        focus.recordBeforeOpening()
+        activate()
+        show { url in
+            if let url { onURL(url) }
+            focus.windowClosed(otherWindowOpen: otherWindowOpen())
+        }
+    }
+
+    /// Runs `body`; a failure is logged and shown as a notice, so a save never fails silently.
+    static func write(to url: URL, notices: any NoticePresenting, log: Log, what: String, _ body: () throws -> Void) {
+        do { try body() } catch {
+            log.error("Saving the \(what) failed: \(error.localizedDescription)", category: "telemetry")
+            notices.show(Notice(id: "telemetry.saveFailed", title: "Could not save",
+                                message: "qalm could not save \(url.lastPathComponent). Pick another place and try again."))
         }
     }
 }
@@ -282,11 +316,10 @@ enum TelemetryFrame {
         let savePanel = NSSavePanel()
         savePanel.nameFieldStringValue = SpecCardRenderer.fileName(date: Date())
         savePanel.allowedContentTypes = [.png]
-        let log = context.log
-        savePanel.begin { response in
-            guard response == .OK, let url = savePanel.url else { return }
-            do { try png.write(to: url, options: .atomic) } catch {
-                log.error("Spec card save failed: \(error.localizedDescription)", category: "telemetry")
+        let context = self.context
+        SavePanelFlow.present(savePanel, otherWindowOpen: { [weak self] in self?.panel?.isVisible == true }) { url in
+            SavePanelFlow.write(to: url, notices: context.notices, log: context.log, what: "spec card") {
+                try png.write(to: url, options: .atomic)
             }
         }
     }
