@@ -49,6 +49,7 @@ struct CommandBarSettingsSection: View {
     @State private var pinnedText = ""
     @State private var pinnedProblem: String?
     @State private var suggestionCount = 0
+    @FocusState private var pinnedFocused: Bool
 
     var body: some View {
         Section {
@@ -65,10 +66,12 @@ struct CommandBarSettingsSection: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 TextField("Currencies to show", text: $pinnedText, prompt: Text("USD, EUR, GBP"))
+                    .focused($pinnedFocused)
                     .onSubmit { savePinned() }
+                    .onChange(of: pinnedFocused) { _, focused in if !focused { savePinned() } }
                     .disabled(!currency)
                 if let pinnedProblem { Note(text: pinnedProblem, tint: .red) }
-                else { Note(text: "Offered as Copy as … in the action panel. Press Return to save.") }
+                else { Note(text: "Offered as Copy as … in the action panel.") }
             }
             LabeledContent("Suggestions") {
                 HStack(spacing: 8) {
@@ -86,6 +89,7 @@ struct CommandBarSettingsSection: View {
             Text("The preview pane shows the selected file, app, script or quicklink; ⌘Y toggles it. Suggestions are the commands you run most, shown when the field is empty.")
         }
         .onAppear(perform: reload)
+        .onDisappear { if currency { savePinned() } }
     }
 
     private func reload() {
@@ -121,7 +125,7 @@ struct CommandBarSettingsSection: View {
             else if !codes.contains(code) { codes.append(code) }
         }
         if !unknown.isEmpty {
-            return .failure(PinnedError(message: "Not an ECB currency: " + unknown.joined(separator: ", ")))
+            return .failure(PinnedError(message: "Not a supported currency: " + unknown.joined(separator: ", ")))
         }
         return .success(codes)
     }
@@ -219,11 +223,12 @@ private struct ScriptSettingsSection: View {
 private struct QuicklinkSettingsSection: View {
     let settings: any SettingsStoring
     @State private var links: [Quicklink] = []
+    @State private var deleting: Quicklink?
 
     var body: some View {
         Section {
             ForEach($links) { $link in
-                QuicklinkEditor(link: $link, onDelete: { delete(link.id) })
+                QuicklinkEditor(link: $link, onDelete: { deleting = link })
                     .onChange(of: link) { _, _ in save() }
             }
             Button("Add quicklink") {
@@ -236,6 +241,13 @@ private struct QuicklinkSettingsSection: View {
             Text("Type the keyword and your text in the command bar, for example gh swift testing. {query} is everything after the keyword, {1}, {2} single words. http, https and other schemes you type are allowed; file:, javascript: and data: are refused. Nothing is requested until you press Return.")
         }
         .onAppear { links = settings.get(.launcherQuicklinks) }
+        .confirmationDialog("Delete this quicklink?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            presenting: deleting) { link in
+            Button("Delete", role: .destructive) { delete(link.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { link in
+            Text("\(link.name.isEmpty ? "This quicklink" : link.name) will be removed. This cannot be undone.")
+        }
     }
 
     private func delete(_ id: UUID) {
@@ -243,17 +255,33 @@ private struct QuicklinkSettingsSection: View {
         save()
     }
 
-    private func save() { settings.set(.launcherQuicklinks, links) }
+    /// Only quicklinks that are valid are written; a half-typed one never reaches the command bar.
+    private func save() {
+        settings.set(.launcherQuicklinks, QuicklinkSettingsRules.savable(links, saved: settings.get(.launcherQuicklinks)))
+    }
+}
+
+enum QuicklinkSettingsRules {
+    /// Why a quicklink cannot be saved yet, or nil when it can.
+    static func problem(_ link: Quicklink) -> String? {
+        if link.keyword.contains(where: \.isWhitespace) { return "The keyword must be one word." }
+        return QuicklinkTemplate.validate(template: link.urlTemplate)?.message
+    }
+
+    /// What to store while the user is typing: valid links as edited; an invalid one keeps its last saved
+    /// version (or is left out when it was never saved).
+    static func savable(_ edited: [Quicklink], saved: [Quicklink]) -> [Quicklink] {
+        edited.compactMap { link in
+            problem(link) == nil ? link : saved.first { $0.id == link.id }
+        }
+    }
 }
 
 private struct QuicklinkEditor: View {
     @Binding var link: Quicklink
     let onDelete: () -> Void
 
-    private var problem: String? {
-        if link.keyword.contains(where: \.isWhitespace) { return "The keyword must be one word." }
-        return QuicklinkTemplate.validate(template: link.urlTemplate)?.message
-    }
+    private var problem: String? { QuicklinkSettingsRules.problem(link) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -357,6 +385,7 @@ private struct LiveQueryRow: View {
     @State private var predicate: String
     @State private var scopes: String
     @State private var expanded = false
+    @State private var confirmingDelete = false
 
     init(query: LiveQuery, store: LiveQueryStore, windows: LiveQueryWindows) {
         self.query = query
@@ -391,14 +420,20 @@ private struct LiveQueryRow: View {
                 TextField("Folders (comma separated, empty = home)", text: $scopes)
                 HStack(spacing: 8) {
                     Button("Save") { commit() }.buttonStyle(.borderedProminent).disabled(!canSave)
-                    Button("Delete") {
-                        windows.close(query.id)
-                        store.delete(id: query.id)
-                    }
+                    Button("Delete") { confirmingDelete = true }
                 }
             }
         }
         .padding(.vertical, 4)
+        .confirmationDialog("Delete this live query?", isPresented: $confirmingDelete) {
+            Button("Delete", role: .destructive) {
+                windows.close(query.id)
+                store.delete(id: query.id)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("\(query.name) will be removed. This cannot be undone.")
+        }
     }
 
     private func commit() {

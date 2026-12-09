@@ -138,6 +138,13 @@ final class IDSequence: @unchecked Sendable {
     }
 }
 
+@Suite struct SnippetCalendarTests {
+    @Test @MainActor func theDefaultCalendarFollowsTheSystemTimeZone() {
+        let sources = SnippetExpander.Sources(clipboard: { nil })
+        #expect(sources.calendar == Calendar.autoupdatingCurrent)
+    }
+}
+
 @Suite struct SnippetSearchTests {
     let library = [
         Snippet(name: "Email signature", keyword: "sig", text: "x"),

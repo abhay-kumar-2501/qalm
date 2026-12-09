@@ -158,8 +158,8 @@ private let co: ModifierSet = [.control, .option]
     @Test func unboundFeaturesSayHowToOpenThem() {
         let center = makeCenter()
         let list: [(HotkeyID, String, FeatureID)] = [
-            ("time.panel", "Plan & time", .time), ("capture.ocr", "Text from screen", .capture),
-            ("capture.colorPicker", "Colour picker", .capture), ("capture.snippets", "Snippets", .capture),
+            ("time.panel", "Plan & Time", .time), ("capture.ocr", "Text from screen", .capture),
+            ("capture.colorPicker", "Color picker", .capture), ("capture.snippets", "Snippets", .capture),
             ("claude.chat", "Claude chat", .claude), ("windows.picker", "Arrange Window", .windows),
             ("control.panel", "Control panel", .control), ("shell.cheatSheet", "Shortcut cheat sheet", .launcher),
             ("telemetry.specCard", "Spec card", .telemetry), ("other.thing", "Something New", .scale),

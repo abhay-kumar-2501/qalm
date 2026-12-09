@@ -75,6 +75,21 @@ struct QuicklinkTemplateTests {
     }
 }
 
+struct QuicklinkSettingsRulesTests {
+    @Test func aHalfTypedQuicklinkIsNeverSavedOverAGoodOne() {
+        let good = Quicklink(name: "Maps", keyword: "map", urlTemplate: "https://maps.apple.com/?q={query}")
+        var typing = good
+        typing.urlTemplate = "maps"                         // no scheme yet
+        var fresh = Quicklink(name: "New", keyword: "n", urlTemplate: "nope")
+        fresh.enabled = true
+        #expect(QuicklinkSettingsRules.problem(typing) != nil)
+        // The invalid edit keeps the last saved version; a never-saved invalid one is left out.
+        #expect(QuicklinkSettingsRules.savable([typing, fresh], saved: [good]) == [good])
+        typing.urlTemplate = "https://maps.apple.com/?q={query}x"
+        #expect(QuicklinkSettingsRules.savable([typing], saved: [good]) == [typing])
+    }
+}
+
 @MainActor struct QuicklinksProviderTests {
     private func rig(_ links: [Quicklink]) -> (QuicklinksProvider, FakeWorkspace) {
         let settings = FakeSettings()
@@ -95,6 +110,18 @@ struct QuicklinkTemplateTests {
         #expect(isDismiss(outcome))
         #expect(workspace.opened.map(\.url.absoluteString) == ["https://github.com/search?q=swift%20testing"])
         #expect(workspace.opened.first?.bundleID == "com.apple.Safari")
+    }
+
+    @Test func aFailedOpenSaysSoAndKeepsTheBarOpen() async throws {
+        let settings = FakeSettings()
+        settings.set(.launcherQuicklinks, [Quicklink(name: "Maps", keyword: "map", urlTemplate: "https://maps.apple.com/?q={query}")])
+        let workspace = FakeWorkspace()
+        workspace.succeeds = false
+        let notices = RecordingNoticePresenter()
+        let provider = QuicklinksProvider(settings: settings, workspace: workspace, notices: notices)
+        let row = try #require(await collect(provider, "map paris").first?.first)
+        if case .keepOpen = await row.action(command("map paris")) {} else { Issue.record("expected keepOpen") }
+        #expect(notices.shown.map(\.title) == ["Could not open Maps"])
     }
 
     @Test func aRefusedTemplateShowsWhyAndOpensNothing() async throws {

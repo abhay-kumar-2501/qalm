@@ -54,6 +54,11 @@ public struct FileHit: Sendable, Hashable {
                     continuation.resume(returning: hits)
                 }
                 run.observe(NSNotification.Name.NSMetadataQueryDidFinishGathering) { run.complete(empty: false) }
+                // Stop as soon as there are enough results: gathering every match in the home
+                // folder is what makes Spotlight (mds) and qalm spin while the user types.
+                run.observe(NSNotification.Name.NSMetadataQueryGatheringProgress) {
+                    if Self.hasEnough(resultCount: query.resultCount, limit: limit) { run.complete(empty: false) }
+                }
                 start(run)
             }
         } onCancel: {
@@ -138,22 +143,35 @@ public struct FileHit: Sendable, Hashable {
         runningQueryCount -= 1
     }
 
-    private static func hits(from query: NSMetadataQuery, limit: Int) -> [FileHit] {
+    /// True once a gathering query holds `limit` results, so it can stop early.
+    nonisolated static func hasEnough(resultCount: Int, limit: Int) -> Bool {
+        limit > 0 && resultCount >= limit
+    }
+
+    /// Reads at most `limit` of `resultCount` results, asking `item` for one index at a time, so
+    /// a huge result set is never walked in full.
+    nonisolated static func hits(resultCount: Int, limit: Int, item: (Int) -> FileHit?) -> [FileHit] {
         var hits: [FileHit] = []
-        let count = min(query.resultCount, max(limit, 0))
+        let count = min(resultCount, max(limit, 0))
         hits.reserveCapacity(count)
         for index in 0..<count {
+            if let hit = item(index) { hits.append(hit) }
+        }
+        return hits
+    }
+
+    private static func hits(from query: NSMetadataQuery, limit: Int) -> [FileHit] {
+        hits(resultCount: query.resultCount, limit: limit) { index in
             guard let item = query.result(at: index) as? NSMetadataItem,
-                  let path = item.value(forAttribute: NSMetadataItemPathKey) as? String else { continue }
+                  let path = item.value(forAttribute: NSMetadataItemPathKey) as? String else { return nil }
             let url = URL(fileURLWithPath: path)
             let name = item.value(forAttribute: NSMetadataItemDisplayNameKey) as? String ?? url.lastPathComponent
-            hits.append(FileHit(
+            return FileHit(
                 url: url,
                 displayName: name,
                 contentType: item.value(forAttribute: NSMetadataItemContentTypeKey) as? String,
-                modified: item.value(forAttribute: NSMetadataItemFSContentChangeDateKey) as? Date))
+                modified: item.value(forAttribute: NSMetadataItemFSContentChangeDateKey) as? Date)
         }
-        return hits
     }
 }
 

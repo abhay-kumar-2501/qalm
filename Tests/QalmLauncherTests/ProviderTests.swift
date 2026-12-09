@@ -209,14 +209,15 @@ struct RankingTests {
         FilesProvider(fileSearch: search, pasteboardGuard: PasteboardGuard(), debounce: .milliseconds(5), home: home)
     }
 
-    @Test func startsAtTwoCharacters() async {
+    @Test func startsAtThreeCharacters() async {
         let search = MockFileSearch()
         search.searchHits = [hit("/Users/tester/Documents/notes.txt")]
         let provider = provider(search)
         #expect(await collect(provider, "n").isEmpty)
         #expect(await collect(provider, " n ").isEmpty)
+        #expect(await collect(provider, "no").isEmpty)
         #expect(search.searches.isEmpty)
-        let snapshots = await collect(provider, "no")
+        let snapshots = await collect(provider, "not")
         #expect(snapshots.count == 1)
         #expect(snapshots[0].map(\.title) == ["notes.txt"])
     }

@@ -1,13 +1,14 @@
 import QalmCore
 import SwiftUI
 
-/// Settings > Capture: the snippets library, the recent colours and a note on text from screen.
+/// Settings > Capture: the snippets library, the recent colors and a note on text from screen.
 struct CaptureSettingsView: View {
     let store: SnippetStore
     let settings: any SettingsStoring
     @State private var editing: Snippet?
     @State private var isNew = false
     @State private var recent: [String] = []
+    @State private var deleting: Snippet?
 
     var body: some View {
         Form {
@@ -25,7 +26,7 @@ struct CaptureSettingsView: View {
                         }
                         Spacer()
                         Button("Edit") { isNew = false; editing = snippet }
-                        Button("Delete", role: .destructive) { store.delete(snippet.id) }
+                        Button("Delete", role: .destructive) { deleting = snippet }
                     }
                 }
                 Button("Add Snippet…") {
@@ -35,9 +36,9 @@ struct CaptureSettingsView: View {
                 Text("In the command bar type ; and a name or keyword. Return pastes into the app you were in; ⌘Return copies. Placeholders: {date}, {time}, {clipboard}, {uuid}. Snippets are never expanded as you type: that would need a keyboard monitor, which qalm does not install.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Colour picker") {
+            Section("Color picker") {
                 if recent.isEmpty {
-                    Text("Pick a colour from the command bar (type color).").foregroundStyle(.secondary)
+                    Text("Pick a color from the command bar (type color).").foregroundStyle(.secondary)
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], alignment: .leading, spacing: 8) {
                         ForEach(recent, id: \.self) { hex in
@@ -50,7 +51,7 @@ struct CaptureSettingsView: View {
                             }
                         }
                     }
-                    Button("Clear recent colours") {
+                    Button("Clear recent colors") {
                         settings.set(RecentColors.key, [])
                         recent = []
                     }
@@ -63,6 +64,13 @@ struct CaptureSettingsView: View {
         }
         .formStyle(.grouped)
         .onAppear { recent = settings.get(RecentColors.key) }
+        .confirmationDialog("Delete this snippet?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            presenting: deleting) { snippet in
+            Button("Delete", role: .destructive) { store.delete(snippet.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { snippet in
+            Text("\(snippet.name) will be removed. This cannot be undone.")
+        }
         .sheet(item: $editing) { snippet in
             SnippetEditor(draft: snippet, isNew: isNew, store: store) { editing = nil }
         }
@@ -104,5 +112,9 @@ struct SnippetEditor: View {
         }
         .padding()
         .frame(width: 420)
+        .background {
+            // Command-W closes the sheet like Esc; it sits in the background so it takes no space.
+            Button("", action: done).keyboardShortcut("w", modifiers: .command).opacity(0).accessibilityHidden(true)
+        }
     }
 }

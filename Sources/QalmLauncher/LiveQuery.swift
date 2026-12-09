@@ -125,7 +125,9 @@ enum LiveQueryParser {
             default:
                 let word = term
                 let escaped = PredicateText.escape(word)
-                clauses.append("(kMDItemTextContent == \"*\(escaped)*\"cd || kMDItemDisplayName == \"*\(escaped)*\"cd)")
+                // A prefix match on the file's text: a leading wildcard there makes Spotlight scan
+                // every document's content.
+                clauses.append("(kMDItemTextContent == \"\(escaped)*\"cd || kMDItemDisplayName == \"*\(escaped)*\"cd)")
                 summary.append(quoteIfNeeded(word))
             }
         }
@@ -204,8 +206,12 @@ enum LiveQueryParser {
         do {
             queries = try JSONDecoder().decode([LiveQuery].self, from: data)
         } catch {
+            // The next save would replace the unreadable file with an empty list: keep a copy.
+            let backup = fileURL.appendingPathExtension("bak")
+            try? FileManager.default.removeItem(at: backup)
+            try? FileManager.default.copyItem(at: fileURL, to: backup)
             log.error("live-queries.json could not be read", category: "launcher")
-            lastError = "live-queries.json could not be read"
+            lastError = "Your saved searches could not be read. A copy was kept next to the file as live-queries.json.bak."
             queries = []
         }
     }

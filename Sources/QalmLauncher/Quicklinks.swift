@@ -143,10 +143,12 @@ enum QuicklinkMatcher {
     let feature = FeatureID.launcher
     private let settings: any SettingsStoring
     private let workspace: any WorkspaceOpening
+    private let notices: (any NoticePresenting)?
 
-    init(settings: any SettingsStoring, workspace: any WorkspaceOpening) {
+    init(settings: any SettingsStoring, workspace: any WorkspaceOpening, notices: (any NoticePresenting)? = nil) {
         self.settings = settings
         self.workspace = workspace
+        self.notices = notices
     }
 
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
@@ -180,11 +182,15 @@ enum QuicklinkMatcher {
                                accessory: .tag("Refused", .warning))
         case .success(let url):
             let workspace = workspace
+            let notices = notices
             return CommandItem(id: rowID, title: arguments.isEmpty ? link.name : "\(link.name): \(arguments)",
                                subtitle: url.absoluteString, icon: .symbol("link"), score: 0.96,
                                action: { _ in
-                                   _ = await workspace.open(url, withAppBundleID: link.appBundleID)
-                                   return .dismiss
+                                   if await workspace.open(url, withAppBundleID: link.appBundleID) { return .dismiss }
+                                   // Say what went wrong and keep the bar open, so the text is not lost.
+                                   notices?.show(Notice(id: "launcher.quicklink.failed", title: "Could not open \(link.name)",
+                                                        message: "Check the link in Settings, then try again."))
+                                   return .keepOpen
                                },
                                preview: LauncherPreviews.quicklink(link, arguments: arguments))
         }

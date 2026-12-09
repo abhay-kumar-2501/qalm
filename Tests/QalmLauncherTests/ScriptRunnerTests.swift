@@ -130,6 +130,26 @@ import Testing
         #expect(!alive)
     }
 
+    @Test func aReusedPidIsNeverTheOneThatGetsKilled() {
+        let mine = ProcessIdentity(pid: 4_001, startSeconds: 100, startMicroseconds: 5)
+        let reused = ProcessIdentity(pid: 4_002, startSeconds: 100, startMicroseconds: 5)
+        let gone = ProcessIdentity(pid: 4_003, startSeconds: 100, startMicroseconds: 5)
+        // 4001 is still the same process, 4002 now belongs to a process that started later, 4003 is gone.
+        let now: [pid_t: ProcessIdentity] = [
+            4_001: mine,
+            4_002: ProcessIdentity(pid: 4_002, startSeconds: 900, startMicroseconds: 0),
+        ]
+        let survivors = ProcessIdentity.stillRunning([mine, reused, gone]) { now[$0] }
+        #expect(survivors == [mine])
+    }
+
+    @Test func aRealProcessKeepsItsIdentityAndAMissingOneHasNone() {
+        let me = getpid()
+        #expect(ProcessIdentity.current(me) != nil)
+        #expect(ProcessIdentity.current(me) == ProcessIdentity.current(me))
+        #expect(ProcessIdentity.current(Int32.max) == nil)
+    }
+
     @Test func aMissingExecutableReportsALaunchError() async throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -225,7 +225,7 @@ struct ECBRatesTests {
 
     @Test func pinnedCurrenciesParse() {
         #expect(CommandBarSettingsSection.parsePinned("usd eur, gbp,usd") == .success(["USD", "EUR", "GBP"]))
-        #expect(CommandBarSettingsSection.parsePinned("usd, xyz") == .failure(.init(message: "Not an ECB currency: xyz")))
+        #expect(CommandBarSettingsSection.parsePinned("usd, xyz") == .failure(.init(message: "Not a supported currency: xyz")))
         #expect(CommandBarSettingsSection.parsePinned("") == .success([]))
     }
 }

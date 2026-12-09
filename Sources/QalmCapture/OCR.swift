@@ -17,6 +17,10 @@ public enum OCRGeometry {
     /// Smallest drag that counts as a selection, in points.
     public static let minimumSide: CGFloat = 8
 
+    /// Where the hint's top edge sits in the flipped overlay view: below the notch or camera
+    /// housing (`topInset`), never under it.
+    public static func hintTop(topInset: CGFloat) -> CGFloat { max(topInset, 0) + 32 }
+
     /// The rectangle spanned by two drag points, in view coordinates.
     public static func rect(from a: CGPoint, to b: CGPoint) -> CGRect {
         CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
@@ -62,8 +66,10 @@ public enum OCRText {
             .joined(separator: "\n")
     }
 
-    /// `OCR 214 ch`, the title of the result activity.
-    public static func activityTitle(characters: Int) -> String { "OCR \(characters) ch" }
+    /// `Text copied, 214 characters`, the title of the result activity.
+    public static func activityTitle(characters: Int) -> String {
+        "Text copied, \(characters) \(characters == 1 ? "character" : "characters")"
+    }
 }
 
 // MARK: Reporting
@@ -231,7 +237,7 @@ struct CapturedScreen {
         context.pasteboardGuard.markOwnWrite(changeCount: LocalPasteboard.write(string: text, to: pasteboard, options: .userCopy))
         let count = text.count
         post(title: OCRText.activityTitle(characters: count), message: "Copied to the clipboard.",
-             symbol: "text.viewfinder", readout: "\(count) ch")
+             symbol: "text.viewfinder", readout: "\(count)")
         return .copied(characters: count)
     }
 

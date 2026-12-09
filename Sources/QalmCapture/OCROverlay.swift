@@ -19,7 +19,8 @@ import SwiftUI
         return await withCheckedContinuation { continuation in
             self.continuation = continuation
             let panel = OCRSelectionPanel(screen: screen)
-            let view = OCRSelectionView(image: captured.image, frame: NSRect(origin: .zero, size: screen.frame.size))
+            let view = OCRSelectionView(image: captured.image, frame: NSRect(origin: .zero, size: screen.frame.size),
+                                        topInset: screen.safeAreaInsets.top)
             view.onFinish = { [weak self] rect, size in self?.finish(rect.map { (selection: $0, viewSize: size) }) }
             panel.contentView = view
             self.panel = panel
@@ -63,7 +64,9 @@ import SwiftUI
     init(screen: NSScreen) {
         super.init(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
                    defer: false)
-        level = .screenSaver
+        // One level under the menu bar, so the menu bar and the notch area stay usable and the
+        // frozen frame never hides them.
+        level = Self.overlayLevel
         isReleasedWhenClosed = false
         backgroundColor = .black
         isOpaque = true
@@ -72,6 +75,8 @@ import SwiftUI
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         setFrame(screen.frame, display: false)
     }
+
+    static let overlayLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) - 1)
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -84,16 +89,19 @@ import SwiftUI
     private var anchor: CGPoint?
     private var current: CGPoint?
     private let hint: NSHostingView<AnyView>
+    private let topInset: CGFloat
 
     // Top-left origin, to match the captured image.
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    init(image: CGImage, frame: NSRect) {
+    init(image: CGImage, frame: NSRect, topInset: CGFloat = 0) {
         self.image = image
-        self.hint = NSHostingView(rootView: AnyView(OCRHint()))
+        self.topInset = topInset
+        self.hint = NSHostingView(rootView: AnyView(OCRHint(onCancel: {})))
         super.init(frame: frame)
+        hint.rootView = AnyView(OCRHint { [weak self] in self?.cancelSelection() })
         hint.frame.size = hint.fittingSize
         addSubview(hint)
         layoutHint()
@@ -109,7 +117,27 @@ import SwiftUI
 
     private func layoutHint() {
         let size = hint.fittingSize
-        hint.frame = NSRect(x: (bounds.width - size.width) / 2, y: 24, width: size.width, height: size.height)
+        let top = OCRGeometry.hintTop(topInset: max(topInset, safeAreaInsets.top))
+        hint.frame = NSRect(x: (bounds.width - size.width) / 2, y: top, width: size.width, height: size.height)
+    }
+
+    /// The hint's frame in this flipped view, for tests.
+    var hintFrame: NSRect { hint.frame }
+
+    private func cancelSelection() { onFinish?(nil, bounds.size) }
+
+    /// Esc and ⌘W both cancel.
+    static func isCancelKey(keyCode: UInt16, characters: String?, modifiers: NSEvent.ModifierFlags) -> Bool {
+        if keyCode == 53 { return true }
+        return modifiers.intersection(.deviceIndependentFlagsMask) == .command && characters?.lowercased() == "w"
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.type == .keyDown,
+              Self.isCancelKey(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers,
+                               modifiers: event.modifierFlags) else { return super.performKeyEquivalent(with: event) }
+        cancelSelection()
+        return true
     }
 
     override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
@@ -164,7 +192,8 @@ import SwiftUI
     override func rightMouseDown(with event: NSEvent) { onFinish?(nil, bounds.size) }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { onFinish?(nil, bounds.size) } else { super.keyDown(with: event) }
+        if Self.isCancelKey(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers,
+                            modifiers: event.modifierFlags) { cancelSelection() } else { super.keyDown(with: event) }
     }
 
     override func cancelOperation(_ sender: Any?) { onFinish?(nil, bounds.size) }
@@ -172,6 +201,8 @@ import SwiftUI
 
 /// The one-line instruction at the top of the frozen frame, on a glass capsule.
 struct OCRHint: View {
+    let onCancel: () -> Void
+
     var body: some View {
         HStack(spacing: 8) {
             Text("Drag over the text").font(.headline)
@@ -179,6 +210,7 @@ struct OCRHint: View {
             ShortcutText("⎋")
             Text("Cancel").font(.subheadline)
                 .foregroundStyle(.secondary)
+            PanelCloseButton(action: onCancel)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)

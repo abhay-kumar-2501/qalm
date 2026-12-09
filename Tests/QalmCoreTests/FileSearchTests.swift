@@ -20,6 +20,24 @@ import Testing
         #expect(FileSearch.metadataPredicate(from: text) != nil)
     }
 
+    @Test func aHugeResultSetIsNeverWalkedPastTheLimit() {
+        var asked = 0
+        let hits = FileSearch.hits(resultCount: 10_000, limit: 30) { index in
+            asked += 1
+            return FileHit(url: URL(fileURLWithPath: "/tmp/\(index)"), displayName: "\(index)", contentType: nil, modified: nil)
+        }
+        #expect(hits.count == 30)
+        #expect(asked == 30)
+        #expect(FileSearch.hits(resultCount: 10_000, limit: 0) { _ in nil }.isEmpty)
+    }
+
+    @Test func gatheringStopsOnceThereAreEnoughResults() {
+        #expect(!FileSearch.hasEnough(resultCount: 29, limit: 30))
+        #expect(FileSearch.hasEnough(resultCount: 30, limit: 30))
+        #expect(FileSearch.hasEnough(resultCount: 5_000, limit: 30))
+        #expect(!FileSearch.hasEnough(resultCount: 5_000, limit: 0))
+    }
+
     @Test func searchWithBadPredicateReturnsNothing() async {
         let search = FileSearch()
         let hits = await search.search(predicate: "kMDItemDisplayName LIKE[cd] \"*x*\"", scopes: [], limit: 5)

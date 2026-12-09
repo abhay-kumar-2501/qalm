@@ -151,7 +151,7 @@ public enum RecentColors {
         sampler.pick { [weak self] color in
             guard let self, let color else { completion(nil); return }
             let text = self.accept(RGBColor(color), format: format)
-            CaptureReport.post(self.context, id: "capture.color", title: "Colour copied", message: text,
+            CaptureReport.post(self.context, id: "capture.color", title: "Color copied", message: text,
                                symbol: "eyedropper", readout: text)
             completion(text)
         }
@@ -166,9 +166,7 @@ public enum RecentColors {
 
     private func accept(_ color: RGBColor, format: ColorFormat, remember: Bool = true) -> String {
         let text = format.string(for: color)
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        context.pasteboardGuard.markOwnWrite(changeCount: pasteboard.changeCount)
+        context.pasteboardGuard.markOwnWrite(changeCount: LocalPasteboard.write(string: text, to: pasteboard, options: .userCopy))
         if remember {
             context.settings.set(RecentColors.key, RecentColors.adding(ColorFormat.hex.string(for: color), to: recent))
         }

@@ -66,6 +66,28 @@ final class ProcessScriptRunner: ScriptProcessRunning {
     }
 }
 
+/// A process pid together with when it started. A pid alone can be reused by an unrelated
+/// process; the pair cannot.
+struct ProcessIdentity: Hashable, Sendable {
+    var pid: pid_t
+    var startSeconds: UInt64
+    var startMicroseconds: UInt64
+
+    /// The running process with this pid, or nil when there is none.
+    static func current(_ pid: pid_t) -> ProcessIdentity? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return ProcessIdentity(pid: pid, startSeconds: info.pbi_start_tvsec, startMicroseconds: info.pbi_start_tvusec)
+    }
+
+    /// The identities that are still the same process: a pid that is gone, or that now belongs to
+    /// a process that started later, is dropped.
+    static func stillRunning(_ identities: [ProcessIdentity], lookup: (pid_t) -> ProcessIdentity?) -> [ProcessIdentity] {
+        identities.filter { lookup($0.pid) == $0 }
+    }
+}
+
 /// One process with its output pipe. All mutable state is behind `lock`.
 private final class ScriptJob: @unchecked Sendable {
     private let request: ScriptRunRequest
@@ -146,20 +168,23 @@ private final class ScriptJob: @unchecked Sendable {
     /// whatever is still alive. The script is not a process-group leader (Foundation's `Process`
     /// cannot make it one), so its descendants are found through the process table; they are
     /// listed now because they are re-parented to launchd once the script itself is gone.
+    /// Each one is remembered with its start time, so that a pid the system hands to an
+    /// unrelated process during the grace period is never killed.
     private func terminate() {
         let pid = process.processIdentifier
         guard pid > 0 else { return }
-        let family = [pid] + Self.descendants(of: pid)
-        family.forEach { kill($0, SIGTERM) }
+        let family = ([pid] + Self.descendants(of: pid)).compactMap(ProcessIdentity.current)
+        family.forEach { kill($0.pid, SIGTERM) }
         DispatchQueue.global().asyncAfter(deadline: .now() + request.killGrace) { [weak self] in
             guard let self else { return }
             self.lock.lock()
             let scriptRunning = !self.exited
             self.lock.unlock()
             // Anything started after the first signal (by a script that ignored SIGTERM) too.
-            let late = scriptRunning ? Self.descendants(of: pid) : []
-            for target in Set(family + late) where target != pid || scriptRunning {
-                if kill(target, 0) == 0 { kill(target, SIGKILL) }
+            let late = scriptRunning ? Self.descendants(of: pid).compactMap(ProcessIdentity.current) : []
+            let targets = ProcessIdentity.stillRunning(Array(Set(family + late)), lookup: ProcessIdentity.current)
+            for target in targets where target.pid != pid || scriptRunning {
+                kill(target.pid, SIGKILL)
             }
         }
     }

@@ -26,7 +26,7 @@ struct LiveQueryParserTests {
         ("created:30d", "kMDItemContentCreationDate >= $time.today(-30)"),
         ("modified:3", "kMDItemContentModificationDate >= $time.today(-3)"),
         ("tag:red", "kMDItemUserTags == \"red\""),
-        ("invoice", "(kMDItemTextContent == \"*invoice*\"cd || kMDItemDisplayName == \"*invoice*\"cd)"),
+        ("invoice", "(kMDItemTextContent == \"invoice*\"cd || kMDItemDisplayName == \"*invoice*\"cd)"),
     ])
     func singleTerms(text: String, predicate: String) throws {
         #expect(try parse(text).predicate == predicate)
@@ -173,6 +173,11 @@ struct LiveQueryParserTests {
         let store = LiveQueryStore(fileURL: file)
         #expect(store.queries.isEmpty)
         #expect(store.lastError != nil)
+        // The next save replaces the file, so the unreadable one is kept as a backup.
+        let backup = file.appendingPathExtension("bak")
+        #expect(try String(contentsOf: backup, encoding: .utf8) == "not json")
+        store.add(name: "n", predicate: "p", scopes: [])
+        #expect(try String(contentsOf: backup, encoding: .utf8) == "not json")
     }
 }
 

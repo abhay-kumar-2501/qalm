@@ -29,9 +29,7 @@ import QalmCore
     /// monitor it was qalm' own write (C6).
     static func copy(_ text: String, guard pasteboardGuard: PasteboardGuard, to name: NSPasteboard.Name = .general) {
         let pasteboard = NSPasteboard(name: name)
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        pasteboardGuard.markOwnWrite(changeCount: pasteboard.changeCount)
+        pasteboardGuard.markOwnWrite(changeCount: LocalPasteboard.write(string: text, to: pasteboard, options: .userCopy))
     }
 
     static func open(_ url: URL) {
@@ -113,7 +111,7 @@ import QalmCore
 @MainActor final class FilesProvider: CommandProvider {
     let id = "launcher.files"
     let feature = FeatureID.launcher
-    static let minimumCharacters = 2
+    static let minimumCharacters = 3
     private let fileSearch: any FileSearching
     private let pasteboardGuard: PasteboardGuard
     private let debounce: Duration

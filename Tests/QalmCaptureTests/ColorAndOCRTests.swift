@@ -75,7 +75,7 @@ import Testing
         sampler.next = NSColor(srgbRed: 0.2, green: 0.4, blue: 0.6, alpha: 1)
         ColorPickerService(context: rig.context, sampler: sampler, pasteboard: rig.pasteboard).pick()
         let notice = rig.notices.shown.first { $0.id.hasPrefix("capture.color.") }
-        #expect(notice?.title == "Colour copied")
+        #expect(notice?.title == "Color copied")
         #expect(notice?.message == "#336699")
     }
 
@@ -170,7 +170,7 @@ import Testing
     }
 
     @Test func activityTitleMatchesTheSpecWording() {
-        #expect(OCRText.activityTitle(characters: 214) == "OCR 214 ch")
+        #expect(OCRText.activityTitle(characters: 214) == "Text copied, 214 characters")
     }
 }
 
@@ -233,7 +233,7 @@ import Testing
         #expect(recognizer.lastSize == CGSize(width: 800, height: 400))
         let activity = rig.activities.current.first { $0.id == "capture.ocr" }
         // With no Island listening the bus keeps nothing; with one it would show this title.
-        #expect(activity == nil || activity?.title == "OCR 11 ch")
+        #expect(activity == nil || activity?.title == "Text copied, 11 characters")
     }
 
     @Test func theActivityIsPostedWithTheResultTitle() async {
@@ -244,7 +244,7 @@ import Testing
         defer { token.cancel() }
         _ = await service(rig, grabber: grabber, selector: selector, recognizer: recognizer).run()
         let activity = rig.activities.current.first { $0.id == "capture.ocr" }
-        #expect(activity?.title == "OCR 214 ch")
+        #expect(activity?.title == "Text copied, 214 characters")
         #expect(activity?.kind == .capture)
     }
 
@@ -297,7 +297,7 @@ import Testing
         recognizer.lines = [OCRText.Line(text: "Hello world", box: CGRect(x: 0.1, y: 0.5, width: 0.3, height: 0.05))]
         _ = await service(rig, grabber: grabber, selector: selector, recognizer: recognizer).run()
         let notice = rig.notices.shown.first { $0.id.hasPrefix("capture.ocr.") }
-        #expect(notice?.title == "OCR 11 ch")
+        #expect(notice?.title == "Text copied, 11 characters")
         #expect(notice?.message == "Copied to the clipboard.")
     }
 
@@ -325,8 +325,8 @@ import Testing
 
     /// The real Vision engine on a rendered line of text. Needs the on-device models, so it is
     /// skipped on CI runners.
-    @Test func visionReadsRenderedText() async throws {
-        guard ProcessInfo.processInfo.environment["CI"] == nil else { return }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CI"] == nil, "needs the on-device Vision models"))
+    func visionReadsRenderedText() async throws {
         let width = 900, height = 160
         let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { rect in
             NSColor.white.setFill()
@@ -351,9 +351,15 @@ import Testing
     func observe(_ onChange: @escaping @MainActor (Permission, PermissionStatus) -> Void) -> ObservationToken { ObservationToken {} }
 }
 
+/// True when a display is attached; the overlay tests need a real screen to put a window on.
+private let hasDisplay: Bool = {
+    var count: UInt32 = 0
+    return CGGetActiveDisplayList(0, nil, &count) == .success && count > 0
+}()
+
 /// Serialized: these tests post app-wide notifications (screen change, space change, resign key) that every live
 /// overlay observes, so running them side by side cancelled another test's overlay.
-@MainActor @Suite(.serialized) struct OCROverlayTests {
+@MainActor @Suite(.serialized, .enabled(if: hasDisplay, "needs a display")) struct OCROverlayTests {
     private func makeImage() -> CGImage {
         let context = CGContext(data: nil, width: 40, height: 30, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -366,7 +372,9 @@ import Testing
         guard let screen = NSScreen.main else { return nil }
         let captured = CapturedScreen(image: makeImage(), screen: screen)
         let task = Task { @MainActor in await overlay.select(in: captured) }
-        for _ in 0..<200 where overlay.panel == nil { await Task.yield(); try? await Task.sleep(for: .milliseconds(5)) }
+        // The panel appears as soon as the task first runs; yielding lets it, with no clock involved.
+        for _ in 0..<10_000 where overlay.panel == nil { await Task.yield() }
+        if overlay.panel == nil { Issue.record("the overlay never put its window up") }
         return task
     }
 
@@ -386,6 +394,35 @@ import Testing
                 once.resume((true, nil))
             }
         }
+    }
+
+    @Test func theFrameSitsBelowTheMenuBarSoTheNotchStaysClear() {
+        guard let screen = NSScreen.main else { Issue.record("no screen"); return }
+        let panel = OCRSelectionPanel(screen: screen)
+        #expect(panel.level.rawValue < Int(CGWindowLevelForKey(.mainMenuWindow)))
+    }
+
+    @Test func theHintStaysBelowTheNotch() {
+        #expect(OCRGeometry.hintTop(topInset: 0) >= 24)
+        #expect(OCRGeometry.hintTop(topInset: 38) > 38)
+        let view = OCRSelectionView(image: makeImage(), frame: NSRect(x: 0, y: 0, width: 800, height: 600), topInset: 38)
+        view.layout()
+        #expect(view.hintFrame.minY >= 38)
+    }
+
+    @Test func escAndCommandWBothCancel() {
+        #expect(OCRSelectionView.isCancelKey(keyCode: 53, characters: nil, modifiers: []))
+        #expect(OCRSelectionView.isCancelKey(keyCode: 13, characters: "w", modifiers: .command))
+        #expect(!OCRSelectionView.isCancelKey(keyCode: 13, characters: "w", modifiers: []))
+        #expect(!OCRSelectionView.isCancelKey(keyCode: 13, characters: "w", modifiers: [.command, .shift]))
+        #expect(!OCRSelectionView.isCancelKey(keyCode: 0, characters: "a", modifiers: .command))
+        let view = OCRSelectionView(image: makeImage(), frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        var cancelled = false
+        view.onFinish = { rect, _ in cancelled = rect == nil }
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0,
+                                     context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)
+        #expect(event.map(view.performKeyEquivalent(with:)) == true)
+        #expect(cancelled)
     }
 
     @Test func theFrameCancelsWhenItLosesKey() async {

@@ -57,7 +57,7 @@ public struct SnippetExpander: Sendable {
         public var clipboard: @MainActor @Sendable () -> String?
         public var uuid: @Sendable () -> UUID
 
-        public init(now: @escaping @Sendable () -> Date = { Date() }, calendar: Calendar = .current,
+        public init(now: @escaping @Sendable () -> Date = { Date() }, calendar: Calendar = .autoupdatingCurrent,
                     clipboard: @escaping @MainActor @Sendable () -> String?,
                     uuid: @escaping @Sendable () -> UUID = { UUID() }) {
             self.now = now

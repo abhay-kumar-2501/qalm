@@ -45,7 +45,7 @@ import SwiftUI
         let scripts = ScriptsController(catalog: catalog, runner: scriptRunner, settings: settings,
                                         confirm: context.confirm, activities: context.activities,
                                         presenter: outputPresenter, pasteboardGuard: context.pasteboardGuard)
-        let quicklinks = QuicklinksProvider(settings: settings, workspace: workspace)
+        let quicklinks = QuicklinksProvider(settings: settings, workspace: workspace, notices: context.notices)
         let pasteBack = context.pasteBack
         let emoji = EmojiProvider(store: emojiStore, settings: settings, pasteBack: pasteBack,
                                   pasteboardGuard: context.pasteboardGuard, log: context.log)

@@ -122,11 +122,11 @@ import SwiftUI
                 }
             }))
         verbs.register(Verb(
-            id: "capture.pickColor", title: "Pick a colour", feature: .capture,
+            id: "capture.pickColor", title: "Pick a color", feature: .capture,
             parameters: [VerbParameter(name: "format", title: "Format", kind: .choice(ColorFormat.allCases.map(\.rawValue)),
                                        isRequired: false)],
             effect: .benign,
-            describe: { _ in "Open the colour loupe and copy the colour you click." },
+            describe: { _ in "Open the color loupe and copy the color you click." },
             run: { [weak self] params, _ in
                 guard let self, let colors = self.colors else { return .failed("feature is off") }
                 let format = params["format"]?.choice.flatMap(ColorFormat.init(rawValue:)) ?? .hex
