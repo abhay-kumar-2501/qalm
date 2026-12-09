@@ -141,23 +141,33 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
                 out.append(.number("audio.output.latency", ms, at: now))
             }
         }
+        return out + levelReadings(device, output: true, at: now)
+    }
+
+    /// The level, its decibels and mute of `device`: three property reads, all a volume key
+    /// changes (the cheap path of a level listener, `handleLevelChange`).
+    static func levelReadings(_ device: AudioObjectID, output: Bool, at now: Date) -> [MetricReading] {
+        let scope = output ? kAudioObjectPropertyScopeOutput : kAudioObjectPropertyScopeInput
+        let ids: (level: MetricID, db: MetricID, mute: MetricID) = output
+            ? ("audio.output.volume", "audio.output.volumeDB", "audio.output.muted")
+            : ("audio.input.gain", "audio.input.gainDB", "audio.input.muted")
+        var out: [MetricReading] = []
         let scalar = CoreAudioRead.value(device, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, scope: scope, as: Float32(0))
             ?? CoreAudioRead.firstValue(device, kAudioDevicePropertyVolumeScalar, scope: scope, as: Float32(0))
         if let scalar, let percent = AudioFormat.percent(scalar: scalar) {
-            out.append(.number("audio.output.volume", percent, at: now))
+            out.append(.number(ids.level, percent, at: now))
         }
         if let db = CoreAudioRead.firstValue(device, kAudioDevicePropertyVolumeDecibels, scope: scope, as: Float32(0)),
            let value = AudioFormat.decibels(db) {
-            out.append(.number("audio.output.volumeDB", value, at: now))
+            out.append(.number(ids.db, value, at: now))
         }
         if let mute = CoreAudioRead.firstValue(device, kAudioDevicePropertyMute, scope: scope, as: UInt32(0)) {
-            out.append(.flag("audio.output.muted", mute != 0, at: now))
+            out.append(.flag(ids.mute, mute != 0, at: now))
         }
         return out
     }
 
     private static func readInput(_ device: AudioObjectID, at now: Date) -> [MetricReading] {
-        let scope = kAudioObjectPropertyScopeInput
         var out: [MetricReading] = []
         if let name = CoreAudioRead.string(device, kAudioObjectPropertyName) {
             out.append(.text("audio.input.device", name, at: now))
@@ -166,19 +176,7 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
            let khz = AudioFormat.kilohertz(rate) {
             out.append(.number("audio.input.sampleRate", khz, at: now))
         }
-        let scalar = CoreAudioRead.value(device, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, scope: scope, as: Float32(0))
-            ?? CoreAudioRead.firstValue(device, kAudioDevicePropertyVolumeScalar, scope: scope, as: Float32(0))
-        if let scalar, let percent = AudioFormat.percent(scalar: scalar) {
-            out.append(.number("audio.input.gain", percent, at: now))
-        }
-        if let db = CoreAudioRead.firstValue(device, kAudioDevicePropertyVolumeDecibels, scope: scope, as: Float32(0)),
-           let value = AudioFormat.decibels(db) {
-            out.append(.number("audio.input.gainDB", value, at: now))
-        }
-        if let mute = CoreAudioRead.firstValue(device, kAudioDevicePropertyMute, scope: scope, as: UInt32(0)) {
-            out.append(.flag("audio.input.muted", mute != 0, at: now))
-        }
-        return out
+        return out + levelReadings(device, output: false, at: now)
     }
 
     private static func physicalFormat(_ device: AudioObjectID, scope: AudioObjectPropertyScope) -> AudioStreamBasicDescription? {
@@ -207,8 +205,24 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
             systemListeners.add(system, kAudioHardwarePropertyDefaultInputDevice, handler: changed)
             systemListeners.add(system, kAudioHardwarePropertyDevices, handler: changed)
             systemListeners.add(system, kAudioHardwarePropertyProcessObjectList, handler: changed)
-            registerDynamic(changed)
+            registerDynamic()
         }
+    }
+
+    /// Which path a listener on a default device takes. A volume key changes only the level, its
+    /// decibels and mute (each per channel and on the virtual main element, so one press fires
+    /// several listeners): those take the cheap path, three reads and no re-registration, so every
+    /// press of a held key arrives at once and in order. Anything else (format, streams, a device
+    /// or the process list) takes the full sample and re-registers on the new defaults.
+    enum ListenerPath: Equatable, Sendable { case level, full }
+
+    static let levelSelectors: Set<AudioObjectPropertySelector> = [
+        kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyVolumeDecibels, kAudioDevicePropertyMute,
+        kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+    ]
+
+    static func path(for selector: AudioObjectPropertySelector) -> ListenerPath {
+        levelSelectors.contains(selector) ? .level : .full
     }
 
     func stopEvents() {
@@ -222,13 +236,26 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
     /// Runs on `queue`: re-register on the (possibly new) default devices, then publish.
     private func handleChange() {
         guard let emit else { return }
-        registerDynamic { [weak self] in self?.handleChange() }
+        registerDynamic()
         emit(sample())
+    }
+
+    /// Runs on `queue`: a level, decibel or mute change of a default device. Reads only those of
+    /// the current defaults (the device itself is unchanged, or `handleChange` follows).
+    private func handleLevelChange() {
+        guard let emit else { return }
+        let now = Date()
+        var out: [MetricReading] = []
+        if let device = CoreAudioRead.defaultDevice(output: true) { out += Self.levelReadings(device, output: true, at: now) }
+        if let device = CoreAudioRead.defaultDevice(output: false) { out += Self.levelReadings(device, output: false, at: now) }
+        if !out.isEmpty { emit(out) }
     }
 
     /// Listeners on the current default output and input devices, every input-capable device
     /// ("microphone in use") and every process object (running input/output).
-    private func registerDynamic(_ changed: @escaping @Sendable () -> Void) {
+    private func registerDynamic() {
+        let changed: @Sendable () -> Void = { [weak self] in self?.handleChange() }
+        let level: @Sendable () -> Void = { [weak self] in self?.handleLevelChange() }
         dynamicListeners.removeAll()
         let outputSelectors: [AudioObjectPropertySelector] = [
             kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyBufferFrameSize, kAudioDevicePropertyDataSource,
@@ -238,7 +265,9 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
         ]
         for output in [true, false] {
             guard let device = CoreAudioRead.defaultDevice(output: output) else { continue }
-            for selector in outputSelectors { dynamicListeners.add(device, selector, handler: changed) }
+            for selector in outputSelectors {
+                dynamicListeners.add(device, selector, handler: Self.path(for: selector) == .level ? level : changed)
+            }
         }
         for device in CoreAudioRead.allDevices() where CoreAudioRead.hasStreams(device, scope: kAudioObjectPropertyScopeInput) {
             dynamicListeners.add(device, kAudioDevicePropertyDeviceIsRunningSomewhere, handler: changed)
