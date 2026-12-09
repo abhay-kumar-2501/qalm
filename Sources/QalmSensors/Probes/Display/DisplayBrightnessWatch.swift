@@ -33,6 +33,9 @@ struct BrightnessChangeDetector: Sendable, Equatable {
     /// sample (the 30 Hz cadence) is still reported once it adds up, so the final value shows.
     private var reportedNits: Double?
     private var reportedSlider: Double?
+    /// The last report only caught up with a sub-noise tail: it extends no burst, so a room
+    /// drifting after a key press never keeps the fast cadence (or the readout) alive.
+    private(set) var lastReportWasTail = false
     private var recent: [Recent] = []
     private var burstUntil: TimeInterval = -.infinity
 
@@ -78,17 +81,19 @@ struct BrightnessChangeDetector: Sendable, Equatable {
         let moved = nitsDelta >= Self.nitsEpsilon || (sliderDelta ?? 0) >= Self.sliderEpsilon
         let sinceReport = reportedNits.map { abs(nits - $0) >= Self.nitsEpsilon } == true
             || zip2(slider, reportedSlider).map { abs($0 - $1) >= Self.sliderEpsilon } == true
+        lastReportWasTail = false
         if moved, keyLike {   // a settled sample never starts a burst by itself
-            return report(nits: nits, slider: slider, at: time)
+            return report(nits: nits, slider: slider, at: time, extends: true)
         }
         if moved || sinceReport, time <= burstUntil {
-            return report(nits: nits, slider: slider, at: time)
+            lastReportWasTail = !moved
+            return report(nits: nits, slider: slider, at: time, extends: moved)
         }
         return false
     }
 
-    private mutating func report(nits: Double, slider: Double?, at time: TimeInterval) -> Bool {
-        burstUntil = time + Self.burst
+    private mutating func report(nits: Double, slider: Double?, at time: TimeInterval, extends: Bool) -> Bool {
+        if extends { burstUntil = time + Self.burst }
         reportedNits = nits
         if let slider { reportedSlider = slider }
         return true
@@ -196,10 +201,11 @@ struct BrightnessWatchState: Sendable, Equatable {
             quietUntil = time + Self.settle
         }
         let report = detector.ingest(nits: nits, slider: slider, at: time)
-        if moved || report { sampledUntil = time + Self.burstHold }
+        let tail = report && detector.lastReportWasTail
+        if moved || (report && !tail) { sampledUntil = time + Self.burstHold }
         if let quietUntil, time < quietUntil { return nil }
         guard report else { return nil }
-        liveUntil = time + Self.liveHold
+        if !tail { liveUntil = time + Self.liveHold }
         return BrightnessEvent.vector(nits: nits, slider: slider, estimated: measured == nil)
     }
 }
@@ -246,13 +252,21 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
     private var unregisterChanges: UnregisterChanges?
     /// The display the change notification is registered for, while it is.
     private var notifiedDisplay: CGDirectDisplayID?
+    /// This watch's observer token for DisplayServices (unique, never dereferenced).
+    private lazy var observerToken = UnsafeRawPointer(Unmanaged.passUnretained(self).toOpaque())
+    /// When the last tick ran (a burst of notifications reads at most once per `burstInterval`).
+    private var lastTickAt: TimeInterval = -.infinity
     private var loaded = false
 
     var hasEvents: Bool { true }
 
     deinit {
         timer?.cancel()
-        if let notifiedDisplay { _ = unregisterChanges?(notifiedDisplay, nil) }
+        if let notifiedDisplay {
+            let token = UnsafeRawPointer(Unmanaged.passUnretained(self).toOpaque())
+            _ = unregisterChanges?(notifiedDisplay, token)
+            BrightnessChangeRelay.clear(token: token)
+        }
         for (center, token) in observers { center.removeObserver(token) }
         if framebuffer != 0 { IOObjectRelease(framebuffer) }
     }
@@ -306,7 +320,7 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         load()
         guard display != nil, nits() != nil || slider() != nil else { return [] }
         return [.leaf("display.brightnessEvents", "Brightness changes", short: "BRTΔ", unit: .nits,
-                      source: .undocumentedKey("IORegistry IOMobileFramebufferShim.IOMFBBrightnessLevel ÷ 65536, watched at 1 Hz, 5 Hz for 2 s after a move, while listened to"),
+                      source: .undocumentedKey("IORegistry IOMobileFramebufferShim.IOMFBBrightnessLevel ÷ 65536, watched at 1 Hz, 5 Hz for 1 s after a move, 30 Hz for 1 s after a change, while listened to"),
                       maxDemand: .event, range: 0...600, digits: 0,
                       note: "[luminance, slider %, estimated], emitted when the brightness changes; read-only")]
     }
@@ -349,11 +363,15 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         let display = self.display, register = registerChanges
         lock.unlock()
         guard notifiedDisplay == nil, let display, let register else { return }
-        BrightnessChangeRelay.set { [weak self] in
+        let token = observerToken
+        BrightnessChangeRelay.set(token: token) { [weak self] in
             guard let self else { return }
             self.queue.async { self.changeNotified() }
         }
-        _ = register(display, nil, BrightnessChangeRelay.callback)
+        guard register(display, token, BrightnessChangeRelay.callback) == 0 else {
+            BrightnessChangeRelay.clear(token: token)
+            return
+        }
         notifiedDisplay = display
     }
 
@@ -361,14 +379,21 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
     private func unregisterForChanges() {
         guard let display = notifiedDisplay else { return }
         notifiedDisplay = nil
-        _ = unregisterChanges?(display, nil)
-        BrightnessChangeRelay.set(nil)
+        _ = unregisterChanges?(display, observerToken)
+        BrightnessChangeRelay.clear(token: observerToken)
     }
 
     /// The system said the brightness changed: read now, then at the burst cadence. On `queue`.
     private func changeNotified() {
         guard emitter != nil, state.isActive else { return }
-        state.notified(at: ProcessInfo.processInfo.systemUptime)
+        let now = ProcessInfo.processInfo.systemUptime
+        state.notified(at: now)
+        // Several notifications in one animation frame (or auto-brightness ramps) read at most
+        // once per burst interval; the timer takes it from there.
+        guard now - lastTickAt >= BrightnessWatchState.burstInterval else {
+            updateTimer()
+            return
+        }
         tick()
     }
 
@@ -428,6 +453,7 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         lock.lock()
         load()
         let now = ProcessInfo.processInfo.systemUptime
+        lastTickAt = now
         let nits = nits()
         let slider = state.readsSlider(nits: nits, at: now) ? self.slider() : nil
         let out = state.step(nits: nits, slider: slider, at: now).map { reading($0, at: Date()) }
@@ -437,15 +463,22 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
     }
 }
 
-/// Routes DisplayServices' C callback (no context is relied on) to the one live watch.
+/// Routes DisplayServices' C callback (no argument is relied on) to the live watches, each
+/// under its own observer token.
 enum BrightnessChangeRelay {
-    private static let handler = Mutex<(@Sendable () -> Void)?>(nil)
+    private static let handlers = Mutex<[UInt: @Sendable () -> Void]>([:])
 
-    static func set(_ newValue: (@Sendable () -> Void)?) {
-        handler.withLock { $0 = newValue }
+    static func set(token: UnsafeRawPointer, _ handler: @escaping @Sendable () -> Void) {
+        handlers.withLock { $0[UInt(bitPattern: token)] = handler }
     }
 
+    static func clear(token: UnsafeRawPointer) {
+        _ = handlers.withLock { $0.removeValue(forKey: UInt(bitPattern: token)) }
+    }
+
+    static var count: Int { handlers.withLock { $0.count } }
+
     static let callback: DisplayBrightnessWatchProbe.ChangeCallback = { _, _, _, _, _ in
-        BrightnessChangeRelay.handler.withLock { $0 }?()
+        for handler in BrightnessChangeRelay.handlers.withLock({ Array($0.values) }) { handler() }
     }
 }

@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import QalmCore
@@ -121,6 +122,15 @@ import Testing
         #expect(content.right + 2 * IslandConstants.wingPadding <= IslandPlanner.liveWingRange.upperBound)
     }
 
+    @Test func muteAndAnEstimateNeverResizeTheWings() {
+        func right(_ text: String) -> CGFloat {
+            IslandText.wingContent(IslandFace(symbol: "s", tone: .plain, value: .text(text), level: 0.5, title: "V")).right
+        }
+        #expect(right("62%") == right("Muted"))
+        #expect(right("6%") == right("100%"))
+        #expect(right("312 nits") == right("≈ 312 nits"))
+    }
+
     @Test func levelTemplatePadsTheFirstNumberToThreeDigits() {
         #expect(IslandText.levelTemplate("62% AirPods") == "000% AirPods")
         #expect(IslandText.levelTemplate("≈ 85 nits") == "≈ 000 nits")
@@ -130,8 +140,9 @@ import Testing
 
     @Test func theLevelsFaceIsRoundedWithMonospacedDigits() {
         let font = IslandText.levelFont()
-        #expect(font.fontDescriptor.symbolicTraits.contains(.monoSpace) || IslandText.width("11%", rounded: true)
-            == IslandText.width("88%", rounded: true))
+        #expect(font.fontName != NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold).fontName
+            || font.fontDescriptor.fontAttributes.description.lowercased().contains("rounded"))
+        #expect(IslandText.width("11%", rounded: true) == IslandText.width("88%", rounded: true))
         #expect(IslandText.width("100%", rounded: true) > 0)
     }
 

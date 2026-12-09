@@ -309,6 +309,24 @@ struct BrightnessWatchLiveTests {
         }
     }
 
+    @Test func roomDriftAfterAKeyPressLetsTheFastCadenceEnd() {
+        // A key press is reported, then auto-brightness keeps drifting under the noise floor per
+        // 30 Hz sample: the drift catches up at most until the burst ends, never renews it.
+        var state = BrightnessWatchState()
+        _ = state.step(nits: 190, slider: 0.65, at: 0)
+        #expect(state.step(nits: 215, slider: 0.7125, at: 1) != nil)
+        var t = 1.0, slider = 0.7125, nits = 215.0
+        var lastReport = 1.0
+        while t < 8 {
+            t += BrightnessWatchState.liveInterval
+            slider += 0.0003   // ~0.0018 per 0.2 s
+            nits += 0.12
+            if state.step(nits: nits, slider: slider, at: t) != nil { lastReport = t }
+        }
+        #expect(lastReport < 1 + BrightnessChangeDetector.burst + 0.05)
+        #expect(state.interval(at: t) != BrightnessWatchState.liveInterval)
+    }
+
     @Test func autoBrightnessNeverTriggersTheThirtyHertzCadence() {
         var state = BrightnessWatchState()
         for i in 0...40 {

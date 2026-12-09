@@ -156,9 +156,14 @@ import Foundation
         func measure(_ size: CGFloat) -> CGFloat {
             // A level's value is drawn in the levels' rounded face, its bar under it (no strip).
             var value = valueWidth(face.value, size: size, rounded: isLevel)
-            // A level never resizes the wings as it moves: room for three digits from the start.
+            // A level never resizes the wings as it moves: room for three digits from the start,
+            // for "Muted" beside a percentage (mute toggles in place), and for the "≈" of an
+            // estimate beside a measured luminance (the read can come and go).
             if isLevel, case .text(let text) = face.value {
-                value = max(value, width(levelTemplate(text), size: size, rounded: true))
+                var widest = [levelTemplate(text)]
+                if text.hasSuffix("%") || text == "Muted" { widest += ["000%", "Muted"] }
+                if text.hasSuffix("nits"), !text.hasPrefix("≈") { widest.append(levelTemplate("≈ " + text)) }
+                for candidate in widest { value = max(value, width(candidate, size: size, rounded: true)) }
             }
             if let detail = face.detail {
                 // Stacked under the value in the wing (the notch row holds two short lines).
