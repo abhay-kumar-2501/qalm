@@ -74,6 +74,18 @@ import Testing
         #expect(w.saved == [target])
     }
 
+    @Test func aVisibleFloatingPanelDoesNotKeepQalmActiveAfterTheSave() {
+        // Mac Stats is on screen as a panel while the save panel is up: panels do not count.
+        let open = SavePanelFlow.isActivatingWindowOpen([(isVisible: true, isPanel: true), (isVisible: true, isPanel: true)])
+        #expect(!open)
+        #expect(SavePanelFlow.isActivatingWindowOpen([(isVisible: true, isPanel: false)]))
+        #expect(!SavePanelFlow.isActivatingWindowOpen([(isVisible: false, isPanel: false)]))
+        let w = World()
+        SavePanelFlow.present(focus: w.focus, activate: {}, otherWindowOpen: { open },
+                              show: { done in done(nil) }, onURL: { _ in })
+        #expect(w.log == ["focus 100"], "focus goes back to the app the user came from")
+    }
+
     @Test func aCancelledSavePanelWritesNothingButStillHandsFocusBack() {
         let w = World()
         SavePanelFlow.present(focus: w.focus, activate: {}, otherWindowOpen: { false },

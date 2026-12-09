@@ -1,4 +1,5 @@
 import Foundation
+import IOKit.ps
 import QalmCore
 import Testing
 @testable import QalmSensors
@@ -64,17 +65,6 @@ import Testing
         #expect(!force.title.contains("MultitouchSupport"))
     }
 
-    @Test func theBluetoothOptInWritesItsSettingAndAsksForBluetoothOnce() {
-        let f = HubFixture()
-        let permissions = FakePermissionsForPane()
-        let model = SensorsPaneModel(settings: f.settings, permissions: permissions) { nil }
-        #expect(!model.allBluetoothDevices)
-        model.allBluetoothDevices = true
-        #expect(f.settings.get(SettingKey<Bool>.sensorsAllBluetoothDevices))
-        #expect(model.allBluetoothDevices)
-        #expect(permissions.requested == [.bluetooth])
-    }
-
     @Test func theMasterSwitchIsNotDuplicatedHere() {
         // `feature.sensors.enabled` has one switch (in the feature list); the pane only reads it.
         let f = HubFixture()
@@ -84,18 +74,9 @@ import Testing
         #expect(!model.sensorsEnabled)
     }
 
-    @Test func powerSourceWordsAreAdapterNotAC() {
-        #expect(PowerSourcesProbe.adapterText == "Power adapter")
-        #expect(PowerSourcesProbe.chargeHoldText.contains("holding the charge"))
-    }
-}
-
-@MainActor private final class FakePermissionsForPane: PermissionChecking {
-    var requested: [Permission] = []
-    func status(_ permission: Permission) -> PermissionStatus { .notDetermined }
-    func request(_ permission: Permission) { requested.append(permission) }
-    func openSystemSettings(for permission: Permission) {}
-    func observe(_ onChange: @escaping @MainActor (Permission, PermissionStatus) -> Void) -> ObservationToken {
-        ObservationToken {}
+    @Test func theStoredPowerSourceStaysACAndOnlyTheDisplayIsPlain() {
+        let readings = PowerSourcesProbe.read(battery: nil, adapter: nil, providing: kIOPMACPowerKey, lowPower: false)
+        #expect(readings.first { $0.id == "power.source" }?.value == .text("AC"))
+        #expect(PowerSourcesProbe.chargeHoldText.lowercased().contains("holding"))
     }
 }

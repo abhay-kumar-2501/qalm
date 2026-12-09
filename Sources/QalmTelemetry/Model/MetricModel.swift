@@ -36,9 +36,18 @@ public enum MetricPresentation {
                 HUDFormat.value($0, unit: descriptor.unit, fractionDigits: descriptor.fractionDigits,
                                 signed: isSigned(descriptor))
             }.joined(separator: ", ")
+        case .text(let text):
+            return displayText(text, id: descriptor.id)
         default:
             return HUDFormat.reading(reading.value, descriptor: descriptor, signed: isSigned(descriptor))
         }
+    }
+
+    /// Words for a stored text value. The stored value stays as the probe wrote it (automation
+    /// conditions compare against it); only what Mac Stats shows changes.
+    public static func displayText(_ text: String, id: MetricID) -> String {
+        if id == "power.source", text == "AC" { return "Power adapter" }
+        return text
     }
 
     /// The same value at full precision for the inspector: two more fraction digits, at most six.

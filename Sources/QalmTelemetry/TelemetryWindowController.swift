@@ -230,7 +230,7 @@ enum TelemetryFrame {
         let isJSON = suggestedName.hasSuffix(".json")
         if let type = UTType(filenameExtension: isJSON ? "json" : "md") { savePanel.allowedContentTypes = [type] }
         let context = self.context
-        SavePanelFlow.present(savePanel, otherWindowOpen: { [weak self] in self?.panel?.isVisible == true }) { url in
+        SavePanelFlow.present(savePanel) { url in
             SavePanelFlow.write(to: url, notices: context.notices, log: context.log, what: "snapshot") {
                 try text.write(to: url, atomically: true, encoding: .utf8)
             }
@@ -242,14 +242,22 @@ enum TelemetryFrame {
 /// comes forward first (otherwise the dialog is hidden or gets no keys), the dialog sits above the
 /// floating panels, and when it closes the app the user came from gets focus back.
 @MainActor struct SavePanelFlow {
-    static func present(_ savePanel: NSSavePanel, otherWindowOpen: @escaping @MainActor @Sendable () -> Bool,
-                        onURL: @escaping @MainActor @Sendable (URL) -> Void) {
-        present(focus: .shared, activate: { NSApp.activate() }, otherWindowOpen: otherWindowOpen, show: { done in
+    static func present(_ savePanel: NSSavePanel, onURL: @escaping @MainActor @Sendable (URL) -> Void) {
+        present(focus: .shared, activate: { NSApp.activate() }, otherWindowOpen: {
+            isActivatingWindowOpen(NSApp.windows.map { (isVisible: $0.isVisible, isPanel: $0 is NSPanel) })
+        }, show: { done in
             savePanel.level = .modalPanel
+            savePanel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             savePanel.begin { response in
                 done(response == .OK ? savePanel.url : nil)
             }
         }, onURL: onURL)
+    }
+
+    /// Whether a window that keeps qalm the active app is open. Panels do not count: qalm's
+    /// floating panels never activate it, and the save panel itself is one.
+    static func isActivatingWindowOpen(_ windows: [(isVisible: Bool, isPanel: Bool)]) -> Bool {
+        windows.contains { $0.isVisible && !$0.isPanel }
     }
 
     /// The sequence, with every outside effect passed in so a test can run it.
@@ -317,7 +325,7 @@ enum TelemetryFrame {
         savePanel.nameFieldStringValue = SpecCardRenderer.fileName(date: Date())
         savePanel.allowedContentTypes = [.png]
         let context = self.context
-        SavePanelFlow.present(savePanel, otherWindowOpen: { [weak self] in self?.panel?.isVisible == true }) { url in
+        SavePanelFlow.present(savePanel) { url in
             SavePanelFlow.write(to: url, notices: context.notices, log: context.log, what: "spec card") {
                 try png.write(to: url, options: .atomic)
             }

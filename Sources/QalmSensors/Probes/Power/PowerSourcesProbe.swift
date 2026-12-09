@@ -10,9 +10,7 @@ final class PowerSourcesProbe: SensorProbe, @unchecked Sendable {
     static let id = "power.sources"
     static let isUndocumented = false
     /// `battery.chargeLimit` while Optimized Battery Charging is holding the charge (ChargeAdvisor reads it).
-    static let chargeHoldText = "Optimized Battery Charging is holding the charge"
-    /// `power.source` on the adapter (other readers match on "adapter").
-    static let adapterText = "Power adapter"
+    static let chargeHoldText = "Holding (Optimized Charging)"
     static let title = "Battery charge and adapter (IOPowerSources)"
     static let metricIDs: [MetricID] = [
         "battery.percent", "battery.isCharging", "battery.timeRemaining", "power.source",
@@ -90,12 +88,12 @@ final class PowerSourcesProbe: SensorProbe, @unchecked Sendable {
         }
         let source: String = switch providing {
         case kIOPMBatteryPowerKey: "Battery"
-        case kIOPMACPowerKey: Self.adapterText
+        case kIOPMACPowerKey: "AC"
         case kIOPMUPSPowerKey: "UPS"
         default: "Unknown"
         }
         out.append(.text("power.source", source, at: now))
-        if let a = adapter, source == Self.adapterText {
+        if let a = adapter, source == "AC" {
             if let watts = (a[kIOPSPowerAdapterWattsKey] as? NSNumber)?.doubleValue, watts > 0 {
                 out.append(.number("power.adapter.watts", watts, at: now))
             }

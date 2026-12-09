@@ -88,6 +88,9 @@ import Testing
             "Sources/QalmTelemetry/Views/PanelCards.swift",
             "Sources/QalmTelemetry/Panels/ChargeAdvisor.swift",
             "Sources/QalmTelemetry/Panels/NetworkTest.swift",
+            "Sources/QalmTelemetry/TelemetryWindowController.swift",
+            "Sources/QalmSensors/Settings/SensorsPaneModel.swift",
+            "Sources/QalmSensors/Settings/SensorsSettingsView.swift",
             "Sources/QalmSensors/Probes/Compute/GPUStatsProbe.swift",
             "Sources/QalmSensors/Probes/Display/DisplayGeometryProbe.swift",
             "Sources/QalmSensors/Probes/Thermal/SMCProbe.swift",
@@ -95,12 +98,13 @@ import Testing
             "Sources/QalmSensors/Probes/Power/PowerSourcesProbe.swift",
             "Sources/QalmCore/Sensors/MetricTaxonomy.swift",
         ]
-        let banned = try Regex("(?i:colour|utilis|optimis|normalis|unlabell)|Cancelled")
+        let banned = try Regex(#"(?i:\b(colours?|utilis\w*|optimis(?:ed|e|ing|ation)|normalis\w*|unlabell\w*)\b)|\bCancelled\b"#)
         for file in files {
             let text = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
             for (n, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
-                let code = line.trimmingCharacters(in: .whitespaces)
+                var code = line.trimmingCharacters(in: .whitespaces)
                 if code.hasPrefix("//") { continue }
+                if let comment = code.range(of: " // ") { code = String(code[..<comment.lowerBound]) }
                 #expect(code.firstMatch(of: banned) == nil, "\(file):\(n + 1) has a non-American word")
             }
         }

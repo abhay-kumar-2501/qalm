@@ -202,7 +202,7 @@ public enum PowerSourceReading {
     /// "Not engaged" otherwise.
     static func isHoldingCharge(_ value: MetricValue?) -> Bool {
         guard case .text(let text)? = value else { return false }
-        return text.lowercased().contains("holding the charge")
+        return text.lowercased().contains("holding")
     }
 
     /// The facts the advisor card shows, from what the hub holds now.

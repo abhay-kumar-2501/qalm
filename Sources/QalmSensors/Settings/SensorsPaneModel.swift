@@ -64,7 +64,6 @@ import QalmCore
     private var sensorsOnMirror = true
     private var undocumentedMirror = true
     private var wifiNameMirror = false
-    private var allBluetoothMirror = false
 
     /// Read-only here: the one switch for Sensors lives with the other features' switches.
     var sensorsEnabled: Bool { sensorsOnMirror }
@@ -84,16 +83,6 @@ import QalmCore
         }
     }
 
-    /// Opt-in; lists every Bluetooth device, not just the ones connected. macOS asks for Bluetooth
-    /// access the first time it is switched on.
-    var allBluetoothDevices: Bool {
-        get { allBluetoothMirror }
-        set {
-            settings.set(SettingKey<Bool>.sensorsAllBluetoothDevices, newValue)
-            if newValue, permissions?.status(.bluetooth) == .notDetermined { permissions?.request(.bluetooth) }
-        }
-    }
-
     // Location status as of the last `refresh` (so SwiftUI tracks it); refreshed when the user comes
     // back from System Settings.
     private(set) var locationStatusMirror: PermissionStatus = .notDetermined
@@ -110,7 +99,6 @@ import QalmCore
         sensorsOnMirror = settings.get(.featureEnabled(.sensors))
         undocumentedMirror = settings.get(SettingKey<Bool>.sensorsUndocumented)
         wifiNameMirror = settings.get(SettingKey<Bool>.sensorsShowWiFiName)
-        allBluetoothMirror = settings.get(SettingKey<Bool>.sensorsAllBluetoothDevices)
         locationStatusMirror = permissions?.status(.location) ?? .notDetermined
         let hub = hubProvider()
         if hub !== observedHub {
@@ -176,7 +164,7 @@ import QalmCore
         "system.wakeInfo": "Last sleep, wake and why",
         "thermal.hid": "Chip and SSD temperatures",
         "smc": "Temperatures and power",
-        "thermal.pressure": "Heat pressure",
+        "thermal.pressure": "Thermal state",
     ]
 
     static func displayTitle(forProbe id: String, fallback: String) -> String {
