@@ -29,7 +29,7 @@ import Testing
     @Test func noAccessibilityGivesLiveActivitiesTheDefaultWings() {
         h.system.accessibilityTrusted = false
         h.system.menuEdge = nil
-        h.system.addStatusItem(x: 825 + 20)            // little room on the right: the tight wing step runs
+        h.system.addStatusItem(x: 825 + 120)           // room on the right: status items are never covered (PR 1b)
         let controller = h.makeController()
         controller.start()
         func check(_ label: String) {
@@ -85,23 +85,27 @@ import Testing
         controller.stop()
     }
 
-    @Test func aStatusItemStraddlingTheNotchEdgeIsCoveredWhileLive() {
+    @Test func aStatusItemStraddlingTheNotchEdgeIsNeverCovered() {
         h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
         h.system.windows = []
         h.system.addStatusItem(x: 825 - 6, width: 200)        // the readout, partly behind the notch
         let controller = h.makeController()
         controller.start()
         h.activities.post(Self.music)
-        #expect(liveWingWidth(surface.display.mode).map(IslandPlanner.liveWingRange.contains) == true, "\(surface.display.mode)")
+        #expect(surface.display.mode == .closed, "\(surface.display.mode)")   // PR 1b: never covered
         controller.stop()
     }
 
-    @Test func theReadoutWideningKeepsTheLiveWings() {
+    @Test func theReadoutWideningIntoTheWingsClosesThemUntilItGoes() {
         h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
         let controller = h.makeController()
         controller.start()
         h.activities.post(Self.music)
         h.system.addStatusItem(x: 825 + 8, width: 179)        // qalm's readout grows into the free span
+        h.system.send(.statusItemsChanged)
+        h.scheduler.advance(by: IslandConstants.statusItemsSettle)
+        #expect(surface.display.mode == .closed, "\(surface.display.mode)")   // PR 1b: never covered
+        h.system.windows.removeLast()
         h.system.send(.statusItemsChanged)
         h.scheduler.advance(by: IslandConstants.statusItemsSettle)
         #expect(liveWingWidth(surface.display.mode).map(IslandPlanner.liveWingRange.contains) == true, "\(surface.display.mode)")
@@ -140,9 +144,10 @@ import Testing
     // MARK: The fixture from a screenshot: 1000 pt wide, menus up to the notch, status items right
 
     /// A MacBook Air M4 at 2000 px (1000 pt): the frontmost app's menus end 9 pt left of the notch,
-    /// the first status item 14 pt right of it, the clock at the right edge. Round 4: live wings
-    /// shrink to the minimum on both sides, and the open shape keeps that reach in the band.
-    @Test func aCrowdedMenuBarShrinksLiveWingsToTheMinimum() throws {
+    /// the first status item 14 pt right of it, the clock at the right edge. Round 4 shrank live
+    /// wings to the minimum over that item; PR 1b: status items are never covered, so under 36 pt
+    /// the Island stays the notch (content on click) and the open shape keeps to a neck in the band.
+    @Test func aCrowdedMenuBarLeavesTheNotchAndTheCardKeepsToANeck() throws {
         let screen = notchedScreen(width: 1000, height: 650, notchMinX: 439, notchWidth: 122, safeTop: 22, band: 24)
         h.system.screens = [screen]
         h.system.primaryScreenHeight = 650
@@ -167,10 +172,10 @@ import Testing
             }
         }
         h.activities.post(Self.music)
-        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
+        #expect(surface.display.mode == .closed, "\(surface.display.mode)")
         check("music")
         plug(true)
-        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
+        #expect(surface.display.mode == .closed, "\(surface.display.mode)")
         check("plug")
         surface.openCard()
         #expect(surface.display.mode.isExpanded)

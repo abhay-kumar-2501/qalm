@@ -11,6 +11,93 @@ struct IslandWindowInfo: Sendable, Equatable {
     var bounds: CGRect
     var ownerPID: Int32
     var ownerName: String?
+    /// `kCGWindowName`: macOS gives other apps' window names only with Screen Recording, so this
+    /// is usually nil; on macOS 26 a status window's name says which item it is ("WiFi", "Clock",
+    /// "Item-0", the privacy indicator's own).
+    var name: String? = nil
+    /// The owner's bundle identifier, read for status windows only (from the PID).
+    var ownerBundleID: String? = nil
+}
+
+/// What a menu bar status window is, for the never-cover rules (design spec 6, PR 1b).
+enum StatusItemKind: Sendable, Equatable {
+    /// The microphone, camera, screen recording or location indicator: never covered, in any state.
+    case privacyIndicator
+    /// Control Center, the clock, Wi-Fi and the other system items, and any item qalm cannot tell
+    /// apart (no window name without Screen Recording): never covered, in any state.
+    case system
+    /// An app's own item: may be covered only by the 3-second event bar.
+    case thirdParty
+}
+
+/// One status window in the menu bar (AppKit coordinates) and what it is.
+struct IslandStatusItem: Sendable, Equatable {
+    var rect: CGRect
+    var kind: StatusItemKind
+}
+
+/// Tells system status windows, privacy indicators and apps' items apart from the window list
+/// alone: no Accessibility, read-only. Read on macOS 26 (MacBook Air, CGWindowListCopyWindowInfo):
+/// every status item, third-party ones included, is a layer-25 window owned by Control Center
+/// ("com.apple.controlcenter"); its window name, when readable, is the item's ("BentoBox-0",
+/// "Clock", "WiFi", "Battery", "Sound", "FocusModes", "NowPlaying", "Siri") or, for an app's item,
+/// the name it chose ("Amphetamine") or "Item-N". The privacy indicator's owner and name were not
+/// on screen when read (nothing was recording); public tooling names it "AudioVideoModule" in
+/// Control Center, and screen recording's item belongs to screencaptureui. So: a privacy-looking
+/// name or that owner is the indicator; a system owner's unnamed window is treated as system
+/// (never covered); a system owner's "Item-N" or unknown name, or a window an app owns itself, is
+/// third-party.
+enum StatusItemClassifier {
+    /// Owners whose status windows are the system's (bundle identifiers, then process names for a
+    /// window whose owner's bundle could not be read).
+    static let systemOwnerBundles: Set<String> = [
+        "com.apple.controlcenter", "com.apple.systemuiserver", "com.apple.screencaptureui", "com.apple.Spotlight",
+        "com.apple.TextInputMenuAgent", "com.apple.TextInputSwitcher", "com.apple.WindowManager",
+    ]
+    static let systemOwnerNames: Set<String> = [
+        "Control Center", "ControlCenter", "SystemUIServer", "screencaptureui", "Spotlight", "TextInputMenuAgent",
+        "Window Server", "WindowManager",
+    ]
+    /// Owners whose status window is always a privacy indicator (screen recording's stop item).
+    static let privacyOwners: Set<String> = ["com.apple.screencaptureui", "screencaptureui"]
+    /// Fragments of a privacy indicator's window name (lowercased).
+    static let privacyNameFragments = ["audiovideo", "privacy", "recording", "screencapture", "location",
+                                       "microphone", "camera", "facetime", "sensorindicator"]
+    /// Names of the system's own items (lowercased prefixes).
+    static let systemNamePrefixes = [
+        "bentobox", "clock", "wifi", "battery", "sound", "focusmodes", "nowplaying", "siri", "spotlight",
+        "display", "bluetooth", "airdrop", "screenmirroring", "keyboardbrightness", "userswitcher", "textinput",
+        "accessibility", "hearing", "stagemanager", "vpn", "timemachine", "weather", "musicrecognition",
+        "controlcenter", "menubar",
+    ]
+
+    /// An unknown owner (neither bundle nor name read) counts as the system's: never covered.
+    static func isSystemOwner(_ window: IslandWindowInfo) -> Bool {
+        if let bundle = window.ownerBundleID { return systemOwnerBundles.contains(bundle) || bundle.hasPrefix("com.apple.") }
+        guard let name = window.ownerName else { return true }
+        return systemOwnerNames.contains(name)
+    }
+
+    /// "Item-0", "Item-12": what macOS 26 names an app's item hosted by Control Center.
+    static func isAppItemName(_ name: String) -> Bool {
+        guard name.hasPrefix("item-") else { return false }
+        let digits = name.dropFirst(5)
+        return !digits.isEmpty && digits.allSatisfy(\.isNumber)
+    }
+
+    static func kind(of window: IslandWindowInfo) -> StatusItemKind {
+        let owner = window.ownerBundleID ?? window.ownerName ?? ""
+        if privacyOwners.contains(owner) { return .privacyIndicator }
+        let raw = window.name?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+        // Compared without spaces and punctuation ("Wi-Fi", "Now Playing").
+        let name = raw.filter { $0.isLetter || $0.isNumber }
+        let system = isSystemOwner(window)
+        guard system else { return .thirdParty }
+        if privacyNameFragments.contains(where: name.contains) { return .privacyIndicator }
+        // Only what is surely an app's item may go under the event bar: anything else a system
+        // owner shows (no name, a known module, an unknown or new one) is never covered.
+        return isAppItemName(raw) ? .thirdParty : .system
+    }
 }
 
 /// Free menu bar span either side of the notch, and the wing widths that follow (spec 6.2).
@@ -35,8 +122,61 @@ enum MenuBarOccupancy {
 
     /// Status-item rectangles (AppKit coordinates) among `windows`.
     static func statusItemRects(_ windows: [IslandWindowInfo], primaryHeight: CGFloat) -> [CGRect] {
+        statusItems(windows, primaryHeight: primaryHeight).map(\.rect)
+    }
+
+    /// Status items (AppKit coordinates) among `windows`, each with what it is.
+    static func statusItems(_ windows: [IslandWindowInfo], primaryHeight: CGFloat) -> [IslandStatusItem] {
         windows.filter { $0.layer == statusItemLayer && !$0.bounds.isEmpty }
-            .map { appKitRect(fromCG: $0.bounds, primaryHeight: primaryHeight) }
+            .map { IslandStatusItem(rect: appKitRect(fromCG: $0.bounds, primaryHeight: primaryHeight),
+                                    kind: StatusItemClassifier.kind(of: $0)) }
+    }
+
+    /// The clearance kept from an item of `kind`: a privacy indicator a few points (the spring's
+    /// overshoot is under 1.3 pt), any other item the usual margin.
+    static func clearance(_ kind: StatusItemKind) -> CGFloat {
+        kind == .privacyIndicator ? IslandConstants.indicatorClearance : IslandConstants.occupancyMargin
+    }
+
+    /// The never-cover spans of one display (design spec 6): how far past each notch edge the
+    /// Island may reach, expressed as spans the planner's `room` turns into room (it takes off
+    /// `occupancyMargin`), so a privacy indicator ends up `indicatorClearance` away and any other
+    /// item `occupancyMargin` away. Nil: nothing to keep clear on that side (or nothing read).
+    ///
+    /// - `coverThirdParty`: the 3-second event bar may run over apps' items; nothing else may.
+    /// - `privacyActive`: a microphone, camera or call is on, so macOS shows (or is about to show)
+    ///   its indicator. Until a privacy indicator is seen on that side, the room also leaves out
+    ///   `indicatorReserve` before the first item, so the wings give way in the same frame the
+    ///   activity shows, before the window list has the indicator.
+    static func neverCoverSpans(notch: CGRect, band: CGRect, items: [IslandStatusItem], coverThirdParty: Bool,
+                                privacyActive: Bool) -> (left: CGFloat?, right: CGFloat?) {
+        let margin = IslandConstants.occupancyMargin
+        var left: CGFloat?
+        var right: CGFloat?
+        var leftmostRight: CGFloat?
+        var indicatorRight = false
+        for item in items {
+            let overlap = item.rect.intersection(band)
+            guard !overlap.isNull, overlap.width > 0, overlap.height > 0 else { continue }
+            // An item wholly behind the notch is not on screen to cover (macOS hides it there).
+            if item.rect.minX >= notch.minX - 0.5, item.rect.maxX <= notch.maxX + 0.5 { continue }
+            let onRight = item.rect.midX >= notch.midX
+            if onRight {
+                leftmostRight = min(leftmostRight ?? item.rect.minX, item.rect.minX)
+                if item.kind == .privacyIndicator { indicatorRight = true }
+            }
+            if coverThirdParty, item.kind == .thirdParty { continue }
+            let gap = onRight ? item.rect.minX - notch.maxX : notch.minX - item.rect.maxX
+            let span = max(0, gap - clearance(item.kind) + margin)
+            if onRight { right = min(right ?? span, span) } else { left = min(left ?? span, span) }
+        }
+        if privacyActive, !indicatorRight, let leftmostRight {
+            // The indicator may push the items left of it closer: keep the usual margin.
+            let gap = leftmostRight - IslandConstants.indicatorReserve - notch.maxX
+            let span = max(0, gap)
+            right = min(right ?? span, span)
+        }
+        return (left, right)
     }
 
     /// Right free span: leftmost status item reaching right of the notch, in this display's band,
@@ -333,19 +473,25 @@ enum IslandPlanner {
     /// along the bezel, merged with the notch, never closed or under it. `menuSpan` (nil without
     /// Accessibility: the default width) is the free span left of the notch up to the frontmost
     /// app's last menu title (0 when the menus run past the notch); it only shrinks both wings
-    /// equally, down to `liveWingMinimum`. Status items under the right wing are covered while
-    /// the activity is live. Full screen, an auto-hidden bar, urgent notices and idle faces keep
+    /// equally, down to `liveWingMinimum`. Status items and privacy indicators are never covered
+    /// (design spec 6): `statusLeft` and `statusRight` (the never-cover spans, nil: nothing to keep
+    /// clear) cap both wings, and with under `liveWingMinimum` left the Island stays the notch,
+    /// its content on click. Full screen, an auto-hidden bar, urgent notices and idle faces keep
     /// `collapsedMode`.
-    static func liveWings(_ content: IslandWingContent, menuSpan: CGFloat?) -> IslandMode {
+    static func liveWings(_ content: IslandWingContent, menuSpan: CGFloat?, statusLeft: CGFloat? = nil,
+                          statusRight: CGFloat? = nil) -> IslandMode {
         let ear = IslandConstants.peekTopRadius
         let strip = content.bar ? IslandConstants.barStrip : 0
         let full = wing(max(content.left, content.trailingWidth(compact: false)))
         let compact = wing(max(content.left, content.trailingWidth(compact: true)))
         let needed = full <= liveWingRange.upperBound ? full : compact
         let wanted = min(max(needed, liveWingRange.lowerBound), liveWingRange.upperBound)
-        // Status items under the right wing are covered while live: no right limit here.
-        let width = symmetricSide(desired: wanted, leftLimit: room(menuSpan).map { $0 - ear }, rightLimit: nil,
+        // The hard cap: what must never be covered, less the ear, the same on both sides.
+        let hard = [room(statusLeft), room(statusRight)].compactMap { $0 }.min().map { ($0 - ear).rounded(.down) }
+        if let hard, hard < liveWingMinimum { return .closed }
+        var width = symmetricSide(desired: wanted, leftLimit: room(menuSpan).map { $0 - ear }, rightLimit: nil,
                                   floor: liveWingMinimum)
+        if let hard { width = min(width, hard) }
         if content.right > 0, full <= width {
             return .wings(IslandWings(left: width, right: width, strip: strip, layout: .split))
         }
@@ -368,9 +514,11 @@ enum IslandPlanner {
     /// (`menuSpan`, Accessibility; nil: not known) and by the free span right of it up to the first
     /// status item (`statusSpan`; nil: not known), never under `liveWingMinimum`, and never past
     /// either edge of the display. Height: the notch's plus `bezelExtraHeight`.
-    static func bezel(notch: CGRect, frame: CGRect, menuSpan: CGFloat?, statusSpan: CGFloat?) -> IslandBezel {
+    static func bezel(notch: CGRect, frame: CGRect, menuSpan: CGFloat?, statusSpan: CGFloat?,
+                      statusLeft: CGFloat? = nil) -> IslandBezel {
         let desired = menuSpan == nil ? IslandConstants.bezelDefaultSide : IslandConstants.bezelMaximumSide
-        var side = symmetricSide(desired: desired, leftLimit: room(menuSpan), rightLimit: room(statusSpan),
+        let left = [room(menuSpan), room(statusLeft)].compactMap { $0 }.min()
+        var side = symmetricSide(desired: desired, leftLimit: left, rightLimit: room(statusSpan),
                                  floor: liveWingMinimum)
         side = max(0, min(side, notch.minX - frame.minX, frame.maxX - notch.maxX).rounded(.down))
         return IslandBezel(side: side, height: notch.height + IslandConstants.bezelExtraHeight)
