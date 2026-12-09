@@ -82,9 +82,9 @@ let everyMode: [IslandMode] = [
     @Test func radiiFollowTheSpec() {
         let geometry = IslandGeometry(screen: defaultBuiltIn)
         let closed = geometry.shape(for: .closed)
-        #expect(closed.topRadius == 6 && closed.bottomRadius == 10)
+        #expect(closed.topRadius == 0 && closed.bottomRadius == 10)    // the cutout itself: no ear
         let peek = geometry.shape(for: .wings(wing: 40, strip: 0))
-        #expect(peek.topRadius == 7 && peek.bottomRadius == 12)
+        #expect(peek.topRadius == 7 && peek.bottomRadius == 10)        // flat wings: the cutout's corner
         let open = geometry.shape(for: .expanded(height: 160))
         #expect(open.topRadius == 0 && open.bottomRadius == 22)       // square top: flush with the top edge
     }

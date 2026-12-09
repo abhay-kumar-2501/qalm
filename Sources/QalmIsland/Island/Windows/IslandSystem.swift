@@ -83,7 +83,7 @@ struct IslandMenuEdge: Sendable, Equatable {
             let number = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
             return IslandScreen(id: number, frame: screen.frame, visibleFrame: screen.visibleFrame,
                                 notch: ScreenGeometry.notch(of: screen), isBuiltIn: CGDisplayIsBuiltin(number) != 0,
-                                isMain: screen == main)
+                                isMain: screen == main, scale: screen.backingScaleFactor)
         }
     }
 

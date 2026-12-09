@@ -118,3 +118,32 @@ struct IslandShape: Shape {
         return path
     }
 }
+
+/// The region content may draw in (B3): the whole frame less the hardware cutout, which sits at
+/// the top, centered (every shape is centered on the notch and its top edge is the screen's).
+/// The frame animates with the shape and the hole is placed from it in every frame, so no glyph is
+/// ever under the cutout, nor slides under it during a morph.
+struct IslandNotchCutout: Shape {
+    /// The cutout's size; `.zero` (no notch) leaves the whole frame.
+    var notch: CGSize
+
+    /// The cutout inside a frame of `size`.
+    static func hole(in size: CGSize, notch: CGSize) -> CGRect {
+        CGRect(x: (size.width - notch.width) / 2, y: 0, width: notch.width, height: notch.height)
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect)
+        // Kept inside the frame, so even-odd filling never adds area outside it.
+        let hole = Self.hole(in: rect.size, notch: notch).offsetBy(dx: rect.minX, dy: rect.minY).intersection(rect)
+        if !hole.isNull, hole.width > 0, hole.height > 0 { path.addRect(hole) }
+        return path
+    }
+}
+
+extension View {
+    /// Masks the content out of the hardware cutout (`IslandNotchCutout`).
+    func islandNotchClip(_ notch: CGSize?) -> some View {
+        mask { IslandNotchCutout(notch: notch ?? .zero).fill(style: FillStyle(eoFill: true)) }
+    }
+}
