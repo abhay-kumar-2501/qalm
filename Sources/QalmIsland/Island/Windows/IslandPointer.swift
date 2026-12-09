@@ -17,7 +17,7 @@ import QalmCore
 ///   passing over the wings on its way to a menu does not. Intent needs real pointer movement:
 ///   the shape growing under a resting pointer (`entered(intent: false)`) never counts. Hover opens
 ///   nothing where the bar cannot show (`clickOpensCard`) or the controller says it may not
-///   (`hoverMayOpen`: crowded or unread menus, a menu being tracked). A hover-opened bar closes
+///   (`hoverMayOpen`: crowded menus or status items, a menu being tracked). A hover-opened bar closes
 ///   `collapseDelay` after the pointer has left it; a click pins it.
 /// - A pinned card closes on a second click, when the frontmost app changes, on a Space change,
 ///   or 3 s after the pointer left.
@@ -49,8 +49,8 @@ import QalmCore
         }
     }
     /// The hover dwell may open the bar on this display: set by the controller on every layout
-    /// (false while the bar would be at its floor, the menus or status items are unmeasured, or
-    /// another app's menu is being tracked). A click still opens it.
+    /// (false while the bar would be at its floor, the status items are unmeasured, or a menu is
+    /// being tracked). A click still opens it.
     var hoverMayOpen = true {
         didSet { if !hoverMayOpen { dwellToken = nil } }
     }

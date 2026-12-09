@@ -53,11 +53,9 @@ import Testing
         let controller = h.makeController()
         controller.start()
         surface.events.entered()
-        h.scheduler.advance(by: 1)
-        #expect(surface.last?.mode.isBezel != true)             // menus unread: hover holds off
-        surface.events.clicked()
+        h.scheduler.advance(by: IslandConstants.hoverDwell)
         let bar = try #require(surface.last)
-        #expect(bar.mode.isBezel)                               // a click: the bar, never the card
+        #expect(bar.mode.isBezel)                               // hover (menus unread too): the bar, never the card
         surface.events.openDetails()
         let state = try #require(surface.last)
         #expect(state.mode.isExpanded)

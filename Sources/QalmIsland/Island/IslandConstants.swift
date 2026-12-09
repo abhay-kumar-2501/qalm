@@ -113,6 +113,9 @@ enum IslandConstants {
     static let collapseDelay: Double = 0.3
     /// A clicked-open Island closes this long after the pointer leaves it (B10).
     static let pinTimeout: Double = 3
+    /// A menu tracking begin with no end this long after it stops holding hover off (a missed end
+    /// notification); a one-shot, cancelled by the end.
+    static let menuTrackingTimeout: Double = 30
     /// After a Space change the window list is read once more this much later (full-screen
     /// transitions animate); a one-shot, cancelled by the next event.
     static let spaceSettle: Double = 0.5
