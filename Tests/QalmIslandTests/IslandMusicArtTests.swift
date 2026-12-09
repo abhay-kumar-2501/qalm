@@ -53,10 +53,10 @@ final class FakePermission: IslandAutomationPermission {
 }
 
 @MainActor final class FakePlayerNotifications: IslandPlayerNotifying {
-    private var handlers: [Notification.Name: [Int: @MainActor (String?) -> Void]] = [:]
+    private var handlers: [Notification.Name: [Int: @MainActor @Sendable (String?) -> Void]] = [:]
     private var next = 0
 
-    func observe(_ name: Notification.Name, _ handler: @escaping @MainActor (String?) -> Void) -> ObservationToken {
+    func observe(_ name: Notification.Name, _ handler: @escaping @MainActor @Sendable (String?) -> Void) -> ObservationToken {
         next += 1
         let id = next
         handlers[name, default: [:]][id] = handler
@@ -359,8 +359,9 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
         let hub = FakeSensorHub(catalog: islandDescriptors())
         let log = ActivityLog(scheduler: scheduler)
         var env = IslandSystemSources.Environment(hub: hub, activities: log.center, verbs: VerbRegistry(),
-                                                  appName: { $0 }, scheduler: scheduler, ownBundleID: "dev.qalm.app")
+                                                  appName: { IslandMediaSourceTests.names[$0] ?? $0 }, scheduler: scheduler, ownBundleID: "dev.qalm.app")
         env.nowPlaying = details
+        env.now = { Date(timeIntervalSinceReferenceDate: scheduler.now) }   // the fake clock
         let sources = IslandSystemSources(environment: env)
         sources.update(enabled: [.nowPlaying], needsFocusState: false)
         hub.publish("audio.clients", .text("com.spotify.client (out)"))

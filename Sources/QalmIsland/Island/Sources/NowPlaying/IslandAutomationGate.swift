@@ -15,7 +15,7 @@ protocol IslandAutomationPermission: Sendable {
 /// Observes a player's distributed notification; the handler gets its "Player State" value
 /// ("Playing", "Paused", "Stopped") when it carries one.
 @MainActor protocol IslandPlayerNotifying {
-    func observe(_ name: Notification.Name, _ handler: @escaping @MainActor (String?) -> Void) -> ObservationToken
+    func observe(_ name: Notification.Name, _ handler: @escaping @MainActor @Sendable (String?) -> Void) -> ObservationToken
 }
 
 // MARK: - Live
@@ -51,7 +51,7 @@ struct LiveIslandAutomationPermission: IslandAutomationPermission {
 /// `DistributedNotificationCenter`, delivered at once even while qalm is in the background (an
 /// agent app is almost never active, and the default suspension behavior would hold them).
 struct LiveIslandPlayerNotifications: IslandPlayerNotifying {
-    func observe(_ name: Notification.Name, _ handler: @escaping @MainActor (String?) -> Void) -> ObservationToken {
+    func observe(_ name: Notification.Name, _ handler: @escaping @MainActor @Sendable (String?) -> Void) -> ObservationToken {
         let receiver = Receiver(handler)
         DistributedNotificationCenter.default().addObserver(receiver, selector: #selector(Receiver.received(_:)), name: name,
                                                             object: nil, suspensionBehavior: .deliverImmediately)
@@ -60,16 +60,16 @@ struct LiveIslandPlayerNotifications: IslandPlayerNotifying {
     }
 
     private final class Receiver: NSObject {
-        let handler: @MainActor (String?) -> Void
-        init(_ handler: @escaping @MainActor (String?) -> Void) { self.handler = handler }
+        let handler: @MainActor @Sendable (String?) -> Void
+        init(_ handler: @escaping @MainActor @Sendable (String?) -> Void) { self.handler = handler }
 
         @objc func received(_ notification: Notification) {
             let state = notification.userInfo?["Player State"] as? String
+            let handler = self.handler
             if Thread.isMainThread {
                 MainActor.assumeIsolated { handler(state) }
             } else {
-                let handler = UncheckedHandler(handler)
-                DispatchQueue.main.async { handler.call(state) }
+                DispatchQueue.main.async { handler(state) }
             }
         }
     }
@@ -79,9 +79,4 @@ struct LiveIslandPlayerNotifications: IslandPlayerNotifying {
         init(_ receiver: Receiver) { self.receiver = receiver }
     }
 
-    private final class UncheckedHandler: @unchecked Sendable {
-        let handler: @MainActor (String?) -> Void
-        init(_ handler: @escaping @MainActor (String?) -> Void) { self.handler = handler }
-        func call(_ state: String?) { MainActor.assumeIsolated { handler(state) } }
-    }
 }
