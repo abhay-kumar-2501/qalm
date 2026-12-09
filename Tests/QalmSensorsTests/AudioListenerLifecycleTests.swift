@@ -161,6 +161,20 @@ final class Emits: Sendable {
         probe.stopEvents()
     }
 
+    /// A default device that gains input streams gets its "running" listener, so "microphone
+    /// in use" follows it.
+    @Test func aDefaultDeviceGainingAnInputIsWatched() {
+        let audio = FakeAudio()
+        let probe = AudioProbe(backend: audio.backend)
+        probe.startEvents { _ in }
+        audio.topology.inputDevices = [20, 10]
+        audio.devices.fire(kAudioDevicePropertyStreams)
+        audio.runScheduled()
+        #expect(probe.registrationCount == 2)
+        #expect(audio.samples == 1)
+        probe.stopEvents()
+    }
+
     /// The volume keys stay instant: a level change is read at once, never collected.
     @Test func aVolumeChangeIsReadAtOnce() {
         let audio = FakeAudio()

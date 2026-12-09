@@ -29,6 +29,10 @@ struct BrightnessChangeDetector: Sendable, Equatable {
 
     private var lastNits: Double?
     private var lastSlider: Double?
+    /// When `lastSlider` was read. An idle tick (no slider read) carries it only while it is
+    /// within `window`: an older slider says nothing about the state just before a change, and
+    /// comparing with it would turn silent auto-brightness drift into a "key press".
+    private var lastSliderAt: TimeInterval = -.infinity
     /// The last values reported: during a burst a slow tail that moves under the noise floor per
     /// sample (the 30 Hz cadence) is still reported once it adds up, so the final value shows.
     private var reportedNits: Double?
@@ -47,15 +51,6 @@ struct BrightnessChangeDetector: Sendable, Equatable {
 
     /// True once a first sample (the current state) was taken.
     var hasBaseline: Bool { lastNits != nil }
-
-    /// The system said the brightness is changing. The last values read are the state just
-    /// before it (with no idle read, nothing is sampled between notifications), so they count
-    /// as a sample at `time`: the baseline the coming key step is measured against, however
-    /// long ago they were read.
-    mutating func restamp(at time: TimeInterval) {
-        guard let lastNits else { return }
-        recent = recent.filter { time - $0.time <= Self.window } + [Recent(time: time, nits: lastNits, slider: lastSlider)]
-    }
 
     /// True when the luminance moved past the noise floor since the last sample.
     func nitsMoved(_ nits: Double) -> Bool {
@@ -77,8 +72,12 @@ struct BrightnessChangeDetector: Sendable, Equatable {
         let still = lastNits.map { abs(nits - $0) < Self.nitsEpsilon } ?? false
         defer {
             lastNits = nits
-            if let slider { lastSlider = slider }
-            recent = window + [Recent(time: time, nits: nits, slider: slider ?? (still ? lastSlider : nil))]
+            let carried = still && time - lastSliderAt <= Self.window ? lastSlider : nil
+            if let slider {
+                lastSlider = slider
+                lastSliderAt = time
+            }
+            recent = window + [Recent(time: time, nits: nits, slider: slider ?? carried)]
         }
         guard let previousNits = lastNits else { return false }   // the current state
         let nitsDelta = abs(nits - previousNits)
@@ -129,9 +128,7 @@ struct BrightnessChangeDetector: Sendable, Equatable {
 /// until `burstHold` seconds after the last move, so the detector can tell a key from the room;
 /// once it reports a change, `liveInterval` (30 Hz) until `liveHold` seconds after the last
 /// reported change, so the readout tracks every step of a held key and lands on the final value.
-/// Nothing faster than the idle read runs unless something moved. Once DisplayServices' change
-/// notification has been seen to fire, it says when to look and the idle read stops altogether
-/// (`timerInterval`): an idle watch then costs no wake-ups.
+/// Nothing faster than the idle read runs unless something moved.
 struct BrightnessWatchState: Sendable, Equatable {
     enum Event: Sendable, Equatable {
         case screensSlept, screensWoke, systemSlept, systemWoke, locked, unlocked
@@ -207,23 +204,10 @@ struct BrightnessWatchState: Sendable, Equatable {
         return time <= sampledUntil ? Self.burstInterval : Self.idleInterval
     }
 
-    /// The timer the watch wants at `time`, or nil for none: none while gated, and none while idle
-    /// once `notificationsWork` (DisplayServices' notification is registered and was seen to
-    /// fire on this Mac) and the baseline is taken; the notification starts the next look.
-    /// Until a notification has been seen the idle read stays, so a Mac whose notification never
-    /// fires still gets every change.
-    func timerInterval(at time: TimeInterval, notificationsWork: Bool) -> TimeInterval? {
-        guard isActive else { return nil }
-        let wanted = interval(at: time)
-        if notificationsWork, wanted == Self.idleInterval, detector.hasBaseline { return nil }
-        return wanted
-    }
-
     /// The system said the brightness changed (DisplayServices' notification, where it exists):
     /// look now and keep looking at the burst cadence, as for a move the idle read saw.
     mutating func notified(at time: TimeInterval) {
         guard isActive else { return }
-        detector.restamp(at: time)
         sampledUntil = max(sampledUntil, time + Self.burstHold)
     }
 
@@ -269,8 +253,7 @@ struct BrightnessWatchState: Sendable, Equatable {
 /// a held key is tracked step by step and the final value always lands. DisplayServices'
 /// brightness-change notification (`DisplayServicesRegisterForBrightnessChangeNotifications`,
 /// signature read from the framework on macOS 26: display, observer, callback) is used only as a
-/// "look now" trigger when it exists: its payload is ignored and the reads decide. Once it has
-/// fired on this Mac, the idle read stops and only the notification starts a look. Never while
+/// "look now" trigger when it exists: its payload is ignored and the reads decide. Never while
 /// the screens or system are asleep, the screen is locked, the session is switched out or the
 /// screen saver runs. It emits `[nits, slider %,
 /// estimated]` only for a change `BrightnessChangeDetector` accepts. Nothing is sampled on a
@@ -310,9 +293,6 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
     /// When the last tick ran (a burst of notifications reads at most once per `burstInterval`).
     private var lastTickAt: TimeInterval = -.infinity
     private var loaded = false
-    /// DisplayServices' notification fired at least once in this process: it works on this Mac,
-    /// so an idle watch needs no timer. Shared by every watch (a display change makes a new one).
-    private static let notificationsSeen = Mutex(false)
 
     var hasEvents: Bool { true }
 
@@ -451,7 +431,6 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
 
     /// The system said the brightness changed: read now, then at the burst cadence. On `queue`.
     private func changeNotified() {
-        Self.notificationsSeen.withLock { $0 = true }
         guard emitter != nil, state.isActive else { return }
         let now = ProcessInfo.processInfo.systemUptime
         state.notified(at: now)
@@ -498,18 +477,16 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         updateTimer()
     }
 
-    /// Runs the poll exactly while listened to, not gated and not idle on a working notification,
-    /// at the state's cadence. On `queue`.
+    /// Runs the poll exactly while listened to and not gated, at the state's cadence. On `queue`.
     private func updateTimer() {
-        let notificationsWork = notifiedDisplay != nil && Self.notificationsSeen.withLock { $0 }
-        let wanted = emitter == nil ? nil
-            : state.timerInterval(at: ProcessInfo.processInfo.systemUptime, notificationsWork: notificationsWork)
-        guard let interval = wanted else {
+        let shouldRun = emitter != nil && state.isActive
+        guard shouldRun else {
             timer?.cancel()
             timer = nil
             timerInterval = nil
             return
         }
+        let interval = state.interval(at: ProcessInfo.processInfo.systemUptime)
         guard timer == nil || timerInterval != interval else { return }
         timer?.cancel()
         let source = DispatchSource.makeTimerSource(queue: queue)

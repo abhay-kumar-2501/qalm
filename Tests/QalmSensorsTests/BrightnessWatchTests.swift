@@ -327,26 +327,30 @@ struct BrightnessWatchLiveTests {
         #expect(state.interval(at: t) != BrightnessWatchState.liveInterval)
     }
 
-    // MARK: CE-5: no idle timer on a working notification, seeded gates, start settles
+    // MARK: CE-5: seeded gates, start settles, no false press after silent drift
 
-    @Test func noIdleTimerOnceTheNotificationIsSeenToWork() {
+    @Test func silentDriftThenANotificationIsNotAKeyPress() {
+        // Auto-brightness drifts the slider well past one key step while the idle reads see the
+        // luminance move under the noise floor each second (so the slider is never read). A
+        // notification then reads the slider: that is drift, not a press.
         var state = BrightnessWatchState()
-        #expect(state.timerInterval(at: 0, notificationsWork: true) == BrightnessWatchState.idleInterval)  // a baseline first
         _ = state.step(nits: 190, slider: 0.65, at: 0)
-        #expect(state.timerInterval(at: 0.5, notificationsWork: true) == BrightnessWatchState.burstInterval)
-        #expect(state.timerInterval(at: 5, notificationsWork: true) == nil)        // idle: no timer at all
-        #expect(state.timerInterval(at: 5, notificationsWork: false) == BrightnessWatchState.idleInterval)  // unproven: keep reading
-        state.notified(at: 6)                                                       // a key press: look now
-        #expect(state.timerInterval(at: 6, notificationsWork: true) == BrightnessWatchState.burstInterval)
-        #expect(state.step(nits: 215, slider: 0.7125, at: 6.2) != nil)
-        #expect(state.timerInterval(at: 6.2, notificationsWork: true) == BrightnessWatchState.liveInterval)
-        #expect(state.timerInterval(at: 9, notificationsWork: true) == nil)        // back to no timer
+        var nits = 190.0
+        for i in 2...61 {
+            nits -= 0.3
+            #expect(!state.readsSlider(nits: nits, at: Double(i)))
+            #expect(state.step(nits: nits, slider: nil, at: Double(i)) == nil)
+        }
+        state.notified(at: 62)
+        #expect(state.step(nits: nits - 0.3, slider: 0.59, at: 62) == nil)
+        #expect(state.step(nits: nits - 0.3, slider: 0.59, at: 62.2) == nil)
+        // A real key step after it is still reported.
+        #expect(state.step(nits: 150, slider: 0.5275, at: 62.4) != nil)
     }
 
     @Test func startingWhileLockedDoesNotRead() {
         let state = BrightnessWatchState.starting(screensAsleep: false, locked: true, sessionInactive: false)
         #expect(!state.isActive)
-        #expect(state.timerInterval(at: 0, notificationsWork: false) == nil)
         #expect(!state.readsSlider(nits: 190, at: 0))
         #expect(!BrightnessWatchState.starting(screensAsleep: true, locked: false, sessionInactive: false).isActive)
         #expect(!BrightnessWatchState.starting(screensAsleep: false, locked: false, sessionInactive: true).isActive)
@@ -366,7 +370,7 @@ struct BrightnessWatchLiveTests {
         var state = BrightnessWatchState()
         _ = state.step(nits: 190, slider: 0.65, at: 0)
         do { let changed = state.apply(.sessionResigned); #expect(changed) }
-        #expect(state.timerInterval(at: 1, notificationsWork: false) == nil)
+        #expect(!state.isActive)
         do { let changed = state.apply(.sessionActivated); #expect(changed) }
         #expect(state.isActive)
         do { let changed = state.apply(.screenSaverStarted); #expect(changed) }

@@ -285,7 +285,8 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
     /// decibels and mute (each per channel and on the virtual main element, so one press fires
     /// several listeners): those take the cheap path, three reads, no re-registration and no
     /// delay, so every press of a held key arrives at once and in order. Anything else (format,
-    /// streams, running state) takes the full sample, collected over `coalesce`.
+    /// running state) takes the full sample, collected over `coalesce`; a change of a default
+    /// device's streams also re-checks the watched devices (it may have gained an input).
     enum ListenerPath: Equatable, Sendable { case level, full }
 
     static let levelSelectors: Set<AudioObjectPropertySelector> = [
@@ -372,6 +373,7 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
     /// device ("microphone in use") and every process object (running input/output).
     private func registerDynamic(_ topology: Topology) {
         let changed: @Sendable () -> Void = { [weak self] in self?.changed(reregister: false) }
+        let structure: @Sendable () -> Void = { [weak self] in self?.changed(reregister: true) }
         let level: @Sendable () -> Void = { [weak self] in self?.handleLevelChange() }
         let wildcard = kAudioObjectPropertyScopeWildcard
         dynamicListeners.removeAll()
@@ -379,8 +381,9 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
         registered = topology
         for device in [topology.output, topology.input].compactMap({ $0 }) {
             for selector in Self.deviceSelectors {
-                dynamicListeners.add(device, selector, scope: wildcard,
-                                     handler: Self.path(for: selector) == .level ? level : changed)
+                let handler = Self.path(for: selector) == .level ? level
+                    : selector == kAudioDevicePropertyStreams ? structure : changed
+                dynamicListeners.add(device, selector, scope: wildcard, handler: handler)
             }
         }
         for device in topology.inputDevices {
