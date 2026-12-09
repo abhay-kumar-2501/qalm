@@ -57,7 +57,7 @@ import Testing
         // A level reserves room for 100% (in the levels' rounded face) so the wings never move
         // while a key is held; its bar sits under the value in the right wing, not in a strip.
         let level = IslandText.wingContent(IslandFace(symbol: "s", tone: .plain, value: .text("6%"), level: 0.06, title: "V"))
-        #expect(level.right == IslandText.width("000%", rounded: true))
+        #expect(level.right == max(IslandText.width("000%", rounded: true), IslandText.width("Muted", rounded: true)))
         #expect(!level.bar)
     }
 
