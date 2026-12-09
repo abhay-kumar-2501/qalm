@@ -23,6 +23,16 @@ enum IslandStyle {
     static func valueFont(_ size: CGFloat = IslandConstants.wingFontSize) -> Font {
         .system(size: size, weight: .medium).monospacedDigit()
     }
+
+    /// Volume and brightness in the wings: a cool teal-cyan, clear on the black shape in both
+    /// appearances (the Island is always dark), for the value and its level bar.
+    static let levelTint = Color(.sRGB, red: 0.38, green: 0.86, blue: 0.92)
+
+    /// The levels' value face: SF Pro Rounded semibold with monospaced digits, so a held key rolls
+    /// the digits without the text jittering (what `IslandText.levelFont` measures).
+    static func levelFont(_ size: CGFloat = IslandConstants.wingFontSize) -> Font {
+        .system(size: size, weight: .semibold, design: .rounded).monospacedDigit()
+    }
 }
 
 /// An activity's SF Symbol, white unless its meaning has a color, with a ring when it carries progress.
@@ -100,6 +110,8 @@ struct IslandValueView: View {
     let value: IslandFace.Value
     var size: CGFloat = IslandConstants.wingFontSize
     var color: Color = IslandStyle.primary
+    /// The levels' face (`IslandStyle.levelFont`) instead of the usual one.
+    var rounded = false
     @Environment(\.hudRendering) private var rendering
 
     var body: some View {
@@ -119,7 +131,7 @@ struct IslandValueView: View {
                 Text(timerInterval: min(since, Date())...Date.distantFuture, countsDown: false)
             }
         }
-        .font(IslandStyle.valueFont(size))
+        .font(rounded ? IslandStyle.levelFont(size) : IslandStyle.valueFont(size))
         .foregroundStyle(color)
         .lineLimit(1)
         .truncationMode(.tail)
@@ -132,6 +144,7 @@ struct IslandLevelBar: View {
     var height: CGFloat = 4
     /// What VoiceOver calls it ("Volume"), read with its value ("45 percent").
     var label = "Level"
+    var tint: Color = IslandStyle.primary
     @Environment(\.hudRendering) private var rendering
 
     var body: some View {
@@ -140,7 +153,7 @@ struct IslandLevelBar: View {
             .fill(IslandStyle.track)
             .overlay(alignment: .leading) {
                 GeometryReader { proxy in
-                    Capsule().fill(IslandStyle.primary)
+                    Capsule().fill(tint)
                         .frame(width: max(height, proxy.size.width * fraction))
                         .opacity(fraction > 0 ? 1 : 0)
                 }

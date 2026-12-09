@@ -3,6 +3,7 @@ import Foundation
 import AppKit
 import IOKit
 import QalmCore
+import Synchronization
 
 /// Decides which brightness samples are a change the user made (brightness keys, Control Center)
 /// rather than noise or auto-brightness drifting with the room. Pure, so it is unit-tested.
@@ -28,6 +29,10 @@ struct BrightnessChangeDetector: Sendable, Equatable {
 
     private var lastNits: Double?
     private var lastSlider: Double?
+    /// The last values reported: during a burst a slow tail that moves under the noise floor per
+    /// sample (the 30 Hz cadence) is still reported once it adds up, so the final value shows.
+    private var reportedNits: Double?
+    private var reportedSlider: Double?
     private var recent: [Recent] = []
     private var burstUntil: TimeInterval = -.infinity
 
@@ -71,15 +76,27 @@ struct BrightnessChangeDetector: Sendable, Equatable {
         let haveSlider = slider != nil && window.contains { $0.slider != nil }
         let keyLike = haveSlider ? sliderSpan >= Self.keyStep : nitsSpan >= Self.relativeKeyStep && bigEnough
         let moved = nitsDelta >= Self.nitsEpsilon || (sliderDelta ?? 0) >= Self.sliderEpsilon
+        let sinceReport = reportedNits.map { abs(nits - $0) >= Self.nitsEpsilon } == true
+            || zip2(slider, reportedSlider).map { abs($0 - $1) >= Self.sliderEpsilon } == true
         if moved, keyLike {   // a settled sample never starts a burst by itself
-            burstUntil = time + Self.burst
-            return true
+            return report(nits: nits, slider: slider, at: time)
         }
-        if moved, time <= burstUntil {
-            burstUntil = time + Self.burst
-            return true
+        if moved || sinceReport, time <= burstUntil {
+            return report(nits: nits, slider: slider, at: time)
         }
         return false
+    }
+
+    private mutating func report(nits: Double, slider: Double?, at time: TimeInterval) -> Bool {
+        burstUntil = time + Self.burst
+        reportedNits = nits
+        if let slider { reportedSlider = slider }
+        return true
+    }
+
+    private func zip2(_ a: Double?, _ b: Double?) -> (Double, Double)? {
+        guard let a, let b else { return nil }
+        return (a, b)
     }
 }
 
@@ -89,7 +106,11 @@ struct BrightnessChangeDetector: Sendable, Equatable {
 /// and stays quiet for `settle` seconds (the panel re-adapts after wake, never a key press).
 ///
 /// Cadence: idle, one luminance read (about 30 µs) per `idleInterval`; once the luminance or the
-/// slider moves, `burstInterval` with slider reads until `burstHold` seconds after the last move.
+/// slider moves (or the system says the brightness changed), `burstInterval` with slider reads
+/// until `burstHold` seconds after the last move, so the detector can tell a key from the room;
+/// once it reports a change, `liveInterval` (30 Hz) until `liveHold` seconds after the last
+/// reported change, so the readout tracks every step of a held key and lands on the final value.
+/// Nothing faster than the idle read runs unless something moved.
 struct BrightnessWatchState: Sendable, Equatable {
     enum Event: Sendable, Equatable {
         case screensSlept, screensWoke, systemSlept, systemWoke, locked, unlocked
@@ -97,7 +118,9 @@ struct BrightnessWatchState: Sendable, Equatable {
 
     static let idleInterval: TimeInterval = 1.0
     static let burstInterval: TimeInterval = 0.2
-    static let burstHold: TimeInterval = 2.0
+    static let burstHold: TimeInterval = 1.0
+    static let liveInterval: TimeInterval = 1.0 / 30
+    static let liveHold: TimeInterval = 1.0
     static let settle: TimeInterval = 2.0
 
     private(set) var screensAsleep = false
@@ -105,6 +128,7 @@ struct BrightnessWatchState: Sendable, Equatable {
     private(set) var locked = false
     private(set) var detector = BrightnessChangeDetector()
     private var sampledUntil: TimeInterval = -.infinity
+    private var liveUntil: TimeInterval = -.infinity
     private var quietUntil: TimeInterval?
     private var resumed = false
 
@@ -126,6 +150,7 @@ struct BrightnessWatchState: Sendable, Equatable {
             detector = BrightnessChangeDetector()
             resumed = true
             sampledUntil = -.infinity
+            liveUntil = -.infinity
         }
         return isActive != before
     }
@@ -135,7 +160,15 @@ struct BrightnessWatchState: Sendable, Equatable {
 
     /// The timer interval wanted at `time`.
     func interval(at time: TimeInterval) -> TimeInterval {
-        time <= sampledUntil ? Self.burstInterval : Self.idleInterval
+        if time <= liveUntil { return Self.liveInterval }
+        return time <= sampledUntil ? Self.burstInterval : Self.idleInterval
+    }
+
+    /// The system said the brightness changed (DisplayServices' notification, where it exists):
+    /// look now and keep looking at the burst cadence, as for a move the idle read saw.
+    mutating func notified(at time: TimeInterval) {
+        guard isActive else { return }
+        sampledUntil = max(sampledUntil, time + Self.burstHold)
     }
 
     /// Whether this tick should read the slider: during a burst, when the luminance moved, or
@@ -166,18 +199,23 @@ struct BrightnessWatchState: Sendable, Equatable {
         if moved || report { sampledUntil = time + Self.burstHold }
         if let quietUntil, time < quietUntil { return nil }
         guard report else { return nil }
+        liveUntil = time + Self.liveHold
         return BrightnessEvent.vector(nits: nits, slider: slider, estimated: measured == nil)
     }
 }
 
 /// `display.brightnessEvents`: a cheap change watch on the built-in display's brightness, for
-/// the brightness readouts. There is no verified change notification, so while (and only while)
-/// someone listens it reads the panel's commanded luminance (`IOMFBBrightnessLevel`, one
-/// IORegistry property, about 30 µs) once a second, and only after that (or the slider) moves,
-/// five times a second with slider reads for 2 s (`BrightnessWatchState` cadence); never while
+/// the brightness readouts. While (and only while) someone listens it reads the panel's commanded
+/// luminance (`IOMFBBrightnessLevel`, one IORegistry property, about 30 µs) once a second; after
+/// that (or the slider) moves, five times a second with slider reads for 1 s; once a change is
+/// accepted, 30 times a second until 1 s after the last one (`BrightnessWatchState` cadence), so
+/// a held key is tracked step by step and the final value always lands. DisplayServices'
+/// brightness-change notification (`DisplayServicesRegisterForBrightnessChangeNotifications`,
+/// signature read from the framework on macOS 26: display, observer, callback) is used only as a
+/// "look now" trigger when it exists: its payload is ignored and the reads decide. Never while
 /// the screens or system are asleep or the screen is locked. It emits `[nits, slider %,
-/// estimated]` only for a change `BrightnessChangeDetector` accepts. Nothing is
-/// sampled on a tier timer (`maxDemand` is `event`). Read-only: no setter is ever looked up.
+/// estimated]` only for a change `BrightnessChangeDetector` accepts. Nothing is sampled on a
+/// tier timer (`maxDemand` is `event`). Read-only: no setter is ever looked up.
 final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
     static let id = "display.brightnessWatch"
     static let isUndocumented = true
@@ -186,6 +224,11 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
     static let metricIDs: [MetricID] = ["display.brightnessEvents"]
 
     typealias GetBrightness = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
+    /// A CFNotificationCallback-shaped callback; every argument is ignored.
+    typealias ChangeCallback = @convention(c) (UnsafeRawPointer?, UnsafeRawPointer?, UnsafeRawPointer?,
+                                               UnsafeRawPointer?, UnsafeRawPointer?) -> Void
+    typealias RegisterChanges = @convention(c) (CGDirectDisplayID, UnsafeRawPointer?, ChangeCallback) -> Int32
+    typealias UnregisterChanges = @convention(c) (CGDirectDisplayID, UnsafeRawPointer?) -> Int32
 
     /// Everything below is touched only on `queue` (the timer) or, for `discover` and `sample`,
     /// on the hub's queue before events start; `lock` guards the shared reader.
@@ -199,12 +242,17 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
     private var framebuffer: io_service_t = 0
     private var display: CGDirectDisplayID?
     private var getBrightness: GetBrightness?
+    private var registerChanges: RegisterChanges?
+    private var unregisterChanges: UnregisterChanges?
+    /// The display the change notification is registered for, while it is.
+    private var notifiedDisplay: CGDirectDisplayID?
     private var loaded = false
 
     var hasEvents: Bool { true }
 
     deinit {
         timer?.cancel()
+        if let notifiedDisplay { _ = unregisterChanges?(notifiedDisplay, nil) }
         for (center, token) in observers { center.removeObserver(token) }
         if framebuffer != 0 { IOObjectRelease(framebuffer) }
     }
@@ -215,6 +263,12 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         display = DisplayList.builtIn()
         getBrightness = PrivateSymbol.load(framework: PrivateSymbol.displayServices,
                                            symbol: "DisplayServicesGetBrightness", as: GetBrightness.self)
+        registerChanges = PrivateSymbol.load(framework: PrivateSymbol.displayServices,
+                                             symbol: "DisplayServicesRegisterForBrightnessChangeNotifications",
+                                             as: RegisterChanges.self)
+        unregisterChanges = PrivateSymbol.load(framework: PrivateSymbol.displayServices,
+                                               symbol: "DisplayServicesUnregisterForBrightnessChangeNotifications",
+                                               as: UnregisterChanges.self)
     }
 
     private func nits() -> Double? {
@@ -272,6 +326,7 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
             state = BrightnessWatchState()
             emitter = emit
             observe()
+            registerForChanges()
             updateTimer()
         }
     }
@@ -281,8 +336,40 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
             emitter = nil
             for (center, token) in observers { center.removeObserver(token) }
             observers = []
+            unregisterForChanges()
             updateTimer()
         }
+    }
+
+    /// The system's brightness-change notification, when DisplayServices has it: a trigger to
+    /// read now (`changeNotified`). On `queue`.
+    private func registerForChanges() {
+        lock.lock()
+        load()
+        let display = self.display, register = registerChanges
+        lock.unlock()
+        guard notifiedDisplay == nil, let display, let register else { return }
+        BrightnessChangeRelay.set { [weak self] in
+            guard let self else { return }
+            self.queue.async { self.changeNotified() }
+        }
+        _ = register(display, nil, BrightnessChangeRelay.callback)
+        notifiedDisplay = display
+    }
+
+    /// On `queue`.
+    private func unregisterForChanges() {
+        guard let display = notifiedDisplay else { return }
+        notifiedDisplay = nil
+        _ = unregisterChanges?(display, nil)
+        BrightnessChangeRelay.set(nil)
+    }
+
+    /// The system said the brightness changed: read now, then at the burst cadence. On `queue`.
+    private func changeNotified() {
+        guard emitter != nil, state.isActive else { return }
+        state.notified(at: ProcessInfo.processInfo.systemUptime)
+        tick()
     }
 
     /// Read-only observation of sleep, wake, lock and unlock (public NSWorkspace notifications and
@@ -327,8 +414,8 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         guard timer == nil || timerInterval != interval else { return }
         timer?.cancel()
         let source = DispatchSource.makeTimerSource(queue: queue)
-        source.schedule(deadline: timer == nil ? .now() : .now() + interval, repeating: interval,
-                        leeway: .milliseconds(interval >= 1 ? 200 : 50))
+        let leeway: DispatchTimeInterval = .milliseconds(interval >= 1 ? 200 : interval >= 0.1 ? 50 : 5)
+        source.schedule(deadline: timer == nil ? .now() : .now() + interval, repeating: interval, leeway: leeway)
         source.setEventHandler { [weak self] in self?.tick() }
         timer = source
         timerInterval = interval
@@ -347,5 +434,18 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         lock.unlock()
         updateTimer()
         if let out { emit([out]) }
+    }
+}
+
+/// Routes DisplayServices' C callback (no context is relied on) to the one live watch.
+enum BrightnessChangeRelay {
+    private static let handler = Mutex<(@Sendable () -> Void)?>(nil)
+
+    static func set(_ newValue: (@Sendable () -> Void)?) {
+        handler.withLock { $0 = newValue }
+    }
+
+    static let callback: DisplayBrightnessWatchProbe.ChangeCallback = { _, _, _, _, _ in
+        BrightnessChangeRelay.handler.withLock { $0 }?()
     }
 }

@@ -88,7 +88,7 @@ import Testing
             Issue.record("expected wings, got \(surface.display.mode)")
             return
         }
-        #expect(wings.strip == IslandConstants.barStrip)         // the level bar under the notch
+        #expect(wings.strip == 0)   // the level bar is under the value in the right wing: no strip
         let rect = surface.display.geometry.rect(for: surface.display.mode)
         #expect(notch.minX - rect.minX == rect.maxX - notch.maxX)   // equal wings while both sides have room
         #expect(wings.left >= IslandConstants.minimumWing)

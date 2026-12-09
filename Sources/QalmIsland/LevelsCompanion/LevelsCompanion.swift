@@ -5,10 +5,11 @@ import QalmCore
 /// `island.levels.placement`: where the exact levels show when a volume or brightness key is
 /// pressed. Exactly one qalm readout per key press: next to the pop-up turns the Island's volume,
 /// output and brightness readouts off (`IslandSystemSources.Environment.levelsBesideHUD`).
+/// The default is the Island (no separate widget); a choice the user stored is kept.
 enum LevelsPlacement: String, Codable, Sendable, CaseIterable {
-    /// A small pill right under the system's own pop-up (the default).
+    /// A small pill right under the system's own pop-up (an option, off by default).
     case nextToHUD
-    /// The Island's own readouts; no pill.
+    /// The Island's own readouts; no pill (the default).
     case island
     /// Neither.
     case off
@@ -23,7 +24,7 @@ enum LevelsPlacement: String, Codable, Sendable, CaseIterable {
 }
 
 extension SettingKey where Value == LevelsPlacement {
-    static var levelsPlacement: SettingKey<LevelsPlacement> { SettingKey("island.levels.placement", default: .nextToHUD) }
+    static var levelsPlacement: SettingKey<LevelsPlacement> { SettingKey("island.levels.placement", default: .island) }
 }
 
 /// Draws the pill. Frames are in CoreGraphics coordinates (origin top-left of the main display).
@@ -156,28 +157,17 @@ extension SettingKey where Value == LevelsPlacement {
         } else if Set(changed.keys).isDisjoint(with: Self.volumeIDs) {
             readout = nil
         } else {
+            // Every change of the level or mute is shown, fine ⇧⌥ steps and any device's own
+            // curve included (a key-like-step test hid those); only a device-connect storm
+            // starts nothing.
             let settling = now - deviceChangedAt < Self.deviceSettle
-            let keyLike = changed[Self.muted] != nil || changed[Self.volume].map {
-                Self.isKeyStep(from: $0.old.value.number, to: $0.new.value.number)
-            } == true
-            readout = shown != nil || (keyLike && !settling) ? volumeReadout() : nil
+            readout = shown != nil || !settling ? volumeReadout() : nil
         }
         guard let readout else { return }
         pendingToken = deps.scheduler.schedule(after: 0) { [weak self] in
             self?.pendingToken = nil
             self?.present(readout)
         }
-    }
-
-    /// A volume change the keys could make: a whole number of 1/16 steps (or 1/64 with ⌥⇧).
-    /// An app easing the volume, or setting an arbitrary level, is not one.
-    static func isKeyStep(from old: Double?, to new: Double?) -> Bool {
-        guard let old, let new else { return false }
-        let delta = abs(new - old)
-        guard delta >= 1.2 else { return false }
-        let fine = 100.0 / 64
-        let remainder = delta.truncatingRemainder(dividingBy: fine)
-        return min(remainder, fine - remainder) <= 0.4
     }
 
     private func brightnessReadout() -> LevelsReadout? {
