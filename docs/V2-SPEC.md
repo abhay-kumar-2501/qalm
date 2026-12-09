@@ -1551,7 +1551,7 @@ The ladder runs upward again when space returns (checked on the same events), re
 
 ## 9. Trackpad scale (`QalmScale`, ⌃⌥S)
 
-Rebuilt in P1 (2026-12) because the first version read 0 g forever: a lift-off dropped the zero, the returning finger then zeroed finger plus item, and a 0.4 g std-dev stability test never passed on integer pressure from a wobbling finger. Items marked **[verify]** still need the real trackpad.
+Rebuilt in P1 (2026-12) because the first version read 0 g forever: a lift-off dropped the zero, the returning finger then zeroed finger plus item, and a 0.4 g std-dev stability test never passed on integer pressure from a wobbling finger. Items marked **[verify]** still need the real trackpad. Round 2 (2026-12) fixed the calibration: metal coins read as a second touch and wiped the zero, locking stalled on finger noise, and one gain could not describe the sensor.
 
 ### 9.1 Source
 
@@ -1565,24 +1565,25 @@ One flow only: **a fingertip rests on the empty pad, the item is set down beside
 |---|---|---|---|---|
 | Idle | no contact, or no frame for 0.3 s | contact → Zeroing | — | Rest one fingertip on the empty trackpad. |
 | Zeroing | one finger down | steady 0.4 s (raw spread within max(3, 5 % of raw)) and raw 5–150 → baseline = filtered → Ready | — | Hold still… / Touch more lightly. (raw > 150) / Press a little more firmly. (raw < 5 for over 0.5 s) |
-| Ready | baseline set | net > 3 g **and** a fast step (the filtered value rose ≥ 3 g within 0.25 s) → Settling | 0 g | Ready. Set the item down near the middle of the trackpad, next to your finger. |
-| Settling | item arriving | steady 0.5 s → Locked; net < 2 g for 0.15 s → Ready | live, dimmed | Settling… |
-| Locked | median of the steady window, light haptic, one VoiceOver announcement | net change > max(3 g, 10 %) for 0.15 s → Settling; net < 2 g for 0.15 s → Ready | **123 g** | Stable |
-| TooHeavy | filtered raw > 500 | raw < 475 | — | Too heavy. Take it off (limit 500 g). |
-| TooManyContacts | more than one contact, at any time in a touch | back to one contact → Zeroing (fresh baseline, nothing kept) | — | Use one finger only. Metal items can count as a touch — set them on a sheet of paper. |
+| Ready | baseline set | net > 3 (raw) **and** a fast step (the filtered value rose ≥ 3 within 0.25 s) → Settling | 0 g | Ready. Set the item down near the middle of the trackpad, next to your finger. |
+| Settling | item arriving | steady (within max(3, 4 % of r) raw over 0.8 s) → Locked; r < 2 for 0.15 s → Ready; not steady after 6 s → TooShaky | live, dimmed; "Hold still" ring shows the steady share of the 0.8 s | Settling… |
+| TooShaky | 6 s of Settling without a lock | steady → Locked (it keeps trying); r < 2 → Ready | — | Too shaky. Rest your wrist and touch lightly. |
+| Locked | median of the steady window, light haptic, one VoiceOver announcement | change > max(3, 10 %) raw for 0.15 s → Settling; r < 2 for 0.15 s → Ready | **123 g** ("≈ 123 g" until calibrated) | Stable |
+| Over | grams above the model's limit (300 g uncalibrated, 1.5 × the heaviest calibration load otherwise), or filtered raw > 500 | under 95 % of the limit and raw < 475 | "Over 150 g", never a number | Over 150 g. Take it off. |
+| Hold | more than one contact while the zero's finger is down: a second finger, the other hand, or metal the pad takes for a touch | back to one contact: the zero is kept; if r > 3 now (the load came meanwhile) → Settling at once (no fast-step rule); otherwise Ready. No zero yet → Zeroing afresh | — | Hand off the pad — waiting… After 3 s: A metal item counts as a touch. Put it in a paper cup. |
 | Lifted | contact lost | new touch → Zeroing | last lock, dimmed, or — | Finger lifted. Last reading kept. Rest a finger on the empty pad to weigh again. / Lifted too soon. Keep your finger down until it says Stable. |
 
 - The baseline is **per touch** and discarded on every lift: it is the finger's own force, which differs each time (about 20–60 g).
 - A lift ramps the pressure down over a few frames, then sends a few frames with a breaking contact but no force, then no contact (or frames just stop). Frames with contacts but no force are not weighed: the display holds. The lifted state is read from the state 0.15 s before the last weighed frame, so a fast fall right before the lift cannot turn Locked into Ready: Locked → Lifted with its value; Settling or TooHeavy → Lifted without a value ("Lifted too soon"); Ready or Zeroing → the value locked earlier in that touch if any, else Idle.
-- The zero is taken only while exactly one contact is down. A second finger, a palm or a metal item read as a touch shows TooManyContacts and drops the baseline and any lock.
+- The zero belongs to the contact (driver id) that took it. Extra contacts (a coin the pad takes for a touch, which also fades for about a second after it is let go, or the other hand) put the engine in Hold: no number, no change to the zero, no drift-following; the filter restarts when Hold ends because the extra contact's force polluted it. Only the anchor lifting re-zeroes (calibration restarts then). Without contact ids (a path that reports none) any single contact counts as the anchor.
 - **Tare** (button, T or Space): baseline = filtered now, during contact only. For containers; the normal flow does not need it.
 
 ### 9.3 Signal path (`ScaleEngine`, a pure value type, unit-tested)
 
 1. Median of 5 frames, then a time-based exponential average, τ = 80 ms.
-2. Steady: over the window, `max − min` of the filtered value (× gain) ≤ `max(2 g, 3 % of |net|)`.
-3. `net = (filtered − baseline) × gain`; shown clamped at ≥ 0, 1 g resolution (or 0.1 oz).
-4. Drift: in Ready only, the baseline follows the filtered value (τ = 2 s) unless a fast step is under way, so a finger slowly pressing harder (a ramp of a few g/s) is followed, never weighed; a steady net < −2 g re-zeroes. The zero's band compares raw to raw; only net bands use the gain.
+2. Everything inside the engine is raw: `r = filtered − baseline`. Steady: over 0.8 s, `max − min` of the filtered value ≤ `max(3, 4 % of r)`. Settling that is not steady after 6 s becomes TooShaky; the zero still has its own 1.5 s timeout.
+3. Grams = `model(r)` (9.5); shown clamped at ≥ 0, 1 g resolution (or 0.1 oz), prefixed "≈ " until calibrated.
+4. Drift: in Ready only (and not in the first 0.6 s after a load came off, so the return-to-zero check is clean), the baseline follows the filtered value (τ = 2 s) unless a fast step is under way, so a finger slowly pressing harder (a ramp of a few g/s) is followed, never weighed; a steady r < −3 re-zeroes.
 
 ### 9.4 Lifecycle and limits on resources
 
@@ -1590,14 +1591,18 @@ One flow only: **a fingertip rests on the empty pad, the item is set down beside
 - 3 minutes without contact pauses the stream ("Paused to save power. Click to resume."); a click, Tare or Calibrate… resumes it.
 - The panel redraws at most 30 times a second. Frames are reduced to one reading each, never stored, never leave the process.
 - One one-shot timer covers frame loss (0.3 s), the no-touch hint (10 s) and the idle pause; a pending timer that fires early re-arms itself instead of being rebuilt per frame.
-- The panel (360 × 300 pt, borderless) opens centred under the pointer, so stray clicks from a resting finger land in it.
+- The panel (360 × 420 pt, borderless) opens centred under the pointer, so stray clicks from a resting finger land in it.
 
-### 9.5 Calibration (optional, one gain, two placements, per Mac)
+### 9.5 Calibration (optional, per Mac: piecewise-linear through the origin)
 
-- Default gain 1.0 (raw ≈ grams), labelled "Not calibrated" in the footer. No offset: the reading is differential. **[verify linearity]**
-- Step 1, pick a reference: 10 US nickels (50.0 g), 8 US quarters (45.36 g), 5 × €2 (42.5 g), 5 × €1 (37.5 g), 2 AA alkaline (≈ 46 g), or Custom (20–400 g). Heavy, because the gain error is about the finger's wobble divided by the mass.
-- Step 2, weigh it twice near the middle: each lock gives a raw step Δ; the item must come off (Ready or a lift) between the two. Accept if both Δ ≥ 10 and `|Δ₁ − Δ₂| / max ≤ 15 %`; `gain = m / mean(Δ)`, rejected outside 0.5…2.0. Accepted results are saved at once: "Saved for this Mac."
-- Stored as `scale.calibration.v2`: `{ "<deviceFamilyID or -1>-<hw.model>": { gain, reference, date } }`, decoded entry by entry so one unreadable record does not cost the others. A record whose gain is not finite or outside 0.5…2.0 counts as not calibrated and is dropped. Settings > Scale shows it and resets it; a save or reset reaches an open panel at once. Cancel or Esc leaves at any step without changing it.
+- **Uncalibrated:** grams = r × 1, shown "≈ 52 g" and "Not calibrated", capped at 300 g ("Over 300 g"). **[verify that pressure is grams]**
+- **Model.** Points P0 = (0, 0), P1 = (r1, m1), P2 = (r2, m2): linear between them, and past the last point the last segment's slope clamped to 0.8…1.25 × the overall slope m/r. It hits each noisy point exactly, is monotone by construction and assumes no curve (a saturating fit through two points is ill-determined). Out of range above 1.5 × the heaviest load measured, or raw > 500: "Over N g", no number.
+- **Screen 1, Calibrate the scale:** coin (US nickel 5.000 g default, US quarter 5.670, €2 8.50, €1 7.50, UK £1 8.75, AA battery ≈ 23 g marked approximate, Other: "each weighs __ g", 1…100), coins per step 3…20 (default ceil(50 g / coin)), the preview "Step 1: 10 coins = 50 g · Step 2: 20 coins = 100 g", [Start].
+- **Screen 2, Keep one finger on the pad the whole time:** four captures on one resting finger, each with a ✓ and a live "raw 51 · ≈ 50 g" readout and the hold-still ring: (1) zero set, (2) N coins, (3) 2N coins, (4) coins out, back to zero. Coins go in a paper cup; "Hand off the pad — waiting…" during Hold; "Your finger lifted. Starting over." when the anchor lifts (back to 1, nothing saved). A lock at the level of step 1 during step 2 is the same load settling, not step 2.
+- **Acceptance:** every gain m/r in [0.4, 2.5]; r2 > r1 and r2 − r1 ≥ 8; the second step's slope over the first's s2/s1 in [0.67, 1.5]; the heaviest load ≥ 20 g; back to zero within max(4, 6 % of r2); each capture steady. Each failure has its own message: "Couldn't get a steady reading. Rest your wrist and touch lightly." / "The trackpad barely noticed the coins. Use more coins." / "The second step read 71 g, expected about 100 g. Keep your finger pressure the same and try again." / "Your finger pressure changed during calibration. Rest your wrist and try again." / "Readings are far from the coin weight. Check the coin type and count." [Try again].
+- **Screen 3:** "Calibrated ✓", each step's reading ("10 coins read 50 g ✓"), the zero check, "Weighs up to 150 g." [Done] [Recalibrate]. An accepted result is saved at once and applies to the open panel.
+- **Footer:** "Calibrated · 9 Dec 2026 · up to 150 g" or "Not calibrated", above the accuracy line. "Reset to default" is in the panel's ⋯ menu and in Settings > Scale.
+- **Stored** as `scale.calibration.v3`: `{ "<deviceFamilyID or -1>-<hw.model>": { v: 3, points: [{raw, grams}], item, itemGrams, perStep, date, limit? } }`, decoded entry by entry so one unreadable record does not cost the others. A record that is not v3, or whose points are not increasing or have a gain outside 0.4…2.5, counts as not calibrated and is dropped. A record saved before the device was resolved (`-1-<model>`) is found once it is. A v2 gain record (`scale.calibration.v2`) migrates once to the single point (50 / gain, 50) with the 300 g cap, and the v2 table is emptied; a reset removes both. A save or reset reaches an open panel at once. Esc backs out of any screen without changing the saved calibration.
 - The pre-rebuild keys `scale.calibration`, `scale.maxRaw` and `scale.history` (up to 200 typed item names) are removed when the scale starts.
 
 ### 9.6 Fallbacks and honest limits
@@ -1608,17 +1613,17 @@ No number, one plain reason:
 - No force device, a quarantined probe, a failed start or a path without grams: "This Mac's built-in Force Touch trackpad isn't reporting force right now." An unsupported path (missing symbol, unknown layout) stays off until Undocumented sensors is switched off and on; no device or a failed start is retried on the next opening, at most once every 2 s.
 - No frame within 10 s (hint only): "No touch seen yet. Use the built-in trackpad with a bare fingertip."
 
-Footer: "Roughly ±5 g, best between 20 and 300 g. Less accurate near the edges. Not for postage, medicine or trade." plus " · Not calibrated" at the default gain. **[verify the band]** `ScaleLimits` (Settings and onboarding) says the same: not for anything where a wrong number matters, nothing over 500 g or wet, sharp or hot, never press to test, and an OS update can break the undocumented interface.
+Footer: "Roughly ±5 g, best between 20 and 300 g. Less accurate near the edges. Not for postage, medicine or trade." after the calibration line. **[verify the band]** `ScaleLimits` (Settings and onboarding) says the same: not for anything where a wrong number matters, nothing over 500 g or wet, sharp or hot, never press to test, and an OS update can break the undocumented interface.
 
 ### 9.7 Acceptance
 
 1. ⌃⌥S opens the panel under the pointer; ✕, Esc and ⌘W close it and the force stream stops (zero force subscribers).
 2. A resting finger reaches Ready (0 g) within about 1 s despite integer jitter; "—" is shown before that, never a fake 0 g.
-3. An item beside the finger locks near its weight; a 1.2 gain reads 1.2 × as much.
+3. An item beside the finger locks near its weight; coins dropped into a cup (a second contact for about a second) do not reset the zero; the calibration walks zero, N coins, 2N coins, back to zero and then reads 75 g within ±3.
 4. A lift keeps the last locked value dimmed; a new touch with a different force zeroes fresh.
-5. Over 500 raw shows Too heavy and no number.
+5. Out of range (over 300 g uncalibrated, 1.5 × the heaviest calibration load otherwise, or raw over 500) shows "Over N g" and no number.
 6. With sensors off or no device, the panel says why and starts nothing.
-7. Unit tests cover the engine, calibration maths and storage, the session lifecycle and fallbacks, and render every panel state.
+7. Unit tests cover the engine (coin read as a touch, Hold, anchor, shaky timeout), the model and acceptance rules on linear, half-gain, saturating and superlinear sensors, storage (v3, v2 migration, corrupt entries), calibration end to end through the session, the lifecycle and fallbacks, and render every panel state.
 8. **[verify on the M4 Air]** an item beside a resting finger raises its pressure by the item's weight; raw ≈ grams and linear at 10 / 50 / 200 g; resting-finger noise over 2 s; saturation; whether a lift sends a zero-contact frame; frames in the signed build without a TCC prompt.
 
 ## 10. Feature additions by branch
