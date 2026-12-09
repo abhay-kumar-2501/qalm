@@ -273,7 +273,7 @@ struct IslandBarsWindowState: Sendable, Equatable {
 
     var shows: Bool { ordered && onScreen && (occlusionVisible || nonactivatingPanel) }
 
-    @MainActor init(ordered: Bool, onScreen: Bool, occlusionVisible: Bool, nonactivatingPanel: Bool) {
+    init(ordered: Bool, onScreen: Bool, occlusionVisible: Bool, nonactivatingPanel: Bool) {
         self.ordered = ordered
         self.onScreen = onScreen
         self.occlusionVisible = occlusionVisible
