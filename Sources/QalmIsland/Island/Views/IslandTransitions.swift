@@ -256,6 +256,42 @@ struct IslandMusicBars: NSViewRepresentable {
     }
 }
 
+/// What decides whether a window shows the bars. Ordered in and on a screen, and either the
+/// occlusion state says visible or the window is a non-activating panel: the Island's own panel
+/// (level `.statusBar + 1`, over the menu bar and the notch) is on top of everything it would be
+/// judged against, yet macOS may report its `occlusionState` without `.visible` (and then never
+/// post a change), which left the bars still while music played. Pure apart from `init(window:)`.
+struct IslandBarsWindowState: Sendable, Equatable {
+    /// Ordered in (`isVisible`).
+    var ordered: Bool
+    /// On a display.
+    var onScreen: Bool
+    /// `occlusionState` contains `.visible`.
+    var occlusionVisible: Bool
+    /// A non-activating panel (the Island panel).
+    var nonactivatingPanel: Bool
+
+    var shows: Bool { ordered && onScreen && (occlusionVisible || nonactivatingPanel) }
+
+    init(ordered: Bool, onScreen: Bool, occlusionVisible: Bool, nonactivatingPanel: Bool) {
+        self.ordered = ordered
+        self.onScreen = onScreen
+        self.occlusionVisible = occlusionVisible
+        self.nonactivatingPanel = nonactivatingPanel
+    }
+
+    @MainActor init(window: NSWindow) {
+        self.init(ordered: window.isVisible && !window.isMiniaturized, onScreen: window.screen != nil,
+                  occlusionVisible: window.occlusionState.contains(.visible),
+                  nonactivatingPanel: window is NSPanel && window.styleMask.contains(.nonactivatingPanel))
+    }
+}
+
+extension Notification.Name {
+    /// An `IslandPanel` was ordered in or out (object: the panel).
+    static let islandPanelDidChangeOrdering = Notification.Name("dev.qalm.island.panelDidChangeOrdering")
+}
+
 /// The layer-backed bars. Live: a display link capped at 30 fps reads the levels and sets the bar
 /// heights through `IslandBarSmoother`. Ambient: repeating layer animations the render server runs
 /// at 8–20 fps. Paused: the heights spring (the shared critically damped spring) to a flat line
@@ -299,10 +335,15 @@ final class IslandMusicBarsView: NSView {
     }
     /// Low Power Mode, read now and on every change (tests set it).
     var lowPower: () -> Bool = { ProcessInfo.processInfo.isLowPowerModeEnabled }
-    /// Visibility as the view sees it (tests set it; a detached view counts as not visible).
-    var isOnScreen: (NSView) -> Bool = { view in
-        guard let window = view.window, !view.isHiddenOrHasHiddenAncestor else { return false }
-        return window.occlusionState.contains(.visible)
+    /// Visibility as the view sees it, overriding the window check (tests set it).
+    var isOnScreen: ((NSView) -> Bool)?
+    /// The window's visibility inputs, read now (tests inject them for a real panel never ordered in).
+    var windowState: @MainActor (NSWindow) -> IslandBarsWindowState = IslandBarsWindowState.init(window:)
+    /// The bars can be seen: in a window that shows them, not hidden. A detached view cannot.
+    var isVisibleNow: Bool {
+        if let isOnScreen { return isOnScreen(self) }
+        guard let window, !isHiddenOrHasHiddenAncestor else { return false }
+        return windowState(window).shows
     }
     /// The clock (tests set it).
     var now: () -> CFTimeInterval = { CACurrentMediaTime() }
@@ -313,7 +354,8 @@ final class IslandMusicBarsView: NSView {
     /// Height updates committed (tests: nothing drawn while the levels are steady).
     private(set) var drawCount = 0
     private var powerObserver: NSObjectProtocol?
-    private var occlusionObserver: NSObjectProtocol?
+    /// The window's occlusion, screen and ordering observers (re-made when the view moves).
+    private var windowObservers: [NSObjectProtocol] = []
     private var colorsObserver: NSObjectProtocol?
 
     override init(frame: NSRect) {
@@ -352,7 +394,7 @@ final class IslandMusicBarsView: NSView {
 
     isolated deinit {
         link?.invalidate()
-        [powerObserver, occlusionObserver, colorsObserver].compactMap { $0 }.forEach(NotificationCenter.default.removeObserver)
+        ([powerObserver, colorsObserver].compactMap { $0 } + windowObservers).forEach(NotificationCenter.default.removeObserver)
     }
 
     override var intrinsicContentSize: NSSize { NSSize(width: IslandWaveformView.width, height: IslandWaveformView.maxHeight) }
@@ -370,12 +412,21 @@ final class IslandMusicBarsView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
-        occlusionObserver = window.map { window in
-            NotificationCenter.default.addObserver(
-                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
+        windowObservers.forEach(NotificationCenter.default.removeObserver)
+        windowObservers = []
+        if let window {
+            // Visibility is re-read whenever it may have changed: the occlusion state (it settles
+            // after the window is ordered in), the screen, and the Island panel being ordered in
+            // or out (`IslandPanel` posts it; the occlusion state alone may never report it).
+            let names: [Notification.Name] = [NSWindow.didChangeOcclusionStateNotification,
+                                              NSWindow.didChangeScreenNotification, .islandPanelDidChangeOrdering]
+            windowObservers = names.map { name in
+                NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { self?.refresh() }
                 }
+            }
+            // Added before its window is ordered in on this turn (after unlock or wake): look again.
+            Task { @MainActor [weak self] in self?.refresh() }
         }
         refresh()
     }
@@ -432,8 +483,8 @@ final class IslandMusicBarsView: NSView {
     }
 
     /// What should run now.
-    var shouldBreathe: Bool { mode == .ambient && !reduceMotion && !lowPower() && isOnScreen(self) }
-    var shouldRunLive: Bool { mode == .live && levels != nil && !lowPower() && isOnScreen(self) }
+    var shouldBreathe: Bool { mode == .ambient && !reduceMotion && !lowPower() && isVisibleNow }
+    var shouldRunLive: Bool { mode == .live && levels != nil && !lowPower() && isVisibleNow }
 
     /// Starts or stops the breathing and the live link to match the state. Idempotent.
     func refresh() {

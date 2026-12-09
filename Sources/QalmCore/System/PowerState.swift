@@ -23,19 +23,24 @@ public extension PowerStateProviding {
 /// Power source, Low Power Mode and screen sleep/lock, all notification-driven:
 /// `IOPSNotificationCreateRunLoopSource`, `NSProcessInfoPowerStateDidChange`, NSWorkspace
 /// screen-sleep, system-sleep and session notifications, and the `com.apple.screenIsLocked` /
-/// `com.apple.screenIsUnlocked` distributed notifications, `ProcessInfo.thermalStateDidChangeNotification`
+/// `com.apple.screenIsUnlocked` and `com.apple.screensaver.didstart` / `didstop` distributed notifications, `ProcessInfo.thermalStateDidChangeNotification`
 /// and `NSApplication.didChangeScreenParametersNotification`. No polling.
 @MainActor public final class PowerState: PowerStateProviding {
     public private(set) var source: PowerSource = .ac
     public private(set) var isLowPowerMode = false
     public private(set) var thermalState: ProcessInfo.ThermalState = .nominal
     public private(set) var isOnBuiltInDisplayOnly = true
-    public var isScreenAsleepOrLocked: Bool { screensAsleep || systemAsleep || locked || sessionInactive }
+    public var isScreenAsleepOrLocked: Bool { screensAsleep || systemAsleep || locked || sessionInactive || screenSaverActive }
+
+    /// The screen saver's distributed notifications (it may run without locking the screen).
+    public nonisolated static let screenSaverDidStart = "com.apple.screensaver.didstart"
+    public nonisolated static let screenSaverDidStop = "com.apple.screensaver.didstop"
 
     private var screensAsleep = false
     private var systemAsleep = false
     private var locked = false
     private var sessionInactive = false
+    private var screenSaverActive = false
     private let observers = ObserverList<() -> Void>()
     private var tokens: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
     /// Released with `self`, which removes the IOPS run loop source (see `PowerSourceNotification`).
@@ -117,7 +122,14 @@ public extension PowerStateProviding {
         let dnc = DistributedNotificationCenter.default()
         add(dnc, Notification.Name("com.apple.screenIsLocked")) { me in me.update { me.locked = true } }
         add(dnc, Notification.Name("com.apple.screenIsUnlocked")) { me in me.update { me.locked = false } }
+
+        // Screen saver: counts as asleep, so the Island orders out and live work stops as for a lock.
+        add(dnc, Notification.Name(Self.screenSaverDidStart)) { me in me.screenSaverChanged(active: true) }
+        add(dnc, Notification.Name(Self.screenSaverDidStop)) { me in me.screenSaverChanged(active: false) }
     }
+
+    /// The screen saver started or stopped (what its notifications call; tests call it directly).
+    func screenSaverChanged(active: Bool) { update { screenSaverActive = active } }
 
     private func add(_ center: NotificationCenter, _ name: Notification.Name,
                      _ handler: @escaping @MainActor (PowerState) -> Void) {
