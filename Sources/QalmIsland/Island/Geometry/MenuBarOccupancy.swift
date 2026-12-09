@@ -178,6 +178,10 @@ enum MenuBarPresence {
 
 @MainActor final class LiveMenuBarPresence: MenuBarPresenceReading {
     private let system = LiveIslandSystem()
+    /// How many live presence readers this process has made; the test harness asserts it never moves.
+    private(set) static var created = 0
+
+    init() { Self.created += 1 }
 
     /// Whether the bar is off screen right now: the readout asks about its own item, so an
     /// auto-hidden bar that is showing counts as shown (the item can be crowded then).

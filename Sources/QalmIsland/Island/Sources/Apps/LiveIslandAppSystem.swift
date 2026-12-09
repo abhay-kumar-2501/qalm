@@ -12,7 +12,7 @@ import QalmCore
     /// at most hourly.
     private var browsers: (paths: Set<String>, at: Date)?
     /// How many live systems this process has made; the test harness asserts it never moves.
-    static var created = 0
+    private(set) static var created = 0
 
     init() { Self.created += 1 }
 

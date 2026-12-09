@@ -210,6 +210,7 @@ import QalmCore
     }
 
     func makeFeature() -> IslandFeature {
-        IslandFeature(context: context, dependencies: .init(island: islandDependencies, makeReadout: { _ in nil }))
+        IslandFeature(context: context, dependencies: .init(island: islandDependencies, makeReadout: { _ in nil },
+                                                       readoutHost: { .fake() }))
     }
 }
