@@ -11,6 +11,8 @@ struct Frame {
     var time: Double
     var raw: Double
     var contacts: Int
+    /// The contacts' driver ids, when a test cares which finger is which.
+    var ids: [Int] = []
 }
 
 /// A resting finger at `finger` raw with integer jitter of ±`jitter`, sampled at 125 Hz like the
@@ -31,7 +33,47 @@ func trace(finger: Double = 40, jitter: Int = 2, item: Double = 0, itemAt: Doubl
 
 extension ScaleEngine {
     mutating func feed(_ frames: [Frame]) {
-        for frame in frames { ingest(raw: frame.raw, contacts: frame.contacts, time: frame.time) }
+        for frame in frames { ingest(raw: frame.raw, contacts: frame.contacts, time: frame.time, ids: frame.ids) }
+    }
+}
+
+/// A piecewise-linear value over time: `(time, value)` knots, held before the first and after the last.
+func ramp(_ knots: [(Double, Double)]) -> @Sendable (Double) -> Double {
+    let knots = knots
+    return { t in
+        guard let first = knots.first, let last = knots.last else { return 0 }
+        if t <= first.0 { return first.1 }
+        if t >= last.0 { return last.1 }
+        for (a, b) in zip(knots, knots.dropFirst()) where t <= b.0 {
+            return a.1 + (b.1 - a.1) * (t - a.0) / (b.0 - a.0)
+        }
+        return last.1
+    }
+}
+
+/// A load that arrives or leaves over 0.15 s: `steps` are `(time, grams)` from then on.
+func steps(_ steps: [(Double, Double)]) -> @Sendable (Double) -> Double {
+    var knots: [(Double, Double)] = [(0, 0)]
+    for (time, grams) in steps {
+        knots.append((time, knots.last!.1))
+        knots.append((time + 0.15, grams))
+    }
+    return ramp(knots)
+}
+
+/// A scenario at 125 Hz: the finger's own pressure, a load on the pad that the `sensor` curve turns
+/// into raw units, an optional extra contact's pressure, ±`jitter` integer noise and a 9 Hz tremor.
+func synth(from start: Double = 0, duration: Double, seed: UInt64 = 7, jitter: Int = 2, tremor: Double = 0,
+           finger: @Sendable (Double) -> Double = { _ in 40 }, load: @Sendable (Double) -> Double = { _ in 0 },
+           sensor: @Sendable (Double) -> Double = { $0 }, contacts: @Sendable (Double) -> Int = { _ in 1 },
+           extra: @Sendable (Double) -> Double = { _ in 0 }, ids: @Sendable (Double) -> [Int] = { _ in [] },
+           hz: Double = 125) -> [Frame] {
+    var generator = SplitMix(seed: seed)
+    return (0..<Int(duration * hz)).map { i in
+        let t = start + Double(i) / hz
+        let noise = jitter > 0 ? Double(generator.int(in: -jitter...jitter)) : 0
+        let raw = finger(t) + sensor(load(t)) + extra(t) + tremor * sin(2 * .pi * 9 * t)
+        return Frame(time: t, raw: max(0, raw.rounded() + noise), contacts: contacts(t), ids: ids(t))
     }
 }
 
@@ -135,8 +177,9 @@ struct SplitMix {
         for frame in frames {
             clock.advance(by: max(0, frame.time - last))
             last = frame.time
+            let touches = frame.ids.map { ForceContact(id: $0, x: 0.5, y: 0.5, pressure: frame.raw / Double(max(1, frame.ids.count))) }
             force.emit(ForceFrame(grams: grams ? frame.raw : nil, normalized: min(1, frame.raw / 500),
-                                  contacts: frame.contacts, timestamp: frame.time))
+                                  contacts: frame.contacts, timestamp: frame.time, touches: touches))
         }
     }
 

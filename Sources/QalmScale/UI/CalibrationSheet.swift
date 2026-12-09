@@ -1,19 +1,21 @@
 import QalmCore
 import SwiftUI
 
-/// The in-window calibration sheet: pick a reference, weigh it twice, see the result. Cancel (or
-/// Esc) leaves at any step without changing the saved calibration.
+/// The in-window calibration screens (spec 9.5): 1 pick the coin, 2 four captures on one resting
+/// finger, 3 the result. Every screen has a close button; Esc backs out (and ⌘W closes the panel,
+/// both handled by the panel). Backing out never changes the saved calibration.
 struct CalibrationSheet: View {
     @Bindable var session: ScaleSession
+    let close: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Calibrate").font(.headline)
+        VStack(alignment: .leading, spacing: 10) {
+            header
             if let flow = session.calibration {
                 switch flow.step {
-                case .pick: pick(flow)
-                case .weigh(let steps): weigh(steps)
-                case .result(let outcome): result(outcome)
+                case .setup: setup(flow)
+                case .running(let stage): running(flow, stage)
+                case .result(let outcome): result(flow, outcome)
                 }
             }
         }
@@ -22,59 +24,107 @@ struct CalibrationSheet: View {
         .background(.regularMaterial)
     }
 
-    // MARK: Step 1
+    private var title: String {
+        switch session.calibration?.step {
+        case .running: "Keep one finger on the pad the whole time"
+        case .result: "Calibration"
+        default: "Calibrate the scale"
+        }
+    }
 
-    private func pick(_ flow: CalibrationFlow) -> some View {
+    private var header: some View {
+        HStack(alignment: .top) {
+            Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button(action: close) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Close")
+            .help("Close (⌘W). Esc goes back.")
+        }
+    }
+
+    // MARK: Screen 1
+
+    private func setup(_ flow: CalibrationFlow) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Pick something whose weight you know. Heavier gives a better result.")
+            Text("You need \(flow.perStep * 2) identical \(flow.coin.plural) and a paper cup or a folded sticky note.")
                 .fixedSize(horizontal: false, vertical: true)
-            Picker("Reference", selection: binding(\.reference)) {
-                ForEach(ScaleReference.all) { reference in
-                    Text(reference.grams.map { "\(reference.name) (\(Self.grams($0)))" } ?? reference.name)
-                        .tag(reference)
-                }
+            Picker("Coin", selection: binding(\.coin)) {
+                ForEach(CalibrationCoin.all) { coin in Text(coin.label).tag(coin) }
             }
             .labelsHidden()
-            if flow.reference == .custom {
-                TextField("Grams, at least \(Int(ScaleReference.minimumCustom))", text: binding(\.customText))
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 200)
-                    .onSubmit { session.calibration?.start() }
+            if flow.coin == .custom {
+                HStack {
+                    Text("Each weighs")
+                    TextField("grams", text: binding(\.customText))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 80)
+                        .onSubmit { session.calibration?.start() }
+                    Text("g")
+                }
             }
+            Stepper(value: binding(\.perStep), in: CalibrationFlow.perStepRange) {
+                Text("\(flow.coin.plural.capitalized) per step: \(flow.perStep)")
+            }
+            Text(Self.preview(flow))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             HStack {
                 Button("Cancel") { session.cancelCalibration() }
                 Spacer()
-                Button("Next") { session.calibration?.start() }
+                Button("Start") { session.calibration?.start() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!flow.canStart)
             }
         }
     }
 
-    // MARK: Step 2
+    /// "Step 1: 10 coins = 50 g · Step 2: 20 coins = 100 g"
+    nonisolated static func preview(_ flow: CalibrationFlow) -> String {
+        guard let first = flow.firstMass, let second = flow.secondMass else { return "Enter what one weighs." }
+        let noun = flow.coin.plural
+        return "Step 1: \(flow.perStep) \(noun) = \(grams(first)) · Step 2: \(flow.perStep * 2) \(noun) = \(grams(second))"
+    }
 
-    private func weigh(_ steps: [Double]) -> some View {
+    // MARK: Screen 2
+
+    private func running(_ flow: CalibrationFlow, _ stage: CalibrationFlow.Stage) -> some View {
         let reading = session.reading
-        return VStack(alignment: .leading, spacing: 10) {
-            Text("Placement \(steps.count + 1) of 2").font(.subheadline.weight(.semibold))
-            Text(steps.isEmpty
-                 ? "Rest a finger on the empty trackpad and wait for Ready. Then set the reference down near the middle, next to your finger, until it says Stable."
-                 : "Got it. Lift the reference off, then set it down again near the middle, next to your finger.")
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                let number = reading.grams.map { session.unit.format($0) }
-                Text(number ?? "—")
-                    .font(.title.monospacedDigit())
-                    .opacity(reading.isDimmed ? 0.6 : 1)
-                    .accessibilityLabel("Reference reading")
-                    .accessibilityValue(number ?? "none")
-                Text(ScaleCopy.status(reading.state))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+        let noun = flow.coin.plural
+        let n = flow.perStep
+        let rows: [(text: String, done: String)] = [
+            ("Put the cup near the middle. Rest one fingertip lightly beside it.", "Zero set ✓"),
+            ("Drop \(n) \(noun) into the cup. Don't touch the cup.", "\(n) \(noun) ✓"),
+            ("Drop \(n) more in.", "\(n * 2) \(noun) ✓"),
+            ("Take the \(noun) out. Keep your finger down.", "Back to zero ✓"),
+        ]
+        return VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                checklistRow(index: index, stage: stage, text: row.text, done: row.done, reading: reading)
             }
             Spacer(minLength: 0)
+            if let note = flow.restartNote {
+                Text(note).font(.callout).foregroundStyle(.orange)
+            }
+            HStack(spacing: 8) {
+                Text(Self.liveText(reading, model: session.model))
+                    .font(.body.monospacedDigit())
+                    .accessibilityLabel("Live reading")
+                Spacer()
+                if HoldStillRing.shows(reading.state) { HoldStillRing(progress: reading.progress) }
+            }
+            Text(ScaleCopy.status(reading.state))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Cancel") { session.cancelCalibration() }
                 Spacer()
@@ -82,24 +132,56 @@ struct CalibrationSheet: View {
         }
     }
 
-    // MARK: Result
+    private func checklistRow(index: Int, stage: CalibrationFlow.Stage, text: String, done: String,
+                              reading: ScaleReading) -> some View {
+        let isDone = index < stage.rawValue
+        let isCurrent = index == stage.rawValue
+        let holding = isCurrent && index > 0 && index < 3 && HoldStillRing.shows(reading.state)
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: isDone ? "checkmark.circle.fill" : (isCurrent ? "circle.inset.filled" : "circle"))
+                .foregroundStyle(isDone ? Color.green : (isCurrent ? Color.accentColor : Color.secondary))
+                .frame(width: 16)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(isDone ? done : text)
+                    .font(.callout.weight(isCurrent ? .semibold : .regular))
+                    .foregroundStyle(isDone || isCurrent ? .primary : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if holding { Text("Hold still…").font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
 
-    private func result(_ outcome: ScaleCalibrationMath.Outcome) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    /// "raw 51 · ≈ 50 g", or "raw 51" while the reading is not trusted.
+    nonisolated static func liveText(_ reading: ScaleReading, model: ScaleModel) -> String {
+        guard let raw = reading.raw else { return "raw —" }
+        let grams = Int(model.grams(forRaw: Double(raw)).rounded())
+        return "raw \(raw) · ≈ \(grams) g"
+    }
+
+    // MARK: Screen 3
+
+    private func result(_ flow: CalibrationFlow, _ outcome: ScaleCalibrationMath.Outcome) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             switch outcome {
-            case .accepted(let gain):
-                Label("Saved for this Mac.", systemImage: "checkmark.circle.fill")
+            case .accepted(let points):
+                Label("Calibrated ✓", systemImage: "checkmark.circle.fill")
+                    .font(.headline)
                     .foregroundStyle(.green)
-                Text(String(format: "Readings are now multiplied by %.2f.", gain))
+                ForEach(Array(Self.summary(flow, points).enumerated()), id: \.offset) { _, line in
+                    Text(line).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+                Text("Weighs up to \(Int((session.record?.rangeLimit ?? points.last.map { $0.grams * ScaleModel.rangeFactor } ?? 0).rounded())) g.")
                     .foregroundStyle(.secondary)
-            default:
-                Label(Self.reason(outcome), systemImage: "exclamationmark.triangle.fill")
+            case .failed(let failure):
+                Label(failure.message, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
             HStack {
                 if case .accepted = outcome {
+                    Button("Recalibrate") { session.calibration?.backToSetup() }
                     Spacer()
                     Button("Done") { session.cancelCalibration() }.keyboardShortcut(.defaultAction)
                 } else {
@@ -111,17 +193,20 @@ struct CalibrationSheet: View {
         }
     }
 
-    static func reason(_ outcome: ScaleCalibrationMath.Outcome) -> String {
-        switch outcome {
-        case .accepted: "Saved for this Mac."
-        case .tooSmall: "The reading barely moved. Use a heavier reference and set it near the middle."
-        case .inconsistent: "The two readings didn't match. Rest your wrist, touch lightly and try again."
-        case .outOfRange: "That's too far from the expected weight. Check the reference and try again."
+    /// "10 coins read 50 g ✓", one line per step, and the zero check.
+    nonisolated static func summary(_ flow: CalibrationFlow, _ points: [CalibrationPoint]) -> [String] {
+        let model = ScaleModel(points: points)
+        let noun = flow.coin.plural
+        var lines: [String] = []
+        for (index, point) in points.enumerated() {
+            lines.append("\(flow.perStep * (index + 1)) \(noun) read \(Int(model.grams(forRaw: point.raw).rounded())) g ✓")
         }
+        if let back = flow.backRaw { lines.append("Back to zero ✓ (raw \(Int(back.rounded())))") }
+        return lines
     }
 
-    static func grams(_ value: Double) -> String {
-        value == value.rounded() ? "\(Int(value)) g" : String(format: "%.2f g", value)
+    nonisolated static func grams(_ value: Double) -> String {
+        value == value.rounded() ? "\(Int(value)) g" : String(format: "%.1f g", value)
     }
 
     private func binding<V>(_ path: WritableKeyPath<CalibrationFlow, V>) -> Binding<V> {

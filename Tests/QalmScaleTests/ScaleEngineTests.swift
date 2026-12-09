@@ -8,6 +8,148 @@ import Testing
         return nil
     }
 
+    // MARK: Extra contacts: a coin the pad takes for a touch (the root cause of the failed calibrations)
+
+    /// Coins dropped into a cup: for a moment the pad sees a second contact whose pressure fades,
+    /// then one contact again with the load still on the pad. The old engine dropped the zero on
+    /// the second contact and re-zeroed on the way back, with the coins already on, so the
+    /// capture was 0. The finger's zero must survive and the load must read as the load.
+    @Test func aCoinSeenAsATouchDoesNotResetTheZero() throws {
+        var engine = ScaleEngine()
+        engine.feed(synth(duration: 8, load: steps([(2.5, 50)]),
+                          contacts: { $0 >= 2.8 && $0 < 3.7 ? 2 : 1 },
+                          extra: { t in t >= 2.8 && t < 3.7 ? 30 * (1 - (t - 2.8) / 0.9) : 0 }))
+        let grams = try #require(lockedGrams(engine))
+        #expect(abs(grams - 50) <= 3, "locked \(grams)")
+        #expect(abs((engine.lockedRaw ?? 0) - 50) <= 3)
+        #expect(engine.lockCount == 1)
+    }
+
+    @Test func extraContactsHoldTheNumberAndKeepTheZero() {
+        var engine = ScaleEngine()
+        engine.feed(trace(finger: 40, duration: 2))
+        #expect(engine.state == .ready)
+        engine.feed(trace(finger: 90, from: 2, duration: 1.5).map { Frame(time: $0.time, raw: $0.raw, contacts: 2) })
+        #expect(engine.state == .hold(paperCup: false))
+        #expect(engine.reading.grams == nil)
+        #expect(engine.lockCount == 0)
+        engine.feed(trace(finger: 40, from: 3.5, duration: 1.5))
+        #expect(engine.state == .ready)                          // the same zero: no Zeroing in between
+        #expect(engine.reading.grams == 0)
+        #expect(abs(engine.netRaw ?? 99) < 2.5)
+    }
+
+    @Test func overThreeSecondsOfExtraContactAsksForAPaperCup() throws {
+        var engine = ScaleEngine()
+        engine.feed(synth(duration: 2.5, finger: { _ in 40 }))
+        engine.feed(synth(from: 2.5, duration: 2.5, load: steps([(2.5, 50)]), contacts: { _ in 2 }, extra: { _ in 10 }))
+        #expect(engine.state == .hold(paperCup: false))     // 2.5 s of it
+        engine.feed(synth(from: 5, duration: 1.5, load: { _ in 50 }, contacts: { _ in 2 }, extra: { _ in 10 }))
+        #expect(engine.state == .hold(paperCup: true))
+        #expect(engine.reading.grams == nil)
+        engine.feed(synth(from: 6.5, duration: 4, load: { _ in 50 }))
+        let grams = try #require(lockedGrams(engine))
+        #expect(abs(grams - 50) <= 3)
+    }
+
+    @Test func aHoldWithoutAZeroZeroesAfreshWhenItEnds() {
+        var engine = ScaleEngine()
+        engine.feed(synth(duration: 0.2, contacts: { _ in 2 }))
+        #expect(engine.state == .hold(paperCup: false))
+        engine.feed(synth(from: 0.2, duration: 2))
+        #expect(engine.state == .ready)
+    }
+
+    @Test func theAnchorLiftingReZeroesButAnExtraContactComingAndGoingDoesNot() {
+        var engine = ScaleEngine()
+        engine.feed(synth(duration: 2, ids: { _ in [1] }))
+        #expect(engine.state == .ready)
+        // A coin (id 2) lands and goes; the finger (id 1) stays.
+        engine.feed(synth(from: 2, duration: 1, contacts: { _ in 2 }, ids: { _ in [1, 2] }))
+        engine.feed(synth(from: 3, duration: 1, ids: { _ in [1] }))
+        #expect(engine.anchorLostCount == 0)
+        #expect(engine.state == .ready)
+        // The finger lifts while the coin (id 2) stays down: the zero is gone.
+        engine.feed(synth(from: 4, duration: 0.5, contacts: { _ in 2 }, ids: { _ in [1, 2] }))
+        engine.feed(synth(from: 4.5, duration: 0.2, finger: { _ in 20 }, ids: { _ in [2] }))
+        #expect(engine.anchorLostCount == 1)
+        #expect(engine.state == .zeroing(tooHard: false))
+        engine.feed(synth(from: 4.7, duration: 1.5, finger: { _ in 20 }, ids: { _ in [2] }))
+        #expect(engine.state == .ready)
+    }
+
+    /// A gentle 0.6 s placement is a step (≥ 3 within 0.25 s) and is detected, also when the load
+    /// came while an extra contact held the number.
+    @Test func aGentlePlacementIsDetected() throws {
+        var engine = ScaleEngine()
+        engine.feed(synth(duration: 7, load: ramp([(2, 0), (2.6, 50)])))
+        let grams = try #require(lockedGrams(engine))
+        #expect(abs(grams - 50) <= 3)
+    }
+
+    @Test func aPlacementThatStartsDuringAHoldGoesStraightToSettling() throws {
+        var engine = ScaleEngine()
+        engine.feed(synth(duration: 2))
+        engine.feed(synth(from: 2, duration: 0.8, load: ramp([(2, 0), (2.6, 50)]), contacts: { _ in 2 }, extra: { _ in 12 }))
+        #expect(engine.state == .hold(paperCup: false))
+        var sawSettling = false
+        for frame in synth(from: 2.8, duration: 5, load: { _ in 50 }) {
+            engine.ingest(raw: frame.raw, contacts: 1, time: frame.time)
+            if engine.state == .settling { sawSettling = true }
+        }
+        #expect(sawSettling)
+        let grams = try #require(lockedGrams(engine))
+        #expect(abs(grams - 50) <= 3)
+    }
+
+    // MARK: Locking under real finger noise
+
+    /// A finger drifting 5 g/s may lock (the band grows with the load) or not, but 15 g/s never gets
+    /// steady: it must say so after 6 s instead of waiting silently, and show no number.
+    @Test func aDriftingFingerAt5GramsASecondLocksOrSaysTooShaky() {
+        var engine = ScaleEngine()
+        engine.feed(synth(duration: 12, finger: { t in 40 + 5 * max(0, t - 3) }, load: steps([(2.5, 50)])))
+        switch engine.state {
+        case .locked, .tooShaky: break
+        default: Issue.record("neither locked nor too shaky: \(engine.state)")
+        }
+    }
+
+    @Test func aFingerDrifting15GramsASecondEndsInTooShakyNeverAHang() {
+        var engine = ScaleEngine()
+        var states: [(Double, ScaleState)] = []
+        for frame in synth(duration: 14, finger: { t in 40 + 15 * max(0, t - 3) }, load: steps([(2.5, 50)])) {
+            engine.ingest(raw: frame.raw, contacts: 1, time: frame.time)
+            states.append((frame.time, engine.state))
+        }
+        let settledFor6 = states.first { $0.0 >= 2.6 + ScaleEngine.settleTimeout + 0.3 }
+        #expect(settledFor6?.1 != .settling, "still settling at \(String(describing: settledFor6))")
+        #expect(engine.state == .tooShaky)
+        #expect(engine.reading.grams == nil)
+        #expect(ScaleCopy.status(.tooShaky).hasPrefix("Too shaky"))
+    }
+
+    @Test(arguments: [1, 2, 3, 4] as [UInt64])
+    func heavyJitterEitherLocksOrSaysTooShakyWithinSevenSeconds(seed: UInt64) {
+        var engine = ScaleEngine()
+        engine.feed(synth(duration: 2.5 + 7, seed: seed, jitter: 5, tremor: 3, load: steps([(2.5, 50)])))
+        if case .locked = engine.state { return }
+        #expect(engine.state == .tooShaky, "\(engine.state)")
+    }
+
+    @Test func theRingFillsWhileTheValueStaysSteady() {
+        var engine = ScaleEngine()
+        engine.feed(synth(duration: 2, jitter: 0))
+        var progress: [Double] = []
+        for frame in synth(from: 2, duration: 2, jitter: 0, load: steps([(2.1, 50)])) {
+            engine.ingest(raw: frame.raw, contacts: 1, time: frame.time)
+            if engine.state == .settling { progress.append(engine.steadyProgress) }
+        }
+        #expect(progress.contains { $0 > 0.9 })
+        #expect(progress.first ?? 1 < 0.3)
+        #expect(engine.reading.progress == 1)
+    }
+
     @Test func aFingerPlusAnItemLocksNearTheItemsWeight() throws {
         var engine = ScaleEngine()
         engine.feed(trace(finger: 40, item: 50, itemAt: 2, duration: 5))
@@ -132,10 +274,10 @@ import Testing
         #expect(engine.state == .lifted(last: locked))
     }
 
-    @Test func tooHeavyHidesTheNumberUntilItComesOff() {
+    @Test func outOfRangeHidesTheNumberUntilItComesOff() {
         var engine = ScaleEngine()
         engine.feed(trace(finger: 40, item: 600, itemAt: 2, duration: 3))
-        #expect(engine.state == .tooHeavy)
+        #expect(engine.state == .over(limit: 300))
         #expect(engine.reading.grams == nil)
         engine.feed(trace(finger: 40, item: 100, itemAt: 0, from: 3, duration: 2))
         if case .locked(let grams) = engine.state {
@@ -180,6 +322,17 @@ import Testing
         #expect(abs(more - 80) <= 4)
         engine.feed(trace(finger: 40, from: 9, duration: 1.5))                       // all of it off
         #expect(engine.state == .ready)
+    }
+
+    @Test func uncalibratedReadingsStopAt300Grams() {
+        var engine = ScaleEngine()
+        engine.feed(trace(finger: 40, item: 350, itemAt: 2, duration: 4))     // raw 390: under maxRaw, over the cap
+        #expect(engine.state == .over(limit: 300))
+        #expect(engine.reading.grams == nil)
+        engine.feed(trace(finger: 40, item: 250, itemAt: 0, from: 4, duration: 3))
+        if case .locked(let grams) = engine.state { #expect(abs(grams - 250) <= 8) } else {
+            Issue.record("expected a lock, got \(engine.state)")
+        }
     }
 
     @Test func tareZeroesWithAContainerOnThePad() throws {
@@ -232,36 +385,22 @@ import Testing
         frames.map { Frame(time: $0.time, raw: $0.raw, contacts: 2) }
     }
 
-    @Test func aThumbLandingWhileReadyShowsNoNumberUntilOneFingerZeroesAgain() {
-        var engine = ScaleEngine()
-        engine.feed(trace(finger: 40, duration: 2))
-        #expect(engine.state == .ready)
-        engine.feed(twoContacts(trace(finger: 90, from: 2, duration: 1.5)))
-        #expect(engine.state == .tooManyContacts)
-        #expect(engine.reading.grams == nil)
-        #expect(engine.lockCount == 0)
-        engine.feed(trace(finger: 40, from: 3.5, duration: 0.2))
-        #expect(engine.state == .zeroing(tooHard: false))
-        engine.feed(trace(finger: 40, from: 3.7, duration: 1.5))
-        #expect(engine.state == .ready)
-        #expect(engine.reading.grams == 0)
-    }
-
     @Test func aSecondContactDuringZeroingBlocksTheZero() {
         var engine = ScaleEngine()
         engine.feed(trace(finger: 40, duration: 0.2))
         engine.feed(twoContacts(trace(finger: 60, from: 0.2, duration: 2)))
-        #expect(engine.state == .tooManyContacts)
+        #expect(engine.state == .hold(paperCup: false))
         #expect(engine.net == nil)
         #expect(engine.reading.grams == nil)
     }
 
-    @Test func aSecondContactAfterALockKeepsNothing() throws {
+    @Test func aSecondContactAfterALockHidesTheNumberAndALiftKeepsNothing() throws {
         var engine = ScaleEngine()
         engine.feed(trace(finger: 40, item: 50, itemAt: 2, duration: 5))
         _ = try #require(lockedGrams(engine))
         engine.feed(twoContacts(trace(finger: 130, from: 5, duration: 0.5)))
-        #expect(engine.state == .tooManyContacts)
+        #expect(engine.state == .hold(paperCup: false))
+        #expect(engine.reading.grams == nil)
         engine.ingest(raw: 0, contacts: 0, time: 5.5)
         #expect(engine.state == .idle)
         #expect(engine.reading.grams == nil)
