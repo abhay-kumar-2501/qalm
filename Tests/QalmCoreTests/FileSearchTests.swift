@@ -32,15 +32,15 @@ import Testing
     }
 
     @Test func theNewestWinsEvenWhenBatchesArriveOutOfDateOrder() {
-        // Three batches of 100, each older than the one before it, but the newest hit is the very
-        // last of the second batch (index 199), and there are only 5 wanted.
+        // 300 results, each older than the one before it, but the newest is the very last of the
+        // candidate window (5 wanted x candidateFactor 10 = the first 50, so index 49).
         let base = Date(timeIntervalSince1970: 1_000_000)
-        func date(_ index: Int) -> Date { index == 199 ? base.addingTimeInterval(9_999) : base.addingTimeInterval(Double(-index)) }
+        func date(_ index: Int) -> Date { index == 49 ? base.addingTimeInterval(9_999) : base.addingTimeInterval(Double(-index)) }
         let hits = FileSearch.hits(resultCount: 300, limit: 5) { index in
             FileHit(url: URL(fileURLWithPath: "/tmp/\(index)"), displayName: "\(index)", contentType: nil, modified: date(index))
         }
         #expect(hits.count == 5)
-        #expect(hits.first?.displayName == "199")
+        #expect(hits.first?.displayName == "49")
         #expect(hits.map(\.modified) == hits.map(\.modified).sorted { ($0 ?? .distantPast) > ($1 ?? .distantPast) })
     }
 
