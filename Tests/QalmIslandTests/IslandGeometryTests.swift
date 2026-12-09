@@ -13,12 +13,12 @@ func notchedScreen(width: CGFloat, height: CGFloat, notchMinX: CGFloat, notchWid
     let right = CGRect(x: notchMinX + notchWidth, y: height - safeTop, width: width - notchMinX - notchWidth, height: safeTop)
     let notch = ScreenGeometry.notch(frame: frame, safeAreaTop: safeTop, leftArea: left, rightArea: right)
     return IslandScreen(id: 1, frame: frame, visibleFrame: CGRect(x: frame.minX, y: frame.minY, width: width, height: height - band),
-                        notch: notch, isBuiltIn: true, isMain: true)
+                        notch: notch, isBuiltIn: true, isMain: true, scale: 2)
 }
 
 func plainScreen(_ frame: CGRect, band: CGFloat = 25, id: UInt32 = 2, isMain: Bool = false) -> IslandScreen {
     IslandScreen(id: id, frame: frame, visibleFrame: CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height - band),
-                 notch: nil, isBuiltIn: false, isMain: isMain)
+                 notch: nil, isBuiltIn: false, isMain: isMain, scale: 2)
 }
 
 /// This Mac: 1470 × 956, notch x 646 to 825 (179 × 32), menu bar band 33.

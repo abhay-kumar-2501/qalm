@@ -70,8 +70,12 @@ let morphScreens: [IslandScreen] = hugScreens + [
         #expect(metrics.rect.maxY == screen.frame.maxY)                                   // the top of the screen
         // Width = frame − left − right, center = left end + width / 2 (within one pixel), never midX.
         let width = screen.frame.width - 640.3 - (1512 - 830.6)
-        #expect(abs(metrics.rect.width - width) <= 1 / scale)
-        #expect(abs(metrics.centerX - (640.3 + width / 2)) <= 1 / scale)
+        // Snapped inward: inside the reported cutout, by less than a pixel at each end.
+        #expect(metrics.rect.minX >= 640.3 && metrics.rect.minX - 640.3 < 1 / scale)
+        #expect(metrics.rect.maxX <= 830.6 && 830.6 - metrics.rect.maxX < 1 / scale)
+        #expect(metrics.rect.height <= 32.2 && 32.2 - metrics.rect.height < 1 / scale)
+        #expect(abs(metrics.rect.width - width) < 1 / scale)
+        #expect(abs(metrics.centerX - (640.3 + width / 2)) < 1 / scale)
         #expect(abs(metrics.centerX - screen.frame.midX) > 10)
         #expect(Self.onGrid(metrics.bottomRadius, scale))
         let geometry = IslandGeometry(screen: screen)
@@ -96,7 +100,7 @@ let morphScreens: [IslandScreen] = hugScreens + [
         let geometry = IslandGeometry(screen: screen)
         #expect(geometry.notch == nil && geometry.usesPill && geometry.centerX == screen.frame.midX)
         // The pill keeps its place under the bar, centered.
-        #expect(abs((geometry.pill?.midX ?? 0) - geometry.centerX) <= 0.5)
+        #expect(abs((geometry.pill?.midX ?? 0) - geometry.centerX) < 1e-6)
     }
 
     /// Two displays, two scales, two notch positions: each Island follows its own cutout.
@@ -116,7 +120,7 @@ let morphScreens: [IslandScreen] = hugScreens + [
             let geometry = surface.display.geometry
             #expect(geometry.notch == screen.metrics.rect && geometry.scale == screen.scale)
             let rect = geometry.rect(for: surface.display.mode)
-            #expect(abs((geometry.centerX - rect.minX) - (rect.maxX - geometry.centerX)) <= 0.5, "\(screen.id)")
+            #expect(abs((geometry.centerX - rect.minX) - (rect.maxX - geometry.centerX)) < 1e-6, "\(screen.id)")
             #expect(NotchMetricsTests.onGrid(rect.minX, screen.scale) && NotchMetricsTests.onGrid(rect.maxX, screen.scale))
         }
         controller.stop()
@@ -124,7 +128,7 @@ let morphScreens: [IslandScreen] = hugScreens + [
 }
 
 /// B1: the closed shape is the cutout itself (full width, the hardware's corners), and the bottom
-/// corners along the bezel are concentric with it.
+/// corners along the bezel follow its radius.
 @MainActor @Suite struct NotchHugTests {
     @Test(arguments: hugScreens)
     func theClosedShapeIsExactlyTheCutout(screen: IslandScreen) throws {
@@ -146,7 +150,7 @@ let morphScreens: [IslandScreen] = hugScreens + [
     }
 
     @Test(arguments: hugScreens)
-    func bezelCornersAreConcentricWithTheCutout(screen: IslandScreen) throws {
+    func bezelCornersFollowTheCutoutsRadius(screen: IslandScreen) throws {
         let geometry = IslandGeometry(screen: screen)
         let notch = try #require(geometry.notch)
         let flat = geometry.shape(for: .wings(wing: 70, strip: 0))
@@ -213,8 +217,8 @@ let morphScreens: [IslandScreen] = hugScreens + [
                     let (spec, rect) = Self.frame(geometry, from: a, to: b, at: t)
                     let label = "\(a) → \(b) at \(t)"
                     // The frame: centered on the cutout's center, top on the top of the screen.
-                    #expect(abs((geometry.centerX - rect.minX) - (rect.maxX - geometry.centerX)) <= 0.5, "\(label)")
-                    #expect(abs(rect.maxY - screen.frame.maxY) < 0.001, "\(label)")
+                    #expect(abs((geometry.centerX - rect.minX) - (rect.maxX - geometry.centerX)) < 1e-6, "\(label)")
+                    #expect(abs(rect.maxY - screen.frame.maxY) < 1e-6, "\(label)")
                     // The outline: each row's extent is mirrored about the center.
                     let path = flattened(IslandShape(spec: spec).path(in: CGRect(origin: .zero, size: spec.size)))
                     let mid = spec.size.width / 2
@@ -222,11 +226,12 @@ let morphScreens: [IslandScreen] = hugScreens + [
                     // outline can be misjudged by `contains`.
                     for y in stride(from: CGFloat(0.4137), to: spec.size.height, by: 2) {
                         guard let (left, right) = Self.extent(path, y: y, width: spec.size.width) else { continue }
-                        #expect(abs((mid - left) - (right - mid)) <= 0.5, "\(label) row \(y): \(left)…\(right)")
+                        // Each edge is found to 1/64 pt: mirrored to within that resolution.
+                        #expect(abs((mid - left) - (right - mid)) <= 1.0 / 32, "\(label) row \(y): \(left)…\(right)")
                     }
                     // The content's mask: its hole is exactly the cutout, in every frame.
                     let hole = IslandNotchCutout.hole(in: spec.size, notch: notch.size)
-                    #expect(abs(rect.minX + hole.minX - notch.minX) < 0.001 && hole.size == notch.size, "\(label)")
+                    #expect(abs(rect.minX + hole.minX - notch.minX) < 1e-6 && hole.size == notch.size, "\(label)")
                     let mask = IslandNotchCutout(notch: notch.size).path(in: CGRect(origin: .zero, size: spec.size))
                     for p in Self.samples(in: hole.intersection(CGRect(origin: .zero, size: spec.size))) { #expect(!mask.contains(p, eoFill: true), "\(label): \(p) drawable") }
                     checked += 1
@@ -247,7 +252,7 @@ let morphScreens: [IslandScreen] = hugScreens + [
         for case .wings(let wings) in forms {
             let end = geometry.shape(for: .wings(wings)).size
             let regions = IslandWingsContent.regions(wings: wings, notch: notch.size)
-            #expect(abs((end.width / 2 - regions.left.midX) - (regions.right.midX - end.width / 2)) <= 0.5)
+            #expect(abs((end.width / 2 - regions.left.midX) - (regions.right.midX - end.width / 2)) < 1e-6)
             #expect(regions.left.width == regions.right.width)
             for other in forms where other != .wings(wings) {
                 for t in Self.progress {
@@ -258,7 +263,7 @@ let morphScreens: [IslandScreen] = hugScreens + [
                         for region in [regions.left, regions.right] where region.width > 0 {
                             let placed = region.offsetBy(dx: shift, dy: 0)
                             let overlap = placed.intersection(hole)
-                            #expect(overlap.isNull || overlap.width < 0.001, "\(from) → \(to) at \(p): \(placed) vs \(hole)")
+                            #expect(overlap.isNull || overlap.width < 1e-6, "\(from) → \(to) at \(p): \(placed) vs \(hole)")
                         }
                     }
                 }

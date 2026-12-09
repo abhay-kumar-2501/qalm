@@ -10,7 +10,7 @@ import QalmCore
 /// A display without a notch gets a virtual one: zero width, centered on the screen, menu-bar
 /// tall. It only gives the centerline; the pill keeps its own place under the menu bar.
 struct NotchMetrics: Sendable, Equatable {
-    /// The cutout (global AppKit coordinates), pixel-aligned.
+    /// The cutout (global AppKit coordinates), its edges on the pixel grid, snapped inward.
     var rect: CGRect
     /// Points to pixels (`NSScreen.backingScaleFactor`).
     var scale: CGFloat
@@ -26,15 +26,16 @@ struct NotchMetrics: Sendable, Equatable {
     init(notch: NotchInfo?, frame: CGRect, bandHeight: CGFloat, scale: CGFloat) {
         let scale = scale > 0 ? scale : 1
         self.scale = scale
-        func align(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
+        func align(_ value: CGFloat, _ rule: FloatingPointRoundingRule) -> CGFloat { (value * scale).rounded(rule) / scale }
         if let notch {
-            let minX = align(notch.rect.minX), maxX = align(notch.rect.maxX)
-            let height = align(notch.rect.height)
+            // Snapped inward: the black shape never pokes past the cutout by a pixel.
+            let minX = align(notch.rect.minX, .up), maxX = align(notch.rect.maxX, .down)
+            let height = align(notch.rect.height, .down)
             rect = CGRect(x: minX, y: frame.maxY - height, width: max(0, maxX - minX), height: height)
             isVirtual = false
         } else {
-            let height = align(bandHeight)
-            rect = CGRect(x: align(frame.midX), y: frame.maxY - height, width: 0, height: height)
+            let height = align(bandHeight, .toNearestOrAwayFromZero)
+            rect = CGRect(x: frame.midX, y: frame.maxY - height, width: 0, height: height)
             isVirtual = true
         }
         bottomRadius = Self.bottomRadius(height: rect.height, scale: scale)

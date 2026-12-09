@@ -49,7 +49,7 @@ import Testing
         }
         #expect(after.side == 60 - IslandConstants.occupancyMargin && after.side < before.side)
         let rect = geometry.rect(for: surface.display.mode)
-        #expect(abs((notch.minX - rect.minX) - (rect.maxX - notch.maxX)) <= 0.5)   // both sides equally
+        #expect(abs((notch.minX - rect.minX) - (rect.maxX - notch.maxX)) < 1e-6)   // both sides equally
         #expect(rect.maxX <= notch.maxX + 60 - IslandConstants.occupancyMargin)
         // It keeps reading while the bar is out.
         h.scheduler.advance(by: interval * 3)

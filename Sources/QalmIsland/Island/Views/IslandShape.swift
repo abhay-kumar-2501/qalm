@@ -142,8 +142,15 @@ struct IslandNotchCutout: Shape {
 }
 
 extension View {
-    /// Masks the content out of the hardware cutout (`IslandNotchCutout`).
-    func islandNotchClip(_ notch: CGSize?) -> some View {
-        mask { IslandNotchCutout(notch: notch ?? .zero).fill(style: FillStyle(eoFill: true)) }
+    /// Masks the content out of the hardware cutout (`IslandNotchCutout`). No mask (and no
+    /// offscreen pass) on a display without one: the choice is fixed per display, so content
+    /// identity never flips. The closed mode keeps it: content leaving during the shrink to the
+    /// notch must stay out of the cutout.
+    @ViewBuilder func islandNotchClip(_ notch: CGSize?) -> some View {
+        if let notch, notch.width > 0, notch.height > 0 {
+            mask { IslandNotchCutout(notch: notch).fill(style: FillStyle(eoFill: true)) }
+        } else {
+            self
+        }
     }
 }

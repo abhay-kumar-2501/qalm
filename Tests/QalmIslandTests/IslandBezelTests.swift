@@ -28,7 +28,7 @@ import Testing
         #expect(rect.contains(notch))
         let shape = geometry.shape(for: mode)
         #expect(shape.topRadius == 0 && shape.rightTopRadius == 0)              // square top corners
-        // Concentric with the cutout's own corners: its radius plus how far the bar runs below it.
+        // The cutout's own radius plus how far the bar runs below it.
         #expect(shape.bottomRadius == geometry.notchRadius + rect.height - notch.height)
         #expect(geometry.panelFrame(for: mode) == rect)                         // no shadow room
     }

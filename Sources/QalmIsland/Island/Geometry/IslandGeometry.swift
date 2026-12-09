@@ -15,7 +15,7 @@ struct IslandScreen: Sendable, Equatable {
     /// The display with the key window (`NSScreen.main`).
     var isMain: Bool
     /// Points to pixels (`NSScreen.backingScaleFactor`).
-    var scale: CGFloat = 2
+    var scale: CGFloat
 
     /// The hardware notch as the Island draws it (a virtual one without a notch).
     var metrics: NotchMetrics {
@@ -118,20 +118,12 @@ struct IslandGeometry: Sendable, Equatable {
     /// The hardware cutout, pixel-aligned (`NotchMetrics`), or nil (the pill).
     let notch: CGRect?
     /// The cutout's bottom radius: closed, wings, strip and bar keep their bottom corners
-    /// concentric with it (`bottomRadius(depth:)`).
+    /// in step with it (`bottomRadius(depth:)`).
     let notchRadius: CGFloat
     /// Points to pixels: every shape edge lands on the display's pixel grid.
     let scale: CGFloat
     /// The centerline every shape is mirrored about: the cutout's center (the screen's without one).
     let centerX: CGFloat
-
-    init(frame: CGRect, visibleFrame: CGRect, notch: CGRect?, scale: CGFloat = 2) {
-        let metrics = NotchMetrics(notch: notch.map { NotchInfo(rect: $0, leftArea: .zero, rightArea: .zero, menuBarHeight: $0.height) },
-                                   frame: frame, bandHeight: Self.bandHeight(frame: frame, visibleFrame: visibleFrame,
-                                                                             notchHeight: notch?.height),
-                                   scale: scale)
-        self.init(frame: frame, visibleFrame: visibleFrame, metrics: metrics)
-    }
 
     init(screen: IslandScreen) {
         self.init(frame: screen.frame, visibleFrame: screen.visibleFrame, metrics: screen.metrics)
@@ -162,7 +154,7 @@ struct IslandGeometry: Sendable, Equatable {
     func aligned(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
 
     /// The bottom radius of a shape along the bezel whose bottom edge runs `depth` points below the
-    /// cutout's: concentric with the cutout's own corners (the cutout's radius plus the depth), so
+    /// cutout's: the cutout's own radius plus that depth (the corner widens as the shape deepens), so
     /// the closed shape and flat wings have exactly the hardware's corner. At most the card's.
     func bottomRadius(depth: CGFloat) -> CGFloat {
         min(aligned(notchRadius + max(0, depth)), IslandConstants.openBottomRadius)
@@ -229,7 +221,7 @@ struct IslandGeometry: Sendable, Equatable {
             let radius = mode.isExpanded ? IslandConstants.openBottomRadius : IslandConstants.pillHeight / 2
             return IslandShapeSpec(size: size, topRadius: radius, bottomRadius: radius, concaveTop: false)
         }
-        // Along the bezel every bottom corner is concentric with the cutout's (`bottomRadius(depth:)`).
+        // Along the bezel every bottom corner follows the cutout's radius (`bottomRadius(depth:)`).
         let depth = size.height - (notch?.height ?? 0)
         switch mode {
         case .closed:
