@@ -53,9 +53,9 @@ import Testing
         let controller = h.makeController()
         controller.start()
         surface.events.entered()
-        h.scheduler.advance(by: 0.25)
+        h.scheduler.advance(by: IslandConstants.hoverDwell)
         let bar = try #require(surface.last)
-        #expect(bar.mode.isBezel)                               // hover: the bar, never the card
+        #expect(bar.mode.isBezel)                               // hover (menus unread too): the bar, never the card
         surface.events.openDetails()
         let state = try #require(surface.last)
         #expect(state.mode.isExpanded)
@@ -88,7 +88,7 @@ import Testing
             Issue.record("expected wings, got \(surface.display.mode)")
             return
         }
-        #expect(wings.strip == IslandConstants.barStrip)         // the level bar under the notch
+        #expect(wings.strip == 0)   // the level bar is under the value in the right wing: no strip
         let rect = surface.display.geometry.rect(for: surface.display.mode)
         #expect(notch.minX - rect.minX == rect.maxX - notch.maxX)   // equal wings while both sides have room
         #expect(wings.left >= IslandConstants.minimumWing)
@@ -558,7 +558,10 @@ import Testing
         #expect(surface.last?.visible == true)                   // keep awake is not live, but shows here
         surface.events.entered()
         h.scheduler.advance(by: IslandConstants.hoverDwell)
-        #expect(surface.last?.mode.isExpanded == true)           // hover works
+        #expect(surface.display.hovered)                         // hover works: the affordance
+        #expect(surface.last?.mode.isExpanded == false)          // never the card on hover
+        surface.events.clicked()
+        #expect(surface.last?.mode.isExpanded == true)           // the bar cannot show: a click opens the card
         controller.stop()
     }
 

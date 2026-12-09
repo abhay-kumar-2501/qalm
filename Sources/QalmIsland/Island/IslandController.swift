@@ -111,6 +111,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// no menu bar or status items, and that absence is not "no room".
     private var spans: [UInt32: (left: CGFloat?, right: CGFloat?)] = [:]
     private var menuEdge: IslandMenuEdge?
+    /// A menu is being tracked in some app (HIToolbox notifications): hover opens nothing. Cleared
+    /// on the end notification, an app activation, or `menuTrackingTimeout` without an end (a
+    /// missed end notification must not keep hover off).
+    private var menuTracking = false
+    private var menuTrackingReset: ObservationToken?
     private var menuReadGeneration = 0
     private var notifiedUrgent: Set<String> = []
     /// Widest value seen per activity while it shows, so a readout never narrows (no jitter).
@@ -241,6 +246,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
         deadline = nil
         autoBezelToken = nil
         autoBezelRunStart = nil
+        menuTracking = false
+        menuTrackingReset = nil
         bezelSignatures.removeAll()
         lastBezelByKind.removeAll()
         sources.onFocusChange = nil
@@ -275,7 +282,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let listeners = (activityToken == nil ? 0 : 1) + (catalogToken == nil ? 0 : 1) + sensors
             + deps.system.observerCount + (powerToken == nil ? 0 : 1)
         let oneShots = (deadlineToken == nil ? 0 : 1) + (autoBezelToken == nil ? 0 : 1) + (occupancyRecheck == nil ? 0 : 1)
-            + (statusItemsRemeasure == nil ? 0 : 1) + sources.pendingOneShots
+            + (statusItemsRemeasure == nil ? 0 : 1) + (menuTrackingReset == nil ? 0 : 1) + sources.pendingOneShots
             + displays.values.reduce(0) { $0 + $1.pointer.pendingOneShots }
         return IslandDiagnostics(windowsOnScreen: displays.values.reduce(0) { $0 + $1.surface.windowsOnScreen },
                                  listenersInstalled: listeners, sensorSubscriptions: sensors, oneShotsPending: oneShots)
@@ -504,8 +511,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// (back to the wings) instead of pinning it; otherwise the pointer handles it.
     private func clicked(_ id: UInt32) {
         guard let entry = displays[id] else { return }
-        if isAutoBezelActive, entry.model.mode.isBezel, !entry.pointer.isOpen {
+        // Unpinned: the event's bar, or one the hover dwell opened while it showed. Closing it
+        // with the pointer still inside keeps hover from reopening it until the pointer leaves.
+        if isAutoBezelActive, entry.model.mode.isBezel, !entry.pointer.isPinned {
             endAutoBezel()
+            entry.pointer.escape()
             render()
             return
         }
@@ -609,6 +619,12 @@ public struct IslandDiagnostics: Sendable, Equatable {
         // an auto-hidden bar, no notch) a click opens the card as before and events keep the wings.
         let bezelAllowed = geometry.notch != nil && !barHidden(id)
         entry.pointer.clickOpensCard = !bezelAllowed
+        // Hover opens the bar only where it has real room: the status items measured (unread menus,
+        // no Accessibility, take the bar's default width rule), the bar above its floor, no menu open.
+        entry.pointer.hoverMayOpen = bezelAllowed && !menuTracking && geometry.notch.map { notch in
+            measuredSpans(id, geometry: geometry).right != nil
+                && bezelPlan(id, geometry: geometry, notch: notch).side > IslandPlanner.liveWingMinimum
+        } == true
         let autoBezel = isAutoBezelActive && content.wingContent != nil && !content.collapsedFaceIsIdle
             && (geometry.notch.map { bezelPlan(id, geometry: geometry, notch: $0).side >= IslandConstants.bezelAutoMinimumSide } ?? false)
         let mode: IslandMode
@@ -880,7 +896,17 @@ public struct IslandDiagnostics: Sendable, Equatable {
             occupancyRecheck = nil
             rebuildDisplays()
             refreshOccupancy(readMenu: false)
+        case .menuTracking(let tracking):
+            menuTracking = tracking
+            menuTrackingReset = tracking ? deps.scheduler.schedule(after: IslandConstants.menuTrackingTimeout) { [weak self] in
+                guard let self, self.isRunning else { return }
+                self.menuTrackingReset = nil
+                self.menuTracking = false
+                self.render()
+            } : nil
         case .appActivated:
+            menuTracking = false
+            menuTrackingReset = nil
             displays.values.forEach { $0.pointer.appActivated() }
             // The main display may have changed: `.main`, and the pill `.notch` falls back to
             // while no notched display is active, follow it (B20). Unchanged displays stay.

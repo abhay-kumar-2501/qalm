@@ -97,6 +97,12 @@ struct IslandFace: Sendable, Equatable {
     /// The value is a device's name (the output device): a wing shows it without its owner, or
     /// only the symbol when even that is too long (V6).
     var valueIsName = false
+    /// A volume readout's output device when it is not the built-in one (the activity's "Output"
+    /// row).
+    var levelDevice: String?
+    /// The device's short name as the left wing draws it after the glyph ("AirPods Pro"), when it
+    /// fits a live wing (`compactForWings`); the right wing keeps the level and its bar.
+    var wingDevice: String?
 
     init(symbol: String, tone: IslandTone, value: Value, level: Double? = nil, progress: Double? = nil,
          title: String, subtitle: String? = nil) {
@@ -153,6 +159,7 @@ struct IslandFace: Sendable, Equatable {
             // The exact value travels in the subtitle ("62%", "412 nits", "Muted").
             value = .text(subtitle ?? Self.percent(level))
             self.subtitle = activity.rows.first?.value
+            levelDevice = activity.rows.first { $0.label == Self.outputRowLabel }?.value
         case .text(let text):
             level = nil
             value = .text(text)
@@ -177,11 +184,15 @@ struct IslandFace: Sendable, Equatable {
     /// "62%": no space, as macOS writes a level.
     static func percent(_ fraction: Double) -> String { "\(Int((fraction * 100).rounded()))%" }
 
+    /// The row label a volume readout gives a device that is not the built-in output.
+    static let outputRowLabel = "Output"
+
     /// This face as a wing shows it: a text value cut to a few characters, in sentence case. A
     /// device name drops its owner ("Abhay's AirPods Pro" reads "AirPods"), and when even its
     /// first word would be cut the wing shows the symbol alone (V6).
-    func compactForWings() -> IslandFace {
+    @MainActor func compactForWings() -> IslandFace {
         guard case .text(let text) = value else { return self }
+        if level != nil { return levelForWings(text) }
         var short = IslandText.wingText(valueIsName ? IslandText.withoutOwner(text) : text)
         if valueIsName, short.hasSuffix("…") { short = "" }
         guard short != text else { return self }
@@ -189,6 +200,23 @@ struct IslandFace: Sendable, Equatable {
         face.fullValue = text
         face.value = short.isEmpty ? .none : .text(short)
         return face
+    }
+
+    /// A level as its wings show it: the value never cut ("≈ 312 nits", "62%", "Muted"); a device
+    /// that is not the built-in output named after the glyph in the left wing, without its owner
+    /// ("AirPods Pro"), or by its first word, when that fits a live wing; otherwise the glyph
+    /// alone (the full name is in the card).
+    @MainActor private func levelForWings(_ text: String) -> IslandFace {
+        guard let device = levelDevice.map(IslandText.withoutOwner), !device.isEmpty else { return self }
+        let budget = IslandPlanner.liveWingRange.upperBound - 2 * IslandConstants.wingPadding
+        let glyph = IslandSymbolView.width(battery: battery != nil)
+        let firstWord = device.split(separator: " ").first.map(String.init) ?? device
+        for name in [device, firstWord] where glyph + IslandConstants.symbolGap + IslandText.deviceWidth(name) <= budget {
+            var face = self
+            face.wingDevice = name
+            return face
+        }
+        return self
     }
 
     /// The text the pill draws as its value: the full one when there is room.

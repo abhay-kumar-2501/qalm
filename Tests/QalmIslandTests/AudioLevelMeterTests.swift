@@ -128,6 +128,13 @@ import Testing
         meter.start(for: spotify)
     }
 
+    /// Feeds the running tap and ticks once: its first signal makes the meter live.
+    func hearSignal(sourceLocation: SourceLocation = #_sourceLocation) {
+        backend.live?.feed(0.5)
+        ticker.fire()
+        #expect(meter.state == .live, sourceLocation: sourceLocation)
+    }
+
     func expectIdle(_ comment: Comment? = nil, sourceLocation: SourceLocation = #_sourceLocation) {
         #expect(!meter.isTapping, comment, sourceLocation: sourceLocation)
         #expect(!meter.isTicking, comment, sourceLocation: sourceLocation)
@@ -195,7 +202,7 @@ import Testing
 
     @Test func startsOnceWhenEveryConditionHolds() throws {
         goLive()
-        #expect(meter.state == .live)
+        #expect(meter.state == .unavailable(.noSignal))                // ambient until this tap hears signal
         #expect(backend.starts == 1)
         #expect(try #require(backend.live).processes == [41, 42])
         #expect(ticker.active == 1)
@@ -216,7 +223,7 @@ import Testing
         #expect(backend.starts == 0)
         settings.set(.islandLiveMusicWaveform, true)
         #expect(backend.starts == 1)
-        #expect(meter.state == .live)
+        hearSignal()
     }
 
     @Test func publishesLevelsOnTheTick() throws {
@@ -251,7 +258,7 @@ import Testing
         #expect(backend.observersActive == 0)
         meter.setIslandVisible(true)
         #expect(backend.starts == 2)
-        #expect(meter.state == .live)
+        hearSignal()
     }
 
     @Test func tearsDownWhenTheSwitchGoesOff() {
@@ -271,7 +278,7 @@ import Testing
         #expect(backend.observersActive == 1)                          // to hear the wake
         backend.send(.didWake)
         #expect(backend.starts == 2)
-        #expect(meter.state == .live)
+        hearSignal()
     }
 
     @Test func tearsDownOnLockAndDisplaySleepUntilBothEnd() {
@@ -294,7 +301,7 @@ import Testing
         #expect(backend.starts == 2)
         #expect(backend.live !== first)
         #expect(ticker.active == 1)
-        #expect(meter.state == .live)
+        hearSignal()
     }
 
     @Test func tearsDownWhenThePlayerQuitsAndResumesWhenItReturns() {
@@ -306,7 +313,7 @@ import Testing
         backend.running["com.spotify.client"] = [77]
         backend.send(.processesChanged)
         #expect(backend.live?.processes == [77])
-        #expect(meter.state == .live)
+        hearSignal()
     }
 
     @Test func unrelatedProcessChangesDoNotRestart() {
@@ -351,7 +358,7 @@ import Testing
         #expect(backend.starts == 1)
         backend.send(.defaultOutputChanged)                            // a new device is
         #expect(backend.starts == 2)
-        #expect(meter.state == .live)
+        hearSignal()
     }
 
     // MARK: Permission
@@ -457,6 +464,49 @@ import Testing
         ticker.fire(Int(AudioLevelMeter.noSignalSeconds * AudioLevelMeter.publishHz) + 10)
         #expect(meter.state == .live)                                  // heard once: never a no-signal verdict
         #expect(meter.isTapping)
+    }
+
+    /// Review of #102: a granted tap that hears exact zeros (permission revoked, a silent tap)
+    /// never claims live, so the bars breathe instead of lying flat.
+    @Test func grantedButSilentTapIsAmbientFromTheStartAndStays() throws {
+        goLive()
+        #expect(meter.state == .unavailable(.noSignal))
+        #expect(IslandWaveformView.barsMode(meter.state, playing: true) == .ambient)
+        try #require(backend.live).feed(0)
+        ticker.fire(Int(AudioLevelMeter.liveFallbackSeconds * AudioLevelMeter.publishHz) * 3)
+        #expect(meter.state == .unavailable(.noSignal))
+        #expect(ticker.intervals.last == 1 / AudioLevelMeter.publishHz)
+    }
+
+    @Test func liveFallsBackToAmbientAfterShortExactSilenceAndComesBack() throws {
+        goLive()
+        hearSignal()
+        #expect(IslandWaveformView.barsMode(meter.state, playing: true) == .live)
+        // Exact zeros from now on.
+        let session = try #require(backend.live)
+        for _ in 0..<1500 { session.feed(0) }                          // 15 s of zeros: the peak decays away
+        let fallback = Int(AudioLevelMeter.liveFallbackSeconds * AudioLevelMeter.publishHz)
+        ticker.fire(fallback - 1)
+        #expect(meter.state == .live)
+        ticker.fire()
+        #expect(meter.state == .unavailable(.noSignal))
+        #expect(IslandWaveformView.barsMode(meter.state, playing: true) == .ambient)
+        #expect(ticker.intervals.last == 1 / AudioLevelMeter.publishHz)   // still 30 Hz
+        #expect(IslandWaveformView.barsMode(meter.state, playing: false) == .resting)   // a real pause rests
+        session.feed(0.4)
+        ticker.fire()
+        #expect(meter.state == .live)
+    }
+
+    @Test func tearsDownWhileTheScreenSaverRunsAndResumesAfter() {
+        goLive()
+        backend.send(.screenSaverStarted)
+        expectIdle()
+        #expect(meter.state == .off)
+        #expect(backend.observersActive == 1)                          // to hear it stop
+        backend.send(.screenSaverStopped)
+        #expect(meter.isTapping)
+        #expect(backend.starts == 2)
     }
 
     // MARK: Budget
