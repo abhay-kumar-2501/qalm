@@ -170,6 +170,8 @@ import QalmCore
     /// The live waveform meter's Core Audio seam and its 30 Hz tick: never real in tests.
     let tapBackend = FakeTapBackend()
     let ticker = FakeTicker()
+    /// Core Audio's process list and running apps: empty and fake, never the real Mac's.
+    let appSystem = FakeAppSystem()
     let activities: ActivityCenter
     let verbs = VerbRegistry()
     let base: ReadoutContextHarness
@@ -195,12 +197,12 @@ import QalmCore
 
     var islandDependencies: IslandController.Dependencies {
         let scheduler = self.scheduler
-        let backend = tapBackend, ticker = self.ticker
+        let backend = tapBackend, ticker = self.ticker, appSystem = self.appSystem
         return IslandController.Dependencies(scheduler: scheduler, clock: { t0.addingTimeInterval(scheduler.now) },
                                              notifier: notifier, system: system, surfaces: surfaces,
                                              makeMeter: { AudioLevelMeter(settings: $0, backend: backend,
                                                                           ticker: { ticker.make($0, $1) }) },
-                                             autoBezel: autoBezel)
+                                             autoBezel: autoBezel, makeAppSystem: { appSystem })
     }
 
     func makeController() -> IslandController {

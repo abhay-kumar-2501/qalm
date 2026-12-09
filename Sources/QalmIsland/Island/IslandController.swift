@@ -32,6 +32,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
         /// Events show their details along the bezel for a few seconds (always on in the app; suites
         /// that check the settled wings right after an event turn it off).
         var autoBezel = true
+        /// Core Audio's process list, running apps and LaunchServices behind the app directory
+        /// (tests pass a fake: the real Mac's audio must never reach them).
+        var makeAppSystem: @MainActor () -> any IslandAppSystem = { LiveIslandAppSystem() }
     }
 
     private struct DisplayEntry {
@@ -137,7 +140,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
                                                          verbs: context.verbs,
                                                          appName: { system.appName(bundleID: $0) },
                                                          scheduler: dependencies.scheduler,
-                                                         apps: IslandAppDirectory(system: LiveIslandAppSystem()),
+                                                         apps: IslandAppDirectory(system: dependencies.makeAppSystem()),
                                                          levelsBesideHUD: { [settings = context.settings] in
                                                              settings.get(.levelsPlacement) == .nextToHUD
                                                          }))

@@ -69,6 +69,10 @@ struct IslandMenuEdge: Sendable, Equatable {
 
 @MainActor final class LiveIslandSystem: IslandSystemProviding {
     private(set) var observerCount = 0
+    /// How many live systems this process has made; the test harness asserts it never moves.
+    static var created = 0
+
+    init() { Self.created += 1 }
 
     var screens: [IslandScreen] {
         let main = NSScreen.main
