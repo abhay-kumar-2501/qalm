@@ -19,6 +19,24 @@ import Testing
         #expect(CommandBarLayout.listWidth(detailOpen: false) == 760)
     }
 
+    @Test func theFrameStaysInsideTheVisibleAreaOnAShortScreen() {
+        // 600 pt of visible height with the Dock below: the top sits 75% up, so 518 pt would run under the Dock.
+        let visible = CGRect(x: 0, y: 70, width: 1000, height: 600)
+        let top = visible.minY + visible.height * 0.75
+        let frame = CommandBarLayout.fittedFrame(x: 120, top: top, height: CommandBarLayout.maxHeight, visible: visible)
+        #expect(frame.height == CommandBarLayout.maxHeight)
+        #expect(frame.minY >= visible.minY)
+        #expect(frame.maxY <= visible.maxY)
+        #expect(visible.contains(frame))
+        // Smaller panels keep the usual top edge.
+        let small = CommandBarLayout.fittedFrame(x: 120, top: top, height: 96, visible: visible)
+        #expect(small.maxY == top)
+        // Taller than the screen: it shrinks to fit.
+        let tiny = CommandBarLayout.fittedFrame(x: 120, top: top, height: 518, visible: CGRect(x: 0, y: 0, width: 800, height: 400))
+        #expect(tiny.height == 400)
+        #expect(tiny.minY == 0)
+    }
+
     @Test func emptyQueryWithoutSuggestionsIsFieldPlusActionBar() {
         #expect(CommandBarLayout.height([]) == 96)
         #expect(CommandBarLayout.bodyHeight([]) == 0)

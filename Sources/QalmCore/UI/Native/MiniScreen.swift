@@ -79,7 +79,7 @@ public struct MiniScreenSpec: Sendable, Equatable {
         return parts.isEmpty ? "Display" : parts.joined(separator: ", ")
     }
 
-    /// "the left half", "the top-right quarter", "the whole screen", "the centre". Pure.
+    /// "the left half", "the top-right quarter", "the whole screen", "the center". Pure.
     public static func placementWords(_ unit: CGRect) -> String {
         // Tolerances leave room for the menu bar (about 3%) and a Dock on any edge (up to 8%),
         // since the rect is relative to the full frame, not the visible one.
@@ -91,7 +91,7 @@ public struct MiniScreenSpec: Sendable, Equatable {
             if abs(share - 0.25) < 0.04 { return "quarter" }
             return "part"
         }
-        guard unit.width > 0, unit.height > 0 else { return "the centre" }
+        guard unit.width > 0, unit.height > 0 else { return "the center" }
         let fullW = unit.width > 0.88, fullH = unit.height > 0.85
         if fullW && fullH { return "the whole screen" }
         let side: String? = unit.minX < 0.09 ? "left" : (unit.maxX > 0.91 ? "right" : nil)
@@ -103,8 +103,8 @@ public struct MiniScreenSpec: Sendable, Equatable {
         if fullW, let edge { return "the \(edge) \(height)" }
         if let side, let edge, width == "half", height == "half" { return "the \(edge)-\(side) quarter" }
         if let side, let edge { return "the \(edge)-\(side) corner" }
-        if fullH, unit.midX > 0.4, unit.midX < 0.6 { return "the centre \(width)" }
-        return "the centre"
+        if fullH, unit.midX > 0.4, unit.midX < 0.6 { return "the center \(width)" }
+        return "the center"
     }
 }
 
@@ -144,10 +144,13 @@ public actor WallpaperThumbnails {
     private var cache: [String: CGImage] = [:]
     private var failed: Set<String> = []
 
+    /// Cached by path and modification date, so a changed picture is decoded again.
     public func thumbnail(path: String, maxPixel: Int = 480) -> CGImage? {
-        if let image = cache[path] { return image }
-        if failed.contains(path) { return nil }
         let url = URL(fileURLWithPath: path)
+        let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        let key = "\(path)|\(modified?.timeIntervalSince1970 ?? 0)"
+        if let image = cache[key] { return image }
+        if failed.contains(key) { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixel,
@@ -155,15 +158,20 @@ public actor WallpaperThumbnails {
         ]
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            failed.insert(path)
+            failed.insert(key)
             return nil
         }
         if cache.count > 8 { cache.removeAll() }
-        cache[path] = image
+        cache[key] = image
         return image
     }
 
-    /// Drops every thumbnail (screen parameters or Space changed).
+    /// Lets pictures that failed to load be tried again (a panel is opening).
+    public func forgetFailures() {
+        failed.removeAll()
+    }
+
+    /// Drops every thumbnail.
     public func removeAll() {
         cache.removeAll()
         failed.removeAll()

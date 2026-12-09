@@ -38,6 +38,12 @@ import SwiftUI
     private var selectionMoved = false
     /// A provider update asked for a rebuild that has not run yet (see `scheduleRebuild`).
     private var rebuildPending = false
+    /// The running apps' bundle paths (tests replace it).
+    var runningAppPaths: @MainActor () -> Set<String> = {
+        Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.standardizedFileURL.path })
+    }
+    private(set) var runningAppsFresh = false
+    private var workspaceObservers: [any NSObjectProtocol] = []
     /// Rebuilds run so far (tests assert that provider updates coalesce).
     private(set) var rebuildCount = 0
     private var dwellTask: Task<Void, Never>?
@@ -157,7 +163,7 @@ import SwiftUI
 
     func queryChanged(_ text: String) {
         sequence += 1
-        currentQuery = CommandQuery(text: text, sequence: sequence)
+        currentQuery = CommandQuery(text: Self.providerText(text), sequence: sequence)
         model.query = text
         model.selection = 0
         selectionMoved = false
@@ -171,6 +177,14 @@ import SwiftUI
         markSnapshotsStale()
         rebuild()
         for provider in providers { start(provider, for: currentQuery) }
+    }
+
+    /// Most characters a provider ever sees. A pasted wall of text must not make every provider
+    /// (files, quicklinks, live queries) chew on it per keystroke.
+    static let providerQueryLimit = 256
+
+    static func providerText(_ text: String) -> String {
+        String(text.prefix(providerQueryLimit))
     }
 
     private func markSnapshotsStale() {
@@ -272,9 +286,7 @@ import SwiftUI
             model.selection = 0
         }
         if model.selection >= model.rows.count { model.selection = max(model.rows.count - 1, 0) }
-        if model.rows.contains(where: { $0.resolvedGroup == .apps }) {
-            model.runningAppPaths = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.standardizedFileURL.path })
-        }
+        if model.rows.contains(where: { $0.resolvedGroup == .apps }) { refreshRunningApps() }
         if model.selectedItem?.id != previousID { selectionDidChange() } else { updateDetail() }
         resizePanel()
         // A Return pressed on a stale row runs now that every provider has answered (or the
@@ -285,7 +297,35 @@ import SwiftUI
         }
     }
 
+    /// Running apps, read once per show and again only when an app launches or quits.
+    private func refreshRunningApps() {
+        guard !runningAppsFresh else { return }
+        model.runningAppPaths = runningAppPaths()
+        runningAppsFresh = true
+        guard workspaceObservers.isEmpty else { return }
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            workspaceObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.runningAppsChanged() }
+            })
+        }
+    }
+
+    private func runningAppsChanged() {
+        runningAppsFresh = false
+        guard isVisible else { return }
+        scheduleRebuild()
+    }
+
+    func stopWatchingRunningApps() {
+        let center = NSWorkspace.shared.notificationCenter
+        workspaceObservers.forEach { center.removeObserver($0) }
+        workspaceObservers = []
+        runningAppsFresh = false
+    }
+
     private func didClose() {
+        stopWatchingRunningApps()
         tasks.values.forEach { $0.cancel() }
         tasks.removeAll()
         snapshots.removeAll()
@@ -575,12 +615,12 @@ import SwiftUI
         }
         if let usage, Frecency.isRecordable(item) {
             let pinned = usage.records.first { $0.id == item.id }?.pinned ?? false
-            entries.append(ActionPanelEntry(id: "favourite", title: pinned ? "Remove from favourites" : "Add to favourites",
+            entries.append(ActionPanelEntry(id: "favourite", title: pinned ? "Remove from favorites" : "Add to favorites",
                                             symbol: pinned ? "star.slash" : "star") { [weak self] in
                 guard let self, let usage = self.usage else { return }
                 if !usage.records.contains(where: { $0.id == item.id }) { usage.recordRun(of: item, at: self.now()) }
                 usage.setPinned(!pinned, id: item.id)
-                self.showToast(ActionBarStatus(pinned ? "Removed from favourites" : "Added to favourites", symbol: "star"))
+                self.showToast(ActionBarStatus(pinned ? "Removed from favorites" : "Added to favorites", symbol: "star"))
             })
         }
         return entries
@@ -767,9 +807,8 @@ import SwiftUI
         guard let visible = screen?.visibleFrame else { return }
         let top = visible.minY + visible.height * 0.75
         topEdge = top
-        let height = targetHeight
-        panel.setFrame(NSRect(x: visible.midX - CommandBarLayout.width / 2, y: top - height,
-                              width: CommandBarLayout.width, height: height), display: true)
+        panel.setFrame(CommandBarLayout.fittedFrame(x: visible.midX - CommandBarLayout.width / 2, top: top,
+                                                    height: targetHeight, visible: visible), display: true)
     }
 
     /// Panel in (spec 2.4): alpha 0 → 1 in 0.12 s; content scale 0.985 → 1 from the top. The
@@ -820,7 +859,9 @@ import SwiftUI
     private func setHeight(_ height: CGFloat) {
         guard let panel else { return }
         let top = topEdge ?? panel.frame.maxY
-        let frame = NSRect(x: panel.frame.minX, y: top - height, width: CommandBarLayout.width, height: height)
+        let visible = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+        let frame = visible.map { CommandBarLayout.fittedFrame(x: panel.frame.minX, top: top, height: height, visible: $0) }
+            ?? NSRect(x: panel.frame.minX, y: top - height, width: CommandBarLayout.width, height: height)
         if reduceMotion {
             panel.setFrame(frame, display: true)
         } else {

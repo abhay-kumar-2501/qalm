@@ -65,7 +65,7 @@ import Testing
             #expect(descriptor != nil, "windows.\(name) is not declared")
             #expect(descriptor?.defaultCombo == nil, "windows.\(name) must have no default")
         }
-        #expect(byID["windows.restore"]?.title == "Restore Window")
+        #expect(byID["windows.restore"]?.title == "Restore window")
     }
 
     @Test func hotkeysDoNothingUntilStarted() {
@@ -644,14 +644,40 @@ import Testing
         #expect(beeps.count == 1)
     }
 
+    // MARK: - Shortcut titles and the Keys list
+
+    @Test func shortcutTitlesAreSentenceCase() {
+        for action in SnapAction.allCases {
+            let title = action.shortcutTitle
+            #expect(title.first?.isUppercase == true, "\(title)")
+            #expect(title.dropFirst() == title.dropFirst().lowercased(), "\(title)")
+        }
+        #expect(SnapAction.topLeft.shortcutTitle == "Top left quarter")
+        #expect(SnapAction.nextDisplay.shortcutTitle == "Move to next display")
+    }
+
+    @Test func theKeysListComesFromTheRegistry() {
+        func entry(_ id: HotkeyID, _ title: String, _ feature: FeatureID, _ state: HotkeyState) -> (descriptor: HotkeyDescriptor, state: HotkeyState) {
+            (HotkeyDescriptor(id: id, title: title, feature: feature, defaultCombo: nil), state)
+        }
+        let rebound = KeyCombo(keyCode: KeyCode.c, modifiers: [.control, .option])
+        let list = WindowsSettings.shortcutList([
+            entry("windows.topLeft", "Top left quarter", .windows, .active(rebound)),
+            entry("windows.restore", "Restore window", .windows, .unbound),
+            entry("launcher.show", "Show command bar", .launcher, .active(rebound)),
+        ])
+        #expect(list.rows == [.init(title: "Top left quarter", keys: "⌃⌥C")])
+        #expect(list.unboundCount == 1)
+    }
+
     // MARK: - Switcher grid gate
 
-    @Test func gridIsOfferedOnlyWithScreenRecordingAndTheOptIn() {
+    @Test func gridIsOfferedOnlyWithScreenRecordingAndTheOptIn() throws {
         let feature = makeFeature()
         feature.start()
         harness.settings.set(.windowsSwitcherStyle, .grid)
         harness.hotkeys.fire("windows.switcher")
-        guard let model = presenterModel() else { return }
+        let model = try #require(presenterModel())
         #expect(!model.gridAvailable && model.style == .list)
         _ = presenter.callbacks?.key(.cancel)
 

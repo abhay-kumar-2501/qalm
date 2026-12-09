@@ -102,4 +102,13 @@ public enum CommandBarLayout {
         let middle = body > 0 ? divider + body + divider : 0
         return min(fieldHeight + middle + actionBarHeight, maxHeight)
     }
+
+    /// The panel frame for a wanted `top` edge and `height`, kept inside the screen's visible
+    /// area (below the menu bar, above the Dock). A short screen shrinks the panel (the results
+    /// scroll); otherwise the panel slides up just enough to clear the bottom.
+    public static func fittedFrame(x: CGFloat, top: CGFloat, height: CGFloat, visible: CGRect) -> CGRect {
+        let fitted = min(height, visible.height)
+        let edge = min(max(top, visible.minY + fitted), visible.maxY)
+        return CGRect(x: x, y: edge - fitted, width: width, height: fitted)
+    }
 }

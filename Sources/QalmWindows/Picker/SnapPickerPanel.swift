@@ -61,6 +61,7 @@ final class SnapPickerPanel: FloatingPanel {
 
     func show(_ controller: SnapPickerController, near frame: CGRect?) {
         self.controller = controller
+        Task { await WallpaperThumbnails.shared.forgetFailures() }
         let panel = self.panel ?? SnapPickerPanel()
         self.panel = panel
         panel.onKey = { [weak controller] key in controller?.handle(key) ?? false }

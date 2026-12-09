@@ -217,7 +217,8 @@ import Testing
                                           windowNumber: 0, context: nil, characters: chars,
                                           charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
         }
-        #expect(SwitcherPanelPresenter.key(for: try event(13, "w", .command)) == .closeWindow)
+        #expect(SwitcherPanelPresenter.key(for: try event(13, "w", .command)) == .cancel)
+        #expect(SwitcherPanelPresenter.key(for: try event(51, "\u{7F}", .command)) == .closeWindow)
         #expect(SwitcherPanelPresenter.key(for: try event(46, "m", .command)) == .minimize)
         #expect(SwitcherPanelPresenter.key(for: try event(4, "h", .command)) == .hideApp)
         #expect(SwitcherPanelPresenter.key(for: try event(5, "g", .command)) == .toggleStyle)
