@@ -92,6 +92,16 @@ private final class Gate: @unchecked Sendable {
         for _ in 0..<50 where gate.waiting == 0 { await Task.yield() }
     }
 
+    /// Releases every restore sleep, including a cancelled one and one that starts a little
+    /// later, then waits for the current restore.
+    private func openUntilSettled(_ gate: Gate, _ paster: PasteBack) async {
+        for _ in 0..<50 {
+            await Task.yield()
+            gate.open()
+        }
+        await paster.settle()
+    }
+
     @Test func pastesThenPutsTheUsersClipboardBackWithEveryType() async {
         defer { pasteboard.releaseGlobally() }
         let item = NSPasteboardItem()
@@ -280,19 +290,18 @@ private final class Gate: @unchecked Sendable {
         #expect(await second.value == .pasted)
         #expect(keys.clipboardAtPost == ["first", "second"])
         #expect(notices.shown.isEmpty)
-        await waitForRestoreSleep(gate)
-        gate.open()
-        await paster.settle()
+        await openUntilSettled(gate, paster)
         #expect(pasteboard.string(forType: .string) == "mine")
     }
 
-    /// Text plus an app's own format: putting back only the text would change what the user
-    /// copied, so nothing is put back and the notice says why.
-    @Test func aMixedClipboardIsNotPartlyRestored() async {
+    /// Real clipboards carry extra types (Safari's web archive, `dyn.*` types). The common types
+    /// are still put back; only the extras are let go.
+    @Test func aClipboardWithExtraTypesIsRestoredAsText() async {
         defer { pasteboard.releaseGlobally() }
         let item = NSPasteboardItem()
-        item.setString("cell text", forType: .string)
-        item.setData(Data("cells".utf8), forType: NSPasteboard.PasteboardType("com.example.spreadsheet-cells"))
+        item.setString("from a web page", forType: .string)
+        item.setData(Data("archive".utf8), forType: NSPasteboard.PasteboardType("com.apple.webarchive"))
+        item.setData(Data("dyn".utf8), forType: NSPasteboard.PasteboardType("dyn.ah62d4rv4gu8y6y4grf0gn5xbrzw1gydcr7u1e3cytf2gn"))
         pasteboard.clearContents()
         pasteboard.writeObjects([item])
         let gate = Gate()
@@ -300,10 +309,45 @@ private final class Gate: @unchecked Sendable {
         let (paster, keys) = make(gate: gate, notices: notices)
         #expect(await paster.paste(.text("answer"), into: 42) == .pasted)
         #expect(keys.posted == [.paste])
-        #expect(gate.waiting == 0)                                          // no restore scheduled
-        #expect(pasteboard.string(forType: .string) == "answer")
-        #expect(notices.shown.first?.id == PasteBack.noRestoreNoticeID)
+        await waitForRestoreSleep(gate)
+        #expect(gate.waiting == 1)                                          // a restore is scheduled
+        gate.open()
+        await paster.settle()
+        #expect(pasteboard.string(forType: .string) == "from a web page")
+        #expect(notices.shown.isEmpty)                                      // no "can't put back"
+    }
+
+    /// Only a clipboard with no common type at all is left alone (and the notice says why).
+    @Test func aClipboardWithNoCommonTypeIsLeftAlone() async {
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setData(Data("cells".utf8), forType: NSPasteboard.PasteboardType("com.example.spreadsheet-cells"))
+        let gate = Gate()
+        let notices = RecordingNoticePresenter()
+        let (paster, _) = make(gate: gate, notices: notices)
+        #expect(await paster.paste(.text("answer"), into: 42) == .pasted)
+        #expect(gate.waiting == 0)
         #expect(notices.shown.first?.message.contains("a kind qalm cannot put back") == true)
+    }
+
+    /// A second paste inside the first one's restore window that fails still gives the user's
+    /// clipboard back.
+    @Test func aFailedSecondPasteStillRestoresTheOriginal() async {
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString("mine", forType: .string)
+        let front = Front(7)
+        let gate = Gate()
+        let (paster, keys) = make(front: front, gate: gate)
+        #expect(await paster.paste(.text("first"), into: 42) == .pasted)
+        await waitForRestoreSleep(gate)
+        front.frontmostPID = 7
+        front.stuck = true
+        #expect(await paster.paste(.text("second"), into: 42) == .targetNotFrontmost)
+        #expect(keys.clipboardAtPost == ["first"])
+        #expect(pasteboard.string(forType: .string) == "second")
+        await openUntilSettled(gate, paster)
+        #expect(pasteboard.string(forType: .string) == "mine")
     }
 
     // MARK: Content the caller already wrote (the clipboard history panel)
@@ -440,11 +484,7 @@ private final class Gate: @unchecked Sendable {
         pasteboard.writeObjects([item])
         let snapshot = try? PasteboardSnapshot.capture(pasteboard).get()
         #expect(snapshot?.items.first?.map(\.type) == [NSPasteboard.PasteboardType.string.rawValue])
-        #expect(snapshot?.hadOtherContent == true)   // the private type would be lost
-        pasteboard.clearContents()
-        pasteboard.setString("text", forType: .string)
-        pasteboard.setData(Data(), forType: LocalPasteboard.autoGeneratedType)
-        #expect((try? PasteboardSnapshot.capture(pasteboard).get())?.hadOtherContent == false)   // a marker is not content
+        #expect(snapshot?.hadOtherContent == false)   // the text is put back; the private type is let go
         pasteboard.clearContents()
         pasteboard.setData(Data("x".utf8), forType: NSPasteboard.PasteboardType("com.example.private-format"))
         #expect((try? PasteboardSnapshot.capture(pasteboard).get())?.hadOtherContent == true)

@@ -664,8 +664,30 @@ struct ClipboardKeyMapTests {
         let mode = try FileManager.default.attributesOfItem(atPath: folder)[.posixPermissions] as? Int
         #expect(mode == 0o700)
         rig.store.clearUnpinned()
-        #expect(!FileManager.default.fileExists(atPath: first.path))
-        #expect(!FileManager.default.fileExists(atPath: rig.store.temporaryDirectory.path))
+        #expect(!FileManager.default.fileExists(atPath: first.deletingLastPathComponent().path))
+        #expect(!FileManager.default.fileExists(atPath: second.deletingLastPathComponent().path))
+    }
+
+    /// The file the clipboard points to now survives Clear History and the day-old sweep.
+    @Test func theImageFileOnTheClipboardIsKept() throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let item = try #require(rig.store.add(CapturedContent(kind: .image, data: FakePasteboard.pngData(), plain: nil,
+                                                               preview: "Image", detail: "4×3"), source: nil))
+        let onClipboard = try #require(rig.store.temporaryImageFile(for: item))
+        let other = try #require(rig.store.temporaryImageFile(for: item))
+        let urls = [onClipboard]
+        rig.store.clipboardFileURLs = { urls }
+        rig.store.clearUnpinned()
+        #expect(FileManager.default.fileExists(atPath: onClipboard.path))
+        #expect(!FileManager.default.fileExists(atPath: other.path))
+
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-2 * 86_400)],
+                                              ofItemAtPath: onClipboard.deletingLastPathComponent().path)
+        let relaunched = ClipboardStore(directory: rig.directory)
+        relaunched.clipboardFileURLs = { urls }
+        relaunched.load()
+        #expect(FileManager.default.fileExists(atPath: onClipboard.path))
     }
 
     @Test func copiedImageFilesGoAfterADay() throws {

@@ -59,6 +59,8 @@ import SwiftUI
         limits.maxAge = ClipboardRetention.maxAge(days: context.settings.get(Self.maxAgeDaysKey))
         let store = ClipboardStore(directory: storeDirectory, limits: limits, log: context.log,
                                    indexWriteDelay: Self.indexWriteDelay)
+        let pasteboard = self.pasteboard
+        store.clipboardFileURLs = { pasteboard.fileURLs() }
         store.load()
         if store.indexWasUnreadable {
             context.notices.show(Notice(id: "clipboard.indexUnreadable", title: "Clipboard history",

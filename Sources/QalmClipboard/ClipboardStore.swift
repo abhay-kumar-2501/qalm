@@ -11,7 +11,7 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     /// so counting them here could leave no room for new copies.
     var maxTotalBytes = ClipboardLimits.maxTotalBytes
     /// Bytes of the pinned items; pinning more is refused.
-    var maxPinnedBytes = ClipboardLimits.maxTotalBytes
+    var maxPinnedBytes = 50 * 1024 * 1024
     /// Unpinned items last used longer ago than this are deleted. Nil keeps them until the count
     /// or size cap evicts them. The feature sets it from `clipboard.maxAgeDays` (default 7 days).
     var maxAge: TimeInterval?
@@ -27,7 +27,7 @@ struct ClipboardStoreLimits: Equatable, Sendable {
 /// purges any left by an older version.
 ///
 /// "Copy as file" images go in `Temporary/`, one folder each: removed by Clear History, and at
-/// launch or the next such copy once they are a day old.
+/// launch or the next such copy once they are a day old; never while still on the clipboard.
 ///
 /// Copying something already in the history moves that item to the top instead of adding a
 /// second copy. Search looks at the first `ClipboardLimits.searchPrefixBytes` of long text items
@@ -84,6 +84,9 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     @ObservationIgnored private let fileManager = FileManager.default
     /// The classifier's path rule; tests substitute a fake.
     @ObservationIgnored var fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    /// The file URLs on the clipboard now: a "Copy as file" image still there is never deleted.
+    /// The feature reads the pasteboard; tests substitute a list.
+    @ObservationIgnored var clipboardFileURLs: @MainActor () -> [URL] = { [] }
     /// Set when items changed in memory but not yet on disk (lazy classification, or an index
     /// write waiting out `indexWriteDelay`).
     @ObservationIgnored private(set) var hasPendingIndexWrite = false
@@ -513,7 +516,7 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         // do the item files only those copies still referenced (the sweep is allowed again).
         corruptCopies().forEach(removeBlob)
         removeOrphans(keeping: Set(items.flatMap(blobNames(of:))))
-        try? fileManager.removeItem(at: temporaryDirectory)
+        removeTemporaryFolders(olderThan: nil)
         scheduleIndexWrite()
     }
 
@@ -553,12 +556,21 @@ struct ClipboardStoreLimits: Equatable, Sendable {
 
     /// Deletes "Copy as file" folders older than `temporaryFileLifetime`.
     private func removeStaleTemporaryFiles() {
-        let cutoff = clock().addingTimeInterval(-Self.temporaryFileLifetime)
-        guard let folders = try? fileManager.contentsOfDirectory(at: temporaryDirectory, includingPropertiesForKeys: nil)
-        else { return }
-        for folder in folders {
-            let date = (try? fileManager.attributesOfItem(atPath: folder.path))?[.modificationDate] as? Date
-            if date.map({ $0 < cutoff }) ?? true { try? fileManager.removeItem(at: folder) }
+        removeTemporaryFolders(olderThan: clock().addingTimeInterval(-Self.temporaryFileLifetime))
+    }
+
+    /// Deletes "Copy as file" folders (nil cutoff: all of them), except one holding a file that
+    /// is on the clipboard right now, so a paste still finds it.
+    private func removeTemporaryFolders(olderThan cutoff: Date?) {
+        guard let folders = try? fileManager.contentsOfDirectory(at: temporaryDirectory, includingPropertiesForKeys: nil),
+              !folders.isEmpty else { return }
+        let inUse = Set(clipboardFileURLs().map { $0.deletingLastPathComponent().resolvingSymlinksInPath().path })
+        for folder in folders where !inUse.contains(folder.resolvingSymlinksInPath().path) {
+            if let cutoff {
+                let date = (try? fileManager.attributesOfItem(atPath: folder.path))?[.modificationDate] as? Date
+                guard date.map({ $0 < cutoff }) ?? true else { continue }
+            }
+            try? fileManager.removeItem(at: folder)
         }
     }
 
