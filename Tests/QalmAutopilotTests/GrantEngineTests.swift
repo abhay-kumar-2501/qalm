@@ -594,7 +594,8 @@ extension Harness {
         for _ in 0..<5_000 {
             let name = TempDir.uniqueName()
             #expect(!name.contains(where: \.isNumber), "\(name)")
-            let listing = "Found /private/var/folders/xx/T/qalm-autopilot-tests-\(name)/Root/Desktop/a.pdf here"
+            let base = FileManager.default.temporaryDirectory.path
+            let listing = "Found \(base)/qalm-autopilot-tests-\(name)/Root/Desktop/a.pdf here"
             #expect(CredentialFilter.redact(listing) == listing, "\(name)")
         }
     }

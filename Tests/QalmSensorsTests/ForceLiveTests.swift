@@ -11,8 +11,9 @@ private let hasForceTrackpad: Bool = {
     let fw = PrivateSymbol.multitouchSupport
     guard let createList = PrivateSymbol.load(framework: fw, symbol: "MTDeviceCreateList", as: MTDeviceCreateListFn.self),
           let isBuiltIn = PrivateSymbol.load(framework: fw, symbol: "MTDeviceIsBuiltIn", as: MTDeviceBoolFn.self),
-          let supportsForce = PrivateSymbol.load(framework: fw, symbol: "MTDeviceSupportsForce", as: MTDeviceBoolFn.self),
-          let list = createList()?.takeRetainedValue() else { return false }
+          let supportsForce = PrivateSymbol.load(framework: fw, symbol: "MTDeviceSupportsForce", as: MTDeviceBoolFn.self)
+    else { return true }   // a symbol is gone (a macOS update): run the suite so it fails loudly, never skips
+    guard let list = createList()?.takeRetainedValue() else { return false }
     return (0..<CFArrayGetCount(list)).contains { index in
         guard let raw = CFArrayGetValueAtIndex(list, index) else { return false }
         let device = UnsafeMutableRawPointer(mutating: raw)

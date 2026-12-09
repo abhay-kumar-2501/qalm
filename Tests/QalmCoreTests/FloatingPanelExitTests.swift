@@ -62,12 +62,12 @@ import Testing
     }
 
     /// For "nothing happened" checks on a panel that closes at once when not fading: lets queued
-    /// main-actor work run. Waiting longer could only make such a check pass, never fail.
+    /// main-actor work run. It cannot fail a correct panel; a longer wait would only make the check stricter.
     private func settle() async { await drainMainActor() }
 
     /// For a cancelled or reopened fade: the stale close fallback is a 0.08 s fade plus 60 ms
     /// away. There is nothing to observe when it does nothing, so wait past it. A late wake-up
-    /// under load can only make the check pass more easily, never fail it.
+    /// under load only makes the wait longer, which makes the check stricter, never flaky.
     private func outlastStaleFade() async {
         try? await Task.sleep(for: .milliseconds(300))
     }
@@ -222,7 +222,7 @@ import Testing
         panel.dismiss()
         // A busy main actor (a loaded CI Mac) holds the fade's completion back past any fixed wait.
         let hog = Task { @MainActor in
-            let end = ContinuousClock.now + .milliseconds(600)
+            let end = ContinuousClock.now + .milliseconds(300)
             while ContinuousClock.now < end {}
         }
         await untilClosed(panel)
@@ -504,7 +504,7 @@ import Testing
         let other = FloatingPanel(size: NSSize(width: 200, height: 100))
         let toast = FloatingPanel(size: NSSize(width: 200, height: 100))
         toast.becomesKeyOnlyIfNeeded = true
-        [closing, toast, other].forEach(quiet)
+        [closing, toast, other].forEach { quiet($0) }
         closing.orderFrontRegardless()
         toast.orderFrontRegardless()
         #expect(!SystemPanelFocusHost.takesFocus(among: [closing, toast, other], excluding: closing),

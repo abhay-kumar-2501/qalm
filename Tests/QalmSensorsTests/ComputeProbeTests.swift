@@ -322,9 +322,9 @@ struct ComputeLiveIntervalTests {
         let readings = probe.sample()
         let ms = Date().timeIntervalSince(started) * 1000
         #expect(!readings.isEmpty)
-        // The budget is the probe's target on an idle Mac; a loaded one runs several times slower,
+        // The budget is the probe's target on an idle Mac; a loaded one runs a few times slower,
         // so only a probe far past it (a hang) fails.
-        #expect(ms < probe.budget * 1000 * 10, "\(id) took \(ms) ms (budget \(probe.budget * 1000) ms)")
+        #expect(ms < probe.budget * 1000 * 3, "\(id) took \(ms) ms (budget \(probe.budget * 1000) ms)")
         let byID = Dictionary(descriptors.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for r in readings {
             let d = try #require(byID[r.id])
