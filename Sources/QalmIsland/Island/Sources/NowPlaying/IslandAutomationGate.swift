@@ -1,6 +1,7 @@
 import CoreServices
 import Foundation
 import QalmCore
+import Synchronization
 
 /// Whether qalm may send Apple events to a player (System Settings › Privacy & Security ›
 /// Automation).
@@ -24,9 +25,12 @@ protocol IslandAutomationPermission: Sendable {
 /// the user's answer, which must never block the main thread or the AppleScript lane.
 struct LiveIslandAutomationPermission: IslandAutomationPermission {
     private static let queue = DispatchQueue(label: "dev.qalm.island.automation", qos: .utility)
+    /// Permission checks this process made (tests assert it never moves).
+    nonisolated static let checks = Mutex(0)
 
     func determine(bundleID: String, ask: Bool) async -> IslandAutomationStatus {
-        await withCheckedContinuation { (continuation: CheckedContinuation<IslandAutomationStatus, Never>) in
+        Self.checks.withLock { $0 += 1 }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<IslandAutomationStatus, Never>) in
             Self.queue.async { continuation.resume(returning: Self.status(bundleID: bundleID, ask: ask)) }
         }
     }

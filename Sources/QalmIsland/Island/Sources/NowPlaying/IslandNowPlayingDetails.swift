@@ -71,9 +71,14 @@ import SwiftUI
     /// player keeps its icon at the usual size.
     nonisolated static let coverBundleIDs: Set<String> = Set(liveAdapters.map(\.bundleID))
 
+    /// How many live details this process has made (Apple events, TCC, network); the tests
+    /// assert it never moves.
+    static var liveCreated = 0
+
     /// The app's live details: Spotify and Music.
     static func live() -> IslandNowPlayingDetails {
-        IslandNowPlayingDetails(adapters: liveAdapters, runner: LiveIslandScriptRunner(),
+        liveCreated += 1
+        return IslandNowPlayingDetails(adapters: liveAdapters, runner: LiveIslandScriptRunner(),
                                 permission: LiveIslandAutomationPermission(),
                                 notifications: LiveIslandPlayerNotifications(), fetcher: LiveIslandArtworkFetcher())
     }

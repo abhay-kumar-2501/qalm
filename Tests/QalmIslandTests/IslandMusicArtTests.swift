@@ -135,9 +135,11 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
         [.text(state), .text(title), .text(artist), .text(url)]
     }
 
-    /// Waits (briefly) until `condition` holds: the details read off the main thread.
+    /// Waits until `condition` holds (the details read off the main thread), at most 10 s: a
+    /// test never hangs on it; a condition still false then fails the expectation that follows.
     func settle(_ condition: @MainActor () -> Bool) async {
-        for _ in 0..<400 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
     }
 
     /// Lets pending off-main work finish when there is nothing to wait for (a negative check).
@@ -401,6 +403,35 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
         await drain()
         #expect(details.reads == 2)
         #expect(runner.calls.count == 2)
+    }
+
+    // MARK: Never the real Mac
+
+    /// Island tests never make the live details: no Apple event, no Automation prompt, no network.
+    /// The controller's default has none; only the app's `IslandFeature.Dependencies.live()` does.
+    @Test func testsNeverReachRealPlayersPermissionOrNetwork() async {
+        let made = IslandNowPlayingDetails.liveCreated
+        let runs = LiveIslandScriptRunner.runs.withLock { $0 }
+        let fetches = LiveIslandArtworkFetcher.fetches.withLock { $0 }
+        let checks = LiveIslandAutomationPermission.checks.withLock { $0 }
+        // A whole Island as the harness builds it: no live details. (Music showing through the
+        // controller is not driven here: until #108 lands, the controller's app directory is the
+        // real Mac's, which these tests must not depend on.)
+        let h = IslandHarness()
+        let controller = h.makeController()
+        #expect(controller.content.nowPlaying == nil)
+        controller.start()
+        controller.stop()
+        // The media source with fake details: everything goes through the fakes.
+        details.follow(Self.spotify)
+        await settle { details.reads >= 1 }
+        details.follow(nil)
+        #expect(IslandNowPlayingDetails.liveCreated == made)
+        #expect(LiveIslandScriptRunner.runs.withLock { $0 } == runs)
+        #expect(LiveIslandArtworkFetcher.fetches.withLock { $0 } == fetches)
+        #expect(LiveIslandAutomationPermission.checks.withLock { $0 } == checks)
+        #expect(IslandController.Dependencies(scheduler: h.scheduler, clock: { Date() }, notifier: h.notifier,
+                                              system: h.system, surfaces: h.surfaces).makeNowPlaying() == nil)
     }
 
     // MARK: Adapters

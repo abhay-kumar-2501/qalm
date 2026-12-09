@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import Synchronization
 
 /// A decoded album cover, downscaled for the Island, with the color the bars take from it.
 /// Immutable: safe to hand between the loader and the main actor.
@@ -141,6 +142,8 @@ struct LiveIslandArtworkFetcher: IslandArtworkFetching {
     struct Refused: Error {}
 
     nonisolated static let timeout: TimeInterval = 5
+    /// Fetches this process started (tests assert it never moves).
+    nonisolated static let fetches = Mutex(0)
 
     private static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
@@ -159,6 +162,7 @@ struct LiveIslandArtworkFetcher: IslandArtworkFetching {
 
     func fetch(_ url: URL, maxBytes: Int) async throws -> Data {
         guard IslandArtworkLoader.acceptableURL(url.absoluteString) != nil else { throw Refused() }
+        Self.fetches.withLock { $0 += 1 }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.timeout)
         request.httpShouldHandleCookies = false
         let (bytes, response) = try await Self.session.bytes(for: request, delegate: HTTPSOnlyRedirects())

@@ -1,5 +1,6 @@
 import Foundation
 import QalmCore
+import Synchronization
 
 // Optional richer adapters for the music face (user requirement 2, "music art"). The universal
 // path stays `IslandMediaSource` (any app the system reports playing: its icon and the bars); an
@@ -175,8 +176,11 @@ struct MusicAdapter: IslandPlayerAdapter {
 /// each inside a short timeout so a stuck player never holds the lane.
 struct LiveIslandScriptRunner: IslandScriptRunning {
     nonisolated static let timeout = 3
+    /// Scripts this process ran (tests assert it never moves).
+    nonisolated static let runs = Mutex(0)
 
     func run(_ source: String) async -> [IslandScriptField]? {
+        Self.runs.withLock { $0 += 1 }
         let script = AppleScriptLane.wrapped(source, timeout: Self.timeout)
         return await AppleScriptLane.perform {
             guard let compiled = NSAppleScript(source: script) else { return nil }
