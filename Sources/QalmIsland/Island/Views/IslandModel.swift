@@ -205,7 +205,7 @@ struct IslandFace: Sendable, Equatable {
         }
         // The pill's row: padding, the symbol, then title, spacer (4) and value, 8 pt apart.
         let chrome: CGFloat = 2 * 12 + 3 * 8 + 4
-        var used: CGFloat = chrome + IslandSymbolView.width(battery: battery != nil)
+        var used: CGFloat = chrome + IslandSymbolView.width(battery: battery != nil, music: waveform && appBundleID != nil)
         used += IslandText.width(title, size: IslandConstants.minimumFontSize)
         used += IslandText.valueWidth(pillValue)
         if let detail { used += 8 + IslandText.width(detail, size: IslandConstants.minimumFontSize) }
@@ -286,6 +286,9 @@ struct IslandTrayRow: Identifiable {
     /// The live music waveform's meter (`IslandController` owns it). Only the waveform view reads
     /// its levels; nothing else observes it through this model.
     @ObservationIgnored var meter: AudioLevelMeter?
+    /// The music face's track details from an optional player adapter (`IslandController` owns
+    /// them; nil: the generic face). Observable itself: the cover and the bars read it.
+    @ObservationIgnored var nowPlaying: IslandNowPlayingDetails?
 
     /// The face of the primary, or of the idle readout (fallback text, pinned metric); nil while
     /// nothing is happening. Full length (the wings use `collapsedFace`).

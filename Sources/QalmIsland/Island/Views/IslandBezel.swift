@@ -98,6 +98,7 @@ struct IslandBezelContent: View {
     var meter: AudioLevelMeter?
     var glyphs: Namespace.ID?
     var onOpenDetails: (@MainActor () -> Void)?
+    @Environment(\.islandNowPlaying) private var nowPlaying
 
     private var padding: CGFloat { min(IslandConstants.bezelPadding, (bezel.side / 3).rounded(.down)) }
     private let gap: CGFloat = 6
@@ -151,8 +152,10 @@ struct IslandBezelContent: View {
             if let text = line.leftText { label(text).fixedSize() }
         case .music:
             symbol
-            IslandWaveformView(meter: meter, bundleID: face.appBundleID, playing: face.playing).fixedSize()
-            if let text = line.leftText { label(text) }
+            IslandWaveformView(meter: meter, bundleID: face.appBundleID, playing: face.playing, appName: face.title)
+                .fixedSize()
+            // The track's title when a player adapter knows it, else the app's name.
+            if let text = nowPlaying?.detail(for: face.appBundleID)?.title ?? line.leftText { label(text) }
         case .call:
             symbol
             if let text = line.leftText { label(text) }

@@ -36,15 +36,30 @@ struct IslandSymbolView: View {
     /// Height of the battery glyph at `size`.
     nonisolated static func batteryHeight(_ size: CGFloat) -> CGFloat { max(9, size * 0.92) }
 
+    /// The music cover's square at `size`: at the wing size and up, the glyph's square plus 4 pt
+    /// (22 pt in the wings, nearly the notch row's height less its padding), so the album art
+    /// reads as a cover; smaller sizes (the tight wing, tray rows) keep the glyph's square.
+    nonisolated static func coverSide(_ size: CGFloat) -> CGFloat {
+        size >= IslandConstants.wingFontSize ? side(size) + 4 : side(size)
+    }
+
     /// The width this view takes at `size`: the one number the wing planner budgets and the wing
     /// frames the symbol at (V1), so what is drawn never outgrows the wing it was planned for.
-    nonisolated static func width(battery: Bool, size: CGFloat = IslandConstants.wingFontSize) -> CGFloat {
-        battery ? IslandBatteryGlyph.width(height: batteryHeight(size)) : side(size)
+    /// `music`: an app's music face, drawn as its cover (or its icon at the cover's size), whether
+    /// or not the cover is known yet, so the wings never resize when it arrives.
+    nonisolated static func width(battery: Bool, music: Bool = false, size: CGFloat = IslandConstants.wingFontSize) -> CGFloat {
+        if battery { return IslandBatteryGlyph.width(height: batteryHeight(size)) }
+        return music ? coverSide(size) : side(size)
     }
+
+    @Environment(\.islandNowPlaying) private var nowPlaying
 
     var body: some View {
         if let battery = face.battery {
             IslandBatteryGlyph(state: battery, height: Self.batteryHeight(size), entrance: face.batteryEntrance)
+        } else if face.waveform, let bundleID = face.appBundleID,
+                  IslandMusicCover.canDraw(bundleID: bundleID, art: nowPlaying?.detail(for: bundleID)?.art) {
+            IslandMusicCover(bundleID: bundleID, art: nowPlaying?.detail(for: bundleID)?.art, side: Self.coverSide(size))
         } else if let bundleID = face.appBundleID, let icon = IslandAppIcon.image(for: bundleID) {
             appIcon(icon)
         } else if let id = face.privacyActivityID, let icon = IslandAppPresence.icon(forActivityID: id) {

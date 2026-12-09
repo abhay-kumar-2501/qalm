@@ -56,6 +56,15 @@ public enum AppleScriptLane {
         }
     }
 
+    /// Runs `body` on the lane, for a caller that needs more of a script's result than its string
+    /// value (a list, raw data). `body` compiles and runs its own `NSAppleScript` (wrap the source
+    /// with `wrapped(_:timeout:)`) and returns only Sendable values: descriptors never leave the lane.
+    public static func perform<Value: Sendable>(_ body: @escaping @Sendable () -> Value) async -> Value {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Value, Never>) in
+            queue.async { continuation.resume(returning: body()) }
+        }
+    }
+
     /// Whether code on the lane runs on the main thread (tests check that it does not).
     public static func runsOnMainThread() async -> Bool {
         await withCheckedContinuation { continuation in

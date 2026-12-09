@@ -23,6 +23,7 @@ struct IslandView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .environment(\.islandNowPlaying, display.content.nowPlaying)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilityText)
         .accessibilityHint(accessibilityHint)
@@ -183,7 +184,7 @@ struct IslandWingsContent: View {
             value.fixedSize(horizontal: true, vertical: false).frame(width: width, alignment: .trailing)
         case .waveform:
             HStack(spacing: IslandText.detailGap) {
-                IslandWaveformView(meter: meter, bundleID: face.appBundleID, playing: face.playing)
+                IslandWaveformView(meter: meter, bundleID: face.appBundleID, playing: face.playing, appName: face.title)
                 ForEach(badges) { badge in IslandBadgeDot(tone: IslandFace(badge.activity).tone) }
             }
             .frame(width: width, alignment: .trailing)
@@ -295,6 +296,7 @@ struct IslandExpandedContent: View {
     let ear: CGFloat
     let width: CGFloat
     var glyphs: Namespace.ID?
+    @Environment(\.islandNowPlaying) private var nowPlaying
 
     private typealias C = IslandConstants
 
@@ -353,10 +355,13 @@ struct IslandExpandedContent: View {
     @ViewBuilder private var header: some View {
         let face = self.face ?? IslandFace(symbol: "calendar", tone: .plain, value: .none,
                                            title: Date().formatted(.dateTime.weekday(.wide).day().month(.wide)))
-        // Music: the playing app's icon fills the symbol's square (large, no backing circle).
-        let largeIcon = face.waveform && face.appBundleID.flatMap { IslandAppIcon.image(for: $0) } != nil
+        // Music: the cover, or the playing app's icon, fills the symbol's square (large, no backing
+        // circle). `coverSide(expandedSymbolFrame - 9)` is the 32 pt frame.
+        let largeIcon = face.waveform && face.appBundleID.map { id in
+            IslandMusicCover.canDraw(bundleID: id, art: nowPlaying?.detail(for: id)?.art)
+        } == true
         HStack(spacing: C.expandedSymbolSpacing) {
-            IslandSymbolView(face: face, size: largeIcon ? C.expandedSymbolFrame - 5 : (face.battery == nil ? 15 : 16))
+            IslandSymbolView(face: face, size: largeIcon ? C.expandedSymbolFrame - 9 : (face.battery == nil ? 15 : 16))
                 .islandGlyph(glyphs)
                 .frame(width: C.expandedSymbolFrame, height: C.expandedSymbolFrame)
                 .background(Circle().fill(IslandStyle.symbolBackground).opacity(face.battery == nil && !largeIcon ? 1 : 0))

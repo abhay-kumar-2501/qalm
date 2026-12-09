@@ -29,6 +29,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
         var surfaces: any IslandSurfaceMaking
         /// The live music waveform's meter, made when the Island starts (tests pass a fake backend).
         var makeMeter: @MainActor (any SettingsStoring) -> AudioLevelMeter = { AudioLevelMeter(settings: $0) }
+        /// The music face's optional player adapters (Spotify, Music: title, artist, cover). nil
+        /// (the default, and every test that does not pass fakes): the generic face only.
+        var makeNowPlaying: @MainActor () -> IslandNowPlayingDetails? = { nil }
         /// Events show their details along the bezel for a few seconds (always on in the app; suites
         /// that check the settled wings right after an event turn it off).
         var autoBezel = true
@@ -133,6 +136,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
         self.context = context
         deps = dependencies
         let system = dependencies.system
+        let nowPlaying = dependencies.makeNowPlaying()
+        content.nowPlaying = nowPlaying
         sources = IslandSystemSources(environment: .init(hub: context.sensors, activities: context.activities,
                                                          verbs: context.verbs,
                                                          appName: { system.appName(bundleID: $0) },
@@ -140,7 +145,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
                                                          apps: IslandAppDirectory(system: LiveIslandAppSystem()),
                                                          levelsBesideHUD: { [settings = context.settings] in
                                                              settings.get(.levelsPlacement) == .nextToHUD
-                                                         }))
+                                                         },
+                                                         nowPlaying: nowPlaying))
     }
 
     /// The readout's text while it lives in the right wing (8.2 step 4).

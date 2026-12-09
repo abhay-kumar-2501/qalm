@@ -21,7 +21,8 @@ import SwiftUI
             Dependencies(
                 island: IslandController.Dependencies(scheduler: RunLoopScheduler(), clock: { Date() },
                                                       notifier: IslandSystemNotifier(), system: LiveIslandSystem(),
-                                                      surfaces: IslandWindowSurfaceFactory()),
+                                                      surfaces: IslandWindowSurfaceFactory(),
+                                                      makeNowPlaying: { IslandNowPlayingDetails.live() }),
                 makeReadout: { MenuBarReadoutController(context: $0) },
                 makeLevels: { LevelsCompanion(hub: $0.sensors, settings: $0.settings,
                                               dependencies: .live(scheduler: RunLoopScheduler())) })
