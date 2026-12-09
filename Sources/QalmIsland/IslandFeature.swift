@@ -16,6 +16,8 @@ import SwiftUI
         var makeReadout: @MainActor (AppContext) -> MenuBarReadoutController?
         /// The exact levels beside the system pop-up; nil in tests that do not need it.
         var makeLevels: @MainActor (AppContext) -> LevelsCompanion? = { _ in nil }
+        /// The system behind the readout that Settings builds when none runs (tests pass a fake).
+        var readoutHost: @MainActor () -> MenuBarReadoutController.Host = { .live() }
 
         @MainActor static func live() -> Dependencies {
             Dependencies(
@@ -122,7 +124,7 @@ import SwiftUI
 
     public func makeSettingsView() -> AnyView? {
         let readoutSection = readout?.makeSettingsSection()
-            ?? MenuBarReadoutController(context: context, scheduler: deps.island.scheduler).makeSettingsSection()
+            ?? MenuBarReadoutController(context: context, scheduler: deps.island.scheduler, host: deps.readoutHost()).makeSettingsSection()
         return AnyView(IslandMenuBarSettingsView(context: context, readoutSection: readoutSection,
                                                  notifier: deps.island.notifier))
     }

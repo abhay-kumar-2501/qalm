@@ -32,7 +32,7 @@ import Testing
 
     @Test func theStatusItemStaysWhileTheIslandCannotHostTheReadout() {
         let harness = ReadoutContextHarness()
-        let readout = MenuBarReadoutController(context: harness.context)
+        let readout = MenuBarReadoutController(context: harness.context, host: .fake())
         readout.islandCanHost = false
         readout.start()
         defer { readout.stop() }
@@ -45,7 +45,7 @@ import Testing
 
     @Test func theAppMenuKeepsTheReadoutActionsWhilePinned() {
         let harness = ReadoutContextHarness()
-        let readout = MenuBarReadoutController(context: harness.context)
+        let readout = MenuBarReadoutController(context: harness.context, host: .fake())
         #expect(readout.fallbackMenuItems.isEmpty)
         readout.start()
         defer { readout.stop() }
@@ -63,7 +63,7 @@ import Testing
     @Test func onHidesTheStatusItemAndOffRestoresIt() {
         let harness = ReadoutContextHarness()
         harness.settings.set(.islandReadoutInIsland, false)
-        let readout = MenuBarReadoutController(context: harness.context)
+        let readout = MenuBarReadoutController(context: harness.context, host: .fake())
         var placements = 0
         readout.onPlacementChanged = { placements += 1 }
         readout.start()
@@ -81,7 +81,7 @@ import Testing
 
     @Test func aHiddenIslandGivesTheReadoutBackAndShowingItTakesItAgain() {
         let harness = ReadoutContextHarness()
-        let readout = MenuBarReadoutController(context: harness.context)
+        let readout = MenuBarReadoutController(context: harness.context, host: .fake())
         readout.start()
         defer { readout.stop() }
         #expect(readout.isInIsland && !readout.isStatusItemShown)     // on by default
@@ -95,16 +95,16 @@ import Testing
     @Test func survivesARelaunch() {
         let harness = ReadoutContextHarness()
         harness.settings.set(.islandReadoutInIsland, true)   // stored explicitly, as a launch would find it
-        let first = MenuBarReadoutController(context: harness.context)
+        let first = MenuBarReadoutController(context: harness.context, host: .fake())
         first.start()
         first.stop()
-        let second = MenuBarReadoutController(context: harness.context)   // the next launch, same settings
+        let second = MenuBarReadoutController(context: harness.context, host: .fake())   // the next launch, same settings
         second.start()
         defer { second.stop() }
         #expect(second.isInIsland && !second.isStatusItemShown)
 
         harness.settings.set(.islandVisible, false)
-        let third = MenuBarReadoutController(context: harness.context)    // Island off at launch
+        let third = MenuBarReadoutController(context: harness.context, host: .fake())    // Island off at launch
         third.start()
         defer { third.stop() }
         #expect(!third.isInIsland && third.isStatusItemShown)
