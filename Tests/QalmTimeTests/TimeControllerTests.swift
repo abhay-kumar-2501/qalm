@@ -153,11 +153,16 @@ import Testing
     }
 
     @Test func aTimerThatEndedDaysAgoIncludesTheDate() {
-        let now = Date()
-        let old = now.addingTimeInterval(-3 * 24 * 3600)
-        #expect(TimeController.clockText(old, now: now) == old.formatted(date: .abbreviated, time: .shortened))
-        #expect(TimeController.clockText(now.addingTimeInterval(-3600), now: now)
-                == now.addingTimeInterval(-3600).formatted(date: .omitted, time: .shortened))
+        let now = Date(timeIntervalSince1970: 1_800_000_000)   // Friday 15 January 2027, 08:00 UTC
+        let british = Locale(identifier: "en_GB")
+        let utc = TimeHarness.utc
+        var tokyo = utc
+        tokyo.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        #expect(TimeController.clockText(now.addingTimeInterval(-3600), now: now, calendar: utc, locale: british) == "07:00")
+        #expect(TimeController.clockText(now.addingTimeInterval(-3600), now: now, calendar: tokyo, locale: british) == "16:00")
+        let old = TimeController.clockText(now.addingTimeInterval(-3 * 24 * 3600), now: now, calendar: utc, locale: british)
+        #expect(old.contains("12 Jan 2027"))
+        #expect(old.contains("08:00"))
     }
 
     @Test func aTimerNoticedWithinAMinuteStillSaysTimeIsUp() throws {

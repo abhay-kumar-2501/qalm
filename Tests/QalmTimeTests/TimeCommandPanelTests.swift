@@ -3,7 +3,7 @@ import QalmCore
 import Testing
 @testable import QalmTime
 
-/// `clock` / `plan` and the "Open in Plan & time" secondary actions.
+/// `clock` / `plan` and the "Open in Plan & Time" secondary actions.
 @MainActor @Suite struct TimeCommandPanelTests {
     private final class Opened {
         var tabs: [TimePanelTab?] = []
@@ -25,7 +25,7 @@ import Testing
             let items = p.items(for: word)
             #expect(items.count == 1)
             let item = try #require(items.first)
-            #expect(item.title == "Plan & time")
+            #expect(item.title == "Plan & Time")
             #expect(item.score == 0.95)
             let outcome = await item.action(context(word))
             guard case .dismiss = outcome else { Issue.record("expected dismiss"); return }
@@ -38,8 +38,8 @@ import Testing
     @Test func partialKeywordsHintThePanel() {
         let h = TimeHarness()
         let p = provider(h, Opened())
-        #expect(p.items(for: "clo").map(\.title) == ["Plan & time"])
-        #expect(p.items(for: "pla").map(\.title) == ["Plan & time"])
+        #expect(p.items(for: "clo").map(\.title) == ["Plan & Time"])
+        #expect(p.items(for: "pla").map(\.title) == ["Plan & Time"])
     }
 
     @Test func existingRowsOfferOpenInPlanAndTime() async throws {

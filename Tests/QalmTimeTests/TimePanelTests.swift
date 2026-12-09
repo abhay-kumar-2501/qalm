@@ -33,8 +33,26 @@ import Testing
         let h = TimeHarness()
         let descriptor = try #require(h.hotkeys.declared.first { $0.id == "time.panel" })
         #expect(descriptor.defaultCombo == nil)
-        #expect(descriptor.title == "Plan & time")
+        #expect(descriptor.title == "Plan & Time")
         #expect(descriptor.feature == .time)
+    }
+
+    @Test func theWindowTitleIsPlanAndTime() throws {
+        let h = TimeHarness()
+        h.feature.panel.show()
+        defer { h.feature.panel.close() }
+        #expect(h.feature.panel.panel?.title == "Plan & Time")
+    }
+
+    @Test func copyStaysOnThisMacAndIsMarkedAsQalms() {
+        let h = TimeHarness()
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("qalm.test.\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        h.feature.panel.pasteboard = pasteboard
+        h.feature.panel.copy("12:34")
+        #expect(pasteboard.string(forType: .string) == "12:34")
+        #expect(h.context.pasteboardGuard.isOwnWrite(changeCount: pasteboard.changeCount))
+        #expect(!(pasteboard.types ?? []).contains(LocalPasteboard.transientType))
     }
 
     @Test func panelOpensAndClosesWithItsSubscriptions() throws {
@@ -126,7 +144,7 @@ import Testing
         #expect(model.recents == [420])
         model.entryText = "soon"
         model.startEntry()
-        #expect(model.entryError == DurationError.unrecognised.message)
+        #expect(model.entryError == DurationError.unrecognized.message)
         model.entryText = "soonish"
         #expect(model.entryError == nil)
         model.detach()

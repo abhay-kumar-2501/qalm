@@ -12,17 +12,17 @@ extension SettingKey where Value == TimerBook {
 }
 
 extension SettingKey where Value == FocusLedger {
-    /// Focus time per day, the last 90 days (Plan & time, Focus tab).
+    /// Focus time per day, the last 90 days (Plan & Time, Focus tab).
     static var timeFocusLedger: SettingKey<FocusLedger> { SettingKey<FocusLedger>("time.focusLedger", default: FocusLedger()) }
 }
 
 extension SettingKey where Value == [Double] {
-    /// The last six custom timer lengths in seconds, newest first (Plan & time, Timers tab).
+    /// The last six custom timer lengths in seconds, newest first (Plan & Time, Timers tab).
     static var timeRecentDurations: SettingKey<[Double]> { SettingKey<[Double]>("time.recentDurations", default: []) }
 }
 
 extension SettingKey where Value == String {
-    /// The Plan & time tab shown last: `timers`, `stopwatch`, `focus` or `schedule`.
+    /// The Plan & Time tab shown last: `timers`, `stopwatch`, `focus` or `schedule`.
     static var timePanelTab: SettingKey<String> { SettingKey<String>("time.panel.tab", default: "timers") }
 
     /// System sound played when a timer finishes; `""` is none.
@@ -99,7 +99,7 @@ enum CalendarColor {
     static func live() -> TimeDependencies {
         TimeDependencies(scheduler: RunLoopScheduler(), clock: { Date() }, sound: SystemSoundPlayer(),
                          notifier: SystemNotifier(), opener: WorkspaceOpener(), calendar: EventKitCalendar(),
-                         calendarSystem: .current)
+                         calendarSystem: .autoupdatingCurrent)
     }
 }
 

@@ -62,7 +62,7 @@ enum ScheduleAccess: Equatable {
     // MARK: Observation
 
     /// Calls `onChange` after anything in the book or the finished list changed (a command, an
-    /// action, a timer running out, a phase ending). The Plan & time panel holds one of these
+    /// action, a timer running out, a phase ending). The Plan & Time panel holds one of these
     /// only while it is open.
     func observe(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken {
         let id = nextObserverID
@@ -274,10 +274,13 @@ enum ScheduleAccess: Equatable {
                        longBreakEvery: context.settings.get(.pomodoroLongBreakEvery)).clamped
     }
 
-    /// Starts a chain from the first focus session (restarts one that is running).
+    /// Starts a chain from the first focus session. Restarting one that is running counts the
+    /// focus cut short as an interrupted session, as Skip and Stop do.
     func startPomodoro() {
         guard isRunning else { return }
-        book.startPomodoro(config: pomodoroConfig, now: now())
+        let t = now()
+        if let phase = book.pomodoro { recordInterruption(phase, at: t) }
+        book.startPomodoro(config: pomodoroConfig, now: t)
         commit()
     }
 
@@ -331,10 +334,13 @@ enum ScheduleAccess: Equatable {
 
     /// "3:05 PM", in the user's format.
     /// With the date when it was more than a day before `now` ("Dec 2, 3:05 PM").
-    static func clockText(_ date: Date, now: Date = Date()) -> String {
-        now.timeIntervalSince(date) > 24 * 3600
-            ? date.formatted(date: .abbreviated, time: .shortened)
-            : date.formatted(date: .omitted, time: .shortened)
+    static func clockText(_ date: Date, now: Date = Date(), calendar: Calendar = .autoupdatingCurrent,
+                          locale: Locale = .autoupdatingCurrent) -> String {
+        let old = now.timeIntervalSince(date) > 24 * 3600
+        let dateStyle: Date.FormatStyle.DateStyle = old ? .abbreviated : .omitted
+        let style = Date.FormatStyle(date: dateStyle, time: .shortened, locale: locale,
+                                     calendar: calendar, timeZone: calendar.timeZone)
+        return date.formatted(style)
     }
 
     private func finish(_ timers: [CountdownTimer], missed: Bool) {
