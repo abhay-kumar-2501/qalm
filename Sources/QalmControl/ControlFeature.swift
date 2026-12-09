@@ -57,7 +57,13 @@ enum ControlPart: String, CaseIterable, Sendable {
     var statusSleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
     static func live(_ context: AppContext) -> ControlDependencies {
-        ControlDependencies(
+        let settings = context.settings
+        // Built at every launch, so a record an older build left in UserDefaults moves to
+        // settings.json once and the old key is removed. A test process never reads real defaults.
+        let gainStore = SettingsMicGainStore(settings: settings,
+                                             flush: { (settings as? SettingsStore)?.flush() },
+                                             legacyDefaults: RealDirectoryTrap.isTestProcess ? nil : UserDefaults.standard)
+        return ControlDependencies(
             assertions: IOPMPowerAssertion(),
             battery: LiveBatteryMonitor(power: context.power),
             audio: CoreAudioSystem(),
@@ -69,7 +75,7 @@ enum ControlPart: String, CaseIterable, Sendable {
             now: { Date() },
             notificationCenter: .default,
             workspaceCenter: NSWorkspace.shared.notificationCenter,
-            micGainStore: DefaultsMicGainStore())
+            micGainStore: gainStore)
     }
 }
 
@@ -104,6 +110,12 @@ enum ControlPart: String, CaseIterable, Sendable {
         system = SystemActions(permissions: context.permissions, confirm: context.confirm,
                                keystrokes: context.keystrokes, scripts: deps.scripts,
                                processes: deps.processes, notifier: deps.notifier,
+                               // Information only ("The Trash is empty"): a quiet notice, never a
+                               // modal that takes focus from the user's app.
+                               inform: { title, message in
+                                   context.notices.show(Notice(id: SystemActions.infoNoticeID, title: title,
+                                                               message: message, symbol: "info.circle"))
+                               },
                                settleDelay: deps.systemSettleDelay)
         let settings = context.settings
         keepAwake = KeepAwakeController(assertions: deps.assertions, battery: deps.battery,
@@ -136,6 +148,13 @@ enum ControlPart: String, CaseIterable, Sendable {
         })
         tokens.append(context.settings.observe(.controlKeepAwakeDisplay) { [weak self] display in
             self?.applyKeepAwakeDisplay(display)
+        })
+        // Switching Sensors swaps `context.sensors`. Control is not restarted for it (that would
+        // drop keep-awake, dimming and the mic mute mid-call); only its hub subscriptions move.
+        // The shell's own observer, added at launch before any feature starts, swaps the hub
+        // first, so this one sees the new hub.
+        tokens.append(context.settings.observe(.featureEnabled(.sensors)) { [weak self] _ in
+            self?.sensorHubChanged()
         })
         recoverMicGain()
         wakeToken = deps.workspaceCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil,
@@ -185,12 +204,15 @@ enum ControlPart: String, CaseIterable, Sendable {
         }
         if isEnabled(.keepAwake) {
             let item = ClosureMenuItem(title: keepAwakeMenuTitle) { [weak self] in self?.toggleKeepAwake() }
+            item.image = NSImage(systemSymbolName: "cup.and.saucer", accessibilityDescription: nil)
             MenuShortcut.decorate(item, hotkey: "control.keepAwake", registry: context.hotkeys)
             item.state = keepAwake.isOn ? .on : .off
             items.append(item)
         }
         if isEnabled(.dim), DimmingFeature.isVerified, dimming.isDimmed {
-            items.append(ClosureMenuItem(title: "Dim Off") { [weak self] in self?.dimming.off() })
+            let item = ClosureMenuItem(title: "Turn Off Dimming") { [weak self] in self?.dimming.off() }
+            item.image = NSImage(systemSymbolName: "sun.max", accessibilityDescription: nil)
+            items.append(item)
         }
         return items
     }
@@ -333,6 +355,22 @@ enum ControlPart: String, CaseIterable, Sendable {
         // Toggled in the hold's last second: it is about to end anyway, so there is nothing to say.
         let result = keepAwake.start(display: display, until: until)
         if result != .alreadyPast { reportKeepAwake(result) }
+    }
+
+    /// The sensor hub was swapped: re-subscribe what reads it (mic recovery, an open panel) on
+    /// the new one. Keep-awake, dimming and the mic mute stay exactly as they are.
+    private func sensorHubChanged() {
+        guard isRunning else { return }
+        micRecoveryToken?.cancel()
+        micRecoveryToken = nil
+        recoverMicGain()
+        if let panelModel, panelModel.isOpen {
+            // Re-subscribe the open panel on the new hub, keeping the user's place in it.
+            let focus = panelModel.focus
+            panelModel.close()
+            panelModel.open()
+            panelModel.focus = focus
+        }
     }
 
     /// Puts back a mic level left at 0 by a crash. When the mic is not attached yet, waits for an
@@ -566,6 +604,7 @@ enum ControlPart: String, CaseIterable, Sendable {
     }
 
     private func refreshModel() {
+        model.keepAwakeEnabled = isEnabled(.keepAwake)
         model.keepAwakeOn = keepAwake.isOn
         model.dimmed = dimming.isDimmed
         model.micMutedByQalm = audio.micMutedByQalm != nil

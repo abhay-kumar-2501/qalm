@@ -37,6 +37,9 @@ public enum SettingsReset {
         "autopilot.spend.daily",
         // Automations: a global pause the user chose
         "automations.paused",
+        // Control: the mic level to put back after qalm muted a mic by gain (not a preference;
+        // losing it would leave that mic at zero)
+        "control.mic.gainBeforeMute",
     ]
 
     public static let kept: Set<String> = Set(coreKept + moduleKept)

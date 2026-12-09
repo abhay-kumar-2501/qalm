@@ -277,13 +277,81 @@ import Testing
         h.feature.keepAwake.start(display: false, until: nil)
         _ = h.feature.dimming.set(30, on: h.gamma.displayList[0])
         items = h.feature.menuItems()
-        #expect(items.map(\.title) == ["Controls", "Keep Awake", "Dim Off"])
+        #expect(items.map(\.title) == ["Controls", "Keep Awake", "Turn Off Dimming"])
         #expect(items[1].state == .on)
+        // Every item has a symbol, so the menu lines up.
+        #expect(items.allSatisfy { $0.image != nil })
     }
 
     @Test func settingsViewExists() {
         let h = ControlHarness()
         #expect(h.feature.makeSettingsView() != nil)
+    }
+
+    @Test func keepAwakeOptionsFollowTheirSwitch() {
+        let h = ControlHarness()
+        h.feature.start()
+        _ = h.feature.makeSettingsView()
+        #expect(h.feature.model.keepAwakeEnabled)
+        h.settings.set(.controlKeepAwakeEnabled, false)
+        #expect(!h.feature.model.keepAwakeEnabled)
+        h.settings.set(.controlKeepAwakeEnabled, true)
+        #expect(h.feature.model.keepAwakeEnabled)
+    }
+
+    @Test func settingsWordingIsPlain() {
+        #expect(ControlSettingsView.untilExample(locale: Locale(identifier: "en_US")) == "5pm")
+        #expect(ControlSettingsView.untilExample(locale: Locale(identifier: "en_GB")) == "17:00")
+        #expect(ControlSettingsView.keepAwakeFooter(locale: Locale(identifier: "en_US")).contains("awake until 5pm"))
+        for text in [ControlSettingsView.keepAwakeFooter(locale: Locale(identifier: "en_US")),
+                     ControlSettingsView.audioFooter, ControlSettingsView.dimFooter] {
+            #expect(text.first?.isUppercase == true, "\(text)")
+            #expect(!text.contains("pixel values"))
+            #expect(!text.contains(" %"))
+        }
+        // Every time the bar shows parses back to a time of day.
+        #expect(DurationParser.clockTime("5pm") != nil && DurationParser.clockTime("17:00") != nil)
+    }
+
+    /// Sensors switched off or on: the shell swaps the hub, and Control keeps every hold.
+    @Test func switchingSensorsKeepsEveryHoldAndMovesSubscriptionsToTheNewHub() throws {
+        // A mic left at gain 0 by a crash and unplugged since: recovery waits on the hub.
+        let h = ControlHarness(micGainStore: InMemoryMicGainStore(["gone-mic": 0.5]))
+        h.feature.start()
+        h.feature.keepAwake.start(display: true, until: nil)
+        _ = h.feature.audio.setMicMuted(true)
+        _ = h.feature.dimming.set(40, on: h.gamma.displayList[0])
+        h.feature.showPanel(.centered)
+        let model = try #require(h.feature.panelModel)
+        model.focus = .micMute
+        #expect(h.hub.activeSubscriptions.count == 2)                // mic recovery and the open panel
+
+        let newHub = FakeSensorHub()
+        h.context.sensors = newHub                                   // the shell swaps the hub first
+        h.settings.set(.featureEnabled(.sensors), !h.settings.get(.featureEnabled(.sensors)))
+
+        #expect(h.assertions.isHeld)
+        #expect(h.feature.keepAwake.isOn)
+        #expect(h.audio.state[FakeAudio.key(3, .input)]?.muted == true)
+        #expect(h.feature.audio.micMutedByQalm == .muteControl(uid: "pods"))
+        #expect(h.activities.isLive(AudioController.micActivityID))
+        #expect(h.feature.dimming.level(of: 1) == 40)
+        #expect(h.gamma.restoreCount == 0 && h.gamma.restoredDisplays.isEmpty)
+        #expect(h.hub.activeSubscriptions.isEmpty)
+        #expect(newHub.activeSubscriptions.count == 2)
+        #expect(model.isOpen && h.panel.isVisible)
+        #expect(model.focus == .micMute)
+    }
+
+    @Test func aHubSwapWhileStoppedDoesNothing() {
+        let h = ControlHarness(micGainStore: InMemoryMicGainStore(["gone-mic": 0.5]))
+        h.feature.start()
+        h.feature.stop()
+        let newHub = FakeSensorHub()
+        h.context.sensors = newHub
+        h.settings.set(.featureEnabled(.sensors), !h.settings.get(.featureEnabled(.sensors)))
+        #expect(newHub.activeSubscriptions.isEmpty)
+        #expect(h.hub.activeSubscriptions.isEmpty)
     }
 
     @Test func settingDefaults() {

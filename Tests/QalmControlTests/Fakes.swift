@@ -293,7 +293,10 @@ struct FakeSecrets: SecretStoring {
     /// Current factor per display; absent = ColorSync default.
     private(set) var factors: [UInt32: Double] = [:]
     private(set) var applyCount = 0
+    /// `restoreAll` calls.
     private(set) var restoreCount = 0
+    /// Displays restored one at a time, in order.
+    private(set) var restoredDisplays: [UInt32] = []
     var refuse = false
 
     func displays() -> [DimDisplay] { displayList }
@@ -303,6 +306,10 @@ struct FakeSecrets: SecretStoring {
         guard !refuse else { return false }
         factors[display] = factor
         return true
+    }
+    func restore(_ display: UInt32) {
+        restoredDisplays.append(display)
+        factors.removeValue(forKey: display)
     }
     func restoreAll() {
         restoreCount += 1
@@ -373,7 +380,7 @@ struct FakeSecrets: SecretStoring {
     let context: AppContext
     let feature: ControlFeature
 
-    init() {
+    init(micGainStore: any MicGainStoring = InMemoryMicGainStore()) {
         verbs = VerbRegistry(settings: settings)
         context = AppContext(hotkeys: hotkeys, settings: settings, secrets: FakeSecrets(),
                              permissions: permissions, commandBar: host, confirm: confirm,
@@ -390,6 +397,7 @@ struct FakeSecrets: SecretStoring {
             systemSettleDelay: .milliseconds(1),
             isDarkMode: { dark.value },
             makePanel: { _ in panel },
+            micGainStore: micGainStore,
             // A status stays until the panel closes (the clearing is tested with its own model).
             statusSleep: { _ in try await Task.sleep(for: .seconds(3600)) })
         feature = ControlFeature(context: context, dependencies: deps)
