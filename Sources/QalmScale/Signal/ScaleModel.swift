@@ -70,6 +70,19 @@ public struct ScaleModel: Sendable, Equatable {
         return min(max(last, Self.slopeClamp.lowerBound * overall), Self.slopeClamp.upperBound * overall)
     }
 
+    /// How far the scale can really weigh, as shown ("up to"): `limit`, or less when the raw ceiling
+    /// (`ScaleEngine.maxRaw`, finger included) comes first, assuming the firmest finger the zero accepts.
+    public var shownLimit: Double {
+        min(limit, grams(forRaw: ScaleEngine.maxRaw - ScaleEngine.maxZeroRaw))
+    }
+
+    /// True past `rangeFactor` × the heaviest calibration point: that reading is extrapolated, so it
+    /// is shown as approximate.
+    public func isExtrapolated(grams: Double) -> Bool {
+        guard let top = points.last else { return true }
+        return grams > top.grams * Self.rangeFactor
+    }
+
     /// True when `raw` reads above `limit` (scaled by `factor`, for an exit hysteresis).
     public func isOver(raw: Double, factor: Double = 1) -> Bool { grams(forRaw: raw) > limit * factor }
 }

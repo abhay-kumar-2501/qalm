@@ -200,7 +200,7 @@ struct CalibrationSheet: View {
         lines.append(steps.joined(separator: " · "))
         if let back = flow.backRaw { lines.append("Back to zero ✓ (raw \(Int(back.rounded())))") }
         if let top = points.last { lines.append(String(format: "Sensitivity: %.2f g per unit", top.grams / top.raw)) }
-        lines.append("Weighs up to \(unit.format(ScaleModel(points: points).limit))")
+        lines.append("Weighs up to \(unit.format(ScaleModel(points: points).shownLimit))")
         return lines
     }
 

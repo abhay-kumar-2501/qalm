@@ -162,7 +162,7 @@ public struct CalibrationRecord: Codable, Sendable, Equatable {
     public var model: ScaleModel { ScaleModel(points: points, limit: limit) }
 
     /// How far it weighs: "up to" this many grams.
-    public var rangeLimit: Double { model.limit }
+    public var rangeLimit: Double { model.shownLimit }
 
     /// A usable version, points and limit; anything else counts as not calibrated.
     public var isUsable: Bool {
@@ -535,7 +535,12 @@ public struct CalibrationFlow: Sendable, Equatable {
     /// The coin's name, or "2.5 g item" for Other (its name, "Other", says nothing later).
     func itemName(grams: Double) -> String {
         guard coin == .custom else { return coin.name }
-        let text = grams == grams.rounded() ? "\(Int(grams))" : String(format: "%.1f", grams)
+        // As stored, to 2 decimals with trailing zeros trimmed: 2.25, not 2.2; 6, not 6.00.
+        var text = String(format: "%.2f", grams)
+        if text.contains(".") {
+            while text.hasSuffix("0") { text.removeLast() }
+            if text.hasSuffix(".") { text.removeLast() }
+        }
         return "\(text) g item"
     }
 

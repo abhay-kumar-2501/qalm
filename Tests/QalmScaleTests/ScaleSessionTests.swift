@@ -77,7 +77,11 @@ import Testing
         rig.feed(trace(finger: 40, item: 100, itemAt: 2, from: 10, duration: 5))
         #expect(rig.session.numberText == "100 g")
         #expect(rig.session.copyText == "100 g")
-        rig.feed(trace(finger: 40, item: 350, itemAt: 0, from: 15, duration: 2))     // the range never shrinks below 300 g
+        // Past 1.5 × the heaviest calibration load (100 g) the reading is extrapolated: ≈ again.
+        rig.feed(trace(finger: 40, item: 200, itemAt: 0, from: 15, duration: 3))
+        _ = try #require(rig.session.reading.grams)
+        #expect(rig.session.numberText.hasPrefix("≈ "), "\(rig.session.numberText)")
+        rig.feed(trace(finger: 40, item: 350, itemAt: 0, from: 18, duration: 2))     // the range never shrinks below 300 g
         #expect(rig.session.numberText == "Over 300 g")
     }
 

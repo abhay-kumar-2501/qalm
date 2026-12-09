@@ -392,9 +392,29 @@ import Testing
     @Test func calibratingPastTheRawCeilingReportsTheCeiling() {
         var engine = ScaleEngine(model: .calibrating)
         engine.feed(trace(finger: 40, item: 600, itemAt: 2, duration: 3))
-        #expect(engine.state == .over(limit: ScaleEngine.maxRaw))
-        #expect(ScaleCopy.status(engine.state) == "Over 500 g. Take it off.")
-        #expect(ScaleCopy.status(engine.state, unit: .ounces) == "Over 17.6 oz. Take it off.")
+        // What the raw ceiling leaves above the finger's zero of about 40.
+        guard case .over(let limit) = engine.state else { Issue.record("\(engine.state)"); return }
+        #expect(limit.isFinite && abs(limit - (ScaleEngine.maxRaw - 40)) <= 3, "\(limit)")
+        #expect(ScaleCopy.status(engine.state).hasPrefix("Over 4"))
+        #expect(ScaleCopy.status(engine.state, unit: .ounces).hasSuffix(" oz. Take it off."))
+    }
+
+    /// "Over" never names more than the pad can weigh: at gain 0.6 with a 150-raw finger the raw
+    /// ceiling leaves (500 − 150) × 0.6 = 210 g, so a 220 g load is "Over 210 g", not "Over 300 g".
+    @Test func overNamesNoMoreThanTheRawCeilingAllows() {
+        let model = ScaleModel.linear(gain: 0.6, limit: 300)
+        var engine = ScaleEngine(model: model)
+        engine.feed(trace(finger: 140, jitter: 0, duration: 2))
+        engine.feed(trace(finger: 140, jitter: 0, item: 220 / 0.6, itemAt: 0, from: 2, duration: 2))
+        guard case .over(let limit) = engine.state else { Issue.record("\(engine.state)"); return }
+        #expect(abs(limit - (ScaleEngine.maxRaw - 140) * 0.6) < 1, "\(limit)")
+        #expect(model.shownLimit == (ScaleEngine.maxRaw - ScaleEngine.maxZeroRaw) * 0.6)      // "up to 210 g"
+        #expect(ScaleModel.uncalibrated.shownLimit == 300)
+        // A calibration at gain 0.6 says "up to 210 g", the most any zero the pad accepts leaves.
+        let record = CalibrationRecord(points: [CalibrationPoint(raw: 50 / 0.6, grams: 50), CalibrationPoint(raw: 100 / 0.6, grams: 100)],
+                                       item: "US nickel", itemGrams: 5, perStep: 10, date: Date(timeIntervalSince1970: 0))
+        #expect(record.model.limit == 300)
+        #expect(abs(record.rangeLimit - 210) < 0.01 && record.rangeLimit <= limit + 0.01, "\(record.rangeLimit)")
     }
 
     @Test func formattingAnyValueNeverTraps() {

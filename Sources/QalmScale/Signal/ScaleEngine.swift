@@ -539,8 +539,10 @@ public struct ScaleEngine: Sendable {
     private mutating func step(time: TimeInterval, dt: TimeInterval, value: Double) {
         if value > Self.maxRaw || (netRaw.map { model.isOver(raw: $0) } ?? false) {
             if case .over = state {} else { departureSince = nil }
-            // While calibrating the model has no limit: the raw ceiling is the one that applies.
-            state = .over(limit: model.limit.isFinite ? model.limit : Self.maxRaw)
+            // "Over" names no more than the pad can weigh: the limit, or what the raw ceiling leaves
+            // above this finger's zero (while calibrating the model has no limit, so only that applies).
+            let ceiling = model.grams(forRaw: Self.maxRaw - (baseline ?? 0))
+            state = .over(limit: model.limit.isFinite ? min(model.limit, ceiling) : ceiling)
             return
         }
         switch state {

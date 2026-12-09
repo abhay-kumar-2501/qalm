@@ -178,6 +178,9 @@ import Testing
         let record = flow.record(date: Date(timeIntervalSince1970: 5))
         #expect(record?.item == "2.5 g item")
         #expect(flow.itemName(grams: 6) == "6 g item")
+        #expect(flow.itemName(grams: 2.25) == "2.25 g item")      // the label matches the stored grams
+        #expect(flow.itemName(grams: 2.5) == "2.5 g item")
+        #expect(flow.itemName(grams: 0.1 + 0.2) == "0.3 g item")
         let saved = CalibrationRecord(points: [CalibrationPoint(raw: 48, grams: 50), CalibrationPoint(raw: 97, grams: 100)],
                                       item: "2.5 g item", itemGrams: 2.5, perStep: 20, date: Date(timeIntervalSince1970: 0))
         #expect(ScaleCopy.measuredWith(saved) == "20 and 40 × 2.5 g item (50 g and 100 g)")

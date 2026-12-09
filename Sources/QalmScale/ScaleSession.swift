@@ -300,7 +300,7 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
             haptic()
             // While calibrating the engine reads raw units, not grams: the steps are announced instead.
             if calibration?.stage == nil, case .locked(let grams) = engine.state {
-                announce("\(isCalibrated ? "" : "about ")\(unit.format(grams)), stable")
+                announce("\(isApproximate(grams) ? "about " : "")\(unit.format(grams)), stable")
             }
         }
         let stepBefore = calibration?.step
@@ -472,11 +472,16 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
         loadCalibration()
     }
 
-    /// The reading as shown: `≈ 52 g` until calibrated, `Over 150 g` out of range, `—` without one.
+    /// The reading as shown: `≈ 52 g` until calibrated (or extrapolated), `Over 300 g` out of range, `—` without one.
     public var numberText: String {
         if case .over(let limit) = reading.state { return "Over \(unit.format(limit))" }
         guard let grams = reading.grams else { return "—" }
-        return (isCalibrated ? "" : "≈ ") + unit.format(grams)
+        return (isApproximate(grams) ? "≈ " : "") + unit.format(grams)
+    }
+
+    /// Marked ≈ until calibrated, and past 1.5 × the heaviest calibration load (extrapolated there).
+    private func isApproximate(_ grams: Double) -> Bool {
+        !isCalibrated || model.isExtrapolated(grams: grams)
     }
 
     /// `≈ 52 g`, for ⌘C.
