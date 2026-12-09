@@ -1,6 +1,6 @@
 import Foundation
 
-/// Words and numbers for the Plan & time panel.
+/// Words and numbers for the Plan & Time panel.
 enum TimeText {
     /// `1 h 30 min`, `25 min`, `2 h`, `45 s` (under a minute), `0 min`.
     static func length(_ seconds: Double) -> String {

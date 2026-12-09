@@ -640,6 +640,10 @@ private func every(_ hours: Double) -> Trigger { Trigger(type: "time.every", par
         rig.jumps.jump()
         await rig.h.settle()
         #expect(rig.runs.isEmpty)
+        let missed = rig.engine.runLog.last
+        #expect(missed?.result == .skipped)
+        #expect(missed?.actions.first?.detail == "Missed: the Mac was asleep or the clock changed")
+        #expect(rig.engine.lastRun(of: rule.id) == nil)       // a missed run is not a run (limits ignore it)
         #expect(rig.engine.nextDue(of: rule.id) == t0.addingTimeInterval(3600 + 86400))
         await rig.h.advance(3600)                             // the stalled one-shot is gone, not late
         #expect(rig.runs.isEmpty)
@@ -656,6 +660,64 @@ private func every(_ hours: Double) -> Trigger { Trigger(type: "time.every", par
         #expect(rig.engine.nextDue(of: rule.id) == t0.addingTimeInterval(3600 + 86400))
         await rig.h.advance(3600)
         #expect(rig.runs.count == 1)
+    }
+
+    @Test func aCalendarReminderMissedWhileAsleepStillRunsBeforeTheEventStarts() async {
+        let rig = TimeRig()
+        let start = t0.addingTimeInterval(30 * 60)
+        let event = MetricValue.text("\(start.timeIntervalSince1970)\tStandup\tWork")
+        rig.h.publish("system.calendar.nextEvent", event)
+        rig.engine.start()
+        let rule = rig.add(Trigger(type: "calendar.eventStarts", params: ["minutesBefore": .number(10)]))
+        #expect(rig.engine.nextDue(of: rule.id) == t0.addingTimeInterval(20 * 60))
+        rig.sleep(25 * 60)                                    // wakes 5 minutes before the meeting
+        rig.jumps.jump()
+        await rig.h.settle()
+        #expect(rig.runs == ["test.benign"])
+        rig.h.publish("system.calendar.nextEvent", event)     // the same event again
+        rig.engine.reconcile()
+        await rig.h.advance(60)
+        #expect(rig.runs.count == 1)                          // reminded once
+    }
+
+    @Test func aCalendarReminderFoundAfterTheEventStartedIsLoggedAsMissed() async {
+        let rig = TimeRig()
+        let start = t0.addingTimeInterval(30 * 60)
+        rig.h.publish("system.calendar.nextEvent", .text("\(start.timeIntervalSince1970)\tStandup\tWork"))
+        rig.engine.start()
+        rig.add(Trigger(type: "calendar.eventStarts", params: ["minutesBefore": .number(10)]))
+        rig.sleep(35 * 60)                                    // the meeting started 5 minutes ago
+        rig.jumps.jump()
+        await rig.h.settle()
+        #expect(rig.runs.isEmpty)
+        #expect(rig.engine.runLog.last?.result == .skipped)
+    }
+
+    @Test func aClockSetBackAMomentCannotRunAClockRuleTwice() async {
+        let rig = TimeRig()
+        rig.engine.start()
+        let rule = rig.add(at("09:00"))
+        rig.h.clock = t0.addingTimeInterval(3600 - 0.1)       // NTP moved the clock back: fires at 08:59:59.9
+        rig.h.scheduler.advance(by: 3600)
+        await rig.h.settle()
+        #expect(rig.runs == ["test.benign"])
+        #expect(rig.engine.nextDue(of: rule.id) == t0.addingTimeInterval(3600 + 86400))
+        await rig.h.advance(60)
+        #expect(rig.runs.count == 1)
+    }
+
+    @Test func aRuleDueWhenAnotherRuleIsEditedRunsInsteadOfMovingOn() async {
+        let rig = TimeRig()
+        rig.engine.start()
+        let clock = rig.add("clock", at("09:00"))
+        let other = rig.add("other", Trigger(type: "lid.closed"))
+        rig.sleep(3600 + 30)                                  // 09:00:30; the one-shot has not fired yet
+        var edited = other
+        edited.name = "renamed"
+        rig.engine.update(edited)
+        await rig.h.settle()
+        #expect(rig.runs == ["test.benign"])
+        #expect(rig.engine.nextDue(of: clock.id) == t0.addingTimeInterval(3600 + 86400))
     }
 
     @Test func aTimeZoneChangeRearmsClockRulesFromTheWallClock() {
@@ -752,6 +814,30 @@ private func every(_ hours: Double) -> Trigger { Trigger(type: "time.every", par
         #expect(h.store.loadRules().rules.count == 1)
     }
 
+    @Test func theSameDamagedFileIsCopiedOnlyOnce() throws {
+        let h = Harness()
+        try Data("{ broken".utf8).write(to: h.store.rulesURL)
+        _ = h.store.loadRules()
+        _ = h.store.loadRules()                                // the next launch
+        let copies = try FileManager.default.contentsOfDirectory(atPath: h.directory.path)
+            .filter { $0.hasPrefix("automations-damaged-") }
+        #expect(copies.count == 1)
+        try Data("{ broken differently".utf8).write(to: h.store.rulesURL)
+        _ = h.store.loadRules()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: h.directory.path)
+            .filter { $0.hasPrefix("automations-damaged-") }.count == 2)
+    }
+
+    @Test func aDamagedRulesFileKeepsTheIntervalRhythmOfItsRules() throws {
+        let h = Harness()
+        h.settings.set(AutomationEngine.intervalAnchorsKey, ["lost-rule": 1_799_990_000])
+        try Data("{ broken".utf8).write(to: h.store.rulesURL)
+        h.engine.start()
+        h.addVerb("test.benign")
+        h.addRule(trigger: lidClosed)
+        #expect(h.settings.get(AutomationEngine.intervalAnchorsKey)["lost-rule"] == 1_799_990_000)
+    }
+
     @Test func aRulesFileThatCannotBeReadIsNeverOverwritten() throws {
         let h = Harness()
         h.addVerb("test.benign")
@@ -816,6 +902,18 @@ private func every(_ hours: Double) -> Trigger { Trigger(type: "time.every", par
         #expect(h.store.loadLog().map(\.date) == [start])     // the repeats did not rewrite the file
         h.engine.stop()
         #expect(h.store.loadLog().map(\.date) == [start.addingTimeInterval(120)])
+    }
+
+    @Test func onlyRateLimitedAndLoopGuardedEntriesCollapse() {
+        let h = Harness()
+        h.addVerb("test.benign")
+        h.engine.start()
+        let rule = h.addRule(trigger: lidClosed)
+        h.engine.record(rule, trigger: "x", result: .skipped, detail: "Missed: the Mac was asleep or the clock changed")
+        h.engine.record(rule, trigger: "x", result: .skipped, detail: "Missed: the Mac was asleep or the clock changed")
+        h.engine.record(rule, trigger: "x", result: .loopGuarded, detail: "ignored")
+        h.engine.record(rule, trigger: "x", result: .loopGuarded, detail: "ignored")
+        #expect(h.engine.runLog.map(\.result) == [.skipped, .skipped, .loopGuarded])
     }
 
     @Test func theLogAndExportUsePlainWords() {

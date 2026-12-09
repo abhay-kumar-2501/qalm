@@ -115,13 +115,20 @@ struct RunLogFile: Codable {
     }
 
     /// Writes `data` to a new `automations-damaged-<time>.json` next to the rules file. Never
-    /// replaces an existing file.
+    /// replaces an existing file, and reuses the newest copy when it holds the same bytes (the
+    /// same damaged file seen at every launch makes one copy).
     private func backUpDamaged(_ data: Data) -> URL? {
+        let folder = rulesURL.deletingLastPathComponent()
+        let existing = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+            .filter { $0.hasPrefix("automations-damaged-") && $0.hasSuffix(".json") }
+        if let newest = existing.max(by: { a, b in Self.damagedOrder(a) < Self.damagedOrder(b) }) {
+            let url = folder.appendingPathComponent(newest)
+            if (try? Data(contentsOf: url)) == data { return url }
+        }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "UTC")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let folder = rulesURL.deletingLastPathComponent()
         let stamp = formatter.string(from: Date())
         for suffix in ["", "-2", "-3", "-\(UUID().uuidString.prefix(8))"] {
             let url = folder.appendingPathComponent("automations-damaged-\(stamp)\(suffix).json")
@@ -134,6 +141,14 @@ struct RunLogFile: Codable {
         }
         log.error("Could not copy the damaged automations.json aside", category: "automations")
         return nil
+    }
+
+    /// Sorts copy names by time stamp, then by their "-2", "-3" suffix.
+    private static func damagedOrder(_ name: String) -> (String, Int) {
+        let core = name.dropFirst("automations-damaged-".count).dropLast(".json".count)
+        let stamp = String(core.prefix(15))   // yyyyMMdd-HHmmss
+        let suffix = core.dropFirst(15)
+        return (stamp, suffix.isEmpty ? 1 : Int(suffix.dropFirst()) ?? 9)
     }
 
     @discardableResult
