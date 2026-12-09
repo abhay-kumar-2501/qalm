@@ -470,7 +470,7 @@ struct AboutPane: View {
     }
 
     /// What Reset All Settings leaves alone, in plain words (see `SettingsReset.kept`).
-    private static let keptList = "your API key, clipboard history with its privacy choices and pause, quicklinks, calculator history, recent emoji and colors, pinned currencies, script folders and approvals, command bar suggestions, timers and focus history, scale calibration, the Background Tasks spending count, and the Automations pause"
+    private static let keptList = "your API key, clipboard history with its on/off switch, privacy choices, pause and retention, quicklinks, calculator history, recent emoji and colors, pinned currencies, script folders and approvals, command bar suggestions, timers and focus history, scale calibration, today's Background Tasks spending, and the Automations pause"
 
     private func resetAll() {
         (env.context.settings as? SettingsStore)?.resetAll(keeping: SettingsReset.kept)
