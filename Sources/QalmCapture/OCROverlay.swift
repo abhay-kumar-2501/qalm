@@ -129,7 +129,8 @@ import SwiftUI
     /// Esc and ⌘W both cancel.
     static func isCancelKey(keyCode: UInt16, characters: String?, modifiers: NSEvent.ModifierFlags) -> Bool {
         if keyCode == 53 { return true }
-        return modifiers.intersection(.deviceIndependentFlagsMask) == .command && characters?.lowercased() == "w"
+        // Caps Lock and the other lock-style flags do not count; the same test as `FloatingPanel`.
+        return modifiers.intersection([.command, .control, .option, .shift]) == [.command] && characters?.lowercased() == "w"
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

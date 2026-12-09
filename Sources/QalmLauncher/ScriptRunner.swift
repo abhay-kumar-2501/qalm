@@ -180,8 +180,11 @@ private final class ScriptJob: @unchecked Sendable {
             self.lock.lock()
             let scriptRunning = !self.exited
             self.lock.unlock()
-            // Anything started after the first signal (by a script that ignored SIGTERM) too.
-            let late = scriptRunning ? Self.descendants(of: pid).compactMap(ProcessIdentity.current) : []
+            // Anything started after the first signal (by a script that ignored SIGTERM) too: below
+            // the script while it runs, below whichever of the first family is still alive after.
+            let alive = ProcessIdentity.stillRunning(family, lookup: ProcessIdentity.current)
+            let roots = scriptRunning ? [pid] : alive.map(\.pid)
+            let late = roots.flatMap(Self.descendants(of:)).compactMap(ProcessIdentity.current)
             let targets = ProcessIdentity.stillRunning(Array(Set(family + late)), lookup: ProcessIdentity.current)
             for target in targets where target.pid != pid || scriptRunning {
                 kill(target.pid, SIGKILL)

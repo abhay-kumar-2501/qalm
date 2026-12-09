@@ -27,13 +27,26 @@ import Testing
             return FileHit(url: URL(fileURLWithPath: "/tmp/\(index)"), displayName: "\(index)", contentType: nil, modified: nil)
         }
         #expect(hits.count == 30)
-        #expect(asked == 30)
+        #expect(asked == 30 * FileSearch.candidateFactor)
         #expect(FileSearch.hits(resultCount: 10_000, limit: 0) { _ in nil }.isEmpty)
     }
 
-    @Test func gatheringStopsOnceThereAreEnoughResults() {
-        #expect(!FileSearch.hasEnough(resultCount: 29, limit: 30))
-        #expect(FileSearch.hasEnough(resultCount: 30, limit: 30))
+    @Test func theNewestWinsEvenWhenBatchesArriveOutOfDateOrder() {
+        // Three batches of 100, each older than the one before it, but the newest hit is the very
+        // last of the second batch (index 199), and there are only 5 wanted.
+        let base = Date(timeIntervalSince1970: 1_000_000)
+        func date(_ index: Int) -> Date { index == 199 ? base.addingTimeInterval(9_999) : base.addingTimeInterval(Double(-index)) }
+        let hits = FileSearch.hits(resultCount: 300, limit: 5) { index in
+            FileHit(url: URL(fileURLWithPath: "/tmp/\(index)"), displayName: "\(index)", contentType: nil, modified: date(index))
+        }
+        #expect(hits.count == 5)
+        #expect(hits.first?.displayName == "199")
+        #expect(hits.map(\.modified) == hits.map(\.modified).sorted { ($0 ?? .distantPast) > ($1 ?? .distantPast) })
+    }
+
+    @Test func gatheringStopsOnceThereAreEnoughCandidates() {
+        #expect(!FileSearch.hasEnough(resultCount: 299, limit: 30))
+        #expect(FileSearch.hasEnough(resultCount: 300, limit: 30))
         #expect(FileSearch.hasEnough(resultCount: 5_000, limit: 30))
         #expect(!FileSearch.hasEnough(resultCount: 5_000, limit: 0))
     }

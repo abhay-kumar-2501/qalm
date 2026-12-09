@@ -228,7 +228,11 @@ private struct QuicklinkSettingsSection: View {
     var body: some View {
         Section {
             ForEach($links) { $link in
-                QuicklinkEditor(link: $link, onDelete: { deleting = link })
+                QuicklinkEditor(link: $link, onDelete: {
+                    // One that was never saved (just added, still empty) goes without asking.
+                    if QuicklinkSettingsRules.needsConfirmation(link, saved: settings.get(.launcherQuicklinks)) { deleting = link }
+                    else { delete(link.id) }
+                })
                     .onChange(of: link) { _, _ in save() }
             }
             Button("Add quicklink") {
@@ -266,6 +270,12 @@ enum QuicklinkSettingsRules {
     static func problem(_ link: Quicklink) -> String? {
         if link.keyword.contains(where: \.isWhitespace) { return "The keyword must be one word." }
         return QuicklinkTemplate.validate(template: link.urlTemplate)?.message
+    }
+
+    /// Deleting asks first unless the quicklink was never saved and is still empty.
+    static func needsConfirmation(_ link: Quicklink, saved: [Quicklink]) -> Bool {
+        if saved.contains(where: { $0.id == link.id }) { return true }
+        return !(link.keyword.isEmpty && (link.urlTemplate.isEmpty || link.urlTemplate == "https://"))
     }
 
     /// What to store while the user is typing: valid links as edited; an invalid one keeps its last saved
@@ -371,6 +381,9 @@ private struct LiveQuerySettingsSection: View {
             }
             if let error = store.lastError {
                 Note(text: error, tint: .red)
+            }
+            if store.saveBlocked {
+                Button("Start over") { store.discardUnreadableFile() }
             }
         }
     }

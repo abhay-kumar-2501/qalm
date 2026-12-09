@@ -413,6 +413,7 @@ private let hasDisplay: Bool = {
     @Test func escAndCommandWBothCancel() {
         #expect(OCRSelectionView.isCancelKey(keyCode: 53, characters: nil, modifiers: []))
         #expect(OCRSelectionView.isCancelKey(keyCode: 13, characters: "w", modifiers: .command))
+        #expect(OCRSelectionView.isCancelKey(keyCode: 13, characters: "w", modifiers: [.command, .capsLock]))
         #expect(!OCRSelectionView.isCancelKey(keyCode: 13, characters: "w", modifiers: []))
         #expect(!OCRSelectionView.isCancelKey(keyCode: 13, characters: "w", modifiers: [.command, .shift]))
         #expect(!OCRSelectionView.isCancelKey(keyCode: 0, characters: "a", modifiers: .command))

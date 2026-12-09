@@ -194,6 +194,9 @@ enum LiveQueryParser {
     private(set) var lastError: String?
     @ObservationIgnored private let fileURL: URL
     @ObservationIgnored private let log: Log
+    /// Set when the unreadable file could not be copied aside: saving would destroy it, so it waits
+    /// until the user acts (`discardUnreadableFile`).
+    private(set) var saveBlocked = false
 
     init(fileURL: URL, log: Log = Log()) {
         self.fileURL = fileURL
@@ -209,9 +212,13 @@ enum LiveQueryParser {
             // The next save would replace the unreadable file with an empty list: keep a copy.
             let backup = fileURL.appendingPathExtension("bak")
             try? FileManager.default.removeItem(at: backup)
-            try? FileManager.default.copyItem(at: fileURL, to: backup)
+            let copied: Bool
+            do { try FileManager.default.copyItem(at: fileURL, to: backup); copied = true } catch { copied = false }
             log.error("live-queries.json could not be read", category: "launcher")
-            lastError = "Your saved searches could not be read. A copy was kept next to the file as live-queries.json.bak."
+            saveBlocked = !copied
+            lastError = copied
+                ? "Your saved searches could not be read. A copy was kept next to the file as live-queries.json.bak."
+                : "Your saved searches could not be read, and a copy could not be kept. New searches are not saved until you start over."
             queries = []
         }
     }
@@ -237,7 +244,14 @@ enum LiveQueryParser {
         save()
     }
 
+    /// Lets saving replace the unreadable file (the user chose to start over).
+    func discardUnreadableFile() {
+        saveBlocked = false
+        lastError = nil
+    }
+
     private func save() {
+        guard !saveBlocked else { return }
         do {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             let encoder = JSONEncoder()

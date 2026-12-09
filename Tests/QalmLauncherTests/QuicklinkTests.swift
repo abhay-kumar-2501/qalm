@@ -88,6 +88,15 @@ struct QuicklinkSettingsRulesTests {
         typing.urlTemplate = "https://maps.apple.com/?q={query}x"
         #expect(QuicklinkSettingsRules.savable([typing], saved: [good]) == [typing])
     }
+
+    @Test func deletingAnEmptyNeverSavedQuicklinkDoesNotAsk() {
+        let blank = Quicklink(name: "New quicklink", keyword: "", urlTemplate: "https://", enabled: false)
+        #expect(!QuicklinkSettingsRules.needsConfirmation(blank, saved: []))
+        #expect(QuicklinkSettingsRules.needsConfirmation(blank, saved: [blank]))       // saved: ask
+        var filled = blank
+        filled.keyword = "gh"
+        #expect(QuicklinkSettingsRules.needsConfirmation(filled, saved: []))
+    }
 }
 
 @MainActor struct QuicklinksProviderTests {
