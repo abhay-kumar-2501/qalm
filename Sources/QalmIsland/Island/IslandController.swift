@@ -108,6 +108,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// no menu bar or status items, and that absence is not "no room".
     private var spans: [UInt32: (left: CGFloat?, right: CGFloat?)] = [:]
     private var menuEdge: IslandMenuEdge?
+    /// A menu is being tracked in some app (HIToolbox notifications): hover opens nothing.
+    private var menuTracking = false
     private var menuReadGeneration = 0
     private var notifiedUrgent: Set<String> = []
     /// Widest value seen per activity while it shows, so a readout never narrows (no jitter).
@@ -501,8 +503,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// (back to the wings) instead of pinning it; otherwise the pointer handles it.
     private func clicked(_ id: UInt32) {
         guard let entry = displays[id] else { return }
-        if isAutoBezelActive, entry.model.mode.isBezel, !entry.pointer.isOpen {
+        // Unpinned: the event's bar, or one the hover dwell opened while it showed. Closing it
+        // with the pointer still inside keeps hover from reopening it until the pointer leaves.
+        if isAutoBezelActive, entry.model.mode.isBezel, !entry.pointer.isPinned {
             endAutoBezel()
+            entry.pointer.escape()
             render()
             return
         }
@@ -606,6 +611,12 @@ public struct IslandDiagnostics: Sendable, Equatable {
         // an auto-hidden bar, no notch) a click opens the card as before and events keep the wings.
         let bezelAllowed = geometry.notch != nil && !barHidden(id)
         entry.pointer.clickOpensCard = !bezelAllowed
+        // Hover opens the bar only where it has real room: the menus and status items measured,
+        // the bar above its floor, and no menu open.
+        entry.pointer.hoverMayOpen = bezelAllowed && !menuTracking && geometry.notch.map { notch in
+            liveMenuSpan(geometry) != nil && measuredSpans(id, geometry: geometry).right != nil
+                && bezelPlan(id, geometry: geometry, notch: notch).side > IslandPlanner.liveWingMinimum
+        } == true
         let autoBezel = isAutoBezelActive && content.wingContent != nil && !content.collapsedFaceIsIdle
             && (geometry.notch.map { bezelPlan(id, geometry: geometry, notch: $0).side >= IslandConstants.bezelAutoMinimumSide } ?? false)
         let mode: IslandMode
@@ -877,6 +888,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
             occupancyRecheck = nil
             rebuildDisplays()
             refreshOccupancy(readMenu: false)
+        case .menuTracking(let tracking):
+            menuTracking = tracking
         case .appActivated:
             displays.values.forEach { $0.pointer.appActivated() }
             // The main display may have changed: `.main`, and the pill `.notch` falls back to

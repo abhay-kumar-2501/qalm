@@ -161,6 +161,43 @@ import Testing
         #expect(!r.isOpen)
     }
 
+    @Test func aPointerSlidingAcrossDoesNotOpenItAndSettlingDoes() {
+        let p = pointer(.hover)
+        p.entered()
+        for _ in 0..<10 {                       // sliding along the top edge, across the notch
+            scheduler.advance(by: 0.1)
+            p.moved()
+        }
+        #expect(!p.isOpen)
+        scheduler.advance(by: IslandConstants.hoverDwell - 0.01)
+        #expect(!p.isOpen)
+        scheduler.advance(by: 0.01)             // resting `hoverDwell` after the last move
+        #expect(p.isBezel)
+        #expect(p.pendingOneShots == 0)
+    }
+
+    @Test func whereHoverMayNotOpenOnlyAClickDoes() {
+        let p = pointer(.hover)
+        p.hoverMayOpen = false                  // crowded or unread menus, a menu being tracked
+        p.entered()
+        p.moved()
+        scheduler.advance(by: 5)
+        #expect(!p.isOpen && p.isHovering && p.pendingOneShots == 0)
+        p.clicked()
+        #expect(p.isBezel && p.isPinned)
+        // Turning false mid-dwell cancels it.
+        let q = pointer(.hover)
+        q.entered()
+        q.hoverMayOpen = false
+        #expect(q.pendingOneShots == 0)
+        scheduler.advance(by: 1)
+        #expect(!q.isOpen)
+        q.hoverMayOpen = true
+        q.moved()
+        scheduler.advance(by: IslandConstants.hoverDwell)
+        #expect(q.isBezel)
+    }
+
     @Test func clickModeOpensOnClickOnlyAndHoverIsJustAnAffordance() {
         let p = pointer(.click)
         var hovers: [Bool] = []

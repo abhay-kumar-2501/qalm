@@ -12,11 +12,13 @@ import QalmCore
 ///   (`openDetails()`). Where the bar cannot show (no notch, a hidden menu bar:
 ///   `clickOpensCard`), a click opens the card as before.
 /// - Hover marks `isHovering` (the wings' small affordance). With "Open details on hover"
-///   (`island.expandOn` = `hover`, the default), `hoverDwell` of intent inside enters the bar,
-///   never the card (where the bar cannot show, hover opens nothing), so a pointer passing over
-///   the wings on its way to a menu does not. Intent needs real pointer movement: the shape
-///   growing under a resting pointer (`entered(intent: false)`) never counts. A hover-opened bar
-///   closes `collapseDelay` after the pointer has left it; a click pins it.
+///   (`island.expandOn` = `hover`, the default), the pointer resting inside for `hoverDwell` after
+///   it last moved enters the bar, never the card, so a pointer sliding along the top edge or
+///   passing over the wings on its way to a menu does not. Intent needs real pointer movement:
+///   the shape growing under a resting pointer (`entered(intent: false)`) never counts. Hover opens
+///   nothing where the bar cannot show (`clickOpensCard`) or the controller says it may not
+///   (`hoverMayOpen`: crowded or unread menus, a menu being tracked). A hover-opened bar closes
+///   `collapseDelay` after the pointer has left it; a click pins it.
 /// - A pinned card closes on a second click, when the frontmost app changes, on a Space change,
 ///   or 3 s after the pointer left.
 /// - Running an action in it closes it.
@@ -34,8 +36,8 @@ import QalmCore
     var expandOn: IslandExpandOn {
         didSet { if expandOn == .click { dwellToken = nil } }
     }
-    /// The display cannot show the bezel bar (no notch, a hidden menu bar): a click or the hover
-    /// dwell opens the card there, as before. Set by the controller on every layout; a bar held
+    /// The display cannot show the bezel bar (no notch, a hidden menu bar): a click (only) opens the
+    /// card there; hover opens nothing. Set by the controller on every layout; a bar held
     /// open when it turns true is let go without `onChange` (the controller is laying out already).
     var clickOpensCard = false {
         didSet {
@@ -45,6 +47,12 @@ import QalmCore
             collapseToken = nil
             syncHover()
         }
+    }
+    /// The hover dwell may open the bar on this display: set by the controller on every layout
+    /// (false while the bar would be at its floor, the menus or status items are unmeasured, or
+    /// another app's menu is being tracked). A click still opens it.
+    var hoverMayOpen = true {
+        didSet { if !hoverMayOpen { dwellToken = nil } }
     }
     /// Called whenever `isExpanded` or `isBezel` changes, with `isExpanded`.
     var onChange: (@MainActor (Bool) -> Void)?
@@ -81,19 +89,22 @@ import QalmCore
         if intent { startDwell() }
     }
 
-    /// The pointer moved inside the shape: real intent, even when it was already inside.
+    /// The pointer moved inside the shape: real intent, even when it was already inside. The dwell
+    /// restarts, so the bar opens once the pointer settles, not while it slides across.
     func moved() {
         guard inside else { return }
+        dwellToken = nil
         startDwell()
     }
 
     private func startDwell() {
-        guard !isOpen, expandOn == .hover, !clickOpensCard, dwellToken == nil, !suppressDwellUntilExit else { return }
+        guard !isOpen, expandOn == .hover, hoverMayOpen, !clickOpensCard, dwellToken == nil,
+              !suppressDwellUntilExit else { return }
         dwellToken = scheduler.schedule(after: IslandConstants.hoverDwell) { [weak self] in
             guard let self else { return }
             self.dwellToken = nil
             // Hover only ever enters the bar, never the card.
-            guard self.inside, !self.isOpen, !self.clickOpensCard else { return }
+            guard self.inside, !self.isOpen, self.hoverMayOpen, !self.clickOpensCard else { return }
             self.openBezel(pinned: false)
         }
     }
