@@ -1,6 +1,7 @@
 import AudioToolbox
 import CoreAudio
 import Foundation
+import QalmCore
 
 /// The live `AudioSystem`: public CoreAudio HAL properties only. This file is the only place in
 /// qalm that calls `AudioObjectSetPropertyData` (spec C11, checked by scripts/check-isolation.sh).
@@ -16,9 +17,13 @@ import Foundation
             let hasOutput = streamCount(id, .output) > 0
             let hasInput = streamCount(id, .input) > 0
             guard hasOutput || hasInput else { return nil }
+            let uid = readString(id, kAudioDevicePropertyDeviceUID)
+            // qalm's own level meter and hidden devices are never offered: picking one would
+            // route sound to a device that disappears.
+            guard !OwnAudioDevices.isExcluded(uid: uid, hidden: isHidden(id)) else { return nil }
             return AudioDevice(id: id,
                                name: readString(id, kAudioObjectPropertyName) ?? "Device \(id)",
-                               uid: readString(id, kAudioDevicePropertyDeviceUID) ?? "\(id)",
+                               uid: uid ?? "\(id)",
                                hasOutput: hasOutput, hasInput: hasInput)
         }
     }
@@ -101,6 +106,14 @@ import Foundation
     private func isSettable(_ id: AudioObjectID, _ addr: inout AudioObjectPropertyAddress) -> Bool {
         var settable = DarwinBoolean(false)
         return AudioObjectIsPropertySettable(id, &addr, &settable) == noErr && settable.boolValue
+    }
+
+    private func isHidden(_ id: AudioObjectID) -> Bool {
+        var addr = address(kAudioDevicePropertyIsHidden)
+        guard AudioObjectHasProperty(id, &addr) else { return false }
+        var value = UInt32(0)
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &value) == noErr && value != 0
     }
 
     private func streamCount(_ id: AudioObjectID, _ scope: AudioScope) -> Int {

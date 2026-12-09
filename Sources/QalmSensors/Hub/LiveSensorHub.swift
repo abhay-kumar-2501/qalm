@@ -40,6 +40,8 @@ import QalmCore
     private var catalogOrder: [MetricDescriptor] = []
     private var probeOfMetric: [MetricID: String] = [:]
     private var metricsOfProbe: [String: [MetricID]] = [:]
+    /// What each constructed probe's `discover()` returned; the catalogue is indexed from it.
+    private var probeDescriptors: [String: [MetricDescriptor]] = [:]
     private var eventProbes: Set<String> = []
     private var onDemandByID: [MetricID: OnDemandRead] = [:]
     private(set) var quarantine: Quarantine?
@@ -74,14 +76,19 @@ import QalmCore
     private var tokens: [ObservationToken] = []
     private var backgroundHistoryToken: ObservationToken?
 
-    /// The core set sampled at `ambient` in the background so the dashboard opens with 10 minutes
-    /// of context (spec 4.3).
+    /// The core set sampled in the background so the dashboard opens with 10 minutes of context
+    /// (spec 4.3), at `backgroundHistoryDemand`.
     nonisolated static let backgroundHistoryMetrics: Set<MetricID> = [
         "cpu.load.total", "cpu.load.pCluster", "cpu.load.eCluster", "gpu.utilization",
         "memory.pressure", "memory.used", "memory.swapUsed",
         "battery.percent", "battery.power", "power.systemLoad", "thermal.battery", "thermal.soc.max",
         "network.down", "network.up", "storage.read", "storage.write", "display.brightness",
     ]
+
+    /// Background history runs at the slow tier (once a minute), so an idle Mac with nothing
+    /// open costs almost nothing. The dashboard and the readouts subscribe at their own,
+    /// faster demand while they are visible, and every reading they cause lands in the history.
+    nonisolated static let backgroundHistoryDemand: SampleDemand = .slow
 
     /// The shell's initializer: the real probes on the "dev.qalm.sensors" queue, the quarantine
     /// file in `directory` (pass `context.settingsDirectory`), next to `settings.json`.
@@ -129,9 +136,9 @@ import QalmCore
         tokens.append(settings.observe(.telemetryKeepHistory) { [weak self] _ in
             self?.updateBackgroundHistory()
         })
-        // A display or camera connected after launch: discover again, keeping the values and
-        // history of the metrics that are still there.
-        tokens.append(hardware.observe { [weak self] _ in self?.rediscover() })
+        // A display or camera connected after launch: discover the display or camera probes
+        // again, keeping every other probe running and the values and history still there.
+        tokens.append(hardware.observe { [weak self] changes in self?.rediscover(changes) })
         rebuild()
         updateBackgroundHistory()
     }
@@ -293,13 +300,44 @@ import QalmCore
         rebuild()
     }
 
-    /// Hardware appeared or went away: discovers again without dropping the latest values and
-    /// history of metrics that remain in the catalogue.
-    func rediscover() {
-        rebuild(keepValues: true)
+    /// The metric-ID prefix of the probes a hardware change can affect.
+    nonisolated static func metricPrefix(_ change: HardwareChange) -> String {
+        switch change {
+        case .displays: "display."
+        case .cameras: "camera."
+        }
     }
 
-    /// Drops every probe and discovers again (start, an option changed, "Try again", hardware).
+    /// Hardware appeared, went away or was reconfigured (a wake, the Dock and a resolution change
+    /// post the display notice too): discovers again only the probes whose metrics belong to
+    /// that hardware. Every other probe keeps running untouched, and the values and history of
+    /// metrics that remain are kept.
+    func rediscover(_ changes: Set<HardwareChange> = Set(HardwareChange.allCases)) {
+        guard !isShutDown else { return }
+        guard isDiscovered else {   // a full discovery is on its way: let it see the new hardware
+            rebuild(keepValues: true)
+            return
+        }
+        let prefixes = changes.map(Self.metricPrefix)
+        let affected = factories.filter { factory in
+            (factory.metricIDs + (metricsOfProbe[factory.id] ?? [])).contains { id in
+                prefixes.contains { id.rawValue.hasPrefix($0) }
+            }
+        }
+        guard !affected.isEmpty else { return }
+        let generation = self.generation
+        let engine = self.engine
+        let options = self.options
+        let shared = self.sharedQuarantine
+        let ids = Set(affected.map(\.id))
+        executor.run {
+            let quarantine = shared.get()
+            let discovery = engine.rediscover(affected, options: options, quarantine: quarantine)
+            onMain { [weak self] in self?.applyPartial(discovery, probes: ids, generation: generation) }
+        }
+    }
+
+    /// Drops every probe and discovers again (start, an option changed, "Try again").
     private func rebuild(keepValues: Bool = false) {
         guard !isShutDown else { return }
         teardownProbes(keepValues: keepValues)
@@ -322,24 +360,58 @@ import QalmCore
             self.quarantine = quarantine
             pendingQuarantineNotice = quarantine.newlyQuarantined
         }
+        probeDescriptors = discovery.descriptors
+        eventProbes = discovery.eventProbes
+        onDemandByID = discovery.onDemand
+        indexCatalog()
+        isDiscovered = true
+        finishDiscovery(discovery, generation: generation, catalogChanged: true)
+    }
+
+    /// Merges the rediscovery of `probes` into the catalogue; every other probe is untouched.
+    private func applyPartial(_ discovery: SensorEngine.Discovery, probes: Set<String>, generation: Int) {
+        guard generation == self.generation, !isShutDown, isDiscovered else { return }
+        let before = catalogSignature
+        for probe in probes {
+            for d in probeDescriptors.removeValue(forKey: probe) ?? [] { onDemandByID[d.id] = nil }
+            demotions[probe] = nil
+        }
+        probeDescriptors.merge(discovery.descriptors) { $1 }
+        eventProbes.subtract(probes)
+        eventProbes.formUnion(discovery.eventProbes)
+        onDemandByID.merge(discovery.onDemand) { $1 }
+        // The engine stopped the old probes' listeners; recompute starts the new ones.
+        runningEvents.subtract(probes)
+        indexCatalog()
+        finishDiscovery(discovery, generation: generation, catalogChanged: catalogSignature != before)
+    }
+
+    /// Indexes `probeDescriptors` in factory order; a metric belongs to the first probe declaring it.
+    private func indexCatalog() {
+        descriptors.removeAll()
+        probeOfMetric.removeAll()
+        metricsOfProbe.removeAll()
         var order: [MetricDescriptor] = []
-        var seen: Set<MetricID> = []
-        for probeID in discovery.order {
-            for d in discovery.descriptors[probeID] ?? [] where !seen.contains(d.id) {
-                seen.insert(d.id)
+        for factory in factories {
+            for d in probeDescriptors[factory.id] ?? [] where descriptors[d.id] == nil {
                 order.append(d)
                 descriptors[d.id] = d
-                probeOfMetric[d.id] = probeID
-                metricsOfProbe[probeID, default: []].append(d.id)
+                probeOfMetric[d.id] = factory.id
+                metricsOfProbe[factory.id, default: []].append(d.id)
             }
         }
         catalogOrder = order
+    }
+
+    /// What catalogue observers can see: a rediscovery that changes none of it tells nobody.
+    private var catalogSignature: [String] {
+        catalogOrder.map { "\($0.id.rawValue)|\($0.title)|\(probeOfMetric[$0.id] ?? "")" }
+    }
+
+    private func finishDiscovery(_ discovery: SensorEngine.Discovery, generation: Int, catalogChanged: Bool) {
         // After a rediscovery, values of metrics that went away (an unplugged display) go too.
         latestByID = latestByID.filter { descriptors[$0.key] != nil }
         historyStore.retain(Set(descriptors.keys))
-        eventProbes = discovery.eventProbes
-        onDemandByID = discovery.onDemand
-        isDiscovered = true
         if !discovery.failedSelfTest.isEmpty {
             pendingQuarantineNotice += discovery.failedSelfTest
         }
@@ -348,7 +420,7 @@ import QalmCore
         // Every live subscription gets values for metrics it asked for before discovery finished.
         let wanted = subscriptions.values.filter { $0.demand != .passive }.flatMap(\.ids)
         primeValues(for: Set(wanted))
-        catalogObservers.values.forEach { $0() }
+        if catalogChanged { catalogObservers.values.forEach { $0() } }
     }
 
     private func teardownProbes(keepValues: Bool = false) {
@@ -358,6 +430,7 @@ import QalmCore
         let engine = self.engine
         executor.run { engine.shutDown() }
         let hadCatalog = !catalogOrder.isEmpty
+        probeDescriptors.removeAll()
         descriptors.removeAll()
         catalogOrder.removeAll()
         probeOfMetric.removeAll()
@@ -382,7 +455,7 @@ import QalmCore
     private func updateBackgroundHistory() {
         let on = settings.get(.telemetryKeepHistory)
         if on, backgroundHistoryToken == nil, !isShutDown {
-            backgroundHistoryToken = subscribe(Self.backgroundHistoryMetrics, demand: .ambient) { _ in }
+            backgroundHistoryToken = subscribe(Self.backgroundHistoryMetrics, demand: Self.backgroundHistoryDemand) { _ in }
         } else if !on, let token = backgroundHistoryToken {
             backgroundHistoryToken = nil
             token.cancel()

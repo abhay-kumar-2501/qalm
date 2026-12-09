@@ -25,11 +25,17 @@ func makePublicProbe(_ ids: [MetricID], maxDemand: SampleDemand = .fast, value: 
         #expect(f.timers.live.isEmpty)
     }
 
-    @Test func backgroundHistoryRunsOneAmbientTimerOnly() {
+    @Test func backgroundHistoryRunsOneSlowTimerOnly() {
+        // CE-6: once a minute while nothing is open; a visible readout or the dashboard speeds
+        // its own metrics up, and only while it is subscribed.
         let f = HubFixture(backgroundHistory: true)
         let hub = f.hub([ProbeFactory(PublicProbe.self) { _ in makePublicProbe([MetricID("cpu.load.total"), "network.vpn"]) }])
-        #expect(hub.load.timedTiers == [.ambient])
+        #expect(hub.load.timedTiers == [.slow])
+        #expect(hub.timerIntervals == [.slow: 60])
+        let readout = hub.subscribe([cpu], demand: .ambient) { _ in }
         #expect(hub.timerIntervals == [.ambient: 5])
+        readout.cancel()
+        #expect(hub.timerIntervals == [.slow: 60])
         f.settings.set(SettingKey<Bool>.telemetryKeepHistory, false)
         #expect(hub.load.timers == 0)
     }
@@ -353,4 +359,109 @@ func makePublicProbe(_ ids: [MetricID], maxDemand: SampleDemand = .fast, value: 
         #expect(ring.samples(since: 4000).map(\.value) == [4, 5])
         #expect(ring.bytes == 24)
     }
+}
+
+/// CE-2: a screen-parameters change (wake, the Dock, a resolution change) or a camera change
+/// rediscovers only the display or camera probes, and command-line probes launch nothing while
+/// the catalogue is discovered.
+@MainActor @Suite struct HubRediscoveryCostTests {
+    private func makeHub(_ f: HubFixture, _ factories: [ProbeFactory], _ hardware: ManualHardware) -> LiveSensorHub {
+        let directory = f.directory
+        return LiveSensorHub(power: f.power, settings: f.settings, log: Log(), factories: factories,
+                             executor: InlineExecutor(), timers: f.timers,
+                             quarantine: { Quarantine(directory: directory, build: "25F84") },
+                             clock: f.clock.closure, force: NoTrackpadForce(), hardware: hardware)
+    }
+
+    @Test func aScreenChangeLeavesEveryOtherProbeRunning() {
+        let f = HubFixture()
+        let hardware = ManualHardware()
+        let displayMade = Counter()
+        let otherMade = Counter()
+        let other = EventProbe(descriptors: [descriptor("power.source", unit: .none, maxDemand: .event)], events: true) {
+            [.text("power.source", "AC")]
+        }
+        let factories = [
+            ProbeFactory(PublicProbe.self) { _ in
+                displayMade.increment()
+                return PublicProbe(descriptors: [descriptor("display.brightness")]) { [.number("display.brightness", 50)] }
+            },
+            ProbeFactory(EventProbe.self) { _ in
+                otherMade.increment()
+                return other
+            },
+        ]
+        let hub = makeHub(f, factories, hardware)
+        var catalogChanges = 0
+        let watch = hub.observeCatalog { catalogChanges += 1 }
+        let events = hub.subscribe(["power.source"], demand: .event) { _ in }
+        let live = hub.subscribe(["display.brightness"], demand: .live) { _ in }
+        #expect(other.eventStarts == 1)
+        #expect(hub.latest("display.brightness") != nil)
+
+        hardware.fire(.displays)               // same displays: a wake, the Dock, a resolution change
+        #expect(displayMade.count == 2)        // the display probe was discovered again
+        #expect(otherMade.count == 1)          // nothing else was rebuilt
+        #expect(other.eventStops == 0)         // and no other listener was torn down
+        #expect(other.eventStarts == 1)
+        #expect(catalogChanges == 0)           // nothing anyone can see changed
+        #expect(hub.timerIntervals[.live] == 1)
+        #expect(hub.latest("display.brightness") != nil)
+        #expect(hub.eventListeners == ["test.events"])
+
+        hardware.fire(.cameras)                // no camera probe: nothing to do at all
+        #expect(displayMade.count == 2)
+        #expect(otherMade.count == 1)
+
+        events.cancel()
+        live.cancel()
+        watch.cancel()
+        hub.shutDown()
+    }
+
+    @Test func aRediscoveredEventProbeListensAgain() {
+        let f = HubFixture()
+        let hardware = ManualHardware()
+        let log = ProbeLog()
+        let factories = [
+            ProbeFactory(EventProbe.self) { _ in
+                let probe = EventProbe(descriptors: [descriptor("display.brightnessEvents", unit: .nits, maxDemand: .event)],
+                                       events: true) { [] }
+                log.probes.append(probe)
+                return probe
+            },
+        ]
+        let hub = makeHub(f, factories, hardware)
+        let token = hub.subscribe(["display.brightnessEvents"], demand: .event) { _ in }
+        hardware.fire(.displays)
+        let made = log.probes
+        #expect(made.count == 2)
+        #expect(made.first?.eventStops == 1)   // the old watch stopped
+        #expect(made.last?.eventStarts == 1)   // the new one listens
+        #expect(hub.eventListeners == ["test.events"])
+        token.cancel()
+        #expect(made.last?.eventStops == 1)
+        hub.shutDown()
+    }
+
+    @Test func commandLineProbesLaunchNothingAtDiscovery() {
+        let launches = Counter()
+        let run: BluetoothProbe.Run = { _, _, _ in
+            launches.increment()
+            return nil
+        }
+        let bluetooth = BluetoothProbe(run: run)
+        let secureBoot = SecuritySecureBootProbe(run: run)
+        #expect(!bluetooth.discover().isEmpty)
+        #expect(!secureBoot.discover().isEmpty)
+        #expect(launches.count == 0)           // no system_profiler while the catalogue is built
+        #expect(bluetooth.sample().isEmpty)
+        #expect(secureBoot.sample().isEmpty)
+        #expect(launches.count == 2)           // the first read is the first sample
+    }
+}
+
+/// The probes a factory made, in order (factories run on the hub's executor, inline in tests).
+private final class ProbeLog: @unchecked Sendable {
+    var probes: [EventProbe] = []
 }

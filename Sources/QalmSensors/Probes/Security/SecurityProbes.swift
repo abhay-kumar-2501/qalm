@@ -144,28 +144,38 @@ final class SecurityFirewallProbe: SensorProbe, @unchecked Sendable {
 }
 
 /// `system_profiler SPiBridgeDataType -json` (about 0.3 s). On Apple silicon it is not empty:
-/// `ibridge_secure_boot` reads "Full Security". Hidden when the list is empty (Intel without T2).
+/// `ibridge_secure_boot` reads "Full Security"; every Intel Mac macOS 26 runs on has a T2.
+/// Discovery launches nothing: the first read is the first sample (no value when the list is empty).
 final class SecuritySecureBootProbe: SensorProbe, @unchecked Sendable {
     static let id = "security.cli.secureBoot"
     static let isUndocumented = false
     static let title = "Secure Boot"
     static let metricIDs: [MetricID] = ["security.secureBoot"]
+    static let tool = "/usr/sbin/system_profiler"
     var budget: TimeInterval { 3 }
     var minimumInterval: TimeInterval { 600 }
 
+    /// Runs a command-line tool: (path, arguments, timeout) to its output. A fake in tests.
+    typealias Run = @Sendable (String, [String], TimeInterval) -> String?
+    private let run: Run
+
+    init(run: @escaping Run = { SecurityCLI.run($0, $1, timeout: $2) }) {
+        self.run = run
+    }
+
     func discover() -> [MetricDescriptor] {
-        guard Self.read() != nil else { return [] }
+        guard FileManager.default.isExecutableFile(atPath: Self.tool) else { return [] }
         return [.leaf("security.secureBoot", "Secure Boot", short: "SB", unit: .none,
                       source: .commandLine("/usr/sbin/system_profiler SPiBridgeDataType -json"), maxDemand: .slow)]
     }
 
     func sample() -> [MetricReading] {
-        guard let v = Self.read() else { return [] }
+        guard let v = read() else { return [] }
         return [.text("security.secureBoot", v)]
     }
 
-    static func read() -> String? {
-        guard let json = SecurityCLI.run("/usr/sbin/system_profiler", ["SPiBridgeDataType", "-json"]) else { return nil }
+    func read() -> String? {
+        guard let json = run(Self.tool, ["SPiBridgeDataType", "-json"], 2.5) else { return nil }
         return SecurityParsers.secureBoot(json)
     }
 }

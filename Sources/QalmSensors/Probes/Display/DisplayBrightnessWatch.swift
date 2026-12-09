@@ -45,6 +45,18 @@ struct BrightnessChangeDetector: Sendable, Equatable {
         let slider: Double?
     }
 
+    /// True once a first sample (the current state) was taken.
+    var hasBaseline: Bool { lastNits != nil }
+
+    /// The system said the brightness is changing. The last values read are the state just
+    /// before it (with no idle read, nothing is sampled between notifications), so they count
+    /// as a sample at `time`: the baseline the coming key step is measured against, however
+    /// long ago they were read.
+    mutating func restamp(at time: TimeInterval) {
+        guard let lastNits else { return }
+        recent = recent.filter { time - $0.time <= Self.window } + [Recent(time: time, nits: lastNits, slider: lastSlider)]
+    }
+
     /// True when the luminance moved past the noise floor since the last sample.
     func nitsMoved(_ nits: Double) -> Bool {
         guard let lastNits else { return true }
@@ -107,18 +119,23 @@ struct BrightnessChangeDetector: Sendable, Equatable {
 
 /// Whether the watch should be sampling at all, how often, plus the detector it feeds. Pure, so
 /// it is unit-tested with an injected clock. The watch is pointless while the screens are asleep,
-/// the system is asleep or the screen is locked; it resumes on wake/unlock with a fresh detector
-/// and stays quiet for `settle` seconds (the panel re-adapts after wake, never a key press).
+/// the system is asleep, the screen is locked, the user's session is switched out or the screen
+/// saver runs; it resumes with a fresh detector and stays quiet for `settle` seconds (the panel
+/// re-adapts after wake, never a key press). Starting is a resume too (`starting`): the gates are
+/// seeded from the system, never assumed open, and the first reads settle.
 ///
 /// Cadence: idle, one luminance read (about 30 µs) per `idleInterval`; once the luminance or the
 /// slider moves (or the system says the brightness changed), `burstInterval` with slider reads
 /// until `burstHold` seconds after the last move, so the detector can tell a key from the room;
 /// once it reports a change, `liveInterval` (30 Hz) until `liveHold` seconds after the last
 /// reported change, so the readout tracks every step of a held key and lands on the final value.
-/// Nothing faster than the idle read runs unless something moved.
+/// Nothing faster than the idle read runs unless something moved. Once DisplayServices' change
+/// notification has been seen to fire, it says when to look and the idle read stops altogether
+/// (`timerInterval`): an idle watch then costs no wake-ups.
 struct BrightnessWatchState: Sendable, Equatable {
     enum Event: Sendable, Equatable {
         case screensSlept, screensWoke, systemSlept, systemWoke, locked, unlocked
+        case sessionResigned, sessionActivated, screenSaverStarted, screenSaverStopped
     }
 
     static let idleInterval: TimeInterval = 1.0
@@ -131,13 +148,30 @@ struct BrightnessWatchState: Sendable, Equatable {
     private(set) var screensAsleep = false
     private(set) var systemAsleep = false
     private(set) var locked = false
+    private(set) var sessionInactive = false
+    private(set) var screenSaver = false
     private(set) var detector = BrightnessChangeDetector()
     private var sampledUntil: TimeInterval = -.infinity
     private var liveUntil: TimeInterval = -.infinity
     private var quietUntil: TimeInterval?
     private var resumed = false
 
-    var isActive: Bool { !screensAsleep && !systemAsleep && !locked }
+    var isActive: Bool { !screensAsleep && !systemAsleep && !locked && !sessionInactive && !screenSaver }
+
+    init() {}
+
+    /// The state a watch starts in: the gates as the system reports them now, and, when active,
+    /// a resume (a baseline, then `settle` quiet seconds). A watch started at wake or by a
+    /// display change never reports the panel re-adapting, and one started on the lock screen
+    /// does not read at all.
+    static func starting(screensAsleep: Bool, locked: Bool, sessionInactive: Bool) -> BrightnessWatchState {
+        var state = BrightnessWatchState()
+        state.screensAsleep = screensAsleep
+        state.locked = locked
+        state.sessionInactive = sessionInactive
+        state.resumed = state.isActive
+        return state
+    }
 
     /// Applies an event; returns true when the active state changed.
     @discardableResult
@@ -150,6 +184,10 @@ struct BrightnessWatchState: Sendable, Equatable {
         case .systemWoke: systemAsleep = false
         case .locked: locked = true
         case .unlocked: locked = false
+        case .sessionResigned: sessionInactive = true
+        case .sessionActivated: sessionInactive = false
+        case .screenSaverStarted: screenSaver = true
+        case .screenSaverStopped: screenSaver = false
         }
         if isActive, !before {   // resume: next sample is a baseline, then settle
             detector = BrightnessChangeDetector()
@@ -169,10 +207,23 @@ struct BrightnessWatchState: Sendable, Equatable {
         return time <= sampledUntil ? Self.burstInterval : Self.idleInterval
     }
 
+    /// The timer the watch wants at `time`, or nil for none: none while gated, and none while idle
+    /// once `notificationsWork` (DisplayServices' notification is registered and was seen to
+    /// fire on this Mac) and the baseline is taken; the notification starts the next look.
+    /// Until a notification has been seen the idle read stays, so a Mac whose notification never
+    /// fires still gets every change.
+    func timerInterval(at time: TimeInterval, notificationsWork: Bool) -> TimeInterval? {
+        guard isActive else { return nil }
+        let wanted = interval(at: time)
+        if notificationsWork, wanted == Self.idleInterval, detector.hasBaseline { return nil }
+        return wanted
+    }
+
     /// The system said the brightness changed (DisplayServices' notification, where it exists):
     /// look now and keep looking at the burst cadence, as for a move the idle read saw.
     mutating func notified(at time: TimeInterval) {
         guard isActive else { return }
+        detector.restamp(at: time)
         sampledUntil = max(sampledUntil, time + Self.burstHold)
     }
 
@@ -218,8 +269,10 @@ struct BrightnessWatchState: Sendable, Equatable {
 /// a held key is tracked step by step and the final value always lands. DisplayServices'
 /// brightness-change notification (`DisplayServicesRegisterForBrightnessChangeNotifications`,
 /// signature read from the framework on macOS 26: display, observer, callback) is used only as a
-/// "look now" trigger when it exists: its payload is ignored and the reads decide. Never while
-/// the screens or system are asleep or the screen is locked. It emits `[nits, slider %,
+/// "look now" trigger when it exists: its payload is ignored and the reads decide. Once it has
+/// fired on this Mac, the idle read stops and only the notification starts a look. Never while
+/// the screens or system are asleep, the screen is locked, the session is switched out or the
+/// screen saver runs. It emits `[nits, slider %,
 /// estimated]` only for a change `BrightnessChangeDetector` accepts. Nothing is sampled on a
 /// tier timer (`maxDemand` is `event`). Read-only: no setter is ever looked up.
 final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
@@ -257,6 +310,9 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
     /// When the last tick ran (a burst of notifications reads at most once per `burstInterval`).
     private var lastTickAt: TimeInterval = -.infinity
     private var loaded = false
+    /// DisplayServices' notification fired at least once in this process: it works on this Mac,
+    /// so an idle watch needs no timer. Shared by every watch (a display change makes a new one).
+    private static let notificationsSeen = Mutex(false)
 
     var hasEvents: Bool { true }
 
@@ -337,7 +393,9 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
     func startEvents(_ emit: @escaping @Sendable ([MetricReading]) -> Void) {
         queue.sync {
             guard emitter == nil else { return }
-            state = BrightnessWatchState()
+            let gates = Self.currentGates()
+            state = .starting(screensAsleep: gates.screensAsleep, locked: gates.locked,
+                              sessionInactive: gates.sessionInactive)
             emitter = emit
             observe()
             registerForChanges()
@@ -383,8 +441,17 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         BrightnessChangeRelay.clear(token: observerToken)
     }
 
+    /// The screens, lock and session as the system reports them right now.
+    private static func currentGates() -> (screensAsleep: Bool, locked: Bool, sessionInactive: Bool) {
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any] ?? [:]
+        let locked = session["CGSSessionScreenIsLocked"] as? Bool ?? false
+        let onConsole = session["kCGSSessionOnConsoleKey"] as? Bool ?? true
+        return (CGDisplayIsAsleep(CGMainDisplayID()) != 0, locked, !onConsole)
+    }
+
     /// The system said the brightness changed: read now, then at the burst cadence. On `queue`.
     private func changeNotified() {
+        Self.notificationsSeen.withLock { $0 = true }
         guard emitter != nil, state.isActive else { return }
         let now = ProcessInfo.processInfo.systemUptime
         state.notified(at: now)
@@ -397,8 +464,9 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         tick()
     }
 
-    /// Read-only observation of sleep, wake, lock and unlock (public NSWorkspace notifications and
-    /// the distributed `com.apple.screenIsLocked` / `screenIsUnlocked`). Called on `queue`.
+    /// Read-only observation of sleep, wake, lock, unlock, session switches and the screen saver
+    /// (public NSWorkspace notifications and the distributed `com.apple.screenIsLocked` /
+    /// `screenIsUnlocked` and `com.apple.screensaver.didstart` / `didstop`). Called on `queue`.
     private func observe() {
         let workspace = NSWorkspace.shared.notificationCenter
         let distributed = DistributedNotificationCenter.default()
@@ -409,6 +477,10 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
             (workspace, NSWorkspace.didWakeNotification, .systemWoke),
             (distributed, Notification.Name("com.apple.screenIsLocked"), .locked),
             (distributed, Notification.Name("com.apple.screenIsUnlocked"), .unlocked),
+            (workspace, NSWorkspace.sessionDidResignActiveNotification, .sessionResigned),
+            (workspace, NSWorkspace.sessionDidBecomeActiveNotification, .sessionActivated),
+            (distributed, Notification.Name("com.apple.screensaver.didstart"), .screenSaverStarted),
+            (distributed, Notification.Name("com.apple.screensaver.didstop"), .screenSaverStopped),
         ]
         for (center, name, event) in table {
             let token = center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
@@ -426,16 +498,18 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         updateTimer()
     }
 
-    /// Runs the poll exactly while listened to and not gated, at the state's cadence. On `queue`.
+    /// Runs the poll exactly while listened to, not gated and not idle on a working notification,
+    /// at the state's cadence. On `queue`.
     private func updateTimer() {
-        let shouldRun = emitter != nil && state.isActive
-        guard shouldRun else {
+        let notificationsWork = notifiedDisplay != nil && Self.notificationsSeen.withLock { $0 }
+        let wanted = emitter == nil ? nil
+            : state.timerInterval(at: ProcessInfo.processInfo.systemUptime, notificationsWork: notificationsWork)
+        guard let interval = wanted else {
             timer?.cancel()
             timer = nil
             timerInterval = nil
             return
         }
-        let interval = state.interval(at: ProcessInfo.processInfo.systemUptime)
         guard timer == nil || timerInterval != interval else { return }
         timer?.cancel()
         let source = DispatchSource.makeTimerSource(queue: queue)

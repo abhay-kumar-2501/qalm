@@ -4,7 +4,9 @@ import QalmCore
 /// Bluetooth controller, connected devices and their batteries from
 /// `/usr/sbin/system_profiler SPBluetoothDataType -json` (spec 4.5 "Bluetooth", command line, no
 /// permission). IOBluetooth is never touched: without the Info.plist key macOS kills the process.
-/// Serial numbers and addresses in the JSON are never read.
+/// Serial numbers and addresses in the JSON are never read. Discovery launches nothing (about a
+/// second of `system_profiler` would otherwise run at every launch): the first read is the first
+/// sample, and a Mac without a controller simply never gets a value.
 final class BluetoothProbe: SensorProbe, @unchecked Sendable {
     static let id = "bluetooth.profiler"
     static let isUndocumented = false
@@ -14,8 +16,16 @@ final class BluetoothProbe: SensorProbe, @unchecked Sendable {
     var budget: TimeInterval { 3 }
     var minimumInterval: TimeInterval { 60 }
 
-    private static let tool = "/usr/sbin/system_profiler"
+    static let tool = "/usr/sbin/system_profiler"
     private static let arguments = ["SPBluetoothDataType", "-json"]
+
+    /// Runs a command-line tool: (path, arguments, timeout) to its output. A fake in tests.
+    typealias Run = @Sendable (String, [String], TimeInterval) -> String?
+    private let run: Run
+
+    init(run: @escaping Run = { CommandRunner.run($0, $1, timeout: $2) }) {
+        self.run = run
+    }
 
     // MARK: Model
 
@@ -39,7 +49,7 @@ final class BluetoothProbe: SensorProbe, @unchecked Sendable {
     // MARK: Probe
 
     func discover() -> [MetricDescriptor] {
-        guard Self.snapshot() != nil else { return [] }
+        guard FileManager.default.isExecutableFile(atPath: Self.tool) else { return [] }
         let src = MetricSource.commandLine("/usr/sbin/system_profiler SPBluetoothDataType -json")
         return [
             .leaf("bluetooth.controller", "Bluetooth controller", short: "BT", unit: .none, source: src, maxDemand: .slow),
@@ -51,13 +61,13 @@ final class BluetoothProbe: SensorProbe, @unchecked Sendable {
     }
 
     func sample() -> [MetricReading] {
-        guard let snapshot = Self.snapshot() else { return [] }
-        return Self.readings(snapshot)
+        guard let current = snapshot() else { return [] }
+        return Self.readings(current)
     }
 
-    static func snapshot() -> Snapshot? {
-        guard let text = CommandRunner.run(tool, arguments, timeout: 3) else { return nil }
-        return parse(Data(text.utf8))
+    func snapshot() -> Snapshot? {
+        guard let text = run(Self.tool, Self.arguments, 3) else { return nil }
+        return Self.parse(Data(text.utf8))
     }
 
     // MARK: Pure parsing
