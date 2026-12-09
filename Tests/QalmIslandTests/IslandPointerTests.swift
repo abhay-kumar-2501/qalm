@@ -176,6 +176,33 @@ import Testing
         #expect(p.pendingOneShots == 0)
     }
 
+    /// A resting hand's jitter (under 2 pt) is filtered before `moved()`: the dwell is not
+    /// restarted, so the bar still opens `hoverDwell` after the pointer came to rest.
+    @Test func jitterUnderTwoPointsDoesNotRestartTheDwell() {
+        #expect(!IslandPointer.isRealMove(deltaX: 0.5, deltaY: 0.5))
+        #expect(!IslandPointer.isRealMove(deltaX: -1.2, deltaY: 0.7))
+        #expect(IslandPointer.isRealMove(deltaX: 1, deltaY: -1))
+        #expect(IslandPointer.isRealMove(deltaX: 0, deltaY: 3))
+        let p = pointer(.hover)
+        p.entered()
+        let jitter: [(CGFloat, CGFloat)] = [(0.4, 0), (0, -0.6), (0.9, 0.9), (-1, 0.5), (0.3, -0.3), (0.1, 1.5)]
+        for (dx, dy) in jitter {
+            scheduler.advance(by: IslandConstants.hoverDwell / 8)
+            if IslandPointer.isRealMove(deltaX: dx, deltaY: dy) { p.moved() }   // as the panel forwards it
+        }
+        scheduler.advance(by: IslandConstants.hoverDwell / 4 + 0.001)
+        #expect(p.isBezel)                      // opened `hoverDwell` after entry despite the jitter
+        // A real move does restart it.
+        let q = pointer(.hover)
+        q.entered()
+        scheduler.advance(by: IslandConstants.hoverDwell - 0.02)
+        if IslandPointer.isRealMove(deltaX: 3, deltaY: 0) { q.moved() }
+        scheduler.advance(by: 0.02)
+        #expect(!q.isOpen)
+        scheduler.advance(by: IslandConstants.hoverDwell)
+        #expect(q.isBezel)
+    }
+
     @Test func whereHoverMayNotOpenOnlyAClickDoes() {
         let p = pointer(.hover)
         p.hoverMayOpen = false                  // crowded or unread menus, a menu being tracked

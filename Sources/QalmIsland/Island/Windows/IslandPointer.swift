@@ -89,6 +89,13 @@ import QalmCore
         if intent { startDwell() }
     }
 
+    /// A pointer move of at least `minimumMove` points (|dx| + |dy|) is real movement; less is jitter
+    /// from a resting hand or a high-resolution mouse, which must not keep restarting the dwell.
+    nonisolated static let minimumMove: CGFloat = 2
+    nonisolated static func isRealMove(deltaX: CGFloat, deltaY: CGFloat) -> Bool {
+        abs(deltaX) + abs(deltaY) >= minimumMove
+    }
+
     /// The pointer moved inside the shape: real intent, even when it was already inside. The dwell
     /// restarts, so the bar opens once the pointer settles, not while it slides across.
     func moved() {

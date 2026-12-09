@@ -257,7 +257,8 @@ final class IslandRootView: NSView {
     override func mouseEntered(with event: NSEvent) { setInside(true, intent: true) }
     override func mouseExited(with event: NSEvent) { settle(at: convert(event.locationInWindow, from: nil), intent: true) }
     override func mouseMoved(with event: NSEvent) {
-        if pointerInside { onMove?() }
+        // Sub-pixel jitter from a resting hand restarts nothing: only a real move is intent.
+        if pointerInside, IslandPointer.isRealMove(deltaX: event.deltaX, deltaY: event.deltaY) { onMove?() }
     }
 }
 
