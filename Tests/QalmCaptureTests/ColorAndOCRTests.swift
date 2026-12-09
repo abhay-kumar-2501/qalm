@@ -372,22 +372,20 @@ import Testing
 
     typealias Selection = (selection: CGRect, viewSize: CGSize)?
 
-    /// Awaits the overlay task with a bound. If the overlay never resolves (no real key window on a headless or
-    /// busy CI runner), this cancels it and returns a sentinel instead of hanging the runner; the test then fails.
+    /// Awaits the overlay task with a hard bound: a race between the task finishing and a watchdog. Whichever
+    /// comes first resumes the continuation exactly once. On timeout the overlay is cancelled and the (possibly
+    /// still pending) task is abandoned, so this can never hang the runner; the test then fails on `timedOut`.
     private func result(of task: Task<Selection, Never>, from overlay: OCROverlay,
                         timeout: Duration = .seconds(5)) async -> (timedOut: Bool, value: Selection) {
-        let gate = TimeoutGate()
-        let watchdog = Task { @MainActor in
-            try? await Task.sleep(for: timeout)
-            guard !Task.isCancelled else { return }
-            gate.timedOut = true
-            overlay.cancel()
-            // The select call may not have installed its continuation yet; keep nudging until it resolves.
-            for _ in 0..<50 { overlay.cancel(); try? await Task.sleep(for: .milliseconds(20)) }
+        await withCheckedContinuation { (continuation: CheckedContinuation<(timedOut: Bool, value: Selection), Never>) in
+            let once = ResumeOnce(continuation)
+            Task { @MainActor in once.resume((false, await task.value)) }
+            Task { @MainActor in
+                try? await Task.sleep(for: timeout)
+                overlay.cancel()
+                once.resume((true, nil))
+            }
         }
-        let value = await task.value
-        watchdog.cancel()
-        return (gate.timedOut, value)
     }
 
     @Test func theFrameCancelsWhenItLosesKey() async {
@@ -432,4 +430,14 @@ import Testing
     }
 }
 
-@MainActor private final class TimeoutGate { var timedOut = false }
+/// Resumes a continuation at most once; later calls are ignored.
+@MainActor private final class ResumeOnce {
+    private var continuation: CheckedContinuation<(timedOut: Bool, value: (selection: CGRect, viewSize: CGSize)?), Never>?
+    init(_ continuation: CheckedContinuation<(timedOut: Bool, value: (selection: CGRect, viewSize: CGSize)?), Never>) {
+        self.continuation = continuation
+    }
+    func resume(_ result: (timedOut: Bool, value: (selection: CGRect, viewSize: CGSize)?)) {
+        continuation?.resume(returning: result)
+        continuation = nil
+    }
+}
