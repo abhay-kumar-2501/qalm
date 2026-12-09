@@ -65,9 +65,15 @@ import SwiftUI
         loader = IslandArtworkLoader(fetcher: fetcher)
     }
 
+    /// The optional adapters: Spotify and Music. No other app is named anywhere.
+    nonisolated static let liveAdapters: [any IslandPlayerAdapter] = [SpotifyAdapter(), MusicAdapter()]
+    /// Players whose music face draws a cover (and is planned at the cover's width); every other
+    /// player keeps its icon at the usual size.
+    nonisolated static let coverBundleIDs: Set<String> = Set(liveAdapters.map(\.bundleID))
+
     /// The app's live details: Spotify and Music.
     static func live() -> IslandNowPlayingDetails {
-        IslandNowPlayingDetails(adapters: [SpotifyAdapter(), MusicAdapter()], runner: LiveIslandScriptRunner(),
+        IslandNowPlayingDetails(adapters: liveAdapters, runner: LiveIslandScriptRunner(),
                                 permission: LiveIslandAutomationPermission(),
                                 notifications: LiveIslandPlayerNotifications(), fetcher: LiveIslandArtworkFetcher())
     }
@@ -85,16 +91,37 @@ import SwiftUI
     func follow(_ bundleID: String?) {
         let target = bundleID.flatMap { adapters[$0] == nil ? nil : $0 }
         guard target != followed else { return }
+        reset()
+        notificationToken = nil
+        permitted = nil
+        failedArtKeys = []
+        followed = target
+        guard let target, let adapter = adapters[target] else { return }
+        notificationToken = notifications.observe(adapter.changeNotification) { [weak self] state in
+            self?.playerChanged(reportedState: state)
+        }
+        refresh()
+    }
+
+    /// Drops every read, cover load and detail of the current follow.
+    private func reset() {
         generation += 1
         reading?.cancel()
         reading = nil
         readAgain = false
-        notificationToken = nil
-        permitted = nil
-        followed = target
+        artLoad?.cancel()
+        artLoad = nil
+        artKey = nil
         if detail != nil { detail = nil }
-        guard let target, let adapter = adapters[target] else { return }
-        notificationToken = notifications.observe(adapter.changeNotification) { [weak self] in self?.refresh() }
+    }
+
+    /// The followed player's notification. "Stopped" (also posted while it quits) clears the
+    /// details without a script: an Apple event to a player that is quitting would relaunch it.
+    func playerChanged(reportedState: String?) {
+        if reportedState?.lowercased() == "stopped" {
+            reset()
+            return
+        }
         refresh()
     }
 
@@ -108,13 +135,15 @@ import SwiftUI
         let generation = generation
         let checkPermission = permitted == nil
         let ask = !asked.contains(bundleID)
-        if checkPermission { asked.insert(bundleID) }
-        let knownKey = detail?.art?.key
-        let runner = runner, permission = permission, loader = loader
+        // The cover the player already handed over (or that is loading or failed): not sent again.
+        let knownKey = artKey
+        let runner = runner, permission = permission
         reading = Task { [weak self] in
             if checkPermission {
                 let status = await Self.determine(permission, bundleID: bundleID, ask: ask)
                 guard let self, self.generation == generation else { return }
+                // Only a real answer uses up the one ask (not "not running yet").
+                if status != .undetermined { self.asked.insert(bundleID) }
                 self.permitted = status == .granted
             }
             guard let self, self.generation == generation else { return }
@@ -125,36 +154,55 @@ import SwiftUI
             let info = await Self.read(adapter, runner: runner, knownArtworkKey: knownKey)
             guard self.generation == generation else { return }
             self.apply(info, bundleID: bundleID)
-            if let info, info.state != .stopped, let key = info.artworkKey, let artwork = info.artwork,
-               key != self.detail?.art?.key {
-                let art = await Self.loadArt(loader, key: key, artwork: artwork)
-                guard self.generation == generation else { return }
-                // A newer track may have been applied meanwhile: only its own cover lands.
-                if var detail = self.detail, detail.bundleID == bundleID, self.pendingArtKey == key {
-                    detail.art = art
-                    self.detail = detail
-                }
-            }
             self.finishRead(generation)
         }
     }
 
-    /// The cover key the last applied read asked for.
-    @ObservationIgnored private var pendingArtKey: String?
+    /// The cover key of the current track (requested: loaded, loading or failed).
+    @ObservationIgnored private var artKey: String?
+    @ObservationIgnored private var artLoad: Task<Void, Never>?
+    /// Covers that could not be had this follow: never fetched or decoded again.
+    @ObservationIgnored private var failedArtKeys: Set<String> = []
 
     private func apply(_ info: IslandTrackInfo?, bundleID: String) {
         guard let info, info.state != .stopped else {
-            pendingArtKey = nil
+            artLoad?.cancel()
+            artLoad = nil
+            artKey = nil
             if detail != nil { detail = nil }
             return
         }
-        pendingArtKey = info.artworkKey
+        let key = info.artworkKey
         // The old cover stays until the new one is ready (then cross-fades), unless the track has
         // no cover at all.
-        let art = info.artworkKey == nil ? nil : detail?.art
+        let art = key == nil ? nil : detail?.art
         let next = Detail(bundleID: bundleID, title: info.title, artist: info.artist, state: info.state, art: art)
         if next != detail { detail = next }
+        guard key != artKey else { return }
+        artKey = key
+        artLoad?.cancel()
+        artLoad = nil
+        guard let key, let artwork = info.artwork, artwork != .unchanged, !failedArtKeys.contains(key) else {
+            if key != nil, var detail { detail.art = nil; self.detail = detail }   // a failed cover: the icon
+            return
+        }
+        let generation = generation, loader = loader
+        // Its own task: a slow fetch never delays the next read (a pause shows at once).
+        artLoad = Task { [weak self] in
+            let art = await Self.loadArt(loader, key: key, artwork: artwork)
+            guard let self, self.generation == generation, self.artKey == key else { return }
+            self.artLoad = nil
+            if art == nil { self.failedArtKeys.insert(key) }
+            if var detail = self.detail, detail.bundleID == bundleID, detail.art?.key != art?.key {
+                detail.art = art
+                self.detail = detail
+            }
+            self.artLoads += 1
+        }
     }
+
+    /// Cover loads finished (tests).
+    @ObservationIgnored private(set) var artLoads = 0
 
     private func finishRead(_ generation: Int) {
         guard self.generation == generation else { return }
@@ -197,7 +245,15 @@ import SwiftUI
     }
 }
 
+/// A plain key, not `@Entry`: the Command Line Tools have no SwiftUI macro plugin.
+private struct IslandNowPlayingKey: EnvironmentKey {
+    static let defaultValue: IslandNowPlayingDetails? = nil
+}
+
 extension EnvironmentValues {
     /// The music face's track details (`IslandContentModel.nowPlaying`), for the cover and the bars.
-    @Entry var islandNowPlaying: IslandNowPlayingDetails? = nil
+    var islandNowPlaying: IslandNowPlayingDetails? {
+        get { self[IslandNowPlayingKey.self] }
+        set { self[IslandNowPlayingKey.self] = newValue }
+    }
 }

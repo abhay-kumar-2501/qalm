@@ -356,12 +356,14 @@ struct IslandExpandedContent: View {
         let face = self.face ?? IslandFace(symbol: "calendar", tone: .plain, value: .none,
                                            title: Date().formatted(.dateTime.weekday(.wide).day().month(.wide)))
         // Music: the cover, or the playing app's icon, fills the symbol's square (large, no backing
-        // circle). `coverSide(expandedSymbolFrame - 9)` is the 32 pt frame.
+        // circle). The cover's side at `expandedSymbolFrame - 9` is the 32 pt frame, as the
+        // icon's at `expandedSymbolFrame - 5`.
         let largeIcon = face.waveform && face.appBundleID.map { id in
             IslandMusicCover.canDraw(bundleID: id, art: nowPlaying?.detail(for: id)?.art)
         } == true
+        let largeSize = C.expandedSymbolFrame - (face.showsCover ? 9 : 5)
         HStack(spacing: C.expandedSymbolSpacing) {
-            IslandSymbolView(face: face, size: largeIcon ? C.expandedSymbolFrame - 9 : (face.battery == nil ? 15 : 16))
+            IslandSymbolView(face: face, size: largeIcon ? largeSize : (face.battery == nil ? 15 : 16))
                 .islandGlyph(glyphs)
                 .frame(width: C.expandedSymbolFrame, height: C.expandedSymbolFrame)
                 .background(Circle().fill(IslandStyle.symbolBackground).opacity(face.battery == nil && !largeIcon ? 1 : 0))

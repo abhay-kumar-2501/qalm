@@ -45,7 +45,7 @@ struct IslandSymbolView: View {
 
     /// The width this view takes at `size`: the one number the wing planner budgets and the wing
     /// frames the symbol at (V1), so what is drawn never outgrows the wing it was planned for.
-    /// `music`: an app's music face, drawn as its cover (or its icon at the cover's size), whether
+    /// `music`: a music face with a cover (`IslandFace.showsCover`), drawn as its cover (or its icon at the cover's size), whether
     /// or not the cover is known yet, so the wings never resize when it arrives.
     nonisolated static func width(battery: Bool, music: Bool = false, size: CGFloat = IslandConstants.wingFontSize) -> CGFloat {
         if battery { return IslandBatteryGlyph.width(height: batteryHeight(size)) }
@@ -57,7 +57,7 @@ struct IslandSymbolView: View {
     var body: some View {
         if let battery = face.battery {
             IslandBatteryGlyph(state: battery, height: Self.batteryHeight(size), entrance: face.batteryEntrance)
-        } else if face.waveform, let bundleID = face.appBundleID,
+        } else if face.showsCover, let bundleID = face.appBundleID,
                   IslandMusicCover.canDraw(bundleID: bundleID, art: nowPlaying?.detail(for: bundleID)?.art) {
             IslandMusicCover(bundleID: bundleID, art: nowPlaying?.detail(for: bundleID)?.art, side: Self.coverSide(size))
         } else if let bundleID = face.appBundleID, let icon = IslandAppIcon.image(for: bundleID) {

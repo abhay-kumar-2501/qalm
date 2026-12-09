@@ -12,9 +12,10 @@ protocol IslandAutomationPermission: Sendable {
     func determine(bundleID: String, ask: Bool) async -> IslandAutomationStatus
 }
 
-/// Observes a player's distributed notification.
+/// Observes a player's distributed notification; the handler gets its "Player State" value
+/// ("Playing", "Paused", "Stopped") when it carries one.
 @MainActor protocol IslandPlayerNotifying {
-    func observe(_ name: Notification.Name, _ handler: @escaping @MainActor () -> Void) -> ObservationToken
+    func observe(_ name: Notification.Name, _ handler: @escaping @MainActor (String?) -> Void) -> ObservationToken
 }
 
 // MARK: - Live
@@ -37,7 +38,8 @@ struct LiveIslandAutomationPermission: IslandAutomationPermission {
         }
         guard created == noErr else { return .undetermined }
         defer { AEDisposeDesc(&target) }
-        let status = AEDeterminePermissionToAutomateTarget(&target, AEEventClass(typeWildCard), AEEventID(typeWildCard), ask)
+        // A concrete event (get data), not wildcards: some macOS versions answer wildcards without prompting.
+        let status = AEDeterminePermissionToAutomateTarget(&target, AEEventClass(kAECoreSuite), AEEventID(kAEGetData), ask)
         switch status {
         case noErr: return .granted
         case OSStatus(errAEEventNotPermitted): return .denied
@@ -46,19 +48,40 @@ struct LiveIslandAutomationPermission: IslandAutomationPermission {
     }
 }
 
-/// `DistributedNotificationCenter`, delivered on the main queue.
+/// `DistributedNotificationCenter`, delivered at once even while qalm is in the background (an
+/// agent app is almost never active, and the default suspension behavior would hold them).
 struct LiveIslandPlayerNotifications: IslandPlayerNotifying {
-    func observe(_ name: Notification.Name, _ handler: @escaping @MainActor () -> Void) -> ObservationToken {
-        let center = DistributedNotificationCenter.default()
-        let observer = center.addObserver(forName: name, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { handler() }
-        }
-        let box = UncheckedObserver(observer)
-        return ObservationToken { DistributedNotificationCenter.default().removeObserver(box.observer) }
+    func observe(_ name: Notification.Name, _ handler: @escaping @MainActor (String?) -> Void) -> ObservationToken {
+        let receiver = Receiver(handler)
+        DistributedNotificationCenter.default().addObserver(receiver, selector: #selector(Receiver.received(_:)), name: name,
+                                                            object: nil, suspensionBehavior: .deliverImmediately)
+        let box = UncheckedReceiver(receiver)
+        return ObservationToken { DistributedNotificationCenter.default().removeObserver(box.receiver) }
     }
 
-    private final class UncheckedObserver: @unchecked Sendable {
-        let observer: NSObjectProtocol
-        init(_ observer: NSObjectProtocol) { self.observer = observer }
+    private final class Receiver: NSObject {
+        let handler: @MainActor (String?) -> Void
+        init(_ handler: @escaping @MainActor (String?) -> Void) { self.handler = handler }
+
+        @objc func received(_ notification: Notification) {
+            let state = notification.userInfo?["Player State"] as? String
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { handler(state) }
+            } else {
+                let handler = UncheckedHandler(handler)
+                DispatchQueue.main.async { handler.call(state) }
+            }
+        }
+    }
+
+    private final class UncheckedReceiver: @unchecked Sendable {
+        let receiver: Receiver
+        init(_ receiver: Receiver) { self.receiver = receiver }
+    }
+
+    private final class UncheckedHandler: @unchecked Sendable {
+        let handler: @MainActor (String?) -> Void
+        init(_ handler: @escaping @MainActor (String?) -> Void) { self.handler = handler }
+        func call(_ state: String?) { MainActor.assumeIsolated { handler(state) } }
     }
 }

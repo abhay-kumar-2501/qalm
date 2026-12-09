@@ -171,6 +171,11 @@ struct IslandBezelContent: View {
     @ViewBuilder private var trailing: some View {
         if line.style == .notice, let action {
             IslandActionButton(action: action, size: .mini).layoutPriority(1)
+        } else if line.style == .music, line.rightText != nil {
+            // The player's own word when an adapter has it, as the bars show it.
+            let reported = nowPlaying?.detail(for: face.appBundleID)?.state
+            label(IslandWaveformView.isPlaying(output: face.playing, reported: reported) ? "Playing" : "Paused",
+                  color: IslandStyle.secondary)
         } else if let text = line.rightText {
             label(text, color: line.style == .music ? IslandStyle.secondary : IslandStyle.primary)
         } else if line.rightValue != .none {

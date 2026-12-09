@@ -53,10 +53,10 @@ final class FakePermission: IslandAutomationPermission {
 }
 
 @MainActor final class FakePlayerNotifications: IslandPlayerNotifying {
-    private var handlers: [Notification.Name: [Int: @MainActor () -> Void]] = [:]
+    private var handlers: [Notification.Name: [Int: @MainActor (String?) -> Void]] = [:]
     private var next = 0
 
-    func observe(_ name: Notification.Name, _ handler: @escaping @MainActor () -> Void) -> ObservationToken {
+    func observe(_ name: Notification.Name, _ handler: @escaping @MainActor (String?) -> Void) -> ObservationToken {
         next += 1
         let id = next
         handlers[name, default: [:]][id] = handler
@@ -68,7 +68,7 @@ final class FakePermission: IslandAutomationPermission {
     /// Names observed now.
     var observed: Set<Notification.Name> { Set(handlers.filter { !$0.value.isEmpty }.keys) }
 
-    func post(_ name: Notification.Name) { handlers[name]?.values.forEach { $0() } }
+    func post(_ name: Notification.Name, state: String? = nil) { handlers[name]?.values.forEach { $0(state) } }
 }
 
 /// Serves image bytes per URL; records every fetch.
@@ -139,6 +139,9 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
     func settle(_ condition: @MainActor () -> Bool) async {
         for _ in 0..<400 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
     }
+
+    /// Lets pending off-main work finish when there is nothing to wait for (a negative check).
+    func drain() async { try? await Task.sleep(for: .milliseconds(200)) }
 
     // MARK: Art → cover and tint
 
@@ -231,6 +234,26 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
         await settle { details.reads >= 1 }
         #expect(details.detail == nil)
         #expect(runner.calls.isEmpty)
+        // No answer yet (the player was not running, say): the one ask is not used up.
+        details.follow(nil)
+        details.follow(Self.spotify)
+        await settle { details.reads >= 2 }
+        #expect(permission.calls.map(\.ask) == [true, true])
+        #expect(details.asked.isEmpty)
+    }
+
+    @Test func aStoppedNotificationClearsWithoutAnAppleEvent() async {
+        runner.result = Self.spotifyFields(url: "")
+        details.follow(Self.spotify)
+        await settle { details.detail != nil }
+        let runs = runner.calls.count
+        notifications.post(Self.spotifyChange, state: "Stopped")   // also posted while Spotify quits
+        #expect(details.detail == nil)
+        await drain()
+        #expect(runner.calls.count == runs)                       // a script now could relaunch it
+        notifications.post(Self.spotifyChange, state: "Playing")
+        await settle { details.detail != nil }
+        #expect(runner.calls.count == runs + 1)
     }
 
     @Test func noArtworkKeepsTheAppIconAndItsTint() async throws {
@@ -248,13 +271,18 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
     @Test func aFailedFetchKeepsTheIconAndAScriptFailureClearsTheDetails() async throws {
         runner.result = Self.spotifyFields()                       // the fetcher serves nothing
         details.follow(Self.spotify)
-        await settle { details.reads >= 1 }
+        await settle { details.artLoads >= 1 }
         #expect(fetcher.fetched == [Self.artURL])
         #expect(details.detail?.title == "Song")
         #expect(details.detail?.art == nil)
-        runner.result = nil                                        // Spotify quit, timed out, or -1743
+        // A cover that failed is not fetched again on every play, pause or seek.
         notifications.post(Self.spotifyChange)
         await settle { details.reads >= 2 }
+        await drain()
+        #expect(fetcher.fetched == [Self.artURL])
+        runner.result = nil                                        // Spotify quit, timed out, or -1743
+        notifications.post(Self.spotifyChange)
+        await settle { details.reads >= 3 }
         #expect(details.detail == nil)
     }
 
@@ -317,7 +345,7 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
         await settle { details.reads >= 1 }
         let runs = runner.calls.count
         notifications.post(Self.spotifyChange)                    // another player's news: ignored
-        await settle { false }
+        await drain()
         #expect(runner.calls.count == runs)
         #expect(runner.calls.allSatisfy { $0.script.contains("com.apple.Music") && !$0.script.contains("spotify") })
         details.follow(nil)
@@ -369,7 +397,7 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
         notifications.post(Self.spotifyChange)
         notifications.post(Self.spotifyChange)
         await settle { details.reads >= 2 }
-        await settle { false }
+        await drain()
         #expect(details.reads == 2)
         #expect(runner.calls.count == 2)
     }
@@ -465,5 +493,18 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
                        lifetime: .ongoing, glyph: ActivityGlyph(symbol: "globe"), readout: .text("Playing"), title: "Web audio")
         #expect(IslandText.wingContent(IslandFace(web)).left == IslandSymbolView.side(IslandConstants.wingFontSize))
         #expect(IslandMusicCover.cornerRadius(22) == 5)
+        // A player without an adapter keeps its icon at the usual size, so its wings are as before.
+        let chrome = Activity(id: IslandMediaSource.activityID(bundleID: "com.google.Chrome"), kind: .nowPlaying,
+                              lifetime: .ongoing, glyph: ActivityGlyph(symbol: "play.fill"), readout: .text("Playing"),
+                              title: "Google Chrome", subtitle: "Playing audio")
+        #expect(!IslandFace(chrome).showsCover && IslandFace(IslandTransitionTests.spotify).showsCover)
+        #expect(IslandText.wingContent(IslandFace(chrome)).left == IslandSymbolView.side(IslandConstants.wingFontSize))
+        // The measured rules (full screen, an auto-hidden bar): still one width for both sides.
+        for spans: (CGFloat, CGFloat) in [(300, 300), (60, 300), (300, 60), (48, 48)] {
+            if case .wings(let measured) = IslandPlanner.collapsedMode(content, leftSpan: spans.0, rightSpan: spans.1) {
+                #expect(measured.left == measured.right)
+                if measured.layout == .split { #expect(cover + 2 * measured.padding <= measured.side) }
+            }
+        }
     }
 }

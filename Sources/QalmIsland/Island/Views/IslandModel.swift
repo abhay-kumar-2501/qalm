@@ -85,6 +85,10 @@ struct IslandFace: Sendable, Equatable {
     var playing = true
     /// Drawn as this app's icon instead of the SF Symbol (the app playing audio).
     var appBundleID: String?
+    /// A music face of a player with an optional adapter (`IslandNowPlayingDetails`): drawn as
+    /// its album cover (its icon at the cover's size until the cover is known), and planned at
+    /// that width whatever the permission says, so the wings never resize when the cover arrives.
+    var showsCover: Bool { waveform && appBundleID.map(IslandNowPlayingDetails.coverBundleIDs.contains) == true }
     /// A mic, camera or call face: drawn as the icon of the app using it, when known
     /// (`IslandAppPresence`), in the left wing; the live element stays on the right.
     var privacyActivityID: String?
@@ -205,7 +209,7 @@ struct IslandFace: Sendable, Equatable {
         }
         // The pill's row: padding, the symbol, then title, spacer (4) and value, 8 pt apart.
         let chrome: CGFloat = 2 * 12 + 3 * 8 + 4
-        var used: CGFloat = chrome + IslandSymbolView.width(battery: battery != nil, music: waveform && appBundleID != nil)
+        var used: CGFloat = chrome + IslandSymbolView.width(battery: battery != nil, music: showsCover)
         used += IslandText.width(title, size: IslandConstants.minimumFontSize)
         used += IslandText.valueWidth(pillValue)
         if let detail { used += 8 + IslandText.width(detail, size: IslandConstants.minimumFontSize) }

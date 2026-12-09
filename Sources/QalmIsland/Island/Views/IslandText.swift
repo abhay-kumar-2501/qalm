@@ -132,7 +132,7 @@ import Foundation
             }
             return value + CGFloat(badges) * badgeSlot
         }
-        let music = face.waveform && face.appBundleID != nil
+        let music = face.showsCover
         let left = IslandSymbolView.width(battery: face.battery != nil, music: music)
         let smallLeft = IslandSymbolView.width(battery: face.battery != nil, music: music, size: IslandConstants.tightGlyphSize)
         if face.waveform {
