@@ -172,6 +172,11 @@ public struct ScaleEngine: Sendable {
         }
     }
 
+    /// True keeps the zero where it was taken: Ready neither follows a slow change nor re-zeroes,
+    /// and Settling never turns a creep back into the zero. Calibration sets it for the
+    /// return-to-zero check, which must see a finger that changed rather than follow it.
+    public var holdsZero = false
+
     public private(set) var state: ScaleState = .idle
     /// The raw step (filtered minus the zero, before the model) at the last lock: what calibration reads.
     public private(set) var lockedRaw: Double?
@@ -301,7 +306,9 @@ public struct ScaleEngine: Sendable {
     /// Forget everything (panel closed, paused).
     public mutating func reset() {
         let model = self.model
+        let holdsZero = self.holdsZero
         self = ScaleEngine(model: model)
+        self.holdsZero = holdsZero
     }
 
     // MARK: Filter
@@ -532,7 +539,8 @@ public struct ScaleEngine: Sendable {
     private mutating func step(time: TimeInterval, dt: TimeInterval, value: Double) {
         if value > Self.maxRaw || (netRaw.map { model.isOver(raw: $0) } ?? false) {
             if case .over = state {} else { departureSince = nil }
-            state = .over(limit: model.limit)
+            // While calibrating the model has no limit: the raw ceiling is the one that applies.
+            state = .over(limit: model.limit.isFinite ? model.limit : Self.maxRaw)
             return
         }
         switch state {
@@ -570,8 +578,8 @@ public struct ScaleEngine: Sendable {
                 let trend = time - trendStart >= Self.lockWindow ? slope(from: trendStart, to: time) : nil
                 if isSteady(over: Self.lockWindow, now: time),
                    (slope(over: Self.lockWindow, now: time) ?? 0) <= Self.maxLockSlope, (trend ?? 0) <= Self.maxLockSlope {
-                    if standsClearOfCreep(now: time) { lock(now: time) } else { creepRezero(at: time, value: value) }
-                } else if elapsed >= Self.settleTrendSpan, let trend, trend > Self.maxLockSlope,
+                    if holdsZero || standsClearOfCreep(now: time) { lock(now: time) } else { creepRezero(at: time, value: value) }
+                } else if !holdsZero, elapsed >= Self.settleTrendSpan, let trend, trend > Self.maxLockSlope,
                           creepLine != nil, !standsClearOfCreep(now: time, slope: trend) {
                     // Still ramping and no clear of the creep it started from: the finger, not an item.
                     creepRezero(at: time, value: value)
@@ -617,6 +625,8 @@ public struct ScaleEngine: Sendable {
             if let before = median(recentValues(from: time - Self.stepLookback.upperBound, to: trendEnd)) {
                 creepLine = (time - Self.stepLookback.upperBound / 2 - Self.stepLookback.lowerBound / 2, before, trend)
             }
+        } else if holdsZero {
+            return
         } else if let readySince, time - readySince < Self.readyHoldoff {
             return
         } else if net < Self.rezeroBelow, isSteady(over: Self.lockWindow, now: time) {

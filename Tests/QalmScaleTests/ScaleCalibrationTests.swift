@@ -149,6 +149,43 @@ import Testing
         #expect(flow.step == .result(.failed(.barelyNoticed)))
     }
 
+    /// A step that gives up while the pad still sees a second contact: the coins touch the pad,
+    /// so "use more coins" would be the wrong advice.
+    @Test func aTimeoutDuringAnExtraContactAsksForAPaperCup() {
+        var flow = CalibrationFlow()
+        flow.start()
+        flow.zeroSet()
+        flow.timedOut(extraContact: true)
+        #expect(flow.step == .result(.failed(.extraContact)))
+        flow.start()
+        flow.zeroSet()
+        flow.captured(rawStep: 50)
+        flow.captured(rawStep: 100)
+        flow.timedOut(extraContact: true)                // after the coins: still the finger message
+        #expect(flow.step == .result(.failed(.fingerChanged)))
+    }
+
+    /// Other saves what one item weighed, never the word "Other".
+    @Test func aCustomItemIsSavedWithItsWeight() {
+        var flow = CalibrationFlow()
+        flow.coin = .custom
+        flow.customText = "2.5"
+        flow.start()
+        flow.zeroSet()
+        flow.captured(rawStep: 48)
+        flow.captured(rawStep: 97)
+        flow.returned(rawStep: 1)
+        let record = flow.record(date: Date(timeIntervalSince1970: 5))
+        #expect(record?.item == "2.5 g item")
+        #expect(flow.itemName(grams: 6) == "6 g item")
+        let saved = CalibrationRecord(points: [CalibrationPoint(raw: 48, grams: 50), CalibrationPoint(raw: 97, grams: 100)],
+                                      item: "2.5 g item", itemGrams: 2.5, perStep: 20, date: Date(timeIntervalSince1970: 0))
+        #expect(ScaleCopy.measuredWith(saved) == "20 and 40 × 2.5 g item (50 g and 100 g)")
+        #expect(ScaleCopy.measuredWith(saved, unit: .ounces) == "20 and 40 × 2.5 g item (1.8 oz and 3.5 oz)")
+        let migrated = CalibrationRecord(migrating: LegacyCalibration(gain: 1, reference: "10 US nickels", date: Date(timeIntervalSince1970: 0)))
+        #expect(ScaleCopy.measuredWith(migrated) == "10 US nickels (50 g)")
+    }
+
     @Test func tooShakyEndsEveryCaptureStageButNotTheZero() {
         for stage in [CalibrationFlow.Stage.first, .second, .back] {
             var flow = CalibrationFlow()
@@ -187,8 +224,8 @@ import Testing
         flow.returned(rawStep: 1)
         guard case .result(.accepted(let points)) = flow.step else { Issue.record("\(flow.step)"); return }
         let lines = CalibrationSheet.summary(flow, points)
-        #expect(lines == ["10 coins = 50 g · 20 coins = 100 g", "Back to zero ✓ (raw 1)", "Sensitivity: 1.03 g per unit", "Weighs up to 150 g"])
-        #expect(CalibrationSheet.summary(flow, points, unit: .ounces).last == "Weighs up to 5.3 oz")
+        #expect(lines == ["10 coins = 50 g · 20 coins = 100 g", "Back to zero ✓ (raw 1)", "Sensitivity: 1.03 g per unit", "Weighs up to 300 g"])
+        #expect(CalibrationSheet.summary(flow, points, unit: .ounces).last == "Weighs up to 10.6 oz")
     }
 
     @Test func restartingGoesBackToTheZeroWithANoteAndKeepsNothing() {
@@ -290,6 +327,42 @@ import Testing
                                                   "110-Mac15,3": record(grams: 80, date: 30)])
         let store = CalibrationStore(settings: settings, force: FakeTrackpadForce(), model: "Mac16,12")
         #expect(store.record == record(grams: 60, date: 20))
+    }
+
+    /// Before the device is resolved, Reset removes only the record shown: the Magic Trackpad's
+    /// calibration must survive a reset of the built-in one's.
+    @Test func resetWithoutAFamilyRemovesOnlyTheRecordShown() {
+        let settings = FakeSettings()
+        settings.set(ScaleSettings.calibrations, ["110-Mac16,12": record(grams: 40, date: 10), "99-Mac16,12": record(grams: 60, date: 20),
+                                                  "110-Mac15,3": record(grams: 80, date: 30)])
+        let store = CalibrationStore(settings: settings, force: FakeTrackpadForce(), model: "Mac16,12")
+        #expect(store.record == record(grams: 60, date: 20))
+        store.reset()
+        #expect(settings.get(ScaleSettings.calibrations).records.keys.sorted() == ["110-Mac15,3", "110-Mac16,12"])
+        #expect(store.record == record(grams: 40, date: 10))
+        store.reset()
+        store.reset()                                            // nothing left for this model: nothing changes
+        #expect(settings.get(ScaleSettings.calibrations).records.keys.sorted() == ["110-Mac15,3"])
+    }
+
+    /// Any number can sit in the settings file: a huge or odd `v` must not crash the launch.
+    @Test func aHugeVersionNumberInTheFileNeverTraps() throws {
+        let (settings, _) = try temporaryStore(json: """
+            {"scale.calibration.v3": {
+                "110-Mac16,12": {"v": 3, "points": [{"raw": 48, "grams": 50}, {"raw": 97, "grams": 100}],
+                                 "item": "US nickel", "itemGrams": 5, "perStep": 10, "date": 0},
+                "7-Mac15,3": {"v": 1e20, "points": "oops"},
+                "8-Mac14,2": {"v": -1e300},
+                "9-Mac14,3": {"v": 4.5, "curve": []}
+            }}
+            """)
+        let table = settings.get(ScaleSettings.calibrations)
+        #expect(table.records.keys.sorted() == ["110-Mac16,12"])
+        #expect(table.opaque.keys.sorted() == ["9-Mac14,3"])       // 4.5 reads as version 4: newer, kept
+        #expect(JSONValue.object(["v": .number(1e20)]).version == nil)
+        #expect(JSONValue.object(["v": .number(.infinity)]).version == nil)
+        #expect(JSONValue.object(["v": .number(.nan)]).version == nil)
+        #expect(JSONValue.object(["v": .number(4)]).version == 4)
     }
 
     @Test func readingNeverWritesAndCleanUpDoesItOnce() {
@@ -502,10 +575,11 @@ import Testing
     @Test func theFooterSaysCalibratedWithDateAndRangeOrNot() {
         #expect(ScaleCopy.calibrationLine(nil) == "Not calibrated")
         let line = ScaleCopy.calibrationLine(record())
-        #expect(line.hasPrefix("Calibrated · ") && line.hasSuffix(" · up to 150 g"))
+        #expect(line.hasPrefix("Calibrated · ") && line.hasSuffix(" · up to 300 g"))
         let day = CalibrationRecord(points: record().points, item: "x", itemGrams: 5, perStep: 10,
                                     date: Date(timeIntervalSince1970: 1_796_000_000))
         #expect(ScaleCopy.calibrationLine(day).contains("2026"))
-        #expect(ScaleCopy.date(Date(timeIntervalSince1970: 1_796_000_000)).split(separator: " ").count == 3)
+        let when = Date(timeIntervalSince1970: 1_796_000_000)
+        #expect(ScaleCopy.date(when) == when.formatted(date: .abbreviated, time: .omitted))     // the user's own date style
     }
 }

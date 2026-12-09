@@ -29,7 +29,7 @@ enum Sensor {
         let model = try model(Sensor.linear)
         #expect(model.points == [CalibrationPoint(raw: 50, grams: 50), CalibrationPoint(raw: 100, grams: 100)])
         #expect(abs(model.grams(forRaw: 75) - 75) < 1e-9)
-        #expect(model.limit == 150)
+        #expect(model.limit == 300)                       // 1.5 × 100 g, but never under the uncalibrated 300 g
     }
 
     @Test func aHalfGainSensorIsAcceptedWithASlopeOfTwo() throws {
@@ -45,9 +45,22 @@ enum Sensor {
         for grams in [10.0, 25, 40, 60, 75, 90] {
             #expect(abs(model.grams(forRaw: Sensor.saturating(grams)) - grams) <= 3, "\(grams) g")
         }
-        // Past the calibrated range: no number.
-        #expect(model.isOver(raw: Sensor.saturating(200)))
+        // The range is the uncalibrated 300 g at least; past it, no number.
+        #expect(model.isOver(raw: Sensor.saturating(600)))
+        #expect(!model.isOver(raw: Sensor.saturating(200)))
         #expect(!model.isOver(raw: Sensor.saturating(120)))
+    }
+
+    /// Calibrating must never shorten the range: 45 g of coins used to cap readings at 67 g.
+    @Test func aCalibratedRangeIsNeverShorterThanTheUncalibratedOne() {
+        let light = ScaleModel(points: [CalibrationPoint(raw: 22, grams: 22.5), CalibrationPoint(raw: 44, grams: 45)])
+        #expect(light.limit == ScaleModel.defaultLimit)
+        #expect(!light.isOver(raw: 200))
+        let heavy = ScaleModel(points: [CalibrationPoint(raw: 120, grams: 125), CalibrationPoint(raw: 240, grams: 250)])
+        #expect(heavy.limit == 375)                                          // 1.5 × 250 g
+        let record = CalibrationRecord(points: light.points, item: "US nickel", itemGrams: 5, perStep: 3,
+                                       date: Date(timeIntervalSince1970: 0))
+        #expect(record.rangeLimit >= 300)
     }
 
     @Test func aSuperlinearSensorIsAccepted() throws {
@@ -139,12 +152,14 @@ enum Sensor {
     }
 
     @Test func everyFailureHasItsOwnPlainMessage() {
-        let all: [CalibrationFailure] = [.unsteady, .barelyNoticed, .notLinear(read: 71, expected: 100), .fingerChanged, .farOff]
+        let all: [CalibrationFailure] = [.unsteady, .barelyNoticed, .notLinear(read: 71, expected: 100), .fingerChanged, .farOff,
+                                         .extraContact]
         #expect(Set(all.map(\.message)).count == all.count)
         #expect(CalibrationFailure.unsteady.message == "Couldn't get a steady reading. Rest your wrist and touch lightly.")
         #expect(CalibrationFailure.barelyNoticed.message == "The trackpad barely noticed the coins. Use more coins.")
         #expect(CalibrationFailure.fingerChanged.message == "Your finger pressure changed during calibration. Rest your wrist and try again.")
         #expect(CalibrationFailure.farOff.message == "Readings are far from the coin weight. Check the coin type and count.")
+        #expect(CalibrationFailure.extraContact.message.contains("paper cup"))
     }
 
     @Test func storedPointsMustBeIncreasingAndInRange() {

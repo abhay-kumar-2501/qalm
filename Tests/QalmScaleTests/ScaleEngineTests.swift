@@ -373,6 +373,38 @@ import Testing
         #expect(abs(engine.net ?? 99) < 1.5)
     }
 
+    /// Calibration's return-to-zero check: with `holdsZero` the zero neither follows a relaxing
+    /// finger nor re-zeroes on a steady negative net, so the change stays visible.
+    @Test func holdingTheZeroKeepsARelaxedFingerVisible() {
+        var engine = ScaleEngine()
+        engine.feed(trace(finger: 40, duration: 2))
+        #expect(engine.state == .ready)
+        engine.holdsZero = true
+        engine.feed(trace(finger: 30, from: 2, duration: 4))
+        #expect(engine.state == .ready)
+        #expect(abs((engine.netRaw ?? 0) + 10) < 1.5, "\(String(describing: engine.netRaw))")
+        engine.reset()
+        #expect(engine.holdsZero)                                              // kept, like the model
+    }
+
+    /// While calibrating the model has no limit; past the raw ceiling the state must still carry a
+    /// number the panel can show (formatting `.infinity` used to crash).
+    @Test func calibratingPastTheRawCeilingReportsTheCeiling() {
+        var engine = ScaleEngine(model: .calibrating)
+        engine.feed(trace(finger: 40, item: 600, itemAt: 2, duration: 3))
+        #expect(engine.state == .over(limit: ScaleEngine.maxRaw))
+        #expect(ScaleCopy.status(engine.state) == "Over 500 g. Take it off.")
+        #expect(ScaleCopy.status(engine.state, unit: .ounces) == "Over 17.6 oz. Take it off.")
+    }
+
+    @Test func formattingAnyValueNeverTraps() {
+        for unit in ScaleUnit.allCases {
+            for value in [Double.infinity, -.infinity, .nan] { #expect(unit.format(value) == "—", "\(unit) \(value)") }
+        }
+        #expect(ScaleUnit.grams.format(1e20) == "1000000 g")
+        #expect(ScaleUnit.grams.format(.greatestFiniteMagnitude) == "1000000 g")
+    }
+
     @Test func aLockIgnoresSmallDriftAndFollowsRealChange() throws {
         var engine = ScaleEngine()
         engine.feed(trace(finger: 40, item: 50, itemAt: 2, duration: 5))

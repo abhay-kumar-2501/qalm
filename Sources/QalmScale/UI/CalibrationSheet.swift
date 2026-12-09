@@ -115,7 +115,7 @@ struct CalibrationSheet: View {
                 Text(note).font(.callout).foregroundStyle(.orange)
             }
             HStack(spacing: 8) {
-                Text(Self.liveText(reading, model: session.model))
+                Text(Self.liveText(reading, model: session.model, unit: session.unit))
                     .font(.body.monospacedDigit())
                     .accessibilityLabel("Live reading")
                 Spacer()
@@ -153,11 +153,10 @@ struct CalibrationSheet: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// "raw 51 · ≈ 50 g", or "raw 51" while the reading is not trusted.
-    nonisolated static func liveText(_ reading: ScaleReading, model: ScaleModel) -> String {
+    /// "raw 51 · ≈ 50 g" in the user's unit, or "raw —" without a zero.
+    nonisolated static func liveText(_ reading: ScaleReading, model: ScaleModel, unit: ScaleUnit = .grams) -> String {
         guard let raw = reading.raw else { return "raw —" }
-        let grams = Int(model.grams(forRaw: Double(raw)).rounded())
-        return "raw \(raw) · ≈ \(grams) g"
+        return "raw \(raw) · ≈ \(unit.format(model.grams(forRaw: Double(raw))))"
     }
 
     // MARK: Screen 3

@@ -109,6 +109,26 @@ import Testing
                 "settings, calibrated")
     }
 
+    /// Settings > Scale stays current while it is open: a calibration saved in the panel, and the
+    /// unit changed there, show at once; Reset removes the record.
+    @Test func theSettingsPaneFollowsCalibrationAndUnitChanges() {
+        let settings = FakeSettings()
+        let force = FakeTrackpadForce(deviceFamilyID: 110)
+        let model = ScaleSettingsModel(store: CalibrationStore(settings: settings, force: force, model: "Mac16,12"), settings: settings)
+        #expect(model.record == nil && model.unit == .grams)
+        let saved = CalibrationRecord(points: [CalibrationPoint(raw: 48, grams: 50), CalibrationPoint(raw: 97, grams: 100)],
+                                      item: "US nickel", itemGrams: 5, perStep: 10, date: Date(timeIntervalSince1970: 0))
+        CalibrationStore(settings: settings, force: force, model: "Mac16,12").save(saved)       // the panel saves
+        #expect(model.record == saved)
+        settings.set(ScaleSettings.unit, .ounces)                                                // the panel's unit
+        #expect(model.unit == .ounces)
+        model.unit = .grams
+        #expect(settings.get(ScaleSettings.unit) == .grams)
+        model.reset()
+        #expect(model.record == nil)
+        #expect(settings.get(ScaleSettings.calibrations).isEmpty)
+    }
+
     @Test func copyMatchesTheDesign() {
         #expect(ScaleCopy.status(.idle) == "Rest one fingertip on the empty trackpad.")
         #expect(ScaleCopy.status(.ready) == "Ready. Set the item down near the middle of the trackpad, next to your finger.")

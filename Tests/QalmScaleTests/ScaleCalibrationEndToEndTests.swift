@@ -77,9 +77,9 @@ import Testing
         _ = try #require(accepted(rig), "\(String(describing: rig.session.calibration?.step))")
         let reading = try weigh(75, settings: rig.settings, sensor: Sensor.saturating)
         #expect(abs(try #require(reading.grams) - 75) <= 3)
-        // Calibrated up to 150 g: 200 g is out of range, with no number.
-        let over = try weigh(200, settings: rig.settings, sensor: Sensor.saturating)
-        #expect(over.state == .over(limit: 150))
+        // Calibrated up to 300 g (never less than uncalibrated): 600 g is out of range, with no number.
+        let over = try weigh(600, settings: rig.settings, sensor: Sensor.saturating)
+        #expect(over.state == .over(limit: 300))
         #expect(over.grams == nil)
     }
 
@@ -135,7 +135,7 @@ import Testing
         let rig = SessionRig()
         calibrate(rig, sensor: Sensor.linear)
         _ = try #require(accepted(rig))
-        #expect(rig.session.model.limit == 150)
+        #expect(rig.session.model.limit == 300)
         rig.session.close()
         rig.session.open()
         rig.session.beginCalibration()
@@ -203,6 +203,26 @@ import Testing
         // Coins out, but the finger now presses 10 harder than at the zero.
         calibrate(rig, sensor: Sensor.linear, finger: { t in 40 + min(t, 2.5) + (t >= 13 ? 10 : 0) }, duration: 25)
         #expect(rig.session.calibration?.step == .result(.failed(.fingerChanged)))
+        #expect(!rig.session.isCalibrated)
+    }
+
+    /// The mirror case: the finger relaxes 10 as the coins come out. The zero used to follow it (and
+    /// re-zero on the steady negative), so the check passed and a gain from a changed finger was saved.
+    @Test func aFingerThatRelaxedFailsTheReturnToZero() {
+        let rig = SessionRig()
+        calibrate(rig, sensor: Sensor.linear, finger: { t in 40 + min(t, 2.5) - (t >= 13 ? 10 : 0) }, duration: 25)
+        #expect(rig.session.calibration?.step == .result(.failed(.fingerChanged)))
+        #expect(!rig.session.isCalibrated)
+        #expect(rig.settings.get(ScaleSettings.calibrations).isEmpty)
+    }
+
+    /// The coins keep touching the pad (a second contact) until step 1 gives up: the advice is the
+    /// paper cup, not "use more coins".
+    @Test func coinsThatKeepTouchingThePadAskForAPaperCup() {
+        let rig = SessionRig()
+        calibrate(rig, sensor: Sensor.linear, contacts: { t in t >= 3.45 ? 2 : 1 }, extra: { t in t >= 3.45 ? 20 : 0 },
+                  ids: { t in t >= 3.45 ? [1, 7] : [1] }, duration: 30)
+        #expect(rig.session.calibration?.step == .result(.failed(.extraContact)))
         #expect(!rig.session.isCalibrated)
     }
 

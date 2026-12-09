@@ -8,12 +8,16 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
     case grams = "g", ounces = "oz"
 
     public static let gramsPerOunce = 28.349523125
+    /// Far past anything a trackpad weighs; larger values are shown as this.
+    static let largestShown = 1_000_000.0
 
     public var title: String { self == .grams ? "Grams" : "Ounces" }
 
-    /// `123 g` or `4.3 oz`; never negative.
+    /// `123 g` or `4.3 oz`; never negative. `—` for a value that is not a number, and no value
+    /// is too big to format (`Int(_:)` traps on those).
     public func format(_ grams: Double) -> String {
-        let grams = max(0, grams)
+        guard grams.isFinite else { return "—" }
+        let grams = min(max(0, grams), Self.largestShown)
         switch self {
         case .grams: return "\(Int(grams.rounded())) g"
         case .ounces: return String(format: "%.1f oz", grams / Self.gramsPerOunce)
@@ -58,7 +62,7 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
         didSet { applyEngineModel() }
     }
     public var unit: ScaleUnit {
-        didSet { if unit != oldValue { settings.set(ScaleSettings.unit, unit) } }
+        didSet { if unit != oldValue, !applyingStoredUnit { settings.set(ScaleSettings.unit, unit) } }
     }
 
     @ObservationIgnored private let force: any TrackpadForceProviding
@@ -73,6 +77,9 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
     @ObservationIgnored private var token: ObservationToken?
     @ObservationIgnored private var timer: ObservationToken?
     @ObservationIgnored private var calibrationWatch: ObservationToken?
+    /// While open: the unit and the two sensor switches, changed in Settings.
+    @ObservationIgnored private var settingsWatch: [ObservationToken] = []
+    @ObservationIgnored private var applyingStoredUnit = false
     @ObservationIgnored private var timerDue: TimeInterval?
     @ObservationIgnored private var openedAt: TimeInterval = 0
     @ObservationIgnored private var sawFrame = false
@@ -122,17 +129,61 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
         openedAt = uptime()
         sawFrame = false
         showsNoTouchHint = false
-        if !settings.get(SettingKey<Bool>.featureEnabled(.sensors)) || !settings.get(.sensorsUndocumented) {
-            availability = .sensorsOff
-        } else if !force.isAvailable {
-            availability = .unavailable
-        } else {
-            availability = .ok
-            startStream()
-        }
+        if sensorsAllowed { startIfAvailable() } else { availability = .sensorsOff }
         loadCalibration()
         calibrationWatch = settings.observe(ScaleSettings.calibrations) { [weak self] _ in self?.loadCalibration() }
+        settingsWatch = [
+            settings.observe(ScaleSettings.unit) { [weak self] unit in self?.applyStoredUnit(unit) },
+            settings.observe(SettingKey<Bool>.featureEnabled(.sensors)) { [weak self] _ in self?.sensorSettingsChanged() },
+            settings.observe(SettingKey<Bool>.sensorsUndocumented) { [weak self] _ in self?.sensorSettingsChanged() },
+        ]
         armTimer()
+    }
+
+    /// Both switches in Settings > Sensors must be on for the force stream.
+    private var sensorsAllowed: Bool {
+        settings.get(SettingKey<Bool>.featureEnabled(.sensors)) && settings.get(.sensorsUndocumented)
+    }
+
+    private func startIfAvailable() {
+        if force.isAvailable {
+            availability = .ok
+            startStream()
+        } else {
+            availability = .unavailable
+        }
+    }
+
+    /// A switch in Settings > Sensors changed while the panel is open. Turning one off stops every
+    /// sensor stream, so the panel says why at once; turning them back on starts weighing again.
+    private func sensorSettingsChanged() {
+        guard isOpen else { return }
+        if !sensorsAllowed {
+            guard availability != .sensorsOff else { return }
+            availability = .sensorsOff
+            stopStream()
+            engine.reset()
+            reading = .idle
+            calibration = nil
+            isPaused = false
+            showsNoTouchHint = false
+        } else if availability == .sensorsOff {
+            isPaused = false
+            openedAt = uptime()
+            sawFrame = false
+            startIfAvailable()
+        } else {
+            return
+        }
+        armTimer()
+    }
+
+    /// The unit changed in Settings: show it, without writing it back.
+    private func applyStoredUnit(_ stored: ScaleUnit) {
+        guard stored != unit else { return }
+        applyingStoredUnit = true
+        unit = stored
+        applyingStoredUnit = false
     }
 
     /// Panel closed, screen locked or feature stopped: stop the device.
@@ -144,6 +195,8 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
         cancelTimer()
         calibrationWatch?.cancel()
         calibrationWatch = nil
+        settingsWatch.forEach { $0.cancel() }
+        settingsWatch = []
         engine.reset()
         reading = .idle
         calibration = nil
@@ -193,9 +246,13 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
 
     /// While a calibration is running, only the raw ceiling judges "too heavy": an older calibration's limit must
     /// not stop a new, heavier one. Otherwise the saved model (or the uncalibrated one) applies.
+    /// After the coins come out, the zero stays where it was taken, so a finger that relaxed or
+    /// pressed harder shows up in the return-to-zero check instead of being followed.
     private func applyEngineModel() {
         let wanted = calibration?.stage == nil ? model : .calibrating
         if engine.model != wanted { engine.model = wanted }
+        let holds = calibration?.stage == .back
+        if engine.holdsZero != holds { engine.holdsZero = holds }
     }
 
     // MARK: Frames
@@ -241,11 +298,14 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
         let locked = engine.lockCount != before.locks
         if locked {
             haptic()
-            if case .locked(let grams) = engine.state {
+            // While calibrating the engine reads raw units, not grams: the steps are announced instead.
+            if calibration?.stage == nil, case .locked(let grams) = engine.state {
                 announce("\(isCalibrated ? "" : "about ")\(unit.format(grams)), stable")
             }
         }
+        let stepBefore = calibration?.step
         driveCalibration(before: before, locked: locked, changed: changed, time: time)
+        if let flow = calibration, flow.step != stepBefore, let text = ScaleCopy.announcement(for: flow) { announce(text) }
         guard changed || time - lastPublish >= Self.publishInterval else { return }
         lastPublish = time
         var next = engine.reading
@@ -301,7 +361,8 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
                 pendingCapture = nil
                 calibration?.captured(rawStep: pending.raw)
             } else if time - stageSince >= CalibrationFlow.stepTimeout {
-                calibration?.timedOut()
+                // Still a second contact: the coins are touching the pad, not too few of them.
+                if case .hold = state { calibration?.timedOut(extraContact: true) } else { calibration?.timedOut() }
             }
         case .back:
             if state == .tooShaky {

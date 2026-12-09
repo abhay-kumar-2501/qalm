@@ -77,8 +77,8 @@ import Testing
         rig.feed(trace(finger: 40, item: 100, itemAt: 2, from: 10, duration: 5))
         #expect(rig.session.numberText == "100 g")
         #expect(rig.session.copyText == "100 g")
-        rig.feed(trace(finger: 40, item: 200, itemAt: 0, from: 15, duration: 2))
-        #expect(rig.session.numberText == "Over 150 g")
+        rig.feed(trace(finger: 40, item: 350, itemAt: 0, from: 15, duration: 2))     // the range never shrinks below 300 g
+        #expect(rig.session.numberText == "Over 300 g")
     }
 
     @Test func liftOffKeepsTheValueDimmedAndANewTouchStartsOver() throws {
@@ -211,23 +211,92 @@ import Testing
         #expect(published >= 20 && published <= 32, "\(published)")
     }
 
-    @Test func escCancelsCalibrationBeforeClosingThePanel() {
+    /// The panel the scale uses, wired like `ScalePanelController` does it. Invisible and click-through,
+    /// so a test never puts a window on the owner's screen.
+    private func testPanel(_ rig: SessionRig) -> FloatingPanel {
+        _ = NSApplication.shared
+        let panel = FloatingPanel(size: NSSize(width: 100, height: 100))
+        panel.alphaValue = 0
+        panel.ignoresMouseEvents = true
+        panel.onEscape = { rig.session.escape() }
+        panel.onClose = { rig.session.close() }
+        return panel
+    }
+
+    @Test func escCancelsCalibrationFirst() {
         let rig = SessionRig()
         rig.session.open()
         rig.session.beginCalibration()
-        _ = NSApplication.shared
-        let panel = ScalePanel(size: NSSize(width: 100, height: 100))
-        panel.onEscape = { rig.session.escape() }
-        panel.onClose = { rig.session.close() }
-        panel.orderFrontRegardless()
+        let panel = testPanel(rig)
         panel.cancelOperation(nil)
         #expect(rig.session.calibration == nil)
         #expect(rig.session.isOpen)
-        guard panel.isVisible else { return }                 // a headless runner cannot show windows
+    }
+
+    @Test(.enabled(if: !NSScreen.screens.isEmpty)) func escThenClosesThePanelAndStopsTheDevice() throws {
+        let rig = SessionRig()
+        rig.session.open()
+        rig.session.beginCalibration()
+        let panel = testPanel(rig)
+        panel.orderFrontRegardless()
+        try #require(panel.isVisible)
+        panel.cancelOperation(nil)
+        #expect(rig.session.calibration == nil)
+        #expect(panel.isVisible)
         panel.cancelOperation(nil)
         #expect(!panel.isVisible)
         #expect(!rig.session.isOpen)
         #expect(rig.force.subscriberCount == 0)
+    }
+
+    // MARK: Settings changed while the panel is open
+
+    /// Turning a sensor switch off stops every sensor stream: the panel must say why at once, and
+    /// weigh again when it comes back on, without being reopened.
+    @Test func aSensorSwitchChangedWhileOpenIsFollowed() {
+        for key in [SettingKey<Bool>.sensorsUndocumented, SettingKey<Bool>.featureEnabled(.sensors)] {
+            let rig = SessionRig()
+            rig.session.open()
+            rig.feed(trace(finger: 40, duration: 2))
+            #expect(rig.session.reading.state == .ready)
+            rig.settings.set(key, false)
+            #expect(rig.session.availability == .sensorsOff, "\(key.name)")
+            #expect(rig.force.subscriberCount == 0)
+            #expect(rig.session.reading == .idle)
+            rig.settings.set(key, true)
+            #expect(rig.session.availability == .ok, "\(key.name)")
+            #expect(rig.force.subscriberCount == 1)
+            rig.feed(trace(finger: 40, from: 3, duration: 2))
+            #expect(rig.session.reading.state == .ready)
+            rig.session.close()
+            rig.settings.set(key, false)                     // a closed panel no longer listens
+            #expect(rig.force.subscriberCount == 0)
+            #expect(rig.session.availability == .ok)
+        }
+    }
+
+    @Test func aUnitChangedInSettingsShowsInTheOpenPanel() {
+        let rig = SessionRig()
+        rig.session.open()
+        #expect(rig.session.unit == .grams)
+        rig.settings.set(ScaleSettings.unit, .ounces)
+        #expect(rig.session.unit == .ounces)
+        rig.session.unit = .grams                            // the panel's own change is saved
+        #expect(rig.settings.get(ScaleSettings.unit) == .grams)
+    }
+
+    /// While calibrating the engine reads raw units: VoiceOver hears the steps, never raw units as grams.
+    @Test func calibrationAnnouncesStepsNotRawUnitsAsGrams() {
+        let rig = SessionRig()
+        rig.session.open()
+        rig.session.beginCalibration()
+        rig.session.calibration?.start()
+        rig.feed(synth(duration: 13, seed: 5, finger: { t in 40 + min(t, 2.5) }, load: steps([(3.5, 50), (8.5, 100)])))
+        #expect(rig.session.calibration?.stage == .back)
+        #expect(rig.haptics.count >= 2)
+        #expect(!rig.announcements.texts.contains { $0.contains("stable") }, "\(rig.announcements.texts)")
+        #expect(rig.announcements.texts.prefix(3) == ["Zero set. Pour in 10 coins.", "10 coins measured. Pour in 10 more.",
+                                                       "20 coins measured. Take them all out."])
     }
 }
 
