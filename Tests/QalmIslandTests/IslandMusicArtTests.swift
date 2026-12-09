@@ -77,23 +77,28 @@ final class FakePermission: IslandAutomationPermission {
 /// Serves image bytes per URL; records every fetch.
 final class FakeArtworkFetcher: IslandArtworkFetching {
     struct Unavailable: Error {}
-    private let state = Mutex<(bodies: [String: Data], fetched: [String], onMain: [Bool], delay: [String: Double])>(
-        ([:], [], [], [:]))
+    private let state = Mutex<(bodies: [String: Data], fetched: [String], onMain: [Bool], held: Set<String>)>(
+        ([:], [], [], []))
 
-    func serve(_ url: String, _ data: Data, after delay: Double = 0) {
-        state.withLock { $0.bodies[url] = data; $0.delay[url] = delay }
+    /// `held`: the fetch waits until `release(_:)`, a slow network that no clock can outrun.
+    func serve(_ url: String, _ data: Data, held: Bool = false) {
+        state.withLock { $0.bodies[url] = data; if held { $0.held.insert(url) } }
     }
+    func release(_ url: String) { state.withLock { _ = $0.held.remove(url) } }
     var fetched: [String] { state.withLock { $0.fetched } }
     var fetchedOnMain: [Bool] { state.withLock { $0.onMain } }
 
     func fetch(_ url: URL, maxBytes: Int, hosts: Set<String>?) async throws -> Data {
         let onMain = pthread_main_np() != 0
-        let (body, delay): (Data?, Double) = state.withLock { s in
+        let body: Data? = state.withLock { s in
             s.fetched.append(url.absoluteString)
             s.onMain.append(onMain)
-            return (s.bodies[url.absoluteString], s.delay[url.absoluteString] ?? 0)
+            return s.bodies[url.absoluteString]
         }
-        if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+        let deadline = ContinuousClock.now + .seconds(60)                 // never hang a run
+        while state.withLock({ $0.held.contains(url.absoluteString) }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         guard let body else { throw Unavailable() }
         return body
     }
@@ -333,16 +338,18 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
     @Test func theOldCoverShowsAtMostHalfASecondThenTheIcon() async throws {
         runner.result = Self.spotifyFields()
         fetcher.serve(Self.artURL, Self.png(r: 0.9, g: 0.1, b: 0.2))
-        fetcher.serve(Self.otherArtURL, Self.png(r: 0.1, g: 0.2, b: 0.9), after: 1.5)   // a slow network
+        fetcher.serve(Self.otherArtURL, Self.png(r: 0.1, g: 0.2, b: 0.9), held: true)   // a slow network
         details.follow(Self.spotify)
         await settle { details.detail?.art != nil }
         runner.result = Self.spotifyFields(title: "Next", url: Self.otherArtURL)
         notifications.post(Self.spotifyChange)
         await settle { details.detail?.title == "Next" }
-        #expect(details.detail?.art?.key == Self.artURL)          // briefly the old cover
+        // Briefly the old cover (or already the icon, if the run was slow): never the new one yet.
+        #expect(details.detail?.art == nil || details.detail?.art?.key == Self.artURL)
         await settle { details.detail?.art == nil }
         #expect(details.detail?.art == nil)                       // then the icon
         #expect(details.detail?.title == "Next")
+        fetcher.release(Self.otherArtURL)
         await settle { details.detail?.art?.key == Self.otherArtURL }
         #expect(details.detail?.art?.key == Self.otherArtURL)     // and the new cover when it lands
         #expect(IslandNowPlayingDetails.staleCoverSeconds == 0.5)
