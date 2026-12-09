@@ -26,7 +26,7 @@ struct LiveQueryParserTests {
         ("created:30d", "kMDItemContentCreationDate >= $time.today(-30)"),
         ("modified:3", "kMDItemContentModificationDate >= $time.today(-3)"),
         ("tag:red", "kMDItemUserTags == \"red\""),
-        ("invoice", "(kMDItemTextContent == \"*invoice*\"cd || kMDItemDisplayName == \"*invoice*\"cd)"),
+        ("invoice", "(kMDItemTextContent == \"invoice*\"cd || kMDItemDisplayName == \"*invoice*\"cd)"),
     ])
     func singleTerms(text: String, predicate: String) throws {
         #expect(try parse(text).predicate == predicate)
@@ -173,6 +173,33 @@ struct LiveQueryParserTests {
         let store = LiveQueryStore(fileURL: file)
         #expect(store.queries.isEmpty)
         #expect(store.lastError != nil)
+        // The next save replaces the file, so the unreadable one is kept as a backup.
+        let backup = file.appendingPathExtension("bak")
+        #expect(try String(contentsOf: backup, encoding: .utf8) == "not json")
+        store.add(name: "n", predicate: "p", scopes: [])
+        #expect(try String(contentsOf: backup, encoding: .utf8) == "not json")
+        #expect(!store.saveBlocked)
+    }
+
+    @Test func ifTheBackupCannotBeKeptTheUnreadableFileIsNotOverwritten() throws {
+        let file = tempFile()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("not json".utf8).write(to: file)
+        // A directory where the backup should go makes the copy fail.
+        let backup = file.appendingPathExtension("bak")
+        try FileManager.default.createDirectory(at: backup.appendingPathComponent("blocker"), withIntermediateDirectories: true)
+        try Data().write(to: backup.appendingPathComponent("blocker/x"))
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: backup.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: backup.path) }
+        let store = LiveQueryStore(fileURL: file)
+        #expect(store.saveBlocked)
+        #expect(store.lastError?.contains("could not be kept") == true)
+        store.add(name: "n", predicate: "p", scopes: [])
+        #expect(try String(contentsOf: file, encoding: .utf8) == "not json")   // untouched
+        store.discardUnreadableFile()
+        store.add(name: "n", predicate: "p", scopes: [])
+        #expect(try String(contentsOf: file, encoding: .utf8) != "not json")
     }
 }
 
