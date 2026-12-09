@@ -3,12 +3,16 @@ import Foundation
 /// Pure parsing for keep-awake arguments (spec 10.2): `90m`, `1h30m`, `1h 30m`, `45s`, `2h`,
 /// `1.5h`, a bare number (minutes), and clock times `17:00`, `5pm`, `5:30pm`.
 enum DurationParser {
-    /// Seconds for a duration, or nil when `text` is not one (or is zero).
+    /// The longest hold the command bar accepts: 7 days.
+    static let maxSeconds: TimeInterval = 7 * 24 * 3600
+
+    /// Seconds for a duration, or nil when `text` is not one, is under a second, or is over 7 days.
+    /// `nan`, `inf` and huge numbers are not durations.
     static func seconds(_ text: String) -> TimeInterval? {
         let s = text.lowercased().filter { !$0.isWhitespace }
         guard !s.isEmpty else { return nil }
         // A bare number means minutes.
-        if let minutes = Double(s) { return minutes > 0 ? minutes * 60 : nil }
+        if let minutes = Double(s) { return valid(minutes * 60) }
 
         var total: TimeInterval = 0
         var number = ""
@@ -43,7 +47,12 @@ enum DurationParser {
             }
         }
         if !number.isEmpty || !unit.isEmpty { guard flush() else { return nil } }
-        return sawUnit && total > 0 ? total : nil
+        return sawUnit ? valid(total) : nil
+    }
+
+    /// `value` when it is a finite length between 1 second and 7 days, else nil.
+    private static func valid(_ value: TimeInterval) -> TimeInterval? {
+        value.isFinite && value >= 1 && value <= maxSeconds ? value : nil
     }
 
     /// Hour and minute of a clock time (`17:00`, `9:05`, `5pm`, `5:30 pm`, `noon`, `midnight`).
@@ -82,7 +91,7 @@ enum DurationParser {
 
     /// `1 hour`, `1 hour 30 minutes`, `45 minutes`, `30 seconds`.
     static func describe(_ seconds: TimeInterval) -> String {
-        let total = Int(seconds.rounded())
+        let total = seconds.isFinite ? Int(min(max(seconds, 0), maxSeconds).rounded()) : 0
         let h = total / 3600, m = (total % 3600) / 60, s = total % 60
         var parts: [String] = []
         if h > 0 { parts.append("\(h) \(h == 1 ? "hour" : "hours")") }
@@ -91,9 +100,12 @@ enum DurationParser {
         return parts.isEmpty ? "0 seconds" : parts.joined(separator: " ")
     }
 
-    /// `17:05`.
-    static func clockText(hour: Int, minute: Int) -> String {
-        String(format: "%02d:%02d", hour, minute)
+    /// The time of day the way the rest of the app shows it: `5:00 PM`, or `17:00` on a 24-hour Mac.
+    static func clockText(hour: Int, minute: Int, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        let parts = DateComponents(year: 2001, month: 1, day: 1, hour: hour, minute: minute)
+        guard let date = calendar.date(from: parts) else { return String(format: "%d:%02d", hour, minute) }
+        return date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale,
+                                               calendar: calendar, timeZone: calendar.timeZone))
     }
 }
 

@@ -51,7 +51,14 @@ struct DurationParserTests {
         #expect(DurationParser.describe(7200) == "2 hours")
         #expect(DurationParser.describe(45 * 60) == "45 minutes")
         #expect(DurationParser.describe(30) == "30 seconds")
-        #expect(DurationParser.clockText(hour: 9, minute: 5) == "09:05")
+        // Pinned locale and zone: the same wording the menu uses, not `17:00`.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let us = Locale(identifier: "en_US"), fr = Locale(identifier: "fr_FR")
+        func plain(_ text: String) -> String { text.replacingOccurrences(of: "\u{202F}", with: " ") }
+        #expect(plain(DurationParser.clockText(hour: 17, minute: 0, calendar: calendar, locale: us)) == "5:00 PM")
+        #expect(plain(DurationParser.clockText(hour: 9, minute: 5, calendar: calendar, locale: us)) == "9:05 AM")
+        #expect(DurationParser.clockText(hour: 9, minute: 5, calendar: calendar, locale: fr) == "09:05")
     }
 
     @Test func awakeCommands() {
@@ -72,7 +79,7 @@ struct DurationParserTests {
 
     @Test func spanTitles() {
         #expect(AwakeSpan.duration(3600).title(display: true) == "Keep awake for 1 hour")
-        #expect(AwakeSpan.until(hour: 17, minute: 0).title(display: true) == "Keep awake until 17:00")
+        #expect(AwakeSpan.until(hour: 17, minute: 0).title(display: true) == "Keep awake until \(DurationParser.clockText(hour: 17, minute: 0))")
         #expect(AwakeSpan.indefinite.title(display: true) == "Keep awake until turned off")
         #expect(AwakeSpan.duration(600).title(display: false) == "Keep awake for 10 minutes, screen can turn off")
     }
@@ -222,7 +229,7 @@ struct DurationParserTests {
         let hour = try #require(await rows(provider, "awake 1h").first)
         #expect(hour.title == "Keep awake for 1 hour")
         #expect(hour.score == ControlRanking.argumentScore)
-        #expect(try #require(await rows(provider, "awake until 17:00").first).title == "Keep awake until 17:00")
+        #expect(try #require(await rows(provider, "awake until 17:00").first).title == "Keep awake until \(DurationParser.clockText(hour: 17, minute: 0))")
         #expect(try #require(await rows(provider, "awake display 30m").first).title == "Keep awake for 30 minutes")
         #expect(try #require(await rows(provider, "awake").first).title == "Keep awake until turned off")
         #expect(try #require(await rows(provider, "awake off").first).title == "Turn off keep awake")
@@ -426,7 +433,7 @@ struct DurationParserTests {
         let h = ControlHarness()
         h.feature.start()
         let user = VerbContext(initiator: .user)
-        #expect(await h.verbs.run("control.keepAwake", ["until": .text("17:00")], context: user) == .done("Keep awake until 17:00"))
+        #expect(await h.verbs.run("control.keepAwake", ["until": .text("17:00")], context: user) == .done("Keep awake until \(DurationParser.clockText(hour: 17, minute: 0))"))
         let end = try #require(DurationParser.nextOccurrence(hour: 17, minute: 0, after: h.clock.now))
         #expect(h.feature.keepAwake.state == .on(display: true, until: end))
         #expect(await h.verbs.run("control.keepAwake", ["until": .text("teatime")], context: user)
@@ -520,8 +527,8 @@ struct DurationParserTests {
         guard case .on(_, let until?) = model.keepAwake else { Issue.record("not on"); return }
         #expect(until > h.clock.now.addingTimeInterval(23 * 3600))
         #expect(model.endText(until).hasSuffix("tomorrow"))
-        #expect(!model.endText(h.clock.now.addingTimeInterval(60)).hasSuffix("tomorrow")
-                || !Calendar.current.isDate(h.clock.now.addingTimeInterval(60), inSameDayAs: h.clock.now))
+        let soon = h.clock.now.addingTimeInterval(60)
+        #expect(model.endText(soon).hasSuffix("tomorrow") == !Calendar.current.isDate(soon, inSameDayAs: h.clock.now))
     }
 
     @Test func aHoldStartedElsewhereShowsItsRealEndAndOpeningNeverRestarts() {

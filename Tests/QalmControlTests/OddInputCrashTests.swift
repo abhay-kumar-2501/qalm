@@ -1,0 +1,63 @@
+import Foundation
+import Testing
+@testable import QalmControl
+
+/// `nan`, `inf` and huge numbers typed into the command bar must give no row (or a clamped
+/// one), never a crash.
+struct OddDurationTests {
+    @Test(arguments: ["nan", "inf", "-inf", "infinity", "1e20", "1e400", "0.0001", "", "0.001s", "10081",
+                      "99999999999999999999999999h", "169h"])
+    func notDurations(_ text: String) {
+        #expect(DurationParser.seconds(text) == nil, "\(text)")
+    }
+
+    @Test func aNumberTooBigForADoubleIsNotADuration() {
+        let digits = String(repeating: "9", count: 400)
+        #expect(DurationParser.seconds(digits) == nil)
+        #expect(DurationParser.seconds(digits + "h") == nil)
+    }
+
+    @Test func theLongestHoldIsSevenDays() {
+        #expect(DurationParser.seconds("168h") == 7 * 24 * 3600)
+        #expect(DurationParser.seconds("10080") == 7 * 24 * 3600)
+        #expect(DurationParser.seconds("1s") == 1)
+    }
+
+    @Test func describeNeverTraps() {
+        for value in [Double.nan, .infinity, -.infinity, 1e20, -1e20, .greatestFiniteMagnitude, 0] {
+            #expect(!DurationParser.describe(value).isEmpty)
+        }
+        #expect(DurationParser.describe(.nan) == "0 seconds")
+        #expect(DurationParser.describe(.infinity) == "0 seconds")
+        #expect(DurationParser.describe(1e20) == DurationParser.describe(DurationParser.maxSeconds))
+    }
+
+    @Test func parsingOddCommandsGivesNothingNotACrash() {
+        for text in ["nan", "inf", "for inf", "1e20", "for 1e400"] {
+            #expect(AwakeCommand.parse(arguments: text) == nil, "\(text)")
+        }
+    }
+
+    @Test func theCountdownRangeIsNeverInverted() {
+        let now = Date(timeIntervalSinceReferenceDate: 1_000)
+        #expect(KeepAwakeModule.countdown(until: now, now: now) == now...now)
+        #expect(KeepAwakeModule.countdown(until: now.addingTimeInterval(-5), now: now) == now...now)
+        let end = now.addingTimeInterval(60)
+        #expect(KeepAwakeModule.countdown(until: end, now: now) == now...end)
+    }
+}
+
+@MainActor struct OddVolumeInputTests {
+    @Test(arguments: ["nan", "inf", "-inf", "1e400", "NaN%", "infinity"])
+    func volumeRowIsAbsent(_ argument: String) async {
+        let h = ControlHarness()
+        #expect(await rows(h.provider("control.audio"), "volume \(argument)").isEmpty, "\(argument)")
+    }
+
+    @Test func hugeAndTinyNumbersClamp() async throws {
+        let h = ControlHarness()
+        let provider = h.provider("control.audio")
+        #expect(try #require(await rows(provider, "volume 1e20").first).title == "Set volume to 100%")
+        #expect(try #require(await rows(provider, "volume -1e20").first).title == "Set volume to 0%")
+    }
+}
