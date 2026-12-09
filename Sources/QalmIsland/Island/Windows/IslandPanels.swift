@@ -137,6 +137,24 @@ final class IslandPanel: NSPanel {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    // Ordering in or out has no notification of its own: the music bars re-check visibility on it.
+    override func orderFrontRegardless() {
+        super.orderFrontRegardless()
+        postOrdering()
+    }
+
+    override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
+        super.order(place, relativeTo: otherWin)
+        postOrdering()
+    }
+
+    override func orderOut(_ sender: Any?) {
+        super.orderOut(sender)
+        postOrdering()
+    }
+
+    private func postOrdering() { NotificationCenter.default.post(name: .islandPanelDidChangeOrdering, object: self) }
 }
 
 /// The panel's content view: hover through one tracking area (no global monitor) that covers the
