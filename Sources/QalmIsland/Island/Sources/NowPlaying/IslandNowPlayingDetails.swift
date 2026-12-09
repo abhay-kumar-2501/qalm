@@ -17,6 +17,9 @@ import SwiftUI
 ///   scripts, and no retry until the player is followed again.
 /// - Every script, permission check, fetch and decode runs off the main thread; results from a
 ///   player no longer followed are dropped.
+/// - Only an explicit stop (the player's state, its notification, or it no longer running) and
+///   a refusal (-1743) clear the details; any other failed read keeps the last ones.
+/// - Nothing is followed while the Island cannot be seen (`setSurfaceVisible`).
 @MainActor @Observable final class IslandNowPlayingDetails {
     struct Detail: Equatable {
         var bundleID: String
@@ -51,8 +54,12 @@ import SwiftUI
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var readAgain = false
-    /// Reads finished (tests).
+    /// Test hook: reads finished.
     @ObservationIgnored private(set) var reads = 0
+    /// The player the media source shows (followed only while the Island can be seen).
+    @ObservationIgnored private var wanted: String?
+    /// The Island is on screen (not hidden, locked, asleep or under the screen saver).
+    @ObservationIgnored private(set) var surfaceVisible = true
 
     init(adapters: [any IslandPlayerAdapter], runner: any IslandScriptRunning, permission: any IslandAutomationPermission,
          notifications: any IslandPlayerNotifying, fetcher: any IslandArtworkFetching) {
@@ -75,7 +82,9 @@ import SwiftUI
     /// assert it never moves.
     static var liveCreated = 0
 
-    /// The app's live details: Spotify and Music.
+    /// The app's live details: Spotify and Music. Only `IslandFeature.Dependencies.live()` calls
+    /// this: NO TEST MAY CALL `live()` (it sends real Apple events, may show the Automation
+    /// prompt and fetches from the network); tests build the details from fakes.
     static func live() -> IslandNowPlayingDetails {
         liveCreated += 1
         return IslandNowPlayingDetails(adapters: liveAdapters, runner: LiveIslandScriptRunner(),
@@ -89,17 +98,27 @@ import SwiftUI
         return detail
     }
 
-    /// Whether `bundleID` has an adapter.
-    func hasAdapter(_ bundleID: String) -> Bool { adapters[bundleID] != nil }
-
-    /// The Island shows `bundleID` now (nil: nothing). Idempotent.
+    /// The Island shows `bundleID` now (nil: nothing). Idempotent. Followed only while the Island
+    /// is on screen (`setSurfaceVisible`).
     func follow(_ bundleID: String?) {
+        wanted = bundleID
+        apply(follow: surfaceVisible ? bundleID : nil)
+    }
+
+    /// The Island's surface was hidden (locked, asleep, screen saver, hidden) or shown again:
+    /// nothing is read while it cannot be seen; shown again, the player is followed afresh.
+    func setSurfaceVisible(_ visible: Bool) {
+        guard visible != surfaceVisible else { return }
+        surfaceVisible = visible
+        apply(follow: visible ? wanted : nil)
+    }
+
+    private func apply(follow bundleID: String?) {
         let target = bundleID.flatMap { adapters[$0] == nil ? nil : $0 }
         guard target != followed else { return }
         reset()
         notificationToken = nil
         permitted = nil
-        failedArtKeys = []
         followed = target
         guard let target, let adapter = adapters[target] else { return }
         notificationToken = notifications.observe(adapter.changeNotification) { [weak self] state in
@@ -116,6 +135,8 @@ import SwiftUI
         readAgain = false
         artLoad?.cancel()
         artLoad = nil
+        staleCover?.cancel()
+        staleCover = nil
         artKey = nil
         if detail != nil { detail = nil }
     }
@@ -156,9 +177,17 @@ import SwiftUI
                 self.finishRead(generation)
                 return
             }
-            let info = await Self.read(adapter, runner: runner, knownArtworkKey: knownKey)
+            let outcome = await Self.read(adapter, runner: runner, knownArtworkKey: knownKey)
             guard self.generation == generation else { return }
-            self.apply(info, bundleID: bundleID)
+            switch outcome {
+            case .track(let info): self.apply(info, bundleID: bundleID)
+            case .stopped: self.apply(IslandTrackInfo(state: .stopped), bundleID: bundleID)
+            case .denied:
+                // Refused after all (revoked in System Settings): the generic face, no more events.
+                self.permitted = false
+                self.apply(IslandTrackInfo(state: .stopped), bundleID: bundleID)
+            case .unreadable: break   // a timeout or a glitch: the last details stay
+            }
             self.finishRead(generation)
         }
     }
@@ -166,20 +195,31 @@ import SwiftUI
     /// The cover key of the current track (requested: loaded, loading or failed).
     @ObservationIgnored private var artKey: String?
     @ObservationIgnored private var artLoad: Task<Void, Never>?
-    /// Covers that could not be had this follow: never fetched or decoded again.
-    @ObservationIgnored private var failedArtKeys: Set<String> = []
+    /// Covers that could not be had, and when: not tried again for `failedRetrySeconds`. Capped.
+    @ObservationIgnored private var failedArtKeys = IslandLRU<Date>(capacity: IslandArtworkLoader.cacheCapacity)
+    nonisolated static let failedRetrySeconds: Double = 60
+    /// While a new track's cover loads, the old one shows at most this long, then the app's icon.
+    nonisolated static let staleCoverSeconds: Double = 0.5
+    @ObservationIgnored private var staleCover: Task<Void, Never>?
+
+    private func failedRecently(_ key: String) -> Bool {
+        guard let at = failedArtKeys.get(key) else { return false }
+        return Date().timeIntervalSince(at) < Self.failedRetrySeconds
+    }
 
     private func apply(_ info: IslandTrackInfo?, bundleID: String) {
         guard let info, info.state != .stopped else {
             artLoad?.cancel()
             artLoad = nil
+            staleCover?.cancel()
+            staleCover = nil
             artKey = nil
             if detail != nil { detail = nil }
             return
         }
         let key = info.artworkKey
-        // The old cover stays until the new one is ready (then cross-fades), unless the track has
-        // no cover at all.
+        // The old cover stays while the new one loads (at most `staleCoverSeconds`, then the
+        // icon), and cross-fades to it; a track with no cover at all shows the icon at once.
         let art = key == nil ? nil : detail?.art
         let next = Detail(bundleID: bundleID, title: info.title, artist: info.artist, state: info.state, art: art)
         if next != detail { detail = next }
@@ -187,17 +227,31 @@ import SwiftUI
         artKey = key
         artLoad?.cancel()
         artLoad = nil
-        guard let key, let artwork = info.artwork, artwork != .unchanged, !failedArtKeys.contains(key) else {
+        staleCover?.cancel()
+        staleCover = nil
+        guard let key, let artwork = info.artwork, artwork != .unchanged, !failedRecently(key) else {
             if key != nil, var detail { detail.art = nil; self.detail = detail }   // a failed cover: the icon
             return
         }
-        let generation = generation, loader = loader
+        let generation = generation, loader = loader, hosts = adapters[bundleID]?.artworkHosts ?? []
+        if detail?.art != nil {
+            // The previous track's cover may show only briefly: then the icon, until the new one lands.
+            staleCover = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Self.staleCoverSeconds))
+                guard let self, !Task.isCancelled, self.generation == generation, self.artKey == key,
+                      var detail = self.detail, let art = detail.art, art.key != key else { return }
+                detail.art = nil
+                self.detail = detail
+            }
+        }
         // Its own task: a slow fetch never delays the next read (a pause shows at once).
         artLoad = Task { [weak self] in
-            let art = await Self.loadArt(loader, key: key, artwork: artwork)
+            let art = await Self.loadArt(loader, key: key, artwork: artwork, hosts: hosts)
             guard let self, self.generation == generation, self.artKey == key else { return }
             self.artLoad = nil
-            if art == nil { self.failedArtKeys.insert(key) }
+            self.staleCover?.cancel()
+            self.staleCover = nil
+            if art == nil { self.failedArtKeys.set(key, Date()) }
             if var detail = self.detail, detail.bundleID == bundleID, detail.art?.key != art?.key {
                 detail.art = art
                 self.detail = detail
@@ -206,7 +260,7 @@ import SwiftUI
         }
     }
 
-    /// Cover loads finished (tests).
+    /// Test hook: cover loads finished.
     @ObservationIgnored private(set) var artLoads = 0
 
     private func finishRead(_ generation: Int) {
@@ -226,15 +280,30 @@ import SwiftUI
         await permission.determine(bundleID: bundleID, ask: ask)
     }
 
+    /// What a read came to. Only an explicit stop (or a quit) and a refusal clear the details.
+    enum ReadOutcome: Sendable {
+        case track(IslandTrackInfo)
+        case stopped
+        case denied
+        case unreadable
+    }
+
     @concurrent nonisolated private static func read(_ adapter: any IslandPlayerAdapter, runner: any IslandScriptRunning,
-                                                      knownArtworkKey: String?) async -> IslandTrackInfo? {
-        guard let fields = await runner.run(adapter.script(knownArtworkKey: knownArtworkKey)) else { return nil }
-        return adapter.parse(fields, knownArtworkKey: knownArtworkKey)
+                                                      knownArtworkKey: String?) async -> ReadOutcome {
+        switch await runner.run(adapter.script(knownArtworkKey: knownArtworkKey), bundleID: adapter.bundleID) {
+        case .fields(let fields) where fields.isEmpty: return .stopped   // the script found it not running
+        case .fields(let fields):
+            guard let info = adapter.parse(fields, knownArtworkKey: knownArtworkKey) else { return .unreadable }
+            return info.state == .stopped ? .stopped : .track(info)
+        case .notRunning: return .stopped
+        case .denied: return .denied
+        case .failed: return .unreadable
+        }
     }
 
     @concurrent nonisolated private static func loadArt(_ loader: IslandArtworkLoader, key: String,
-                                                         artwork: IslandTrackInfo.Artwork) async -> IslandAlbumArt? {
-        await loader.art(key: key, artwork: artwork)
+                                                         artwork: IslandTrackInfo.Artwork, hosts: Set<String>) async -> IslandAlbumArt? {
+        await loader.art(key: key, artwork: artwork, hosts: hosts)
     }
 
     // MARK: Words

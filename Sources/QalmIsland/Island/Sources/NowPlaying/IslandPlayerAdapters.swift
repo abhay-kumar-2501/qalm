@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import QalmCore
 import Synchronization
@@ -42,10 +43,21 @@ enum IslandScriptField: Sendable, Equatable {
     }
 }
 
-/// Runs an AppleScript and returns its result as a list of fields. nil: it failed (not running,
-/// not permitted, timed out, no current track).
+/// What running an adapter's script came to.
+enum IslandScriptOutcome: Sendable, Equatable {
+    /// The script's result list (empty: the player was not running when the script checked).
+    case fields([IslandScriptField])
+    /// The player is not running (checked right before the event; nothing was sent).
+    case notRunning
+    /// Automation was refused (-1743).
+    case denied
+    /// Anything else: a timeout, no current track, a cancelled read. The last details stay.
+    case failed
+}
+
+/// Runs an adapter's AppleScript against `bundleID`.
 protocol IslandScriptRunning: Sendable {
-    func run(_ source: String) async -> [IslandScriptField]?
+    func run(_ source: String, bundleID: String) async -> IslandScriptOutcome
 }
 
 /// A player with a richer dictionary than the system's Now Playing signal.
@@ -53,6 +65,8 @@ protocol IslandPlayerAdapter: Sendable {
     var bundleID: String { get }
     /// The distributed notification the player posts when its track or state changes.
     var changeNotification: Notification.Name { get }
+    /// Hosts (and their subdomains) a cover URL from this player may be fetched from; empty: none.
+    var artworkHosts: Set<String> { get }
     /// The script that reads the current track; `knownArtworkKey` lets it skip cover bytes it already sent.
     func script(knownArtworkKey: String?) -> String
     /// The script's fields as a track; nil when they say nothing usable.
@@ -74,6 +88,8 @@ extension IslandPlayerAdapter {
 struct SpotifyAdapter: IslandPlayerAdapter {
     var bundleID: String { "com.spotify.client" }
     var changeNotification: Notification.Name { Notification.Name("com.spotify.client.PlaybackStateChanged") }
+    /// Spotify's image CDN (`i.scdn.co`).
+    var artworkHosts: Set<String> { ["scdn.co"] }
 
     func script(knownArtworkKey: String?) -> String {
         """
@@ -116,6 +132,8 @@ struct SpotifyAdapter: IslandPlayerAdapter {
 struct MusicAdapter: IslandPlayerAdapter {
     var bundleID: String { "com.apple.Music" }
     var changeNotification: Notification.Name { Notification.Name("com.apple.Music.playerInfo") }
+    /// Music hands over the cover's bytes; nothing is fetched.
+    var artworkHosts: Set<String> { [] }
 
     /// The key a persistent ID is cached under.
     static func key(_ persistentID: String) -> String { "music:" + persistentID }
@@ -172,23 +190,45 @@ struct MusicAdapter: IslandPlayerAdapter {
 
 // MARK: - Live
 
-/// Runs the adapters' scripts on `AppleScriptLane` (one serial background queue, never main),
-/// each inside a short timeout so a stuck player never holds the lane.
+/// Runs the adapters' scripts on `AppleScriptLane` (the one serial queue every `NSAppleScript`
+/// in qalm runs on, never main), each inside a short timeout so a stuck player never holds the
+/// lane. A read cancelled before its turn never runs. Right before the event the player is
+/// checked to still run (an Apple event to an app that quit would launch it). Compiled scripts
+/// are kept on the lane (Spotify's never changes; Music's changes per track).
 struct LiveIslandScriptRunner: IslandScriptRunning {
     nonisolated static let timeout = 3
     /// Scripts this process ran (tests assert it never moves).
     nonisolated static let runs = Mutex(0)
+    /// Compiled scripts by source. Touched only on the lane (its serial queue guards it).
+    private nonisolated(unsafe) static var compiled: [String: NSAppleScript] = [:]
+    private nonisolated static let compiledCapacity = 4
 
-    func run(_ source: String) async -> [IslandScriptField]? {
+    func run(_ source: String, bundleID: String) async -> IslandScriptOutcome {
         Self.runs.withLock { $0 += 1 }
         let script = AppleScriptLane.wrapped(source, timeout: Self.timeout)
-        return await AppleScriptLane.perform {
-            guard let compiled = NSAppleScript(source: script) else { return nil }
+        let outcome = await AppleScriptLane.perform { () -> IslandScriptOutcome in
+            guard !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty else { return .notRunning }
+            let compiled: NSAppleScript
+            if let hit = Self.compiled[script] {
+                compiled = hit
+            } else {
+                guard let made = NSAppleScript(source: script) else { return .failed }
+                if Self.compiled.count >= Self.compiledCapacity { Self.compiled.removeAll() }
+                Self.compiled[script] = made
+                compiled = made
+            }
             var error: NSDictionary?
             let result = compiled.executeAndReturnError(&error)
-            guard error == nil else { return nil }
-            return Self.fields(result)
+            if let error {
+                switch (error[NSAppleScript.errorNumber] as? NSNumber)?.intValue {
+                case -1743: return .denied
+                case -600, -609: return .notRunning   // procNotFound, connectionInvalid: it quit meanwhile
+                default: return .failed
+                }
+            }
+            return .fields(Self.fields(result))
         }
+        return outcome ?? .failed
     }
 
     /// A result descriptor as fields: a list's items, or the one value. Text stays text; any other

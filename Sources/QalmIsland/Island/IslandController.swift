@@ -592,10 +592,13 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// process: the meter runs for it; anything else stops it. Visible: some display draws the
     /// Island open or in wings now. Called on every render and on suspend.
     private func syncMeter() {
-        guard let meter else { return }
         let visible = !isSuspended && displayOrder.contains { id in
             isVisible(id) && displays[id].map { !$0.model.mode.isClosed } == true
         }
+        // The music adapters read nothing while the Island cannot be seen (hidden, locked, asleep,
+        // screen saver); shown again, they follow the player afresh.
+        content.nowPlaying?.setSurfaceVisible(visible)
+        guard let meter else { return }
         if let primary = content.presentation.primary, primary.activity.kind == .nowPlaying, visible,
            let bundleID = IslandMediaSource.bundleID(fromActivityID: primary.id) {
             meter.start(for: AudioPlayerTarget(bundleID: bundleID))

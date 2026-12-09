@@ -18,9 +18,10 @@ final class IslandAlbumArt: @unchecked Sendable {
     }
 }
 
-/// Fetches an artwork URL's bytes, never more than `maxBytes`.
+/// Fetches an artwork URL's bytes, never more than `maxBytes`, never from (or redirected to) a
+/// host outside `hosts` (`IslandArtworkLoader.acceptableURL`).
 protocol IslandArtworkFetching: Sendable {
-    func fetch(_ url: URL, maxBytes: Int) async throws -> Data
+    func fetch(_ url: URL, maxBytes: Int, hosts: Set<String>?) async throws -> Data
 }
 
 /// Small least-recently-used cache. Pure value type.
@@ -73,16 +74,33 @@ actor IslandArtworkLoader {
     var cachedCount: Int { cache.count }
     var cachedKeys: [String] { cache.keys }
 
-    /// The URL a player gave, if the Island may fetch it: `https` with a host only. Pure.
-    nonisolated static func acceptableURL(_ text: String) -> URL? {
+    /// The URL a player gave, if the Island may fetch it: `https`, a DNS name (never localhost
+    /// or an IP literal) and, when `hosts` is given, one of those hosts or a subdomain. Pure.
+    nonisolated static func acceptableURL(_ text: String, hosts: Set<String>? = nil) -> URL? {
         guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
-              url.scheme?.lowercased() == "https", let host = url.host, !host.isEmpty else { return nil }
+              url.scheme?.lowercased() == "https", let raw = url.host, !raw.isEmpty else { return nil }
+        let host = raw.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]."))
+        guard host.contains("."), host != "localhost", !host.hasSuffix(".localhost"), !host.contains(":"),
+              !isIPv4(host) else { return nil }
+        if let hosts {
+            guard hosts.contains(where: { allowed in host == allowed || host.hasSuffix("." + allowed) }) else { return nil }
+        }
         return url
     }
 
+    /// Dotted digits (`127.0.0.1`, `10.0.0.1`). Pure.
+    nonisolated static func isIPv4(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
+            || host.allSatisfy { $0.isNumber || $0 == "." }
+    }
+
+    /// Largest pixel side decoded: larger images are refused before any decoding.
+    nonisolated static let maxPixelSide = 4096
+
     /// The cover for `artwork` under `key`: from the cache, else fetched or taken from the bytes,
     /// decoded and tinted. nil when it cannot be had (refused URL, too large, not an image).
-    func art(key: String, artwork: IslandTrackInfo.Artwork) async -> IslandAlbumArt? {
+    func art(key: String, artwork: IslandTrackInfo.Artwork, hosts: Set<String>? = nil) async -> IslandAlbumArt? {
         if let hit = cache.get(key) { return hit }
         let data: Data
         switch artwork {
@@ -92,9 +110,9 @@ actor IslandArtworkLoader {
             guard bytes.count <= Self.maxLocalBytes else { return nil }
             data = bytes
         case .url(let text):
-            guard let url = Self.acceptableURL(text) else { return nil }
+            guard let url = Self.acceptableURL(text, hosts: hosts) else { return nil }
             fetches += 1
-            guard let bytes = try? await fetcher.fetch(url, maxBytes: Self.maxBytes), bytes.count <= Self.maxBytes else {
+            guard let bytes = try? await fetcher.fetch(url, maxBytes: Self.maxBytes, hosts: hosts), bytes.count <= Self.maxBytes else {
                 return nil
             }
             data = bytes
@@ -107,7 +125,11 @@ actor IslandArtworkLoader {
     /// Image bytes as a cover: an ImageIO thumbnail at `pixelSide`, and its tint. Pure.
     nonisolated static func decode(_ data: Data, key: String, pixelSide: Int = pixelSide) -> IslandAlbumArt? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              CGImageSourceGetCount(source) > 0 else { return nil }
+              CGImageSourceGetCount(source) > 0,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              width > 0, height > 0, width <= maxPixelSide, height <= maxPixelSide else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -160,14 +182,14 @@ struct LiveIslandArtworkFetcher: IslandArtworkFetching {
         return URLSession(configuration: configuration)
     }()
 
-    func fetch(_ url: URL, maxBytes: Int) async throws -> Data {
-        guard IslandArtworkLoader.acceptableURL(url.absoluteString) != nil else { throw Refused() }
+    func fetch(_ url: URL, maxBytes: Int, hosts: Set<String>?) async throws -> Data {
+        guard IslandArtworkLoader.acceptableURL(url.absoluteString, hosts: hosts) != nil else { throw Refused() }
         Self.fetches.withLock { $0 += 1 }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.timeout)
         request.httpShouldHandleCookies = false
-        let (bytes, response) = try await Self.session.bytes(for: request, delegate: HTTPSOnlyRedirects())
+        let (bytes, response) = try await Self.session.bytes(for: request, delegate: HTTPSOnlyRedirects(hosts: hosts))
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-              http.url.flatMap({ IslandArtworkLoader.acceptableURL($0.absoluteString) }) != nil,
+              http.url.flatMap({ IslandArtworkLoader.acceptableURL($0.absoluteString, hosts: hosts) }) != nil,
               http.expectedContentLength <= Int64(maxBytes) else { throw Refused() }
         var data = Data()
         data.reserveCapacity(http.expectedContentLength > 0 ? Int(http.expectedContentLength) : 64 * 1024)
@@ -178,11 +200,14 @@ struct LiveIslandArtworkFetcher: IslandArtworkFetching {
         return data
     }
 
-    /// Follows a redirect only to another `https` URL.
+    /// Follows a redirect only to another acceptable `https` URL on an allowed host.
     private final class HTTPSOnlyRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+        let hosts: Set<String>?
+        init(hosts: Set<String>?) { self.hosts = hosts }
+
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest) async -> URLRequest? {
-            request.url.flatMap { IslandArtworkLoader.acceptableURL($0.absoluteString) } == nil ? nil : request
+            request.url.flatMap { IslandArtworkLoader.acceptableURL($0.absoluteString, hosts: hosts) } == nil ? nil : request
         }
     }
 }

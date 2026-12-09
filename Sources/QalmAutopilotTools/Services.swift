@@ -138,30 +138,37 @@ public protocol AppleEventRunning: Sendable {
     func run(_ script: String) async throws -> String
 }
 
-/// `NSAppleScript` on one serial queue (it is not thread safe). Compiling and running never
-/// activate the target app; a script must not say `activate`.
+/// `NSAppleScript` on `AppleScriptLane`, the one serial queue every `NSAppleScript` in qalm runs
+/// on (it is not thread safe). Compiling and running never activate the target app; a script must
+/// not say `activate`. As before: cancellation is checked before the script is queued, and a
+/// script that started is always waited for (its own `with timeout` blocks bound it).
 public final class SystemAppleEventRunner: AppleEventRunning, Sendable {
-    private let queue = DispatchQueue(label: "dev.qalm.autopilot.appleevents", qos: .userInitiated)
     public init() {}
+
+    private enum Outcome: Sendable {
+        case succeeded(String)
+        case failed(number: Int?, message: String)
+    }
 
     public func run(_ script: String) async throws -> String {
         try Task.checkCancellation()
-        return try await withCheckedThrowingContinuation { continuation in
-            queue.async {
-                var errorInfo: NSDictionary?
-                guard let compiled = NSAppleScript(source: script) else {
-                    continuation.resume(throwing: AppleEventError(message: "The script could not be compiled."))
-                    return
-                }
-                let descriptor = compiled.executeAndReturnError(&errorInfo)
-                if let errorInfo {
-                    let number = (errorInfo[NSAppleScript.errorNumber] as? NSNumber)?.intValue
-                    let message = (errorInfo[NSAppleScript.errorMessage] as? String) ?? "The script failed."
-                    continuation.resume(throwing: AppleEventError(number: number, message: message))
-                } else {
-                    continuation.resume(returning: descriptor.stringValue ?? "")
-                }
+        let outcome = await AppleScriptLane.perform(cancellable: false) { () -> Outcome in
+            var errorInfo: NSDictionary?
+            guard let compiled = NSAppleScript(source: script) else {
+                return .failed(number: nil, message: "The script could not be compiled.")
             }
+            let descriptor = compiled.executeAndReturnError(&errorInfo)
+            if let errorInfo {
+                let number = (errorInfo[NSAppleScript.errorNumber] as? NSNumber)?.intValue
+                let message = (errorInfo[NSAppleScript.errorMessage] as? String) ?? "The script failed."
+                return .failed(number: number, message: message)
+            }
+            return .succeeded(descriptor.stringValue ?? "")
+        }
+        switch outcome {
+        case .succeeded(let text)?: return text
+        case .failed(let number, let message)?: throw AppleEventError(number: number, message: message)
+        case nil: throw CancellationError()   // never: not cancellable
         }
     }
 }

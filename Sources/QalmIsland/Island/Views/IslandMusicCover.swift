@@ -9,8 +9,6 @@ struct IslandMusicCover: View {
     let bundleID: String
     let art: IslandAlbumArt?
     let side: CGFloat
-    @Environment(\.hudRendering) private var rendering
-
     /// Corner radius for a cover of `side`: about the proportion of an album tile in Music. Pure.
     nonisolated static func cornerRadius(_ side: CGFloat) -> CGFloat { (side * 0.23).rounded() }
 
@@ -20,7 +18,6 @@ struct IslandMusicCover: View {
     }
 
     var body: some View {
-        let swap = IslandCoverSwap.of(reduceMotion: rendering.accessibility.reduceMotion)
         ZStack {
             if let art {
                 Image(decorative: art.image, scale: 2)
@@ -42,18 +39,16 @@ struct IslandMusicCover: View {
             }
         }
         .frame(width: side, height: side)
-        .animation(.easeInOut(duration: swap.duration), value: IslandCoverSwap.identity(art: art))
+        .animation(.easeInOut(duration: IslandCoverSwap.duration), value: IslandCoverSwap.identity(art: art))
         .accessibilityHidden(true)
     }
 }
 
-/// How the cover changes, as plain values (tests): every change of identity (a new track's
-/// cover, the cover arriving, the icon coming back) is one cross-fade of `IslandMotion.crossFade`,
-/// with or without Reduce Motion (a cross-fade is already the reduced form: nothing moves).
-struct IslandCoverSwap: Sendable, Equatable {
-    var duration: Double
-
-    static func of(reduceMotion: Bool) -> IslandCoverSwap { IslandCoverSwap(duration: IslandMotion.crossFade) }
+/// How the cover changes (tests): every change of identity (a new track's cover, the cover
+/// arriving, the icon coming back) is one cross-fade of `IslandMotion.crossFade`, with or without
+/// Reduce Motion (a cross-fade is already the reduced form: nothing moves).
+enum IslandCoverSwap {
+    static let duration = IslandMotion.crossFade
 
     /// The identity the cross-fade keys on: the cover's key, or the icon.
     static func identity(art: IslandAlbumArt?) -> String { art.map { "art." + $0.key } ?? "icon" }

@@ -263,7 +263,8 @@ struct IslandBelowContent: View {
         VStack(spacing: 0) {
             Color.clear.frame(height: notchHeight)
             HStack(spacing: 8) {
-                IslandSymbolView(face: face)
+                // A cover in the 20 pt strip at the size just under the wing's (17 pt).
+                IslandSymbolView(face: face, size: face.showsCover ? IslandConstants.wingFontSize - 1 : IslandConstants.wingFontSize)
                     .islandGlyph(glyphs)
                 if let level = face.level {
                     IslandLevelBar(level: level, label: face.title).frame(minWidth: 24, maxWidth: .infinity)

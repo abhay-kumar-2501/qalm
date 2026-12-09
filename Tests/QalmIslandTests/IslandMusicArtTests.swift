@@ -9,24 +9,27 @@ import UniformTypeIdentifiers
 
 // MARK: - Fakes (no AppleScript, no network, no TCC)
 
-/// Answers every script with `result`; records each script and whether it ran on the main thread.
+/// Answers every script with `outcome`; records each script and whether it ran on the main thread.
 final class FakeScriptRunner: IslandScriptRunning {
-    struct Call: Sendable { var script: String; var onMain: Bool }
-    private let state = Mutex<(result: [IslandScriptField]?, calls: [Call])>((nil, []))
+    struct Call: Sendable { var script: String; var bundleID: String; var onMain: Bool }
+    private let state = Mutex<(outcome: IslandScriptOutcome, calls: [Call])>((.failed, []))
 
-    init(_ result: [IslandScriptField]? = nil) { state.withLock { $0.result = result } }
-
+    var outcome: IslandScriptOutcome {
+        get { state.withLock { $0.outcome } }
+        set { state.withLock { $0.outcome = newValue } }
+    }
+    /// The script's fields (nil: a failed read, a timeout).
     var result: [IslandScriptField]? {
-        get { state.withLock { $0.result } }
-        set { state.withLock { $0.result = newValue } }
+        get { if case .fields(let f) = outcome { f } else { nil } }
+        set { outcome = newValue.map { .fields($0) } ?? .failed }
     }
     var calls: [Call] { state.withLock { $0.calls } }
 
-    func run(_ source: String) async -> [IslandScriptField]? {
+    func run(_ source: String, bundleID: String) async -> IslandScriptOutcome {
         let onMain = pthread_main_np() != 0
         return state.withLock { s in
-            s.calls.append(Call(script: source, onMain: onMain))
-            return s.result
+            s.calls.append(Call(script: source, bundleID: bundleID, onMain: onMain))
+            return s.outcome
         }
     }
 }
@@ -74,19 +77,23 @@ final class FakePermission: IslandAutomationPermission {
 /// Serves image bytes per URL; records every fetch.
 final class FakeArtworkFetcher: IslandArtworkFetching {
     struct Unavailable: Error {}
-    private let state = Mutex<(bodies: [String: Data], fetched: [String], onMain: [Bool])>(([:], [], []))
+    private let state = Mutex<(bodies: [String: Data], fetched: [String], onMain: [Bool], delay: [String: Double])>(
+        ([:], [], [], [:]))
 
-    func serve(_ url: String, _ data: Data) { state.withLock { $0.bodies[url] = data } }
+    func serve(_ url: String, _ data: Data, after delay: Double = 0) {
+        state.withLock { $0.bodies[url] = data; $0.delay[url] = delay }
+    }
     var fetched: [String] { state.withLock { $0.fetched } }
     var fetchedOnMain: [Bool] { state.withLock { $0.onMain } }
 
-    func fetch(_ url: URL, maxBytes: Int) async throws -> Data {
+    func fetch(_ url: URL, maxBytes: Int, hosts: Set<String>?) async throws -> Data {
         let onMain = pthread_main_np() != 0
-        let body: Data? = state.withLock { s in
+        let (body, delay): (Data?, Double) = state.withLock { s in
             s.fetched.append(url.absoluteString)
             s.onMain.append(onMain)
-            return s.bodies[url.absoluteString]
+            return (s.bodies[url.absoluteString], s.delay[url.absoluteString] ?? 0)
         }
+        if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
         guard let body else { throw Unavailable() }
         return body
     }
@@ -117,11 +124,11 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
     }
 
     /// A small solid-color PNG.
-    static func png(r: Double, g: Double, b: Double, side: Int = 16) -> Data {
-        let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+    static func png(r: Double, g: Double, b: Double, side: Int = 16, width: Int? = nil, height: Int? = nil) -> Data {
+        let context = CGContext(data: nil, width: width ?? side, height: height ?? side, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         context.setFillColor(CGColor(srgbRed: r, green: g, blue: b, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        context.fill(CGRect(x: 0, y: 0, width: width ?? side, height: height ?? side))
         let image = context.makeImage()!
         let data = NSMutableData()
         let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)!
@@ -135,10 +142,12 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
         [.text(state), .text(title), .text(artist), .text(url)]
     }
 
-    /// Waits until `condition` holds (the details read off the main thread), at most 10 s: a
-    /// test never hangs on it; a condition still false then fails the expectation that follows.
+    /// Waits until `condition` holds (the details read off the main thread and hop back to it),
+    /// at most 60 s: a test never hangs on it, and a condition still false then fails the
+    /// expectation that follows. Generous because on CI every suite shares the main actor (seen:
+    /// 20 s before a hop back ran under the full parallel run).
     func settle(_ condition: @MainActor () -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
     }
 
@@ -270,7 +279,7 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
         #expect(IslandMusicTint.resolve(art: detail.art?.tint, icon: green, accent: nil).source == .icon)
     }
 
-    @Test func aFailedFetchKeepsTheIconAndAScriptFailureClearsTheDetails() async throws {
+    @Test func aFailedFetchKeepsTheIconAndOnlyAStopOrARefusalClearsTheDetails() async throws {
         runner.result = Self.spotifyFields()                       // the fetcher serves nothing
         details.follow(Self.spotify)
         await settle { details.artLoads >= 1 }
@@ -282,10 +291,91 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
         await settle { details.reads >= 2 }
         await drain()
         #expect(fetcher.fetched == [Self.artURL])
-        runner.result = nil                                        // Spotify quit, timed out, or -1743
+        // A read that fails (a timeout, a glitch) keeps the last details.
+        runner.outcome = .failed
         notifications.post(Self.spotifyChange)
         await settle { details.reads >= 3 }
+        #expect(details.detail?.title == "Song")
+        runner.result = [.text("weird")]                           // unparseable: kept too
+        notifications.post(Self.spotifyChange)
+        await settle { details.reads >= 4 }
+        #expect(details.detail?.title == "Song")
+        // Not running when checked (it quit): cleared, as an explicit stop.
+        runner.outcome = .notRunning
+        notifications.post(Self.spotifyChange)
+        await settle { details.reads >= 5 }
         #expect(details.detail == nil)
+        runner.result = Self.spotifyFields(url: "")
+        notifications.post(Self.spotifyChange)
+        await settle { details.detail != nil }
+        runner.result = []                                         // the script's own "not running"
+        notifications.post(Self.spotifyChange)
+        await settle { details.detail == nil }
+        #expect(details.detail == nil)
+    }
+
+    @Test func aRefusalClearsTheDetailsAndStopsTheEvents() async {
+        runner.result = Self.spotifyFields(url: "")
+        details.follow(Self.spotify)
+        await settle { details.detail != nil }
+        runner.outcome = .denied                                   // revoked in System Settings (-1743)
+        notifications.post(Self.spotifyChange)
+        await settle { details.detail == nil }
+        #expect(details.detail == nil)
+        let runs = runner.calls.count
+        runner.result = Self.spotifyFields(url: "")
+        notifications.post(Self.spotifyChange)
+        await drain()
+        #expect(runner.calls.count == runs)                        // no more Apple events this showing
+        #expect(details.detail == nil)
+    }
+
+    @Test func theOldCoverShowsAtMostHalfASecondThenTheIcon() async throws {
+        runner.result = Self.spotifyFields()
+        fetcher.serve(Self.artURL, Self.png(r: 0.9, g: 0.1, b: 0.2))
+        fetcher.serve(Self.otherArtURL, Self.png(r: 0.1, g: 0.2, b: 0.9), after: 1.5)   // a slow network
+        details.follow(Self.spotify)
+        await settle { details.detail?.art != nil }
+        runner.result = Self.spotifyFields(title: "Next", url: Self.otherArtURL)
+        notifications.post(Self.spotifyChange)
+        await settle { details.detail?.title == "Next" }
+        #expect(details.detail?.art?.key == Self.artURL)          // briefly the old cover
+        await settle { details.detail?.art == nil }
+        #expect(details.detail?.art == nil)                       // then the icon
+        #expect(details.detail?.title == "Next")
+        await settle { details.detail?.art?.key == Self.otherArtURL }
+        #expect(details.detail?.art?.key == Self.otherArtURL)     // and the new cover when it lands
+        #expect(IslandNowPlayingDetails.staleCoverSeconds == 0.5)
+    }
+
+    @Test func nothingIsReadWhileTheIslandIsHidden() async {
+        runner.result = Self.spotifyFields(url: "")
+        details.setSurfaceVisible(false)
+        details.follow(Self.spotify)                               // shown while locked, say
+        await drain()
+        #expect(runner.calls.isEmpty && permission.calls.isEmpty)
+        #expect(details.followed == nil && notifications.observed.isEmpty)
+        details.setSurfaceVisible(true)
+        #expect(details.followed == Self.spotify)
+        await settle { details.detail != nil }
+        details.setSurfaceVisible(false)                           // the screen saver starts
+        #expect(details.followed == nil && details.detail == nil)
+        await settle { notifications.observed.isEmpty }
+        #expect(notifications.observed.isEmpty)
+    }
+
+    @Test func aCancelledLaneJobNeverRuns() async {
+        final class Flag: Sendable { let value = Mutex(false) }
+        let ran = Flag()
+        let task = Task { () -> Int? in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await AppleScriptLane.perform { ran.value.withLock { $0 = true }; return 1 }
+        }
+        #expect(await task.value == nil)
+        #expect(await AppleScriptLane.runsOnMainThread() == false)   // drains the lane
+        #expect(!ran.value.withLock { $0 })
+        #expect(await AppleScriptLane.perform { 2 } == 2)
+        #expect(await AppleScriptLane.perform(cancellable: false) { 3 } == 3)
     }
 
     // MARK: Track change, pause
@@ -303,8 +393,7 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
         let second = try #require(details.detail?.art)
         #expect(details.detail?.title == "Next")
         #expect(IslandCoverSwap.crossFades(from: first, to: second))
-        #expect(IslandCoverSwap.of(reduceMotion: false).duration == IslandMotion.crossFade)
-        #expect(IslandCoverSwap.of(reduceMotion: true).duration == IslandMotion.crossFade)
+        #expect(IslandCoverSwap.duration == IslandMotion.crossFade)
         #expect(!IslandCoverSwap.crossFades(from: second, to: second))
         #expect(IslandCoverSwap.crossFades(from: nil, to: second))  // the icon gives way to the cover
         // Back to the first track: its cover comes from the cache, no second fetch.
@@ -472,6 +561,21 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
         #expect(IslandArtworkLoader.acceptableURL("file:///etc/passwd") == nil)
         #expect(IslandArtworkLoader.acceptableURL("https://") == nil)
         #expect(IslandArtworkLoader.acceptableURL("") == nil)
+        // Hosts: the player's own CDN only; never localhost or an IP literal.
+        let spotify = SpotifyAdapter().artworkHosts
+        #expect(IslandArtworkLoader.acceptableURL(Self.artURL, hosts: spotify) != nil)
+        #expect(IslandArtworkLoader.acceptableURL("https://scdn.co/x", hosts: spotify) != nil)
+        #expect(IslandArtworkLoader.acceptableURL("https://evil.example/x", hosts: spotify) == nil)
+        #expect(IslandArtworkLoader.acceptableURL("https://notscdn.co/x", hosts: spotify) == nil)
+        #expect(IslandArtworkLoader.acceptableURL("https://scdn.co.evil.example/x", hosts: spotify) == nil)
+        #expect(IslandArtworkLoader.acceptableURL("https://anything.example/x", hosts: MusicAdapter().artworkHosts) == nil)
+        for local in ["https://localhost/a.png", "https://127.0.0.1/a.png", "https://10.0.0.1/a.png", "https://[::1]/a.png",
+                      "https://192.168.1.1:8443/a.png", "https://app.localhost/a.png"] {
+            #expect(IslandArtworkLoader.acceptableURL(local) == nil, "\(local)")
+        }
+        let guarded = IslandArtworkLoader(fetcher: fetcher)
+        #expect(await guarded.art(key: "h", artwork: .url("https://evil.example/a.png"), hosts: spotify) == nil)
+        #expect(fetcher.fetched.isEmpty)
         let loader = IslandArtworkLoader(fetcher: fetcher)
         #expect(await loader.art(key: "a", artwork: .url("http://example.com/a.png")) == nil)
         #expect(await loader.fetches == 0)
@@ -483,6 +587,14 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
         fetcher.serve("https://example.com/text", Data("hello".utf8))
         #expect(await loader.art(key: "c", artwork: .url("https://example.com/text")) == nil)
         #expect(await loader.cachedCount == 0)
+        // Too many pixels (a decompression bomb), from the network or from Music's bytes: refused
+        // before decoding.
+        let huge = Self.png(r: 0.9, g: 0.1, b: 0.2, width: IslandArtworkLoader.maxPixelSide + 1, height: 2)
+        #expect(IslandArtworkLoader.decode(huge, key: "huge") == nil)
+        #expect(await loader.art(key: "d", artwork: .data(huge)) == nil)
+        fetcher.serve("https://example.com/huge.png", huge)
+        #expect(await loader.art(key: "e", artwork: .url("https://example.com/huge.png")) == nil)
+        #expect(IslandArtworkLoader.decode(Self.png(r: 0.9, g: 0.1, b: 0.2, width: 4096, height: 2), key: "ok") != nil)
         #expect(IslandArtworkLoader.maxBytes == 1_000_000)
         #expect(LiveIslandArtworkFetcher.timeout == 5)
     }
