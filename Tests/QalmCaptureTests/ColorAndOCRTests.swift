@@ -370,12 +370,33 @@ import Testing
         return task
     }
 
+    typealias Selection = (selection: CGRect, viewSize: CGSize)?
+
+    /// Awaits the overlay task with a bound. If the overlay never resolves (no real key window on a headless or
+    /// busy CI runner), this cancels it and returns a sentinel instead of hanging the runner; the test then fails.
+    private func result(of task: Task<Selection, Never>, from overlay: OCROverlay,
+                        timeout: Duration = .seconds(5)) async -> (timedOut: Bool, value: Selection) {
+        let gate = TimeoutGate()
+        let watchdog = Task { @MainActor in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled else { return }
+            gate.timedOut = true
+            overlay.cancel()
+            // The select call may not have installed its continuation yet; keep nudging until it resolves.
+            for _ in 0..<50 { overlay.cancel(); try? await Task.sleep(for: .milliseconds(20)) }
+        }
+        let value = await task.value
+        watchdog.cancel()
+        return (gate.timedOut, value)
+    }
+
     @Test func theFrameCancelsWhenItLosesKey() async {
         let overlay = OCROverlay()
         guard let task = await start(overlay), let panel = overlay.panel else { return }
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
-        let result = await task.value
-        #expect(result == nil)
+        let outcome = await result(of: task, from: overlay)
+        #expect(!outcome.timedOut)
+        #expect(outcome.value == nil)
         #expect(overlay.panel == nil)                      // the window is gone, not stuck
     }
 
@@ -383,7 +404,9 @@ import Testing
         let overlay = OCROverlay()
         guard let task = await start(overlay) else { return }
         NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        #expect(await task.value == nil)
+        let outcome = await result(of: task, from: overlay)
+        #expect(!outcome.timedOut)
+        #expect(outcome.value == nil)
         #expect(overlay.panel == nil)
     }
 
@@ -391,7 +414,9 @@ import Testing
         let overlay = OCROverlay()
         guard let task = await start(overlay) else { return }
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: NSWorkspace.shared)
-        #expect(await task.value == nil)
+        let outcome = await result(of: task, from: overlay)
+        #expect(!outcome.timedOut)
+        #expect(outcome.value == nil)
         #expect(overlay.panel == nil)
     }
 
@@ -401,6 +426,10 @@ import Testing
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: NSWindow())
         #expect(overlay.panel != nil)
         overlay.cancel()
-        #expect(await task.value == nil)
+        let outcome = await result(of: task, from: overlay)
+        #expect(!outcome.timedOut)
+        #expect(outcome.value == nil)
     }
 }
+
+@MainActor private final class TimeoutGate { var timedOut = false }
