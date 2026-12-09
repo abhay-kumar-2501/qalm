@@ -69,12 +69,74 @@ import Testing
         engine.feed(synth(from: 3, duration: 1, ids: { _ in [1] }))
         #expect(engine.anchorLostCount == 0)
         #expect(engine.state == .ready)
-        // The finger lifts while the coin (id 2) stays down: the zero is gone.
+        // The finger lifts while the coin (id 2) stays down: the zero is gone, and the coin alone is
+        // not a new touch, so nothing is zeroed until everything lifts.
         engine.feed(synth(from: 4, duration: 0.5, contacts: { _ in 2 }, ids: { _ in [1, 2] }))
-        engine.feed(synth(from: 4.5, duration: 0.2, finger: { _ in 20 }, ids: { _ in [2] }))
+        engine.feed(synth(from: 4.5, duration: 2, finger: { _ in 20 }, ids: { _ in [2] }))
         #expect(engine.anchorLostCount == 1)
-        #expect(engine.state == .zeroing(tooHard: false))
-        engine.feed(synth(from: 4.7, duration: 1.5, finger: { _ in 20 }, ids: { _ in [2] }))
+        #expect(engine.state == .liftAll)
+        #expect(engine.reading.grams == nil)
+        #expect(ScaleCopy.status(.liftAll) == "Lift everything, then rest one finger.")
+        engine.ingest(raw: 0, contacts: 0, time: 6.5)
+        #expect(engine.state == .idle)
+        engine.feed(synth(from: 7, duration: 2, finger: { _ in 20 }, ids: { _ in [3] }))
+        #expect(engine.state == .ready)
+    }
+
+    // MARK: No phantom weights
+
+    /// A finger creeping 1.5–5 g/s on an empty pad, with ±4 jitter and a 3 g tremor, must never lock.
+    /// Up to 3.7 g/s it must not say "Too shaky" either: a creep that noise made look like a step
+    /// goes back to Ready. (Seeds 10, 21 and 25 were the hardest in a 50-seed sweep.)
+    @Test(arguments: [1.5, 2.0, 3.0, 3.7, 5.0], [1, 2, 3, 10, 21, 25] as [UInt64])
+    func aCreepingFingerNeverLocksAPhantomWeight(rate: Double, seed: UInt64) {
+        var engine = ScaleEngine()
+        engine.feed(synth(duration: 2))
+        var sawTooShaky = false
+        for frame in synth(from: 2, duration: 20, seed: seed, jitter: 4, tremor: 3, finger: { t in 40 + rate * (t - 2) }) {
+            engine.ingest(raw: frame.raw, contacts: frame.contacts, time: frame.time)
+            if engine.state == .tooShaky { sawTooShaky = true }
+        }
+        #expect(engine.lockCount == 0, "locked at rate \(rate), seed \(seed)")
+        if rate <= 3.7 { #expect(!sawTooShaky, "too shaky at rate \(rate), seed \(seed)") }
+    }
+
+    /// The creep checks must not cost a real item: on a finger firming 1 g/s it still locks, near its
+    /// weight plus what the finger added since the zero.
+    @Test(arguments: [1, 2, 3, 4] as [UInt64])
+    func anItemOnAFingerFirming1GramASecondStillLocks(seed: UInt64) throws {
+        var engine = ScaleEngine()
+        var first: Double?
+        for frame in synth(duration: 6, seed: seed, tremor: 2, finger: { t in 40 + max(0, t - 2) }, load: steps([(2.5, 50)])) {
+            engine.ingest(raw: frame.raw, contacts: frame.contacts, time: frame.time)
+            if first == nil, engine.lockCount > 0 { first = engine.lockedRaw }
+        }
+        let raw = try #require(first)
+        #expect(abs(raw - 50) <= 4, "locked \(raw)")
+    }
+
+    @Test func aFingerPressing5GramsASecondOnAnEmptyPadNeverLocks() {
+        var engine = ScaleEngine()
+        engine.feed(synth(duration: 2))
+        engine.feed(synth(from: 2, duration: 12, finger: { t in 40 + 5 * (t - 2) }))
+        #expect(engine.lockCount == 0)
+    }
+
+    @Test func aFingerFirmingDuringAHoldIsNotALoad() {
+        var engine = ScaleEngine()
+        engine.feed(synth(duration: 2))
+        // 2 s of extra contact while the finger firms 2 g/s (4 g in all), then one contact again.
+        engine.feed(synth(from: 2, duration: 2, finger: { t in 40 + 2 * (t - 2) }, contacts: { _ in 2 }, extra: { _ in 8 }))
+        engine.feed(synth(from: 4, duration: 6, finger: { _ in 44 }))
+        #expect(engine.lockCount == 0)
+        #expect(engine.state == .ready)
+    }
+
+    @Test func aLoadUnder5GramsAfterAHoldReadsAsNoLoad() {
+        var engine = ScaleEngine()
+        engine.feed(synth(duration: 2))
+        engine.feed(synth(from: 2, duration: 1, load: { _ in 4 }, contacts: { _ in 2 }, extra: { _ in 8 }))
+        engine.feed(synth(from: 3, duration: 3, load: { _ in 4 }))
         #expect(engine.state == .ready)
     }
 

@@ -31,6 +31,9 @@ public struct ScaleModel: Sendable, Equatable {
     /// Raw ≈ grams, capped at `defaultLimit`.
     public static let uncalibrated = ScaleModel(points: [CalibrationPoint(raw: 100, grams: 100)], limit: defaultLimit)
 
+    /// Raw = grams with no limit, for the engine while calibrating (only the raw ceiling applies).
+    public static let calibrating = ScaleModel(points: [CalibrationPoint(raw: 100, grams: 100)], limit: .infinity)
+
     /// One gain through the origin.
     public static func linear(gain: Double, limit: Double = defaultLimit) -> ScaleModel {
         ScaleModel(points: [CalibrationPoint(raw: 100, grams: 100 * gain)], limit: limit)

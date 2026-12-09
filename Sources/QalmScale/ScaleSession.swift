@@ -43,8 +43,8 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
     public static let idleTimeout: TimeInterval = 180
     public static let noFrameHintDelay: TimeInterval = 10
     static let publishInterval: TimeInterval = 1.0 / 30
-    /// Ready this long with the coins off before the return-to-zero check reads the raw step.
-    static let returnCheckDelay: TimeInterval = 0.4
+    /// Ready this long with the coins off (steady) before the return-to-zero check reads the raw step.
+    static let returnCheckDelay: TimeInterval = 1.0
 
     public private(set) var reading: ScaleReading = .idle
     public private(set) var isOpen = false
@@ -54,7 +54,9 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
     public private(set) var showsNoTouchHint = false
     public private(set) var record: CalibrationRecord?
     /// The calibration sheet, while it is up.
-    public var calibration: CalibrationFlow?
+    public var calibration: CalibrationFlow? {
+        didSet { applyEngineModel() }
+    }
     public var unit: ScaleUnit {
         didSet { if unit != oldValue { settings.set(ScaleSettings.unit, unit) } }
     }
@@ -78,6 +80,11 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
     @ObservationIgnored private var lastContactArrival: TimeInterval = 0
     @ObservationIgnored private var lastFrameTime: TimeInterval = 0
     @ObservationIgnored private var lastPublish: TimeInterval = -.infinity
+    /// Calibration bookkeeping, in the frames' time base.
+    @ObservationIgnored private var zeroArmed = false
+    @ObservationIgnored private var lastStage: CalibrationFlow.Stage?
+    @ObservationIgnored private var stageSince: TimeInterval = 0
+    @ObservationIgnored private var pendingCapture: (raw: Double, time: TimeInterval)?
 
     /// How many force subscriptions this session holds (0 or 1).
     public var subscriptionCount: Int { token == nil ? 0 : 1 }
@@ -102,6 +109,7 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
         self.store = CalibrationStore(settings: settings, force: force, model: model)
         self.unit = settings.get(ScaleSettings.unit)
         ScaleSettings.removeRetiredKeys(from: settings)
+        store.cleanUp()
     }
 
     // MARK: Lifecycle
@@ -175,12 +183,19 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
     /// The stored record, if usable; the engine's model follows it live.
     private func loadCalibration() {
         record = store.record
-        engine.model = model
+        applyEngineModel()
         if isOpen {                      // a locked value follows the new model at once
             var next = engine.reading
             if calibration == nil { next.raw = nil }
             if next != reading { reading = next }
         }
+    }
+
+    /// While a calibration is running, only the raw ceiling judges "too heavy": an older calibration's limit must
+    /// not stop a new, heavier one. Otherwise the saved model (or the uncalibrated one) applies.
+    private func applyEngineModel() {
+        let wanted = calibration?.stage == nil ? model : .calibrating
+        if engine.model != wanted { engine.model = wanted }
     }
 
     // MARK: Frames
@@ -238,11 +253,21 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
         if next != reading { reading = next }
     }
 
-    /// Feeds the calibration screens what the engine just did: the zero set, a lock, "too shaky",
-    /// the return to zero, and a lifted finger (which starts over).
+    /// Feeds the calibration screens what the engine just did: the zero, a lock that has lasted
+    /// `captureHold`, "too shaky", the return to zero, the timeouts, and a lifted finger (which
+    /// starts over). The calibration never waits silently: every wait ends in a message.
     private func driveCalibration(before: Snapshot, locked: Bool, changed: Bool, time: TimeInterval) {
-        guard let stage = calibration?.stage else { return }
+        guard let stage = calibration?.stage else {
+            zeroArmed = false
+            pendingCapture = nil
+            return
+        }
         let state = engine.state
+        if stage != lastStage {
+            lastStage = stage
+            stageSince = time
+            pendingCapture = nil
+        }
         if engine.anchorLostCount != before.anchorLost {
             calibration?.restart()
             return
@@ -255,17 +280,40 @@ public enum ScaleUnit: String, Codable, Sendable, CaseIterable, Equatable {
             default: break
             }
         }
+        // A lock counts once it is still the lock `captureHold` later.
+        if locked, let raw = engine.lockedRaw { pendingCapture = (raw, time) }
+        if case .locked = state {} else { pendingCapture = nil }
         switch stage {
         case .zero:
-            if state == .ready { calibration?.zeroSet() }
+            if !zeroArmed {
+                // The zero must be taken after Start: begin a fresh touch (the finger may already rest).
+                zeroArmed = true
+                engine.reset()
+                engine.model = .calibrating
+                reading = engine.reading
+            } else if state == .ready, let since = engine.readySince, time - since >= CalibrationFlow.zeroHold {
+                calibration?.zeroSet()
+            }
         case .first, .second:
-            if locked, let raw = engine.lockedRaw { calibration?.captured(rawStep: raw) }
-            else if state == .tooShaky { calibration?.unsteady() }
+            if state == .tooShaky {
+                calibration?.unsteady()
+            } else if let pending = pendingCapture, time - pending.time >= CalibrationFlow.captureHold {
+                pendingCapture = nil
+                calibration?.captured(rawStep: pending.raw)
+            } else if time - stageSince >= CalibrationFlow.stepTimeout {
+                calibration?.timedOut()
+            }
         case .back:
-            if locked, let raw = engine.lockedRaw { calibration?.captured(rawStep: raw) }
-            else if state == .ready, let since = engine.readySince, time - since >= Self.returnCheckDelay, let net = engine.netRaw {
+            if state == .tooShaky {
+                calibration?.unsteady()
+            } else if let pending = pendingCapture, time - pending.time >= CalibrationFlow.captureHold {
+                pendingCapture = nil
+                calibration?.captured(rawStep: pending.raw)
+            } else if state == .ready, let since = engine.readySince, time - since >= Self.returnCheckDelay,
+                      let net = engine.netRaw {
                 calibration?.returned(rawStep: net)
             }
+            if calibration?.stage == .back, time - stageSince >= CalibrationFlow.returnTimeout { calibration?.timedOut() }
         }
         saveCalibrationIfAccepted()
     }

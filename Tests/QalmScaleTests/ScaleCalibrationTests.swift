@@ -91,15 +91,104 @@ import Testing
         #expect(record?.item == "US nickel" && record?.itemGrams == 5 && record?.perStep == 10)
     }
 
-    @Test func aLowLockAfterStepTwoIsTheReturnToZero() {
+    /// Coins half out of the cup, or a finger that changed: not the return to zero. The flow waits
+    /// and fails with the finger message only when it gives up.
+    @Test func aLockOutsideTheReturnBandKeepsWaitingUntilTheTimeout() {
         var flow = CalibrationFlow()
         flow.start()
         flow.zeroSet()
         flow.captured(rawStep: 50)
         flow.captured(rawStep: 100)
-        flow.captured(rawStep: 12)                       // settled 12 above zero after the coins came out
-        #expect(flow.step == .result(.failed(.fingerChanged)))
-        #expect(flow.record(date: Date()) == nil)
+        flow.captured(rawStep: 12)                       // 12 above zero: outside max(4, 6 %)
+        flow.returned(rawStep: -9)
+        #expect(flow.step == .running(.back))
+        flow.captured(rawStep: 5)                        // inside the band: the return to zero
+        #expect(flow.step == .result(.accepted(points: [CalibrationPoint(raw: 50, grams: 50), CalibrationPoint(raw: 100, grams: 100)])))
+
+        var late = CalibrationFlow()
+        late.start()
+        late.zeroSet()
+        late.captured(rawStep: 50)
+        late.captured(rawStep: 100)
+        late.captured(rawStep: 12)
+        late.timedOut()
+        #expect(late.step == .result(.failed(.fingerChanged)))
+        #expect(late.record(date: Date()) == nil)
+    }
+
+    @Test func aLockThatCannotBeTheStepAskedForIsIgnored() {
+        var flow = CalibrationFlow()                     // 10 nickels: 50 g, then 100 g
+        flow.start()
+        flow.zeroSet()
+        flow.captured(rawStep: 15)                       // gain 3.3: a coin or two, not the load
+        flow.captured(rawStep: 130)                      // gain 0.38
+        flow.captured(rawStep: 0)
+        #expect(flow.step == .running(.first))
+        flow.captured(rawStep: 48)
+        #expect(flow.step == .running(.second))
+        flow.captured(rawStep: 52)                       // under 8 above step 1: still the same load
+        flow.captured(rawStep: 40)                       // lower than step 1
+        flow.captured(rawStep: 30)                       // half-way (gain 3.3 for 100 g)
+        #expect(flow.step == .running(.second))
+        flow.captured(rawStep: 97)
+        #expect(flow.step == .running(.back))
+    }
+
+    @Test func timeoutsEndEachWaitWithTheRightMessage() {
+        var flow = CalibrationFlow()
+        flow.start()
+        flow.timedOut()                                  // the zero waits for a finger: no timeout
+        #expect(flow.step == .running(.zero))
+        flow.zeroSet()
+        flow.timedOut()
+        #expect(flow.step == .result(.failed(.barelyNoticed)))
+        flow.start()
+        flow.zeroSet()
+        flow.captured(rawStep: 50)
+        flow.timedOut()
+        #expect(flow.step == .result(.failed(.barelyNoticed)))
+    }
+
+    @Test func tooShakyEndsEveryCaptureStageButNotTheZero() {
+        for stage in [CalibrationFlow.Stage.first, .second, .back] {
+            var flow = CalibrationFlow()
+            flow.start()
+            flow.zeroSet()
+            if stage != .first { flow.captured(rawStep: 50) }
+            if stage == .back { flow.captured(rawStep: 100) }
+            flow.unsteady()
+            #expect(flow.step == .result(.failed(.unsteady)), "\(stage)")
+        }
+    }
+
+    @Test func aStepOverTwoHundredFiftyGramsCannotStartAndOtherFollowsTheTypedWeight() {
+        var flow = CalibrationFlow()
+        flow.coin = .custom
+        flow.customText = "100"                          // 3 × 100 g per step is the least: 600 g
+        #expect(flow.perStep == 3 && flow.tooHeavy && !flow.canStart)
+        flow.start()
+        #expect(flow.step == .setup)
+        #expect(CalibrationSheet.preview(flow).hasPrefix("Step 2 would weigh 600 g."))
+        flow.customText = "2.5"                          // ≈ 50 g per step: 20 items
+        #expect(flow.perStep == 20 && flow.canStart)
+        flow.customText = "12"
+        #expect(flow.perStep == 5 && flow.firstMass == 60)
+        var nickels = CalibrationFlow()
+        nickels.perStep = 20
+        #expect(nickels.secondMass == 200 && nickels.canStart)
+    }
+
+    @Test func theResultListsRealChecksNotTheCoinCounts() {
+        var flow = CalibrationFlow()
+        flow.start()
+        flow.zeroSet()
+        flow.captured(rawStep: 48)
+        flow.captured(rawStep: 97)
+        flow.returned(rawStep: 1)
+        guard case .result(.accepted(let points)) = flow.step else { Issue.record("\(flow.step)"); return }
+        let lines = CalibrationSheet.summary(flow, points)
+        #expect(lines == ["10 coins = 50 g · 20 coins = 100 g", "Back to zero ✓ (raw 1)", "Sensitivity: 1.03 g per unit", "Weighs up to 150 g"])
+        #expect(CalibrationSheet.summary(flow, points, unit: .ounces).last == "Weighs up to 5.3 oz")
     }
 
     @Test func restartingGoesBackToTheZeroWithANoteAndKeepsNothing() {
@@ -175,6 +264,49 @@ import Testing
         #expect(settings.get(ScaleSettings.calibrations)["-1-Mac16,12"] != nil)
         let late = CalibrationStore(settings: settings, force: FakeTrackpadForce(deviceFamilyID: 110), model: "Mac16,12")
         #expect(late.record == record())
+        // A save under the family ID replaces the early one.
+        late.save(record(grams: 40))
+        #expect(settings.get(ScaleSettings.calibrations)["-1-Mac16,12"] == nil)
+        #expect(late.record == record(grams: 40))
+    }
+
+    @Test func resetAfterAnEarlySaveRemovesItWhicheverKeyItSitsUnder() {
+        let settings = FakeSettings()
+        CalibrationStore(settings: settings, force: FakeTrackpadForce(), model: "Mac16,12").save(record())
+        let late = CalibrationStore(settings: settings, force: FakeTrackpadForce(deviceFamilyID: 110), model: "Mac16,12")
+        #expect(late.record != nil)
+        late.reset()
+        #expect(late.record == nil)
+        #expect(settings.get(ScaleSettings.calibrations).isEmpty)
+        // Both keys at once (an old build's leftovers): both go.
+        settings.set(ScaleSettings.calibrations, ["-1-Mac16,12": record(), "110-Mac16,12": record(grams: 30), "110-Mac15,3": record()])
+        late.reset()
+        #expect(settings.get(ScaleSettings.calibrations).records.keys.sorted() == ["110-Mac15,3"])
+    }
+
+    @Test func withoutAFamilyTheNewestRecordForTheModelCounts() {
+        let settings = FakeSettings()
+        settings.set(ScaleSettings.calibrations, ["-1-Mac16,12": record(grams: 40, date: 10), "99-Mac16,12": record(grams: 60, date: 20),
+                                                  "110-Mac15,3": record(grams: 80, date: 30)])
+        let store = CalibrationStore(settings: settings, force: FakeTrackpadForce(), model: "Mac16,12")
+        #expect(store.record == record(grams: 60, date: 20))
+    }
+
+    @Test func readingNeverWritesAndCleanUpDoesItOnce() {
+        let settings = FakeSettings()
+        let legacy = LegacyCalibration(gain: 1.1, reference: "10 US nickels", date: Date(timeIntervalSince1970: 1))
+        settings.set(ScaleSettings.legacyCalibrations, ["110-Mac16,12": legacy])
+        var bad = record()
+        bad.points = []
+        settings.set(ScaleSettings.calibrations, ["110-Mac15,3": bad])
+        let store = CalibrationStore(settings: settings, force: FakeTrackpadForce(deviceFamilyID: 110), model: "Mac16,12")
+        #expect(store.record?.points == [CalibrationPoint(raw: 50 / 1.1, grams: 50)])      // migrated in memory
+        #expect(!settings.get(ScaleSettings.legacyCalibrations).isEmpty)                    // nothing written
+        #expect(settings.get(ScaleSettings.calibrations)["110-Mac15,3"] != nil)
+        store.cleanUp()
+        #expect(settings.get(ScaleSettings.legacyCalibrations).isEmpty)
+        #expect(settings.get(ScaleSettings.calibrations)["110-Mac15,3"] == nil)
+        #expect(settings.get(ScaleSettings.calibrations)["110-Mac16,12"] == store.record)
     }
 
     @Test func keyUsesMinusOneWithoutAFamily() {
@@ -286,13 +418,40 @@ import Testing
         #expect(store.record == record)
     }
 
-    @Test func aWrongVersionIsDropped() throws {
-        let (settings, _) = try temporaryStore(json: """
+    /// A newer build's record is not used, and never deleted: not by a clean-up, not by a save or a
+    /// reset of another Mac's, not even when it has a shape this build cannot read.
+    @Test func aNewerVersionIsNotUsedAndNeverDeleted() throws {
+        let (settings, file) = try temporaryStore(json: """
+            {"scale.calibration.v3": {
+                "110-Mac16,12": {"v": 4, "points": [{"raw": 48, "grams": 50}], "item": "x", "itemGrams": 5, "perStep": 10, "date": 0},
+                "7-Mac15,3": {"v": 5, "curve": {"a": [1, 2]}, "date": "later"},
+                "8-Mac14,2": {"v": 3, "points": "oops"}
+            }}
+            """)
+        let store = CalibrationStore(settings: settings, force: FakeTrackpadForce(deviceFamilyID: 110), model: "Mac16,12")
+        #expect(store.record == nil)
+        store.cleanUp()
+        store.save(record())                                     // a save elsewhere rewrites the table
+        store.reset()
+        settings.flush()
+        let written = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        let table = try #require(written["scale.calibration.v3"] as? [String: Any])
+        #expect(table["7-Mac15,3"] != nil)                       // unreadable but newer: kept as it was
+        #expect((table["7-Mac15,3"] as? [String: Any])?["v"] as? Int == 5)
+        #expect(table["8-Mac14,2"] == nil)                       // corrupt v3: dropped
+        #expect(table["110-Mac16,12"] == nil)                    // reset removed this Mac's key, whatever its version
+    }
+
+    @Test func aNewerVersionStaysWhenOnlyCleanedUp() throws {
+        let (settings, file) = try temporaryStore(json: """
             {"scale.calibration.v3": {"110-Mac16,12": {"v": 4, "points": [{"raw": 48, "grams": 50}],
                                  "item": "x", "itemGrams": 5, "perStep": 10, "date": 0}}}
             """)
         let store = CalibrationStore(settings: settings, force: FakeTrackpadForce(deviceFamilyID: 110), model: "Mac16,12")
-        #expect(store.record == nil)
+        store.cleanUp()
+        settings.flush()
+        let written = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect((written["scale.calibration.v3"] as? [String: Any])?["110-Mac16,12"] != nil)
     }
 
     @Test func aV2RecordInTheRealStoreMigratesFromJSON() throws {
@@ -302,6 +461,7 @@ import Testing
         let store = CalibrationStore(settings: settings, force: FakeTrackpadForce(deviceFamilyID: 110), model: "Mac16,12")
         let record = try #require(store.record)
         #expect(abs(record.points[0].raw - 50 / 1.1) < 1e-9)
+        store.cleanUp()
         #expect(settings.get(ScaleSettings.legacyCalibrations).isEmpty)
     }
 

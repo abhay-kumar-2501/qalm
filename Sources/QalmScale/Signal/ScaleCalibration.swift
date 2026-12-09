@@ -88,6 +88,9 @@ public enum ScaleCalibrationMath {
     public static let returnBandMin = 4.0
     public static let returnBandFraction = 0.06
 
+    /// The raw band around zero that counts as "back to zero" after a step 2 of `second`.
+    public static func returnBand(_ second: Double) -> Double { max(returnBandMin, returnBandFraction * second) }
+
     /// `m1`, `m2`: the masses of step 1 and 2; `r1`, `r2`: the raw steps they produced; `back`:
     /// the raw step after the coins were taken out again.
     public static func evaluate(m1: Double, m2: Double, r1: Double, r2: Double, back: Double) -> Outcome {
@@ -99,7 +102,7 @@ public enum ScaleCalibrationMath {
         let s2 = (m2 - m1) / (r2 - r1)
         guard linearityRange.contains(s2 / s1) else { return .failed(.notLinear(read: r2 * s1, expected: m2)) }
         guard m2 >= minimumTop else { return .failed(.barelyNoticed) }
-        guard abs(back) <= max(returnBandMin, returnBandFraction * r2) else { return .failed(.fingerChanged) }
+        guard abs(back) <= returnBand(r2) else { return .failed(.fingerChanged) }
         return .accepted(points: [CalibrationPoint(raw: r1, grams: m1), CalibrationPoint(raw: r2, grams: m2)])
     }
 
@@ -175,10 +178,51 @@ struct LegacyCalibration: Codable, Sendable, Equatable {
     var isUsable: Bool { gain.isFinite && (0.5...2.0).contains(gain) }
 }
 
+/// A record type whose newer versions this code must keep untouched.
+protocol VersionedRecord: Codable, Sendable, Equatable {
+    /// The version this code writes and understands; nil when the record has no version.
+    static var currentVersion: Int? { get }
+}
+
+/// Any JSON value, to carry an entry of a newer version through a rewrite unread.
+enum JSONValue: Codable, Sendable, Equatable {
+    case null, bool(Bool), number(Double), string(String), array([JSONValue]), object([String: JSONValue])
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() { self = .null }
+        else if let value = try? container.decode(Bool.self) { self = .bool(value) }
+        else if let value = try? container.decode(Double.self) { self = .number(value) }
+        else if let value = try? container.decode(String.self) { self = .string(value) }
+        else if let value = try? container.decode([JSONValue].self) { self = .array(value) }
+        else { self = .object(try container.decode([String: JSONValue].self)) }
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .null: try container.encodeNil()
+        case .bool(let value): try container.encode(value)
+        case .number(let value): try container.encode(value)
+        case .string(let value): try container.encode(value)
+        case .array(let value): try container.encode(value)
+        case .object(let value): try container.encode(value)
+        }
+    }
+
+    var version: Int? {
+        if case .object(let fields) = self, case .number(let v)? = fields["v"] { return Int(v) }
+        return nil
+    }
+}
+
 /// Records by device key, stored as a plain JSON object. Decoded entry by entry, so one
-/// unreadable record is dropped without losing the others.
-struct RecordTable<Record: Codable & Sendable & Equatable>: Codable, Sendable, Equatable, ExpressibleByDictionaryLiteral {
+/// unreadable record is dropped without losing the others. An entry that does not decode but
+/// carries a newer `v` than `Record.currentVersion` is kept as it is (`opaque`), so an older
+/// build never deletes what a newer one wrote.
+struct RecordTable<Record: VersionedRecord>: Codable, Sendable, Equatable, ExpressibleByDictionaryLiteral {
     var records: [String: Record]
+    var opaque: [String: JSONValue] = [:]
 
     init(_ records: [String: Record] = [:]) { self.records = records }
     init(dictionaryLiteral elements: (String, Record)...) {
@@ -190,23 +234,43 @@ struct RecordTable<Record: Codable & Sendable & Equatable>: Codable, Sendable, E
         set { records[key] = newValue }
     }
 
-    var isEmpty: Bool { records.isEmpty }
+    var isEmpty: Bool { records.isEmpty && opaque.isEmpty }
 
     private struct Lenient: Decodable {
         let record: Record?
-        init(from decoder: any Decoder) throws { record = try? Record(from: decoder) }
+        let raw: JSONValue?
+        init(from decoder: any Decoder) throws {
+            record = try? Record(from: decoder)
+            raw = try? JSONValue(from: decoder)
+        }
     }
 
     init(from decoder: any Decoder) throws {
         let entries = try decoder.singleValueContainer().decode([String: Lenient].self)
         records = entries.compactMapValues(\.record)
+        for (key, entry) in entries where entry.record == nil {
+            if let raw = entry.raw, let current = Record.currentVersion, let version = raw.version, version > current {
+                opaque[key] = raw
+            }
+        }
     }
 
     func encode(to encoder: any Encoder) throws {
         var container = encoder.singleValueContainer()
-        try container.encode(records)
+        var merged = opaque.mapValues { $0 as any Encodable }
+        for (key, record) in records { merged[key] = record }
+        try container.encode(merged.mapValues { AnyEncodable($0) })
     }
 }
+
+private struct AnyEncodable: Encodable {
+    let value: any Encodable
+    init(_ value: any Encodable) { self.value = value }
+    func encode(to encoder: any Encoder) throws { try value.encode(to: encoder) }
+}
+
+extension CalibrationRecord: VersionedRecord { static var currentVersion: Int? { version } }
+extension LegacyCalibration: VersionedRecord { static var currentVersion: Int? { nil } }
 
 typealias CalibrationTable = RecordTable<CalibrationRecord>
 typealias LegacyCalibrationTable = RecordTable<LegacyCalibration>
@@ -230,7 +294,8 @@ enum ScaleSettings {
     }
 }
 
-/// Reads and writes the calibration of this Mac's trackpad.
+/// Reads and writes the calibration of this Mac's trackpad. Reading never writes: cleaning up
+/// and migrating v2 happen once, in `cleanUp()` (session start, save, reset).
 @MainActor struct CalibrationStore {
     let settings: any SettingsStoring
     let force: any TrackpadForceProviding
@@ -239,44 +304,55 @@ enum ScaleSettings {
 
     static func key(familyID: Int?, model: String) -> String { "\(familyID ?? -1)-\(model)" }
 
-    /// The usable records. Records that cannot be used are dropped from the store here, and v2
-    /// records move over as v3 ones (once: the v2 table is emptied).
-    private var table: CalibrationTable {
-        let stored = settings.get(ScaleSettings.calibrations)
-        var usable = CalibrationTable(stored.records.filter { $0.value.isUsable })
-        let legacy = settings.get(ScaleSettings.legacyCalibrations)
-        if !legacy.isEmpty {
-            for (key, old) in legacy.records where old.isUsable && usable[key] == nil {
-                usable[key] = CalibrationRecord(migrating: old)
-            }
-            settings.set(ScaleSettings.legacyCalibrations, [:])
+    /// The usable records, with v2 gains that have not been moved yet read as migrated ones.
+    private var usable: [String: CalibrationRecord] {
+        var result = settings.get(ScaleSettings.calibrations).records.filter { $0.value.isUsable }
+        for (key, old) in settings.get(ScaleSettings.legacyCalibrations).records where old.isUsable && result[key] == nil {
+            result[key] = CalibrationRecord(migrating: old)
         }
-        if usable != stored { settings.set(ScaleSettings.calibrations, usable) }
-        return usable
+        return result
     }
 
-    /// This Mac's record. Before the force device has been resolved (no family ID yet), any
-    /// record for this model counts.
+    /// Drops records this code cannot use (never one of a newer version), moves v2 gains over as v3
+    /// records (once: the v2 table is emptied) and writes only if something changed.
+    func cleanUp() {
+        let stored = settings.get(ScaleSettings.calibrations)
+        var cleaned = stored
+        cleaned.records = stored.records.filter { $0.value.isUsable || $0.value.version > CalibrationRecord.version }
+        let legacy = settings.get(ScaleSettings.legacyCalibrations)
+        for (key, old) in legacy.records where old.isUsable && cleaned.records[key] == nil && cleaned.opaque[key] == nil {
+            cleaned.records[key] = CalibrationRecord(migrating: old)
+        }
+        if !legacy.isEmpty { settings.set(ScaleSettings.legacyCalibrations, [:]) }
+        if cleaned != stored { settings.set(ScaleSettings.calibrations, cleaned) }
+    }
+
+    /// This Mac's record. A record saved before the device was resolved (`-1-<model>`) counts once
+    /// it is. Before the device is resolved, the newest record for this model counts.
     var record: CalibrationRecord? {
-        let all = table.records
-        // A record saved before the device was resolved sits under "-1-<model>": it counts too.
+        let all = usable
         if let familyID = force.deviceFamilyID {
             return all[Self.key(familyID: familyID, model: model)] ?? all[Self.key(familyID: nil, model: model)]
         }
-        return all.first { $0.key.hasSuffix("-\(model)") }?.value
+        return all.filter { $0.key.hasSuffix("-\(model)") }.values.max { $0.date < $1.date }
     }
 
     func save(_ record: CalibrationRecord) {
         guard record.isUsable else { return }
-        var all = table
+        cleanUp()
+        var all = settings.get(ScaleSettings.calibrations)
         all[Self.key(familyID: force.deviceFamilyID, model: model)] = record
+        if force.deviceFamilyID != nil { all[Self.key(familyID: nil, model: model)] = nil }   // the early save is replaced
         settings.set(ScaleSettings.calibrations, all)
     }
 
+    /// Removes this Mac's record, whichever key it was saved under.
     func reset() {
-        var all = table
+        cleanUp()
+        var all = settings.get(ScaleSettings.calibrations)
         if let familyID = force.deviceFamilyID {
             all[Self.key(familyID: familyID, model: model)] = nil
+            all[Self.key(familyID: nil, model: model)] = nil
         } else {
             all.records = all.records.filter { !$0.key.hasSuffix("-\(model)") }
         }
@@ -295,6 +371,10 @@ enum ScaleSettings {
 
 /// The calibration screens' state: set up, then four captures on one resting finger (zero, N
 /// coins, 2N coins, back to zero), then the result. The session feeds it what the engine does.
+///
+/// A capture is a lock that is still locked `captureHold` later. Locks that cannot be the step
+/// asked for (a gain outside range, or a second step not 8 above the first) are ignored: the
+/// flow keeps waiting rather than failing on a half-poured load.
 public struct CalibrationFlow: Sendable, Equatable {
     public enum Stage: Int, Sendable, Equatable { case zero, first, second, back }
 
@@ -307,12 +387,24 @@ public struct CalibrationFlow: Sendable, Equatable {
     public static let perStepRange = 3...20
     /// A step aims at about this many grams.
     public static let targetStepGrams = 50.0
+    /// Step 2 may weigh at most this much in total (the pad's useful range).
+    public static let maximumTotalGrams = 250.0
+    /// A lock counts as a capture only once it has lasted this long.
+    public static let captureHold: TimeInterval = 1.0
+    /// The finger's Ready must last this long before the zero counts.
+    public static let zeroHold: TimeInterval = 1.0
+    /// No capture this long into step 1 or 2: the pad never noticed the coins.
+    public static let stepTimeout: TimeInterval = 25
+    /// Coins out but the reading never back to zero this long: the finger changed.
+    public static let returnTimeout: TimeInterval = 10
 
     public var step: Step = .setup
     public var coin: CalibrationCoin = .usNickel {
         didSet { if coin != oldValue { perStep = defaultPerStep } }
     }
-    public var customText = ""
+    public var customText = "" {
+        didSet { if customText != oldValue { perStep = defaultPerStep } }
+    }
     public var perStep = 10 {
         didSet { perStep = min(max(perStep, Self.perStepRange.lowerBound), Self.perStepRange.upperBound) }
     }
@@ -329,13 +421,16 @@ public struct CalibrationFlow: Sendable, Equatable {
 
     /// Grams of one item, or nil when Other holds no valid number.
     public var coinGrams: Double? { coin.grams ?? CalibrationCoin.customGrams(customText) }
+    /// About 50 g per step, 3 to 20 items (for Other: from the grams typed, else 10).
     public var defaultPerStep: Int {
-        guard let grams = coin.grams else { return 10 }
+        guard let grams = coinGrams else { return 10 }
         return min(max(Int((Self.targetStepGrams / grams).rounded(.up)), Self.perStepRange.lowerBound), Self.perStepRange.upperBound)
     }
     public var firstMass: Double? { coinGrams.map { $0 * Double(perStep) } }
     public var secondMass: Double? { firstMass.map { $0 * 2 } }
-    public var canStart: Bool { firstMass != nil }
+    /// True when the total of step 2 is more than the pad weighs well.
+    public var tooHeavy: Bool { (secondMass ?? 0) > Self.maximumTotalGrams }
+    public var canStart: Bool { firstMass != nil && !tooHeavy }
 
     public var stage: Stage? {
         if case .running(let stage) = step { stage } else { nil }
@@ -363,43 +458,57 @@ public struct CalibrationFlow: Sendable, Equatable {
         if stage != .zero { restartNote = Self.restartedNote }
     }
 
-    /// The engine took the zero.
+    /// The engine took the zero and held it for `zeroHold`.
     public mutating func zeroSet() {
         guard stage == .zero else { return }
         restartNote = nil
         step = .running(.first)
     }
 
-    /// The engine locked with this raw step. A lock at the same level as step 1 during step 2 is
-    /// the same load settling again, not a capture. After step 2, only a low lock counts as the
-    /// return to zero.
+    /// A lock that has lasted `captureHold` with this raw step. Locks that cannot be the step
+    /// asked for are ignored (keep waiting): a gain outside range, or a second step under 8 above
+    /// the first. After step 2, only a step within the return band counts as the return to zero.
     public mutating func captured(rawStep: Double) {
         switch stage {
         case .first:
+            guard let mass = firstMass, rawStep > 0, ScaleCalibrationMath.gainRange.contains(mass / rawStep) else { return }
             firstRaw = rawStep
             step = .running(.second)
         case .second:
-            guard let first = firstRaw, abs(rawStep - first) > max(ScaleEngine.steadyBandMin, ScaleEngine.steadyBandFraction * first) else { return }
+            guard let first = firstRaw, let mass = secondMass, rawStep > 0,
+                  ScaleCalibrationMath.gainRange.contains(mass / rawStep),
+                  rawStep >= first + ScaleCalibrationMath.minimumSeparation else { return }
             secondRaw = rawStep
             step = .running(.back)
         case .back:
-            if let second = secondRaw, rawStep < 0.5 * second { returned(rawStep: rawStep) }
+            returned(rawStep: rawStep)
         default:
             break
         }
     }
 
-    /// Ready again with the coins off: the raw step there is the zero check, and the flow ends.
+    /// The raw step with the coins out and the finger steady. Counts only inside the return band;
+    /// otherwise the flow keeps waiting (the cup may still hold a coin).
     public mutating func returned(rawStep: Double) {
-        guard stage == .back, let first = firstRaw, let second = secondRaw, let m1 = firstMass, let m2 = secondMass else { return }
+        guard stage == .back, let first = firstRaw, let second = secondRaw, let m1 = firstMass, let m2 = secondMass,
+              abs(rawStep) <= ScaleCalibrationMath.returnBand(second) else { return }
         backRaw = rawStep
         step = .result(ScaleCalibrationMath.evaluate(m1: m1, m2: m2, r1: first, r2: second, back: rawStep))
     }
 
     /// A capture never got steady.
     public mutating func unsteady() {
-        guard stage == .first || stage == .second else { return }
+        guard let stage, stage != .zero else { return }
         step = .result(.failed(.unsteady))
+    }
+
+    /// Gave up waiting (the session's timeouts): `.first`/`.second` → barely noticed, `.back` → finger changed.
+    public mutating func timedOut() {
+        switch stage {
+        case .first, .second: step = .result(.failed(.barelyNoticed))
+        case .back: step = .result(.failed(.fingerChanged))
+        default: break
+        }
     }
 
     /// The record an accepted result saves.

@@ -11,7 +11,7 @@ import SwiftUI
 
 /// Every sentence the panel shows, in one place (spec 9.2, 9.6).
 enum ScaleCopy {
-    static func status(_ state: ScaleState) -> String {
+    static func status(_ state: ScaleState, unit: ScaleUnit = .grams) -> String {
         switch state {
         case .idle: "Rest one fingertip on the empty trackpad."
         case .zeroing(let tooHard, let tooLight):
@@ -20,8 +20,9 @@ enum ScaleCopy {
         case .settling: "Settling…"
         case .tooShaky: "Too shaky. Rest your wrist and touch lightly."
         case .locked: "Stable"
-        case .over(let limit): "Over \(Int(limit.rounded())) g. Take it off."
+        case .over(let limit): "Over \(unit.format(limit)). Take it off."
         case .hold(let paperCup): paperCup ? paperCupHint : "Hand off the pad — waiting…"
+        case .liftAll: liftAll
         case .lifted(let last):
             last == nil
                 ? "Lifted too soon. Keep your finger down until it says Stable."
@@ -29,6 +30,7 @@ enum ScaleCopy {
         }
     }
 
+    static let liftAll = "Lift everything, then rest one finger."
     /// An extra contact for over 3 s: coins in the hand, or the other hand.
     static let paperCupHint = "A metal item counts as a touch. Put it in a paper cup."
     static let paused = "Paused to save power. Click to resume."
@@ -41,9 +43,9 @@ enum ScaleCopy {
     static let notCalibrated = "Not calibrated"
 
     /// "Calibrated · 9 Dec 2026 · up to 150 g" or "Not calibrated" (readings are then "≈", capped at 300 g).
-    static func calibrationLine(_ record: CalibrationRecord?) -> String {
+    static func calibrationLine(_ record: CalibrationRecord?, unit: ScaleUnit = .grams) -> String {
         guard let record else { return notCalibrated }
-        return "Calibrated · \(date(record.date)) · up to \(Int(record.rangeLimit.rounded())) g"
+        return "Calibrated · \(date(record.date)) · up to \(unit.format(record.rangeLimit))"
     }
 
     static func date(_ date: Date) -> String {
@@ -100,7 +102,7 @@ struct ScalePanelView: View {
             .disabled(session.availability != .ok)
             Divider()
             VStack(spacing: 2) {
-                Text(ScaleCopy.calibrationLine(session.record))
+                Text(ScaleCopy.calibrationLine(session.record, unit: session.unit))
                     .font(.caption.weight(.semibold))
                     .accessibilityLabel("Calibration")
                 Text(ScaleCopy.accuracy)
@@ -151,7 +153,7 @@ struct ScalePanelView: View {
     private var reading: some View {
         let reading = session.reading
         let number = session.numberText
-        let status = session.isPaused ? ScaleCopy.paused : ScaleCopy.status(reading.state)
+        let status = session.isPaused ? ScaleCopy.paused : ScaleCopy.status(reading.state, unit: session.unit)
         return VStack(spacing: 6) {
             Text(number)
                 .font(.system(size: 56, weight: .semibold, design: .rounded).monospacedDigit())

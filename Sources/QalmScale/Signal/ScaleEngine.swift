@@ -22,6 +22,9 @@ public enum ScaleState: Sendable, Equatable {
     /// No number and no change to the finger's zero. `paperCup`: it has lasted over
     /// `holdPaperCupDelay`, so the hint about a paper cup is due.
     case hold(paperCup: Bool)
+    /// The anchor finger lifted while another contact stayed: no zero until everything is lifted
+    /// and one finger rests again (a remaining coin is not a new touch).
+    case liftAll
     /// The finger left. `last` is the value locked during that touch, if any.
     case lifted(last: Double?)
 
@@ -29,7 +32,7 @@ public enum ScaleState: Sendable, Equatable {
     var hasContact: Bool {
         switch self {
         case .idle, .lifted: false
-        case .zeroing, .ready, .settling, .tooShaky, .locked, .over, .hold: true
+        case .zeroing, .ready, .settling, .tooShaky, .locked, .over, .hold, .liftAll: true
         }
     }
 
@@ -45,6 +48,7 @@ public enum ScaleState: Sendable, Equatable {
         case .lifted(let last): last == nil ? 7 : 8
         case .hold(let paperCup): paperCup ? 11 : 10
         case .tooShaky: 12
+        case .liftAll: 13
         }
     }
 }
@@ -84,7 +88,13 @@ public struct ScaleReading: Sendable, Equatable {
 ///   number, the zero kept. If the load arrived meanwhile (r > 3 when Hold ends) it goes straight
 ///   to Settling. Only the anchor lifting re-zeroes.
 /// - Only a fast step (an item set down) leaves Ready; a finger slowly pressing harder is followed
-///   by the zero instead, so it can never lock a phantom weight.
+///   by the zero (τ = 2 s), which lags a creep by rate × 2 s. So a step is judged against the trend
+///   before it: a rise of `settleAbove` within `stepWindow`, and clear of the values 0.3–0.6 s
+///   earlier, after taking off what the trend of the 2 s before explains. If noise still makes a
+///   creep look like a step, Settling checks it: no lock while the value ramps (`maxLockSlope`), and
+///   a lock that does not stand `stepMinimum` off the line the value was on is no item — the
+///   finger's force becomes the zero again. A second fast rise (coins one at a time) means a load,
+///   and nothing re-zeroes then.
 /// - A lift ramps the pressure down over a few frames before the contact goes. Frames that weigh
 ///   nothing (only making or breaking contacts) are not weights, leaving Locked or Settling waits
 ///   `liftGuard`, and the lifted state is decided from the state `liftGuard` before the lift.
@@ -118,9 +128,32 @@ public struct ScaleEngine: Sendable {
     /// Ready → Settling needs the filtered value to have risen by `settleAbove` within this long:
     /// an item set down is a step over 0.1–0.2 s, a firming finger is a slow ramp.
     public static let stepWindow: TimeInterval = 0.25
+    /// ... and must stand `settleAbove` clear of everything this long before (a plateau, not a creep).
+    public static let stepLookback: ClosedRange<TimeInterval> = 0.3...0.6
+    /// After Hold, the load must be at least this to go straight to Settling (else back to Ready).
+    public static let holdLoadMinimum = 5.0
     /// Leaving Locked or Settling must hold this long, and the lifted state is read from this long
     /// before the lift, so a lift's ramp-down never reads as "item removed".
     public static let liftGuard: TimeInterval = 0.15
+    // A creeping finger (see the type's notes). Slopes are least-squares, raw units per second.
+    /// Ready: the trend a step is judged against is the slope over this span, ending
+    /// `stepLookback.lowerBound` before the frame (so the step itself is not in it).
+    public static let trendSpan: TimeInterval = 2
+    /// How far back the filtered values are kept: `trendSpan` and its offset.
+    static let windowSpan: TimeInterval = 2.4
+    /// Settling: a lock needs the slope of the steady window and the settling trend (below) at or
+    /// under this. An item is a plateau; a ramp this steep is a finger still moving.
+    public static let maxLockSlope = 1.5
+    /// The settling trend: the slope from `settleTrendSkip` after settling began (past the step
+    /// itself) over at most the last `settleTrendSpan`. Unlike the steady window's slope it is not
+    /// picked for looking flat, so it sees a creep that noise made look steady.
+    public static let settleTrendSkip: TimeInterval = 0.6
+    public static let settleTrendSpan: TimeInterval = 1.5
+    /// A Settling that began with a step out of Ready locks only if it stands this far off the line
+    /// the value was on before the step; else the "step" was noise on a creeping finger and its
+    /// force is the zero again (Ready). Also left that way after `settleTrendSpan` of a ramp steeper
+    /// than `maxLockSlope` that the line, at that steeper slope, still explains.
+    public static let stepMinimum = 2.5
     /// A finger under `minZeroRaw` this long gets "Press a little more firmly."
     public static let lightHintDelay: TimeInterval = 0.5
     /// A resting finger wobbles more than an item: the zero accepts a wider band (raw units).
@@ -174,6 +207,9 @@ public struct ScaleEngine: Sendable {
     private var holdSince: TimeInterval?
     private var graceUntil: TimeInterval?
     private var settlingSince: TimeInterval?
+    /// Where the value was heading before a step out of Ready: (time, value, slope). A lock must
+    /// stand `stepMinimum` clear of this line, or the "step" was noise on a creeping finger.
+    private var creepLine: (time: TimeInterval, value: Double, slope: Double)?
 
     public init(model: ScaleModel = .uncalibrated) { self.model = model }
 
@@ -194,7 +230,7 @@ public struct ScaleEngine: Sendable {
         let raw = netRaw.map { Int($0.rounded()) }
         let grams: Double?
         switch state {
-        case .idle, .zeroing, .over, .hold, .tooShaky: grams = nil
+        case .idle, .zeroing, .over, .hold, .tooShaky, .liftAll: grams = nil
         case .ready: grams = 0
         case .settling: grams = max(0, model.grams(forRaw: shown))
         case .locked(let value): grams = max(0, value)
@@ -215,7 +251,14 @@ public struct ScaleEngine: Sendable {
         // Contacts but no force: a finger arriving or leaving, not a weight. Hold what is shown.
         guard raw > 0 else { return }
         if !state.hasContact { beginTouch(at: time, contacts: contacts, ids: ids) }
-        if let anchorID, !ids.isEmpty, !ids.contains(anchorID) { anchorLifted(at: time, contacts: contacts, ids: ids) }
+        if state == .liftAll {
+            lastTime = time              // wait for everything to lift; frame loss still ends the touch
+            return
+        }
+        if let anchorID, !ids.isEmpty, !ids.contains(anchorID) {
+            anchorLifted()
+            return
+        }
         guard contacts == 1 else {
             hold(at: time)
             return
@@ -226,7 +269,7 @@ public struct ScaleEngine: Sendable {
         filter(raw, dt: dt)
         guard let value = filtered else { return }
         window.append((time, value))
-        window.removeAll { $0.time < time - Self.lockWindow - 0.05 }
+        window.removeAll { $0.time < time - Self.windowSpan }
         step(time: time, dt: dt, value: value)
         updateProgress(time: time)
         remember(state, at: time)
@@ -250,6 +293,7 @@ public struct ScaleEngine: Sendable {
         lockedNet = nil
         departureSince = nil
         settlingSince = nil
+        creepLine = nil
         readySince = lastTime
         state = .ready
     }
@@ -292,6 +336,39 @@ public struct ScaleEngine: Sendable {
         let values = recentValues(over: Self.stepWindow, now: now)
         guard let low = values.min(), let latest = values.last else { return false }
         return latest - low >= amount
+    }
+
+    /// True when `value` is at least `settleAbove` over everything 0.3–0.6 s earlier: a step off a
+    /// plateau, not noise or a creep riding on itself.
+    private func stoodClear(of value: Double, now: TimeInterval) -> Bool {
+        let before = window.filter { $0.time >= now - Self.stepLookback.upperBound - 1e-9 && $0.time <= now - Self.stepLookback.lowerBound }
+        guard before.count >= 5, let high = before.map(\.value).max() else { return false }
+        return value - high >= Self.settleAbove
+    }
+
+    /// The least-squares slope of the filtered value over the last `duration` (raw units per second).
+    private func slope(over duration: TimeInterval, now: TimeInterval) -> Double? {
+        slope(from: now - duration, to: now)
+    }
+
+    /// The least-squares slope of the filtered value between two times; nil with too few samples.
+    private func slope(from start: TimeInterval, to end: TimeInterval) -> Double? {
+        let samples = window.filter { $0.time >= start - 1e-9 && $0.time <= end + 1e-9 }
+        guard samples.count >= 10 else { return nil }
+        let n = Double(samples.count)
+        let meanT = samples.reduce(0) { $0 + $1.time } / n
+        let meanV = samples.reduce(0) { $0 + $1.value } / n
+        var sxy = 0.0, sxx = 0.0
+        for sample in samples {
+            let dt = sample.time - meanT
+            sxy += dt * (sample.value - meanV)
+            sxx += dt * dt
+        }
+        return sxx > 0 ? sxy / sxx : nil
+    }
+
+    private func recentValues(from start: TimeInterval, to end: TimeInterval) -> [Double] {
+        window.filter { $0.time >= start - 1e-9 && $0.time <= end + 1e-9 }.map { $0.value }
     }
 
     private func recentValues(over duration: TimeInterval, now: TimeInterval) -> [Double] {
@@ -353,6 +430,7 @@ public struct ScaleEngine: Sendable {
         holdSince = nil
         graceUntil = nil
         settlingSince = nil
+        creepLine = nil
         readySince = nil
         steadyProgress = 0
     }
@@ -364,10 +442,14 @@ public struct ScaleEngine: Sendable {
         state = .zeroing(tooHard: false)
     }
 
-    /// The finger that took the zero left while other contacts stay: its zero means nothing now.
-    private mutating func anchorLifted(at time: TimeInterval, contacts: Int, ids: [Int]) {
+    /// The finger that took the zero left while other contacts stay: its zero means nothing now,
+    /// and what stays is not a new touch. Nothing is weighed until everything lifts.
+    private mutating func anchorLifted() {
         anchorLostCount += 1
-        beginTouch(at: time, contacts: contacts, ids: ids)
+        let last = lastTime
+        clearTouch()
+        lastTime = last
+        state = .liftAll
     }
 
     /// Extra contacts: nothing is weighed and the zero stays as it was. Frame loss still ends the touch.
@@ -382,6 +464,7 @@ public struct ScaleEngine: Sendable {
         lockedNet = nil
         departureSince = nil
         settlingSince = nil
+        creepLine = nil
         readySince = nil
         recentStates = []
         steadyProgress = 0
@@ -442,6 +525,7 @@ public struct ScaleEngine: Sendable {
         departureSince = nil
         settlingSince = time
         graceUntil = nil
+        creepLine = nil
         state = .settling
     }
 
@@ -452,7 +536,7 @@ public struct ScaleEngine: Sendable {
             return
         }
         switch state {
-        case .idle, .lifted, .hold:
+        case .idle, .lifted, .hold, .liftAll:
             break
         case .over:
             guard value < Self.tooHeavyExit, !(netRaw.map { model.isOver(raw: $0, factor: Self.overExitFactor) } ?? false) else { return }
@@ -477,8 +561,20 @@ public struct ScaleEngine: Sendable {
             } else {
                 departureSince = nil
                 shown = net
-                if isSteady(over: Self.lockWindow, now: time) {
-                    lock(now: time)
+                let elapsed = settlingSince.map { time - $0 } ?? 0
+                if let line = creepLine, elapsed >= Self.stepWindow,
+                   roseQuickly(by: Self.settleAbove + max(0, line.slope) * Self.stepWindow, now: time) {
+                    creepLine = nil     // another step (coins one at a time): a load, never a creep
+                }
+                let trendStart = max(time - elapsed + Self.settleTrendSkip, time - Self.settleTrendSpan)
+                let trend = time - trendStart >= Self.lockWindow ? slope(from: trendStart, to: time) : nil
+                if isSteady(over: Self.lockWindow, now: time),
+                   (slope(over: Self.lockWindow, now: time) ?? 0) <= Self.maxLockSlope, (trend ?? 0) <= Self.maxLockSlope {
+                    if standsClearOfCreep(now: time) { lock(now: time) } else { creepRezero(at: time, value: value) }
+                } else if elapsed >= Self.settleTrendSpan, let trend, trend > Self.maxLockSlope,
+                          creepLine != nil, !standsClearOfCreep(now: time, slope: trend) {
+                    // Still ramping and no clear of the creep it started from: the finger, not an item.
+                    creepRezero(at: time, value: value)
                 } else if state == .settling, let settlingSince, time - settlingSince >= Self.settleTimeout {
                     state = .tooShaky
                 }
@@ -507,13 +603,20 @@ public struct ScaleEngine: Sendable {
             if time < graceUntil {
                 // Right after Hold: the load may have arrived while the extra contact was down, so
                 // there was no step to see. Judge on the settled median, without drift.
-                if medianBuffer.count >= 5, net > Self.settleAbove { beginSettling(at: time, net: net) }
+                if medianBuffer.count >= 5, net >= Self.holdLoadMinimum { beginSettling(at: time, net: net) }
                 return
             }
             self.graceUntil = nil
         }
-        if net > Self.settleAbove, roseQuickly(by: Self.settleAbove, now: time) {
+        // A step is judged against the trend before it, so a creep plus noise is not a step.
+        let trendEnd = time - Self.stepLookback.lowerBound
+        let trend = net > Self.settleAbove ? max(0, slope(from: trendEnd - Self.trendSpan, to: trendEnd) ?? 0) : 0
+        if net > Self.settleAbove, roseQuickly(by: Self.settleAbove + trend * Self.stepWindow, now: time),
+           stoodClear(of: value - trend * Self.stepLookback.upperBound, now: time) {
             beginSettling(at: time, net: net)
+            if let before = median(recentValues(from: time - Self.stepLookback.upperBound, to: trendEnd)) {
+                creepLine = (time - Self.stepLookback.upperBound / 2 - Self.stepLookback.lowerBound / 2, before, trend)
+            }
         } else if let readySince, time - readySince < Self.readyHoldoff {
             return
         } else if net < Self.rezeroBelow, isSteady(over: Self.lockWindow, now: time) {
@@ -548,6 +651,24 @@ public struct ScaleEngine: Sendable {
         }
     }
 
+    /// True unless the last `lockWindow` sits within `stepMinimum` of where the value was heading
+    /// before the step out of Ready (a creeping finger whose "step" was noise): the line from the
+    /// value before the step, at the slope before it or `slope` (the trend since), whichever is steeper.
+    private func standsClearOfCreep(now: TimeInterval, slope trend: Double = 0) -> Bool {
+        guard let creepLine, let steady = median(recentValues(over: Self.lockWindow, now: now)) else { return true }
+        let expected = creepLine.value + max(creepLine.slope, trend) * (now - Self.lockWindow / 2 - creepLine.time)
+        return abs(steady - expected) >= Self.stepMinimum
+    }
+
+    /// Settling that turned out to be the finger creeping: its force now is the zero, nothing weighed.
+    private mutating func creepRezero(at time: TimeInterval, value: Double) {
+        baseline = value
+        settlingSince = nil
+        creepLine = nil
+        readySince = time
+        state = .ready
+    }
+
     /// The locked value is the median of the steady window, so one noisy frame cannot set it.
     private mutating func lock(now: TimeInterval) {
         guard let baseline else { return }
@@ -561,6 +682,7 @@ public struct ScaleEngine: Sendable {
         lockedThisTouch = grams
         departureSince = nil
         settlingSince = nil
+        creepLine = nil
         state = .locked(grams: grams)
     }
 }

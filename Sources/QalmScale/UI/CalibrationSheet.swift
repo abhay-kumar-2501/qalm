@@ -89,6 +89,7 @@ struct CalibrationSheet: View {
     /// "Step 1: 10 coins = 50 g · Step 2: 20 coins = 100 g"
     nonisolated static func preview(_ flow: CalibrationFlow) -> String {
         guard let first = flow.firstMass, let second = flow.secondMass else { return "Enter what one weighs." }
+        if flow.tooHeavy { return "Step 2 would weigh \(grams(second)). Use fewer, up to \(Int(CalibrationFlow.maximumTotalGrams)) g." }
         let noun = flow.coin.plural
         return "Step 1: \(flow.perStep) \(noun) = \(grams(first)) · Step 2: \(flow.perStep * 2) \(noun) = \(grams(second))"
     }
@@ -100,10 +101,10 @@ struct CalibrationSheet: View {
         let noun = flow.coin.plural
         let n = flow.perStep
         let rows: [(text: String, done: String)] = [
-            ("Put the cup near the middle. Rest one fingertip lightly beside it.", "Zero set ✓"),
-            ("Drop \(n) \(noun) into the cup. Don't touch the cup.", "\(n) \(noun) ✓"),
-            ("Drop \(n) more in.", "\(n * 2) \(noun) ✓"),
-            ("Take the \(noun) out. Keep your finger down.", "Back to zero ✓"),
+            ("Put the cup down first, then rest one fingertip beside it.", "Zero set ✓"),
+            ("Pour all \(n) \(noun) in at once. Don't touch the cup.", "\(n) \(noun) ✓"),
+            ("Pour \(n) more in at once.", "\(n * 2) \(noun) ✓"),
+            ("Take all the \(noun) out of the cup. Leave the cup where it is. Keep your finger down.", "Back to zero ✓"),
         ]
         return VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
@@ -120,7 +121,7 @@ struct CalibrationSheet: View {
                 Spacer()
                 if HoldStillRing.shows(reading.state) { HoldStillRing(progress: reading.progress) }
             }
-            Text(ScaleCopy.status(reading.state))
+            Text(ScaleCopy.status(reading.state, unit: session.unit))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
@@ -168,11 +169,9 @@ struct CalibrationSheet: View {
                 Label("Calibrated ✓", systemImage: "checkmark.circle.fill")
                     .font(.headline)
                     .foregroundStyle(.green)
-                ForEach(Array(Self.summary(flow, points).enumerated()), id: \.offset) { _, line in
+                ForEach(Array(Self.summary(flow, points, unit: session.unit).enumerated()), id: \.offset) { _, line in
                     Text(line).font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
-                Text("Weighs up to \(Int((session.record?.rangeLimit ?? points.last.map { $0.grams * ScaleModel.rangeFactor } ?? 0).rounded())) g.")
-                    .foregroundStyle(.secondary)
             case .failed(let failure):
                 Label(failure.message, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
@@ -193,15 +192,16 @@ struct CalibrationSheet: View {
         }
     }
 
-    /// "10 coins read 50 g ✓", one line per step, and the zero check.
-    nonisolated static func summary(_ flow: CalibrationFlow, _ points: [CalibrationPoint]) -> [String] {
-        let model = ScaleModel(points: points)
+    /// What the calibration measured: the coin counts as information, then checks that were really
+    /// made (back to zero, the sensitivity, the range).
+    nonisolated static func summary(_ flow: CalibrationFlow, _ points: [CalibrationPoint], unit: ScaleUnit = .grams) -> [String] {
         let noun = flow.coin.plural
         var lines: [String] = []
-        for (index, point) in points.enumerated() {
-            lines.append("\(flow.perStep * (index + 1)) \(noun) read \(Int(model.grams(forRaw: point.raw).rounded())) g ✓")
-        }
+        let steps = points.enumerated().map { "\(flow.perStep * ($0.offset + 1)) \(noun) = \(unit.format($0.element.grams))" }
+        lines.append(steps.joined(separator: " · "))
         if let back = flow.backRaw { lines.append("Back to zero ✓ (raw \(Int(back.rounded())))") }
+        if let top = points.last { lines.append(String(format: "Sensitivity: %.2f g per unit", top.grams / top.raw)) }
+        lines.append("Weighs up to \(unit.format(ScaleModel(points: points).limit))")
         return lines
     }
 

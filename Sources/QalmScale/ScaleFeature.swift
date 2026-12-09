@@ -230,7 +230,7 @@ struct ScaleSettingsView: View {
         Form {
             Section("Calibration") {
                 if let record {
-                    LabeledContent("This Mac", value: ScaleCopy.calibrationLine(record))
+                    LabeledContent("This Mac", value: ScaleCopy.calibrationLine(record, unit: unit))
                     LabeledContent("Measured with", value: "\(record.perStep) × \(record.item)")
                     ForEach(Array(record.points.enumerated()), id: \.offset) { _, point in
                         LabeledContent("Raw \(Int(point.raw.rounded()))", value: "\(Int(point.grams.rounded())) g")
@@ -257,6 +257,7 @@ struct ScaleSettingsView: View {
         }
         .formStyle(.grouped)
         .onAppear {
+            store.cleanUp()
             record = store.record
             unit = settings.get(ScaleSettings.unit)
         }
