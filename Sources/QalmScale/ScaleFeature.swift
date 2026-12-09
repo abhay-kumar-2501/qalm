@@ -230,15 +230,17 @@ struct ScaleSettingsView: View {
         Form {
             Section("Calibration") {
                 if let record {
-                    LabeledContent("This Mac", value: "Calibrated with \(record.reference)")
-                    LabeledContent("Correction", value: String(format: "× %.2f", record.gain))
-                    LabeledContent("Made", value: record.date.formatted(date: .abbreviated, time: .shortened))
-                    Button("Reset calibration") {
+                    LabeledContent("This Mac", value: ScaleCopy.calibrationLine(record, unit: unit))
+                    LabeledContent("Measured with", value: "\(record.perStep) × \(record.item)")
+                    ForEach(Array(record.points.enumerated()), id: \.offset) { _, point in
+                        LabeledContent("Raw \(Int(point.raw.rounded()))", value: "\(Int(point.grams.rounded())) g")
+                    }
+                    Button("Reset to default") {
                         store.reset()
                         self.record = store.record
                     }
                 } else {
-                    Text("Not calibrated. Readings use the trackpad's own grams. Open the scale and choose Calibrate… to correct them with a known weight.")
+                    Text("Not calibrated. Readings show the trackpad's own grams, marked ≈ and capped at 300 g. Open the scale and choose Calibrate… to correct them with coins of a known weight.")
                         .foregroundStyle(.secondary)
                 }
                 Button("Open the scale") { openScale() }
@@ -255,6 +257,7 @@ struct ScaleSettingsView: View {
         }
         .formStyle(.grouped)
         .onAppear {
+            store.cleanUp()
             record = store.record
             unit = settings.get(ScaleSettings.unit)
         }

@@ -62,7 +62,27 @@ import SwiftUI
     private let context: AppContext
     private let scheduler: any OneShotScheduling
     private let now: () -> Date
-    private let presence: any MenuBarPresenceReading
+    private let host: Host
+    private var presence: any MenuBarPresenceReading { host.presence }
+
+    /// The system the readout touches: the menu bar's status items, window-server presence,
+    /// notification centers and displays. Live in the app; tests pass fakes.
+    struct Host {
+        var presence: any MenuBarPresenceReading
+        var statusBar: NSStatusBar
+        var screenCenter: NotificationCenter
+        var workspaceCenter: NotificationCenter
+        var screens: @MainActor () -> [ReadoutVisibility.Screen]
+
+        @MainActor static func live() -> Host {
+            Host(presence: LiveMenuBarPresence(), statusBar: .system, screenCenter: .default,
+                 workspaceCenter: NSWorkspace.shared.notificationCenter, screens: {
+                let separate = NSScreen.screensHaveSeparateSpaces
+                return NSScreen.screens.filter { separate || $0.frame.origin == .zero }
+                    .map { ReadoutVisibility.Screen(frame: $0.frame, notch: ScreenGeometry.notch(of: $0)) }
+            })
+        }
+    }
 
     private var started = false
     private var statusItem: NSStatusItem?
@@ -113,11 +133,11 @@ import SwiftUI
     }
 
     init(context: AppContext, scheduler: any OneShotScheduling = RunLoopScheduler(),
-         presence: (any MenuBarPresenceReading)? = nil) {
+         host: Host? = nil) {
         self.context = context
         self.scheduler = scheduler
         self.now = { Date() }
-        self.presence = presence ?? LiveMenuBarPresence()
+        self.host = host ?? .live()
         super.init()
     }
 
@@ -150,7 +170,7 @@ import SwiftUI
 
     private func activate() {
         guard statusItem == nil else { return }
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let item = host.statusBar.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.setAccessibilityLabel("Menu bar readout")
         let menu = NSMenu()
         menu.delegate = self
@@ -186,7 +206,7 @@ import SwiftUI
         if let item = statusItem {
             item.isVisible = true   // leave no remembered "hidden" behind
             item.menu = nil
-            NSStatusBar.system.removeStatusItem(item)
+            host.statusBar.removeStatusItem(item)
         }
         statusItem = nil
         lastDisplay = nil
@@ -233,8 +253,8 @@ import SwiftUI
     }
 
     private func observeSystem() {
-        let screens = NotificationCenter.default
-        let workspace = NSWorkspace.shared.notificationCenter
+        let screens = host.screenCenter
+        let workspace = host.workspaceCenter
         let screenToken = screens.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                               object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.scheduleCheck(settle: 0.5) }
@@ -414,9 +434,7 @@ import SwiftUI
         // every display has a menu bar (the item shows on the active one, maybe an external
         // display); without, only the primary one does. Its own notch and its own hidden-bar
         // signal decide; an item on no menu bar is crowded out.
-        let separate = NSScreen.screensHaveSeparateSpaces
-        let screens = NSScreen.screens.filter { separate || $0.frame.origin == .zero }
-            .map { ReadoutVisibility.Screen(frame: $0.frame, notch: ScreenGeometry.notch(of: $0)) }
+        let screens = host.screens()
         let presence = self.presence
         let state = ReadoutVisibility.state(
             windowExists: window != nil,

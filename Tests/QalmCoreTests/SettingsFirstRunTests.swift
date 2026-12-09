@@ -310,7 +310,7 @@ private final class RequestBox: @unchecked Sendable {
     @Test func resetKeepsMigrationMarkersPrivacyChoicesAndUserContent() {
         let store = SettingsStore(fileURL: makeTempDirectory().appendingPathComponent("settings.json"))
         let kept = ["hotkeys.schemaVersion", "hotkeys.bindings.v1", "clipboard.excludedBundleIDs", "launcher.quicklinks",
-                    "launcher.calcHistory", "launcher.emojiRecents", "scale.calibration.v2", "capture.recentColors",
+                    "launcher.calcHistory", "launcher.emojiRecents", "scale.calibration.v3", "scale.calibration.v2", "capture.recentColors",
                     "time.recentDurations", "time.timers", "app.onboardingCompleted", "shell.v2NoticeShown"]
         for name in kept { store.set(SettingKey<[String]>(name, default: []), ["x"]) }
         let reset = SettingKey<[String]>("windows.switcherStyle", default: [])

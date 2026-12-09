@@ -28,13 +28,57 @@ import Testing
         let grams = try #require(rig.session.reading.grams)
         #expect(abs(grams - 50) <= 3)
         #expect(rig.haptics.count == 1)
-        #expect(rig.announcements.texts == ["\(Int(grams.rounded())) g, stable"])   // VoiceOver, once per lock
-        #expect(rig.session.copyText == "\(Int(grams.rounded())) g")
+        #expect(rig.announcements.texts == ["about \(Int(grams.rounded())) g, stable"])   // VoiceOver, once per lock, "about" until calibrated
+        #expect(rig.session.copyText == "≈ \(Int(grams.rounded())) g")
+        #expect(rig.session.numberText == "≈ \(Int(grams.rounded())) g")
     }
+
+    // MARK: Display
 
     @Test func ouncesFormatTheSameReading() {
         #expect(ScaleUnit.ounces.format(28.35) == "1.0 oz")
         #expect(ScaleUnit.grams.format(49.6) == "50 g")
+        #expect(ScaleUnit.ounces.format(100) == "3.5 oz")
+    }
+
+    @Test func aNegativeValueIsNeverShown() throws {
+        #expect(ScaleUnit.grams.format(-3) == "0 g")
+        #expect(ScaleUnit.ounces.format(-3) == "0.0 oz")
+        // A finger that relaxes 10 below its zero shows 0, never a negative.
+        let rig = SessionRig()
+        rig.session.open()
+        rig.feed(trace(finger: 40, duration: 2))
+        rig.feed(trace(finger: 30, from: 2, duration: 0.4))
+        #expect(rig.session.reading.grams == 0)
+        #expect(rig.session.numberText == "≈ 0 g")
+    }
+
+    @Test func theNumberCarriesTheUnitTheApproximationAndTheLimit() throws {
+        let rig = SessionRig()
+        rig.session.open()
+        #expect(rig.session.numberText == "—")
+        rig.feed(trace(finger: 40, item: 100, itemAt: 2, duration: 5))
+        #expect(rig.session.numberText == "≈ \(Int(try #require(rig.session.reading.grams).rounded())) g")
+        rig.session.unit = .ounces
+        #expect(rig.session.numberText.hasPrefix("≈ ") && rig.session.numberText.hasSuffix(" oz"))
+        // Out of range: no number, the limit in the user's unit.
+        rig.feed(trace(finger: 40, item: 350, itemAt: 0, from: 5, duration: 2))
+        #expect(rig.session.reading.state == .over(limit: 300))
+        #expect(rig.session.numberText == "Over 10.6 oz")
+        #expect(rig.session.copyText == nil)
+        rig.session.unit = .grams
+        #expect(rig.session.numberText == "Over 300 g")
+        // Calibrated: no ≈.
+        let record = CalibrationRecord(points: [CalibrationPoint(raw: 50, grams: 50), CalibrationPoint(raw: 100, grams: 100)],
+                                       item: "US nickel", itemGrams: 5, perStep: 10, date: Date(timeIntervalSince1970: 0))
+        rig.session.close()
+        rig.settings.set(ScaleSettings.calibrations, ["110-Mac16,12": record])
+        rig.session.open()
+        rig.feed(trace(finger: 40, item: 100, itemAt: 2, from: 10, duration: 5))
+        #expect(rig.session.numberText == "100 g")
+        #expect(rig.session.copyText == "100 g")
+        rig.feed(trace(finger: 40, item: 200, itemAt: 0, from: 15, duration: 2))
+        #expect(rig.session.numberText == "Over 150 g")
     }
 
     @Test func liftOffKeepsTheValueDimmedAndANewTouchStartsOver() throws {
@@ -96,15 +140,18 @@ import Testing
         #expect(rig.force.subscriberCount == 1)
     }
 
-    @Test func aSecondFingerShowsNoNumberAndSaysWhy() {
+    @Test func aSecondContactShowsNoNumberAndSaysWhy() {
         let rig = SessionRig()
         rig.session.open()
         rig.feed(trace(finger: 40, duration: 2))
         rig.feed(trace(finger: 90, from: 2, duration: 1).map { Frame(time: $0.time, raw: $0.raw, contacts: 2) })
-        #expect(rig.session.reading.state == .tooManyContacts)
+        #expect(rig.session.reading.state == .hold(paperCup: false))
         #expect(rig.session.reading.grams == nil)
-        #expect(ScaleCopy.status(.tooManyContacts).hasPrefix("Use one finger only."))
+        #expect(ScaleCopy.status(.hold(paperCup: false)) == "Hand off the pad — waiting…")
         #expect(rig.haptics.count == 0)
+        rig.feed(trace(finger: 90, from: 3, duration: 3).map { Frame(time: $0.time, raw: $0.raw, contacts: 2) })
+        #expect(rig.session.reading.state == .hold(paperCup: true))
+        #expect(ScaleCopy.status(rig.session.reading.state).contains("paper cup"))
     }
 
     @Test func aPathWithoutGramsCannotWeigh() {
