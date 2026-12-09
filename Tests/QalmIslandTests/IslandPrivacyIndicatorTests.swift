@@ -277,14 +277,18 @@ import Testing
     /// right) with an indicator or app item at every distance from the notch: the wings stay
     /// symmetric and clear, and what the view draws always fits the wing (the planner falls back
     /// to the compact value, then the glyph alone, then the notch; it never widens a wing).
-    @Test func theLevelsReadoutObeysTheNeverCoverLimitsAtEveryDistance() {
+    @Test func theLevelsReadoutObeysTheNeverCoverLimitsAtEveryDistance() throws {
+        let notchMaxX: CGFloat = 825
+        var wingsAtLargeOffsets = 0
         for offset in stride(from: CGFloat(2), through: 200, by: 6) {
-            for item in [privacyIndicator(x: 825 + offset), appItem(x: 825 + offset)] {
+            for (item, clearance) in [(privacyIndicator(x: notchMaxX + offset), IslandConstants.indicatorClearance),
+                                      (appItem(x: notchMaxX + offset), IslandConstants.occupancyMargin)] {
                 let h = IslandHarness()
                 h.system.windows.append(item)
                 let controller = h.makeController()
                 controller.start()
-                h.hub.publish([MetricReading(id: "audio.output.device", value: .text("Abhay's AirPods Pro")),
+                defer { controller.stop() }
+                h.hub.publish([MetricReading(id: "audio.output.device", value: .text("AirPods Pro")),
                                MetricReading(id: "audio.output.transport", value: .text("Bluetooth"))])
                 h.hub.publish("audio.output.volume", .number(50))
                 h.hub.publish("audio.output.volume", .number(56.25))
@@ -292,16 +296,30 @@ import Testing
                 #expect(controller.content.presentation.primary?.id == "audio.volume", "\(label)")
                 let surface = h.surfaces.live[0]
                 expectClear(h, surface, label)
-                if case .wings(let wings) = surface.display.mode, let content = controller.content.wingContent {
-                    let leading = content.leadingWidth(glyphSize: wings.glyphSize) + 2 * min(wings.padding, IslandConstants.minimumTightPadding)
-                    #expect(leading <= wings.side + 0.5, "\(label): leading piece \(leading) in a \(wings.side) wing")
-                    if wings.layout == .split {
-                        let trailing = content.trailingWidth(compact: wings.compact) + 2 * IslandConstants.wingPadding
-                        #expect(trailing <= wings.side + 0.5, "\(label): value \(trailing) in a \(wings.side) wing")
-                    }
+                // The room each wing has before the item, less its clearance and the ear: under the
+                // live minimum the Island stays the notch, otherwise both wings keep at least it.
+                let room = (offset - clearance - IslandConstants.peekTopRadius).rounded(.down)
+                guard case .wings(let wings) = surface.display.mode else {
+                    #expect(surface.display.mode == .closed, "\(label): expected the notch, got \(surface.display.mode)")
+                    #expect(room < IslandPlanner.liveWingMinimum, "\(label): \(room) pt of room but no wings")
+                    continue
                 }
-                controller.stop()
+                #expect(room >= IslandPlanner.liveWingMinimum, "\(label): wings with only \(room) pt of room")
+                #expect(wings.side >= IslandPlanner.liveWingMinimum, "\(label)")
+                let rect = surface.display.geometry.rect(for: surface.display.mode)
+                let gap = item.bounds.minX - rect.maxX
+                #expect(gap >= clearance, "\(label): \(gap) pt to the item, \(clearance) required")
+                if offset >= 150 { wingsAtLargeOffsets += 1 }
+                let content = try #require(controller.content.wingContent)
+                let leading = content.leadingWidth(glyphSize: wings.glyphSize) + 2 * min(wings.padding, IslandConstants.minimumTightPadding)
+                #expect(leading <= wings.side + 0.5, "\(label): leading piece \(leading) in a \(wings.side) wing")
+                if wings.layout == .split {
+                    let trailing = content.trailingWidth(compact: wings.compact) + 2 * IslandConstants.wingPadding
+                    #expect(trailing <= wings.side + 0.5, "\(label): value \(trailing) in a \(wings.side) wing")
+                }
             }
         }
+        // Offsets 152...200, both item kinds: the width checks above ran on real wings.
+        #expect(wingsAtLargeOffsets >= 2 * 9, "only \(wingsAtLargeOffsets) wing cases at large offsets")
     }
 }
