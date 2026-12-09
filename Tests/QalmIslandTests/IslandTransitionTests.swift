@@ -259,6 +259,9 @@ import Testing
         #expect(controller.content.wingContent?.right == IslandWaveformView.width)
         #expect(h.tapBackend.live != nil)
         #expect(h.ticker.active == 1)
+        #expect(controller.meter?.state == .unavailable(.noSignal))   // ambient until the tap hears signal
+        h.tapBackend.live?.feed(0.5)
+        h.ticker.fire()
         #expect(controller.meter?.state == .live)
         #expect(controller.content.expandedFace?.subtitle == "Live waveform")
 

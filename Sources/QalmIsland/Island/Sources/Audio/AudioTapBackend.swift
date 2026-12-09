@@ -38,6 +38,8 @@ enum AudioSystemEvent: Equatable, Sendable {
     case willSleep, didWake
     case screensDidSleep, screensDidWake
     case screenLocked, screenUnlocked
+    /// The screen saver started or stopped (it may run without locking).
+    case screenSaverStarted, screenSaverStopped
     /// The default output device changed: the aggregate device is rebuilt on the new one.
     case defaultOutputChanged
     /// Core Audio's process list changed: the player may have quit or gained a helper.
