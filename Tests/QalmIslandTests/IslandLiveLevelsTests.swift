@@ -54,17 +54,17 @@ import Testing
 
     @Test func aDeviceSwitchMidChangeShowsTheRouteThenTheNewDevicesLevels() {
         hub.publish("audio.output.volume", .number(56.25))
-        hub.publish([MetricReading(id: "audio.output.device", value: .text("Abhay's AirPods Pro")),
+        hub.publish([MetricReading(id: "audio.output.device", value: .text("Alex's AirPods Pro")),
                      MetricReading(id: "audio.output.transport", value: .text("Bluetooth")),
                      MetricReading(id: "audio.output.volume", value: .number(30))])
-        #expect(log.posts("audio.route").last?.subtitle == "Abhay's AirPods Pro")
+        #expect(log.posts("audio.route").last?.subtitle == "Alex's AirPods Pro")
         #expect(volumes == ["56%"])   // the new device's own level arriving with it is not a change
         hub.publish("audio.output.volume", .number(36.25))
         let post = log.posts("audio.volume").last
         #expect(post?.subtitle == "36%")
         #expect(post?.rows.first?.label == IslandFace.outputRowLabel)
         let face = IslandFace(post!).compactForWings()
-        #expect(face.levelDevice == "Abhay's AirPods Pro")
+        #expect(face.levelDevice == "Alex's AirPods Pro")
         // After the glyph, without the owner: the whole name when it fits a live wing, else its
         // first word ("AirPods Pro" is a few points too wide at 11 pt beside the glyph).
         #expect(["AirPods Pro", "AirPods"].contains(face.wingDevice))
