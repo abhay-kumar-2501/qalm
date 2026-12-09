@@ -58,7 +58,9 @@ struct DurationParserTests {
         func plain(_ text: String) -> String { text.replacingOccurrences(of: "\u{202F}", with: " ") }
         #expect(plain(DurationParser.clockText(hour: 17, minute: 0, calendar: calendar, locale: us)) == "5:00 PM")
         #expect(plain(DurationParser.clockText(hour: 9, minute: 5, calendar: calendar, locale: us)) == "9:05 AM")
-        #expect(DurationParser.clockText(hour: 9, minute: 5, calendar: calendar, locale: fr) == "09:05")
+        // A 24-hour locale: no AM/PM (padding of the hour differs by OS version).
+        let french = DurationParser.clockText(hour: 9, minute: 5, calendar: calendar, locale: fr)
+        #expect(french.contains("9") && french.contains("05") && !french.contains("AM") && !french.contains("PM"))
     }
 
     @Test func awakeCommands() {

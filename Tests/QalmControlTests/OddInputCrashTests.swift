@@ -18,8 +18,10 @@ struct OddDurationTests {
     }
 
     @Test func theLongestHoldIsSevenDays() {
-        #expect(DurationParser.seconds("168h") == 7 * 24 * 3600)
-        #expect(DurationParser.seconds("10080") == 7 * 24 * 3600)
+        let week: TimeInterval = 604_800   // typed: a bare Int literal made the Optional<Double> comparison fail
+        #expect(DurationParser.seconds("168h") == week)
+        #expect(DurationParser.seconds("10080") == week)
+        #expect(DurationParser.maxSeconds == week)
         #expect(DurationParser.seconds("1s") == 1)
     }
 

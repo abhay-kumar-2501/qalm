@@ -45,7 +45,7 @@ struct KeepAwakeModule: View {
 
     /// The range the countdown text counts down. One clock read, and never inverted: a second
     /// `Date()` can land after `until` (the instant the hold ends), and an inverted range traps.
-    static func countdown(until: Date, now: Date = Date()) -> ClosedRange<Date> {
+    nonisolated static func countdown(until: Date, now: Date = Date()) -> ClosedRange<Date> {
         now...max(until, now)
     }
 
