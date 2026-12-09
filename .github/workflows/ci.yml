@@ -15,9 +15,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  # A newer push to the same pull request replaces the older run. Pushes to main are never canceled:
-  # every commit on main must finish its run.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  # A newer push to the same pull request replaces the older run. Every other run (main pushes,
+  # manual runs) gets its own group, so it is never canceled and never replaces a queued run.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -101,7 +101,7 @@ jobs:
           echo "### Clean retry" >> "$GITHUB_STEP_SUMMARY"
           echo "$msg" >> "$GITHUB_STEP_SUMMARY"
           if [ -f "$RUNNER_TEMP/test-first.log" ]; then
-            failed="$(grep -E '^[^[:alnum:]]*Test .* (failed|recorded an issue)|^Test Case .* failed|error: -\[' "$RUNNER_TEMP/test-first.log" | sort -u | head -50 || true)"
+            failed="$(grep -E '^[^[:alnum:]]*Test .* (failed|recorded an issue)|^Test Case .* failed|error: -\[' "$RUNNER_TEMP/test-first.log" | grep -v 'Test run with' | sort -u | head -50 || true)"
             if [ -n "$failed" ]; then
               echo "Tests that failed in the first run (check for flaky tests):" >> "$GITHUB_STEP_SUMMARY"
               printf '```\n%s\n```\n' "$failed" >> "$GITHUB_STEP_SUMMARY"

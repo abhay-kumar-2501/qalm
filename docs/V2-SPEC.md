@@ -1313,7 +1313,7 @@ The Island is **one continuous pure-black shape whose top edge is the top of the
 | State | What the user sees | Shape (this Mac) |
 |---|---|---|
 | **Closed** | Exactly the notch: nothing visible. No glyphs while nothing is happening | the notch rect, radii 6 / 10, no shadow |
-| **Peek (wings)** | Equal wings either side of the notch, centerd on it: the symbol on the left, the exact value on the right (sentence case, SF Pro, monospaced digits). Volume and brightness add a thin level bar under the notch | about 240–290 × 32–38 pt, radii 7 / 12 |
+| **Peek (wings)** | Equal wings either side of the notch, centered on it: the symbol on the left, the exact value on the right (sentence case, SF Pro, monospaced digits). Volume and brightness add a thin level bar under the notch | about 240–290 × 32–38 pt, radii 7 / 12 |
 | **Peek (under the notch)** | When the menu bar has no room for both wings: the same content in a strip under the notch | notch width + ears × 54 pt |
 | **Expanded** | Opened by hover (100 ms intent) or click: the primary activity only (symbol, title, value, one subtitle line, a level bar, one detail line for the battery) and at most three native buttons | about 420 × 130–170 pt, radii 12 / 22, soft shadow |
 
@@ -1325,7 +1325,7 @@ The battery (power activities and the idle expanded view) is a custom glyph: rou
 
 One borderless, non-activating `NSPanel` per display: `canBecomeKey == false`, `canBecomeMain == false`, never activates qalm, level `.statusBar + 1`, `[.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]`, no window shadow.
 
-The panel frame is the visible shape's bounding box (plus room for the shadow under an expanded shape, never beside it in the menu bar band), centerd on the notch with its top on the top of the screen. It grows before a morph and shrinks after the morph settles, so the window is never animated together with SwiftUI. This gives rule C13 as a unit-tested pure function: a point in the menu bar band is taken only inside the Island's visible shape, which is exactly the notch while closed and stays within the free spans of `MenuBarOccupancy` while peeking.
+The panel frame is the visible shape's bounding box (plus room for the shadow under an expanded shape, never beside it in the menu bar band), centered on the notch with its top on the top of the screen. It grows before a morph and shrinks after the morph settles, so the window is never animated together with SwiftUI. This gives rule C13 as a unit-tested pure function: a point in the menu bar band is taken only inside the Island's visible shape, which is exactly the notch while closed and stays within the free spans of `MenuBarOccupancy` while peeking.
 
 Pointer handling, with no global monitor: one tracking area on the shape being shown (not the panel). Hover 100 ms → expand (`island.expandOn`: hover or click). Collapse 70 ms after the pointer leaves the shape (a tiny grace so grazing the edge does not flicker). A click pins it open; a pinned Island closes on a second click, when the frontmost app changes, or after 20 s without the pointer inside. Buttons use `acceptsFirstMouse`.
 
@@ -1341,7 +1341,7 @@ So the Island never covers a menu title or status item it knows about, and where
 ### 6.3 Displays, full screen, lock
 
 - **Which display.** Setting `island.display`: `notch` (default: the built-in display when it has a notch and is active), `main` (the display with the menu bar and key window), or `all`. Rebuilt on `NSApplication.didChangeScreenParametersNotification`.
-- **No notch** (external display, or the lid closed): a floating pill, 28 pt tall, centerd horizontally, 6 pt below the menu bar band. It is one window that accepts the mouse and is an exact rectangle below the band. When idle the pill is hidden (setting `island.pillWhenIdle`, default off) so it does not sit on window title bars; it appears for transients and ongoing activities and expands downward the same way.
+- **No notch** (external display, or the lid closed): a floating pill, 28 pt tall, centered horizontally, 6 pt below the menu bar band. It is one window that accepts the mouse and is an exact rectangle below the band. When idle the pill is hidden (setting `island.pillWhenIdle`, default off) so it does not sit on window title bars; it appears for transients and ongoing activities and expands downward the same way.
 - **Notch size** is always computed from the screen, so other "scaled" resolutions work. On a display mode that hides the notch area (macOS's "scale to fit below built-in camera" for an app, or a mode without `safeAreaInsets`), the Island uses the pill.
 - **Full screen.** The panels' collection behavior is `[.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]`, so they are not shown on a full-screen app's Space. For apps that cover the screen without a full-screen Space (games, some video players), the Island also hides when, on `activeSpaceDidChange` or app activation, the frontmost app owns a layer-0 window whose bounds equal the display's full frame (one `CGWindowListCopyWindowInfo` call per such event). While hidden, an **urgent** activity (timer finished, battery at 5%) is delivered as a user notification instead.
 - **Menu bar auto-hide.** The Island stays at the notch; the wings follow the same occupancy rule (the span reads as free while the bar is hidden).
@@ -1591,7 +1591,7 @@ One flow only: **a fingertip rests on the empty pad, the item is set down beside
 - 3 minutes without contact pauses the stream ("Paused to save power. Click to resume."); a click, Tare or Calibrate… resumes it.
 - The panel redraws at most 30 times a second. Frames are reduced to one reading each, never stored, never leave the process.
 - One one-shot timer covers frame loss (0.3 s), the no-touch hint (10 s) and the idle pause; a pending timer that fires early re-arms itself instead of being rebuilt per frame.
-- The panel (360 × 420 pt, borderless) opens centerd under the pointer, so stray clicks from a resting finger land in it.
+- The panel (360 × 420 pt, borderless) opens centered under the pointer, so stray clicks from a resting finger land in it.
 
 ### 9.5 Calibration (optional, per Mac: piecewise-linear through the origin)
 

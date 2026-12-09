@@ -111,7 +111,7 @@ Concentric circles around a solid drop.
 
 ![lockups and palette](../assets/brand/previews/system.png)
 
-On a 512 grid, centerd at (256, 256):
+On a 512 grid, centered at (256, 256):
 
 | Element | Radius | Stroke | Opacity |
 |---|---|---|---|
@@ -130,7 +130,7 @@ Each ring out is thinner and fainter than the one before, because a ripple loses
 
 Mark, then wordmark, on one line (`lockup.svg`, `lockup-on-dark.svg`; 2968 × 984 units).
 
-- The mark is centerd on the middle of the x-height (the center of the q's bowl), 568 units across (1.11 × the x-height).
+- The mark is centered on the middle of the x-height (the center of the q's bowl), 568 units across (1.11 × the x-height).
 - The gap between mark and wordmark is 224 units, the bowl's centerline radius.
 - In the lockup the q has no drop.
 - Clear space 256 units; minimum width 96 px.
@@ -142,14 +142,14 @@ Mark, then wordmark, on one line (`lockup.svg`, `lockup-on-dark.svg`; 2968 × 98
 
 The pond, seen from directly above, with the ripple in it. No gloss, no bevel, no drop shadow drawn into the art; the system supplies depth.
 
-**Shape.** The masters are 1024 × 1024 with the icon body as an 824 × 824 rounded rectangle centerd on the canvas (100 px margin, the macOS icon grid), corner radius 186. The SVGs use a plain rounded rectangle; when the icon is built with Icon Composer for macOS 26, supply the layers below full-bleed and let the system apply its own continuous-corner mask and glass edge. For the `.icns` fallback (macOS 15), export the masters as drawn.
+**Shape.** The masters are 1024 × 1024 with the icon body as an 824 × 824 rounded rectangle centered on the canvas (100 px margin, the macOS icon grid), corner radius 186. The SVGs use a plain rounded rectangle; when the icon is built with Icon Composer for macOS 26, supply the layers below full-bleed and let the system apply its own continuous-corner mask and glass edge. For the `.icns` fallback (macOS 15), export the masters as drawn.
 
 **Layers**, back to front (each is one Icon Composer layer):
 
 | Layer | Default (light) | Dark | Tinted |
 |---|---|---|---|
 | Water | vertical gradient `#7BB0A4` → `#417469` | `#22312E` → `#0E1615` | gray `#2E2E2E` → `#141414` |
-| Light | radial white, 24% → 0%, centerd high (50%, 22%) | radial pond `#8CC7BA`, 14% → 0% | none |
+| Light | radial white, 24% → 0%, centered high (50%, 22%) | radial pond `#8CC7BA`, 14% → 0% | none |
 | Far ring | r 336, stroke 14, 22% | same | same |
 | Outer ring | r 244, stroke 22, 50% | same | same |
 | Inner ring | r 140, stroke 32, 100% | same | same |

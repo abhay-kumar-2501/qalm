@@ -6,7 +6,8 @@
 set -u
 cd "$(dirname "$0")" || exit 1
 WORK="$(mktemp -d)" || exit 1
-trap 'rm -rf "$WORK"' EXIT INT TERM
+trap 'rm -rf "$WORK"' EXIT
+trap 'exit 130' INT TERM
 FAILED=""
 for p in power thermal_hid ioreport cpu_gpu_mem display notch audio storage network bluetooth trackpad misc; do
   echo "################ $p"

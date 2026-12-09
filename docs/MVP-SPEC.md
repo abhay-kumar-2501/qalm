@@ -590,7 +590,7 @@ Snapping:
 Window switcher:
 
 - Enumerate: `CGWindowListCopyWindowInfo(.optionOnScreenOnly, .excludeDesktopElements)` layer 0 for z-order and process IDs (no window titles are read from this API, so no Screen Recording is needed); for each regular-activation-policy app, `kAXWindowsAttribute` for titles, minimized state and the element to act on. Match the two lists by process ID and frame. Windows the AX list has that are not on screen (other Spaces, minimized) follow, grouped by app.
-- UI: centerd non-activating panel, one row per window with app icon, window title, app name. No thumbnails in the MVP.
+- UI: centered non-activating panel, one row per window with app icon, window title, app name. No thumbnails in the MVP.
 - Interaction: the first press opens with the second row selected. While ⌃⌥ stay held, Tab advances and ⇧Tab goes back (each press arrives through the registered hotkeys). Releasing both modifiers commits; this is detected with a local `flagsChanged` monitor on qalm' own key panel, not a global one. If the modifiers are already up when the panel appears, it stays open until Return, Esc or a click. ↑↓ move; typing filters by title or app name.
 - Commit: un-minimize if needed, `AXRaise` the window, then `NSRunningApplication.activate`.
 

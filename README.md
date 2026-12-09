@@ -98,8 +98,8 @@ Launch at login is off by default. Turn it on in Settings > General; it then app
 |---|---|
 | `qalm.app` | The app (recommended in `/Applications`) |
 | Login Keychain, service `dev.qalm.qalm`, account `anthropic-api-key` | The API key |
-| `~/Library/Application Support/qalm/` | `settings.json` (and `settings.corrupt-*.json` backups if it was ever unreadable), `live-queries.json`, `currency-rates.json`, `snippets.json`, `window-layouts.json`, `automations.json`, `automation-log.json`, `sensors-quarantine.json`, `Clipboard/`, `Scripts/` (your own scripts), `Autopilot/` (task logs and `grants.json`) |
-| Temporary folder, `qalm-clipboard/` | Files dragged out of clipboard history |
+| `~/Library/Application Support/qalm/` | `settings.json` (and `settings.corrupt.json` or `settings.corrupt-*.json` backups if it was ever unreadable), `live-queries.json`, `currency-rates.json`, `snippets.json`, `window-layouts.json` (and `window-layouts.json.corrupt` if it was ever unreadable), `automations.json`, `automation-log.json`, `sensors-quarantine.json`, `Clipboard/`, `Scripts/` (your own scripts), `Autopilot/` (task logs and `grants.json`) |
+| Temporary folder | `qalm-clipboard/` (files dragged out of clipboard history) and short-lived `qalm-shortcut-*.txt` files, deleted after use |
 
 Apart from the files you ask it to change, qalm writes nowhere else: no `UserDefaults`, no caches, nothing in other apps' folders.
 
