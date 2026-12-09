@@ -405,6 +405,27 @@ import Testing
         controller.stop()
     }
 
+    /// The pointer came in while an event's bar showed and the dwell opened it under the bar:
+    /// still unpinned, so a click closes it (back to the wings) instead of pinning it, and hover
+    /// does not reopen it until the pointer leaves.
+    @Test func aClickOnAnEventBarAfterTheDwellClosesIt() {
+        h.settings.set(.islandExpandOn, .hover)
+        let controller = started()
+        h.activities.post(plug)
+        #expect(bezel)
+        surface.events.entered()
+        h.scheduler.advance(by: IslandConstants.hoverDwell)
+        surface.events.clicked()
+        #expect(!bezel && !everExpanded)
+        surface.events.moved()
+        h.scheduler.advance(by: 1)
+        #expect(!bezel)
+        surface.events.exited()
+        h.scheduler.advance(by: 5)
+        #expect(!bezel)                                  // nothing pinned it
+        controller.stop()
+    }
+
     @Test func noAutoExpansionInFullScreen() {
         let controller = started()
         h.system.windows.append(IslandWindowInfo(number: 9, layer: 0, bounds: CGRect(x: 0, y: 0, width: 1470, height: 956),
