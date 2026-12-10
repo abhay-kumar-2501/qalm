@@ -61,6 +61,9 @@ import QalmCore
 
     private let scheduler: any OneShotScheduling
     private var inside = false
+    /// Where the pointer last counted as moving (`moved(to:)`); nil until the first point after an
+    /// entry, a settle or an exit.
+    private var lastMovePoint: CGPoint?
     /// The Island closed while the pointer was still on the shape: no hover dwell until it leaves,
     /// so "Open details on hover" never reopens what the user just closed.
     private var suppressDwellUntilExit = false
@@ -83,13 +86,33 @@ import QalmCore
     /// did not move (a tracking-area update): that is never a hover intent.
     func entered(intent: Bool = true) {
         inside = true
+        lastMovePoint = nil
         collapseToken = nil
         pinToken = nil
         syncHover()
         if intent { startDwell() }
     }
 
-    /// The pointer moved inside the shape: real intent, even when it was already inside. The dwell
+    /// How far (|dx| + |dy|, screen points) the pointer must get from where it last counted as
+    /// moving before it counts again. Measured from an anchor, not per event, so jitter around a
+    /// point never counts while a slow drift or slide still does once it adds up.
+    nonisolated static let minimumMove: CGFloat = 2
+
+    /// The pointer is at `screenPoint` (screen coordinates, so a panel resizing under a still
+    /// pointer is no move). The first point after an entry, a settle or an exit only anchors;
+    /// after that, reaching `minimumMove` from the anchor is a real move (`moved()`) and re-anchors.
+    func moved(to screenPoint: CGPoint) {
+        guard inside else { return }
+        guard let anchor = lastMovePoint else {
+            lastMovePoint = screenPoint
+            return
+        }
+        guard abs(screenPoint.x - anchor.x) + abs(screenPoint.y - anchor.y) >= Self.minimumMove else { return }
+        lastMovePoint = screenPoint
+        moved()
+    }
+
+    /// A real move inside the shape (from `moved(to:)`): intent, even when it was already inside. The dwell
     /// restarts, so the bar opens once the pointer settles, not while it slides across.
     func moved() {
         guard inside else { return }
@@ -111,6 +134,7 @@ import QalmCore
 
     func exited() {
         inside = false
+        lastMovePoint = nil
         suppressDwellUntilExit = false
         dwellToken = nil
         syncHover()
@@ -177,6 +201,7 @@ import QalmCore
     /// Collapses and cancels every one-shot (lock, rebuild, Island off).
     func reset() {
         inside = false
+        lastMovePoint = nil
         suppressDwellUntilExit = false
         dwellToken = nil
         collapseToken = nil

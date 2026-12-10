@@ -34,6 +34,8 @@ import QalmCore
 ///   swap back and forth.
 /// - One-shots: one at a time per stage: the debounce while a player has just started, or the
 ///   pause and then the rest of the grace while the shown one is silent.
+/// - Richer details: the app shown is handed to `env.nowPlaying` (optional adapters add the
+///   track's title, artist and cover for Spotify and Music); every app keeps this generic face.
 @MainActor final class IslandMediaSource: IslandActivitySource {
     nonisolated static let clients: MetricID = "audio.clients"
     nonisolated static let idPrefix = "media.nowPlaying"
@@ -148,6 +150,7 @@ import QalmCore
     }
 
     override func willUninstall() {
+        env.nowPlaying?.follow(nil)
         pendingToken = nil
         graceToken = nil
         pendingSet = []
@@ -269,6 +272,7 @@ import QalmCore
         shownBundleID = nil
         shownAt = nil
         pausedShown = false
+        env.nowPlaying?.follow(nil)
         evaluate()
     }
 
@@ -320,5 +324,6 @@ import QalmCore
                       readout: .text(paused ? Self.pausedText : "Playing"), title: web ? "Web audio" : (identity?.name ?? "App"),
                       subtitle: identity?.role == .player || web ? nil : "Playing audio"))
         IslandAppPresence.set(web ? nil : identity, for: id)
+        env.nowPlaying?.follow(web ? nil : identity?.bundleID ?? key)
     }
 }

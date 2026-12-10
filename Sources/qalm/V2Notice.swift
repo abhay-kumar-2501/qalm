@@ -21,11 +21,13 @@ import SwiftUI
     func show() {
         guard !isOpen else { return }
         env.context.settings.set(.v2NoticeShown, true)
+        let height = V2NoticeView.height(visibleHeight: (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame.height)
         let root = V2NoticeView(model: CheatSheetModel(hotkeys: env.context.hotkeys, showsChanges: true),
                                 keepV1: { [weak self] in self?.keepV1() },
-                                done: { [weak self] in self?.close() })
+                                done: { [weak self] in self?.close() },
+                                height: height)
         present(title: "What changed in qalm v2", content: NSHostingView(rootView: root),
-                size: NSSize(width: V2NoticeView.size.width, height: V2NoticeView.size.height))
+                size: NSSize(width: V2NoticeView.size.width, height: height))
     }
 
     private func keepV1() {
@@ -37,9 +39,17 @@ import SwiftUI
 struct V2NoticeView: View {
     static let size = CGSize(width: 640, height: 600)
 
+    /// The window height: 600 pt, or what a short display has room for, so the buttons at the
+    /// bottom stay on screen (the list above them scrolls).
+    static func height(visibleHeight: CGFloat?) -> CGFloat {
+        guard let visibleHeight else { return size.height }
+        return min(size.height, max(320, visibleHeight - 40))
+    }
+
     let model: CheatSheetModel
     let keepV1: () -> Void
     let done: () -> Void
+    var height: CGFloat = Self.size.height
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -63,7 +73,7 @@ struct V2NoticeView: View {
             }
             Divider()
             HStack(alignment: .center, spacing: 12) {
-                Text("Keep my v1 shortcuts puts every v1 key back. ⌃⌥D then stays First Third, so the Mac Stats dashboard has no shortcut; open it from the menu bar or the command bar.")
+                Text("Keep my v1 shortcuts puts every v1 key back. ⌃⌥D then snaps a window to the left third of the screen, so the Mac Stats dashboard has no shortcut; open it from the menu bar or the command bar.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -75,7 +85,7 @@ struct V2NoticeView: View {
             }
             .padding(14)
         }
-        .frame(width: Self.size.width, height: Self.size.height)
+        .frame(width: Self.size.width, height: height)
         // Esc closes the notice, like Use the new shortcuts (the v1 keys are kept only by the button).
         .background {
             Button("Close", action: done)

@@ -63,11 +63,11 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD</string>
-  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>LSMinimumSystemVersion</key><string>26.0</string>
   <key>LSUIElement</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>qalm sends commands you choose, and steps of Autopilot tasks you start, to Finder, System Events, Notes, Mail, Safari, Music and Spotify.</string>
+  <key>NSAppleEventsUsageDescription</key><string>qalm sends commands you choose, and steps of Autopilot tasks you start, to Finder, System Events, Notes, Mail, Safari, Music and Spotify. It also asks Music or Spotify which song is playing, to show its title and cover in the Island.</string>
   <key>NSCalendarsFullAccessUsageDescription</key><string>qalm reads your calendar only when you switch on the calendar activity or run an Autopilot task that needs it.</string>
   <key>NSRemindersFullAccessUsageDescription</key><string>qalm reads and updates your reminders only when you use a reminders feature or run an Autopilot task that needs them.</string>
   <key>NSContactsUsageDescription</key><string>qalm looks up contact names only when a feature or an Autopilot task you start needs them.</string>
@@ -135,10 +135,18 @@ echo "Checking isolation rules..."
 "$ROOT/scripts/check-isolation.sh"
 
 if [ "$INSTALL" -eq 1 ]; then
-  if pgrep -x qalm >/dev/null 2>&1; then
+  # Match the installed copy by its executable path, so other processes named qalm (a build in
+  # another folder, a test run) are neither waited for nor quit.
+  INSTALLED_BIN="/Applications/qalm.app/Contents/MacOS/qalm"
+  if pgrep -f "$INSTALLED_BIN" >/dev/null 2>&1; then
     echo "Quitting running qalm..."
     osascript -e 'tell application id "dev.qalm.qalm" to quit' >/dev/null 2>&1 || true
-    for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x qalm >/dev/null 2>&1 || break; sleep 0.5; done
+    for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$INSTALLED_BIN" >/dev/null 2>&1 || break; sleep 0.5; done
+    if pgrep -f "$INSTALLED_BIN" >/dev/null 2>&1; then
+      echo "error: qalm is still running, so /Applications/qalm.app was not replaced." >&2
+      echo "error: quit qalm from its menu bar icon, then run this again. The new build is at $APP." >&2
+      exit 1
+    fi
   fi
   echo "Installing to /Applications/qalm.app"
   rm -rf /Applications/qalm.app

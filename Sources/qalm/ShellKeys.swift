@@ -12,8 +12,8 @@ extension FeatureID {
         case .scale: "Trackpad Scale"
         case .capture: "Snippets & Screen Text"
         case .control: "System Commands"
-        case .time: "Timers"
-        case .autopilot: "Background tasks"
+        case .time: "Plan & Time"
+        case .autopilot: "Background Tasks"
         case .automations: "Automations"
         case .sensors: "Sensors"
         }

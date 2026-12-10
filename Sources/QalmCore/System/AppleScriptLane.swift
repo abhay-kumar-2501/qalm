@@ -40,7 +40,7 @@ public enum AppleScriptLane {
     /// `execute` runs the wrapped script on the lane; tests pass their own so that the cancel and
     /// lane logic is checked without a real Apple Event (which needs a GUI session and can trap on a loaded runner).
     static func run(_ source: String, timeout: Int = defaultTimeout, execute: @escaping @Sendable (String) -> Outcome) async -> Outcome {
-        let once = Once()
+        let once = Once<Outcome>()
         let script = wrapped(source, timeout: timeout)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Outcome, Never>) in
@@ -56,6 +56,36 @@ public enum AppleScriptLane {
         }
     }
 
+    /// Runs `body` on the lane, for a caller that needs more of a script's result than its string
+    /// value (a list, raw data, its error). `body` compiles and runs its own `NSAppleScript` and
+    /// returns only Sendable values: descriptors never leave the lane. Every `NSAppleScript` in the
+    /// process runs here (`run`, the Island's music adapters, Autopilot's Apple events).
+    ///
+    /// `cancellable` (the default): a task cancelled before `body` starts never runs it, and one
+    /// cancelled while it runs gets nil at once (`body` finishes or times out on the lane, as in
+    /// `run`). Not cancellable: `body` always runs and its result is always returned.
+    public static func perform<Value: Sendable>(cancellable: Bool = true,
+                                                _ body: @escaping @Sendable () -> Value) async -> Value? {
+        guard cancellable else {
+            return await withCheckedContinuation { (continuation: CheckedContinuation<Value?, Never>) in
+                queue.async { continuation.resume(returning: body()) }
+            }
+        }
+        let once = Once<Value?>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Value?, Never>) in
+                once.set(continuation)
+                if Task.isCancelled { once.resume(nil); return }
+                queue.async {
+                    if once.isDone { return }   // cancelled before it started: do not run it
+                    once.resume(body())
+                }
+            }
+        } onCancel: {
+            once.resume(nil)
+        }
+    }
+
     /// Whether code on the lane runs on the main thread (tests check that it does not).
     public static func runsOnMainThread() async -> Bool {
         await withCheckedContinuation { continuation in
@@ -64,28 +94,30 @@ public enum AppleScriptLane {
     }
 
     /// Resumes the continuation exactly once, from whichever side gets there first.
-    private final class Once: @unchecked Sendable {
+    private final class Once<Result: Sendable>: @unchecked Sendable {
         private let lock = NSLock()
-        private var continuation: CheckedContinuation<Outcome, Never>?
+        private var continuation: CheckedContinuation<Result, Never>?
         private var done = false
-        private var early: Outcome?
+        private var early: Result?
+        private var hasEarly = false
 
         var isDone: Bool { lock.withLock { done } }
 
-        func set(_ continuation: CheckedContinuation<Outcome, Never>) {
-            let resumeNow: Outcome? = lock.withLock {
-                if let early { done = true; return early }
+        func set(_ continuation: CheckedContinuation<Result, Never>) {
+            let resumeNow: Result? = lock.withLock {
+                if hasEarly, let early { done = true; return early }
                 self.continuation = continuation
                 return nil
             }
             if let resumeNow { continuation.resume(returning: resumeNow) }
         }
 
-        func resume(_ outcome: Outcome) {
-            let target: CheckedContinuation<Outcome, Never>? = lock.withLock {
+        func resume(_ outcome: Result) {
+            let target: CheckedContinuation<Result, Never>? = lock.withLock {
                 if done { return nil }
                 guard let continuation else {
-                    if early == nil { early = outcome }   // cancelled before the continuation existed
+                    // Cancelled before the continuation existed: kept for `set`.
+                    if !hasEarly { early = outcome; hasEarly = true }
                     return nil
                 }
                 done = true

@@ -19,6 +19,20 @@ import Testing
         #expect(OnboardingText.welcomeIntro.contains("all switchable"))
     }
 
+    @Test func theStepCounterCountsOnlyTheShownSteps() {
+        let all = OnboardingStep.allCases
+        // Accessibility not granted: every step is shown.
+        #expect(OnboardingStep.screenRecording.position(accessibilityGranted: false) == (3, all.count))
+        // Granted: the page after Welcome is "Step 2", not "Step 3", out of one fewer.
+        let next = OnboardingStep.welcome.moved(by: 1, accessibilityGranted: true)
+        #expect(next == .screenRecording)
+        #expect(OnboardingStep.welcome.position(accessibilityGranted: true) == (1, all.count - 1))
+        #expect(next.position(accessibilityGranted: true) == (2, all.count - 1))
+        #expect(OnboardingStep.launchAtLogin.position(accessibilityGranted: true) == (all.count - 1, all.count - 1))
+        // Opened on the Accessibility step itself: it is shown, so it is counted.
+        #expect(OnboardingStep.accessibility.position(accessibilityGranted: true) == (2, all.count))
+    }
+
     @Test func shortcutsComeFromTheRegistryNotFromText() {
         let registry = StubHotkeys()
         registry.states["telemetry.dashboard"] = .active(KeyCombo(keyCode: KeyCode.d, modifiers: [.command, .shift]))

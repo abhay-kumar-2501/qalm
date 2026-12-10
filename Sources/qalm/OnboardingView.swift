@@ -15,6 +15,7 @@ struct OnboardingView: View {
 
     private var step: Int { nav.step.rawValue }
     private let lastStep = OnboardingStep.allCases.count - 1
+    private var position: (number: Int, total: Int) { nav.step.position(accessibilityGranted: permissions.accessibility) }
 
     private func go(_ offset: Int) {
         nav.step = nav.step.moved(by: offset, accessibilityGranted: permissions.accessibility)
@@ -46,7 +47,7 @@ struct OnboardingView: View {
             }
             Divider()
             HStack {
-                Text("Step \(step + 1) of \(lastStep + 1)").font(.caption).foregroundStyle(.secondary)
+                Text("Step \(position.number) of \(position.total)").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if step > 0 { Button("Back") { go(-1) } }
                 if step < lastStep {
@@ -93,7 +94,7 @@ struct OnboardingView: View {
     private var accessibility: some View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Accessibility", symbol: "accessibility")
-            Text("So the Island can use the space beside the notch without covering menus. Window snapping, the window switcher, pasting from clipboard history and Claude, and reading selected text all need Accessibility access. Without it those actions do nothing; everything else still works.")
+            Text("Window snapping, the window switcher, pasting from clipboard history and Claude, and reading selected text all need Accessibility access. The Island also uses it to stay clear of the menus beside the notch. Without it those actions do nothing; everything else still works.")
             PermissionRow(title: "Accessibility",
                           detail: "Turn qalm on in System Settings > Privacy & Security > Accessibility. This page updates by itself.",
                           granted: permissions.accessibility,
@@ -159,7 +160,7 @@ struct OnboardingView: View {
                               detail: "Timers, now playing, Claude and other activities around the notch. It never takes a click meant for the menu bar.",
                               key: .featureEnabled(.island), settings: settings,
                               onChange: { on in if on { postIslandDemo() } })
-                Button("Show a Demo Activity", action: postIslandDemo)
+                Button("Show a demo", action: postIslandDemo)
                     .controlSize(.small)
             }
             SettingToggle(title: "Menu bar readout",
