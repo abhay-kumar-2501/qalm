@@ -3,6 +3,22 @@ import QalmCore
 import ServiceManagement
 import SwiftUI
 
+/// One setting's current value, kept up to date while the view shows it: a change made anywhere
+/// else (the menu bar, the command bar, "Reset All Settings") shows at once.
+@MainActor @Observable final class ObservedSetting<Value: Codable & Sendable & Equatable> {
+    private(set) var value: Value
+    @ObservationIgnored private var token: ObservationToken?
+
+    init(_ key: SettingKey<Value>, settings: any SettingsStoring) {
+        value = settings.get(key)
+        token = settings.observe(key) { [weak self] in self?.update($0) }
+    }
+
+    func update(_ newValue: Value) {
+        if value != newValue { value = newValue }
+    }
+}
+
 /// A toggle bound to a Bool setting.
 struct SettingToggle: View {
     let title: String
@@ -10,7 +26,7 @@ struct SettingToggle: View {
     let key: SettingKey<Bool>
     let settings: any SettingsStoring
     var onChange: ((Bool) -> Void)?
-    @State private var value: Bool
+    @State private var setting: ObservedSetting<Bool>
 
     init(title: String, detail: String? = nil, key: SettingKey<Bool>, settings: any SettingsStoring,
          onChange: ((Bool) -> Void)? = nil) {
@@ -19,13 +35,13 @@ struct SettingToggle: View {
         self.key = key
         self.settings = settings
         self.onChange = onChange
-        _value = State(initialValue: settings.get(key))
+        _setting = State(initialValue: ObservedSetting(key, settings: settings))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Toggle(title, isOn: Binding(get: { value }, set: { newValue in
-                value = newValue
+            Toggle(title, isOn: Binding(get: { setting.value }, set: { newValue in
+                setting.update(newValue)
                 settings.set(key, newValue)
                 onChange?(newValue)
             }))
@@ -201,8 +217,10 @@ struct ShortcutRow: View {
                 Text(row.descriptor.title)
                 Spacer()
                 HotkeyRecorder(combo: row.state.combo,
+                               title: row.descriptor.title,
                                onCapture: { model.attempt(row.id, $0) },
-                               onClear: { model.clear(row.id) })
+                               onClear: { model.clear(row.id) },
+                               onRecordingChange: { model.recordingChanged($0) })
                     .frame(width: 160, height: 24)
                 Button {
                     editingPassthrough = true
@@ -229,7 +247,8 @@ struct ShortcutRow: View {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.orange)
                 }
                 .font(.caption)
-            } else if let note = Self.note(for: row.state, titleOf: model.title(of:)) {
+            } else if let note = Self.note(for: row.state, titleOf: model.title(of:),
+                                           releasedIn: Self.releasingApp(passthrough)) {
                 Label {
                     Text(note.text).foregroundStyle(.secondary)
                 } icon: {
@@ -244,13 +263,28 @@ struct ShortcutRow: View {
         }
     }
 
+    /// The app in front, when it is one this shortcut is given to (`hotkeys.passthrough`).
+    static func releasingApp(_ passthrough: [String],
+                             frontmost: String? = NSWorkspace.shared.frontmostApplication?.bundleIdentifier) -> String? {
+        guard let frontmost, passthrough.contains(frontmost) else { return nil }
+        return frontmost
+    }
+
+    /// `releasedIn`: the bundle ID of the app in front when this shortcut is paused because the
+    /// user gave it to that app; nil when it is paused for an app on the exclusion list.
     static func note(for state: HotkeyState,
-                     titleOf: (HotkeyID) -> String? = { _ in nil }) -> (text: String, symbol: String, isProblem: Bool)? {
+                     titleOf: (HotkeyID) -> String? = { _ in nil },
+                     releasedIn: String? = nil) -> (text: String, symbol: String, isProblem: Bool)? {
         switch state {
         case .active: nil
         case .unbound: ("No shortcut set.", "minus.circle", false)
         case .featureDisabled: ("Feature is switched off.", "pause.circle", false)
-        case .suspended: ("Paused while an excluded app is in front.", "pause.circle", false)
+        case .suspended:
+            if let releasedIn {
+                ("Paused while \(AppNames.name(for: releasedIn)) is in front. That app keeps this shortcut.", "pause.circle", false)
+            } else {
+                ("Paused while an excluded app is in front.", "pause.circle", false)
+            }
         case .conflict(_, let conflict): (conflict.explanation(titleOf: titleOf) + ". The shortcut is not registered.", "exclamationmark.triangle.fill", true)
         }
     }

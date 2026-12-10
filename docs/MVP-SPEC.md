@@ -318,7 +318,7 @@ public enum FuzzyMatcher {
 
 Scoring convention so providers interleave sensibly: exact calculator or conversion result 1.0; app name match `0.6 + 0.4 × fuzzy`; system action and live query `0.5 + 0.4 × fuzzy`; file `0.3 + 0.4 × fuzzy`; fallback items any score with `isFallback = true`. The host sorts by score descending, shows at most 9 rows, and breaks ties by provider registration order.
 
-`CommandBarPanel` is an `NSPanel` with `.nonactivatingPanel`, `canBecomeKey = true`, level `.floating`, collection behaviour `[.canJoinAllSpaces, .fullScreenAuxiliary, .transient]`. It never activates qalm, so the user's app stays frontmost. It closes on Esc, on losing key status, or when the hotkey is pressed again. Keys: ↑↓ move, Return runs, ⌘Return runs the first secondary action, ⌘1 to ⌘9 run by row.
+`CommandBarPanel` is an `NSPanel` with `.nonactivatingPanel`, `canBecomeKey = true`, level `.floating`, collection behavior `[.canJoinAllSpaces, .fullScreenAuxiliary, .transient]`. It never activates qalm, so the user's app stays frontmost. It closes on Esc, on losing key status, or when the hotkey is pressed again. Keys: ↑↓ move, Return runs, ⌘Return runs the first secondary action, ⌘1 to ⌘9 run by row.
 
 ### 3.6 Shared helpers
 
@@ -402,7 +402,7 @@ Scheme: qalm panels use ⌃⌥⌘; window placement uses ⌃⌥. Neither prefix 
 | `windows.topLeft` / `topRight` / `bottomLeft` / `bottomRight` | Quarters | ⌃⌥U / I / J / K | 32 / 34 / 38 / 40 |
 | `windows.firstThird` / `centerThird` / `lastThird` | Thirds | ⌃⌥D / F / G | 2 / 3 / 5 |
 | `windows.maximize` | Fill the visible frame (not full screen) | ⌃⌥Return | 36 |
-| `windows.center` | Centre without resizing | ⌃⌥C | 8 |
+| `windows.center` | Center without resizing | ⌃⌥C | 8 |
 | `windows.nextDisplay` / `previousDisplay` | Move to next or previous display | ⌃⌥⌘→ / ⌃⌥⌘← | 124 / 123 |
 
 The window keys match the long-standing defaults of the Rectangle window manager, which gives field evidence that they are low-conflict, and means qalm will report a clash rather than fight if Rectangle or Magnet is running.
@@ -421,19 +421,19 @@ System column: checked against `CopySymbolicHotKeys` on the target Mac (macOS 26
 | ⌃⌘Space | Emoji and symbols (enabled) | - | Never used |
 | ⌃⌥⌘Space | None | None found | Used: command bar |
 | ⌃⌥⌘C / A / V | None. (The only ⌃⌥⌘ system shortcuts are the accessibility ones on 8 , . and keypad *, all disabled here; ⌃⌥⌘ with the power button is shut down) | None found in Safari, Chrome, Terminal, VS Code, Office. Xcode binds a few ⌃⌥⌘ letters (F, G, U, P among them), not these three | Used |
-| ⌃⌥V | None | Excel: second binding for Paste Special | Rejected in favour of ⌃⌥⌘V |
+| ⌃⌥V | None | Excel: second binding for Paste Special | Rejected in favor of ⌃⌥⌘V |
 | ⌘Tab, ⌘⇧Tab, ⌘` | App switcher, window cycling (enabled) | - | Never used. Registration is refused by the system anyway (measured: `-9878`) |
 | ⌃Tab, ⌃⇧Tab | None | Next and previous tab in browsers, Terminal, VS Code, Finder | Never used |
 | ⌃⌥Tab, ⌃⌥⇧Tab | None | None found | Used: window switcher |
 | ⌃← → ↑ ↓ | Spaces, Mission Control, App Exposé (enabled) | - | Never used |
-| Globe+⌃ ← → ↑ ↓ F C R, Globe+⌃⇧ arrows, Globe+⌃⌥⇧ arrows | macOS window tiling: halves, fill, centre, restore, arrange (enabled) | - | Never used. Carbon hotkeys cannot include Globe, so qalm cannot shadow these |
+| Globe+⌃ ← → ↑ ↓ F C R, Globe+⌃⇧ arrows, Globe+⌃⌥⇧ arrows | macOS window tiling: halves, fill, center, restore, arrange (enabled) | - | Never used. Carbon hotkeys cannot include Globe, so qalm cannot shadow these |
 | ⌃⌥ ← → ↑ ↓ | None | None found | Used: halves |
 | ⌃⌥ U I J K D F G C | None | Emacs, and terminals with "Use Option as Meta" turned on, read these as Control-Meta commands. Off by default in Terminal and iTerm | Used. Users affected add the app to the hotkey exclusion list or rebind |
 | ⌃⌥Return | None (⌃Return alone is the system context-menu key) | None found | Used: maximize |
 | ⌃⌥⌘← / → | None | None found | Used: move display |
 | ⌘⇧3 / 4 / 5 / 6, with ⌃ | Screenshots (enabled) | - | Never used |
 | ⌃⌘Q, ⌃⌘F, ⌃⌘D, ⌥⌘D, ⌥⌘Esc, ⌘⇧/, F11 and other system keys | Lock, full screen, look up, Dock, force quit, help, desktop | - | Never used |
-| Globe alone, Globe+letter | Input, emoji, dictation, Dock, Control Centre, Notification Centre | - | Cannot be registered; never emulated |
+| Globe alone, Globe+letter | Input, emoji, dictation, Dock, Control Center, Notification Center | - | Cannot be registered; never emulated |
 
 Limit of the check: macOS offers no public way to list another app's global hotkeys, so a clash with a third-party tool is caught only if the system refuses the registration. Because Raycast is installed here, the integration step must confirm none of its bindings match qalm'.
 
@@ -454,7 +454,7 @@ On a conflict the hotkey is left unregistered, its state becomes `.conflict`, th
 
 Providers, each a `CommandProvider`:
 
-| Provider | Behaviour |
+| Provider | Behavior |
 |---|---|
 | Apps | One long-lived `NSMetadataQuery` for `kMDItemContentType == "com.apple.application-bundle"` over `/Applications`, `/System/Applications`, `~/Applications`, `/System/Library/CoreServices/Applications`. Event-driven updates, in-memory index of name, path and bundle ID. Action: `NSWorkspace.openApplication`. Secondary: Reveal in Finder |
 | Files | Starts at 2 characters, debounced 120 ms. `FileSearching.search` with `kMDItemDisplayName == "*<q>*"cd` in the home folder, limit 30, re-ranked with `FuzzyMatcher`. Action: open. Secondary: Reveal in Finder, Copy Path |
@@ -498,7 +498,7 @@ Acceptance:
 
 Surfaces:
 
-| Surface | Behaviour |
+| Surface | Behavior |
 |---|---|
 | Chat panel (⌃⌥⌘C) | Floating, resizable, non-activating panel. Streaming text, stop button, new-chat button, model picker (Opus / Haiku), "Include screenshot" toggle per message. Conversations are kept in memory only in the MVP |
 | Selection actions (⌃⌥⌘A) | Small popover at the mouse location: Explain, Rewrite, Summarize, Fix Grammar, Ask… . Result streams in the popover with Copy and Replace buttons. Uses `claude-haiku-5-5` unless the selection exceeds 4,000 characters or the action is Ask…, then the default model |
@@ -539,7 +539,7 @@ API contract (`AnthropicClient`, an `actor`):
 | History | Store each assistant turn's `content` array exactly as received, including thinking and fallback blocks, and send it back unmodified. The message list is append-only |
 | Tool round | When `stop_reason` is `tool_use`: parse each tool input with `JSONSerialization`, run the tools, and send all `tool_result` blocks in one user message |
 | Stop reasons | `end_turn` done; `tool_use` run tools; `max_tokens` show "response cut off" with a Continue button; `pause_turn` resend to continue; `refusal` show a neutral notice and do not run any tools from that turn |
-| Errors | 401 prompts for the key; 429 and 529 retry up to 2 times honouring `retry-after`; other 4xx show the API error message; network loss shows a retry button |
+| Errors | 401 prompts for the key; 429 and 529 retry up to 2 times honoring `retry-after`; other 4xx show the API error message; network loss shows a retry button |
 
 ```swift
 // Internal to QalmClaude; listed so tests and the UI agree.
@@ -580,7 +580,7 @@ Acceptance:
 
 Snapping:
 
-- Target: the focused window of the frontmost app (`kAXFocusedWindowAttribute`). Geometry: `NSScreen.visibleFrame` of the screen containing the window's centre, converted to AX coordinates (top-left origin on the primary display).
+- Target: the focused window of the frontmost app (`kAXFocusedWindowAttribute`). Geometry: `NSScreen.visibleFrame` of the screen containing the window's center, converted to AX coordinates (top-left origin on the primary display).
 - Apply: set `kAXPositionAttribute`, then `kAXSizeAttribute`, then position again (some apps clamp size before moving). Read back the frame; if the app enforced a minimum size, keep the window anchored to the snapped edge. No animation.
 - No gaps or margins in the MVP. No reaction to drags, no window observers.
 - Repeating a half key cycles width: 1/2, 2/3, 1/3 on that side.
@@ -590,7 +590,7 @@ Snapping:
 Window switcher:
 
 - Enumerate: `CGWindowListCopyWindowInfo(.optionOnScreenOnly, .excludeDesktopElements)` layer 0 for z-order and process IDs (no window titles are read from this API, so no Screen Recording is needed); for each regular-activation-policy app, `kAXWindowsAttribute` for titles, minimized state and the element to act on. Match the two lists by process ID and frame. Windows the AX list has that are not on screen (other Spaces, minimized) follow, grouped by app.
-- UI: centred non-activating panel, one row per window with app icon, window title, app name. No thumbnails in the MVP.
+- UI: centered non-activating panel, one row per window with app icon, window title, app name. No thumbnails in the MVP.
 - Interaction: the first press opens with the second row selected. While ⌃⌥ stay held, Tab advances and ⇧Tab goes back (each press arrives through the registered hotkeys). Releasing both modifiers commits; this is detected with a local `flagsChanged` monitor on qalm' own key panel, not a global one. If the modifiers are already up when the panel appears, it stays open until Return, Esc or a click. ↑↓ move; typing filters by title or app name.
 - Commit: un-minimize if needed, `AXRaise` the window, then `NSRunningApplication.activate`.
 
@@ -702,7 +702,7 @@ Shortcuts and input:
 - [ ] ⌘Space opens Spotlight; ⌥⌘Space opens Finder search; Spotlight's clipboard history works.
 - [ ] ⌘Tab, ⌘⇧Tab and ⌘` behave as before.
 - [ ] ⌃← and ⌃→ switch Spaces; ⌃↑ opens Mission Control; ⌃↓ shows app windows.
-- [ ] Globe+⌃ with ←, →, ↑, ↓, F, C and R tile, fill, centre and restore; dragging a window to a screen edge tiles; the green-button tiling menu works.
+- [ ] Globe+⌃ with ←, →, ↑, ↓, F, C and R tile, fill, center and restore; dragging a window to a screen edge tiles; the green-button tiling menu works.
 - [ ] ⌘⇧3, ⌘⇧4 and ⌘⇧5 take screenshots.
 - [ ] ⌃⌘Space opens the emoji picker; Globe opens its configured action; with a second input source added, ⌃Space and ⌃⌥Space switch sources.
 - [ ] ⌥Space types a non-breaking space in TextEdit; ⌘⇧V pastes and matches style in Safari and Notes; ⌥Tab behaves as before in Numbers.
@@ -712,7 +712,7 @@ Shortcuts and input:
 - [ ] Every qalm default shortcut does nothing surprising in Safari, Chrome, Terminal, VS Code, Word and Excel when qalm is not running (so no app function was being shadowed), and the app function list from section 4.2 is re-verified in those apps.
 - [ ] None of Raycast's configured hotkeys equals an qalm default; if one does, qalm reports it or the default is changed.
 
-Behaviour:
+Behavior:
 
 - [ ] `changeCount` of the general pasteboard does not change over 10 minutes of idle with qalm running.
 - [ ] `defaults read` for `-g`, `com.apple.dock`, `com.apple.symbolichotkeys` and `com.apple.WindowManager` is byte-identical before first launch and after a full feature tour that does not include Toggle Dark Mode.
@@ -769,7 +769,7 @@ Changes the lead made to section 3 while implementing `QalmCore`. Every frozen s
 
 ### 12.2 Additions (no frozen signature changed)
 
-- Public memberwise initialisers for `AppContext`, `CommandQuery`, `CommandContext`, `ConfirmationRequest` (`detail` defaults to nil) and `FileHit`. Without them other modules cannot build these types.
+- Public memberwise initializers for `AppContext`, `CommandQuery`, `CommandContext`, `ConfirmationRequest` (`detail` defaults to nil) and `FileHit`. Without them other modules cannot build these types.
 - `AppContext.live(settingsDirectory:)` builds the production context. The shell calls it once.
 - `ObservationToken.init(_ onCancel: @escaping @Sendable () -> Void)` and `isCancelled`. `onCancel` runs once, on whatever thread cancels or releases the token.
 - Setting keys: `SettingKey.featureEnabled(_:)` (`feature.<id>.enabled`, default true), `.hotkeyBindings` (`hotkeys.bindings`) and `.hotkeyExcludedBundleIDs` (`hotkeys.excludedBundleIDs`).

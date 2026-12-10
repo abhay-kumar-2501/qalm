@@ -62,10 +62,12 @@ import ServiceManagement
     private(set) var rows: [Row] = []
     var rejections: [HotkeyID: String] = [:]
     @ObservationIgnored private let hotkeys: any HotkeyRegistering
+    @ObservationIgnored private let center: HotkeyCenter?
     @ObservationIgnored private var token: ObservationToken?
 
     init(hotkeys: any HotkeyRegistering, center: HotkeyCenter?) {
         self.hotkeys = hotkeys
+        self.center = center
         center?.revalidateAll()
         reload()
         token = hotkeys.observeStates { [weak self] _, _ in self?.reload() }
@@ -107,14 +109,31 @@ import ServiceManagement
         rejections[id] = nil
         reload()
     }
+
+    /// A recorder started or stopped listening: qalm's hotkeys are released meanwhile, so the
+    /// recorder can capture a combo qalm already uses instead of the action firing.
+    func recordingChanged(_ recording: Bool) {
+        if recording { center?.suspendAll() } else { center?.resumeAll() }
+    }
 }
 
 /// Launch at login through `SMAppService.mainApp`.
 @MainActor @Observable final class LoginItemModel {
     private(set) var status: SMAppService.Status
     var error: String?
+    @ObservationIgnored private var activeToken: ObservationToken?
 
-    init() { status = SMAppService.mainApp.status }
+    init() {
+        status = SMAppService.mainApp.status
+        // An approval given in System Settings shows up when the user comes back; no polling.
+        activeToken = NotificationObserving.onMain(NSApplication.didBecomeActiveNotification) { [weak self] in
+            self?.refresh()
+        }
+    }
+
+    /// Shown when macOS refuses the change. The cause from macOS goes to the log, not the user.
+    static let changeFailedMessage = "Couldn't change this. Try again in System Settings > General > Login Items."
+    private static let log = Logger(subsystem: "dev.qalm.qalm", category: "login-item")
 
     var isOn: Bool { status == .enabled || status == .requiresApproval }
 
@@ -131,7 +150,8 @@ import ServiceManagement
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
             error = nil
         } catch {
-            self.error = "Could not change the login item: \(error.localizedDescription)"
+            Self.log.error("Login item change failed: \(error.localizedDescription, privacy: .public)")
+            self.error = Self.changeFailedMessage
         }
         refresh()
     }

@@ -6,7 +6,7 @@ import Testing
 /// Runs every real probe once on this Mac: discover, sample, check each value against its
 /// descriptor. Skipped on CI (headless runner, other hardware). Set `QALM_PROBE_DUMP=1` to print
 /// every reading, which is how the leaves were checked against SENSORS.md.
-@Suite(.enabled(if: ProcessInfo.processInfo.environment["CI"] == nil))
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["CI"] == nil, "runs every real probe on this Mac, outside CI"))
 struct LiveProbeSmokeTests {
     static let dump = ProcessInfo.processInfo.environment["QALM_PROBE_DUMP"] != nil
 

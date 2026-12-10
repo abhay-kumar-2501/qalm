@@ -4,7 +4,22 @@ import SwiftUI
 import Testing
 @testable import QalmCore
 
+private final class NonKeyPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+}
+
 @MainActor @Suite struct FloatingPanelChromeTests {
+    @Test func aBackgroundPanelThatCannotBeKeyDoesNotKeepFocusInQalm() {
+        _ = NSApplication.shared
+        let closing = FloatingPanel(size: NSSize(width: 200, height: 100))
+        let background = NonKeyPanel(contentRect: NSRect(x: 0, y: 0, width: 100, height: 40),
+                                     styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        closing.orderFrontRegardless()
+        background.orderFrontRegardless()
+        #expect(!SystemPanelFocusHost.takesFocus(among: [closing, background], excluding: closing))
+        [closing, background].forEach { $0.close() }
+    }
+
     @Test func setContentWrapsTheHostingViewInGlassAndFollowsTheSystemAppearance() {
         let panel = FloatingPanel(size: NSSize(width: 200, height: 100))
         panel.appearance = NSAppearance(named: .darkAqua)
