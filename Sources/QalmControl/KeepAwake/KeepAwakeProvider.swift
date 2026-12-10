@@ -24,7 +24,10 @@ enum KeepAwakeDurations {
 
     /// `1 h 5 min left`, `12 min left`, `under a minute left`.
     static func remainingText(until: Date, now: Date) -> String {
-        let minutes = Int((until.timeIntervalSince(now) / 60).rounded(.up))
+        let left = until.timeIntervalSince(now)
+        guard left.isFinite else { return "ending now" }
+        // Clamped so a far-future end can't overflow the Int.
+        let minutes = Int((min(left, DurationParser.maxSeconds * 60) / 60).rounded(.up))
         if minutes <= 1 { return until > now ? "under a minute left" : "ending now" }
         let h = minutes / 60, m = minutes % 60
         if h == 0 { return "\(m) min left" }
@@ -91,11 +94,19 @@ enum KeepAwakeDurations {
         guard isEnabled(), !trimmed.isEmpty, !trimmed.hasPrefix("?") else { return [] }
         let (word, rest) = splitCommand(trimmed)
         if word == "awake" {
-            guard let command = AwakeCommand.parse(arguments: rest) else { return [] }
+            guard let command = AwakeCommand.parse(arguments: rest) else {
+                return AwakeCommand.isTooLong(arguments: rest) ? [tooLongHint()] : []
+            }
             return [item(for: command, explicit: !rest.isEmpty, score: ControlRanking.argumentScore)]
         }
         guard let score = ControlRanking.bestScore(query: trimmed, candidates: Self.keywords) else { return [] }
         return [item(for: .hold(.indefinite, display: displayByDefault()), explicit: false, score: score)]
+    }
+
+    private func tooLongHint() -> CommandItem {
+        CommandItem(id: "\(id):tooLong", title: "Keep awake goes up to 7 days",
+                    subtitle: "Try a shorter time, like awake 8h", icon: .symbol("moon.zzz"),
+                    score: ControlRanking.argumentScore, action: { _ in .keepOpen })
     }
 
     private func item(for command: AwakeCommand, explicit: Bool, score: Double) -> CommandItem {

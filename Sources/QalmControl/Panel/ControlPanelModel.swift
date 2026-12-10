@@ -244,7 +244,16 @@ import SwiftUI
     /// "Until 17:00", or "Until 17:00 tomorrow" when the end is not today.
     func endText(_ until: Date) -> String {
         let time = until.formatted(date: .omitted, time: .shortened)
-        return Calendar.current.isDate(until, inSameDayAs: services.now()) ? "Until \(time)" : "Until \(time) tomorrow"
+        return "Until \(time)" + Self.dayWord(until, now: services.now())
+    }
+
+    /// "" for today, " tomorrow" for the next day, else " Fri" or " Dec 14" (a week or more away).
+    static func dayWord(_ date: Date, now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        if calendar.isDate(date, inSameDayAs: now) { return "" }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 1
+        if days <= 1 { return " tomorrow" }
+        let base = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+        return " " + date.formatted(days < 7 ? base.weekday(.abbreviated) : base.month(.abbreviated).day())
     }
 
     /// ←/→ on the "Until…" time: 15 minutes per press; ← stops at the first step after now

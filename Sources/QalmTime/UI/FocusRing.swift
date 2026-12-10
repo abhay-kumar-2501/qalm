@@ -89,10 +89,11 @@ struct FocusRing: View {
 
     @ViewBuilder private func centre(state: PomodoroState?, config: PomodoroConfig) -> some View {
         if let state {
+            let now = model.now()
             VStack(spacing: 4) {
                 Text(state.phase.title)
                     .font(.headline)
-                Text(timerInterval: model.now()...max(model.now(), state.end), countsDown: true)
+                Text(timerInterval: now...max(now, state.end), countsDown: true)
                     .font(.system(size: 44, weight: .light))
                     .monospacedDigit()
                     .lineLimit(1)
