@@ -250,7 +250,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         #endif
         if lastReadoutHost == true { onReadoutHostChange?(false) }
         lastReadoutHost = nil
-        meter?.stop()
+        meter?.stop(immediately: true)
         meter?.setIslandVisible(false)
         meter = nil
         content.meter = nil
@@ -709,9 +709,10 @@ public struct IslandDiagnostics: Sendable, Equatable {
         }
     }
 
-    /// The music face shows (as the primary, beside the notch or open) for an app with its own
-    /// process: the meter runs for it; anything else stops it. Visible: some display draws the
-    /// Island open or in wings now. Called on every render and on suspend.
+    /// Music plays (the primary, a badge or a tray row) for an app with its own process: the
+    /// meter keeps its tap for it, and its waveform ticks only while the music face is the primary
+    /// on a visible Island. No music: the meter stops after its grace period. Visible: some display
+    /// draws the Island open or in wings now. Called on every render and on suspend.
     private func syncMeter() {
         let visible = !isSuspended && displayOrder.contains { id in
             isVisible(id) && displays[id].map { !$0.model.mode.isClosed } == true
@@ -722,14 +723,19 @@ public struct IslandDiagnostics: Sendable, Equatable {
         // The system's Now Playing stream ends while locked or asleep, and starts again on wake.
         content.nowPlaying?.setSuspended(isSuspended)
         guard let meter else { return }
-        if let primary = content.presentation.primary, primary.activity.kind == .nowPlaying, visible,
-           let bundleID = IslandMediaSource.bundleID(fromActivityID: primary.id) {
+        // The meter follows the music that plays, shown or not: a transient face on top, a
+        // full-screen Space, a hidden Island, lock or sleep only pause the waveform, so a key
+        // press or an unlock never rebuilds the tap.
+        let presentation = content.presentation
+        let music = ([presentation.primary].compactMap { $0 } + presentation.badges + presentation.trayRows)
+            .first { $0.activity.kind == .nowPlaying }
+        let bundleID = music.flatMap { IslandMediaSource.bundleID(fromActivityID: $0.id) }
+        if let bundleID {
             meter.start(for: AudioPlayerTarget(bundleID: bundleID))
-            meter.setIslandVisible(true)
         } else {
-            meter.setIslandVisible(visible)
             meter.stop()
         }
+        meter.setIslandVisible(visible && bundleID != nil && music?.id == presentation.primary?.id)
     }
 
     /// The mode of one display's shape: expanded while open; wings (or, for a live activity only,
