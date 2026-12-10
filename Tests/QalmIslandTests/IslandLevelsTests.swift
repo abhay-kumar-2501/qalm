@@ -121,10 +121,13 @@ import Testing
         seedBuiltInSpeakers()
         sources.update(enabled: [.audio], needsFocusState: false)
         hub.publish("audio.output.volume", .number(50))
-        #expect(scheduler.pending > 0)
+        #expect(scheduler.pending == 2)                                    // the readout's lifetime + the fade
+        let posts = log.posts("audio.volume").count
         sources.stop()
-        #expect(scheduler.pending == 0)
+        #expect(scheduler.pending == 1)                                    // the fade is gone; only the lifetime remains
         scheduler.advance(by: 5)
+        #expect(log.posts("audio.volume").count == posts)                  // no fade re-post
+        #expect(scheduler.pending == 0)
         #expect(hub.activeSubscriptions.isEmpty)
     }
 
