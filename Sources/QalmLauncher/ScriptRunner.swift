@@ -151,8 +151,9 @@ private final class ScriptJob: @unchecked Sendable {
         guard pid > 0 else { return }
         let family = [pid] + Self.descendants(of: pid)
         family.forEach { kill($0, SIGTERM) }
-        DispatchQueue.global().asyncAfter(deadline: .now() + request.killGrace) { [weak self] in
-            guard let self else { return }
+        // Holds the job until the grace ends: when the script dies of SIGTERM the run finishes and
+        // drops the job at once, and a child that ignores SIGTERM must still get its SIGKILL.
+        DispatchQueue.global().asyncAfter(deadline: .now() + request.killGrace) { [self] in
             self.lock.lock()
             let scriptRunning = !self.exited
             self.lock.unlock()
