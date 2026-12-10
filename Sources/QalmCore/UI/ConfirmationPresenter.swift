@@ -73,11 +73,12 @@ public struct ConfirmationRequest: Sendable {
         let alertWindow = alert.window
         let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let code = event.keyCode, window = event.window
-            return MainActor.assumeIsolated {
-                guard let response = Self.escapeResponse(keyCode: code, eventWindow: window, alertWindow: alertWindow) else { return event }
+            let handled = MainActor.assumeIsolated {
+                guard let response = Self.escapeResponse(keyCode: code, eventWindow: window, alertWindow: alertWindow) else { return false }
                 NSApp.stopModal(withCode: response)
-                return nil
+                return true
             }
+            return handled ? nil : event
         }
         defer { if let monitor { NSEvent.removeMonitor(monitor) } }
         let response = alert.runModal()
