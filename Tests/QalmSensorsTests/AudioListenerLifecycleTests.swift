@@ -11,42 +11,71 @@ final class FakeAudioListeners: AudioListenerInstalling, @unchecked Sendable {
     struct Entry {
         let object: AudioObjectID
         let selector: AudioObjectPropertySelector
+        let key: AudioListenerKey
         let handler: @Sendable () -> Void
     }
 
     let queue: DispatchQueue
     /// Touched on `queue` only (the probe calls in from there; the test goes through `queue.sync`).
     private var entries: [Entry] = []
-    private var removals = 0
+    private var added = 0
+    private var removed = 0
 
     init(queue: DispatchQueue) { self.queue = queue }
 
     func add(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
-             scope: AudioObjectPropertyScope, handler: @escaping @Sendable () -> Void) {
-        entries.append(Entry(object: object, selector: selector, handler: handler))
+             scope: AudioObjectPropertyScope, key: AudioListenerKey, handler: @escaping @Sendable () -> Void) {
+        added += 1
+        entries.append(Entry(object: object, selector: selector, key: key, handler: handler))
+    }
+
+    func remove(_ key: AudioListenerKey) {
+        removed += entries.filter { $0.key == key }.count
+        entries.removeAll { $0.key == key }
     }
 
     func removeAll() {
-        removals += 1
+        removed += entries.count
         entries.removeAll()
     }
 
     var count: Int { queue.sync { entries.count } }
+    /// Listeners added and removed so far (one per object and property).
+    var adds: Int { queue.sync { added } }
+    var removals: Int { queue.sync { removed } }
+    var keys: Set<AudioListenerKey> { queue.sync { Set(entries.map(\.key)) } }
 
     /// Fires every listener on `selector` on the probe's queue, as CoreAudio does.
     func fire(_ selector: AudioObjectPropertySelector) {
         let handlers = queue.sync { entries.filter { $0.selector == selector }.map(\.handler) }
         for handler in handlers { queue.sync { handler() } }
     }
+
+    /// Fires them from whatever thread calls this, without waiting for the probe's queue to be
+    /// free: CoreAudio delivers on the probe's queue, so the handler is queued there.
+    func fireAsync(_ selector: AudioObjectPropertySelector) {
+        let handlers = queue.sync { entries.filter { $0.selector == selector }.map(\.handler) }
+        for handler in handlers { queue.async { handler() } }
+    }
 }
 
 /// A fake CoreAudio for `AudioProbe.Backend`: no device is read, no listener is installed, and
-/// the coalescing delay runs only when the test says so.
+/// the coalescing delay runs only when the test says so (or, with `realDelay`, on the probe's
+/// queue as in the app). `readCost` makes every full and activity read take that long, like a
+/// busy coreaudiod.
 final class FakeAudio: @unchecked Sendable {
     private let state = Mutex(State())
+    private let realDelay: Bool
+    private let readCost: TimeInterval
+
+    init(realDelay: Bool = false, readCost: TimeInterval = 0) {
+        self.realDelay = realDelay
+        self.readCost = readCost
+    }
     struct State {
         var topology = AudioProbe.Topology(output: 10, input: 20, inputDevices: [20], processes: [100])
         var samples = 0
+        var activityReads = 0
         var levelReads = 0
         var made: [FakeAudioListeners] = []
         var scheduled: [(DispatchQueue, @Sendable () -> Void)] = []
@@ -57,8 +86,11 @@ final class FakeAudio: @unchecked Sendable {
         set { state.withLock { $0.topology = newValue } }
     }
     var samples: Int { state.withLock { $0.samples } }
+    var activityReads: Int { state.withLock { $0.activityReads } }
     var levelReads: Int { state.withLock { $0.levelReads } }
     var scheduledCount: Int { state.withLock { $0.scheduled.count } }
+    /// True once the probe made both listener sets (it started listening).
+    var isListening: Bool { state.withLock { $0.made.count >= 2 } }
     /// The first listener set made is the system one, the second the per-device one.
     var system: FakeAudioListeners { state.withLock { $0.made[0] } }
     var devices: FakeAudioListeners { state.withLock { $0.made[1] } }
@@ -66,8 +98,14 @@ final class FakeAudio: @unchecked Sendable {
     var backend: AudioProbe.Backend {
         AudioProbe.Backend(
             sample: { [self] in
+                if readCost > 0 { Thread.sleep(forTimeInterval: readCost) }
                 state.withLock { $0.samples += 1 }
                 return [.text("audio.output.device", "Speakers")]
+            },
+            activity: { [self] in
+                if readCost > 0 { Thread.sleep(forTimeInterval: readCost) }
+                state.withLock { $0.activityReads += 1 }
+                return [.text("audio.clients", "Music (output)")]
             },
             levels: { [self] in
                 state.withLock { $0.levelReads += 1 }
@@ -79,7 +117,13 @@ final class FakeAudio: @unchecked Sendable {
                 state.withLock { $0.made.append(listeners) }
                 return listeners
             },
-            after: { [self] queue, _, work in state.withLock { $0.scheduled.append((queue, work)) } })
+            after: { [self] queue, delay, work in
+                if realDelay {
+                    queue.asyncAfter(deadline: .now() + delay, execute: work)
+                } else {
+                    state.withLock { $0.scheduled.append((queue, work)) }
+                }
+            })
     }
 
     /// Runs the coalesced reads that are due, on the probe's queue.
@@ -147,12 +191,13 @@ final class Emits: Sendable {
         audio.devices.fire(kAudioDevicePropertyDeviceIsRunningSomewhere)
         audio.devices.fire(kAudioProcessPropertyIsRunningInput)
         audio.runScheduled()
-        #expect(audio.samples == 1)
+        #expect(audio.activityReads == 1)                         // who is running: no full sample
+        #expect(audio.samples == 0)
         #expect(probe.registrationCount == 1)
         // The device list changed but every watched object is the same: no re-registration.
         audio.system.fire(kAudioHardwarePropertyDevices)
         audio.runScheduled()
-        #expect(audio.samples == 2)
+        #expect(audio.samples == 1)
         #expect(probe.registrationCount == 1)
         // A new default output device: re-registered on it.
         audio.topology.output = 11
@@ -188,6 +233,68 @@ final class Emits: Sendable {
         #expect(audio.scheduledCount == 0)
         #expect(audio.samples == 0)
         #expect(probe.registrationCount == 1)
+        probe.stopEvents()
+    }
+
+    /// Finding 4: an app starting a sound adds the two listeners of its process object and
+    /// nothing else; nothing is removed, and only the activity is read.
+    @Test func aNewProcessAddsOnlyItsTwoListeners() {
+        let audio = FakeAudio()
+        let probe = AudioProbe(backend: audio.backend)
+        probe.startEvents { _ in }
+        let adds = audio.devices.adds
+        #expect(adds == 2 * AudioProbe.deviceSelectors.count + 1 + 2)   // two default devices, one mic, one process
+        audio.topology.processes = [100, 101]
+        audio.system.fire(kAudioHardwarePropertyProcessObjectList)
+        audio.runScheduled()
+        #expect(audio.devices.adds == adds + 2)
+        #expect(audio.devices.removals == 0)
+        #expect(audio.devices.keys.contains(.process(101)))
+        #expect(audio.activityReads == 1)
+        #expect(audio.samples == 0)
+        probe.stopEvents()
+    }
+
+    @Test func aProcessThatQuitLosesOnlyItsListeners() {
+        let audio = FakeAudio()
+        audio.topology.processes = [100, 101]
+        let probe = AudioProbe(backend: audio.backend)
+        probe.startEvents { _ in }
+        let adds = audio.devices.adds
+        audio.topology.processes = [100]
+        audio.system.fire(kAudioHardwarePropertyProcessObjectList)
+        audio.runScheduled()
+        #expect(audio.devices.removals == 2)
+        #expect(audio.devices.adds == adds)
+        #expect(!audio.devices.keys.contains(.process(101)))
+        #expect(audio.devices.keys.contains(.process(100)))
+        probe.stopEvents()
+    }
+
+    /// A new default output moves only that device's listeners; the input, the mic and the
+    /// processes keep theirs.
+    @Test func aNewDefaultOutputMovesOnlyItsListeners() {
+        let audio = FakeAudio()
+        let probe = AudioProbe(backend: audio.backend)
+        probe.startEvents { _ in }
+        let adds = audio.devices.adds
+        audio.topology.output = 11
+        audio.system.fire(kAudioHardwarePropertyDefaultOutputDevice)
+        audio.runScheduled()
+        #expect(audio.devices.removals == AudioProbe.deviceSelectors.count)
+        #expect(audio.devices.adds == adds + AudioProbe.deviceSelectors.count)
+        #expect(audio.devices.keys == [.device(11), .device(20), .running(20), .process(100)])
+        #expect(audio.samples == 1)                                // a device changed: the full read
+        probe.stopEvents()
+    }
+
+    /// A headset that is both the default output and input is watched once, not twice.
+    @Test func oneDeviceForOutputAndInputIsWatchedOnce() {
+        let audio = FakeAudio()
+        audio.topology = AudioProbe.Topology(output: 30, input: 30, inputDevices: [30], processes: [])
+        let probe = AudioProbe(backend: audio.backend)
+        probe.startEvents { _ in }
+        #expect(audio.devices.count == AudioProbe.deviceSelectors.count + 1)
         probe.stopEvents()
     }
 

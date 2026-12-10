@@ -119,7 +119,7 @@ import Testing
         }
         _ = pass()   // warm up
         // CPU time of this thread (not wall time, so other load on the Mac doesn't count), and the
-        // median of 9 runs so one slow run doesn't fail the test. A 2x slowdown still does.
+        // fastest of 9 runs (thread CPU time) so one slow run doesn't fail the test. A 2x slowdown still does.
         func threadCPUMilliseconds() -> Double {
             var ts = timespec()
             clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts)

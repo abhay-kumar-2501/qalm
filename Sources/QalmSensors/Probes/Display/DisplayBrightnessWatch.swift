@@ -133,6 +133,21 @@ struct BrightnessWatchState: Sendable, Equatable {
     enum Event: Sendable, Equatable {
         case screensSlept, screensWoke, systemSlept, systemWoke, locked, unlocked
         case sessionResigned, sessionActivated, screenSaverStarted, screenSaverStopped
+
+        /// The user is back (or the Mac is): the moment to re-check every gate.
+        var isResume: Bool {
+            switch self {
+            case .screensWoke, .systemWoke, .unlocked, .sessionActivated, .screenSaverStopped: true
+            default: false
+            }
+        }
+    }
+
+    /// The gates the system can report right now.
+    struct Gates: Sendable, Equatable {
+        var screensAsleep: Bool
+        var locked: Bool
+        var sessionInactive: Bool
     }
 
     static let idleInterval: TimeInterval = 1.0
@@ -170,9 +185,12 @@ struct BrightnessWatchState: Sendable, Equatable {
         return state
     }
 
-    /// Applies an event; returns true when the active state changed.
+    /// Applies an event; returns true when the active state changed. On a resume event, `truth`
+    /// (the gates as the system reports them) opens every gate the system says is open, so one
+    /// missed or out-of-order "unlocked", "woke" or "session back" notification cannot keep the
+    /// watch off until the next lock. Truth never closes a gate: only an event does.
     @discardableResult
-    mutating func apply(_ event: Event) -> Bool {
+    mutating func apply(_ event: Event, truth: Gates? = nil) -> Bool {
         let before = isActive
         switch event {
         case .screensSlept: screensAsleep = true
@@ -185,6 +203,15 @@ struct BrightnessWatchState: Sendable, Equatable {
         case .sessionActivated: sessionInactive = false
         case .screenSaverStarted: screenSaver = true
         case .screenSaverStopped: screenSaver = false
+        }
+        if event.isResume, let truth {
+            if !truth.screensAsleep { screensAsleep = false }
+            if !truth.locked { locked = false }
+            if !truth.sessionInactive { sessionInactive = false }
+            // None of these arrives while the system sleeps, and an unlock or a session coming
+            // back ends the screen saver.
+            if event != .screenSaverStopped { systemAsleep = false }
+            if event == .unlocked || event == .sessionActivated { screenSaver = false }
         }
         if isActive, !before {   // resume: next sample is a baseline, then settle
             detector = BrightnessChangeDetector()
@@ -292,6 +319,8 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
     private lazy var observerToken = UnsafeRawPointer(Unmanaged.passUnretained(self).toOpaque())
     /// When the last tick ran (a burst of notifications reads at most once per `burstInterval`).
     private var lastTickAt: TimeInterval = -.infinity
+    /// When to look the framebuffer up again after it had no luminance (under `lock`).
+    private var rescan = FramebufferRescan()
     private var loaded = false
 
     var hasEvents: Bool { true }
@@ -321,15 +350,25 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
                                                as: UnregisterChanges.self)
     }
 
+    /// The panel's luminance. When the framebuffer has none (some panels, clamshell), the
+    /// IORegistry is searched again only as `FramebufferRescan` allows, not on every tick. Under
+    /// `lock`.
     private func nits() -> Double? {
-        if framebuffer == 0 { framebuffer = PanelFramebuffer.entry() }
-        var value = IORegistry.number(framebuffer, "IOMFBBrightnessLevel")
-        if value == nil, framebuffer != 0 {
-            IOObjectRelease(framebuffer)
-            framebuffer = PanelFramebuffer.entry()
-            value = IORegistry.number(framebuffer, "IOMFBBrightnessLevel")
+        let key = "IOMFBBrightnessLevel"
+        if framebuffer != 0, let value = IORegistry.number(framebuffer, key) {
+            rescan.found()
+            return DisplayFormat.fixed1616(value)
         }
-        return value.map(DisplayFormat.fixed1616)
+        let now = ProcessInfo.processInfo.systemUptime
+        guard rescan.allows(at: now) else { return nil }
+        if framebuffer != 0 { IOObjectRelease(framebuffer) }
+        framebuffer = PanelFramebuffer.entry()
+        guard let value = IORegistry.number(framebuffer, key) else {
+            rescan.missed(at: now)
+            return nil
+        }
+        rescan.found()
+        return DisplayFormat.fixed1616(value)
     }
 
     private func slider() -> Double? {
@@ -346,8 +385,9 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
     /// The current state as an event vector (measured nits, else the slider estimate).
     private func current() -> [Double]? {
         let slider = slider()
-        guard let nits = nits() ?? slider.map(DisplayFormat.estimatedNits) else { return nil }
-        return BrightnessEvent.vector(nits: nits, slider: slider, estimated: self.nits() == nil)
+        let measured = nits()
+        guard let nits = measured ?? slider.map(DisplayFormat.estimatedNits) else { return nil }
+        return BrightnessEvent.vector(nits: nits, slider: slider, estimated: measured == nil)
     }
 
     func discover() -> [MetricDescriptor] {
@@ -422,11 +462,11 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
     }
 
     /// The screens, lock and session as the system reports them right now.
-    private static func currentGates() -> (screensAsleep: Bool, locked: Bool, sessionInactive: Bool) {
+    private static func currentGates() -> BrightnessWatchState.Gates {
         let session = CGSessionCopyCurrentDictionary() as? [String: Any] ?? [:]
         let locked = session["CGSSessionScreenIsLocked"] as? Bool ?? false
         let onConsole = session["kCGSSessionOnConsoleKey"] as? Bool ?? true
-        return (CGDisplayIsAsleep(CGMainDisplayID()) != 0, locked, !onConsole)
+        return .init(screensAsleep: CGDisplayIsAsleep(CGMainDisplayID()) != 0, locked: locked, sessionInactive: !onConsole)
     }
 
     /// The system said the brightness changed: read now, then at the burst cadence. On `queue`.
@@ -473,7 +513,7 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
     /// On `queue`.
     private func handle(_ event: BrightnessWatchState.Event) {
         guard emitter != nil else { return }
-        state.apply(event)
+        state.apply(event, truth: event.isResume ? Self.currentGates() : nil)
         updateTimer()
     }
 
@@ -511,6 +551,28 @@ final class DisplayBrightnessWatchProbe: SensorProbe, @unchecked Sendable {
         lock.unlock()
         updateTimer()
         if let out { emit([out]) }
+    }
+}
+
+/// When the brightness watch searches the IORegistry for the panel's framebuffer again after a
+/// read found no luminance: first after `first` seconds, then twice as long each miss, up to
+/// `maximum`; at once again after a hit. Pure, so it is unit-tested.
+struct FramebufferRescan: Sendable, Equatable {
+    static let first: TimeInterval = 2
+    static let maximum: TimeInterval = 60
+    private var delay: TimeInterval = 0
+    private var notBefore: TimeInterval = -.infinity
+
+    func allows(at time: TimeInterval) -> Bool { time >= notBefore }
+
+    mutating func missed(at time: TimeInterval) {
+        delay = delay == 0 ? Self.first : min(delay * 2, Self.maximum)
+        notBefore = time + delay
+    }
+
+    mutating func found() {
+        delay = 0
+        notBefore = -.infinity
     }
 }
 

@@ -6,10 +6,12 @@ import QalmCore
 /// Default devices, formats, level, "in use" and which apps use audio, from public CoreAudio
 /// property reads (spec 4.5 "Audio", class P). Event-driven with `AudioObjectAddPropertyListenerBlock`
 /// on a private serial queue; no timers. Listeners follow the default device: a change of the
-/// default device, the device list or the process list re-registers the per-device listeners, and
-/// only when the set of objects to watch really changed. Changes other than the level arrive in
-/// bursts (an app starting audio fires 3 to 5 listeners), so they are collected for `coalesce`
-/// seconds into one read; level, decibel and mute changes are read at once.
+/// default device, the device list or the process list diffs the objects to watch and adds or
+/// removes the listeners of only the objects that came or went (an app starting a sound adds
+/// two listeners, not all of them again). Changes other than the level arrive in bursts (an app
+/// starting audio fires 3 to 5 listeners), so they are collected for `coalesce` seconds into one
+/// read: a full sample only when a device or its format changed, otherwise just "microphone in
+/// use" and "apps using audio". Level, decibel and mute changes are read at once.
 /// Strictly read-only: `AudioObjectSetPropertyData` is never called, no microphone permission needed.
 final class AudioProbe: SensorProbe, @unchecked Sendable {
     static let id = "audio.coreaudio"
@@ -32,6 +34,9 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
     struct Backend: Sendable {
         /// The full read (`sample()`).
         var sample: @Sendable () -> [MetricReading]
+        /// "Microphone in use" and "apps using audio" only: what an app starting or stopping
+        /// a sound changes.
+        var activity: @Sendable () -> [MetricReading]
         /// The level, decibels and mute of the current default devices.
         var levels: @Sendable () -> [MetricReading]
         /// The objects the per-device listeners watch.
@@ -42,6 +47,7 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
 
         static let live = Backend(
             sample: { AudioProbe.liveSample() },
+            activity: { AudioProbe.liveActivity() },
             levels: { AudioProbe.liveLevels() },
             topology: { AudioProbe.liveTopology() },
             makeListeners: { CoreAudioListeners(queue: $0) },
@@ -49,7 +55,7 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
     }
 
     /// The default devices, the input-capable devices and the process objects: what the
-    /// per-device listeners are installed on. Re-registration happens only when this changes.
+    /// per-device listeners are installed on. Listeners change only where this changed.
     struct Topology: Equatable, Sendable {
         var output: AudioObjectID?
         var input: AudioObjectID?
@@ -67,9 +73,13 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
     private lazy var dynamicListeners = backend.makeListeners(queue)
     private var emit: (@Sendable ([MetricReading]) -> Void)?
     private var registered: Topology?
+    /// The listener groups installed on `dynamicListeners`.
+    private var installed: Set<AudioListenerKey> = []
     private var registrations = 0
     private var flushPending = false
     private var flushReregisters = false
+    /// The burst needs the full sample (a device or its format changed), not just the activity.
+    private var flushFull = false
     /// Bumped by start and stop, so a read scheduled before a stop never runs after it.
     private var epoch = 0
 
@@ -77,7 +87,7 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
         self.backend = backend
     }
 
-    /// How many times the per-device listeners were installed (tests). Not from `queue`.
+    /// How many times the per-device listeners changed (tests). Not from `queue`.
     var registrationCount: Int { queue.sync { registrations } }
 
     func discover() -> [MetricDescriptor] {
@@ -132,15 +142,29 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
             out += Self.readOutput(device, at: now)
         }
         out += inputReadings(CoreAudioRead.defaultDevice(output: false), at: now)
+        return out + activityReadings(devices.map { ($0.id, $0.uid, $0.hidden) }, at: now)
+    }
+
+    /// The live `Backend.activity`: whether a microphone runs and which apps use audio.
+    static func liveActivity() -> [MetricReading] {
+        let devices = CoreAudioRead.allDevices().map { device in
+            (id: device, uid: CoreAudioRead.string(device, kAudioDevicePropertyDeviceUID), hidden: isHidden(device))
+        }
+        return activityReadings(devices.filter { !OwnAudioDevices.isExcluded(uid: $0.uid, hidden: $0.hidden) },
+                                at: Date())
+    }
+
+    /// `audio.input.inUse` and `audio.clients`, from the devices qalm does not exclude.
+    private static func activityReadings(_ devices: [(id: AudioObjectID, uid: String?, hidden: Bool)],
+                                         at now: Date) -> [MetricReading] {
         let micRunning = devices.contains { device in
             Self.countsAsMicrophone(uid: device.uid, hidden: device.hidden,
                                     hasInput: CoreAudioRead.hasStreams(device.id, scope: kAudioObjectPropertyScopeInput),
                                     running: (CoreAudioRead.value(device.id, kAudioDevicePropertyDeviceIsRunningSomewhere,
                                                                   as: UInt32(0)) ?? 0) != 0)
         }
-        out.append(.flag("audio.input.inUse", micRunning, at: now))
-        out.append(.text("audio.clients", AudioFormat.clientsText(Self.processEntries()), at: now))
-        return out
+        return [.flag("audio.input.inUse", micRunning, at: now),
+                .text("audio.clients", AudioFormat.clientsText(Self.processEntries()), at: now)]
     }
 
     /// `audio.input.device` when the Mac has no input device (no built-in mic, nothing plugged in).
@@ -272,10 +296,12 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
         queue.sync {
             self.emit = emit
             epoch += 1
-            let structure: @Sendable () -> Void = { [weak self] in self?.changed(reregister: true) }
+            let devices: @Sendable () -> Void = { [weak self] in self?.changed(reregister: true, full: true) }
+            let processes: @Sendable () -> Void = { [weak self] in self?.changed(reregister: true, full: false) }
             for selector in [kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDefaultInputDevice,
                              kAudioHardwarePropertyDevices, kAudioHardwarePropertyProcessObjectList] {
-                systemListeners.add(CoreAudioRead.system, selector, scope: kAudioObjectPropertyScopeWildcard, handler: structure)
+                systemListeners.add(CoreAudioRead.system, selector, scope: kAudioObjectPropertyScopeWildcard, key: .system,
+                                    handler: selector == kAudioHardwarePropertyProcessObjectList ? processes : devices)
             }
             registerDynamic(backend.topology())
         }
@@ -284,9 +310,10 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
     /// Which path a listener on a default device takes. A volume key changes only the level, its
     /// decibels and mute (each per channel and on the virtual main element, so one press fires
     /// several listeners): those take the cheap path, three reads, no re-registration and no
-    /// delay, so every press of a held key arrives at once and in order. Anything else (format,
-    /// running state) takes the full sample, collected over `coalesce`; a change of a default
-    /// device's streams also re-checks the watched devices (it may have gained an input).
+    /// delay, so every press of a held key arrives at once and in order. A format change takes
+    /// the full sample, collected over `coalesce`; a change of a default device's streams also
+    /// re-checks the watched devices (it may have gained an input). Running state (a device or an
+    /// app starting or stopping a sound) reads only the activity.
     enum ListenerPath: Equatable, Sendable { case level, full }
 
     static let levelSelectors: Set<AudioObjectPropertySelector> = [
@@ -310,27 +337,31 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
         queue.sync {
             systemListeners.removeAll()
             dynamicListeners.removeAll()
+            installed = []
             registered = nil
             emit = nil
             flushPending = false
             flushReregisters = false
+            flushFull = false
             epoch += 1
         }
     }
 
     /// Runs on `queue`: something other than a level changed (`reregister` when it was the default
-    /// devices, the device list or the process list). The whole burst is read once, `coalesce`
-    /// seconds after its first change, with at most one re-registration.
-    private func changed(reregister: Bool) {
+    /// devices, the device list or the process list; `full` when a device or its format changed,
+    /// not only who is running). The whole burst is read once, `coalesce` seconds after its first
+    /// change, with at most one listener diff.
+    private func changed(reregister: Bool, full: Bool) {
         guard emit != nil else { return }
         flushReregisters = flushReregisters || reregister
+        flushFull = flushFull || full
         guard !flushPending else { return }
         flushPending = true
         let epoch = self.epoch
         backend.after(queue, Self.coalesce) { [weak self] in self?.flush(epoch) }
     }
 
-    /// Runs on `queue`: re-register if the watched objects changed, then publish.
+    /// Runs on `queue`: follow the watched objects if they changed, then publish.
     private func flush(_ epoch: Int) {
         guard epoch == self.epoch, flushPending, let emit else { return }
         flushPending = false
@@ -339,7 +370,10 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
             let topology = backend.topology()
             if topology != registered { registerDynamic(topology) }
         }
-        emit(backend.sample())
+        let full = flushFull
+        flushFull = false
+        let out = full ? backend.sample() : backend.activity()
+        if !out.isEmpty { emit(out) }
     }
 
     /// Runs on `queue`: a level, decibel or mute change of a default device. Reads only those of
@@ -369,38 +403,63 @@ final class AudioProbe: SensorProbe, @unchecked Sendable {
                  processes: CoreAudioRead.objectIDs(CoreAudioRead.system, kAudioHardwarePropertyProcessObjectList))
     }
 
-    /// Runs on `queue`: listeners on the default output and input devices, every input-capable
-    /// device ("microphone in use") and every process object (running input/output).
+    /// The listener groups `topology` needs: the default output and input devices, every
+    /// input-capable device ("microphone in use") and every process object (running input/output).
+    static func listenerKeys(_ topology: Topology) -> Set<AudioListenerKey> {
+        var keys: Set<AudioListenerKey> = []
+        for device in [topology.output, topology.input].compactMap({ $0 }) { keys.insert(.device(device)) }
+        for device in topology.inputDevices { keys.insert(.running(device)) }
+        for process in topology.processes { keys.insert(.process(process)) }
+        return keys
+    }
+
+    /// Runs on `queue`: removes the listeners of objects that went and adds them for objects
+    /// that came. Everything else keeps its listeners.
     private func registerDynamic(_ topology: Topology) {
-        let changed: @Sendable () -> Void = { [weak self] in self?.changed(reregister: false) }
-        let structure: @Sendable () -> Void = { [weak self] in self?.changed(reregister: true) }
+        registered = topology
+        let wanted = Self.listenerKeys(topology)
+        let gone = installed.subtracting(wanted)
+        let new = wanted.subtracting(installed)
+        guard !gone.isEmpty || !new.isEmpty else { return }
+        registrations += 1
+        for key in gone { dynamicListeners.remove(key) }
+        for key in new { install(key) }
+        installed = wanted
+    }
+
+    /// Runs on `queue`: the listeners of one group.
+    private func install(_ key: AudioListenerKey) {
+        let changed: @Sendable () -> Void = { [weak self] in self?.changed(reregister: false, full: true) }
+        let structure: @Sendable () -> Void = { [weak self] in self?.changed(reregister: true, full: true) }
+        let activity: @Sendable () -> Void = { [weak self] in self?.changed(reregister: false, full: false) }
         let level: @Sendable () -> Void = { [weak self] in self?.handleLevelChange() }
         let wildcard = kAudioObjectPropertyScopeWildcard
-        dynamicListeners.removeAll()
-        registrations += 1
-        registered = topology
-        for device in [topology.output, topology.input].compactMap({ $0 }) {
+        switch key {
+        case .system:
+            break
+        case .device(let device):
             for selector in Self.deviceSelectors {
                 let handler = Self.path(for: selector) == .level ? level
                     : selector == kAudioDevicePropertyStreams ? structure : changed
-                dynamicListeners.add(device, selector, scope: wildcard, handler: handler)
+                dynamicListeners.add(device, selector, scope: wildcard, key: key, handler: handler)
             }
-        }
-        for device in topology.inputDevices {
-            dynamicListeners.add(device, kAudioDevicePropertyDeviceIsRunningSomewhere, scope: wildcard, handler: changed)
-        }
-        for process in topology.processes {
-            dynamicListeners.add(process, kAudioProcessPropertyIsRunningInput, scope: wildcard, handler: changed)
-            dynamicListeners.add(process, kAudioProcessPropertyIsRunningOutput, scope: wildcard, handler: changed)
+        case .running(let device):
+            dynamicListeners.add(device, kAudioDevicePropertyDeviceIsRunningSomewhere, scope: wildcard, key: key,
+                                 handler: activity)
+        case .process(let process):
+            dynamicListeners.add(process, kAudioProcessPropertyIsRunningInput, scope: wildcard, key: key, handler: activity)
+            dynamicListeners.add(process, kAudioProcessPropertyIsRunningOutput, scope: wildcard, key: key, handler: activity)
         }
     }
 }
 
 /// Installs and removes CoreAudio property listeners on the probe's queue (`CoreAudioListeners`
-/// live; a recording fake in tests). Used only from that queue.
+/// live; a recording fake in tests), in groups. Used only from that queue.
 protocol AudioListenerInstalling: AnyObject {
     func add(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
-             scope: AudioObjectPropertyScope, handler: @escaping @Sendable () -> Void)
+             scope: AudioObjectPropertyScope, key: AudioListenerKey, handler: @escaping @Sendable () -> Void)
+    /// Removes every listener of one group.
+    func remove(_ key: AudioListenerKey)
     func removeAll()
 }
 
