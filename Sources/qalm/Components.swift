@@ -168,34 +168,6 @@ struct APIKeyField: View {
     }
 }
 
-struct LoginItemToggle: View {
-    @Bindable var model: LoginItemModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Toggle("Open qalm at login", isOn: Binding(get: { model.isOn }, set: { model.setEnabled($0) }))
-            if model.status == .requiresApproval {
-                HStack {
-                    Label {
-                        Text("Waiting for approval in System Settings > General > Login Items.")
-                            .foregroundStyle(.secondary)
-                    } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.orange)
-                    }
-                    .font(.caption)
-                    Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
-                        .controlSize(.small)
-                }
-            }
-            if let error = model.error {
-                Label(error, systemImage: "xmark.octagon.fill").font(.caption).foregroundStyle(.secondary)
-                    .symbolRenderingMode(.multicolor)
-            }
-        }
-        .onAppear { model.refresh() }
-    }
-}
-
 /// One hotkey: title, recorder, reset, and any conflict or refusal reason.
 struct ShortcutRow: View {
     let row: ShortcutsModel.Row

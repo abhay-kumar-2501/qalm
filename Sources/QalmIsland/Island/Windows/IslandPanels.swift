@@ -381,8 +381,11 @@ final class IslandLayerView: NSView {
         let panel = self.panel
         var leave: (@MainActor () -> Void)?
         if !state.shown { leave = { @MainActor in panel.orderOut(nil) } }
-        driver.morph(to: target, reduceMotion: reduceMotion, opacity: opacity, settled: leave)
-        present(mode: state.mode, shape: shape, shown: state.shown, animated: true, band: geometry.bandHeight)
+        // Content and hover area follow the shape: with the shape, or, under Reduce Motion while a
+        // dissolve still runs, with the dissolve that waits for it.
+        driver.morph(to: target, reduceMotion: reduceMotion, opacity: opacity, settled: leave, onStart: { [weak self] in
+            self?.present(mode: state.mode, shape: shape, shown: state.shown, animated: true, band: geometry.bandHeight)
+        })
     }
 
     /// Shows `mode`'s content and moves the hover area onto that shape (nothing while hidden).

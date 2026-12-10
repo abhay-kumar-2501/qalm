@@ -128,6 +128,9 @@ let contactFrameCallback: MTContactFrameCallback = { device, touches, count, tim
     /// The device the callback is registered on (its pointer bit pattern), if any.
     private var registeredDevice: UInt?
     private(set) var isRunning = false
+    /// This device's key in `ContactFrameRegistry` while it is chosen (for the live test, which
+    /// checks its own entry; other tests may hold entries of their own).
+    var registryKey: UInt? { device.map { UInt(bitPattern: $0) } }
     /// Built-in, force-capable devices found (for the live test).
     private(set) var forceDeviceCount = 0
     private(set) var deviceFamilyID: Int?

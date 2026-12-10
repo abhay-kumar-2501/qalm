@@ -24,6 +24,8 @@ import QalmCore
     private let settings: any SettingsStoring
     private let log: Log
     private let factories: [ProbeFactory]
+    /// False for the island profile: no ambient background sampling for the dashboard's history.
+    private let backgroundHistoryAllowed: Bool
     private let executor: any SensorExecutor
     /// Where slow probes (command-line tools, over the 50 ms budget) are read, so they never
     /// hold up the hub's queue. The same executor as `executor` in tests.
@@ -94,6 +96,13 @@ import QalmCore
     /// file in `directory` (pass `context.settingsDirectory`), next to `settings.json`.
     public convenience init(power: any PowerStateProviding, settings: any SettingsStoring, log: Log,
                             directory: URL) {
+        self.init(power: power, settings: settings, log: log, directory: directory, profile: .full)
+    }
+
+    /// The shell's initializer with a profile. `.island` loads only the probes the Island reads, never
+    /// samples background history (whatever `telemetry.keepHistory` says) and has no trackpad force.
+    public convenience init(power: any PowerStateProviding, settings: any SettingsStoring, log: Log,
+                            directory: URL, profile: SensorProfile) {
         let queue = DispatchQueue(label: "dev.qalm.sensors", qos: .utility)
         let slowQueue = DispatchQueue(label: "dev.qalm.sensors.slow", qos: .utility)
         self.init(power: power, settings: settings, log: log,
@@ -102,7 +111,7 @@ import QalmCore
                   slowLane: SerialQueueExecutor(queue: slowQueue),
                   timers: DispatchTimerScheduler(queue: queue),
                   quarantine: { Quarantine(directory: directory) },
-                  force: nil, hardware: HardwareChangeMonitor())
+                  force: nil, hardware: HardwareChangeMonitor(), profile: profile)
     }
 
     init(power: any PowerStateProviding, settings: any SettingsStoring, log: Log,
@@ -113,11 +122,13 @@ import QalmCore
          now: @escaping @Sendable () -> Date = { Date() },
          osMajor: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
          force: (any TrackpadForceProviding)?,
-         hardware: any HardwareChangeObserving = NoHardwareChanges()) {
+         hardware: any HardwareChangeObserving = NoHardwareChanges(),
+         profile: SensorProfile = .full) {
+        self.backgroundHistoryAllowed = profile == .full
         self.power = power
         self.settings = settings
         self.log = log
-        self.factories = factories
+        self.factories = ProbeRegistry.filter(factories, for: profile)
         self.executor = executor
         self.slowLane = slowLane ?? executor
         self.timerScheduler = timers
@@ -127,7 +138,13 @@ import QalmCore
         self.wallClock = now
         self.historyStore = HistoryStore(start: now(), now: now)
         self.options = Self.readOptions(settings)
-        self.force = force ?? LiveTrackpadForce(enabled: Self.readOptions(settings).undocumented, quarantine: { shared.get() })
+        if let force {
+            self.force = force
+        } else if profile == .island {
+            self.force = NoTrackpadForce()
+        } else {
+            self.force = LiveTrackpadForce(enabled: Self.readOptions(settings).undocumented, quarantine: { shared.get() })
+        }
 
         tokens.append(power.observe { [weak self] in self?.recompute() })
         for key: SettingKey<Bool> in [.sensorsUndocumented, .sensorsShowWiFiName, .sensorsAllBluetoothDevices] {
@@ -453,7 +470,7 @@ import QalmCore
     }
 
     private func updateBackgroundHistory() {
-        let on = settings.get(.telemetryKeepHistory)
+        let on = backgroundHistoryAllowed && settings.get(.telemetryKeepHistory)
         if on, backgroundHistoryToken == nil, !isShutDown {
             backgroundHistoryToken = subscribe(Self.backgroundHistoryMetrics, demand: Self.backgroundHistoryDemand) { _ in }
         } else if !on, let token = backgroundHistoryToken {

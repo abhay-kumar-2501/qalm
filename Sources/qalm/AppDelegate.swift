@@ -59,17 +59,8 @@ import QalmWindows
         let settingsExisted = (context.settings as? SettingsStore)?.fileExistedAtLaunch
             ?? FileManager.default.fileExists(atPath: context.settingsDirectory.appendingPathComponent("settings.json").path)
 
-        // Autopilot settings stored under their earlier names or shapes.
-        if let store = context.settings as? SettingsStore {
-            AutopilotSettingsMigration.run(on: store)
-            FeatureDefaultsMigration.run(on: store, settingsExisted: settingsExisted)   // Background tasks and Automations: keep what an existing user had
-            AppearanceSettingsMigration.run(on: store)   // the qalm/System style and motion switches are gone
-        }
-
-        // v1 -> v2 bindings (spec 2.8), before any feature declares a hotkey.
-        let migration = HotkeyMigration.migrateIfNeeded(
-            settings: context.settings,
-            isExistingInstall: settingsExisted || context.settings.get(.onboardingCompleted))
+        // Settings migrations, then the v1 -> v2 bindings, before any feature declares a hotkey.
+        let migration = LaunchMigrations.run(on: context.settings, settingsExisted: settingsExisted)
 
         // Sensors (spec 3.2): the live hub while Sensors or the Island is on (the Island needs its
         // signals), `NoSensors` otherwise.

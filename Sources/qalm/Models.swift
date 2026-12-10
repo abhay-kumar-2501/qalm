@@ -117,46 +117,6 @@ import ServiceManagement
     }
 }
 
-/// Launch at login through `SMAppService.mainApp`.
-@MainActor @Observable final class LoginItemModel {
-    private(set) var status: SMAppService.Status
-    var error: String?
-    @ObservationIgnored private var activeToken: ObservationToken?
-
-    init() {
-        status = SMAppService.mainApp.status
-        // An approval given in System Settings shows up when the user comes back; no polling.
-        activeToken = NotificationObserving.onMain(NSApplication.didBecomeActiveNotification) { [weak self] in
-            self?.refresh()
-        }
-    }
-
-    /// Shown when macOS refuses the change. The cause from macOS goes to the log, not the user.
-    static let changeFailedMessage = "Couldn't change this. Try again in System Settings > General > Login Items."
-    private static let log = Logger(subsystem: "dev.qalm.qalm", category: "login-item")
-
-    var isOn: Bool { status == .enabled || status == .requiresApproval }
-
-    func refresh() { status = SMAppService.mainApp.status }
-
-    /// "Remove All qalm Data": qalm must not start again at login once its data is gone.
-    /// Returns false when macOS refused.
-    static func unregisterForRemoval() -> Bool {
-        do { try SMAppService.mainApp.unregister(); return true } catch { return SMAppService.mainApp.status == .notRegistered || SMAppService.mainApp.status == .notFound }
-    }
-
-    func setEnabled(_ on: Bool) {
-        do {
-            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-            error = nil
-        } catch {
-            Self.log.error("Login item change failed: \(error.localizedDescription, privacy: .public)")
-            self.error = Self.changeFailedMessage
-        }
-        refresh()
-    }
-}
-
 @MainActor @Observable final class SettingsNav {
     var tab: SettingsTab = .general
 }
