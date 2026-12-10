@@ -118,7 +118,10 @@ struct IslandWaveformView: View {
     let bundleID: String?
     /// The player's output runs (false while it is paused, before the face goes).
     var playing = true
+    /// The playing app's name, for VoiceOver ("Playing <title> by <artist> on <app>").
+    var appName: String? = nil
     @Environment(\.hudRendering) private var rendering
+    @Environment(\.islandNowPlaying) private var nowPlaying
 
     nonisolated static let barCount = 4
     nonisolated static let barWidth: CGFloat = 3
@@ -172,13 +175,26 @@ struct IslandWaveformView: View {
 
     static func height(fraction: Double) -> CGFloat { minHeight + (maxHeight - minHeight) * CGFloat(min(max(fraction, 0), 1)) }
 
+    /// Playing as the bars show it: the player's own word wins when an adapter has it (a pause
+    /// rests the bars at once, without waiting for the output to fall silent). Pure.
+    static func isPlaying(output: Bool, reported: IslandTrackInfo.State?) -> Bool {
+        switch reported {
+        case .playing?: true
+        case .paused?, .stopped?: false
+        case nil: output
+        }
+    }
+
     var body: some View {
+        let detail = nowPlaying?.detail(for: bundleID)
+        let playing = Self.isPlaying(output: self.playing, reported: detail?.state)
         let mode = Self.barsMode(bundleID == nil ? nil : meter?.state, playing: playing)
         IslandMusicBars(meter: mode == .live ? meter : nil, bundleID: bundleID,
-                        mode: mode, reduceMotion: rendering.accessibility.reduceMotion)
+                        mode: mode, reduceMotion: rendering.accessibility.reduceMotion, artTint: detail?.art?.tint)
             .frame(width: Self.width, height: Self.maxHeight)
             .accessibilityElement()
-            .accessibilityLabel(playing ? "Playing" : "Paused")
+            .accessibilityLabel(IslandNowPlayingDetails.spokenLabel(title: detail?.title, artist: detail?.artist,
+                                                                     app: appName, playing: playing))
             .accessibilityValue(Self.accessibilityValue(mode, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
     }
 }
@@ -234,6 +250,8 @@ struct IslandMusicBars: NSViewRepresentable {
     let bundleID: String?
     let mode: IslandMusicBarsMode
     let reduceMotion: Bool
+    /// The album cover's color, when an adapter knows the cover (it leads the tint chain).
+    var artTint: IslandMusicTint.RGB? = nil
 
     func makeNSView(context: Context) -> IslandMusicBarsView { IslandMusicBarsView() }
 
@@ -246,9 +264,9 @@ struct IslandMusicBars: NSViewRepresentable {
             view.levels = nil
         }
         // Re-read when the system colors change (the accent may be the tint).
-        let bundleID = self.bundleID
-        view.tint = { IslandMusicTint.color(for: bundleID) }
-        view.configure(color: IslandMusicTint.color(for: bundleID), mode: mode, reduceMotion: reduceMotion)
+        let bundleID = self.bundleID, artTint = self.artTint
+        view.tint = { IslandMusicTint.color(for: bundleID, art: artTint) }
+        view.configure(color: IslandMusicTint.color(for: bundleID, art: artTint), mode: mode, reduceMotion: reduceMotion)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: IslandMusicBarsView, context: Context) -> CGSize? {
@@ -618,16 +636,17 @@ final class IslandMusicBarsView: NSView {
 
 // MARK: - Tint
 
-/// The bars' tint. There is no public API for another app's album art (MediaRemote is private),
-/// so the tint is the playing app's icon's dominant color, else the accent color, else white,
-/// always lifted to read on the Island's black (contrast at least 3:1, the non-text minimum).
-/// The Island is drawn dark in light and dark mode alike, so the accent is resolved dark.
+/// The bars' tint: the album cover's dominant color when an optional player adapter knows the
+/// cover (`IslandNowPlayingDetails`; there is no public API for any other app's art), else the
+/// playing app's icon's dominant color, else the accent color, else white, always lifted to read
+/// on the Island's black (contrast at least 3:1, the non-text minimum). The Island is drawn dark
+/// in light and dark mode alike, so the accent is resolved dark.
 @MainActor enum IslandMusicTint {
     struct RGB: Sendable, Equatable {
         var r: Double, g: Double, b: Double
     }
 
-    enum Source: Sendable, Equatable { case icon, accent, white }
+    enum Source: Sendable, Equatable { case art, icon, accent, white }
 
     nonisolated static let minimumContrast: Double = 3
     nonisolated static let white = RGB(r: 1, g: 1, b: 1)
@@ -655,15 +674,20 @@ final class IslandMusicBarsView: NSView {
         return out
     }
 
-    /// The fallback chain: icon, accent, white; the winner made readable. Pure.
-    nonisolated static func resolve(icon: RGB?, accent: RGB?) -> (color: RGB, source: Source) {
+    /// The fallback chain: the cover, the icon, the accent, white; the winner made readable. Pure.
+    nonisolated static func resolve(art: RGB? = nil, icon: RGB?, accent: RGB?) -> (color: RGB, source: Source) {
+        if let art { return (readable(art), .art) }
         if let icon { return (readable(icon), .icon) }
         if let accent { return (readable(accent), .accent) }
         return (white, .white)
     }
 
-    /// The tint for the playing app (nil: web audio, no one app).
-    static func color(for bundleID: String?) -> NSColor {
+    /// The tint for the playing app (nil: web audio, no one app), from its cover's color when known.
+    static func color(for bundleID: String?, art: RGB? = nil) -> NSColor {
+        if let art {
+            let rgb = resolve(art: art, icon: nil, accent: nil).color
+            return NSColor(srgbRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1)
+        }
         let icon: RGB? = bundleID.flatMap { id in
             if let hit = icons[id] { return hit }
             let found = IslandAppIcon.image(for: id).flatMap(IslandAppIcon.dominantColor).map { RGB(r: $0.r, g: $0.g, b: $0.b) }
