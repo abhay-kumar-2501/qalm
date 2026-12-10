@@ -141,7 +141,8 @@ public protocol AppleEventRunning: Sendable {
 /// `NSAppleScript` on `AppleScriptLane`, the one serial queue every `NSAppleScript` in qalm runs
 /// on (it is not thread safe). Compiling and running never activate the target app; a script must
 /// not say `activate`. As before: cancellation is checked before the script is queued, and a
-/// script that started is always waited for (its own `with timeout` blocks bound it).
+/// script that started is always waited for (bounded by the Apple-event default timeout of about
+/// 120 s per event; these scripts set no `with timeout` of their own).
 public final class SystemAppleEventRunner: AppleEventRunning, Sendable {
     public init() {}
 

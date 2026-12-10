@@ -161,8 +161,9 @@ import SwiftUI
         let generation = generation
         let checkPermission = permitted == nil
         let ask = !asked.contains(bundleID)
-        // The cover the player already handed over (or that is loading or failed): not sent again.
-        let knownKey = artKey
+        // The cover the player already handed over (or that is loading or failed): not sent again,
+        // except a failed one whose retry is due (Music then hands its bytes over once more).
+        let knownKey = artKey.flatMap { retryDue($0) ? nil : $0 }
         let runner = runner, permission = permission
         reading = Task { [weak self] in
             if checkPermission {
@@ -195,16 +196,25 @@ import SwiftUI
     /// The cover key of the current track (requested: loaded, loading or failed).
     @ObservationIgnored private var artKey: String?
     @ObservationIgnored private var artLoad: Task<Void, Never>?
-    /// Covers that could not be had, and when: not tried again for `failedRetrySeconds`. Capped.
+    /// Covers that could not be had, and when: not tried again for `failedRetrySeconds`, then
+    /// tried once more on the next read (even for the track still playing). Capped.
     @ObservationIgnored private var failedArtKeys = IslandLRU<Date>(capacity: IslandArtworkLoader.cacheCapacity)
     nonisolated static let failedRetrySeconds: Double = 60
+    /// The clock for the retry (tests move it forward instead of waiting a minute).
+    @ObservationIgnored var now: @MainActor () -> Date = { Date() }
     /// While a new track's cover loads, the old one shows at most this long, then the app's icon.
     nonisolated static let staleCoverSeconds: Double = 0.5
     @ObservationIgnored private var staleCover: Task<Void, Never>?
 
     private func failedRecently(_ key: String) -> Bool {
         guard let at = failedArtKeys.get(key) else { return false }
-        return Date().timeIntervalSince(at) < Self.failedRetrySeconds
+        return now().timeIntervalSince(at) < Self.failedRetrySeconds
+    }
+
+    /// The cover under `key` failed, and long enough ago to try again.
+    private func retryDue(_ key: String) -> Bool {
+        guard let at = failedArtKeys.get(key) else { return false }
+        return now().timeIntervalSince(at) >= Self.failedRetrySeconds
     }
 
     private func apply(_ info: IslandTrackInfo?, bundleID: String) {
@@ -223,7 +233,7 @@ import SwiftUI
         let art = key == nil ? nil : detail?.art
         let next = Detail(bundleID: bundleID, title: info.title, artist: info.artist, state: info.state, art: art)
         if next != detail { detail = next }
-        guard key != artKey else { return }
+        guard key != artKey || key.map(retryDue) == true else { return }
         artKey = key
         artLoad?.cancel()
         artLoad = nil
@@ -244,6 +254,7 @@ import SwiftUI
                 self.detail = detail
             }
         }
+        failedArtKeys.remove(key)          // trying now: no second retry while this one runs
         // Its own task: a slow fetch never delays the next read (a pause shows at once).
         artLoad = Task { [weak self] in
             let art = await Self.loadArt(loader, key: key, artwork: artwork, hosts: hosts)
@@ -251,7 +262,7 @@ import SwiftUI
             self.artLoad = nil
             self.staleCover?.cancel()
             self.staleCover = nil
-            if art == nil { self.failedArtKeys.set(key, Date()) }
+            if art == nil { self.failedArtKeys.set(key, self.now()) }
             if var detail = self.detail, detail.bundleID == bundleID, detail.art?.key != art?.key {
                 detail.art = art
                 self.detail = detail

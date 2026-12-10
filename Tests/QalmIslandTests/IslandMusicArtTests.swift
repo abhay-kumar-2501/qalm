@@ -74,6 +74,9 @@ final class FakePermission: IslandAutomationPermission {
     func post(_ name: Notification.Name, state: String? = nil) { handlers[name]?.values.forEach { $0(state) } }
 }
 
+/// A clock the tests move by hand.
+@MainActor final class TestClock { var now = Date(timeIntervalSinceReferenceDate: 0) }
+
 /// Serves image bytes per URL; records every fetch.
 final class FakeArtworkFetcher: IslandArtworkFetching {
     struct Unavailable: Error {}
@@ -317,6 +320,54 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
         notifications.post(Self.spotifyChange)
         await settle { details.detail == nil }
         #expect(details.detail == nil)
+    }
+
+    @Test func aFailedCoverIsTriedOnceMoreAfterAMinuteForTheSameTrack() async throws {
+        let clock = TestClock()
+        details.now = { clock.now }
+        runner.result = Self.spotifyFields()                       // the fetcher serves nothing yet
+        details.follow(Self.spotify)
+        await settle { details.artLoads >= 1 }
+        #expect(fetcher.fetched == [Self.artURL])
+        #expect(details.detail?.art == nil)
+        clock.now += IslandNowPlayingDetails.failedRetrySeconds - 1    // not yet: no fetch
+        notifications.post(Self.spotifyChange)
+        await settle { details.reads >= 2 }
+        await drain()
+        #expect(fetcher.fetched == [Self.artURL])
+        clock.now += 1                                                 // a minute on: the same track retries
+        fetcher.serve(Self.artURL, Self.png(r: 0.9, g: 0.1, b: 0.2))
+        notifications.post(Self.spotifyChange)
+        await settle { details.detail?.art != nil }
+        #expect(fetcher.fetched == [Self.artURL, Self.artURL])
+        #expect(details.detail?.art?.key == Self.artURL)
+        clock.now += 3600                                              // a cover that landed is never refetched
+        notifications.post(Self.spotifyChange)
+        await settle { details.reads >= 4 }
+        await drain()
+        #expect(fetcher.fetched == [Self.artURL, Self.artURL])
+        #expect(details.detail?.art?.key == Self.artURL)
+    }
+
+    @Test func musicSendsAFailedCoverAgainAfterAMinute() async throws {
+        let clock = TestClock()
+        details.now = { clock.now }
+        let id = "ABCDEF0123456789"
+        runner.result = [.text("playing"), .text("Tune"), .text("Band"), .text(id), .data(Data("junk".utf8))]
+        details.follow(Self.music)
+        await settle { details.artLoads >= 1 }
+        #expect(details.detail?.art == nil)                        // not an image: the icon
+        runner.result = [.text("playing"), .text("Tune"), .text("Band"), .text(id), .text("")]
+        notifications.post(Self.musicChange)
+        await settle { details.reads >= 2 }
+        #expect(runner.calls.last?.script.contains("if p is not \"\(id)\" then") == true)   // not sent again yet
+        clock.now += IslandNowPlayingDetails.failedRetrySeconds
+        runner.result = [.text("playing"), .text("Tune"), .text("Band"), .text(id), .data(Self.png(r: 0.1, g: 0.3, b: 0.95))]
+        notifications.post(Self.musicChange)
+        await settle { details.detail?.art != nil }
+        #expect(runner.calls.last?.script.contains("if p is not \"\(id)\" then") == false)  // asked for the bytes again
+        #expect(details.detail?.art?.key == MusicAdapter.key(id))
+        #expect(fetcher.fetched.isEmpty)
     }
 
     @Test func aRefusalClearsTheDetailsAndStopsTheEvents() async {
@@ -580,27 +631,35 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
                       "https://192.168.1.1:8443/a.png", "https://app.localhost/a.png"] {
             #expect(IslandArtworkLoader.acceptableURL(local) == nil, "\(local)")
         }
+        // Percent escapes in the host never pass, even under an allowed suffix: a NUL, an encoded
+        // `#` or `.` could be decoded into a different host than the one matched.
+        for tricky in ["https://127.0.0.1%00.i.scdn.co/a.png", "https://evil.example%23.i.scdn.co/a.png",
+                       "https://evil%2Eexample.i.scdn.co/a.png", "https://i.scdn.co./a.png", "https://i..scdn.co/a.png"] {
+            #expect(IslandArtworkLoader.acceptableURL(tricky, hosts: spotify) == nil, "\(tricky)")
+            #expect(IslandArtworkLoader.acceptableURL(tricky) == nil, "\(tricky)")
+        }
+        #expect(IslandArtworkLoader.acceptableURL("https://I.SCDN.co/a-b.png", hosts: spotify) != nil)
         let guarded = IslandArtworkLoader(fetcher: fetcher)
         #expect(await guarded.art(key: "h", artwork: .url("https://evil.example/a.png"), hosts: spotify) == nil)
         #expect(fetcher.fetched.isEmpty)
         let loader = IslandArtworkLoader(fetcher: fetcher)
-        #expect(await loader.art(key: "a", artwork: .url("http://example.com/a.png")) == nil)
+        #expect(await loader.art(key: "a", artwork: .url("http://example.com/a.png"), hosts: ["example.com"]) == nil)
         #expect(await loader.fetches == 0)
         #expect(fetcher.fetched.isEmpty)
         // Too large (a fetcher that ignored the cap): refused.
         fetcher.serve("https://example.com/big.png", Data(count: IslandArtworkLoader.maxBytes + 1))
-        #expect(await loader.art(key: "b", artwork: .url("https://example.com/big.png")) == nil)
+        #expect(await loader.art(key: "b", artwork: .url("https://example.com/big.png"), hosts: ["example.com"]) == nil)
         // Not an image: refused, never cached.
         fetcher.serve("https://example.com/text", Data("hello".utf8))
-        #expect(await loader.art(key: "c", artwork: .url("https://example.com/text")) == nil)
+        #expect(await loader.art(key: "c", artwork: .url("https://example.com/text"), hosts: ["example.com"]) == nil)
         #expect(await loader.cachedCount == 0)
         // Too many pixels (a decompression bomb), from the network or from Music's bytes: refused
         // before decoding.
         let huge = Self.png(r: 0.9, g: 0.1, b: 0.2, width: IslandArtworkLoader.maxPixelSide + 1, height: 2)
         #expect(IslandArtworkLoader.decode(huge, key: "huge") == nil)
-        #expect(await loader.art(key: "d", artwork: .data(huge)) == nil)
+        #expect(await loader.art(key: "d", artwork: .data(huge), hosts: []) == nil)
         fetcher.serve("https://example.com/huge.png", huge)
-        #expect(await loader.art(key: "e", artwork: .url("https://example.com/huge.png")) == nil)
+        #expect(await loader.art(key: "e", artwork: .url("https://example.com/huge.png"), hosts: ["example.com"]) == nil)
         #expect(IslandArtworkLoader.decode(Self.png(r: 0.9, g: 0.1, b: 0.2, width: 4096, height: 2), key: "ok") != nil)
         #expect(IslandArtworkLoader.maxBytes == 1_000_000)
         #expect(LiveIslandArtworkFetcher.timeout == 5)
@@ -609,7 +668,7 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
     @Test func theCacheKeepsTheLastEightCovers() async {
         let loader = IslandArtworkLoader(fetcher: fetcher)
         let png = Self.png(r: 0.2, g: 0.8, b: 0.3)
-        for i in 0..<10 { _ = await loader.art(key: "k\(i)", artwork: .data(png)) }
+        for i in 0..<10 { _ = await loader.art(key: "k\(i)", artwork: .data(png), hosts: []) }
         #expect(await loader.cachedCount == IslandArtworkLoader.cacheCapacity)
         #expect(await loader.cachedKeys == (2..<10).map { "k\($0)" })
         var lru = IslandLRU<Int>(capacity: 2)

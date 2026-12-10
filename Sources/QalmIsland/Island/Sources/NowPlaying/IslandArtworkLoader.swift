@@ -47,6 +47,11 @@ struct IslandLRU<Value> {
         values[key] = value
         while keys.count > capacity { values.removeValue(forKey: keys.removeFirst()) }
     }
+
+    mutating func remove(_ key: String) {
+        guard values.removeValue(forKey: key) != nil else { return }
+        keys.removeAll { $0 == key }
+    }
 }
 
 /// Turns what a player gives (a URL or image bytes) into an `IslandAlbumArt`, off the main thread.
@@ -78,9 +83,13 @@ actor IslandArtworkLoader {
     /// or an IP literal) and, when `hosts` is given, one of those hosts or a subdomain. Pure.
     nonisolated static func acceptableURL(_ text: String, hosts: Set<String>? = nil) -> URL? {
         guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
-              url.scheme?.lowercased() == "https", let raw = url.host, !raw.isEmpty else { return nil }
-        let host = raw.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]."))
-        guard host.contains("."), host != "localhost", !host.hasSuffix(".localhost"), !host.contains(":"),
+              url.scheme?.lowercased() == "https", let raw = url.host(percentEncoded: true), !raw.isEmpty else { return nil }
+        let host = raw.lowercased()
+        // Plain DNS letters only: no percent escapes (`%00`, an encoded `.` or `#`), brackets or
+        // other bytes that a decoder could turn into a different host than the one matched here.
+        guard host.unicodeScalars.allSatisfy({ ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "." || $0 == "-" }),
+              !host.hasPrefix("."), !host.hasSuffix("."), !host.contains(".."),
+              host.contains("."), host != "localhost", !host.hasSuffix(".localhost"), !host.contains(":"),
               !isIPv4(host) else { return nil }
         if let hosts {
             guard hosts.contains(where: { allowed in host == allowed || host.hasSuffix("." + allowed) }) else { return nil }
@@ -100,7 +109,8 @@ actor IslandArtworkLoader {
 
     /// The cover for `artwork` under `key`: from the cache, else fetched or taken from the bytes,
     /// decoded and tinted. nil when it cannot be had (refused URL, too large, not an image).
-    func art(key: String, artwork: IslandTrackInfo.Artwork, hosts: Set<String>? = nil) async -> IslandAlbumArt? {
+    /// `hosts`: the player's own artwork hosts (required: there is no "any host" default).
+    func art(key: String, artwork: IslandTrackInfo.Artwork, hosts: Set<String>) async -> IslandAlbumArt? {
         if let hit = cache.get(key) { return hit }
         let data: Data
         switch artwork {
