@@ -30,7 +30,8 @@ import Testing
     /// out and live work (the music bars, a meter's tap) stops as for a lock. Posting the real
     /// distributed notification would reach every app, so the handler is called directly.
     @Test func theScreenSaverCountsAsAsleep() {
-        let state = PowerState()
+        let state = PowerState(reader: FakeScreenReader(), appCenter: NotificationCenter(),
+                               workspaceCenter: NotificationCenter(), distributedCenter: NotificationCenter())
         final class Count { var value = 0 }
         let count = Count()
         let token = state.observe { count.value += 1 }

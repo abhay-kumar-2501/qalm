@@ -10,6 +10,31 @@ public enum HardwareChange: String, Sendable, CaseIterable {
     case cameras
 }
 
+/// One online display as the hub sees it: its ID and size. The set of these is what "the displays
+/// changed" means, so a wake or a lid event that leaves the same displays does not count.
+public struct DisplaySignature: Hashable, Sendable {
+    public let id: UInt32
+    public let width: Int
+    public let height: Int
+
+    public init(id: UInt32, width: Int, height: Int) {
+        self.id = id
+        self.width = width
+        self.height = height
+    }
+
+    /// The online displays right now.
+    @MainActor public static func current() -> Set<DisplaySignature> {
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetOnlineDisplayList(count, &ids, &count) == .success else { return [] }
+        return Set(ids.prefix(Int(count)).map {
+            DisplaySignature(id: $0, width: CGDisplayPixelsWide($0), height: CGDisplayPixelsHigh($0))
+        })
+    }
+}
+
 /// "The hardware changed" hook: lets the sensor hub rediscover displays and cameras that appear
 /// after launch. Notification-driven only (no polling); bursts are coalesced into one call.
 @MainActor public protocol HardwareChangeObserving: AnyObject {
@@ -33,6 +58,13 @@ public enum HardwareChange: String, Sendable, CaseIterable {
     private let center: NotificationCenter
     private let coalesce: Duration
     private let watchesCameras: Bool
+    private let displaySnapshot: @MainActor () -> Set<DisplaySignature>
+    private let isAsleep: @MainActor () -> Bool
+    private let workspaceCenter: NotificationCenter
+    private var wakeTokens: [any NSObjectProtocol] = []
+    /// The displays at the last report (or when listening began). A screen-parameters burst that
+    /// leaves this set unchanged (wake, lid, Night Shift) is dropped.
+    private var knownDisplays: Set<DisplaySignature> = []
     private var observers: [UInt64: @MainActor (Set<HardwareChange>) -> Void] = [:]
     private var nextID: UInt64 = 0
     private var screenToken: (any NSObjectProtocol)?
@@ -42,7 +74,13 @@ public enum HardwareChange: String, Sendable, CaseIterable {
 
     /// `watchCameras: false` skips the CoreMediaIO listener (tests).
     public init(notificationCenter: NotificationCenter = .default, coalesce: Duration = .seconds(1),
-                watchCameras: Bool = true) {
+                watchCameras: Bool = true,
+                displaySnapshot: @escaping @MainActor () -> Set<DisplaySignature> = { DisplaySignature.current() },
+                isAsleep: @escaping @MainActor () -> Bool = { CGDisplayIsAsleep(CGMainDisplayID()) != 0 },
+                workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter) {
+        self.displaySnapshot = displaySnapshot
+        self.isAsleep = isAsleep
+        self.workspaceCenter = workspaceCenter
         self.center = notificationCenter
         self.coalesce = coalesce
         self.watchesCameras = watchCameras
@@ -75,10 +113,22 @@ public enum HardwareChange: String, Sendable, CaseIterable {
         }
     }
 
-    private func flush() {
+    func flush() {
         flushTask = nil
-        let changes = pending
+        var changes = pending
         pending = []
+        if changes.contains(.displays) {
+            // Displays drop offline and come back around sleep: compare on wake, not in between.
+            if isAsleep() {
+                pending.insert(.displays)
+                changes.remove(.displays)
+                guard !changes.isEmpty else { return }
+                for key in observers.keys.sorted() { observers[key]?(changes) }
+                return
+            }
+            let now = displaySnapshot()
+            if now == knownDisplays { changes.remove(.displays) } else { knownDisplays = now }
+        }
         guard !changes.isEmpty else { return }
         for key in observers.keys.sorted() { observers[key]?(changes) }
     }
@@ -89,9 +139,15 @@ public enum HardwareChange: String, Sendable, CaseIterable {
     }
 
     private func install() {
+        knownDisplays = displaySnapshot()
         screenToken = center.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                          object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.note(.displays) }
+        }
+        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification] {
+            wakeTokens.append(workspaceCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if self?.pending.contains(.displays) == true { self?.note(.displays) } }
+            })
         }
         guard watchesCameras else { return }
         let listener: CMIOObjectPropertyListenerBlock = { [weak self] _, _ in
@@ -106,6 +162,8 @@ public enum HardwareChange: String, Sendable, CaseIterable {
     private func uninstall() {
         if let screenToken { center.removeObserver(screenToken) }
         screenToken = nil
+        wakeTokens.forEach { workspaceCenter.removeObserver($0) }
+        wakeTokens = []
         if let listener = cameraListener {
             var address = Self.devicesAddress
             _ = CMIOObjectRemovePropertyListenerBlock(CMIOObjectID(kCMIOObjectSystemObject), &address, .main, listener)

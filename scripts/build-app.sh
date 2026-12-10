@@ -48,6 +48,13 @@ cp "$BIN" "$APP/Contents/MacOS/qalm"
 strip -x "$APP/Contents/MacOS/qalm"
 [ -f "$ROOT/assets/AppIcon.icns" ] || { echo "Missing assets/AppIcon.icns (run scripts/make-icon.sh)" >&2; exit 1; }
 cp "$ROOT/assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+# The Island's Now Playing helper (any app's track, cover and buttons): built from the vendored
+# source (never a prebuilt binary), signed below with the app's identity before the app itself.
+echo "Building the Now Playing helper (vendor/mediaremote-adapter)"
+mkdir -p "$APP/Contents/Frameworks"
+"$ROOT/scripts/build-mediaremote-adapter.sh" "$APP/Contents/Frameworks" >/dev/null
+mv "$APP/Contents/Frameworks/mediaremote-adapter.pl" "$APP/Contents/Resources/mediaremote-adapter.pl"
+cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -111,9 +118,16 @@ case "$IDENTITY" in
        | grep -q '"Developer ID Application' && TIMESTAMP="--timestamp" ;;
 esac
 echo "Signing (identity: $IDENTITY [$IDENTITY_SOURCE], hardened runtime)"
+# Nested code first, never --deep: the helper framework gets the app's identity, so the app can
+# require the same certificate before it lets perl load it (IslandAdapterPaths.verifySignatures).
+codesign --force --sign "$IDENTITY" --identifier dev.qalm.MediaRemoteAdapter \
+  --options runtime "$TIMESTAMP" "$APP/Contents/Frameworks/MediaRemoteAdapter.framework"
 codesign --force --sign "$IDENTITY" --identifier dev.qalm.qalm \
   --options runtime --entitlements "$ENTITLEMENTS" "$TIMESTAMP" "$APP"
 codesign --verify --deep --strict "$APP"
+codesign --verify --strict "$APP/Contents/Frameworks/MediaRemoteAdapter.framework"
+[ -f "$APP/Contents/Resources/mediaremote-adapter.pl" ] \
+  || { echo "Missing the Now Playing helper script" >&2; exit 1; }
 
 # The hardened runtime blocks DYLD_INSERT_LIBRARIES and debugger attach, so no other process can
 # borrow qalm's TCC grants or Keychain access. Fail the build if either protection is missing.

@@ -205,7 +205,8 @@ struct IslandWingsContent: View {
             value.fixedSize(horizontal: true, vertical: false).frame(width: width, alignment: .trailing)
         case .waveform:
             HStack(spacing: IslandText.detailGap) {
-                IslandWaveformView(meter: meter, bundleID: face.appBundleID, playing: face.playing, appName: face.title)
+                IslandWaveformView(meter: meter, bundleID: face.appBundleID, playing: face.playing, appName: face.title,
+                               detailKey: face.mediaKey)
                 ForEach(badges) { badge in IslandBadgeDot(tone: IslandFace(badge.activity).tone) }
             }
             .frame(width: width, alignment: .trailing)
@@ -368,9 +369,14 @@ struct IslandExpandedContent: View {
             }
             if layout.actions, !actions.isEmpty {
                 row(C.expandedActionsHeight) {
-                    HStack(spacing: 8) {
-                        ForEach(actions) { action in IslandActionButton(action: action) }
-                        Spacer(minLength: 0)
+                    if let key = face?.mediaKey, let nowPlaying, IslandContentModel.isTransportOnly(actions) {
+                        // Music: the track's progress and the player's own buttons.
+                        IslandMusicControlsRow(nowPlaying: nowPlaying, key: key)
+                    } else {
+                        HStack(spacing: 8) {
+                            ForEach(actions) { action in IslandActionButton(action: action) }
+                            Spacer(minLength: 0)
+                        }
                     }
                 }
             }
@@ -394,8 +400,9 @@ struct IslandExpandedContent: View {
         // Music: the cover, or the playing app's icon, fills the symbol's square (large, no backing
         // circle). The cover's side at `expandedSymbolFrame - 9` is the 32 pt frame, as the
         // icon's at `expandedSymbolFrame - 5`.
-        let largeIcon = face.waveform && face.appBundleID.map { id in
-            IslandMusicCover.canDraw(bundleID: id, art: nowPlaying?.detail(for: id)?.art)
+        let largeIcon = face.waveform && face.mediaKey.map { key in
+            let detail = nowPlaying?.detail(for: key)
+            return IslandMusicCover.canDraw(bundleID: detail?.bundleID ?? face.appBundleID ?? key, art: detail?.art)
         } == true
         let largeSize = C.expandedSymbolFrame - (face.showsCover ? 9 : 5)
         HStack(spacing: C.expandedSymbolSpacing) {
@@ -405,15 +412,21 @@ struct IslandExpandedContent: View {
                 .background(Circle().fill(IslandStyle.symbolBackground).opacity(face.battery == nil && !largeIcon ? 1 : 0))
             VStack(alignment: .leading, spacing: 2) {
                 if face.waveform {
-                    // A long or right-to-left app name scrolls, only when it does not fit.
-                    IslandMarqueeText(text: face.title, font: IslandText.titleFont)
+                    // The track (when known) over "artist · app"; each scrolls only when it does not
+                    // fit (a long or right-to-left title too).
+                    let detail = face.mediaKey.flatMap { nowPlaying?.detail(for: $0) }
+                    IslandMarqueeText(text: IslandMusicCardText.title(detail: detail, app: face.title),
+                                      font: IslandText.titleFont)
+                    if let line = IslandMusicCardText.subtitle(detail: detail, app: face.title, fallback: face.subtitle) {
+                        IslandMarqueeText(text: line, font: IslandText.subtitleFont, color: IslandStyle.secondary)
+                    }
                 } else {
                     Text(face.title)
                         .font(Font(IslandText.titleFont as CTFont))
                         .foregroundStyle(IslandStyle.primary)
                         .lineLimit(1)
                 }
-                if let subtitle = face.subtitle {
+                if let subtitle = face.subtitle, !face.waveform {
                     if face.isNotice {
                         // A notice's message: secondary text that wraps, never truncated to one line.
                         Text(subtitle)
