@@ -89,6 +89,13 @@ import SwiftUI
     /// The readouts shown like the system's own: volume (and output, microphone) and brightness.
     static let readoutKinds: [ActivityKind] = [.audio, .brightness]
 
+    /// Brightness exists only where the Mac reads a built-in display's brightness; with none (a
+    /// desktop Mac with an external display) its switch is hidden, not shown dead.
+    var brightnessSupported: Bool { context.sensors.descriptor(IslandBrightnessSource.events) != nil }
+    var shownReadoutKinds: [ActivityKind] {
+        Self.readoutKinds.filter { $0 != .brightness || brightnessSupported }
+    }
+
     var switchableKinds: [ActivityKind] { IslandKinds.switchable(focusAvailable: focusAvailable) }
     /// The other activity kinds, after the readouts.
     var activityKinds: [ActivityKind] { switchableKinds.filter { !Self.readoutKinds.contains($0) } }
@@ -181,7 +188,7 @@ struct IslandMenuBarSettingsView: View {
 
             if model.visible {
                 Section {
-                    ForEach(IslandSettingsModel.readoutKinds, id: \.self, content: kindToggle)
+                    ForEach(model.shownReadoutKinds, id: \.self, content: kindToggle)
                 } header: {
                     Text("Readouts")
                 } footer: {
