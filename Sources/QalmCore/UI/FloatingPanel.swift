@@ -552,7 +552,7 @@ import SwiftUI
 
     /// Windows that would keep the keyboard in qalm: on screen, on the active Space, able to
     /// become key, and not toasts that become key only when clicked (`becomesKeyOnlyIfNeeded`).
-    static func takesFocus(among windows: [NSWindow], excluding window: NSWindow) -> Bool {
+    public static func takesFocus(among windows: [NSWindow], excluding window: NSWindow) -> Bool {
         windows.contains { other in
             guard other !== window, other.isVisible, other.isOnActiveSpace, other.canBecomeKey,
                   !other.isMiniaturized else { return false }

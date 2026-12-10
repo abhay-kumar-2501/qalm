@@ -1,7 +1,8 @@
 import Foundation
 
-/// Count of repeating timers qalm has scheduled and not yet invalidated (spec section 7: the
-/// Diagnostics window shows it). Every `Timer` in qalm goes through `schedule`/`invalidate` so
+/// Count of repeating run-loop timers qalm has scheduled and not yet invalidated (spec section 7:
+/// the Diagnostics window shows it). Dispatch-source timers (the sensor hub, display brightness)
+/// are not counted. Every `Timer` in qalm goes through `schedule`/`invalidate` so
 /// the count stays accurate. Main-actor only, like every qalm timer.
 @MainActor public enum ActiveTimers {
     public private(set) static var count = 0

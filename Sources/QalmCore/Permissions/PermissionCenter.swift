@@ -127,12 +127,17 @@ public enum PermissionStatus: Sendable { case granted, denied, notDetermined }
             @unknown default: return .notDetermined
             }
         case .location:
-            switch locationManager.authorizationStatus {
-            case .authorizedAlways: return .granted
-            case .denied, .restricted: return .denied
-            case .notDetermined: return .notDetermined
-            @unknown default: return .notDetermined
-            }
+            return Self.map(locationManager.authorizationStatus)
+        }
+    }
+
+    /// qalm asks for when-in-use location (the Wi-Fi name), so that grant counts, as does "always".
+    nonisolated static func map(_ status: CLAuthorizationStatus) -> PermissionStatus {
+        switch status {
+        case .authorizedAlways, .authorizedWhenInUse: return .granted
+        case .denied, .restricted: return .denied
+        case .notDetermined: return .notDetermined
+        @unknown default: return .notDetermined
         }
     }
 
