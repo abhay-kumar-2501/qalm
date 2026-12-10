@@ -122,7 +122,7 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
 
     /// The wings follow the menus of whichever app is frontmost: a short-menu app widens them, a
     /// long-menu app shrinks them to the notch, and an app whose menus are still being read shows
-    /// nothing beside the notch until they are (a switch back too: titles read before are never taken as current).
+    /// nothing beside the notch until they are (a switch back plans with the cached titles until the read lands).
     @Test func activatingAnotherAppReadsItsMenusAndWidensOrShrinks() {
         let h = IslandHarness()
         let short = Self.menus(count: 4)
@@ -148,7 +148,7 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
         h.system.frontmostPID = 77
         h.system.menuEdge = short
         h.system.send(.appActivated)
-        #expect(surface.display.mode == .closed, "back, before the read: unread \(surface.display.mode)")
+        #expect(liveWingWidth(surface.display.mode) == wide, "back, before the read: cached, provisional \(surface.display.mode)")
         h.system.releaseMenuReads()
         #expect(liveWingWidth(surface.display.mode) == wide, "back: \(surface.display.mode)")
         controller.stop()

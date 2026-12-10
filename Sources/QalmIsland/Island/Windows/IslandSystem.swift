@@ -24,6 +24,8 @@ enum IslandSystemEvent: Sendable, Equatable {
     case accessibilityChanged
     /// The frontmost app's focused or main window changed (an `AXObserver`): its menus may differ.
     case frontWindowChanged
+    /// An app quit (its PID): what was cached for it goes.
+    case appTerminated(Int32)
 }
 
 /// The last frame seen per status bar window, so a notification with an unchanged frame is dropped.
@@ -231,6 +233,12 @@ enum IslandMenuRead: Sendable, Equatable {
         add(workspace, NSWorkspace.activeSpaceDidChangeNotification, .spaceChanged)
         add(workspace, NSWorkspace.didLaunchApplicationNotification, .appsChanged)
         add(workspace, NSWorkspace.didTerminateApplicationNotification, .appsChanged)
+        let quit = workspace.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            let pid = app.processIdentifier
+            MainActor.assumeIsolated { handler(.appTerminated(pid)) }
+        }
+        entries.append((workspace, quit))
         // An open menu (any app's, a status item's) holds hover off, so the Island never opens
         // over a menu being used. Notifications only; no event monitor.
         let distributed = DistributedNotificationCenter.default()

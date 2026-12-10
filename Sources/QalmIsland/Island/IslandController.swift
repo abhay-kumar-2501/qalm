@@ -142,6 +142,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// failed read, an app just activated whose titles were never read): then the menus count as
     /// reaching the notch and nothing shows beside it.
     private var menuTitles: IslandMenuTitles?
+    /// The titles last read per app: PROVISIONAL. On an app switch the cached titles are planned
+    /// with (the wings keep their width, no flicker to the notch and back); the fresh read always
+    /// replaces them, and a narrower answer animates in. An uncached app is unread (notch only).
+    /// Dropped when the app quits and when a read comes back untrusted or failed.
+    private var menuTitlesByPID: [Int32: IslandMenuTitles] = [:]
     /// A menu is being tracked in some app (HIToolbox notifications): hover opens nothing. Cleared
     /// on the end notification, an app activation, or `menuTrackingTimeout` without an end (a
     /// missed end notification must not keep hover off).
@@ -319,6 +324,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         content.pinnedMetric = nil
         menuReadGeneration += 1
         menuTitles = nil
+        menuTitlesByPID.removeAll()
         deps.system.watchFrontApp(pid: nil)
         dismissAccessibilityPrompt()
         axOfferArmed = false
@@ -1123,14 +1129,21 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let generation = menuReadGeneration
         deps.system.readMenuTitles(pid: pid) { [weak self] read in
             guard let self, self.isRunning, generation == self.menuReadGeneration else { return }
-            self.menuReadLanded(read)
+            self.menuReadLanded(read, pid: pid)
         }
     }
 
-    private func menuReadLanded(_ read: IslandMenuRead) {
+    private func menuReadLanded(_ read: IslandMenuRead, pid: Int32) {
         let trusted = read != .untrusted
         var titles: IslandMenuTitles?
         if case .titles(let read) = read { titles = read }
+        if let titles {
+            if menuTitlesByPID.count >= 32 { menuTitlesByPID.removeAll() }   // stay bounded
+            menuTitlesByPID[pid] = titles
+        } else {
+            menuTitlesByPID.removeValue(forKey: pid)
+            if !trusted { menuTitlesByPID.removeAll() }
+        }
         let trustChanged = trusted != axTrusted
         if trustChanged {
             let was = axTrusted
@@ -1226,6 +1239,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
             // A grant or revoke shows in the next menu read (the trust check runs off main).
             if !isSuspended { readMenus(pid: deps.system.frontmostPID) }
             return
+        case .appTerminated(let pid):
+            menuTitlesByPID.removeValue(forKey: pid)
+            return
         case .frontWindowChanged:
             // The app's window changed without an activation: its menus may differ.
             if !isSuspended { readMenus(pid: deps.system.frontmostPID) }
@@ -1234,9 +1250,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
             menuTracking = false
             menuTrackingReset = nil
             displays.values.forEach { $0.pointer.appActivated() }
-            // Another app's menus are unread (nothing beside the notch) until the read below
-            // lands: titles read for an app before are never taken as current.
-            menuTitles = nil
+            // Another app's menus: its cached titles are planned with provisionally (the read
+            // below replaces them), else unread (nothing beside the notch) until it lands.
+            menuTitles = deps.system.frontmostPID.flatMap { menuTitlesByPID[$0] }
             deps.system.watchFrontApp(pid: isSuspended ? nil : deps.system.frontmostPID)
             // The main display may have changed: `.main`, and the pill `.notch` falls back to
             // while no notched display is active, follow it (B20). Unchanged displays stay.

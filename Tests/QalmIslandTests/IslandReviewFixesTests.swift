@@ -134,17 +134,74 @@ import Testing
         controller.stop()
     }
 
-    @Test func aBackToAnAppIsUnreadUntilTheFreshReadLands() {
+    private func twoApps() -> IslandController {
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.music)
+        h.system.frontmostPID = 88                 // another app, its menus read once
+        h.system.send(.appActivated)
+        h.system.frontmostPID = 77
+        h.system.send(.appActivated)
+        return controller
+    }
+
+    @Test func aSwitchBackToACachedAppKeepsItsWidthWithNoNotchOnlyFrameBetween() {
+        let controller = twoApps()
+        let wide = surface.display.mode
+        #expect(!wide.isClosed)
+        h.system.holdMenuReads = true
+        let before = surface.states.count
+        h.system.frontmostPID = 88
+        h.system.send(.appActivated)
+        #expect(surface.states.dropFirst(before).allSatisfy { !$0.mode.isClosed }, "no flicker to the notch")
+        h.system.releaseMenuReads()
+        #expect(surface.states.dropFirst(before).allSatisfy { !$0.mode.isClosed })
+        controller.stop()
+    }
+
+    @Test func aSwitchToAnUncachedAppIsNotchOnlyUntilTheReadLands() {
         let controller = h.makeController()
         controller.start()
         h.activities.post(Self.music)
         #expect(!surface.display.mode.isClosed)
         h.system.holdMenuReads = true
+        h.system.frontmostPID = 99
         h.system.send(.appActivated)
-        #expect(surface.display.mode == .closed, "titles read before are not taken as current")
-        h.system.holdMenuReads = false
+        #expect(surface.display.mode == .closed)
         h.system.releaseMenuReads()
         #expect(!surface.display.mode.isClosed)
+        controller.stop()
+    }
+
+    @Test func aCachedAppWhoseMenusGrewNarrowsWhenTheReadLands() {
+        let controller = twoApps()
+        h.system.holdMenuReads = true
+        h.system.frontmostPID = 88
+        h.system.menuEdge = IslandMenuCoverTests.menus(count: 13)
+        h.system.send(.appActivated)
+        #expect(!surface.display.mode.isClosed, "provisional until the read lands")
+        h.system.releaseMenuReads()
+        #expect(surface.display.mode == .closed, "\(surface.display.mode)")
+        controller.stop()
+    }
+
+    @Test func aQuitAppAndAFailedReadDropTheCachedTitles() {
+        let controller = twoApps()
+        h.system.send(.appTerminated(88))
+        h.system.holdMenuReads = true
+        h.system.frontmostPID = 88
+        h.system.send(.appActivated)
+        #expect(surface.display.mode == .closed, "dropped on quit")
+        h.system.releaseMenuReads()
+        h.system.menuEdge = nil                      // a failed read drops 77's entry too
+        h.system.frontmostPID = 77
+        h.system.send(.appActivated)
+        h.system.frontmostPID = 88
+        h.system.holdMenuReads = true
+        h.system.send(.appActivated)
+        h.system.frontmostPID = 77
+        h.system.send(.appActivated)
+        #expect(surface.display.mode == .closed, "failed read: nothing cached")
         controller.stop()
     }
 
