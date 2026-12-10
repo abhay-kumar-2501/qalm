@@ -89,8 +89,11 @@ import QuartzCore
 
     /// Reduce Motion: shows `state` by cross-fading from what is drawn now (a dissolve, so where the
     /// old and new shapes overlap nothing dims). No spring, no scale.
-    /// Interrupting a morph or another dissolve, it starts from what is on screen: the model is
-    /// first set to the presented shape, so removing the old animation never pops it back.
+    /// Interrupting a morph, it starts from what is on screen: the model is first set to the
+    /// presented shape, so removing the old animation never pops it back. Interrupting another
+    /// dissolve, that one is finished at once (it shows its end shape, which the model already holds)
+    /// and the new one fades from there: a transition has no presented shape to read, and starting
+    /// from the old target would show the shape the first dissolve had left.
     func crossFade(to state: IslandMorphState, concave: Bool, hole: IslandMorphState?, duration: Double, at time: Double) {
         freezePresented()
         show(state, concave: concave, hole: hole)
@@ -105,9 +108,10 @@ import QuartzCore
         }
     }
 
-    /// The model takes what is presented now, for each layer with a shape animation in flight.
+    /// The model takes what is presented now, for each layer with a morph (keyframe) animation in
+    /// flight. A dissolve in flight is not read: its presentation layer is the model.
     private func freezePresented() {
-        for layer in [fill, mask] where layer.animation(forKey: Self.morphKey) != nil || layer.animation(forKey: Self.transitionKey) != nil {
+        for layer in [fill, mask] where layer.animation(forKey: Self.morphKey) != nil {
             if let path = presentedPath(layer) { layer.path = path }
         }
     }
@@ -207,7 +211,9 @@ import QuartzCore
             duration = IslandMotion.crossFade
             transaction {
                 // The old shape stays in the frame until the fade is done.
-                let grown = panelFrame.union(IslandPanelPlan.rest(target, anchor: anchor))
+                // Whole pixels, like the spring path's grow, so the window never sits on a fraction.
+                let needed = IslandPanelPlan.outward(IslandPanelPlan.rest(target, anchor: anchor), anchor: anchor, scale: scale)
+                let grown = panelFrame.union(needed)
                 if !panelFrame.contains(grown) { place(grown) }
                 layers.crossFade(to: target, concave: concave, hole: hole, duration: duration, at: time)
                 layers.setOpacity(opacity, duration: duration, at: time)
