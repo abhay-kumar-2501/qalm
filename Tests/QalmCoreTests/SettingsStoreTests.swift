@@ -270,4 +270,93 @@ import Testing
         store.flush()
         #expect(SettingsStore(fileURL: fileURL).get(key) == Int64.max)
     }
+
+    // MARK: Never lose settings (audit ST-4, ST-5, ST-9, ST-41)
+
+    @Test func aFileThatCannotBeReadIsNeverOverwritten() throws {
+        let original = Data(#"{"x.v": 42, "feature.claude.enabled": false}"#.utf8)
+        try original.write(to: fileURL)
+        let store = SettingsStore(fileURL: fileURL, readFile: { _ in
+            throw CocoaError(.fileReadNoPermission, userInfo: [NSUnderlyingErrorKey: POSIXError(.EACCES)])
+        })
+        #expect(store.isUnreadable && store.writesBlocked)
+        #expect(store.fileExistedAtLaunch)              // an existing install, not a new one
+        let key = SettingKey("x.v", default: 0)
+        store.set(key, 5)
+        #expect(store.get(key) == 5)                    // the change works for this launch
+        store.flush()
+        #expect(try Data(contentsOf: fileURL) == original)
+    }
+
+    @Test func onlyAMissingFileCountsAsNoFile() {
+        #expect(SettingsStore.isMissingFile(CocoaError(.fileReadNoSuchFile)))
+        #expect(SettingsStore.isMissingFile(POSIXError(.ENOENT)))
+        #expect(SettingsStore.isMissingFile(NSError(domain: NSCocoaErrorDomain, code: NSFileReadUnknownError,
+                                                    userInfo: [NSUnderlyingErrorKey: POSIXError(.ENOTDIR) as NSError])))
+        #expect(!SettingsStore.isMissingFile(CocoaError(.fileReadNoPermission)))
+        #expect(!SettingsStore.isMissingFile(CocoaError(.fileReadCorruptFile)))
+        #expect(!SettingsStore.isMissingFile(POSIXError(.EIO)))
+        // No file at all: nothing is blocked and the first change is saved.
+        let fresh = SettingsStore(fileURL: fileURL)
+        #expect(!fresh.writesBlocked && !fresh.isUnreadable && !fresh.fileExistedAtLaunch)
+    }
+
+    @Test func aDamagedFileMovedAsideStillCountsAsAnExistingInstall() throws {
+        try Data("{ not json".utf8).write(to: fileURL)
+        let store = SettingsStore(fileURL: fileURL)
+        #expect(store.damagedBackup != nil)
+        #expect(!FileManager.default.fileExists(atPath: fileURL.path))   // a disk check now would say "new"
+        #expect(store.fileExistedAtLaunch)
+    }
+
+    @Test func aFailedSaveIsReportedOnceAndNotSilently() throws {
+        // A file where the folder should be: the folder can't be made, so every save fails.
+        let blocker = directory.appendingPathComponent("blocker")
+        try Data("x".utf8).write(to: blocker)
+        let missing: (URL) throws -> Data = { _ in throw CocoaError(.fileReadNoSuchFile) }
+        let store = SettingsStore(fileURL: blocker.appendingPathComponent("settings.json"), readFile: missing)
+        #expect(!store.writesBlocked)
+        var reports = 0
+        store.onSaveFailure = { reports += 1 }
+        store.set(SettingKey("x.v", default: 0), 1)
+        store.flush()
+        #expect(reports == 1)
+        store.set(SettingKey("x.v", default: 0), 2)
+        store.flush()
+        #expect(reports == 1)                            // one notice per launch, not one per save
+        // A hook installed after the failure still hears about it.
+        let late = SettingsStore(fileURL: blocker.appendingPathComponent("settings.json"), readFile: missing)
+        late.set(SettingKey("x.v", default: 0), 3)
+        late.flush()
+        var lateReports = 0
+        late.onSaveFailure = { lateReports += 1 }
+        #expect(lateReports == 1)
+    }
+
+    @Test func theFileNoticesArePlainAndOfferTheFile() {
+        let file = URL(fileURLWithPath: "/tmp/settings.json")
+        let revealed = Revealed()
+        let blocked = SettingsFileNotice.blocked(file: file) { revealed.url = $0 }
+        #expect(blocked.message == SettingsFileNotice.blockedMessage)
+        #expect(!blocked.message.contains("JSON") && !blocked.message.contains("error"))
+        blocked.actions[0].run()
+        #expect(revealed.url == file)
+        #expect(SettingsFileNotice.saveFailed().id == SettingsFileNotice.saveFailedID)
+    }
+
+    @Test func settingTheDefaultReplacesAValueThatCannotBeRead() throws {
+        try Data(#"{"x.number": "oops"}"#.utf8).write(to: fileURL)
+        let store = SettingsStore(fileURL: fileURL)
+        let key = SettingKey("x.number", default: 5)
+        #expect(store.get(key) == 5)                    // unreadable: reads as the default
+        store.set(key, 5)
+        #expect(store.hasPendingWrite)
+        store.flush()
+        let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any]
+        #expect(saved?["x.number"] as? Int == 5)
+        // Setting a readable value to what it already is still writes nothing.
+        let again = SettingsStore(fileURL: fileURL)
+        again.set(key, 5)
+        #expect(!again.hasPendingWrite)
+    }
 }

@@ -48,6 +48,12 @@ public enum HotkeyMigration {
     @MainActor @discardableResult
     public static func migrateIfNeeded(settings: any SettingsStoring, isExistingInstall: Bool) -> Result {
         let stored = settings.get(.hotkeySchemaVersion)
+        // settings.json is there but wasn't loaded: the real bindings and version are unknown, so
+        // nothing is migrated (and no v2 notice) until a launch that can read it.
+        if let store = settings as? SettingsStore, store.writesBlocked {
+            return Result(bindings: settings.get(.hotkeyBindings), backup: nil,
+                          version: stored ?? currentVersion, migratedFromV1: false)
+        }
         let fromVersion = stored ?? (isExistingInstall ? 1 : currentVersion)
         let result = run(bindings: settings.get(.hotkeyBindings), fromVersion: fromVersion)
         if let backup = result.backup, settings.get(.hotkeyBindingsV1Backup) == nil {
@@ -105,14 +111,25 @@ public enum HotkeyPreset: String, Sendable, CaseIterable, Identifiable {
     ]
 
     /// The complete `hotkeys.bindings` for this preset, given the hotkeys declared now.
-    public func overrides(declared: [HotkeyDescriptor]) -> [String: KeyCombo?] {
+    ///
+    /// - Parameter v1Backup: the overrides a v1 user had (`hotkeys.bindings.v1`). The v1 layout
+    ///   puts them on top of the v1 defaults, so "Keep my v1 shortcuts" keeps their custom keys,
+    ///   including the ones they cleared.
+    public func overrides(declared: [HotkeyDescriptor], v1Backup: [String: KeyCombo?]? = nil) -> [String: KeyCombo?] {
         switch self {
         case .v2:
             return [:]
         case .v1Legacy:
+            let backup = v1Backup ?? [:]
             var result: [String: KeyCombo?] = Self.v1Defaults.mapValues { .some($0) }
-            let v1Combos = Set(Self.v1Defaults.values)
-            for descriptor in declared where Self.v1Defaults[descriptor.id.rawValue] == nil {
+            for (id, combo) in backup { result[id] = .some(combo) }   // `.some(nil)` keeps "unbound"
+            // A v1 default on a key the user gave another hotkey is unbound: their choice wins.
+            let chosen = Set(backup.values.compactMap { $0 })
+            for (id, combo) in Self.v1Defaults where backup.index(forKey: id) == nil && chosen.contains(combo) {
+                result[id] = .some(nil)
+            }
+            let v1Combos = Set(result.values.compactMap { $0 })
+            for descriptor in declared where result.index(forKey: descriptor.id.rawValue) == nil {
                 if let combo = descriptor.defaultCombo, v1Combos.contains(combo) {
                     result[descriptor.id.rawValue] = .some(nil)    // collides with a v1 key: unbound
                 }

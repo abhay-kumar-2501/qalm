@@ -107,6 +107,14 @@ public extension SettingKey where Value == Bool {
         }
     }
 
+    /// Moves the command bar to ⌃⌥⌘Space. If that key is taken too, Settings › Shortcuts opens so
+    /// the command bar is never left without a shortcut without the user knowing.
+    func useFallback() {
+        if hotkeys.rebind(Self.hotkeyID, to: Self.fallbackCombo).isConflict {
+            navigator().openSettings(.shortcuts)
+        }
+    }
+
     func makeNotice() -> Notice {
         Notice(
             id: Self.noticeID,
@@ -115,7 +123,7 @@ public extension SettingKey where Value == Bool {
             symbol: "keyboard",
             actions: [
                 Notice.Action(id: "useFallback", title: "Use ⌃⌥⌘Space", role: .primary) { [weak self] in
-                    self?.hotkeys.rebind(Self.hotkeyID, to: Self.fallbackCombo)
+                    self?.useFallback()
                 },
                 Notice.Action(id: "choose", title: "Choose another…") { [weak self] in
                     self?.navigator().openSettings(.shortcuts)

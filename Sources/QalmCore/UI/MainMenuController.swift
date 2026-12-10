@@ -8,7 +8,6 @@ import AppKit
 @MainActor
 public final class MainMenuController: NSObject, NSMenuItemValidation {
     private let appName: String
-    private let showAbout: () -> Void
     private let showSettings: () -> Void
     private let showHelp: (() -> Void)?
     /// Seams for tests.
@@ -16,13 +15,11 @@ public final class MainMenuController: NSObject, NSMenuItemValidation {
     private let terminate: () -> Void
 
     public init(appName: String = "qalm",
-                about: @escaping () -> Void,
                 settings: @escaping () -> Void,
                 help: (() -> Void)?,
                 isAppActive: @escaping () -> Bool = { NSApp.isActive },
                 terminate: @escaping () -> Void = { NSApp.terminate(nil) }) {
         self.appName = appName
-        self.showAbout = about
         self.showSettings = settings
         self.showHelp = help
         self.isAppActive = isAppActive
@@ -30,7 +27,6 @@ public final class MainMenuController: NSObject, NSMenuItemValidation {
         super.init()
     }
 
-    @objc func about(_ sender: Any?) { showAbout() }
     @objc func settings(_ sender: Any?) { showSettings() }
     @objc func help(_ sender: Any?) { showHelp?() }
     @objc func quit(_ sender: Any?) { terminate() }
@@ -65,12 +61,12 @@ public final class MainMenuController: NSObject, NSMenuItemValidation {
         return item
     }
 
+    // Only items with a key equivalent: the menu is never drawn, so an item without one (About,
+    // Delete, Zoom, Bring All to Front) could not be reached.
     // No Hide / Hide Others / Show All: an accessory app has no Dock icon to bring its panels back.
     // No Find submenu: qalm has no find bar, and it would claim Cmd-F/G/E.
     private func appMenu() -> NSMenu {
         let menu = NSMenu(title: appName)
-        menu.addItem(item("About \(appName)", #selector(about(_:)), target: self))
-        menu.addItem(.separator())
         menu.addItem(item("Settings…", #selector(settings(_:)), ",", target: self))
         menu.addItem(.separator())
         menu.addItem(item("Quit \(appName)", #selector(quit(_:)), "q", target: self))
@@ -86,7 +82,6 @@ public final class MainMenuController: NSObject, NSMenuItemValidation {
         menu.addItem(item("Copy", #selector(NSText.copy(_:)), "c"))
         menu.addItem(item("Paste", #selector(NSText.paste(_:)), "v"))
         menu.addItem(item("Paste and Match Style", #selector(NSTextView.pasteAsPlainText(_:)), "v", [.command, .option, .shift]))
-        menu.addItem(item("Delete", #selector(NSText.delete(_:))))
         menu.addItem(item("Select All", #selector(NSText.selectAll(_:)), "a"))
         return menu
     }
@@ -95,15 +90,12 @@ public final class MainMenuController: NSObject, NSMenuItemValidation {
         let menu = NSMenu(title: "Window")
         menu.addItem(item("Close", #selector(NSWindow.performClose(_:)), "w"))
         menu.addItem(item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))
-        menu.addItem(item("Zoom", #selector(NSWindow.performZoom(_:))))
-        menu.addItem(.separator())
-        menu.addItem(item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))))
         return menu
     }
 
     private func helpMenu() -> NSMenu {
         let menu = NSMenu(title: "Help")
-        menu.addItem(item("\(appName) Help", #selector(help(_:)), "?", target: self))
+        menu.addItem(item("Keyboard Shortcuts", #selector(help(_:)), "?", target: self))
         return menu
     }
 }

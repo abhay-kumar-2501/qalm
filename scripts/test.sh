@@ -12,6 +12,9 @@
 # set) QALM_SCRATCH is required and may not point into ~/Library/Caches/qalm-build*: CI must never build
 # in, or pick up objects from, a local session's folder.
 set -eu
+# Tests run on the user's own Mac: no test window is ever drawn on the real screen (QalmCore's
+# Headless). The test runners are detected anyway; this makes it explicit for any other runner.
+export QALM_HEADLESS=1
 if [ -n "${CI:-}" ]; then
   if [ -z "${QALM_SCRATCH:-}" ]; then
     echo "error: CI is set but QALM_SCRATCH is not; refusing the developer default ~/Library/Caches/qalm-build." >&2

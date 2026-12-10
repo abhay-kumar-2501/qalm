@@ -23,6 +23,7 @@ struct IslandView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .environment(\.islandNowPlaying, display.content.nowPlaying)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilityText)
         .accessibilityHint(accessibilityHint)
@@ -210,7 +211,7 @@ struct IslandWingsContent: View {
             value.fixedSize(horizontal: true, vertical: false).frame(width: width, alignment: .trailing)
         case .waveform:
             HStack(spacing: IslandText.detailGap) {
-                IslandWaveformView(meter: meter, bundleID: face.appBundleID, playing: face.playing)
+                IslandWaveformView(meter: meter, bundleID: face.appBundleID, playing: face.playing, appName: face.title)
                 ForEach(badges) { badge in IslandBadgeDot(tone: IslandFace(badge.activity).tone) }
             }
             .frame(width: width, alignment: .trailing)
@@ -276,7 +277,8 @@ struct IslandBelowContent: View {
         VStack(spacing: 0) {
             Color.clear.frame(height: notchHeight)
             HStack(spacing: 8) {
-                IslandSymbolView(face: face)
+                // A cover in the 20 pt strip at the size just under the wing's (17 pt).
+                IslandSymbolView(face: face, size: face.showsCover ? IslandConstants.wingFontSize - 1 : IslandConstants.wingFontSize)
                     .islandGlyph(glyphs)
                 if let level = face.level {
                     IslandLevelBar(level: level, label: face.title).frame(minWidth: 24, maxWidth: .infinity)
@@ -336,6 +338,7 @@ struct IslandExpandedContent: View {
     let ear: CGFloat
     let width: CGFloat
     var glyphs: Namespace.ID?
+    @Environment(\.islandNowPlaying) private var nowPlaying
 
     private typealias C = IslandConstants
 
@@ -394,10 +397,15 @@ struct IslandExpandedContent: View {
     @ViewBuilder private var header: some View {
         let face = self.face ?? IslandFace(symbol: "calendar", tone: .plain, value: .none,
                                            title: Date().formatted(.dateTime.weekday(.wide).day().month(.wide)))
-        // Music: the playing app's icon fills the symbol's square (large, no backing circle).
-        let largeIcon = face.waveform && face.appBundleID.flatMap { IslandAppIcon.image(for: $0) } != nil
+        // Music: the cover, or the playing app's icon, fills the symbol's square (large, no backing
+        // circle). The cover's side at `expandedSymbolFrame - 9` is the 32 pt frame, as the
+        // icon's at `expandedSymbolFrame - 5`.
+        let largeIcon = face.waveform && face.appBundleID.map { id in
+            IslandMusicCover.canDraw(bundleID: id, art: nowPlaying?.detail(for: id)?.art)
+        } == true
+        let largeSize = C.expandedSymbolFrame - (face.showsCover ? 9 : 5)
         HStack(spacing: C.expandedSymbolSpacing) {
-            IslandSymbolView(face: face, size: largeIcon ? C.expandedSymbolFrame - 5 : (face.battery == nil ? 15 : 16))
+            IslandSymbolView(face: face, size: largeIcon ? largeSize : (face.battery == nil ? 15 : 16))
                 .islandGlyph(glyphs)
                 .frame(width: C.expandedSymbolFrame, height: C.expandedSymbolFrame)
                 .background(Circle().fill(IslandStyle.symbolBackground).opacity(face.battery == nil && !largeIcon ? 1 : 0))
