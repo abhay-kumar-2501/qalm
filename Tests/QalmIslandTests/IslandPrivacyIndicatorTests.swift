@@ -228,7 +228,8 @@ import Testing
         controller.stop()
     }
 
-    @Test func theIndicatorGoingAwayGivesTheRoomBackAndNothingPolls() {
+    /// The only reads left are the live wings' re-check, one per `liveRecheckInterval` (C1).
+    @Test func theIndicatorGoingAwayGivesTheRoomBackAndOnlyTheRecheckReads() {
         let h = IslandHarness()
         h.system.windows += [appItem(x: 1000), privacyIndicator(x: 900)]
         let controller = h.makeController()
@@ -244,7 +245,7 @@ import Testing
         #expect(wide.width > narrow.width)
         let reads = h.system.windowReads
         h.scheduler.advance(by: 30)
-        #expect(h.system.windowReads == reads)   // no poll
+        #expect(h.system.windowReads == reads + Int(30 / IslandConstants.liveRecheckInterval))
         controller.stop()
     }
 
