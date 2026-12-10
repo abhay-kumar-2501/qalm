@@ -132,7 +132,9 @@ private func barrier(_ background: IslandBackground) async {
         IslandAppIcon.runner = { work, done in
             queued.append {
                 nonisolated(unsafe) var result: IslandAppIcon.Resolved?
-                DispatchQueue.global().sync { result = work() }              // off the main thread, then back
+                let lookup = DispatchQueue(label: "test.icon-lookup"), finished = DispatchSemaphore(value: 0)
+                lookup.async { result = work(); finished.signal() }          // off the main thread, then back
+                finished.wait()
                 done(result!)
             }
         }
