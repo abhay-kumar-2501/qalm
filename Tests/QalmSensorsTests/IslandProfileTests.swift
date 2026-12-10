@@ -28,12 +28,27 @@ private func standIn(_ ids: [MetricID]) -> ProbeFactory {
 
     @Test func theRegistryFilterKeepsOnlyTheAudioAndBrightnessProbes() {
         let ids = ProbeRegistry.factories(for: .island).map { $0.id }
-        #expect(Set(ids) == [DisplayBrightnessWatchProbe.id, AudioProbe.id, CameraProbe.id])
+        #expect(Set(ids) == [DisplayBrightnessWatchProbe.id, AudioProbe.id, CameraProbe.id, PowerSourcesProbe.id,
+                             BatteryElectricalProbe.id, BatteryHealthProbe.id, BluetoothProbe.id,
+                             BluetoothConnectProbe.id])
         #expect(ProbeRegistry.factories(for: .full).map(\.id) == ProbeRegistry.all.map(\.id))
         // Every island metric belongs to one of the two probes.
         let covered = Set(ProbeRegistry.factories(for: .island).flatMap(\.metricIDs))
         #expect(covered.isSuperset(of: islandMetrics))
-        #expect(ids.count == 3)
+        #expect(ids.count == 8)
+    }
+
+    /// Every metric the Island's sources read has a provider in the island profile, except `system.focus`
+    /// (no probe exists yet, so the Focus activity stays off). The QalmIsland test proves the list equals
+    /// the sources' subscriptions; this proves the list is served.
+    @Test func everyIslandMetricHasAProviderInTheProfile() {
+        let provided = Set(ProbeRegistry.factories(for: .island).flatMap(\.metricIDs))
+        let missing = Set(islandMetrics).subtracting(provided)
+        #expect(missing == ["system.focus"], "\(missing)")
+        // And no probe is loaded for nothing: each one serves a listed metric.
+        for factory in ProbeRegistry.factories(for: .island) {
+            #expect(!Set(factory.metricIDs).isDisjoint(with: islandMetrics), "\(factory.id)")
+        }
     }
 
     @Test func aHubWithTheProfileDiscoversOnlyThoseProbes() {

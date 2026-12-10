@@ -237,16 +237,16 @@ struct IslandMenuBarSettingsView: View {
                 }
 
                 if sections.menus {
-                Section {
-                    // On asks again (macOS's own flow); off opens System Settings, where it is revoked.
-                    Toggle("Let the Island see app menus", isOn: Binding(
-                        get: { model.accessibilityTrusted },
-                        set: { $0 ? model.allowAccessibility() : model.openAccessibilitySettings() }))
-                } header: {
-                    Text("Menus")
-                } footer: {
-                    Text(IslandAccessibility.why)
-                }
+                    Section {
+                        // On asks again (macOS's own flow); off opens System Settings, where it is revoked.
+                        Toggle("Let the Island see app menus", isOn: Binding(
+                            get: { model.accessibilityTrusted },
+                            set: { $0 ? model.allowAccessibility() : model.openAccessibilitySettings() }))
+                    } header: {
+                        Text("Menus")
+                    } footer: {
+                        Text(IslandAccessibility.why)
+                    }
                 }
 
                 Section {

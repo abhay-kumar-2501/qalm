@@ -107,18 +107,55 @@ import Testing
         }
     }
 
-    /// Everything the audio, brightness, privacy and media sources subscribe to is in the Island-only
-    /// sensor profile's list (`IslandSensorNeeds`, which QalmSensors turns into `islandMetrics`): taken
-    /// from the sources' own subscriptions, so a new metric a source reads fails here.
-    @Test func everyMetricTheIslandSourcesReadIsInTheSensorProfile() {
-        let env = IslandSystemSources.Environment(hub: h.hub, activities: h.activities, verbs: VerbRegistry(),
-                                                  appName: { $0 }, scheduler: h.scheduler)
-        let sources = IslandSystemSources(environment: env)
-        sources.update(enabled: [.audio, .brightness, .privacy, .nowPlaying], needsFocusState: false)
-        let subscribed = Set(h.hub.activeSubscriptions.flatMap(\.ids))
-        #expect(subscribed.contains("camera.inUse") && subscribed.contains("audio.output.sampleRate"))
-        #expect(subscribed.isSubset(of: Set(IslandSensorNeeds.metrics)),
-                "\(subscribed.subtracting(IslandSensorNeeds.metrics))")
-        sources.stop()
+    /// The Island-only sensor list, driven from `ActivityKind` itself. `IslandKinds.provider` is an
+    /// exhaustive switch (no `default`), so a new kind does not compile until its provider is decided.
+    /// Every `.sensorSource` kind, built alone, must be handled by an Island source that subscribes to
+    /// something, all inside `IslandSensorNeeds.metrics`; with the battery glance's own subscriptions the
+    /// union must EQUAL the list (both directions). `IslandProfileTests` (QalmSensors) then proves every
+    /// listed metric has a probe in the island profile, so every subscription has a provider.
+    ///
+    /// Kinds and providers: power, audio (volume, output, microphone), brightness, privacy (microphone,
+    /// camera, calls), nowPlaying (media), bluetooth, focus: sensor sources. timer, calendar: QalmTime.
+    /// notice: Core. claude, autopilot, automation, clipboard, windowSnap, capture, keepAwake, network:
+    /// other feature modules. Lock, sleep and display changes are system observers, not hub metrics.
+    @Test func theSensorListIsExactlyWhatTheIslandKindsSubscribeTo() {
+        var union: Set<MetricID> = []
+        for kind in ActivityKind.allCases {
+            switch IslandKinds.provider(kind) {
+            case .sensorSource:
+                let hub = FakeSensorHub(catalog: islandDescriptors(including: [FakeSensorHub.descriptor("system.focus")]))
+                let env = IslandSystemSources.Environment(hub: hub, activities: h.activities, verbs: VerbRegistry(),
+                                                          appName: { $0 }, scheduler: h.scheduler)
+                let sources = IslandSystemSources(environment: env)
+                sources.update(enabled: [kind], needsFocusState: false)
+                #expect(sources.installedKinds == [kind], "no Island source handles \(kind)")
+                let ids = Set(hub.activeSubscriptions.flatMap(\.ids))
+                #expect(!ids.isEmpty, "\(kind) subscribes to nothing")
+                #expect(ids.isSubset(of: Set(IslandSensorNeeds.metrics)), "\(kind): \(ids.subtracting(IslandSensorNeeds.metrics))")
+                union.formUnion(ids)
+                sources.stop()
+            case .qalmTime, .core, .otherFeature:
+                break   // posts through another module; no hub metric of the Island's own
+            }
+        }
+        // The battery glance (always on, `.event`/`.passive`) and the open card's live and slow reads.
+        let glance: Set<MetricID> = [IslandController.powerSource, IslandController.batteryCharging,
+                                     IslandController.batteryPercent, IslandController.timeRemaining,
+                                     IslandController.adapterWatts, IslandController.systemLoad,
+                                     IslandController.cycles, IslandController.health]
+        #expect(glance.isSubset(of: Set(IslandSensorNeeds.metrics)))
+        union.formUnion(glance)
+        #expect(union == Set(IslandSensorNeeds.metrics),
+                "list only: \(Set(IslandSensorNeeds.metrics).subtracting(union)), subscribed only: \(union.subtracting(IslandSensorNeeds.metrics))")
+    }
+
+    /// The controller's own subscriptions at defaults (every kind on) stay inside the list.
+    @Test func theControllerSubscribesOnlyToListedMetrics() {
+        let controller = h.makeController()
+        controller.start()
+        let ids = Set(h.hub.activeSubscriptions.flatMap(\.ids))
+        #expect(!ids.isEmpty)
+        #expect(ids.isSubset(of: Set(IslandSensorNeeds.metrics)), "\(ids.subtracting(IslandSensorNeeds.metrics))")
+        controller.stop()
     }
 }
