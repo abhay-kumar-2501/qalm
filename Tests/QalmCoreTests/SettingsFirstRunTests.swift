@@ -408,7 +408,9 @@ private final class RequestBox: @unchecked Sendable {
     }
 
     @Test func aWhenInUseLocationGrantCountsAsGranted() {
-        #expect(PermissionCenter.map(CLAuthorizationStatus.authorizedWhenInUse) == .granted)
+        // `.authorizedWhenInUse` is marked unavailable in the macOS SDK, but the system can still report it (raw value 4).
+        let whenInUse = CLAuthorizationStatus(rawValue: 4)!
+        #expect(PermissionCenter.map(whenInUse) == .granted)
         #expect(PermissionCenter.map(CLAuthorizationStatus.authorizedAlways) == .granted)
         #expect(PermissionCenter.map(CLAuthorizationStatus.denied) == .denied)
         #expect(PermissionCenter.map(CLAuthorizationStatus.notDetermined) == .notDetermined)
