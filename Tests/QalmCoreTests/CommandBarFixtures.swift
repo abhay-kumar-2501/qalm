@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Testing
 @testable import QalmCore
 
 /// A command bar row with a no-op action, for sectioning, frecency and view tests.
@@ -89,10 +90,17 @@ let kmCard = AnswerCard(leftValue: "12 km", leftCaption: "Kilometres", rightValu
     for _ in 0..<rounds { await Task.yield() }
 }
 
-/// Waits (up to `limit`) until `condition` holds, letting main-actor tasks run in between.
-@MainActor func eventually(_ limit: Duration = .seconds(5), _ condition: () -> Bool) async {
+/// Waits until `condition` holds, letting main-actor tasks run in between. `limit` is only a
+/// backstop for a condition that never comes true (a hang), so it is generous for a busy CI Mac;
+/// running out records an issue at the caller instead of falling through silently.
+@MainActor func eventually(_ limit: Duration = .seconds(30), sourceLocation: SourceLocation = #_sourceLocation,
+                           _ condition: () -> Bool) async {
     let deadline = ContinuousClock.now + limit
-    while !condition(), ContinuousClock.now < deadline {
+    while !condition() {
+        if ContinuousClock.now >= deadline {
+            Issue.record("Timed out waiting for the condition", sourceLocation: sourceLocation)
+            return
+        }
         await Task.yield()
         try? await Task.sleep(for: .milliseconds(2))
     }

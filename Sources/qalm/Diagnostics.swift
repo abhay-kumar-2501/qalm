@@ -40,7 +40,7 @@ private struct DiagnosticsView: View {
                 LabeledContent("Metadata queries running", value: (env.context.fileSearch as? FileSearch).map { "\($0.runningQueryCount)" } ?? "n/a")
                 LabeledContent("Command providers", value: (env.context.commandBar as? CommandBarController).map { "\($0.providerIDs.count)" } ?? "n/a")
                 LabeledContent("Features running", value: FeatureID.allCases.filter { running.contains($0) }.map(\.rawValue).joined(separator: ", "))
-                LabeledContent("Timers", value: "\(ActiveTimers.count)")
+                LabeledContent("Run-loop timers", value: "\(ActiveTimers.count)")
                 LabeledContent("Resident memory", value: Self.residentMemory())
                 // Spec 6.6 item 13: with the Island off every one of these is zero.
                 let island = self.island

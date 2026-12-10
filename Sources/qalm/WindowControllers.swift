@@ -45,7 +45,9 @@ import SwiftUI
 
     func windowWillClose(_ notification: Notification) {
         let closing = notification.object as? NSWindow ?? window
-        let otherOpen = NSApp.windows.contains { $0 !== closing && $0.isVisible && $0.styleMask.contains(.titled) }
+        // Only windows that would keep the keyboard in qalm count, not background panels or
+        // windows on another Space.
+        let otherOpen = closing.map { SystemPanelFocusHost.takesFocus(among: NSApp.windows, excluding: $0) } ?? false
         FocusReturn.shared.windowClosed(otherWindowOpen: otherOpen)
         tearDown()
         window?.contentView = nil
@@ -87,7 +89,7 @@ import SwiftUI
                                     SettingsRoot.featureView(id, env: env)
                                 },
                                 paneFeatures: Set(env.features.compactMap { feature in
-                                    feature.makeSettingsView() == nil ? nil : type(of: feature).id
+                                    feature.hasSettingsView ? type(of: feature).id : nil
                                 }))
         present(title: "qalm Settings", content: NSHostingView(rootView: root),
                 size: NSSize(width: SettingsRoot.size.width, height: SettingsRoot.size.height), sidebar: true)

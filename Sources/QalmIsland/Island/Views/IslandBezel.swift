@@ -98,6 +98,7 @@ struct IslandBezelContent: View {
     var meter: AudioLevelMeter?
     var glyphs: Namespace.ID?
     var onOpenDetails: (@MainActor () -> Void)?
+    @Environment(\.islandNowPlaying) private var nowPlaying
 
     private var padding: CGFloat { min(IslandConstants.bezelPadding, (bezel.side / 3).rounded(.down)) }
     private let gap: CGFloat = 6
@@ -151,8 +152,10 @@ struct IslandBezelContent: View {
             if let text = line.leftText { label(text).fixedSize() }
         case .music:
             symbol
-            IslandWaveformView(meter: meter, bundleID: face.appBundleID, playing: face.playing).fixedSize()
-            if let text = line.leftText { label(text) }
+            IslandWaveformView(meter: meter, bundleID: face.appBundleID, playing: face.playing, appName: face.title)
+                .fixedSize()
+            // The track's title when a player adapter knows it, else the app's name.
+            if let text = nowPlaying?.detail(for: face.appBundleID)?.title ?? line.leftText { label(text) }
         case .call:
             symbol
             if let text = line.leftText { label(text) }
@@ -168,6 +171,11 @@ struct IslandBezelContent: View {
     @ViewBuilder private var trailing: some View {
         if line.style == .notice, let action {
             IslandActionButton(action: action, size: .mini).layoutPriority(1)
+        } else if line.style == .music, line.rightText != nil {
+            // The player's own word when an adapter has it, as the bars show it.
+            let reported = nowPlaying?.detail(for: face.appBundleID)?.state
+            label(IslandWaveformView.isPlaying(output: face.playing, reported: reported) ? "Playing" : "Paused",
+                  color: IslandStyle.secondary)
         } else if let text = line.rightText {
             label(text, color: line.style == .music ? IslandStyle.secondary : IslandStyle.primary)
         } else if line.rightValue != .none {

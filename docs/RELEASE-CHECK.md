@@ -45,7 +45,7 @@ Status key: **PASS** means checked here by a command, with the evidence given. *
 |---|---|---|---|
 | Build and package (section 8) | 5 | 0 | 0 |
 | Shortcuts and input (section 9) | 1 (extra automated check) | 0 | 12 |
-| Behaviour (section 9) | 4 | 0 | 1 |
+| Behavior (section 9) | 4 | 0 | 1 |
 | Resources (section 9) | 1 (short run; the one-hour run is manual) | 0 | 1 |
 | Quit and removal (section 9) | 4 | 0 | 0, plus visual parts of 2 items |
 
@@ -79,7 +79,7 @@ Two problems were found during the run and fixed before the final measurements (
 | qalm defaults shadow nothing in Safari, Chrome, Terminal, VS Code, Word, Excel; re-check the section 4.2 app column | MANUAL | M6 (also spec open point 4). |
 | No Raycast hotkey equals an qalm default | MANUAL | Checked read-only as far as possible: `Raycast.app` is not in `/Applications` (only an update copy under `~/Library/Application Support/com.raycast.macos/Updates/`), Raycast was not running, and `defaults read com.raycast.macos` has no hotkey values, only two flags. Raycast keeps its hotkeys in its own database, which was not opened. M6 has the steps. |
 
-### Section 9: behaviour
+### Section 9: behavior
 
 | Item | Status | Evidence |
 |---|---|---|
@@ -137,7 +137,7 @@ Do these on this Mac with qalm running, all four features on, and Accessibility 
 Use a resizable window (TextEdit, Safari) on the built-in display, then on an external display if you have one.
 
 - [ ] ⌃⌥← / → / ↑ / ↓ snap to the left, right, top and bottom half. Pressing ⌃⌥← again cycles the width 1/2 → 2/3 → 1/3.
-- [ ] ⌃⌥U / I / J / K snap to the four quarters; ⌃⌥D / F / G to the thirds; ⌃⌥Return fills the visible frame (below the menu bar, above the Dock), not full screen; ⌃⌥C centres without resizing.
+- [ ] ⌃⌥U / I / J / K snap to the four quarters; ⌃⌥D / F / G to the thirds; ⌃⌥Return fills the visible frame (below the menu bar, above the Dock), not full screen; ⌃⌥C centers without resizing.
 - [ ] With two displays, ⌃⌥⌘→ and ⌃⌥⌘← move the window to the next and previous display, keeping its relative position and size.
 - [ ] In a native full-screen window, every snap key beeps and does nothing.
 - [ ] A window macOS has tiled (drag to a screen edge, or Globe+⌃←) is only moved when you press an qalm key on it. Dragging a window never triggers qalm.
@@ -176,7 +176,7 @@ With qalm running:
 - [ ] ⌘Space opens Spotlight; ⌥⌘Space opens a Finder search window; Spotlight's clipboard history (open Spotlight and switch to its clipboard view) still lists recent copies, including ones made while qalm runs.
 - [ ] ⌘Tab, ⌘⇧Tab and ⌘` behave as before.
 - [ ] ⌃← and ⌃→ switch Spaces; ⌃↑ opens Mission Control; ⌃↓ shows app windows.
-- [ ] Globe+⌃ with ←, →, ↑, ↓, F, C and R tile, fill, centre and restore; dragging a window to a screen edge tiles it; the green-button tiling menu works.
+- [ ] Globe+⌃ with ←, →, ↑, ↓, F, C and R tile, fill, center and restore; dragging a window to a screen edge tiles it; the green-button tiling menu works.
 - [ ] ⌘⇧3, ⌘⇧4 and ⌘⇧5 take screenshots.
 - [ ] ⌃⌘Space opens the emoji picker; the Globe key does its configured action. If you add a second input source: ⌃Space and ⌃⌥Space switch sources (remove it afterwards).
 - [ ] ⌥Space types a non-breaking space in TextEdit; ⌘⇧V pastes and matches style in Safari and Notes; ⌥Tab behaves as before in Numbers.
@@ -186,7 +186,7 @@ With qalm running:
 - [ ] Quit qalm. In Safari, Chrome, Terminal, VS Code, Word and Excel, press each qalm default shortcut (table in the README): none does anything surprising, so qalm was not shadowing an app function. Re-check the "Common apps" column of spec 4.2 in those apps (spec open point 4).
 - [ ] Raycast: open Raycast Settings > Extensions and look at every assigned hotkey, and the Raycast Hotkey in General. None equals an qalm default. (Raycast.app was not in /Applications during the automated check, and its hotkeys live in its own database, which was not read.)
 
-#### M7. Behaviour and resources over time
+#### M7. Behavior and resources over time
 
 - [ ] Each feature switched off alone in Settings > General leaves the other three working, and switching it back on restores its shortcuts and command-bar rows without a relaunch.
 - [ ] After one hour of normal use, on battery and on AC: Activity Monitor shows qalm under 0.5% CPU (5-minute average) and under 150 MB memory.
