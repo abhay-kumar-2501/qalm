@@ -473,7 +473,7 @@ import Testing
             Issue.record("expected expanded")
             return
         }
-        var layout = controller.content.expandedLayout(topInset: 33, shapeWidth: surface.display.geometry.expandedShapeWidth(side: side), ear: 12)
+        var layout = controller.content.expandedLayout(topInset: surface.display.geometry.neckHeight, shapeWidth: surface.display.geometry.expandedShapeWidth(side: side), ear: 12)
         #expect(height == layout.height)                          // the layout the view draws
         layout.trayRows = 0
         #expect(height > layout.height)                           // room for the rows
@@ -759,7 +759,7 @@ import Testing
             Issue.record("expected expanded")
             return
         }
-        var layout = controller.content.expandedLayout(topInset: 33, shapeWidth: surface.display.geometry.expandedShapeWidth(side: side), ear: 12)
+        var layout = controller.content.expandedLayout(topInset: surface.display.geometry.neckHeight, shapeWidth: surface.display.geometry.expandedShapeWidth(side: side), ear: 12)
         #expect(layout.readoutLine != nil)
         #expect(height == layout.height)
         layout.readoutLine = nil

@@ -216,13 +216,13 @@ import Testing
             Issue.record("a click should open the Island")
             return
         }
-        let layout = controller.content.expandedLayout(topInset: 33, shapeWidth: surface.display.geometry.expandedShapeWidth(side: side), ear: 12)
+        let layout = controller.content.expandedLayout(topInset: surface.display.geometry.neckHeight, shapeWidth: surface.display.geometry.expandedShapeWidth(side: side), ear: 12)
         #expect(height == layout.height)                         // the rows the view draws
         // The same layout with a one-line message (no quick actions under a notice, C12).
         var short = try #require(controller.content.expandedFace)
         short.subtitle = "Claude answered."
         let plain = IslandText.expandedLayout(face: short, readout: false, trayRows: 0,
-                                              actions: !controller.content.actions.isEmpty, topInset: 33,
+                                              actions: !controller.content.actions.isEmpty, topInset: surface.display.geometry.neckHeight,
                                               shapeWidth: surface.display.geometry.expandedShapeWidth(side: side), ear: 12)
         #expect(height > plain.height)
         #expect(controller.content.expandedFace?.value == IslandFace.Value.none)

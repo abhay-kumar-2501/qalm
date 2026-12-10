@@ -83,7 +83,7 @@ struct SeededGenerator: RandomNumberGenerator {
             let notchHeight = CGFloat(Int.random(in: 28...38, using: &rng))
             let notchMinX = ((width - notchWidth) / 2).rounded(.down)
             let screen = notchedScreen(width: width, height: 900, notchMinX: notchMinX, notchWidth: notchWidth,
-                                       safeTop: notchHeight, band: notchHeight + 1)
+                                       safeTop: notchHeight, band: notchHeight)
             let geometry = IslandGeometry(screen: screen)
             guard let notch = geometry.notch else { Issue.record("no notch"); continue }
             let menuEnd: CGFloat? = Bool.random(using: &rng) || Bool.random(using: &rng)
@@ -198,7 +198,7 @@ struct SeededGenerator: RandomNumberGenerator {
             let notchWidth = CGFloat(Int.random(in: 100...220, using: &rng))
             let w = CGFloat(width)
             let notchMinX = ((w - notchWidth) / 2).rounded(.down)
-            let screen = notchedScreen(width: w, height: 800, notchMinX: notchMinX, notchWidth: notchWidth, safeTop: 32, band: 33)
+            let screen = notchedScreen(width: w, height: 800, notchMinX: notchMinX, notchWidth: notchWidth, safeTop: 32, band: 32)
             let menuEnd: CGFloat? = Bool.random(using: &rng) ? CGFloat.random(in: 0...(notchMinX + 40), using: &rng) : nil
             let statusStart: CGFloat? = Bool.random(using: &rng)
                 ? CGFloat.random(in: (notchMinX + notchWidth)...(w - 40), using: &rng) : nil
@@ -225,7 +225,7 @@ struct SeededGenerator: RandomNumberGenerator {
     /// The user's screenshot: a 1000 pt display (@2x), the notch 450 to 550, Messages frontmost
     /// (menus end at 365 pt), the battery card open. The band on the bezel was 0 pt left, 65 pt
     /// right, and the card joined it through an off-center neck.
-    static let messages = notchedScreen(width: 1000, height: 646, notchMinX: 450, notchWidth: 100, safeTop: 32, band: 33)
+    static let messages = notchedScreen(width: 1000, height: 646, notchMinX: 450, notchWidth: 100, safeTop: 32, band: 32)
 
     @Test func theMessagesCaseIsSymmetricInEveryState() {
         for state in State.allCases {

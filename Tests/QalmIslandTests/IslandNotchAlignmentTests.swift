@@ -14,7 +14,7 @@ func measuredScreen(width: CGFloat, height: CGFloat, leftEnd: CGFloat, rightStar
     let right = CGRect(x: rightStart, y: height - safeTop, width: width - rightStart, height: safeTop)
     let notch = ScreenGeometry.notch(frame: frame, safeAreaTop: safeTop, leftArea: left, rightArea: right)
     return IslandScreen(id: id, frame: frame,
-                        visibleFrame: CGRect(x: frame.minX, y: frame.minY, width: width, height: height - safeTop - 1),
+                        visibleFrame: CGRect(x: frame.minX, y: frame.minY, width: width, height: height - safeTop),
                         notch: notch, isBuiltIn: true, isMain: true, scale: scale)
 }
 

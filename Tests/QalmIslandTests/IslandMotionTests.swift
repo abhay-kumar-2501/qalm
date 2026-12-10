@@ -17,7 +17,7 @@ private func random(_ range: ClosedRange<Double>, _ rng: inout SeededGenerator) 
 @MainActor private func randomGeometry(_ rng: inout SeededGenerator) -> IslandGeometry {
     let notchWidth = random(100...260, &rng).rounded(), safeTop = random(28...38, &rng).rounded()
     var screen = notchedScreen(width: 1600, height: 1000, notchMinX: random(500...900, &rng).rounded(), notchWidth: notchWidth,
-                               safeTop: safeTop, band: safeTop + 1)
+                               safeTop: safeTop, band: safeTop)
     screen.scale = Bool.random(using: &rng) ? 2 : 1
     return IslandGeometry(screen: screen)
 }

@@ -21,11 +21,11 @@ func plainScreen(_ frame: CGRect, band: CGFloat = 25, id: UInt32 = 2, isMain: Bo
                  notch: nil, isBuiltIn: false, isMain: isMain, scale: 2)
 }
 
-/// This Mac: 1470 × 956, notch x 646 to 825 (179 × 32), menu bar band 33.
-let defaultBuiltIn = notchedScreen(width: 1470, height: 956, notchMinX: 646, notchWidth: 179, safeTop: 32, band: 33)
+/// This Mac: 1470 × 956, notch x 646 to 825 (179 × 32), menu bar band 32 (a notched display's menu bar is the notch's height).
+let defaultBuiltIn = notchedScreen(width: 1470, height: 956, notchMinX: 646, notchWidth: 179, safeTop: 32, band: 32)
 /// "More Space" and "Larger Text" style modes: the notch rectangle changes with the mode.
-let moreSpace = notchedScreen(width: 1710, height: 1112, notchMinX: 751, notchWidth: 208, safeTop: 37, band: 38)
-let largerText = notchedScreen(width: 1280, height: 832, notchMinX: 562, notchWidth: 156, safeTop: 28, band: 29)
+let moreSpace = notchedScreen(width: 1710, height: 1112, notchMinX: 751, notchWidth: 208, safeTop: 37, band: 37)
+let largerText = notchedScreen(width: 1280, height: 832, notchMinX: 562, notchWidth: 156, safeTop: 28, band: 28)
 
 /// Every mode the shape can be in, at the sizes the planner produces.
 let everyMode: [IslandMode] = [
@@ -50,7 +50,7 @@ let everyMode: [IslandMode] = [
     @Test func thisMacsNotch() throws {
         let geometry = IslandGeometry(screen: defaultBuiltIn)
         #expect(geometry.core == CGRect(x: 646, y: 924, width: 179, height: 32))
-        #expect(geometry.bandBottom == 923)
+        #expect(geometry.bandBottom == 924)
         #expect(geometry.pill == nil)
         // Expanded: 419 wide (the 420 wanted, kept centred on whole points), top at the screen top.
         let open = geometry.rect(for: .expanded(height: 160))

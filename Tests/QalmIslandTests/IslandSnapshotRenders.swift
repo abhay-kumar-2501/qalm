@@ -13,9 +13,9 @@ struct IslandSnapshotRenders {
     let h = IslandHarness()
     let canvas = CGSize(width: 640, height: 230)
 
-    /// A 640 pt slice of this Mac's top edge: the notch centred, menu bar 33 pt.
+    /// A 640 pt slice of this Mac's top edge: the notch centred, menu bar 32 pt (the notch's height).
     var screen: IslandScreen {
-        notchedScreen(width: 640, height: 230, notchMinX: (640 - 179) / 2, notchWidth: 179, safeTop: 32, band: 33)
+        notchedScreen(width: 640, height: 230, notchMinX: (640 - 179) / 2, notchWidth: 179, safeTop: 32, band: 32)
     }
 
     func entry(_ activity: Activity) -> IslandPresentation {

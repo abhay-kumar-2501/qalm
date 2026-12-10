@@ -125,6 +125,8 @@ struct IslandGeometry: Sendable, Equatable {
     let notchRadius: CGFloat
     /// Points to pixels: every shape edge lands on the display's pixel grid.
     let scale: CGFloat
+    /// The centerline every shape is mirrored about: the cutout's center (the screen's without one).
+    let centerX: CGFloat
 
     init(screen: IslandScreen) {
         self.init(frame: screen.frame, visibleFrame: screen.visibleFrame, metrics: screen.metrics)
@@ -136,6 +138,7 @@ struct IslandGeometry: Sendable, Equatable {
         notch = metrics.isVirtual ? nil : metrics.rect
         notchRadius = metrics.bottomRadius
         scale = metrics.scale
+        centerX = metrics.centerX
     }
 
     var usesPill: Bool { notch == nil }
