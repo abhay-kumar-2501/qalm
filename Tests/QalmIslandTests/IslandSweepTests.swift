@@ -34,15 +34,32 @@ import Testing
         return (info, frame, (m.left, m.left + m.notchWidth))
     }
 
+    // MARK: F1: the cutout, via NotchMetrics (the one place that snaps)
+
+    @Test(arguments: modes) func theCutoutIsOnThePixelGridNeverPastTheRealOneAndWithinAPixel(m: Mode) throws {
+        let (info, frame, raw) = try notch(m)
+        #expect(info.rect.minX == raw.min && info.rect.maxX == raw.max, "QalmCore keeps the raw values")
+        let metrics = NotchMetrics(notch: info, frame: frame, bandHeight: m.safeTop + 1, scale: m.scale)
+        let r = metrics.rect
+        #expect(r.maxY == frame.maxY, "top edge is the display's y = 0")
+        #expect(r.minX >= raw.min - 1e-9 && r.maxX <= raw.max + 1e-9, "never past the cutout")
+        #expect(r.minX - raw.min <= 1 / m.scale + 1e-9 && raw.max - r.maxX <= 1 / m.scale + 1e-9, "within 1 px")
+        for edge in [r.minX, r.maxX, r.height] {
+            let pixels = edge * m.scale
+            #expect(abs(pixels - pixels.rounded()) < 1e-9, "\(edge) is on a device pixel")
+        }
+        #expect(r.height == m.safeTop)
+    }
+
     // MARK: F2: every form hangs flush from the top, as tall as the notch, with no gap or overlap
 
     @Test(arguments: modes) func everyFormIsFlushWithTheTopAndTheBezelAndMirrored(m: Mode) throws {
         let (info, frame, _) = try notch(m)
         let screen = IslandScreen(id: 1, frame: frame,
                                   visibleFrame: CGRect(x: 0, y: 0, width: m.width, height: m.height - m.safeTop - 1),
-                                  notch: info, isBuiltIn: true, isMain: true)
+                                  notch: info, isBuiltIn: true, isMain: true, scale: m.scale)
         let geometry = IslandGeometry(screen: screen)
-        let notch = info.rect
+        let notch = try #require(geometry.notch)                         // the pixel-aligned cutout
         let tolerance = 0.5 / m.scale
         // Real Mac: the notch is safeAreaInsets.top (32) and the menu bar band one point more (33);
         // the wing is the notch's height, never the band's or a legacy bar thickness.
