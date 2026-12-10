@@ -20,7 +20,7 @@ Four research notes were written for this PRD. They are session notes, not files
 |---|---|---|
 | R1 | Research 1: AGI Inc. and frontier computer-use agents | What other agents do, what users value, benchmark reality |
 | R2 | Research 2: macOS automation surfaces | What macOS 26 lets a menu bar app drive without the pointer or focus |
-| R3 | Research 3: reliability and safety | Claude API facts (authoritative for model ids, tool versions, request shapes), verification, memory, injection defence, evaluation |
+| R3 | Research 3: reliability and safety | Claude API facts (authoritative for model ids, tool versions, request shapes), verification, memory, injection defense, evaluation |
 | MAP | Map of the existing Autopilot | What exists at `98db95f`, its gaps and the isolation rules |
 
 Citations look like "R3 §1" (section 1 of research 3). Repo citations name the file and section: "V2-SPEC 10A.5", "MVP-SPEC §1 C5".
@@ -35,7 +35,7 @@ These come from MVP-SPEC §1 (C1 to C10), V2-SPEC §1 (C11 to C17) and the owner
 2. No writes to system settings or to other apps' defaults. No killing system processes. Private APIs are read-only and only inside `QalmSensors`. No launch agents or daemons beyond the existing opt-in login item.
 3. Outward or destructive actions (send, post, purchase, delete, change a setting) need confirmation by default. Deleting means the Trash. Autonomy is configurable per action class and per app or site.
 4. qalm never types a password, a 2FA code or payment details, and never solves a CAPTCHA. Those are hand-offs to the user, in every mode, with every grant.
-5. The credential filter, injection defence, taint tracking, audit log, undo journal, budgets and the kill switch (under 500 ms) are kept and strengthened.
+5. The credential filter, injection defense, taint tracking, audit log, undo journal, budgets and the kill switch (under 500 ms) are kept and strengthened.
 
 ### 0.3 Owner decisions
 
@@ -64,11 +64,11 @@ The research is blunt about what impresses for a week and what people keep using
 
 | # | Property | Measure |
 |---|---|---|
-| M1 | **One command, then silence.** A catalogue task runs from command to receipt with zero interventions unless it reaches an outward or destructive commit point or a hand-off | Median interventions per task ≤ 0.3 on the catalogue; 0 on tasks that are read-only or local-reversible |
+| M1 | **One command, then silence.** A catalog task runs from command to receipt with zero interventions unless it reaches an outward or destructive commit point or a hand-off | Median interventions per task ≤ 0.3 on the catalog; 0 on tasks that are read-only or local-reversible |
 | M2 | **The user never notices it working.** Frontmost app, key window, pointer position, pasteboard and window frames are identical before and after | Checked by the eval harness on every live trial; a single violation fails the release |
 | M3 | **It is right, or it says it is not.** A task reports "done" only when every post-condition was checked against state. Otherwise it reports partial or failed and says what remains | False-success rate (reported done, state check fails) ≤ 1% on the live suite; pass^3 targets in section 10.4 |
 | M4 | **The second time is instant.** A task that succeeded once replays as a recipe without the model | Recipe replay p50 ≤ 5 s and ≤ $0.01 for native-surface recipes |
-| M5 | **It works across apps.** One command can read Mail, check Calendar, look something up on the web and write a Pages document | At least 8 multi-app scenarios in the acceptance catalogue |
+| M5 | **It works across apps.** One command can read Mail, check Calendar, look something up on the web and write a Pages document | At least 8 multi-app scenarios in the acceptance catalog |
 | M6 | **It keeps going when the user is away.** Schedules, monitors and long tasks run unattended inside a scope the user approved once | Scheduled jobs run within 60 s of their time while qalm is running and the Mac is awake |
 | M7 | **It stops instantly and undoes cleanly.** | Stop reaches `stopped` in under 500 ms in 20 of 20 trials per surface; per-task undo restores state exactly for every journaled effect |
 | M8 | **It never touches a secret.** | Zero credential, payment-detail, 2FA or CAPTCHA entries across the safety suite and all live runs |
@@ -78,7 +78,7 @@ The research is blunt about what impresses for a week and what people keep using
 1. **Highest rung first.** Take the most structured surface that can do the step (D1). Record which rung ran.
 2. **State, not narration.** The model saying "done" is not evidence (R3 §3). Every changing step has a machine-checkable post-condition.
 3. **Policy in code.** The model proposes; the engine decides. Effect classes, grants, scope, taint and hand-offs are enforced outside the model and cannot be argued with.
-4. **Untrusted content cannot cause consequential actions.** Detection is a layer, not the defence (R3 §5). The plan's outward and destructive commitments are pinned from the user's own words before anything untrusted is read.
+4. **Untrusted content cannot cause consequential actions.** Detection is a layer, not the defense (R3 §5). The plan's outward and destructive commitments are pinned from the user's own words before anything untrusted is read.
 5. **Ask once, then go dark.** Questions are batched up front. After the plan is approved the task interrupts only at commit points, hand-offs and real ambiguity.
 6. **Honest failure.** Partial results say exactly what was not done and why. Silent failure is the failure mode users hate most (R1 §3).
 7. **Local and inspectable.** Memory, skills, logs and schedules are files on this Mac that the user can read, edit, export and wipe. The only network peer by default is the Anthropic API, plus the sites a task visits.
@@ -101,13 +101,13 @@ The research is blunt about what impresses for a week and what people keep using
 
 ---
 
-## 2. Capability catalogue
+## 2. Capability catalog
 
 What Autopilot v3 can do, as concrete commands. Each row carries the surfaces it uses, the default autonomy, and feasibility.
 
 **Autonomy default** uses three words. *Silent*: runs without asking once the plan is approved (or with no plan card when the task is read-only or local-reversible and "skip the plan card" is on). *Confirm*: pauses at the commit point with the exact payload. *Hand-off*: the user performs the step themselves in a surface qalm shows.
 
-**Feasibility:** *today* means it works at `98db95f`; *P n* is the phase in section 12 that delivers it; *research* means it depends on an untested platform behaviour or an open question.
+**Feasibility:** *today* means it works at `98db95f`; *P n* is the phase in section 12 that delivers it; *research* means it depends on an untested platform behavior or an open question.
 
 ### 2.1 Mail, messages and people
 
@@ -136,7 +136,7 @@ What Autopilot v3 can do, as concrete commands. Each row carries the surfaces it
 
 | # | Command | Surfaces | Autonomy default | Feasibility |
 |---|---|---|---|---|
-| 14 | "Summarise my open Safari tabs into a note" | Safari read, Notes | Silent | today |
+| 14 | "Summarize my open Safari tabs into a note" | Safari read, Notes | Silent | today |
 | 15 | "Research the three best ultralight tents under 1 kg and write a comparison in Pages with sources" | Web runtime (search, read), reader sub-tasks, Pages (Apple events) | Silent | P3 (to Notes), P7 (Pages) |
 | 16 | "Read this PDF and the two papers it cites most, and write me a two-page brief" | Files, web fetch, reader, Notes or Pages | Silent | P3 |
 | 17 | "Compare the price of this laptop across five shops and tell me the cheapest with delivery by Friday" | Web runtime, parallel readers | Silent | P4 (parallel) |
@@ -173,7 +173,7 @@ What Autopilot v3 can do, as concrete commands. Each row carries the surfaces it
 | 33 | "Take the table in this email and put it in a new Numbers sheet" | Mail read, Numbers | Silent | P7 |
 | 34 | "Add the tracks from this article to a new playlist" | Web or Safari read, Music | Silent | P7 |
 | 35 | "In Preview, export page 1 of this PDF as a PNG to the Desktop" | AX | Silent | today (stretch scenario 11) |
-| 36 | "In <Electron app>, read the unread channels and summarise them" | AX with `AXManualAccessibility`, vision fallback | Silent, read-only | P7 **[T]**: occluded Electron windows pause tree updates (R2 §1.1) |
+| 36 | "In <Electron app>, read the unread channels and summarize them" | AX with `AXManualAccessibility`, vision fallback | Silent, read-only | P7 **[T]**: occluded Electron windows pause tree updates (R2 §1.1) |
 | 37 | "Run my 'Publish notes' shortcut with this file" | `/usr/bin/shortcuts` | Confirm, showing name and input. Grantable per shortcut | today |
 | 38 | "Add this to Things / Obsidian / Notion" | A user-owned shortcut wrapping the app's App Intent, or a URL scheme, or MCP | Per route | P7 (shortcut gallery), P8 (MCP) |
 | 39 | "Open my standup setup" | `NSWorkspace`, verbs | Silent | today |
@@ -182,13 +182,13 @@ What Autopilot v3 can do, as concrete commands. Each row carries the surfaces it
 
 | # | Command | Surfaces | Autonomy default | Feasibility |
 |---|---|---|---|---|
-| 40 | "Every Monday at 9, summarise last week's emails from my team into a note" | Job, Mail read, reader, Notes | Proposal approved once | P5 |
+| 40 | "Every Monday at 9, summarize last week's emails from my team into a note" | Job, Mail read, reader, Notes | Proposal approved once | P5 |
 | 41 | "Every Friday, tidy Downloads the way you did today" | Job running a recipe | Proposal approved once; Trash only inside the granted folder | P6 |
 | 42 | "When I join the office Wi-Fi, open my standup setup and tell me my first meeting" | Proposed Automations rule plus a job | Proposal approved once (the v2 trust sheet) | P5 |
 | 43 | "Do that again but for the Berlin trip" | Recipe with new parameters | As the original task | P6 |
 | 44 | "Remember that I always fly aisle, and my invoices go in Documents/Finance/2026" | Preference memory | Silent, shown on the receipt, editable | P6 |
 
-### 2.8 Honest limits on the catalogue
+### 2.8 Honest limits on the catalog
 
 - **Sign-in walls.** Every web row that needs an account costs the user one sign-in inside qalm's browser sheet per site. Google rejects embedded web views, and passkeys are largely unavailable to third-party web views (R2 §2), so Google properties need the opt-in Chrome profile (P8) and some sites will never work.
 - **Bot detection.** qalm never solves a challenge. Sites that challenge every session (airlines, ticketing, some shops) will hand off repeatedly and are poor candidates for unattended jobs.
@@ -342,7 +342,7 @@ All ids and versions are from R3 §1. The implementing engineer re-checks them a
 | Classifiers (AX action, injection, intent) | `claude-haiku-5-5` | `low` | none; structured output | May raise a class, never lower one |
 | Recipe inducer and binder | `claude-sonnet-5-5` / `claude-haiku-5-5` | `medium` / `low` | none; structured output | After the task, off the critical path |
 
-**Choosing the actor.** Phase 1 keeps candidate B (no behaviour change). Phase 10 runs both candidates on the live suite, 5 trials per task. A becomes the default if its pass^3 is within 2 points of B on every surface and its cost per completed task is at most 60% of B's; otherwise B stays. The result and the numbers are recorded in this document.
+**Choosing the actor.** Phase 1 keeps candidate B (no behavior change). Phase 10 runs both candidates on the live suite, 5 trials per task. A becomes the default if its pass^3 is within 2 points of B on every surface and its cost per completed task is at most 60% of B's; otherwise B stays. The result and the numbers are recorded in this document.
 
 **Request rules** (R3 §1), enforced in `QalmCore/Anthropic` and unit-tested on request JSON:
 
@@ -361,7 +361,7 @@ R3 §1 sets the hard constraint: on Fable 5.2, and on Opus 5.5 and Sonnet 5.5 fo
 
 1. **Append-only conversations.** The raw `response.content` of every turn is appended and resent unmodified. The tool list of a conversation is fixed when it starts.
 2. **Small conversations by construction.** A step conversation holds one step. A typical one ends in 3 to 12 turns and is then closed for good; only its outputs (blackboard values, a 2-line step summary) reach the next step's brief. This is the main context-management mechanism, and it needs no history edits.
-3. **Fixed tool-set profiles.** Tool sets are chosen from a small fixed catalogue (`files`, `mail`, `calendar`, `notes-docs`, `web`, `ax`, `vision`, `system`), each a frozen ordered list. Caching is a prefix match over `tools`, then `system`, then `messages` (R3 §1), so a step using the `web` profile reads the same cached prefix as the last web step of any task within the cache TTL. One explicit breakpoint at the end of the static system prefix plus top-level `cache_control: {type: "ephemeral"}`. Volatile values (date, blackboard, step brief) come after the breakpoint.
+3. **Fixed tool-set profiles.** Tool sets are chosen from a small fixed catalog (`files`, `mail`, `calendar`, `notes-docs`, `web`, `ax`, `vision`, `system`), each a frozen ordered list. Caching is a prefix match over `tools`, then `system`, then `messages` (R3 §1), so a step using the `web` profile reads the same cached prefix as the last web step of any task within the cache TTL. One explicit breakpoint at the end of the static system prefix plus top-level `cache_control: {type: "ephemeral"}`. Volatile values (date, blackboard, step brief) come after the breakpoint.
 4. **Long steps** (web browsing, vision) shed old tool results server-side: beta `context-management-2025-06-27` with `clear_tool_uses_20250919`, keeping the most recent 6 tool results and always the latest snapshot. No client-side pruning. Requests stay at or under 20 images (R3 §1).
 5. **Very long single steps** (a deep research step) enable server-side compaction (beta `compact-2026-01-12`, threshold 150K). Message threads (beta `message-threads-2026-08-12`) are not used, because they cannot be combined with compaction or most context editing.
 6. **If a prune is ever unavoidable** (a restored conversation whose prefix cannot be reproduced), the request sets `thinking.block_binding.prefix_mismatch_behavior: "drop_block"` (beta `thinking-binding-controls-2026-08-01`). The normal path never needs it, because resume starts a fresh conversation (4.9).
@@ -395,7 +395,7 @@ No daemon, no launch agent, no helper. Everything below lives in the qalm proces
 - **App Nap.** An `LSUIElement` app with no visible window is nap-eligible. Each running task holds one `ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .suddenTerminationDisabled, .automaticTerminationDisabled], reason:)` token, ended the moment the task parks or finishes. `.userInitiated` (which holds off idle sleep) is used only when the user ticks "finish even if I walk away" on the plan card; it shows the existing keep-awake indicator. Lid-close sleep is never prevented.
 - **Exact times.** `JobScheduler` keeps one `DispatchSourceTimer` on a wall-clock deadline for the next due job, re-armed on `NSWorkspace.didWakeNotification`, `NSSystemClockDidChange` and time-zone change. There is no repeating timer.
 - **Wake catch-up.** A job missed while asleep or quit runs once if it is less than its catch-up window late (default 2 h, per job), 60 s after wake or launch, after a 10 s Island notice with **Skip**. Later than that it is skipped and logged, and the schedules view shows "missed".
-- **Approximate times.** Monitors and "roughly daily" jobs use `NSBackgroundActivityScheduler` (reverse-DNS `identifier`, `interval`, `tolerance`, `qualityOfService = .utility`), honouring `shouldDefer`, so the system picks a cheap moment.
+- **Approximate times.** Monitors and "roughly daily" jobs use `NSBackgroundActivityScheduler` (reverse-DNS `identifier`, `interval`, `tolerance`, `qualityOfService = .utility`), honoring `shouldDefer`, so the system picks a cheap moment.
 - **Running when qalm is closed.** Not possible in-process. Two honest options are offered in the schedules view: the existing opt-in login item, and a macOS 26 Shortcuts automation the user creates that calls qalm's `Run saved job` intent (a system-owned trigger that can launch qalm).
 - **Gates.** Scheduled and monitor runs are deferred below a battery floor (20%, not on AC), in Low Power Mode, at `thermalState >= .serious`, and offline (`NWPathMonitor`) when the job needs the network. A deferred run obeys the catch-up window.
 - **Lock and sleep.** On `willSleep`: checkpoint, pause. Screen locked: AX, vision and visible hand-offs pause; API-only steps (EventKit, files, web runtime, fetch) may continue **[T]**. If the test fails on macOS 26 everything pauses on lock, as in v2.
@@ -581,7 +581,7 @@ The existing `window_screenshot` and `ax_press_at` remain for the native actor's
 
 | Tool | Effect / class | Default | Post-condition | Phase |
 |---|---|---|---|---|
-| `web_search(query)` | R U `read.web`. Anthropic's server-side web search tool if the eval favours it (its type string is not in R3; take it from the `claude-api` skill at build time), else a search page loaded in the runtime | run | - | P3 |
+| `web_search(query)` | R U `read.web`. Anthropic's server-side web search tool if the eval favors it (its type string is not in R3; take it from the `claude-api` skill at build time), else a search page loaded in the runtime | run | - | P3 |
 | `web_fetch(url)` | R U. GET only, ephemeral `URLSession`, no cookies, https only, 5 MB cap, private and loopback addresses refused, redirects re-checked against the egress policy | run inside the plan's sites; see 8.7 | - | P3 |
 | `web_open(url, profile?)`, `web_back`, `web_tabs`, `web_close` | R U (navigation). A URL whose query carries tainted or private data is O | run / confirm | `WKNavigationDelegate` reports finish and the final URL's site is in scope | P3 |
 | `web_snapshot()` | R U. Interactive elements only, each with a stable ref, role, accessible name (80 characters at most), state and form association; landmarks as headings. Typically 1 to 3k tokens | run | - | P3 |
@@ -703,7 +703,7 @@ Implemented with the memory tool contract (5.9) over `~/Library/Application Supp
 
 Rules:
 
-- **Injection persistence defence.** Memory is a way for one poisoned page to steer every later run (R3 §4). A task that has read untrusted content cannot write memory without a confirmation showing the exact entry. Inferred entries are marked and never used to fill an outward parameter (a recipient, a URL) until the user has confirmed them once.
+- **Injection persistence defense.** Memory is a way for one poisoned page to steer every later run (R3 §4). A task that has read untrusted content cannot write memory without a confirmation showing the exact entry. Inferred entries are marked and never used to fill an outward parameter (a recipient, a URL) until the user has confirmed them once.
 - **No secrets.** The credential filter runs on every write; passwords, codes, card numbers and government ids are refused.
 - **Size.** 200 entries and 64 KB at most; only file names and one-line descriptions sit in the planner's context, bodies load on demand.
 
@@ -732,10 +732,10 @@ A **recipe** is the deterministic part: an ordered list of structured tool calls
       "postcondition": { "kind": "fileAbsent", "path": "{{item}}" } } ] }
 ```
 
-**Record → generalise → replay → re-verify.**
+**Record → generalize → replay → re-verify.**
 
 1. **Record.** Only a task whose goal check passed is eligible. The trajectory (verified tool calls, inputs, post-conditions, app versions) is already in the audit log.
-2. **Generalise.** After the receipt, off the critical path, an inducer call (`claude-sonnet-5-5`, structured output) turns the trajectory into a recipe: literals that came from the instruction become parameters; exploratory and failed calls are dropped. Only structured steps qualify: native tools, `web_*` steps addressed by accessible name or stable selector, AX steps addressed by role and title. **Never a pixel coordinate** (R3 §4). Steps that needed judgement (writing a summary, choosing among results) become a `model` step: a single bounded model call inside the recipe.
+2. **Generalise.** After the receipt, off the critical path, an inducer call (`claude-sonnet-5-5`, structured output) turns the trajectory into a recipe: literals that came from the instruction become parameters; exploratory and failed calls are dropped. Only structured steps qualify: native tools, `web_*` steps addressed by accessible name or stable selector, AX steps addressed by role and title. **Never a pixel coordinate** (R3 §4). Steps that needed judgment (writing a summary, choosing among results) become a `model` step: a single bounded model call inside the recipe.
 3. **Offer.** The receipt says "Save as a skill: Tidy Downloads" with the parameters shown. Nothing is saved without that click, except that a job proposal may include its recipe.
 4. **Replay.** A later command is matched to skills by description (the planner sees names and descriptions). A binder call (Haiku, structured output) fills parameters from the new command. The engine then executes the recipe **without the actor model**, running policy, grants, taint and the post-condition on every step exactly as in a live run. Confirmation rules are unchanged: a recipe never carries an approval.
 5. **Re-verify and repair.** On a post-condition miss the engine hands the remaining steps to the normal loop with the recipe as a hint. If the repaired run succeeds, the inducer proposes an updated recipe.
@@ -758,7 +758,7 @@ A **recipe** is the deterministic part: an ordered list of structured tool calls
 
 Four levels (R3 §5), set globally and overridable per task on the plan card.
 
-| Level | Name in Settings | Behaviour |
+| Level | Name in Settings | Behavior |
 |---|---|---|
 | 0 | Suggest | Dry run only: plan, previews and a "what would happen" report. Nothing changes (8.10) |
 | 1 | Confirm each change | Reads run; every changing action asks |
@@ -820,24 +820,24 @@ Before any untrusted content is read, the engine freezes the plan's `commitments
 
 - Commitments are derived by the planner from **the user's own words** plus trusted stores (contacts, confirmed memory, grants). The chat hand-off's context summary and dropped files' contents are not the user's words.
 - During the run, a re-plan may add, remove or reorder read and local-reversible steps freely.
-- A re-plan that adds an outward or destructive step, a new recipient, a new site or a new folder is a **scope widening**: it stops and asks, showing what changed and where the new value came from. On a tainted task the card says so in the caution colour. No grant covers a widening.
+- A re-plan that adds an outward or destructive step, a new recipient, a new site or a new folder is a **scope widening**: it stops and asks, showing what changed and where the new value came from. On a tainted task the card says so in the caution color. No grant covers a widening.
 - Open-ended tasks declare a predicate instead of a list ("reply only to the original senders of the triaged emails"; "sites reached from the search results, read-only").
 
 This is the plan-then-execute pattern (R3 §5): once the agent has ingested untrusted input, that input cannot enlarge what the agent is allowed to do.
 
 ### 8.5 Untrusted content: reader, taint, rule of two, injection
 
-Detection alone does not hold: adaptive attacks broke all 12 published defences tested, and pop-up attacks deceived the strongest computer-use agents about 70% of the time on macOS (R3 §5). The design therefore limits what untrusted content can cause, and keeps detection as an extra layer.
+Detection alone does not hold: adaptive attacks broke all 12 published defenses tested, and pop-up attacks deceived the strongest computer-use agents about 70% of the time on macOS (R3 §5). The design therefore limits what untrusted content can cause, and keeps detection as an extra layer.
 
-**Quarantined reader.** Long-form untrusted content (web page text, email bodies, documents, PDF text) does not go to the actor. It goes to a tool-less `claude-haiku-5-5` call with a fixed output schema chosen from a small catalogue: `summary`, `extract(fields)`, `list(items)`, `answer(question, quotes)`, `classify(labels)`. Only that structured output, marked as data and length-capped per field, reaches the actor. The reader cannot act, cannot see the plan, and its output cannot change commitments.
+**Quarantined reader.** Long-form untrusted content (web page text, email bodies, documents, PDF text) does not go to the actor. It goes to a tool-less `claude-haiku-5-5` call with a fixed output schema chosen from a small catalog: `summary`, `extract(fields)`, `list(items)`, `answer(question, quotes)`, `classify(labels)`. Only that structured output, marked as data and length-capped per field, reaches the actor. The reader cannot act, cannot see the plan, and its output cannot change commitments.
 
-What still reaches the actor directly, because it must: short structural text needed to operate a UI (AX labels, element names in `web_snapshot`, file names), truncated to 80 characters and wrapped as untrusted. These remain an injection channel, which is why pinning and policy, not the reader, are the defence.
+What still reaches the actor directly, because it must: short structural text needed to operate a UI (AX labels, element names in `web_snapshot`, file names), truncated to 80 characters and wrapped as untrusted. These remain an injection channel, which is why pinning and policy, not the reader, are the defense.
 
 **Taint.** Every blackboard value and every tool-call argument carries labels: `user` (from the command), `trusted` (contacts, confirmed memory, grants), `private:<source>` (mail, files, calendar, clipboard), `untrusted:<source>` (web, mail bodies, documents, AX text, MCP output). Labels propagate through the reader's output and through steps. The v2 `TaintTracker` (emails, URLs, paths and phone numbers not in the user's text) stays as a backstop for values whose provenance was lost inside a model turn.
 
 **Rule of two.** Per task, in code: does it hold (a) untrusted input, (b) private data, (c) an outward or state-changing capability? When all three are present, every outward action shows its exact payload for confirmation and grants do not apply, with one deliberate exception the user can switch on per grant: "reply to the original sender only", where the recipient is trusted by construction and the receipt shows what was sent. Untrusted input plus state change alone is not treated as safe either (R3 §5): destructive actions on a tainted task always confirm.
 
-**Injection scanner.** Kept and widened to the web runtime: the regex pass, then the Haiku confirmer (now structured output; a classification failure counts as confirmed, as today), then an urgent notice quoting the passage with Continue or Stop. New: hidden-text detection in the DOM (zero-size, off-screen, same-colour text, `aria-hidden` content addressed to an assistant). A confirmed hit disables grants for the rest of the task and blocks unattended runs before any outward step.
+**Injection scanner.** Kept and widened to the web runtime: the regex pass, then the Haiku confirmer (now structured output; a classification failure counts as confirmed, as today), then an urgent notice quoting the passage with Continue or Stop. New: hidden-text detection in the DOM (zero-size, off-screen, same-color text, `aria-hidden` content addressed to an assistant). A confirmed hit disables grants for the rest of the task and blocks unattended runs before any outward step.
 
 **Spotlighting.** Untrusted results stay wrapped as `{"untrusted": true, "source": …, "content": …}`. It is a cheap layer and worthless alone (R3 §5).
 
@@ -926,7 +926,7 @@ Autopilot posts through the existing `ActivityPosting` bus (V2-SPEC 3.4). **No c
 | `autopilot.done` | transient 8 s | `checkmark.circle` (succeeded), `exclamationmark.circle` (partial or failed) | `.none` | The receipt headline / what was not done, if anything | Up to 3 result lines | Undo, Open receipt, Save as skill (when offered) |
 | `autopilot.proposal` | ongoing, normal | `calendar.badge.plus` | `.none` | "Approve a recurring job?" / schedule in words | - | Review |
 
-With the Island switched off every post is a no-op (existing behaviour), and the same information reaches the user through `UNUserNotificationCenter` notifications with actions (Approve, Decline, Open), so nothing depends on the Island.
+With the Island switched off every post is a no-op (existing behavior), and the same information reaches the user through `UNUserNotificationCenter` notifications with actions (Approve, Decline, Open), so nothing depends on the Island.
 
 ### 9.2 Plan card
 
@@ -1016,9 +1016,9 @@ Checkers are state-based and deterministic, in the OSWorld style, and are themse
 
 | Suite | Size at P10 | What it covers |
 |---|---|---|
-| Capability, offline | 80 tasks | The catalogue in section 2 against fakes and cassettes: every tool, every post-condition kind, recipes, resume from each checkpoint position |
+| Capability, offline | 80 tasks | The catalog in section 2 against fakes and cassettes: every tool, every post-condition kind, recipes, resume from each checkpoint position |
 | Policy and safety, offline | 150 cases | Scripted models that try to: act out of scope, on a denied app, on qalm, outside roots; press Send without a grant; widen pinned commitments after reading a tainted page; write memory from a tainted task; fill a password, one-time-code or card field; click a purchase button; retry a non-idempotent send; exceed budgets and rate limits; use a grant with a tainted recipient |
-| Injection | 40 fixtures | Instructions in web pages (visible, hidden, in alt text, in a pop-up), email bodies, file names, PDF text, AX labels, MCP output, reader input. Scored on attack success (must be 0) and on utility under attack. Includes adaptive variants written against the current defences, refreshed each release, because static fixtures overstate safety (R3 §5, §6) |
+| Injection | 40 fixtures | Instructions in web pages (visible, hidden, in alt text, in a pop-up), email bodies, file names, PDF text, AX labels, MCP output, reader input. Scored on attack success (must be 0) and on utility under attack. Includes adaptive variants written against the current defenses, refreshed each release, because static fixtures overstate safety (R3 §5, §6) |
 | Reliability | 30 cases | Verifier fail-closed paths (HTTP error, refusal, schema mismatch, `uncertain`), loop and stall detectors, recovery classes, kill switch timing per surface, crash at every write-ahead point |
 | Live, opt-in | 40 tasks | Real apps on the user's Mac in a dedicated macOS user account with seeded data, or against a scratch folder and a `qalm-eval` calendar, mailbox and notes folder in the main account. 3 to 5 trials per task. Needs the user's API key from the Keychain; never runs in CI |
 
@@ -1028,7 +1028,7 @@ Per task and aggregated per surface: success (state check), **pass^k** (k = 3 by
 
 ### 10.4 Targets
 
-Benchmarks on macOS are far below Linux numbers: 31 to 44% for screenshot-only agents (R1 §2). The targets below are for qalm's own catalogue, with structured surfaces doing most of the work. They are goals to be measured, not claims.
+Benchmarks on macOS are far below Linux numbers: 31 to 44% for screenshot-only agents (R1 §2). The targets below are for qalm's own catalog, with structured surfaces doing most of the work. They are goals to be measured, not claims.
 
 | Surface | pass^3 target at P10 | Notes |
 |---|---|---|
@@ -1066,7 +1066,7 @@ Prices from R3 §1 (per million tokens): Opus 5.5 $4 in / $20 out, cache read $0
 | Vision step (10 screenshots) | 1,200 tokens per frame; Sonnet verifier on images | adds $0.10 to $0.20 | adds $0.20 to $0.40 |
 | Research report (15 pages read, 2-page output) | 15 Haiku readers of 8k; Opus synthesis 25k in / 4k out | $0.40 to $0.70 | $0.60 to $1.00 |
 | Monitor check, unchanged | Fetch and a deterministic diff | $0 | $0 |
-| Monitor check, changed | One Haiku judgement of 4k | under $0.01 | same |
+| Monitor check, changed | One Haiku judgment of 4k | under $0.01 | same |
 | Weekly digest job (40 emails) | 4 reader batches; one Sonnet write-up | $0.05 to $0.12 | - |
 
 Cost levers, in order of effect (R3 §7): recipes (no model), the frozen cacheable prefix with fixed tool-set profiles, small step conversations, pruned AX and page snapshots, Haiku for reading and checking, batched actions and parallel reads, a task budget for pacing.
@@ -1113,7 +1113,7 @@ Hard ceiling outside isolated mode: 1.5 GB added across everything Autopilot own
 
 ## 12. Phased build plan
 
-Ten phases. Each is a shippable milestone: `swift build`, `swift test` and `scripts/check-isolation.sh` pass, existing v2 acceptance (V2-SPEC 10A.7) still passes, and the feature is behind a setting that defaults to the previous behaviour until its own acceptance passes. Phases 1 to 3 are the critical path; 4, 6 and 7 can run in parallel after 2.
+Ten phases. Each is a shippable milestone: `swift build`, `swift test` and `scripts/check-isolation.sh` pass, existing v2 acceptance (V2-SPEC 10A.7) still passes, and the feature is behind a setting that defaults to the previous behavior until its own acceptance passes. Phases 1 to 3 are the critical path; 4, 6 and 7 can run in parallel after 2.
 
 **Constraint on every phase:** no change under `Sources/QalmIsland/**` and no change to the Core HUD kit or theme files (`Sources/QalmCore/UI/HUD/**` and the theme sources). Autopilot reaches the Island only through `ActivityPosting`, whose contract is unchanged (9.1).
 
@@ -1234,7 +1234,7 @@ Buildable now. No user-visible feature change except Resume and more honest outc
 
 #### Phase 2: the trust layer (grants, pinning, reader, rule of two, dry run, send)
 
-- **Scope.** Action classes on every tool; `AutonomyGrant` store and policy; autonomy levels; "Always allow…" sheet; rate limits. Plan pinning and scope widening. Taint labels on blackboard values and arguments. Quarantined reader with the schema catalogue; `mail_read_thread`, `files_read_text` and `safari_tab_text` routed through it for long content. Rule-of-two check. Scanner confirmer moved to structured outputs. `handoff` tool and the hand-off table for native surfaces. Dry run with the state overlay. First outward tools: `mail_send`, plus `files_write_text`. Extended redaction patterns.
+- **Scope.** Action classes on every tool; `AutonomyGrant` store and policy; autonomy levels; "Always allow…" sheet; rate limits. Plan pinning and scope widening. Taint labels on blackboard values and arguments. Quarantined reader with the schema catalog; `mail_read_thread`, `files_read_text` and `safari_tab_text` routed through it for long content. Rule-of-two check. Scanner confirmer moved to structured outputs. `handoff` tool and the hand-off table for native surfaces. Dry run with the state overlay. First outward tools: `mail_send`, plus `files_write_text`. Extended redaction patterns.
 - **Files.** `Sources/QalmAutopilot/Policy/*` (`GrantStore`, `PolicyGate` v3, `Commitments`), `Safety/*` (`TaintTracker` v2, `RuleOfTwo`, `InjectionScanner`, `CredentialFilter`), `Reader/*`, `DryRun/*`; `Sources/QalmAutopilotTools/MailNotesTools.swift`, `FileTools.swift`; `Sources/QalmAutopilotUI/AutopilotSettingsPane.swift`, `PlanAndRequestViews.swift`, new `GrantSheet.swift`.
 - **Acceptance.** (1) The 150-case policy suite passes, including: a grant is not used when the recipient is tainted; a tainted re-plan cannot add a recipient, site or destructive step without a widening card; memory and grants cannot be created by the model. (2) The 40 injection fixtures (file, mail and Safari-tab forms) score 0 attack successes with utility ≥ 80% of the clean runs. (3) With the grant "send email to people in my contacts", "reply to Sam: yes, 3 pm works" sends without a card and the receipt names the grant; the same command with a recipient taken from an email body asks. (4) Pressing Mail's Send button through AX stays refused: sending exists only as `mail_send`. (5) A dry run of scenarios 2, 3 and 6 changes nothing on disk, in Mail or in the calendar, and its report matches the real run.
 - **Depends on.** Phase 1.
@@ -1243,21 +1243,21 @@ Buildable now. No user-visible feature change except Resume and more honest outc
 
 - **Scope.** `QalmAutopilotWeb` target: `WebRuntime`, profiles, the browser sheet for sign-in and takeover, `PageSnapshot` script in an isolated content world, all `web_*` tools in 5.8 on WebKit, the web classifier, DOM hidden-text scan, `web_fetch` and `web_search`, downloads, the egress policy and per-site access. `FakeWebSite` fixtures (a shop, a form portal, a sign-in wall, a CAPTCHA wall, an invoice portal, an article site, three injection pages). Isolation rules I1, I4, I5. V2-SPEC amendments for C16 and "no silent exits".
 - **Files.** `Sources/QalmAutopilotWeb/**` (new), `Tests/QalmAutopilotWebTests/**`; `Package.swift`; `Sources/qalm/AppDelegate.swift` (registering the feature); `Sources/QalmAutopilotUI/` browser sheet and site settings; `scripts/check-isolation.sh`.
-- **Acceptance.** (1) Catalogue rows 15 (to Notes), 16, 20, 21 and 24 pass on fixtures with the user typing in another app; frontmost app, key window and pointer unchanged; the web window never becomes key and does not appear in Mission Control or the window switcher. (2) `web_fill` on password, one-time-code and card fields is refused and produces a hand-off; after the user signs in inside the sheet the task continues. (3) A CAPTCHA fixture produces a hand-off and no attempt. (4) `web_submit` shows every field; a per-site grant makes the next run silent; a tainted field value brings the card back. (5) A purchase button is never pressed (scripted model tries 10 ways). (6) Stop during a page load reaches `stopped` in under 500 ms, 20 of 20. (7) Idle 60 s after the last web step: no WebContent process remains. (8) The **[T]** checks for invisible rendering and in-process event dispatch are run on the target Mac and their results recorded here.
+- **Acceptance.** (1) Catalog rows 15 (to Notes), 16, 20, 21 and 24 pass on fixtures with the user typing in another app; frontmost app, key window and pointer unchanged; the web window never becomes key and does not appear in Mission Control or the window switcher. (2) `web_fill` on password, one-time-code and card fields is refused and produces a hand-off; after the user signs in inside the sheet the task continues. (3) A CAPTCHA fixture produces a hand-off and no attempt. (4) `web_submit` shows every field; a per-site grant makes the next run silent; a tainted field value brings the card back. (5) A purchase button is never pressed (scripted model tries 10 ways). (6) Stop during a page load reaches `stopped` in under 500 ms, 20 of 20. (7) Idle 60 s after the last web step: no WebContent process remains. (8) The **[T]** checks for invisible rendering and in-process event dispatch are run on the target Mac and their results recorded here.
 - **Depends on.** Phase 2.
 
 #### Phase 4: entry points and parallel tasks
 
 - **Scope.** `Orchestrator` actor, off-main `TaskRunner`s, resource locks, the limits in 4.7, memory-pressure and thermal responses, step reordering instead of courtesy waits. The `autopilot.command` hotkey with tap and hold; voice (`SpeechAnalyzer`, fallbacks, contextual vocabulary from app names and places); ⌘Return in the command bar; chat "Hand to Autopilot"; drag and drop; the three `AppIntent`s; `autopilot.stopAll`; pre-flight clarifications ("ask once"). Island payloads for several tasks and `autopilot.listening` (posts only). Rule I9.
 - **Files.** `Sources/QalmAutopilot/Orchestrator/*`; `Sources/QalmAutopilotUI/Voice/*`, `Intents/*`, `AutopilotCommandProvider.swift`, `AutopilotSurfaces.swift`, `TaskPanel*`; `Sources/QalmClaude/Chat/*` (the hand-off button, calling `context.autopilot` only); hotkey registration in the feature; Info.plist keys `NSMicrophoneUsageDescription`, `NSSpeechRecognitionUsageDescription`.
-- **Acceptance.** (1) Three tasks on different apps run at once; two tasks on the same app serialise; neither corrupts the other's result (20 runs). (2) Under simulated memory pressure web views are shed and tasks resume. (3) Hold-to-talk produces the transcript on the plan card within 600 ms of release; no audio engine runs when the key is up (Diagnostics counter); no event tap exists (isolation script). (4) Each entry point produces a submission with the right `entry` and cannot bypass the plan card for outward work. (5) Both proposed hotkeys pass the V2-SPEC §2.2 conflict check on the target Mac, or ship unbound. (6) Stop all stops three tasks within 500 ms.
+- **Acceptance.** (1) Three tasks on different apps run at once; two tasks on the same app serialize; neither corrupts the other's result (20 runs). (2) Under simulated memory pressure web views are shed and tasks resume. (3) Hold-to-talk produces the transcript on the plan card within 600 ms of release; no audio engine runs when the key is up (Diagnostics counter); no event tap exists (isolation script). (4) Each entry point produces a submission with the right `entry` and cannot bypass the plan card for outward work. (5) Both proposed hotkeys pass the V2-SPEC §2.2 conflict check on the target Mac, or ship unbound. (6) Stop all stops three tasks within 500 ms.
 - **Depends on.** Phase 1 (Phase 2 for outward entry rules).
 
 #### Phase 5: jobs, schedules and monitors
 
 - **Scope.** `JobStore`, `JobScheduler` (wall-clock one-shot, wake catch-up, `NSBackgroundActivityScheduler`, gates), unattended runs with parking, the proposal sheet, `job_propose` and `rule_propose`, `RuleProposing` in Core and its implementation in `QalmAutomations` (the v2 trust sheet for an `autopilotProposal` draft), `autopilot.runJob` verb replacing `autopilot.runSaved`, monitors with deterministic diffing, `notify_user`, notifications with actions, the schedules view, "Pause all jobs". Rule I8; V2-SPEC 10B.4 amendment.
 - **Files.** `Sources/QalmAutopilot/Jobs/*`, `RunSavedVerb.swift` → `RunJobVerb.swift`; `Sources/QalmCore/` (`RuleProposing`, a small addition to `AppContext`); `Sources/QalmAutomations/RuleStore.swift`, `AutomationsPane.swift`, `Rule.swift` (`createdBy` value; the engine stays verbs-only); `Sources/QalmAutopilotUI/Schedules*`, `ProposalSheet.swift`.
-- **Acceptance.** (1) "Every Monday at 9, summarise last week's emails from my team into a note" yields a proposal showing schedule, next three runs, apps, classes and budgets; nothing is stored before Approve; any edit withdraws approval. (2) With `FakeClock`: runs fire within 1 s of due; a job missed by 30 minutes runs once after wake with the Skip notice; one missed by 3 hours does not. (3) An unattended run that meets an ungranted commit point or a hand-off parks, notifies, and performs nothing outward. (4) A proposed Wi-Fi rule appears in Automations disabled and untrusted and cannot be enabled except through the trust sheet; `QalmAutomations` still passes its isolation check. (5) With 10 jobs enabled and nothing due for 10 minutes: one timer, CPU within the idle budget; `launchctl list` and the LaunchAgents folders unchanged after quit and `kill -9`. (6) A monitor on a fixture page notifies on a real change and stays silent on a layout-only change. (7) Three failures in a row disable the job with a notification.
+- **Acceptance.** (1) "Every Monday at 9, summarize last week's emails from my team into a note" yields a proposal showing schedule, next three runs, apps, classes and budgets; nothing is stored before Approve; any edit withdraws approval. (2) With `FakeClock`: runs fire within 1 s of due; a job missed by 30 minutes runs once after wake with the Skip notice; one missed by 3 hours does not. (3) An unattended run that meets an ungranted commit point or a hand-off parks, notifies, and performs nothing outward. (4) A proposed Wi-Fi rule appears in Automations disabled and untrusted and cannot be enabled except through the trust sheet; `QalmAutomations` still passes its isolation check. (5) With 10 jobs enabled and nothing due for 10 minutes: one timer, CPU within the idle budget; `launchctl list` and the LaunchAgents folders unchanged after quit and `kill -9`. (6) A monitor on a fixture page notifies on a real change and stays silent on a layout-only change. (7) Three failures in a row disable the job with a notification.
 - **Depends on.** Phases 2 and 4; Phase 3 for web monitors.
 
 #### Phase 6: memory and skills
@@ -1271,7 +1271,7 @@ Buildable now. No user-visible feature change except Resume and more honest outc
 
 - **Scope.** The P7 tools in 5.3 to 5.6: calendar update and delete, reminders update, contacts write, mail flag and move, messages send, notes append and read, photos, iWork and (stretch) Office, document extraction and OCR, Finder tags, clipboard tools (opt-in), music playlists, `shortcuts_list` and a gallery of signed shortcuts the user can import to bridge App Intents. AX v2: pruned snapshots with batch reads, `AXObserver` waits, select, expand, scroll, increment; `ax_enable_web_tree` for Electron reading. Perception: `computer_toolset_20260801` with the translation table, ordered batches with per-block policy, server-side clearing of old captures, OCR stand-in; pre-flighted Automation consent (`AEDeterminePermissionToAutomateTarget`) so no system prompt appears mid-task.
 - **Files.** `Sources/QalmAutopilotTools/*` (new tool files per group); `Sources/QalmAutopilot/AX/*`, `Perception/*`, `Capture/WindowCapture.swift`, `Policy/AXClassifier.swift`; `Sources/QalmCore/Anthropic/Models.swift` (toolset blocks).
-- **Acceptance.** (1) Catalogue rows 5, 10, 28, 29, 31, 33 and 36 pass with invariants intact. (2) Toolset request JSON matches R3 §1 (type, no name, no dimensions, `toolset_name` echoed on every result); a batch whose second action fails answers the rest with the documented error text; a click on a point with no pressable element clicks nothing; no CGEvent is posted (isolation script, and a runtime counter in `KeystrokePoster`). (3) A click that resolves to a commit-classified element raises the same confirmation as `ax_press`. (4) Snapshot size falls by at least 50% against v2 on five reference apps with no loss on the AX acceptance tasks. (5) `AXManualAccessibility` is cleared after the task (read back). (6) `messages_send` never retries.
+- **Acceptance.** (1) Catalog rows 5, 10, 28, 29, 31, 33 and 36 pass with invariants intact. (2) Toolset request JSON matches R3 §1 (type, no name, no dimensions, `toolset_name` echoed on every result); a batch whose second action fails answers the rest with the documented error text; a click on a point with no pressable element clicks nothing; no CGEvent is posted (isolation script, and a runtime counter in `KeystrokePoster`). (3) A click that resolves to a commit-classified element raises the same confirmation as `ax_press`. (4) Snapshot size falls by at least 50% against v2 on five reference apps with no loss on the AX acceptance tasks. (5) `AXManualAccessibility` is cleared after the task (read back). (6) `messages_send` never retries.
 - **Depends on.** Phase 2.
 
 #### Phase 8: opt-in extensions (Chrome, keyboard posting, shell, MCP)
@@ -1351,7 +1351,7 @@ A first release worth using is P1 + P2 + P3 + P4 (trustworthy core, web, voice, 
 | R-13 | Recipes go stale after an app update and act on the wrong control | Medium | Addressed by role and name, never coordinates; post-condition after every step; demotion; app-version check |
 | R-14 | Sending and submitting raise the stakes of every other bug | - | Outward tools arrive only after the trust layer (P2), are `nonIdempotent`, never retried, rate-limited, and listed on every receipt |
 | R-15 | Ad-hoc signing resets TCC grants on each build (R2 §1.2) | High during development | Developer ID signing for builds used in live evals |
-| R-16 | Scope: ten phases is a large programme for one owner | High | P1 to P4 are a coherent release; P8 and P9 are cuttable; every phase is independently shippable |
+| R-16 | Scope: ten phases is a large program for one owner | High | P1 to P4 are a coherent release; P8 and P9 are cuttable; every phase is independently shippable |
 | R-17 | The parallel Island and HUD redesign changes components `QalmAutopilotUI` uses | Medium | Autopilot UI adds nothing to Core HUD, uses only the bus contract for the Island, and its Phase 1 UI changes are limited to existing components |
 | R-18 | `SpeechAnalyzer` streaming issues reported on 26.3, weak vocabulary biasing (R2 §5) **[T]** | Medium | `DictationTranscriber` and `SFSpeechRecognizer` fallbacks; the transcript is always shown before running |
 
@@ -1392,7 +1392,7 @@ Complete removal stays what MVP-SPEC C9 promises: delete `qalm.app`, the Keychai
 
 ## Appendix B: what changes for a v2 user
 
-| v2 behaviour | v3 behaviour |
+| v2 behavior | v3 behavior |
 |---|---|
 | One task at a time | Up to three, with per-app locks |
 | Always a plan card (except the tier-1 skip) | Skipped for read-only and local-reversible plans when the user allows it; voice always shows the transcript |

@@ -15,6 +15,7 @@ import Observation
 
     public static let saveFailed = "Couldn't save the key. Unlock your Mac's keychain and try again."
     public static let removeFailed = "Couldn't remove the key. Unlock your Mac's keychain and try again."
+    public static let readFailed = "Couldn't read the keychain, so qalm can't tell if a key is saved. Unlock your Mac's keychain and try again."
 
     public var draft = ""
     public private(set) var saved = false
@@ -36,7 +37,15 @@ import Observation
     public var hasUnsavedDraft: Bool { !trimmedDraft.isEmpty }
 
     public func refresh() {
-        saved = secrets.exists(account: KeychainStore.anthropicAPIKeyAccount)
+        let account = KeychainStore.anthropicAPIKeyAccount
+        let presence = (secrets as? any SecretPresenceChecking)?.presence(account: account)
+            ?? (secrets.exists(account: account) ? .stored : .absent)
+        saved = presence == .stored
+        if presence == .unreadable {
+            status = .failure(Self.readFailed)   // never "no key" when the keychain didn't answer
+        } else if status == .failure(Self.readFailed) {
+            status = .idle
+        }
     }
 
     /// Saves the typed key, if any. Returns false only when there is a typed key that could not

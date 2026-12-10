@@ -40,9 +40,16 @@ public enum HotkeyConflict: Equatable, Sendable {
         case .duplicateInQalm(let id):
             if let title = titleOf(id), !title.isEmpty { return "Already used by \(title)" }
             return "Already used by another qalm shortcut"
-        case .registrationFailed(let status):
-            return "macOS refused the shortcut (error \(status)); another app may be using it"
+        case .registrationFailed:
+            return "Another app is already using this shortcut"
         }
+    }
+
+    /// For the log: internal IDs, plus the macOS error code the user never sees.
+    public var logDescription: String {
+        let text = explanation(titleOf: { $0.rawValue })
+        if case .registrationFailed(let status) = self { return "\(text) (OSStatus \(status))" }
+        return text
     }
 }
 
@@ -79,4 +86,21 @@ public enum HotkeyState: Equatable, Sendable {
     @discardableResult func rebind(_ id: HotkeyID, to combo: KeyCombo?) -> HotkeyState
     func resetToDefault(_ id: HotkeyID) -> HotkeyState
     func observeStates(_ onChange: @escaping @MainActor (HotkeyID, HotkeyState) -> Void) -> ObservationToken
+}
+
+/// The once-per-launch notice when shortcuts are switched off by a clash (spec 4.3). Shown with
+/// qalm's own notices, so launch never asks for notification permission.
+public enum ShortcutConflictNotice {
+    public static let id = "hotkeys.conflicts"
+
+    /// Nil when nothing is in conflict. `openSettings` opens Settings › Shortcuts.
+    @MainActor public static func make(count: Int, openSettings: @escaping @MainActor @Sendable () -> Void) -> Notice? {
+        guard count > 0 else { return nil }
+        let message = count == 1
+            ? "1 shortcut is off because something else on this Mac uses it."
+            : "\(count) shortcuts are off because something else on this Mac uses them."
+        return Notice(id: id, title: "Shortcut conflict", message: message, symbol: "exclamationmark.triangle",
+                      actions: [Notice.Action(id: "hotkeys.openShortcuts", title: "Open Settings", role: .primary, run: openSettings),
+                                Notice.Action(id: "hotkeys.notNow", title: "Not now", role: .cancel)])
+    }
 }

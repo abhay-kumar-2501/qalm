@@ -123,7 +123,7 @@ private func hasBackupExclusion(_ url: URL) -> Bool {
 }
 
 /// M4 stopgap: screenshots are written only with screenshot evidence on.
-@Suite struct ScreenshotEvidenceTests {
+@Suite(.timeLimit(.minutes(5))) struct ScreenshotEvidenceTests {
     @Test func offByDefaultNothingIsWritten() throws {
         let dir = TempDir()
         let store = AuditStore(root: dir.folder("tasks"))
@@ -249,7 +249,7 @@ private func hasBackupExclusion(_ url: URL) -> Bool {
 }
 
 /// L11: Undo and resume re-check every journal path against the scope.
-@Suite struct UndoScopeTests {
+@Suite(.timeLimit(.minutes(5))) struct UndoScopeTests {
     final class Spy: UndoPerforming {
         let seen = Mutex<[UndoEntry]>([])
         let base: FileUndoPerformer

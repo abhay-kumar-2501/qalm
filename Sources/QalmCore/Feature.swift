@@ -25,7 +25,14 @@ public enum FeatureID: String, Codable, Sendable, CaseIterable {
     func stop()
     var commandProviders: [any CommandProvider] { get }
     func makeSettingsView() -> AnyView?          // SwiftUI pane shown in Settings
+    /// Whether `makeSettingsView()` returns a view. Settings asks this to list its panes without
+    /// building every feature's view and models; only a feature that returns nil overrides it.
+    var hasSettingsView: Bool { get }
     func menuItems() -> [NSMenuItem]             // items for the status menu
+}
+
+public extension FeatureModule {
+    var hasSettingsView: Bool { true }
 }
 
 @MainActor public final class AppContext {
