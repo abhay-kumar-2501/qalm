@@ -3,7 +3,7 @@ import SwiftUI
 
 // The live transitions of the closed Island (round 2 H, "one shared animation language"): the
 // charger connect and disconnect transient, and the music face's waveform. The wings growing out
-// and back is the shape's own spring morph (`IslandStage.animation`); what is here plays inside
+// and back is the shape's own spring morph (`IslandMorphTimeline`); what is here plays inside
 // the wings. The entrances are one-shot SwiftUI animations on the shared `IslandMotion` timing,
 // started when their view appears (no timer, nothing left running when the view goes). The
 // ambient waveform repeats only while the music face is visible (not in Low Power Mode) as Core
@@ -120,6 +120,8 @@ struct IslandWaveformView: View {
     var playing = true
     /// The playing app's name, for VoiceOver ("Playing <title> by <artist> on <app>").
     var appName: String? = nil
+    /// The track details' key (`IslandFace.mediaKey`: web audio has one but no bundle ID).
+    var detailKey: String? = nil
     @Environment(\.hudRendering) private var rendering
     @Environment(\.islandNowPlaying) private var nowPlaying
 
@@ -186,7 +188,7 @@ struct IslandWaveformView: View {
     }
 
     var body: some View {
-        let detail = nowPlaying?.detail(for: bundleID)
+        let detail = nowPlaying?.detail(for: detailKey ?? bundleID)
         let playing = Self.isPlaying(output: self.playing, reported: detail?.state)
         let mode = Self.barsMode(bundleID == nil ? nil : meter?.state, playing: playing)
         IslandMusicBars(meter: mode == .live ? meter : nil, bundleID: bundleID,
@@ -571,9 +573,9 @@ final class IslandMusicBarsView: NSView {
         }
     }
 
-    /// The shared spring as a layer animation: `IslandMotion.response`, no bounce.
+    /// The shared spring as a layer animation: `IslandMotion.contract`, no bounce.
     static func settleAnimation(from: CGFloat, to: CGFloat) -> CASpringAnimation {
-        let spring = CASpringAnimation(perceptualDuration: IslandMotion.response, bounce: 0)
+        let spring = CASpringAnimation(perceptualDuration: IslandMotion.contract.duration, bounce: 0)
         spring.keyPath = "bounds.size.height"
         spring.fromValue = from
         spring.toValue = to
@@ -690,6 +692,7 @@ final class IslandMusicBarsView: NSView {
         }
         let icon: RGB? = bundleID.flatMap { id in
             if let hit = icons[id] { return hit }
+            if IslandAppIcon.state(for: id).isLoading { return nil }   // not cached: asked again once it arrives
             let found = IslandAppIcon.image(for: id).flatMap(IslandAppIcon.dominantColor).map { RGB(r: $0.r, g: $0.g, b: $0.b) }
             if icons.count >= IslandAppIcon.capacity { icons.removeAll() }
             icons[id] = .some(found)

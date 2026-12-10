@@ -5,8 +5,9 @@ import Testing
 @testable import QalmIsland
 
 /// Idle faces, urgent items, full screen and an auto-hidden bar take wings only where the free
-/// menu bar space is certain. A live activity on a shown bar always takes equal wings (round 4):
-/// unknown or crowded reads never close it; measured menus only shrink it.
+/// menu bar space is certain. A live activity on a shown bar takes equal wings (round 4) that the
+/// menus, status items and indicators shrink; menus that could not be read count as reaching the
+/// notch, so nothing grows over them.
 @MainActor @Suite struct IslandNeverCoverTests {
     let h = IslandHarness()
     var surface: FakeSurface { h.surfaces.live[0] }
@@ -24,27 +25,23 @@ import Testing
                        MetricReading(id: "battery.isCharging", value: .flag(on))])
     }
 
-    // MARK: (a) no Accessibility: live activities take the default wings (round 4)
+    // MARK: (a) no Accessibility: nothing grows over the menus it cannot see
 
-    @Test func noAccessibilityGivesLiveActivitiesTheDefaultWings() {
+    @Test func noAccessibilityKeepsLiveActivitiesToTheNotch() {
         h.system.accessibilityTrusted = false
-        h.system.menuEdge = nil
-        h.system.addStatusItem(x: 825 + 120)           // room on the right: status items are never covered (PR 1b)
+        h.system.addStatusItem(x: 825 + 120)           // room on the right: only the menus are unknown
         let controller = h.makeController()
         controller.start()
-        func check(_ label: String) {
-            let side = liveWingWidth(surface.display.mode)
-            #expect(side.map(IslandPlanner.liveWingRange.contains) == true, "\(label): \(surface.display.mode)")
-        }
         #expect(surface.display.mode == .closed, "idle")
         h.activities.post(islandActivity("keepAwake.active", .keepAwake, .ongoing, readout: .text("1:00")))
-        check("keep awake")
+        #expect(surface.display.mode == .closed, "keep awake: \(surface.display.mode)")
         h.activities.post(Self.music)
-        check("music")
+        #expect(surface.display.mode == .closed, "music: \(surface.display.mode)")
         plug(true)
-        check("plug transient")
+        #expect(!shape.insetBy(dx: 0.5, dy: 0).intersects(CGRect(x: 0, y: notch.minY, width: notch.minX, height: notch.height)),
+                "plug transient: \(surface.display.mode)")
         h.scheduler.advance(by: IslandConstants.plugSeconds + 0.1)
-        check("charging")
+        #expect(surface.display.mode == .closed, "charging: \(surface.display.mode)")
         controller.stop()
     }
 
@@ -76,7 +73,7 @@ import Testing
     // MARK: (b) the right side: status items never close a live activity (round 4)
 
     @Test func noStatusItemReadStillGivesTheDefaultWings() {
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)   // plenty of room on the left
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)   // plenty of room on the left
         h.system.windows = []
         let controller = h.makeController()
         controller.start()
@@ -86,7 +83,7 @@ import Testing
     }
 
     @Test func aStatusItemStraddlingTheNotchEdgeIsNeverCovered() {
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)
         h.system.windows = []
         h.system.addStatusItem(x: 825 - 6, width: 200)        // the readout, partly behind the notch
         let controller = h.makeController()
@@ -97,7 +94,7 @@ import Testing
     }
 
     @Test func theReadoutWideningIntoTheWingsClosesThemUntilItGoes() {
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)
         let controller = h.makeController()
         controller.start()
         h.activities.post(Self.music)
@@ -151,7 +148,7 @@ import Testing
         let screen = notchedScreen(width: 1000, height: 650, notchMinX: 439, notchWidth: 122, safeTop: 22, band: 24)
         h.system.screens = [screen]
         h.system.primaryScreenHeight = 650
-        h.system.menuEdge = IslandMenuEdge(maxX: 430, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 430, cgY: 0)
         h.system.windows = []
         for (x, width) in [(575.0, 40.0), (615, 34), (649, 30), (679, 120), (799, 32), (831, 38), (869, 61), (930, 70)] {
             h.system.windows.append(IslandWindowInfo(number: Int(x), layer: 25, bounds: CGRect(x: x, y: 0, width: width, height: 24),
@@ -355,7 +352,7 @@ import Testing
         for (menuEnd, statusX) in [(CGFloat(300), CGFloat(1100)), (500, 1000), (560, 900), (600, 870), (640, 830), (300, 845)] {
             let h = IslandHarness(autoBezel: true)
             h.settings.set(.islandExpandOn, .click)
-            h.system.menuEdge = IslandMenuEdge(maxX: menuEnd, cgY: 0)
+            h.system.menuEdge = IslandMenuTitles(maxX: menuEnd, cgY: 0)
             h.system.addStatusItem(x: statusX)
             let controller = h.makeController()
             controller.start()

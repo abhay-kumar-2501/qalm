@@ -39,24 +39,69 @@ import QalmCore
     /// What Accessibility says about the frontmost app's focused window (nil: not granted).
     var focusedWindowFullScreen: Bool?
     /// The frontmost app's menus end far left of the notch by default (Accessibility granted);
-    /// nil is the unread state (no Accessibility).
-    var menuEdge: IslandMenuEdge? = IslandMenuEdge(maxX: 300, cgY: 0)
+    /// nil is the unread state (a failed read).
+    var menuEdge: IslandMenuTitles? = IslandMenuTitles(maxX: 300, cgY: 0)
+    /// Without Accessibility the menu read answers `.untrusted`, whatever `menuEdge` says.
     var accessibilityTrusted = true
+    /// The apps whose window changes are watched (nil: stopped).
+    private(set) var watchedPIDs: [Int32?] = []
+    func watchFrontApp(pid: Int32?) { watchedPIDs.append(pid) }
     private(set) var menuReads = 0
+    /// The system's own Accessibility flow was asked for (never a real prompt in tests).
+    private(set) var accessibilityRequests = 0
+    func requestAccessibility() { accessibilityRequests += 1 }
     private var handlers: [Int: @MainActor (IslandSystemEvent) -> Void] = [:]
     private var next = 0
 
     var observerCount: Int { handlers.count }
 
+    /// Off-main window-list reads asked for. The fake's list is always current, as if every read
+    /// had landed at once.
     private(set) var windowReads = 0
-    func windowList() -> [IslandWindowInfo] {
-        windowReads += 1
+    /// Deferred mode: reads land only on `releaseWindowReads()`. Until then `windowList` is the
+    /// last landed list (empty and not loaded before the first), as with a slow WindowServer.
+    var deferWindowReads = false {
+        didSet { if deferWindowReads, !oldValue { landed = landed ?? nil } }
+    }
+    private var landed: [IslandWindowInfo]??
+    private var pendingWindowReads = 0
+    var windowList: [IslandWindowInfo] {
+        if deferWindowReads { return landed.flatMap { $0 } ?? [] }
         return windows
     }
+    var windowListLoaded: Bool { !deferWindowReads || (landed != nil && landed! != nil) }
+    func refreshWindowList() {
+        windowReads += 1
+        if deferWindowReads { pendingWindowReads += 1 }
+    }
+    /// Delivers the held window reads: the list is now `windows`, and `.windowsChanged` follows.
+    func releaseWindowReads() {
+        guard pendingWindowReads > 0 else { return }
+        pendingWindowReads = 0
+        let changed = landed.flatMap { $0 } != windows
+        landed = .some(windows)
+        if changed { send(.windowsChanged) }
+    }
+    /// Starts deferred mode with `list` as the last landed list (a stale one).
+    func deferWindowReads(staleList list: [IslandWindowInfo]?) {
+        deferWindowReads = true
+        landed = list.map { .some($0) } ?? nil
+    }
 
-    func readMenuEdge(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuEdge?) -> Void) {
+    /// Holds menu reads until `releaseMenuReads()`, as a slow Accessibility read would.
+    var holdMenuReads = false
+    private var heldMenuReads: [@MainActor () -> Void] = []
+
+    func readMenuTitles(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuRead) -> Void) {
         menuReads += 1
-        completion(menuEdge)
+        let answer: IslandMenuRead = !accessibilityTrusted ? .untrusted : menuEdge.map { .titles($0) } ?? .failed
+        if holdMenuReads { heldMenuReads.append { completion(answer) } } else { completion(answer) }
+    }
+
+    func releaseMenuReads() {
+        let held = heldMenuReads
+        heldMenuReads.removeAll()
+        held.forEach { $0() }
     }
 
     func readFocusedWindowFullScreen(pid: Int32, _ completion: @escaping @MainActor @Sendable (Bool?) -> Void) {
@@ -81,6 +126,14 @@ import QalmCore
         windows.append(IslandWindowInfo(number: windows.count + 100, layer: 25,
                                         bounds: CGRect(x: x, y: 0, width: width, height: 33),
                                         ownerPID: 400, ownerName: "Control Center"))
+    }
+}
+
+extension IslandMenuTitles {
+    /// The frontmost app's menus as one last title ending at `maxX` (CG coordinates, 40 pt wide):
+    /// past the notch's centerline it is a title macOS moved to the right of the notch.
+    init(maxX: CGFloat, cgY: CGFloat) {
+        self.init(frames: [CGRect(x: maxX - 40, y: cgY, width: 40, height: 24)])
     }
 }
 
@@ -160,6 +213,31 @@ import QalmCore
     }
 }
 
+/// The first-time Accessibility prompt: counts and answers on demand; never a window.
+@MainActor final class FakeAccessibilityPrompt: IslandAccessibilityPrompting {
+    private(set) var presented = 0
+    private(set) var dismissed = 0
+    private(set) var isUp = false
+    private var allow: (@MainActor () -> Void)?
+    private var notNow: (@MainActor () -> Void)?
+
+    func present(on geometry: IslandGeometry, allow: @escaping @MainActor () -> Void,
+                 notNow: @escaping @MainActor () -> Void) {
+        presented += 1
+        isUp = true
+        self.allow = allow
+        self.notNow = notNow
+    }
+
+    func dismiss() {
+        dismissed += 1
+        isUp = false
+    }
+
+    func pressAllow() { isUp = false; allow?() }
+    func pressNotNow() { isUp = false; notNow?() }
+}
+
 /// Everything an Island test needs: a fake context, clock, scheduler, system, windows and notifier.
 @MainActor struct IslandHarness {
     let scheduler = ManualScheduler()
@@ -168,10 +246,13 @@ import QalmCore
     let surfaces = FakeSurfaceFactory()
     let notifier = RecordingNotifier()
     /// The live waveform meter's Core Audio seam and its 30 Hz tick: never real in tests.
-    let tapBackend = FakeTapBackend()
+    let tapBackend: FakeTapBackend
+    /// Inline by default (results within the call); the watchdog suites pass a real serial queue.
+    let tapWorker: AudioTapWorker
     let ticker = FakeTicker()
     /// Core Audio's process list and running apps: empty and fake, never the real Mac's.
     let appSystem = FakeAppSystem()
+    let prompt = FakeAccessibilityPrompt()
     let activities: ActivityCenter
     let verbs = VerbRegistry()
     let base: ReadoutContextHarness
@@ -181,8 +262,11 @@ import QalmCore
     /// test turn it on.
     let autoBezel: Bool
 
-    init(catalog: [MetricDescriptor] = islandDescriptors(), autoBezel: Bool = false) {
+    init(catalog: [MetricDescriptor] = islandDescriptors(), autoBezel: Bool = false,
+         tapBackend: FakeTapBackend = FakeTapBackend(), tapWorker: AudioTapWorker = .inline) {
         self.autoBezel = autoBezel
+        self.tapBackend = tapBackend
+        self.tapWorker = tapWorker
         activities = ActivityCenter(scheduler: scheduler)
         base = ReadoutContextHarness(catalog: catalog, power: power, activities: activities, verbs: verbs)
         base.settings.set(.islandReadoutEnabled, false)
@@ -197,12 +281,15 @@ import QalmCore
 
     var islandDependencies: IslandController.Dependencies {
         let scheduler = self.scheduler
-        let backend = tapBackend, ticker = self.ticker, appSystem = self.appSystem
+        let backend = tapBackend, worker = tapWorker, ticker = self.ticker, appSystem = self.appSystem, prompt = self.prompt
         return IslandController.Dependencies(scheduler: scheduler, clock: { t0.addingTimeInterval(scheduler.now) },
                                              notifier: notifier, system: system, surfaces: surfaces,
+                                             accessibilityPrompt: prompt,
                                              makeMeter: { AudioLevelMeter(settings: $0, backend: backend,
-                                                                          ticker: { ticker.make($0, $1) }) },
-                                             autoBezel: autoBezel, makeAppSystem: { appSystem })
+                                                                          ticker: { ticker.make($0, $1) },
+                                                                          scheduler: scheduler, worker: worker) },
+                                             autoBezel: autoBezel, makeAppSystem: { appSystem },
+                                             appReads: .inline)
     }
 
     func makeController() -> IslandController {

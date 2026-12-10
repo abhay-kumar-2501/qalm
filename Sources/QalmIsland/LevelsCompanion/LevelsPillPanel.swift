@@ -152,26 +152,25 @@ struct LevelsPillView: View {
     }
 }
 
-/// Settings: where the exact levels show, in Settings > Island & Menu Bar.
+/// Settings: the optional pill under the system pop-up, in Settings > Island & Menu Bar. The
+/// Island always shows levels in its wings; this only adds the pill (off by default).
 struct LevelsCompanionSettingsSection: View {
     let settings: any SettingsStoring
-    @State private var placement: LevelsPlacement
+    @State private var pill: Bool
 
     init(settings: any SettingsStoring) {
         self.settings = settings
-        _placement = State(initialValue: settings.get(.levelsPlacement))
+        _pill = State(initialValue: settings.get(.levelsPlacement) == .nextToHUD)
     }
 
     var body: some View {
         Section {
-            Picker("Show exact levels with volume/brightness keys", selection: $placement) {
-                ForEach(LevelsPlacement.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            .onChange(of: placement) { _, value in settings.set(.levelsPlacement, value) }
+            Toggle("Also show nits and dB under the system pop-up", isOn: $pill)
+                .onChange(of: pill) { _, on in settings.set(.levelsPlacement, on ? .nextToHUD : .island) }
         } header: {
             Text("Exact levels")
         } footer: {
-            Text("Nits and dB with the system's own pop-up. qalm never intercepts the keys or changes your volume or brightness.")
+            Text("The Island always shows the level in its wings. qalm never intercepts the keys or changes your volume or brightness.")
         }
     }
 }

@@ -181,8 +181,7 @@ import Testing
         #expect(IslandWaveformView.mode(.needsPermission, reduceMotion: false) == .ambient(animated: true))
         #expect(IslandWaveformView.mode(.live, reduceMotion: true) == .live)
         // The wings growing out is a cross-fade too.
-        #expect(IslandStage.animation(from: .closed, to: .below(ear: 0), reduceMotion: true)
-            == .easeInOut(duration: IslandMotion.crossFade))
+        #expect(IslandStage.contentAnimation(reduceMotion: true) == .easeInOut(duration: IslandMotion.crossFade))
     }
 
     // MARK: Full screen
@@ -207,15 +206,15 @@ import Testing
     }
 
     /// Seen on device: with many menus (PowerPoint) macOS puts the last titles right of the
-    /// notch. Round 4: both wings shrink to the icon-only minimum, still equal and beside the notch.
-    @Test func menusRunningPastTheNotchShrinkTheWingsToTheMinimum() {
-        h.system.menuEdge = IslandMenuEdge(maxX: 900, cgY: 0)     // the last title ends right of the notch
+    /// notch, and the wings covered them. No room on either side: the notch alone.
+    @Test func menusRunningPastTheNotchLeaveTheNotchAlone() {
+        h.system.menuEdge = IslandMenuTitles(maxX: 900, cgY: 0)     // the last title ends right of the notch
         onBattery()
         let controller = h.makeController()
         controller.start()
         plug(true)
         h.scheduler.advance(by: IslandConstants.plugDebounce)
-        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
+        #expect(surface.display.mode == .closed, "\(surface.display.mode)")
         controller.stop()
     }
 
@@ -265,24 +264,54 @@ import Testing
         #expect(controller.meter?.state == .live)
         #expect(controller.content.expandedFace?.subtitle == "Live waveform")
 
-        h.power.isScreenAsleepOrLocked = true                      // locked: torn down
-        #expect(h.tapBackend.live == nil && h.ticker.active == 0)
-        h.power.isScreenAsleepOrLocked = false
-        #expect(h.tapBackend.live != nil)
+        let starts = h.tapBackend.starts
+        h.power.isScreenAsleepOrLocked = true                      // locked: paused, the tap stays
+        #expect(h.tapBackend.live != nil && h.ticker.active == 0)
+        h.power.isScreenAsleepOrLocked = false                     // unlocked: resumed on the same tap
+        #expect(h.tapBackend.live != nil && h.ticker.active == 1)
+        #expect(h.tapBackend.starts == starts && h.tapBackend.stops == 0)
 
         enterFullScreen()                                          // the ongoing music face hides there
         #expect(surface.last?.visible == false)
-        #expect(h.tapBackend.live == nil && h.ticker.active == 0)
+        #expect(h.tapBackend.live != nil && h.ticker.active == 0)  // paused; the tap stays
         h.system.windows.removeAll()
         h.system.addStatusItem(x: 1400, width: 70)                 // the clock: the right room is measured
         h.system.send(.appActivated)
-        #expect(h.tapBackend.live != nil)
+        #expect(h.tapBackend.live != nil && h.ticker.active == 1)
+        #expect(h.tapBackend.starts == starts)                     // no rebuild for a Space switch
 
-        h.activities.end(id: Self.spotify.id)                      // stopped: idle again
+        h.activities.end(id: Self.spotify.id)                      // stopped: paused for the grace period
+        #expect(h.tapBackend.live != nil && h.ticker.active == 0)
+        h.scheduler.advance(by: AudioLevelMeter.teardownGraceSeconds)   // then idle again
         #expect(h.tapBackend.live == nil && h.ticker.active == 0)
         #expect(controller.meter?.isObservingSystem == false)
         controller.stop()
         #expect(controller.meter == nil)
+    }
+
+    /// Freeze hunt, finding 1: volume keys while music plays put their face on top, but the meter
+    /// keeps its one tap and aggregate device (no device-list change for every audio app per key).
+    @Test func volumeKeysOverTheMusicFaceNeverRebuildTheTap() throws {
+        h.settings.set(.islandAudioCapturePermission, .granted)
+        h.settings.set(.islandLiveMusicWaveform, true)
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.spotify)
+        let session = try #require(h.tapBackend.live)
+        for step in 0..<5 {
+            h.activities.post(islandActivity("audio.volume", .audio, .transient(seconds: 1.6),
+                                             readout: .level(0.2 + 0.1 * Double(step))))
+            #expect(controller.content.presentation.primary?.id == "audio.volume")
+            #expect(h.ticker.active == 0)                          // the waveform is not on screen
+            h.scheduler.advance(by: 3)                             // the volume face ends
+            #expect(controller.content.presentation.primary?.id == Self.spotify.id)
+            #expect(h.ticker.active == 1)
+        }
+        #expect(h.tapBackend.starts == 1)
+        #expect(h.tapBackend.stops == 0)
+        #expect(h.tapBackend.live === session)
+        controller.stop()
+        #expect(h.tapBackend.activeTaps == 0)
     }
 
     @Test func withoutTheSwitchTheWaveformIsAmbientAndSaysSo() {
@@ -351,7 +380,7 @@ import Testing
     /// Round 4: with no room on either side, only an urgent item takes the strip under the notch;
     /// music and a timer keep equal wings at the minimum.
     @Test func onlyUrgentItemsHangUnderTheNotch() {
-        h.system.menuEdge = IslandMenuEdge(maxX: 640, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 640, cgY: 0)
         h.system.addStatusItem(x: 830)
         let controller = h.makeController()
         controller.start()

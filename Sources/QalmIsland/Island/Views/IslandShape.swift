@@ -1,3 +1,4 @@
+import CoreGraphics
 import SwiftUI
 
 /// The Island's one outline. On a notched display the top edge runs along the top of the screen
@@ -60,18 +61,66 @@ struct IslandShape: Shape {
     }
 
     func path(in rect: CGRect) -> Path {
-        guard concaveTop else {
-            let radius = min(bottomRadius, rect.height / 2, rect.width / 2)
-            return Path(roundedRect: rect, cornerRadius: max(radius, 0), style: .continuous)
-        }
+        guard concaveTop else { return Path(IslandOutline.pill(in: rect, radius: bottomRadius)) }
+        return Path(IslandOutline.concave(in: rect, topLeft: topRadius, topRight: rightRadius, bottom: bottomRadius,
+                                          neckMinX: neckMinX, neckWidth: neckWidth, neckHeight: neckHeight))
+    }
+}
+
+/// The one outline builder, for the SwiftUI shape (snapshots) and the Core Animation layers the live
+/// Island draws with. Every path it makes has the same elements in the same order whatever the
+/// numbers (zero-length curves included), so Core Animation can interpolate between any two.
+enum IslandOutline {
+    /// The outline of `state`, origin at the top center, y down.
+    static func path(_ state: IslandMorphState, concave: Bool) -> CGPath {
+        let rect = CGRect(x: -max(0, state.halfWidth), y: 0, width: 2 * max(0, state.halfWidth), height: max(0, state.height))
+        guard concave else { return pill(in: rect, radius: state.bottomRadius) }
+        let inset = min(max(0, state.neckInset), rect.width / 2)
+        return IslandOutline.concave(in: rect, topLeft: state.ear, topRight: state.ear, bottom: state.bottomRadius,
+                                     neckMinX: inset, neckWidth: rect.width - 2 * inset, neckHeight: state.neckHeight)
+    }
+
+    /// What content may draw in: the outline less the hardware cutout `hole` (even-odd; the cutout
+    /// is always inside the outline), so no content is ever under the notch, at any frame.
+    static func mask(_ state: IslandMorphState, concave: Bool, hole: IslandMorphState?) -> CGPath {
+        let mask = CGMutablePath()
+        mask.addPath(path(state, concave: concave))
+        if let hole { mask.addPath(path(hole, concave: concave)) }
+        return mask
+    }
+
+    /// A rounded rectangle with four circular corners (cubic, fixed elements).
+    static func pill(in rect: CGRect, radius: CGFloat) -> CGPath {
+        let r = max(0, min(radius, rect.width / 2, rect.height / 2))
+        let k = r * 0.4477   // 1 − 0.5523: the control points of a quarter circle
+        let x0 = rect.minX, x1 = rect.maxX, y0 = rect.minY, y1 = rect.maxY
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: x0 + r, y: y0))
+        path.addLine(to: CGPoint(x: x1 - r, y: y0))
+        path.addCurve(to: CGPoint(x: x1, y: y0 + r), control1: CGPoint(x: x1 - k, y: y0), control2: CGPoint(x: x1, y: y0 + k))
+        path.addLine(to: CGPoint(x: x1, y: y1 - r))
+        path.addCurve(to: CGPoint(x: x1 - r, y: y1), control1: CGPoint(x: x1, y: y1 - k), control2: CGPoint(x: x1 - k, y: y1))
+        path.addLine(to: CGPoint(x: x0 + r, y: y1))
+        path.addCurve(to: CGPoint(x: x0, y: y1 - r), control1: CGPoint(x: x0 + k, y: y1), control2: CGPoint(x: x0, y: y1 - k))
+        path.addLine(to: CGPoint(x: x0, y: y0 + r))
+        path.addCurve(to: CGPoint(x: x0 + r, y: y0), control1: CGPoint(x: x0, y: y0 + k), control2: CGPoint(x: x0 + k, y: y0))
+        path.closeSubpath()
+        return path
+    }
+
+    /// The notched outline: concave top ears, the neck inside the band with its shoulders, convex
+    /// bottom corners (see `IslandShape`).
+    static func concave(in rect: CGRect, topLeft topLeftRadius: CGFloat, topRight topRightRadius: CGFloat, bottom bottomRadius: CGFloat,
+                        neckMinX: CGFloat, neckWidth: CGFloat, neckHeight: CGFloat) -> CGPath {
         let w = rect.width, h = rect.height
-        let topLeft = max(0, min(topRadius, w / 4, h / 2))
-        let topRight = max(0, min(rightRadius, w / 4, h / 2))
+        let topLeft = max(0, min(topLeftRadius, w / 4, h / 2))
+        let topRight = max(0, min(topRightRadius, w / 4, h / 2))
         let top = max(topLeft, topRight)
         let bottom = max(0, min(bottomRadius, h - top, (w - topLeft - topRight) / 2))
-        // How far the neck stands in from each side (0: no neck on that side).
+        // How far the neck stands in from each side (0: no neck on that side), both from the
+        // unclamped neck and clamped alike, so a symmetric neck stays symmetric even mid-overshoot.
         let insetLeft = min(max(neckMinX, 0), w / 2)
-        let insetRight = min(max(w - neckMinX - min(neckWidth, w), 0), w / 2)
+        let insetRight = min(max(w - neckMinX - neckWidth, 0), w / 2)
         // Where the neck ends, kept inside the shape so the body below it is never negative.
         let neckBottom = min(max(neckHeight, top), h - bottom)
 
@@ -95,7 +144,7 @@ struct IslandShape: Shape {
         let bodyWidth = (x1 - r.body) - (x0 + l.body)
         let b = max(0, min(bottom, bodyWidth / 2))
 
-        var path = Path()
+        let path = CGMutablePath()
         path.move(to: CGPoint(x: x0 + l.neckTop, y: y0))
         // Left ear, down the neck, the shoulder out to the body, down the body.
         path.addQuadCurve(to: CGPoint(x: x0 + l.neckSide, y: y0 + l.ear), control: CGPoint(x: x0 + l.neckSide, y: y0))
@@ -116,5 +165,41 @@ struct IslandShape: Shape {
         path.addQuadCurve(to: CGPoint(x: x1 - r.neckTop, y: y0), control: CGPoint(x: x1 - r.neckSide, y: y0))
         path.closeSubpath()
         return path
+    }
+}
+
+/// The region content may draw in (B3): the whole frame less the hardware cutout, which sits at
+/// the top, centered (every shape is centered on the notch and its top edge is the screen's).
+/// The frame animates with the shape and the hole is placed from it in every frame, so no glyph is
+/// ever under the cutout, nor slides under it during a morph.
+struct IslandNotchCutout: Shape {
+    /// The cutout's size; `.zero` (no notch) leaves the whole frame.
+    var notch: CGSize
+
+    /// The cutout inside a frame of `size`.
+    static func hole(in size: CGSize, notch: CGSize) -> CGRect {
+        CGRect(x: (size.width - notch.width) / 2, y: 0, width: notch.width, height: notch.height)
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect)
+        // Kept inside the frame, so even-odd filling never adds area outside it.
+        let hole = Self.hole(in: rect.size, notch: notch).offsetBy(dx: rect.minX, dy: rect.minY).intersection(rect)
+        if !hole.isNull, hole.width > 0, hole.height > 0 { path.addRect(hole) }
+        return path
+    }
+}
+
+extension View {
+    /// Masks the content out of the hardware cutout (`IslandNotchCutout`). No mask (and no
+    /// offscreen pass) on a display without one: the choice is fixed per display, so content
+    /// identity never flips. The closed mode keeps it: content leaving during the shrink to the
+    /// notch must stay out of the cutout.
+    @ViewBuilder func islandNotchClip(_ notch: CGSize?) -> some View {
+        if let notch, notch.width > 0, notch.height > 0 {
+            mask { IslandNotchCutout(notch: notch).fill(style: FillStyle(eoFill: true)) }
+        } else {
+            self
+        }
     }
 }

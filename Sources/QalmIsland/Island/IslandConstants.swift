@@ -6,10 +6,10 @@ import Foundation
 enum IslandConstants {
     // MARK: Shape radii (top = the concave ears flaring into the menu bar, bottom = convex)
 
-    static let closedTopRadius: CGFloat = 6
-    static let closedBottomRadius: CGFloat = 10
+    /// The hardware notch's bottom radius over its height (`NotchMetrics.bottomRadius`): 10 pt at
+    /// the default 32 pt. Closed, wings, strip and bar take their bottom radius from it.
+    static let notchRadiusRatio: CGFloat = 10.0 / 32.0
     static let peekTopRadius: CGFloat = 7
-    static let peekBottomRadius: CGFloat = 12
     static let openTopRadius: CGFloat = 12
     static let openBottomRadius: CGFloat = 22
 
@@ -33,6 +33,9 @@ enum IslandConstants {
     static let barStrip: CGFloat = 6
     /// The volume or brightness bar under its value in the right wing, and the gap above it.
     static let wingLevelBarHeight: CGFloat = 3
+    /// The fixed slot before a level's value for its press mark, and the gap after it.
+    static let levelMarkSlot: CGFloat = 9
+    static let levelMarkGap: CGFloat = 2
     static let wingLevelBarGap: CGFloat = 2
     /// The strip under the notch when the wings have no room.
     static let belowStrip: CGFloat = 22
@@ -49,6 +52,8 @@ enum IslandConstants {
     static let indicatorSettleReads: [Double] = [0.25, 0.75]
     /// A shape change within this long of the last window-list read uses that read.
     static let spansReadInterval: Double = 0.1
+    /// The pointer entering the Island re-reads the window list at most this often (hover).
+    static let openReadInterval: Double = 0.5
     /// Gap between the symbol and the value when both share one wing.
     static let symbolGap: CGFloat = 5
     /// Longest text a wing shows (round 2 E#9): longer values are cut at the source, a multi-field
@@ -74,7 +79,7 @@ enum IslandConstants {
     static let expandedSymbolFrame: CGFloat = 32
     static let expandedSymbolSpacing: CGFloat = 10
     static let expandedBarHeight: CGFloat = 10
-    static let expandedActionsHeight: CGFloat = 26
+    static let expandedActionsHeight: CGFloat = 28
     static let expandedGap: CGFloat = 6
     /// One row of another running activity under the primary (B8).
     static let trayRowHeight: CGFloat = 24
@@ -87,9 +92,7 @@ enum IslandConstants {
 
     // MARK: Bezel-expanded (the details along the top edge)
 
-    /// Each side's reach past the notch when nothing measured limits it (no Accessibility read of
-    /// the menus); with a measured menu span it may reach `bezelMaximumSide`.
-    static let bezelDefaultSide: CGFloat = 180
+    /// Each side's reach past the notch when nothing beside it limits it.
     static let bezelMaximumSide: CGFloat = 200
     /// How much taller than the notch the bar is (at most 8 pt, so it stays a bezel, not a card).
     static let bezelExtraHeight: CGFloat = 6
@@ -137,14 +140,18 @@ enum IslandConstants {
     /// Status item moves and resizes (the readout's width changes on ticks) are re-measured once,
     /// this long after the last one: a trailing one-shot, cancelled on suspend and stop.
     static let statusItemsSettle: Double = 0.15
+    /// While the Island shows a shape the menu bar's spans size (wings, the bar, the card), the
+    /// window list is read again (off the main thread) when no read has happened for this long, so
+    /// an indicator that comes without any event qalm sees (screen recording, location) is given
+    /// way to (C1). Everything with an event (an app, a Space, a mic or camera, a status item
+    /// moving) is read on that event. Never while closed.
+    static let liveRecheckInterval: Double = 2
 
     // MARK: Motion
 
     /// How much the closed Island's content grows under the pointer (the click affordance).
     static let hoverContentScale: CGFloat = 1.03
     // The springs, fades and content swap live in `IslandMotion` (one source for every transition).
-    /// The panel shrinks to the new shape this long after a shrinking morph starts (the spring has settled).
-    static let shrinkSettle: Double = IslandMotion.settleSeconds
 
     // MARK: Arbitration (6.4)
 
@@ -168,6 +175,8 @@ enum IslandConstants {
     static let unplugSeconds: Double = 1.6
     static let lowPowerSeconds: Double = 3
     static let criticalSeconds: Double = 8
+    /// "Fully charged": shown once when the battery reaches 100 % on the charger.
+    static let fullSeconds: Double = 3
     /// Volume and brightness readouts stay this long after the last change.
     static let volumeSeconds: Double = 1.5
     static let brightnessSeconds: Double = 1.5

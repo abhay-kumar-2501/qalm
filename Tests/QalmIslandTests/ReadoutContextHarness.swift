@@ -91,6 +91,7 @@ private struct HarnessSecrets: SecretStoring {
 /// A menu bar that is never hidden, for the readout's tests: no window server read.
 @MainActor final class FakeMenuBarPresence: MenuBarPresenceReading {
     var hidden = false
+    func refresh(_ ready: @escaping @MainActor @Sendable () -> Void) { ready() }
     func isMenuBarHidden(displayFrame: CGRect) -> Bool { hidden }
 }
 

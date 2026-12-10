@@ -1,12 +1,14 @@
 import QalmCore
 import SwiftUI
 
-/// The panel's whole content: one pure-black shape, laid out from the top center of the panel (on
-/// a notched display that is the top of the screen, centered on the notch), morphing between the
-/// notch, the collapsed readout and the expanded view, with the content inside fading in after it.
+/// The panel's whole content, laid out from the top center of the panel (on a notched display that
+/// is the top of the screen, centered on the notch). The live panel draws the black shape and
+/// clips the content with Core Animation (`IslandMorphLayers`); `drawsShape` draws both here
+/// instead, for still renders.
 struct IslandView: View {
     let display: IslandDisplayModel
     let stage: IslandStage
+    var drawsShape = true
     @Environment(\.hudRendering) private var rendering
     @Namespace private var glyphs
 
@@ -14,13 +16,7 @@ struct IslandView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            if stage.shown {
-                if reduceMotion {
-                    island.id(stage.revision).transition(.opacity)
-                } else {
-                    island.transition(.opacity)
-                }
-            }
+            if stage.shown { island.transition(.opacity) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.islandNowPlaying, display.content.nowPlaying)
@@ -32,22 +28,18 @@ struct IslandView: View {
     private var island: some View {
         let shape = stage.shape
         let outline = IslandShape(spec: shape)
-        return outline
-            .fill(IslandStyle.fill)
-            .overlay(alignment: .top) {
-                content
-                    // Hover affordance: the content grows slightly (inside the shape, which stays
-                    // exactly the bezel's size); a click opens the details.
-                    .scaleEffect(display.hovered ? IslandConstants.hoverContentScale : 1, anchor: .top)
-                    .animation(IslandMotion.value(reduceMotion: reduceMotion), value: display.hovered)
-                    .frame(width: shape.size.width, height: shape.size.height, alignment: .top)
-                    .clipShape(outline)
-            }
-            .frame(width: shape.size.width, height: shape.size.height)
-            .contentShape(outline)
-            .onTapGesture { stage.onTap?() }
-            // The shape is centered on the notch; the panel is too (kept for a panel mid-move).
-            .offset(x: shape.centerOffset - stage.panelOffset)
+        return ZStack(alignment: .top) {
+            if drawsShape { outline.fill(IslandStyle.fill) }
+            content
+                // Hover affordance: the content grows slightly (inside the shape, which stays
+                // exactly the bezel's size); a click opens the details.
+                .scaleEffect(display.hovered ? IslandConstants.hoverContentScale : 1, anchor: .top)
+                .animation(IslandMotion.value(reduceMotion: reduceMotion), value: display.hovered)
+                .modifier(IslandStillClip(outline: outline, notch: display.geometry.notch?.size, enabled: drawsShape))
+        }
+        .frame(width: shape.size.width, height: shape.size.height, alignment: .top)
+        .contentShape(outline)
+        .onTapGesture { stage.onTap?() }
     }
 
     // MARK: Content
@@ -74,7 +66,9 @@ struct IslandView: View {
         case .wings(let wings):
             if let face = content.collapsedFace, let pieces = content.wingContent, let notch = geometry.notch {
                 IslandWingsContent(face: face, pieces: pieces, badges: content.privacyBadges, wings: wings,
-                                   notch: notch.size, glyphs: glyphs, meter: content.meter)
+                                   notch: notch.size, bottomRadius: stage.shape.bottomRadius, glyphs: glyphs,
+                                   meter: content.meter)
+                    .frame(width: stage.shape.size.width, height: stage.shape.size.height, alignment: .top)   // kept while it leaves
                     .id("wings." + faceKey)
                     .transition(contentTransition)
             }
@@ -88,6 +82,7 @@ struct IslandView: View {
                         IslandPillContent(face: face, badges: content.privacyBadges, glyphs: glyphs)
                     }
                 }
+                .frame(width: stage.shape.size.width, height: stage.shape.size.height, alignment: .top)   // kept while it leaves
                 .id("below." + faceKey)
                 .transition(contentTransition)
             }
@@ -97,6 +92,7 @@ struct IslandView: View {
                 IslandBezelContent(face: content.bezelFace, line: content.bezelLine, bezel: bezel,
                                    notchWidth: notch.width, action: content.bezelAction, meter: content.meter,
                                    glyphs: glyphs, onOpenDetails: stage.onOpenDetails)
+                    .frame(width: stage.shape.size.width, height: stage.shape.size.height, alignment: .top)   // kept while it leaves
                     .id("bezel")
                     .transition(contentTransition)
             }
@@ -107,6 +103,7 @@ struct IslandView: View {
                                   layout: content.expandedLayout(topInset: geometry.expandedTopInset, shapeWidth: width,
                                                                  ear: geometry.expandedEar),
                                   ear: geometry.expandedEar, width: width, glyphs: glyphs)
+                .frame(width: stage.shape.size.width, height: stage.shape.size.height, alignment: .top)   // kept while it leaves
                 .id("expanded." + faceKey)
                 .transition(contentTransition)
         }
@@ -127,7 +124,7 @@ struct IslandView: View {
 
     private var accessibilityText: String {
         guard let face = display.content.collapsedFace else { return "Island" }
-        return "Island: \(face.title)"
+        return "Island: \(face.spokenSummary)"
     }
 }
 
@@ -142,23 +139,34 @@ struct IslandWingsContent: View {
     let badges: [IslandEntry]
     let wings: IslandWings
     let notch: CGSize
+    /// The shape's bottom radius: the level bar stays clear of its corners.
+    let bottomRadius: CGFloat
     let glyphs: Namespace.ID?
     var meter: AudioLevelMeter?
 
+    /// Where each wing's content goes, in the shape's own coordinates (origin top-left): the two
+    /// regions beside the cutout, mirror images of each other about the shape's center (B3, A1).
+    static func regions(wings: IslandWings, notch: CGSize) -> (left: CGRect, right: CGRect) {
+        let left = CGRect(x: wings.ear, y: 0, width: wings.left, height: notch.height)
+        let right = CGRect(x: wings.ear + wings.left + notch.width, y: 0, width: wings.right, height: notch.height)
+        return (left, right)
+    }
+
     var body: some View {
+        let regions = Self.regions(wings: wings, notch: notch)
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                Color.clear.frame(width: wings.ear)
-                wing(width: wings.left, alignment: .leading) { leftContent }
-                Color.clear.frame(width: notch.width)
-                wing(width: wings.right, alignment: .trailing) { rightContent }
+                Color.clear.frame(width: regions.left.minX)
+                wing(width: regions.left.width, alignment: .leading) { leftContent }
+                Color.clear.frame(width: regions.right.minX - regions.left.maxX)
+                wing(width: regions.right.width, alignment: .trailing) { rightContent }
                 Color.clear.frame(width: wings.ear)
             }
             .frame(height: notch.height)
             if let level = face.level, wings.strip > 0 {
                 let width = notch.width + 2 * (wings.side + wings.ear)
                 IslandLevelBar(level: level, label: face.title)
-                    .frame(width: max(0, width - 2 * IslandConstants.peekBottomRadius))
+                    .frame(width: max(0, width - 2 * bottomRadius))
                     .frame(height: wings.strip, alignment: .center)
                     .offset(y: -1)
             }
@@ -178,8 +186,29 @@ struct IslandWingsContent: View {
     /// One piece at its budgeted width.
     @ViewBuilder private func piece(_ piece: IslandWingPiece, width: CGFloat) -> some View {
         switch piece {
+        case .glyph where face.level != nil && wings.glyphSize >= IslandConstants.wingFontSize:
+            // A level: the glyph (and the device's name) then the press mark, in the width planned for both.
+            HStack(spacing: IslandConstants.levelMarkGap) {
+                glyphPiece(width: width - IslandConstants.levelMarkSlot - IslandConstants.levelMarkGap)
+                IslandLevelMarkView(mark: face.levelMark, size: wings.fontSize)
+            }
+            .frame(width: width, alignment: .leading)
         case .glyph:
-            if let device = face.wingDevice, wings.glyphSize >= IslandConstants.wingFontSize {
+            glyphPiece(width: width)
+        case .value:
+            value.fixedSize(horizontal: true, vertical: false).frame(width: width, alignment: .trailing)
+        case .waveform:
+            HStack(spacing: IslandText.detailGap) {
+                IslandWaveformView(meter: meter, bundleID: face.appBundleID, playing: face.playing, appName: face.title,
+                               detailKey: face.mediaKey)
+                ForEach(badges) { badge in IslandBadgeDot(tone: IslandFace(badge.activity).tone) }
+            }
+            .frame(width: width, alignment: .trailing)
+        }
+    }
+
+    @ViewBuilder private func glyphPiece(width: CGFloat) -> some View {
+        if let device = face.wingDevice, wings.glyphSize >= IslandConstants.wingFontSize {
                 // A volume readout on another output: the glyph, then the device's short name.
                 HStack(spacing: IslandConstants.symbolGap) {
                     IslandSymbolView(face: face, size: wings.glyphSize).islandGlyph(glyphs)
@@ -193,15 +222,6 @@ struct IslandWingsContent: View {
             } else {
                 IslandSymbolView(face: face, size: wings.glyphSize).islandGlyph(glyphs).frame(width: width)
             }
-        case .value:
-            value.fixedSize(horizontal: true, vertical: false).frame(width: width, alignment: .trailing)
-        case .waveform:
-            HStack(spacing: IslandText.detailGap) {
-                IslandWaveformView(meter: meter, bundleID: face.appBundleID, playing: face.playing, appName: face.title)
-                ForEach(badges) { badge in IslandBadgeDot(tone: IslandFace(badge.activity).tone) }
-            }
-            .frame(width: width, alignment: .trailing)
-        }
     }
 
     private var leading: some View { piece(pieces.leading, width: pieces.leadingWidth(glyphSize: wings.glyphSize)) }
@@ -360,9 +380,14 @@ struct IslandExpandedContent: View {
             }
             if layout.actions, !actions.isEmpty {
                 row(C.expandedActionsHeight) {
-                    HStack(spacing: 8) {
-                        ForEach(actions) { action in IslandActionButton(action: action) }
-                        Spacer(minLength: 0)
+                    if let key = face?.mediaKey, let nowPlaying, IslandContentModel.isTransportOnly(actions) {
+                        // Music: the track's progress and the player's own buttons.
+                        IslandMusicControlsRow(nowPlaying: nowPlaying, key: key)
+                    } else {
+                        HStack(spacing: 8) {
+                            ForEach(actions) { action in IslandActionButton(action: action) }
+                            Spacer(minLength: 0)
+                        }
                     }
                 }
             }
@@ -386,8 +411,9 @@ struct IslandExpandedContent: View {
         // Music: the cover, or the playing app's icon, fills the symbol's square (large, no backing
         // circle). The cover's side at `expandedSymbolFrame - 9` is the 32 pt frame, as the
         // icon's at `expandedSymbolFrame - 5`.
-        let largeIcon = face.waveform && face.appBundleID.map { id in
-            IslandMusicCover.canDraw(bundleID: id, art: nowPlaying?.detail(for: id)?.art)
+        let largeIcon = face.waveform && face.mediaKey.map { key in
+            let detail = nowPlaying?.detail(for: key)
+            return IslandMusicCover.canDraw(bundleID: detail?.bundleID ?? face.appBundleID ?? key, art: detail?.art)
         } == true
         let largeSize = C.expandedSymbolFrame - (face.showsCover ? 9 : 5)
         HStack(spacing: C.expandedSymbolSpacing) {
@@ -397,15 +423,21 @@ struct IslandExpandedContent: View {
                 .background(Circle().fill(IslandStyle.symbolBackground).opacity(face.battery == nil && !largeIcon ? 1 : 0))
             VStack(alignment: .leading, spacing: 2) {
                 if face.waveform {
-                    // A long or right-to-left app name scrolls, only when it does not fit.
-                    IslandMarqueeText(text: face.title, font: IslandText.titleFont)
+                    // The track (when known) over "artist · app"; each scrolls only when it does not
+                    // fit (a long or right-to-left title too).
+                    let detail = face.mediaKey.flatMap { nowPlaying?.detail(for: $0) }
+                    IslandMarqueeText(text: IslandMusicCardText.title(detail: detail, app: face.title),
+                                      font: IslandText.titleFont)
+                    if let line = IslandMusicCardText.subtitle(detail: detail, app: face.title, fallback: face.subtitle) {
+                        IslandMarqueeText(text: line, font: IslandText.subtitleFont, color: IslandStyle.secondary)
+                    }
                 } else {
                     Text(face.title)
                         .font(Font(IslandText.titleFont as CTFont))
                         .foregroundStyle(IslandStyle.primary)
                         .lineLimit(1)
                 }
-                if let subtitle = face.subtitle {
+                if let subtitle = face.subtitle, !face.waveform {
                     if face.isNotice {
                         // A notice's message: secondary text that wraps, never truncated to one line.
                         Text(subtitle)
@@ -502,5 +534,21 @@ struct IslandTrayRowView: View {
         }
         .frame(height: IslandConstants.trayRowHeight)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// A still render's clip: the content inside the outline and out of the cutout (B3). The live panel
+/// masks with the morph's own layer instead, frame-locked to the fill.
+private struct IslandStillClip: ViewModifier {
+    let outline: IslandShape
+    let notch: CGSize?
+    let enabled: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled {
+            content.clipShape(outline).islandNotchClip(notch)
+        } else {
+            content
+        }
     }
 }

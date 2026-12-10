@@ -1,62 +1,34 @@
 import SwiftUI
 
 /// The Island's one motion language: every transition (the shape expanding, contracting and
-/// morphing between wing sizes, content swapping, level bars and counters moving) uses these
-/// values and nothing else, so a later per-activity animation plugs in by reusing them.
+/// morphing between forms, content swapping, level bars and counters moving) uses these values and
+/// nothing else, so a later per-activity animation plugs in by reusing them.
 ///
-/// The shape moves on a critically damped spring (damping fraction 1: no overshoot, no bounce,
-/// settles in about `response`). Content swaps cross-fade with a slight scale (0.96 to 1) and are
-/// laid out at their final width from the first frame, so text never truncates while the shape
-/// moves. Reduce Motion: a plain cross-fade, nothing scales, springs or counts.
+/// The shape moves on one pair of springs (`IslandSpring`, played by Core Animation from
+/// `IslandMorphTimeline`): `expand` when it grows (a slight, bounded bounce), `contract` when it
+/// shrinks (critically damped: no overshoot). Content is laid out at its final place from the first
+/// frame and revealed by the growing shape's mask, so it emerges from the notch; it fades in once
+/// the shape is half open. Reduce Motion: a plain cross-fade, nothing scales, springs or counts.
 enum IslandMotion {
-    /// The spring's response (about how long it takes to settle), in seconds.
-    nonisolated static let response: Double = 0.45
-    /// Critically damped: 1 means no overshoot. Never below 1.
-    nonisolated static let dampingFraction: Double = 1
+    /// The shape growing: 0.40 s, bounce 0.15 (peak overshoot 0.63%).
+    nonisolated static let expand = IslandSpring(duration: 0.40, bounce: 0.15)
+    /// The shape shrinking, and values moving in place: 0.32 s, no bounce.
+    nonisolated static let contract = IslandSpring(duration: 0.32, bounce: 0)
     /// Content scales from this to 1 as it fades in.
     nonisolated static let contentScale: CGFloat = 0.96
-    /// How far a critically damped spring of `response` has gone at `t` seconds (0...1):
-    /// 1 − (1 + ωt)·e^(−ωt), ω = 2π / response. Pure.
-    nonisolated static func progress(at t: Double) -> Double {
-        let x = max(0, t) * 2 * Double.pi / response
-        return 1 - (1 + x) * exp(-x)
-    }
+    /// How far the critically damped `contract` spring has gone at `t` seconds, from rest (0...1).
+    nonisolated static func progress(at t: Double) -> Double { min(1, max(0, contract.progress(at: t))) }
 
-    /// The first time the spring has gone `fraction` of the way (bisection on `progress`). Pure.
-    nonisolated static func time(toReach fraction: Double) -> Double {
-        var low = 0.0, high = response * 4
-        for _ in 0..<40 {
-            let mid = (low + high) / 2
-            if progress(at: mid) < fraction { low = mid } else { high = mid }
-        }
-        return high
-    }
-
-    /// Content fades in once the shape is 90% open (derived from the spring), so it never shows
-    /// inside a wing still growing around it; it fades out this fast before the shape closes.
-    nonisolated static let contentDelay: Double = time(toReach: 0.9)
-    nonisolated static let contentFadeIn: Double = 0.2
+    /// Content fades in once the growing shape is half open (from the spring itself); it fades out
+    /// this fast, inside the shrinking shape's mask.
+    nonisolated static let contentDelay: Double = expand.time(toReach: 0.5)
+    nonisolated static let contentFadeIn: Double = 0.18
     nonisolated static let contentFadeOut: Double = 0.1
-    /// Reduce Motion: a plain cross-fade of this length.
+    /// Reduce Motion: a plain cross-fade of this length (the shape too).
     nonisolated static let crossFade: Double = 0.2
-    /// When a contraction has visibly finished (99.9% of the way, after the content fade-out):
-    /// the panel shrinks to the new shape only then, so a close never snaps at its end.
-    nonisolated static let settleSeconds: Double = time(toReach: 0.999) + contentFadeOut / 2
 
-    /// The shared spring.
-    static var spring: Animation { .spring(response: response, dampingFraction: dampingFraction) }
-
-    /// The motion for a change of the Island's shape (expand, contract, a wing resize): the
-    /// shared spring; a contraction waits for the content to fade first. Reduce Motion: a cross-fade.
-    static func shape(from old: IslandMode, to new: IslandMode, reduceMotion: Bool) -> Animation {
-        if reduceMotion { return .easeInOut(duration: crossFade) }
-        // A contraction (the card or the bezel bar settling back, anything closing) waits for the
-        // content to fade first.
-        if !new.isExpanded, old.isExpanded || (old.isBezel && !new.isBezel) || (new.isClosed && !old.isClosed) {
-            return spring.delay(contentFadeOut / 2)
-        }
-        return spring
-    }
+    /// The SwiftUI twin of `contract`, for what moves in place inside the content.
+    static var spring: Animation { .spring(duration: contract.duration, bounce: contract.bounce) }
 
     /// A value that moves in place (a level bar, a battery fill, a counter): the shared spring,
     /// or none under Reduce Motion (it lands at once).
@@ -75,12 +47,12 @@ enum IslandMotion {
     }
 }
 
-/// Fades content in from `scale` (0.96 to 1; 1 under Reduce Motion).
+/// Fades content in from `scale` (0.96 to 1; 1 under Reduce Motion), growing from the top center: the notch.
 struct IslandSwapFade: ViewModifier {
     let hidden: Bool
     let scale: CGFloat
     func body(content: Content) -> some View {
-        content.opacity(hidden ? 0 : 1).scaleEffect(hidden ? scale : 1)
+        content.opacity(hidden ? 0 : 1).scaleEffect(hidden ? scale : 1, anchor: .top)
     }
 }
 
@@ -125,7 +97,7 @@ struct IslandChargeSequence: Sendable, Equatable {
     /// The whole transient: connect holds about 2.5 s, disconnect is shorter.
     var total: Double { connect ? IslandConstants.plugSeconds : IslandConstants.unplugSeconds }
     /// The contraction into the compact wings starts here (the shared spring takes the rest).
-    var settleStart: Double { total - IslandMotion.response }
+    var settleStart: Double { total - IslandMotion.contract.duration }
 
     /// Where the count-up starts.
     var countFrom: Double { (connect && !reduceMotion) ? max(0, percent - Self.countUpSpan) : percent }
@@ -167,7 +139,8 @@ struct IslandChargeSequence: Sendable, Equatable {
 
     /// The reveal has finished (nothing left to draw per frame).
     func revealDone(at t: Double) -> Bool { reduceMotion || t >= Self.revealStart + Self.revealSeconds }
-    nonisolated static let revealSeconds: Double = max(countUpSeconds, IslandMotion.time(toReach: 0.995), unplugFadeSeconds)
+    nonisolated static let revealSeconds: Double = max(countUpSeconds, IslandMotion.contract.time(toReach: 0.995),
+                                                       unplugFadeSeconds)
 }
 
 // MARK: - Marquee

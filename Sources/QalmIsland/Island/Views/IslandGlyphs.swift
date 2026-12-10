@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import QalmCore
 import SwiftUI
 
@@ -67,9 +68,13 @@ struct IslandSymbolView: View {
     var body: some View {
         if let battery = face.battery {
             IslandBatteryGlyph(state: battery, height: Self.batteryHeight(size), entrance: face.batteryEntrance)
-        } else if face.showsCover, let bundleID = face.appBundleID,
-                  IslandMusicCover.canDraw(bundleID: bundleID, art: nowPlaying?.detail(for: bundleID)?.art) {
-            IslandMusicCover(bundleID: bundleID, art: nowPlaying?.detail(for: bundleID)?.art, side: Self.coverSide(size))
+        } else if face.showsCover, let key = face.mediaKey,
+                  case let detail = nowPlaying?.detail(for: key), case let app = detail?.bundleID ?? face.appBundleID ?? key,
+                  IslandMusicCover.canDraw(bundleID: app, art: detail?.art) {
+            // The app's icon until a cover is known: for web audio, the browser the system names.
+            IslandMusicCover(bundleID: app, art: detail?.art, side: Self.coverSide(size))
+        } else if let bundleID = face.appBundleID, IslandAppIcon.state(for: bundleID).isLoading {
+            IslandIconPlaceholder(side: face.showsCover ? Self.coverSide(size) : Self.side(size))
         } else if let bundleID = face.appBundleID, let icon = IslandAppIcon.image(for: bundleID) {
             appIcon(icon)
         } else if let id = face.privacyActivityID, let icon = IslandAppPresence.icon(forActivityID: id) {
@@ -206,21 +211,130 @@ extension View {
     }
 }
 
-/// App icons for the Island (the app playing audio), looked up once per app through the public
-/// NSWorkspace API and kept in a small cache (a handful of apps at most).
+/// App icons for the Island (the app playing audio): one LaunchServices seam (`resolver`) that
+/// never runs on the main thread, and a small LRU cache by bundle ID (a miss is cached too, so an
+/// app that is not installed is looked up once). `image(for:)` is a plain cache read: on a miss it
+/// starts the lookup and says "loading"; views draw `IslandIconPlaceholder` (the icon's own size,
+/// so nothing shifts) until the result is published through `updates`, which views that read an
+/// icon observe.
 @MainActor enum IslandAppIcon {
     static let capacity = 8
-    /// nil for an app that is not installed: a miss is cached too, so it is looked up once.
-    private static var cache: [String: NSImage?] = [:]
-    private static var order: [String] = []
 
-    static func image(for bundleID: String) -> NSImage? {
-        if let hit = cache[bundleID] { return hit }
+    /// What a lookup found (NSImage is read-only here once resolved).
+    struct Resolved: @unchecked Sendable { var image: NSImage? }
+    enum State {
+        case loading
+        case found(NSImage)
+        /// Looked up; there is no such app (draw the generic symbol).
+        case missing
+
+        var isLoading: Bool { if case .loading = self { true } else { false } }
+    }
+
+    /// Bumped whenever an icon arrives; a view that read `state(for:)` redraws.
+    @Observable @MainActor final class Updates {
+        fileprivate(set) var version = 0
+    }
+    static let updates = Updates()
+
+    /// bundle ID to icon; the live one asks LaunchServices through NSWorkspace. Tests replace it.
+    nonisolated(unsafe) static var resolver: @Sendable (String) -> Resolved = { bundleID in
         let icon = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
             .map { NSWorkspace.shared.icon(forFile: $0.path) }
+        return Resolved(image: icon)
+    }
+    /// Runs a lookup away from the main thread and hands the result back on it. Tests replace it.
+    static var runner: (@escaping @Sendable () -> Resolved, @escaping @MainActor (Resolved) -> Void) -> Void = { work, done in
+        lookupQueue.async {
+            let result = work()
+            Task { @MainActor in done(result) }
+        }
+    }
+
+    /// One background thread for every lookup: LaunchServices can be slow, and a burst of
+    /// unknown apps must never take the shared thread pool from the rest of the app.
+    private nonisolated static let lookupQueue = DispatchQueue(label: "qalm.island.app-icons", qos: .utility)
+
+    private static var cache: [String: NSImage?] = [:]
+    private static var order: [String] = []
+    private static var pending: Set<String> = []
+
+    /// Never resolves on the calling thread: a miss starts an off-main lookup and reads `.loading`.
+    static func state(for bundleID: String) -> State {
+        _ = updates.version                                  // observation: redraw when an icon arrives
+        if let hit = cache[bundleID] {
+            if let index = order.firstIndex(of: bundleID), index != order.count - 1 {
+                order.append(order.remove(at: index))        // most recently used
+            }
+            return hit.map(State.found) ?? .missing
+        }
+        prefetch(bundleID)
+        return .loading
+    }
+
+    /// The cached icon, or nil while loading or when there is no such app.
+    static func image(for bundleID: String) -> NSImage? {
+        if case .found(let image) = state(for: bundleID) { return image }
+        return nil
+    }
+
+    /// Resolves `bundleID` off the main thread, once; nothing when it is cached or already on its way.
+    static func prefetch(_ bundleID: String) {
+        guard !cache.keys.contains(bundleID), pending.insert(bundleID).inserted else { return }
+        let resolve = resolver
+        runner({ resolve(bundleID) }) { result in
+            pending.remove(bundleID)
+            if !cache.keys.contains(bundleID) { store(bundleID, result.image) }
+            updates.version += 1
+        }
+    }
+
+    /// Prefetches the icon of every app that launches or comes to the front, so it is ready before
+    /// a face asks. One observer pair; release the token to remove them.
+    static func observeLaunches(center: NotificationCenter = NSWorkspace.shared.notificationCenter) -> ObservationToken {
+        let names: [Notification.Name] = [NSWorkspace.didLaunchApplicationNotification,
+                                          NSWorkspace.didActivateApplicationNotification]
+        let tokens = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { note in
+                let id = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
+                MainActor.assumeIsolated { if let id { prefetch(id) } }
+            }
+        }
+        let box = ObserverBox(tokens)
+        return ObservationToken { box.tokens.forEach { center.removeObserver($0) } }
+    }
+
+    /// Empties the cache (tests).
+    static func reset() {
+        cache.removeAll()
+        order.removeAll()
+        pending.removeAll()
+    }
+
+    static var cachedCount: Int { cache.count }
+
+    private static func store(_ bundleID: String, _ icon: NSImage?) {
         cache[bundleID] = .some(icon)
         order.append(bundleID)
         if order.count > capacity { cache.removeValue(forKey: order.removeFirst()) }
-        return icon
+    }
+}
+
+/// Notification observers, held until the token that owns them is released.
+private final class ObserverBox: @unchecked Sendable {
+    let tokens: [any NSObjectProtocol]
+    init(_ tokens: [any NSObjectProtocol]) { self.tokens = tokens }
+}
+
+/// What an icon's place shows until the icon is ready: a quiet tile of exactly the icon's size, so
+/// the wing never shifts when it arrives.
+struct IslandIconPlaceholder: View {
+    let side: CGFloat
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: (side * 0.23).rounded(), style: .continuous)
+            .fill(Color.white.opacity(0.12))
+            .frame(width: side, height: side)
+            .accessibilityHidden(true)
     }
 }

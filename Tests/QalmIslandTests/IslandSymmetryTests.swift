@@ -124,16 +124,13 @@ import Testing
 
     // MARK: Shared motion
 
-    /// The content waits for the shape (90% open, from the spring itself) and the panel shrinks
-    /// only once a close has settled, so nothing is clipped while growing or snaps after closing.
-    @Test func contentDelayAndSettleComeFromTheSpring() {
-        #expect(abs(IslandMotion.progress(at: IslandMotion.contentDelay) - 0.9) < 0.001)
-        #expect(IslandMotion.contentDelay > 0.2 && IslandMotion.contentDelay < IslandMotion.response)
+    /// The content fades in once the growing shape is half open (from the spring itself); the
+    /// charge sequence's reveal starts at the same moment.
+    @Test func contentDelayComesFromTheSpring() {
+        #expect(abs(IslandMotion.expand.progress(at: IslandMotion.contentDelay) - 0.5) < 0.001)
+        #expect(IslandMotion.contentDelay > 0.08 && IslandMotion.contentDelay < 0.12)
         #expect(IslandChargeSequence.revealStart == IslandMotion.contentDelay)
-        #expect(IslandConstants.shrinkSettle == IslandMotion.settleSeconds)
-        #expect(IslandMotion.progress(at: IslandMotion.settleSeconds - IslandMotion.contentFadeOut / 2) >= 0.999)
-        #expect(IslandConstants.shrinkSettle > IslandMotion.response * 1.4)
-        // Critically damped: progress only rises and never passes 1.
+        // The value spring is critically damped: progress only rises and never passes 1.
         var last = 0.0
         for step in 1...100 {
             let p = IslandMotion.progress(at: Double(step) * 0.01)
@@ -142,19 +139,9 @@ import Testing
         }
     }
 
-    @Test func oneSpringForEveryTransitionWithNoOvershoot() {
-        #expect(IslandMotion.dampingFraction >= 1)
-        #expect(abs(IslandMotion.response - 0.45) < 0.001)
-        let modes: [IslandMode] = [.closed, .wings(wing: 40, strip: 0), .expanded(height: 150), .below(ear: 7)]
-        for old in modes {
-            for new in modes where new != old {
-                let animation = IslandStage.animation(from: old, to: new, reduceMotion: false)
-                #expect(animation == IslandMotion.spring || animation == IslandMotion.spring.delay(IslandMotion.contentFadeOut / 2),
-                        "\(old) → \(new)")
-                #expect(IslandStage.animation(from: old, to: new, reduceMotion: true)
-                        == .easeInOut(duration: IslandMotion.crossFade))
-            }
-        }
+    @Test func oneSpringPairForEveryTransition() {
+        #expect(IslandMotion.expand == IslandSpring(duration: 0.40, bounce: 0.15))
+        #expect(IslandMotion.contract == IslandSpring(duration: 0.32, bounce: 0))
         // Content swaps: a slight scale in; Reduce Motion is a plain cross-fade.
         #expect(IslandMotion.swap(reduceMotion: false).scale == 0.96)
         #expect(IslandMotion.swap(reduceMotion: true) == IslandMotion.Swap(scale: 1, delay: 0, duration: IslandMotion.crossFade))
@@ -247,7 +234,7 @@ import Testing
     /// re-presented and the face keeps its id), the value and level move.
     @Test func rapidLevelRepeatsUpdateInPlace() throws {
         let h = IslandHarness()
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)      // room measured on both sides
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)      // room measured on both sides
         h.system.addStatusItem(x: 1001)
         let controller = h.makeController()
         controller.start()

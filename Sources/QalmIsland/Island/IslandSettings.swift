@@ -63,6 +63,11 @@ extension SettingKey where Value == Bool {
     /// apps) is reported not to honor it, so it stays opt-in and the copy promises nothing.
     static var islandHideWhileSharing: SettingKey<Bool> { SettingKey("island.hideWhileSharing", default: false) }
 
+    /// `island.accessibilityAsked`, default off: the Island asked once to see app menus (shown the
+    /// first time wings would show but the menus are unreadable). Set when the prompt shows, so
+    /// "Not now" is remembered and nothing asks again; Settings' toggle can.
+    static var islandAccessibilityAsked: SettingKey<Bool> { SettingKey("island.accessibilityAsked", default: false) }
+
     /// `island.kind.<kind>`, default on: the per-kind switch of Settings > Island (6.4 rule 11).
     static func islandKindEnabled(_ kind: ActivityKind) -> SettingKey<Bool> {
         SettingKey("island.kind.\(kind.rawValue)", default: true)
@@ -83,6 +88,8 @@ extension SettingKey where Value == IslandDisplayMode {
 /// Accessibility for the Island: why, and where to allow it.
 enum IslandAccessibility {
     static let why = "With Accessibility, the Island sees where an app's menus end. Without it, it keeps off the menus' side."
+    /// The one line of the first-time prompt.
+    static let promptLine = "So the Island never covers your app menus"
 }
 
 enum IslandKinds {
