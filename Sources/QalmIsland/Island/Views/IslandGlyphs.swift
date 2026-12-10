@@ -294,7 +294,8 @@ extension View {
                 MainActor.assumeIsolated { if let id { prefetch(id) } }
             }
         }
-        return ObservationToken { tokens.forEach { center.removeObserver($0) } }
+        let box = ObserverBox(tokens)
+        return ObservationToken { box.tokens.forEach { center.removeObserver($0) } }
     }
 
     /// Empties the cache (tests).
@@ -311,6 +312,12 @@ extension View {
         order.append(bundleID)
         if order.count > capacity { cache.removeValue(forKey: order.removeFirst()) }
     }
+}
+
+/// Notification observers, held until the token that owns them is released.
+private final class ObserverBox: @unchecked Sendable {
+    let tokens: [any NSObjectProtocol]
+    init(_ tokens: [any NSObjectProtocol]) { self.tokens = tokens }
 }
 
 /// What an icon's place shows until the icon is ready: a quiet tile of exactly the icon's size, so
