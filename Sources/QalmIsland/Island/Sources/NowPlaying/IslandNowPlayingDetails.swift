@@ -86,6 +86,8 @@ import SwiftUI
     /// A seek failed: no more seeking this session.
     private(set) var seekFailed = false
     private var pressFailures = 0
+    private var retry: IslandCommandCoalescer.Press?
+    @ObservationIgnored private var retryToken: ObservationToken?
     private var seekFailures = 0
     @ObservationIgnored private var optimisticToken: ObservationToken?
 
@@ -385,6 +387,7 @@ import SwiftUI
         let art = key == nil ? nil : detail?.art
         let next = Detail(bundleID: bundleID, title: info.title, artist: info.artist, state: info.state, art: art)
         if next != detail { detail = next }
+        if let retry, retry.key == bundleID { retryOverScripts(retry) }
         confirmOptimistic()
         guard key != artKey || key.map(retryDue) == true else { return }
         artKey = key
@@ -556,10 +559,26 @@ import SwiftUI
         pressFailures += 1
         guard result == .unusable || pressFailures >= Self.failureLimit, !sendFailed else { return }
         latchSendRoute()
-        if let adapter = scriptAdapter(for: press.key), let script = adapter.commandScript(control) {
-            if control == .playPause, let playing = isPlaying(press.key) { flip(press.key, to: !playing) }
-            runScript(script, adapter: adapter, key: press.key, control: control)
+        retryOverScripts(press)
+    }
+
+    /// The press that failed goes over AppleScript, once: now if that route is ready, else when
+    /// the player's details arrive (within `optimisticSeconds`, then it is dropped).
+    private func retryOverScripts(_ press: IslandCommandCoalescer.Press) {
+        guard let control = press.control else { return }
+        guard let adapter = scriptAdapter(for: press.key), let script = adapter.commandScript(control) else {
+            guard adapters[press.key] != nil, retry == nil else { return }
+            retry = press
+            retryToken = scheduler?.schedule(after: Self.optimisticSeconds) { [weak self] in
+                self?.retry = nil
+                self?.retryToken = nil
+            }
+            return
         }
+        retry = nil
+        retryToken = nil
+        if control == .playPause, let playing = isPlaying(press.key) { flip(press.key, to: !playing) }
+        runScript(script, adapter: adapter, key: press.key, control: control)
     }
 
     /// A seek finished. A refusal sends the bar back to what the player says; the bar stops

@@ -7,7 +7,7 @@ print("== Mounted volumes (P: FileManager / URLResourceValues) ==")
 let keys: [URLResourceKey] = [.volumeNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey,
                               .volumeLocalizedFormatDescriptionKey, .volumeIsInternalKey, .volumeIsEncryptedKey, .volumeIsRootFileSystemKey, .volumeTypeNameKey]
 for u in FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? [] {
-    let v = try! u.resourceValues(forKeys: Set(keys))
+    guard let v = try? u.resourceValues(forKeys: Set(keys)) else { print("  \(u.path) (could not read volume info)"); continue }
     let gb = { (x: Int?) in String(format: "%.1f GB", Double(x ?? 0) / 1e9) }
     print("  \(u.path) name=\(v.volumeName ?? "") type=\(v.volumeTypeName ?? "") fmt=\(v.volumeLocalizedFormatDescription ?? "") total=\(gb(v.volumeTotalCapacity)) avail=\(gb(v.volumeAvailableCapacity)) availImportant=\(gb(v.volumeAvailableCapacityForImportantUsage.map(Int.init))) internal=\(v.volumeIsInternal ?? false) encrypted=\(v.volumeIsEncrypted ?? false) root=\(v.volumeIsRootFileSystem ?? false)")
 }

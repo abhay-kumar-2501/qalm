@@ -75,6 +75,11 @@ final class ClipboardLike: RecordingFeature { override class var id: FeatureID {
                           fileSearch: FileSearch(), power: PowerState(), log: Log(), settingsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("qalm-test-\(UUID().uuidString)", isDirectory: true))
     }
 
+    @Test func aFeatureHasASettingsPaneByDefaultWithoutBuildingIt() {
+        // Settings lists panes with `hasSettingsView`; it must not need to build the view.
+        #expect(TelemetryLike(context: makeContext()).hasSettingsView)
+    }
+
     @Test func providersAreRegisteredAfterStartAndRemovedOnStop() {
         let context = makeContext()
         let scale = ScaleLike(context: context, name: "scale")

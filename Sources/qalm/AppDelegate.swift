@@ -15,7 +15,6 @@ import QalmSensors
 import QalmTelemetry
 import QalmTime
 import QalmWindows
-import UserNotifications
 
 /// App shell: builds the context, migrates hotkey bindings, installs the sensor hub, constructs
 /// the features, wires their command providers, starts the enabled ones, and owns the status
@@ -28,6 +27,7 @@ import UserNotifications
     private var runningIDs: Set<FeatureID> { runner?.runningIDs ?? [] }
     private var sensorHub: LiveSensorHub?
     private var sensorsToken: ObservationToken?
+    private var islandSensorsToken: ObservationToken?
     private var hapticsToken: ObservationToken?
     private var instrumentTokens: [ObservationToken] = []
     private var inputSourceWatcher: InputSourceWatcher?
@@ -42,6 +42,10 @@ import UserNotifications
     /// The v2 notice is due but waits for the user's first use of the menu bar menu: qalm never
     /// takes focus at launch.
     private var v2NoticePending = false
+    /// The last menu item highlighted since the menu opened: set means the user may have picked
+    /// something, so the v2 notice must not come forward over what they opened. Only
+    /// `menuWillOpen` clears it, since AppKit can un-highlight the item before `menuDidClose`.
+    private var highlightedMenuItem: NSMenuItem?
     #if DEBUG
     private var diagnosticsController: DiagnosticsController?
     #endif
@@ -50,9 +54,10 @@ import UserNotifications
         KeyboardLayout.refresh()   // read the keyboard layout once; input source changes refresh it
         let context = AppContext.live()
         self.context = context
-        // Saves are debounced, so nothing has written settings.json yet: this still tells a first launch.
-        let settingsExisted = FileManager.default.fileExists(
-            atPath: context.settingsDirectory.appendingPathComponent("settings.json").path)
+        // Whether settings.json was there when the store opened. Not a disk check now: a damaged
+        // file has already been moved aside, and that user is not new.
+        let settingsExisted = (context.settings as? SettingsStore)?.fileExistedAtLaunch
+            ?? FileManager.default.fileExists(atPath: context.settingsDirectory.appendingPathComponent("settings.json").path)
 
         // Autopilot settings stored under their earlier names or shapes.
         if let store = context.settings as? SettingsStore {
@@ -66,11 +71,11 @@ import UserNotifications
             settings: context.settings,
             isExistingInstall: settingsExisted || context.settings.get(.onboardingCompleted))
 
-        // Sensors (spec 3.2): the live hub while `feature.sensors.enabled` is on, `NoSensors` otherwise.
-        installSensors(enabled: context.settings.get(.featureEnabled(.sensors)))
-        sensorsToken = context.settings.observe(.featureEnabled(.sensors)) { [weak self] enabled in
-            self?.installSensors(enabled: enabled)
-        }
+        // Sensors (spec 3.2): the live hub while Sensors or the Island is on (the Island needs its
+        // signals), `NoSensors` otherwise.
+        syncSensorHub()
+        sensorsToken = context.settings.observe(.featureEnabled(.sensors)) { [weak self] _ in self?.syncSensorHub() }
+        islandSensorsToken = context.settings.observe(.featureEnabled(.island)) { [weak self] _ in self?.syncSensorHub() }
 
         // The cheat sheet (spec 2.7): its hotkey has no default binding. It belongs to the command
         // bar's feature, whose switch also removes the sheet's command-bar row.
@@ -175,18 +180,28 @@ import UserNotifications
         notifyOfConflictsOnce()
 
         if let store = context.settings as? SettingsStore,
-           !store.get(.onboardingCompleted), !OnboardingProgress.isDue(settings: store) {
-            // A returning user whose settings file was damaged: no welcome guide.
+           !store.get(.onboardingCompleted), !OnboardingProgress.isDue(settings: store) || store.writesBlocked {
+            // A returning user whose settings file was damaged or can't be read: no welcome guide.
             store.set(.onboardingCompleted, true)
         }
-        if let store = context.settings as? SettingsStore, store.damagedBackup != nil {
-            context.notices.show(SettingsDamageNotice.make(backup: store.damagedBackup, recovered: store.recoveredKeyCount) { url in
-                NSWorkspace.shared.activateFileViewerSelecting([url])
-            })
+        if let store = context.settings as? SettingsStore {
+            let notices = context.notices
+            if store.writesBlocked {
+                // The file is kept as it is; say so, since changes made now won't be saved.
+                notices.show(SettingsFileNotice.blocked(file: store.fileURL) { url in
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                })
+            } else if store.damagedBackup != nil {
+                notices.show(SettingsDamageNotice.make(backup: store.damagedBackup, recovered: store.recoveredKeyCount) { url in
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                })
+            }
+            store.onSaveFailure = { [weak notices] in notices?.show(SettingsFileNotice.saveFailed()) }
         }
         if !context.settings.get(.onboardingCompleted) {
             onboarding.show(step: OnboardingProgress.resumeStep(context.settings))
-        } else if V2NoticeController.isDue(settings: context.settings, migratedNow: migration.migratedFromV1) {
+        } else if !((context.settings as? SettingsStore)?.writesBlocked ?? false),
+                  V2NoticeController.isDue(settings: context.settings, migratedNow: migration.migratedFromV1) {
             v2NoticePending = true   // shown after the user first opens the menu bar menu, not now
         }
     }
@@ -198,6 +213,7 @@ import UserNotifications
         hotkeyToken = nil
         inputSourceWatcher?.stop()
         sensorsToken?.cancel()
+        islandSensorsToken?.cancel()
         hapticsToken?.cancel()
         instrumentTokens.forEach { $0.cancel() }
         sensorHub?.shutDown()
@@ -222,6 +238,13 @@ import UserNotifications
     /// that captured the old hub when they started (`FeatureRunner.sensorConsumers`): `stop()`
     /// closes their dashboards and panels and drops their subscriptions, and `start()` picks up
     /// the new hub, so nothing keeps showing or reading a hub that was shut down.
+    private func syncSensorHub() {
+        guard let context else { return }
+        installSensors(enabled: SensorHubPolicy.shouldRun(
+            islandOn: context.settings.get(.featureEnabled(.island)),
+            sensorsOn: context.settings.get(.featureEnabled(.sensors))))
+    }
+
     private func installSensors(enabled: Bool) {
         guard let context, enabled != (sensorHub != nil) else { return }
         let swap = { [self] in
@@ -279,10 +302,19 @@ import UserNotifications
         button.toolTip = conflicted ? "qalm: \(count) shortcut conflict\(count == 1 ? "" : "s")" : "qalm"
     }
 
+    func menuWillOpen(_ menu: NSMenu) { highlightedMenuItem = nil }
+
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        if let item { highlightedMenuItem = item }
+    }
+
     /// Rebuilt every time it opens, so feature items and warnings are always current.
     func menuDidClose(_ menu: NSMenu) {
-        // The user opened the menu themselves: now the notice may come forward.
-        guard v2NoticePending else { return }
+        let picked = highlightedMenuItem != nil
+        highlightedMenuItem = nil
+        // The user opened the menu themselves: now the notice may come forward. Not when they
+        // picked an item, or it would jump over what they just opened; it waits for the next close.
+        guard v2NoticePending, !picked else { return }
         v2NoticePending = false
         v2NoticeController?.show()
     }
@@ -323,7 +355,7 @@ import UserNotifications
 
         menu.addItem(.separator())
         menu.addItem(item(Instruments.actionTitle(settings: context.settings), #selector(toggleInstruments)))
-        let shortcuts = item("Shortcuts…", #selector(openCheatSheet))
+        let shortcuts = item(CheatSheetController.title + "…", #selector(openCheatSheet))
         MenuShortcut.decorate(shortcuts, hotkey: CheatSheet.hotkeyID, registry: context.hotkeys)
         menu.addItem(shortcuts)
         menu.addItem(item("Settings…", #selector(openSettings), key: ","))
@@ -351,20 +383,15 @@ import UserNotifications
     @objc private func openDiagnostics() { diagnosticsController?.show() }
     #endif
 
-    // MARK: Conflict notification
+    // MARK: Conflict notice
 
-    /// One notification per launch (spec 4.3). Skipped when not running as an app bundle.
+    /// One notice per launch (spec 4.3), through qalm's own notices: no notification permission
+    /// prompt at launch, and the menu bar badge stays as the lasting sign.
     private func notifyOfConflictsOnce() {
-        let count = conflictCount
-        guard count > 0, Bundle.main.bundleURL.pathExtension == "app" else { return }
-        let center = UNUserNotificationCenter.current()
-        Task { @MainActor in
-            guard (try? await center.requestAuthorization(options: [.alert])) == true else { return }
-            let content = UNMutableNotificationContent()
-            content.title = "qalm: shortcut conflict"
-            content.body = "\(count) shortcut\(count == 1 ? " is" : "s are") switched off because something else on this Mac uses \(count == 1 ? "it" : "them"). Open Settings > Shortcuts from the menu bar."
-            try? await center.add(UNNotificationRequest(identifier: "qalm.conflicts", content: content, trigger: nil))
-        }
+        guard let context, let notice = ShortcutConflictNotice.make(count: conflictCount, openSettings: { [weak self] in
+            self?.openShortcuts()
+        }) else { return }
+        context.notices.show(notice)
     }
 }
 

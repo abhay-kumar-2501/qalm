@@ -8,9 +8,11 @@ import Testing
     private final class Sentinel: Sendable {}
 
     /// SystemConfiguration frees the store and callback box on its own queue shortly after `stop`.
-    private func waitUntilFreed(_ isFreed: () -> Bool) -> Bool {
-        let deadline = Date().addingTimeInterval(1)
-        while !isFreed(), Date() < deadline { usleep(5_000) }
+    private func waitUntilFreed(_ isFreed: () -> Bool) async -> Bool {
+        // No event to wait on: the free happens on SystemConfiguration's own queue. The limit only ends a
+        // wait for something that never comes, so it is generous for a busy CI Mac.
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !isFreed(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
         return isFreed()
     }
 
@@ -31,7 +33,7 @@ import Testing
         }
     }
 
-    @Test func stopReleasesTheHandler() {
+    @Test func stopReleasesTheHandler() async {
         weak var weakSentinel: Sentinel?
         let watcher = NetworkStoreWatcher(keys: ["State:/Network/Global/IPv4"])
         do {
@@ -41,10 +43,10 @@ import Testing
         }
         watcher.stop()
         #expect(!watcher.isRunning)
-        #expect(waitUntilFreed { weakSentinel == nil })
+        #expect(await waitUntilFreed { weakSentinel == nil })
     }
 
-    @Test func releasingARunningWatcherRemovesItsRegistration() {
+    @Test func releasingARunningWatcherRemovesItsRegistration() async {
         weak var weakSentinel: Sentinel?
         weak var weakWatcher: NetworkStoreWatcher?
         do {
@@ -56,10 +58,10 @@ import Testing
             #expect(watcher.isRunning)
         }
         #expect(weakWatcher == nil)
-        #expect(waitUntilFreed { weakSentinel == nil })  // the store, and with it the callback box, is gone
+        #expect(await waitUntilFreed { weakSentinel == nil })  // the store, and with it the callback box, is gone
     }
 
-    @Test func restartReplacesTheOldHandler() {
+    @Test func restartReplacesTheOldHandler() async {
         weak var first: Sentinel?
         let watcher = NetworkStoreWatcher(keys: ["State:/Network/Global/IPv6"])
         do {
@@ -68,7 +70,7 @@ import Testing
             watcher.start { _ = s }
         }
         watcher.start {}
-        #expect(waitUntilFreed { first == nil })
+        #expect(await waitUntilFreed { first == nil })
         watcher.stop()
     }
 }

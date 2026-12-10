@@ -3,12 +3,12 @@
 #
 #   scripts/ci-cache.sh prepare   choose clean or cached mode and point ./.build at the right place
 #   scripts/ci-cache.sh wipe      empty this branch's cache (the clean retry after a cached failure)
-#   scripts/ci-cache.sh release   mark this branch's cache as consistent (last step of a run not cancelled)
+#   scripts/ci-cache.sh release   mark this branch's cache as consistent (last step of a run not canceled)
 #
 # Layout: $QALM_CI_ROOT/spm/<branch-slug>/{build,key,dirty}. ./.build is a symlink to .../build.
 # Each branch has its own cache, so one branch's objects can never satisfy another branch's link.
 # A cache is wiped when its key (Package.swift, Package.resolved, swift version, macOS version)
-# changes, when it grows past 8 GB, or when the last run that used it was cancelled or timed out
+# changes, when it grows past 8 GB, or when the last run that used it was canceled or timed out
 # ("dirty" marker: a build killed midway can leave SwiftPM's incremental state inconsistent).
 # At most 4 caches and 12 GB in total are kept; the least recently used go first.
 # This script never touches ~/Library/Caches/qalm-build* (the local sessions' build folders).
@@ -93,14 +93,14 @@ prepare() {
     if [ ! -f "$dir/key" ] || [ "$(cat "$dir/key")" != "$key" ]; then
       echo "Cache key changed or missing: wiping $dir"; rm -rf "$dir"
     elif [ -e "$dir/dirty" ]; then
-      echo "The last run on this cache was cancelled or timed out: wiping $dir"; rm -rf "$dir"
+      echo "The last run on this cache was canceled or timed out: wiping $dir"; rm -rf "$dir"
     elif [ "$(size_kb "$dir")" -gt "$MAX_ONE_KB" ]; then
       echo "Cache is over $((MAX_ONE_KB / 1024 / 1024)) GB: wiping $dir"; rm -rf "$dir"
     fi
   fi
   mkdir -p "$dir/build"
   printf '%s\n' "$key" > "$dir/key"
-  : > "$dir/dirty"   # removed by `release` when the job ends without being cancelled
+  : > "$dir/dirty"   # removed by `release` when the job ends without being canceled
   touch "$dir"       # mtime is the LRU clock
   evict "$dir"
   ln -sfn "$dir/build" .build
