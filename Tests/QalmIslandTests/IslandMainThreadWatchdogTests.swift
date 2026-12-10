@@ -281,10 +281,11 @@ import Testing
         await f.finish()
     }
 
-    /// A tap create that blocks for 2 s: keys, hover and Space switches stay responsive while it
-    /// is being made, and the tap arrives once it answers.
+    /// A tap create that blocks until released (at least the 2 s of a busy coreaudiod; 30 s cap,
+    /// since other suites may hold the shared main thread while this one awaits): keys, hover and
+    /// Space switches stay responsive while it is being made, and the tap arrives once it answers.
     @Test func aBlockingTapCreate() async {
-        let f = Fixture(createSeconds: 2)
+        let f = Fixture(createSeconds: 30)
         await f.run("start and play") {
             f.controller.start()
             f.h.activities.post(IslandMainThreadWatchdogTests.spotify)

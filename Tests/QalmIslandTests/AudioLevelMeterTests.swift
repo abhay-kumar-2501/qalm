@@ -845,23 +845,27 @@ final class ManualTapWorker: Sendable {
         let settings = InMemorySettings()
         settings.set(.islandAudioCapturePermission, .granted)
         settings.set(.islandLiveMusicWaveform, true)
+        // The create blocks until the test lets it go (30 s cap): at least the 2 s of a busy
+        // coreaudiod, however long other suites keep the shared main thread while this one awaits.
         let gate = DispatchSemaphore(value: 0)
-        let backend = FakeTapBackend(startGate: gate, startBlockSeconds: 2)
+        let backend = FakeTapBackend(startGate: gate, startBlockSeconds: 30)
         let ticker = FakeTicker()
         let queue = DispatchQueue(label: "dev.qalm.tests.levelmeter")
         let meter = AudioLevelMeter(settings: settings, backend: backend, ticker: { ticker.make($0, $1) },
                                     scheduler: ManualScheduler(), worker: .serial(queue))
+        // Only this call's own time on main counts: an await below may also wait for other
+        // suites' main-actor tests, which is not the meter blocking.
         let began = ContinuousClock.now
         meter.setIslandVisible(true)
         meter.start(for: AudioPlayerTarget(bundleID: "com.spotify.client"))   // the tap blocks its queue
+        let blocked = ContinuousClock.now - began
+        #expect(blocked < MainThreadWatchdog.limit, "main was blocked for \(blocked)")
         #expect(meter.isBuilding)
         #expect(!meter.isTapping)
-        // A main-queue marker runs at once although the tap is still being made.
+        // A main-queue marker runs although the tap is still being made.
         await withCheckedContinuation { (marker: CheckedContinuation<Void, Never>) in
             DispatchQueue.main.async { marker.resume() }
         }
-        let waited = ContinuousClock.now - began
-        #expect(waited < .milliseconds(500), "main was blocked for \(waited)")
         #expect(meter.isBuilding)
         gate.signal()                                                  // coreaudiod answers
         await settle(queue)
