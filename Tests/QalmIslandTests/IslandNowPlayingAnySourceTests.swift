@@ -302,7 +302,7 @@ final class FakeCommandSender: IslandMediaCommandSending {
         typealias S = IslandSystemNowPlaying
         #expect(S.command(for: .playPause, commands: [0, 1], playing: true) == .pause)
         #expect(S.command(for: .playPause, commands: [0, 1], playing: false) == .play)
-        #expect(S.command(for: .playPause, commands: [2], playing: true) == .pause)      // never the toggle
+        #expect(S.command(for: .playPause, commands: [2], playing: true) == .togglePlayPause)   // toggle-only: the toggle
         #expect(S.command(for: .playPause, commands: [4, 5], playing: true) == nil)
         #expect(S.command(for: .next, commands: [4], playing: true) == .nextTrack)
         #expect(S.command(for: .previous, commands: [4], playing: true) == nil)
@@ -416,7 +416,7 @@ final class FakeCommandSender: IslandMediaCommandSending {
 
     @Test func playPauseIsNeverAToggleSoALateCompletionAndTheRetryLandOnTheIntendedState() async throws {
         runner.result = IslandMusicArtTests.spotifyFields()
-        _ = try await working(F.full(F.spotify, commands: [2, 4, 5]))     // only the toggle is listed
+        _ = try await working(F.full(F.spotify, commands: [0, 1, 4, 5]))  // explicit play/pause listed
         details.follow(F.spotify)
         sender.unusable = true                                           // the adapter's send fails (it may still complete late)
         details.perform(.playPause, for: F.spotify)                       // playing: the press asks for pause
@@ -467,6 +467,14 @@ final class FakeCommandSender: IslandMediaCommandSending {
         await settle { details.detail(for: F.spotify) != nil }
         await drain()
         #expect(!runner.calls.contains { $0.script.contains("next track") })
+    }
+
+    @Test func aToggleOnlyPlayerGetsTheToggleAndKeepsItsControls() async throws {
+        _ = try await working(F.full(F.chrome, commands: [2, 4, 5]))
+        sender.result = true
+        await press(.playPause, count: 1)
+        #expect(sender.sent == [.togglePlayPause])
+        #expect(!details.sendFailed && details.controls(for: F.chrome).contains(.playPause))
     }
 
     @Test func anUnusableHelperFallsBackAtOnce() async throws {
@@ -925,7 +933,7 @@ final class FakeCommandSender: IslandMediaCommandSending {
         #expect(details.detail(for: F.spotify) == nil)
         #expect(details.controls(for: "com.apple.Music") == IslandMediaControl.ordered)
         details.perform(.playPause, for: "com.apple.Music")
-        await settle { sender.sent == [.pause] }                // only toggle listed: still the explicit pause
+        await settle { sender.sent == [.togglePlayPause] }      // only toggle listed: toggle is sent
         #expect(runner.calls.isEmpty)
     }
 

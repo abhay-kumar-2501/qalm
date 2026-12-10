@@ -96,13 +96,16 @@ struct IslandSystemNowPlaying: Sendable, Equatable {
         return max(0, value)
     }
 
-    /// The command a play/pause press sends: always the explicit `play` or `pause` for the state
-    /// the press asks for, never the toggle (a send that timed out but completed late, then
-    /// retried, cannot flip the player twice). nil when the player offers none of the three.
+    /// The command a play/pause press sends: the explicit `play` or `pause` for the state the
+    /// press asks for when the player lists it (idempotent: a send that timed out but completed
+    /// late, then retried, cannot flip the player twice). A player that lists only the toggle gets
+    /// the toggle (an explicit command would be refused); nil when it offers none of them.
     static func playPauseCommand(commands: Set<Int>?, playing: Bool) -> IslandMediaCommand? {
-        guard let commands, !commands.isDisjoint(with: [IslandMediaCommand.play.rawValue, IslandMediaCommand.pause.rawValue,
-                                                        IslandMediaCommand.togglePlayPause.rawValue]) else { return nil }
-        return playing ? .pause : .play
+        guard let commands else { return nil }
+        let explicit: IslandMediaCommand = playing ? .pause : .play
+        if commands.contains(explicit.rawValue) { return explicit }
+        if commands.contains(IslandMediaCommand.togglePlayPause.rawValue) { return .togglePlayPause }
+        return nil
     }
 
     /// The command behind a button, given what the player has enabled; nil: not offered. Pure.
