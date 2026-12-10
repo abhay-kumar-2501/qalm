@@ -27,9 +27,11 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
 /// - Locked or asleep: ended; on wake it starts afresh (`setWanted`). Long silence while it
 ///   works is normal (nothing changed), so it is never treated as a failure: no idle timer.
 /// - Any unexpected end (an exit or crash, or silence at start) restarts it after
-///   `backoffSeconds[n]`, at most `backoffSeconds.count` times per session; then it is
-///   `unavailable` for the session. So it can never spin, and a fatal setup (perl, the script or
-///   the framework refused, or Apple closed the door) costs at most a few tries minutes apart.
+///   `backoffSeconds[n]`, at most `backoffSeconds.count` times in a row; then it is
+///   `unavailable`. So it can never spin, and a fatal setup (perl, the script or the framework
+///   refused, or Apple closed the door) costs at most a few tries minutes apart. It does not give
+///   up for good: one more full set of tries starts on wake and after `retrySeconds` (one
+///   one-shot, only while unavailable and wanted), so a transient fault heals by itself.
 /// - `unavailable`: `onStatus` tells the details, which fall back to the AppleScript adapters.
 /// - Not wanted (the Island stopped, quit, locked or asleep): the process is ended at once.
 /// - Parsing runs on the stream's reader thread (`IslandNowPlayingParser`); the main actor only
@@ -47,6 +49,8 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
     nonisolated static let startupSeconds: Double = 5
     /// Waits before each restart after a crash; its count is the most restarts per session.
     nonisolated static let backoffSeconds: [Double] = [2, 10, 60]
+    /// How long an unavailable helper cools down before a fresh set of tries (a wake retries at once).
+    nonisolated static let retrySeconds: Double = 300
 
     private(set) var status: Status = .off {
         didSet { if status != oldValue { onStatus?(status) } }
@@ -67,12 +71,14 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
     private var sawData = false
     private var startupToken: ObservationToken?
     private var restartToken: ObservationToken?
+    /// The cool-down after giving up: set only while unavailable and wanted.
+    private var retryToken: ObservationToken?
     private var restarts = 0
     /// Streams started this session (tests: never more than 1 + `backoffSeconds.count`).
     private(set) var launches = 0
 
     /// One-shots pending (the startup deadline or a restart): zero while it streams or is idle.
-    var pendingOneShots: Int { (startupToken == nil ? 0 : 1) + (restartToken == nil ? 0 : 1) }
+    var pendingOneShots: Int { (startupToken == nil ? 0 : 1) + (restartToken == nil ? 0 : 1) + (retryToken == nil ? 0 : 1) }
     var isRunning: Bool { stream != nil }
 
     /// Test hook: the work in flight (`IslandPendingWork`); nil in the app.
@@ -91,7 +97,8 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
         self.wanted = wanted
         if wanted {
             restarts = 0                       // a wake starts with a full set of restarts
-            if stream == nil, restartToken == nil, !status.isUnavailable { launch() }
+            retryToken = nil                   // a wake also ends an unavailable cool-down
+            if stream == nil, restartToken == nil { launch() }
         } else {
             stop()
         }
@@ -101,6 +108,7 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
         generation += 1
         startupToken = nil
         restartToken = nil
+        retryToken = nil
         stream?.terminate()
         stream = nil
         if !status.isUnavailable { status = .off }
@@ -218,6 +226,14 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
         stream = nil
         publish(nil, artwork: nil)
         status = .unavailable(reason)
+        guard wanted else { return }
+        retryToken = scheduler.schedule(after: Self.retrySeconds) { [weak self] in
+            guard let self else { return }
+            self.retryToken = nil
+            guard self.wanted, self.stream == nil, self.restartToken == nil, self.status.isUnavailable else { return }
+            self.restarts = 0
+            self.launch()
+        }
     }
 }
 

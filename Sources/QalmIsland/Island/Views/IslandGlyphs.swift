@@ -77,6 +77,9 @@ struct IslandSymbolView: View {
             IslandIconPlaceholder(side: face.showsCover ? Self.coverSide(size) : Self.side(size))
         } else if let bundleID = face.appBundleID, let icon = IslandAppIcon.image(for: bundleID) {
             appIcon(icon)
+        } else if let id = face.privacyActivityID, IslandAppPresence.iconState(forActivityID: id)?.isLoading == true {
+            // The app's icon is on its way from the off-main lookup: its own size, so nothing shifts.
+            IslandIconPlaceholder(side: Self.side(size))
         } else if let id = face.privacyActivityID, let icon = IslandAppPresence.icon(forActivityID: id) {
             appIcon(icon)
         } else if let id = face.privacyActivityID, let identity = IslandAppPresence.identity(forActivityID: id),
@@ -93,12 +96,7 @@ struct IslandSymbolView: View {
     }
 
     private func appIcon(_ icon: NSImage) -> some View {
-        Image(nsImage: icon)
-            .resizable()
-            .interpolation(.high)
-            .aspectRatio(contentMode: .fit)
-            .frame(width: Self.side(size), height: Self.side(size))
-            .accessibilityHidden(true)
+        IslandAppIconImage(icon: icon, side: Self.side(size))
     }
 
     private var symbol: some View {
@@ -211,8 +209,24 @@ extension View {
     }
 }
 
+/// An app icon drawn in a square of `side` (the placeholder's size, so the swap never shifts).
+struct IslandAppIconImage: View {
+    let icon: NSImage
+    let side: CGFloat
+
+    var body: some View {
+        Image(nsImage: icon)
+            .resizable()
+            .interpolation(.high)
+            .aspectRatio(contentMode: .fit)
+            .frame(width: side, height: side)
+            .accessibilityHidden(true)
+    }
+}
+
 /// App icons for the Island (the app playing audio): one LaunchServices seam (`resolver`) that
-/// never runs on the main thread, and a small LRU cache by bundle ID (a miss is cached too, so an
+/// never runs on the main thread, and a small LRU cache by bundle ID or, for an app known by its
+/// bundle path (a key starting with "/"), by that path (a miss is cached too, so an
 /// app that is not installed is looked up once). `image(for:)` is a plain cache read: on a miss it
 /// starts the lookup and says "loading"; views draw `IslandIconPlaceholder` (the icon's own size,
 /// so nothing shifts) until the result is published through `updates`, which views that read an
@@ -237,8 +251,10 @@ extension View {
     }
     static let updates = Updates()
 
-    /// bundle ID to icon; the live one asks LaunchServices through NSWorkspace. Tests replace it.
+    /// Bundle ID (or bundle path, starting with "/") to icon; the live one asks LaunchServices
+    /// through NSWorkspace. Tests replace it.
     nonisolated(unsafe) static var resolver: @Sendable (String) -> Resolved = { bundleID in
+        if bundleID.hasPrefix("/") { return Resolved(image: NSWorkspace.shared.icon(forFile: bundleID)) }
         let icon = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
             .map { NSWorkspace.shared.icon(forFile: $0.path) }
         return Resolved(image: icon)

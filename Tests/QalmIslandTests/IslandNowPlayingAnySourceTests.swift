@@ -713,10 +713,62 @@ final class FakeCommandSender: IslandMediaCommandSending {
         }
         current.exit(1)
         await settle { feed.status.isUnavailable }
-        scheduler.advance(by: 3600)
+        scheduler.advance(by: IslandNowPlayingFeed.retrySeconds - 1)
         await drain()
-        #expect(factory.made.count == 1 + IslandNowPlayingFeed.backoffSeconds.count)   // gave up
-        #expect(feed.launches == factory.made.count && scheduler.pending == 0)
+        #expect(factory.made.count == 1 + IslandNowPlayingFeed.backoffSeconds.count)   // gave up, for now
+        #expect(feed.launches == factory.made.count && scheduler.pending == 1)          // only the cool-down waits
+    }
+
+    @Test func anUnavailableHelperTriesAgainAfterTheCoolDown() async throws {
+        var current = try await working()
+        for wait in IslandNowPlayingFeed.backoffSeconds {
+            current.exit(1)
+            await settle { !feed.isRunning && scheduler.pending == 1 }
+            scheduler.advance(by: wait)
+            await settle { feed.isRunning }
+            current = try #require(factory.last)
+        }
+        current.exit(1)                                            // the third restart failed too
+        await settle { feed.status.isUnavailable }
+        let before = factory.made.count
+        #expect(before == 1 + IslandNowPlayingFeed.backoffSeconds.count && scheduler.pending == 1)
+        scheduler.advance(by: IslandNowPlayingFeed.retrySeconds)
+        await settle { factory.made.count == before + 1 && feed.isRunning }
+        let fresh = try #require(factory.last)
+        fresh.emitLine(F.full(F.chrome))
+        await settle { feed.status == .working }
+        #expect(scheduler.pending == 0 && feed.pendingOneShots == 0)   // working again: nothing scheduled
+    }
+
+    @Test func aWakeEndsTheUnavailableCoolDownAtOnce() async throws {
+        var current = try await working()
+        for wait in IslandNowPlayingFeed.backoffSeconds {
+            current.exit(1)
+            await settle { !feed.isRunning && scheduler.pending == 1 }
+            scheduler.advance(by: wait)
+            await settle { feed.isRunning }
+            current = try #require(factory.last)
+        }
+        current.exit(1)
+        await settle { feed.status.isUnavailable }
+        let before = factory.made.count
+        details.setSuspended(true)
+        #expect(scheduler.pending == 0)                            // asleep: no cool-down running
+        details.setSuspended(false)
+        await settle { factory.made.count == before + 1 && feed.isRunning }
+        #expect(feed.launches == factory.made.count)
+    }
+
+    @Test func aMissingHelperIsCheckedAgainAfterTheCoolDownAndNeverWithoutFailures() async throws {
+        let fallback = IslandNowPlayingAnySourceTests(missing: true)
+        fallback.details.setActive(true)
+        await fallback.settle { fallback.feed.status.isUnavailable }
+        #expect(fallback.scheduler.pending == 1)
+        fallback.scheduler.advance(by: IslandNowPlayingFeed.retrySeconds)
+        await fallback.settle { fallback.feed.launches == 2 && fallback.feed.status.isUnavailable }
+        #expect(fallback.scheduler.pending == 1)                   // and again after the next cool-down
+        fallback.details.setActive(false)
+        #expect(fallback.scheduler.pending == 0)                   // stopped: the cool-down is gone
     }
 
     @Test func aSilentStartIsEndedAndCountsAsAFailedRun() async throws {
