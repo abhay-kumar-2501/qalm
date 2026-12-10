@@ -14,7 +14,7 @@ func measuredScreen(width: CGFloat, height: CGFloat, leftEnd: CGFloat, rightStar
     let right = CGRect(x: rightStart, y: height - safeTop, width: width - rightStart, height: safeTop)
     let notch = ScreenGeometry.notch(frame: frame, safeAreaTop: safeTop, leftArea: left, rightArea: right)
     return IslandScreen(id: id, frame: frame,
-                        visibleFrame: CGRect(x: frame.minX, y: frame.minY, width: width, height: height - safeTop),
+                        visibleFrame: CGRect(x: frame.minX, y: frame.minY, width: width, height: height - safeTop - 1),
                         notch: notch, isBuiltIn: true, isMain: true, scale: scale)
 }
 
@@ -439,6 +439,49 @@ let morphScreens: [IslandScreen] = hugScreens + [
             guard x >= 0, y >= 0, x < width, y < height else { return RGBA(r: 0, g: 0, b: 0, a: 0) }
             let i = (y * width + x) * 4
             return RGBA(r: pixels[i], g: pixels[i + 1], b: pixels[i + 2], a: pixels[i + 3])
+        }
+    }
+}
+
+/// B3 for the live panel, which masks its content with the morph's Core Animation layer instead of
+/// `.islandNotchClip` (`IslandView(drawsShape: false)`): the same two rules.
+@MainActor @Suite struct IslandLiveNotchMaskTests {
+    /// Without a notch: no hole at all, the mask is the outline alone (only the pill's own edge).
+    @Test func withoutANotchTheLiveMaskHasNoHole() {
+        let geometry = IslandGeometry(screen: plainScreen(CGRect(x: 0, y: 0, width: 1920, height: 1080), isMain: true))
+        #expect(geometry.notchMorphState == nil)
+        for mode in [IslandMode.closed, .expanded(height: 160)] {
+            let state = geometry.morphState(for: mode)
+            #expect(IslandOutline.mask(state, concave: false, hole: geometry.notchMorphState) == IslandOutline.path(state, concave: false))
+        }
+        let driver = IslandMorphDriver(scheduler: ManualScheduler(), now: { 0 })
+        let state = geometry.morphState(for: .expanded(height: 160))
+        driver.jump(to: state, geometry: geometry)
+        #expect(driver.layers.mask.path == IslandOutline.path(state, concave: false))
+    }
+
+    /// With a notch: every point of the cutout the hardware hides (`IslandNotchCutout`'s hole, as
+    /// the still renders mask it, less the cutout's own rounded corners) is outside the live mask,
+    /// at rest in every form, on every display.
+    @Test(arguments: morphScreens)
+    func theLiveMaskHidesTheCutoutInEveryForm(screen: IslandScreen) throws {
+        let geometry = IslandGeometry(screen: screen)
+        let notch = try #require(geometry.notch)
+        let hole = try #require(geometry.notchMorphState)
+        let cutout = IslandOutline.path(hole, concave: true)
+        for mode in IslandMorphFrameTests.forms(geometry) {
+            let state = geometry.morphState(for: mode)
+            let mask = IslandOutline.mask(state, concave: true, hole: hole)
+            // The rectangle the still clip removes, in the outline's coordinates (origin top center).
+            let rect = CGRect(x: -notch.width / 2, y: 0, width: notch.width, height: notch.height).insetBy(dx: 1, dy: 1)
+            var checked = 0
+            for x in stride(from: rect.minX + 0.37, to: rect.maxX, by: 4) {
+                for y in stride(from: rect.minY + 0.41, to: rect.maxY, by: 3) where cutout.contains(CGPoint(x: x, y: y)) {
+                    #expect(!mask.contains(CGPoint(x: x, y: y), using: .evenOdd), "\(mode): (\(x), \(y)) drawable")
+                    checked += 1
+                }
+            }
+            #expect(checked > 50, "\(mode): vacuous")
         }
     }
 }

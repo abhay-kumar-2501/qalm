@@ -22,7 +22,13 @@ import Foundation
     /// Every send's result, in order.
     var onResult: (@MainActor (Press, IslandSendResult) -> Void)?
 
-    init(sender: any IslandMediaCommandSending) { self.sender = sender }
+    /// Test hook: the work in flight (`IslandPendingWork`); nil in the app.
+    private let work: IslandPendingWork?
+
+    init(sender: any IslandMediaCommandSending, work: IslandPendingWork? = nil) {
+        self.sender = sender
+        self.work = work
+    }
 
     func press(_ request: IslandMediaRequest, for key: String, control: IslandMediaControl?) {
         let new = Press(request: request, key: key, control: control)
@@ -42,7 +48,7 @@ import Foundation
         let press = queue.removeFirst()
         inFlight = press
         let sender = sender
-        Task { [weak self] in
+        work.task { [weak self] in
             let result = await Self.send(sender, press.request)
             guard let self else { return }
             self.inFlight = nil

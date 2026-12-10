@@ -33,4 +33,35 @@ import Testing
         }
         #expect(abs(geometry.morphState(for: .closed).neckHeight - safeTop) <= pixel / 2)
     }
+
+    /// The card's neck is the notch's height on a notched display, even when the menu bar band is
+    /// taller than the cutout (never `max(band, notch)`): the card's top, its content inset, its
+    /// neck in the band and the morph's neck all stop at the notch's bottom edge.
+    @MainActor @Test(arguments: [0, 1, 2, 6] as [CGFloat])
+    func theCardsNeckIsTheNotchHeightWhateverTheBand(extra: CGFloat) throws {
+        let screen = notchedScreen(width: 1512, height: 982, notchMinX: 663, notchWidth: 186, safeTop: 32, band: 32 + extra)
+        let geometry = IslandGeometry(screen: screen)
+        let notch = try #require(geometry.notch)
+        #expect(geometry.bandHeight == 32 + extra)
+        #expect(geometry.neckHeight == notch.height && notch.height == 32)
+        #expect(geometry.expandedTopInset == notch.height)
+        // A card whose band part keeps to a narrow neck (an indicator near): the neck is notch tall.
+        let mode = IslandMode.expanded(height: 160, side: 110, neck: 20)
+        let spec = geometry.shape(for: mode)
+        let neck = try #require(spec.neck)
+        #expect(neck.height == notch.height)
+        #expect(geometry.morphState(for: mode).neckHeight == notch.height)
+        #expect(geometry.morphState(for: .expanded(height: 160)).neckHeight == notch.height)
+        let rects = geometry.visibleRects(for: mode)
+        #expect(rects.count == 2 && rects[0].height == notch.height && rects[0].minY == notch.minY)
+    }
+
+    /// Without a notch the card keeps the menu bar band (the pill's own inset is 0).
+    @MainActor @Test(arguments: [22, 25, 30] as [CGFloat])
+    func withoutANotchTheNeckIsTheMenuBarBand(band: CGFloat) {
+        let geometry = IslandGeometry(screen: plainScreen(CGRect(x: 0, y: 0, width: 1920, height: 1080), band: band))
+        #expect(geometry.notch == nil)
+        #expect(geometry.neckHeight == geometry.bandHeight && geometry.bandHeight == band)
+        #expect(geometry.expandedTopInset == 0)
+    }
 }

@@ -252,8 +252,10 @@ struct IslandGeometry: Sendable, Equatable {
         }
     }
 
-    /// Height of the menu bar band the expanded content starts under (the band, at least the notch).
-    var neckHeight: CGFloat { max(bandHeight, notch?.height ?? 0) }
+    /// Height of the card's neck, where the expanded content starts: on a notched display exactly
+    /// the notch (`safeAreaInsets.top`, pixel-aligned by `NotchMetrics`), never the band when the
+    /// band is taller, so the card's top joins the cutout with no step; the menu bar band without one.
+    var neckHeight: CGFloat { notch?.height ?? bandHeight }
 
     /// Where the expanded content starts (the bottom of the band; 0 for the pill), its side ear
     /// and the open shape's width: the inputs of `IslandExpandedLayout`, the same for the
