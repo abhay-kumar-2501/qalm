@@ -59,6 +59,9 @@ public struct DisplaySignature: Hashable, Sendable {
     private let coalesce: Duration
     private let watchesCameras: Bool
     private let displaySnapshot: @MainActor () -> Set<DisplaySignature>
+    private let isAsleep: @MainActor () -> Bool
+    private let workspaceCenter: NotificationCenter
+    private var wakeTokens: [any NSObjectProtocol] = []
     /// The displays at the last report (or when listening began). A screen-parameters burst that
     /// leaves this set unchanged (wake, lid, Night Shift) is dropped.
     private var knownDisplays: Set<DisplaySignature> = []
@@ -72,8 +75,12 @@ public struct DisplaySignature: Hashable, Sendable {
     /// `watchCameras: false` skips the CoreMediaIO listener (tests).
     public init(notificationCenter: NotificationCenter = .default, coalesce: Duration = .seconds(1),
                 watchCameras: Bool = true,
-                displaySnapshot: @escaping @MainActor () -> Set<DisplaySignature> = { DisplaySignature.current() }) {
+                displaySnapshot: @escaping @MainActor () -> Set<DisplaySignature> = { DisplaySignature.current() },
+                isAsleep: @escaping @MainActor () -> Bool = { CGDisplayIsAsleep(CGMainDisplayID()) != 0 },
+                workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter) {
         self.displaySnapshot = displaySnapshot
+        self.isAsleep = isAsleep
+        self.workspaceCenter = workspaceCenter
         self.center = notificationCenter
         self.coalesce = coalesce
         self.watchesCameras = watchCameras
@@ -111,6 +118,14 @@ public struct DisplaySignature: Hashable, Sendable {
         var changes = pending
         pending = []
         if changes.contains(.displays) {
+            // Displays drop offline and come back around sleep: compare on wake, not in between.
+            if isAsleep() {
+                pending.insert(.displays)
+                changes.remove(.displays)
+                guard !changes.isEmpty else { return }
+                for key in observers.keys.sorted() { observers[key]?(changes) }
+                return
+            }
             let now = displaySnapshot()
             if now == knownDisplays { changes.remove(.displays) } else { knownDisplays = now }
         }
@@ -129,6 +144,11 @@ public struct DisplaySignature: Hashable, Sendable {
                                          object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.note(.displays) }
         }
+        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification] {
+            wakeTokens.append(workspaceCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if self?.pending.contains(.displays) == true { self?.note(.displays) } }
+            })
+        }
         guard watchesCameras else { return }
         let listener: CMIOObjectPropertyListenerBlock = { [weak self] _, _ in
             MainActor.assumeIsolated { self?.note(.cameras) }
@@ -142,6 +162,8 @@ public struct DisplaySignature: Hashable, Sendable {
     private func uninstall() {
         if let screenToken { center.removeObserver(screenToken) }
         screenToken = nil
+        wakeTokens.forEach { workspaceCenter.removeObserver($0) }
+        wakeTokens = []
         if let listener = cameraListener {
             var address = Self.devicesAddress
             _ = CMIOObjectRemovePropertyListenerBlock(CMIOObjectID(kCMIOObjectSystemObject), &address, .main, listener)

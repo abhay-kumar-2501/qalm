@@ -66,19 +66,28 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
     public private(set) var isLowPowerMode = false
     public private(set) var thermalState: ProcessInfo.ThermalState = .nominal
     public private(set) var isOnBuiltInDisplayOnly = true
-    /// The notification flags are only hints: while they say "asleep or locked" the answer is
-    /// re-read from the system at most once every `recheckInterval`, so one missed unlock or wake
-    /// notification can never leave the screen stuck as locked.
-    public var isScreenAsleepOrLocked: Bool {
-        if flagsSayAsleepOrLocked, now() - lastSync >= Self.recheckInterval { reconcile() }
-        return flagsSayAsleepOrLocked
-    }
+    /// The notification flags are hints; a read never touches the system and never notifies.
+    /// While the flags say "asleep or locked", one cancellable re-check (`recheckInterval`) reads the
+    /// real state, so a missed unlock or wake notification can never leave the screen stuck.
+    public var isScreenAsleepOrLocked: Bool { flagsSayAsleepOrLocked }
 
     private var flagsSayAsleepOrLocked: Bool {
         screensAsleep || systemAsleep || locked || sessionInactive || screenSaverActive
     }
 
-    static let recheckInterval: Duration = .seconds(3)
+    static let recheckInterval: Duration = .seconds(5)
+
+    /// Schedules a block after a delay and returns its cancel. Injectable so tests fire it by hand.
+    public typealias Recheck = @MainActor (Duration, @escaping @MainActor () -> Void) -> @MainActor () -> Void
+
+    public nonisolated static let liveRecheck: Recheck = { delay, block in
+        let task = Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            block()
+        }
+        return { task.cancel() }
+    }
 
     /// The screen saver's distributed notifications (it may run without locking the screen).
     public nonisolated static let screenSaverDidStart = "com.apple.screensaver.didstart"
@@ -90,8 +99,8 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
     private var sessionInactive = false
     private var screenSaverActive = false
     private let reader: any SystemScreenReading
-    private let now: @MainActor () -> ContinuousClock.Instant
-    private var lastSync: ContinuousClock.Instant
+    private let recheck: Recheck
+    private var cancelRecheck: (@MainActor () -> Void)?
     private let appCenter: NotificationCenter
     private let workspaceCenter: NotificationCenter
     private let distributedCenter: NotificationCenter
@@ -104,13 +113,12 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
     /// The centers and the reader are injectable so tests post their own notifications and never
     /// read the real session or displays.
     public init(reader: any SystemScreenReading = LiveSystemScreenReader(),
-                now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+                recheck: @escaping Recheck = PowerState.liveRecheck,
                 appCenter: NotificationCenter = .default,
                 workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
                 distributedCenter: NotificationCenter = DistributedNotificationCenter.default()) {
         self.reader = reader
-        self.now = now
-        self.lastSync = now()
+        self.recheck = recheck
         self.appCenter = appCenter
         self.workspaceCenter = workspaceCenter
         self.distributedCenter = distributedCenter
@@ -120,6 +128,7 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
         isOnBuiltInDisplayOnly = Self.readBuiltInOnly()
         applyTruth(reader.read())
         installObservers()
+        keepRecheckArmed()
     }
 
     public func observe(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken {
@@ -133,13 +142,36 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
     private func update(_ change: () -> Void) {
         let before = (source, isLowPowerMode, flagsSayAsleepOrLocked, thermalState, isOnBuiltInDisplayOnly)
         change()
+        keepRecheckArmed()
         if before != (source, isLowPowerMode, flagsSayAsleepOrLocked, thermalState, isOnBuiltInDisplayOnly) { notify() }
     }
 
+    /// One re-check is armed while the flags say asleep or locked, and none otherwise.
+    private func keepRecheckArmed() {
+        if flagsSayAsleepOrLocked {
+            guard cancelRecheck == nil else { return }
+            cancelRecheck = recheck(Self.recheckInterval) { [weak self] in
+                guard let self else { return }
+                self.cancelRecheck = nil
+                self.reconcile()
+            }
+        } else {
+            cancelRecheck?()
+            cancelRecheck = nil
+        }
+    }
+
+    /// The app became active: the user is here, so the system cannot be asleep. Ask it, but only
+    /// when the flags say asleep or locked (a plain app switch reads nothing).
+    private func activated() {
+        guard flagsSayAsleepOrLocked else { return }
+        systemAsleep = false
+        reconcile()
+    }
+
     /// Re-derives the screen state from the system instead of trusting the flag history.
-    /// Called on every "off" edge, on activation and on wake, and by the throttled re-check.
+    /// Called on every "off" edge, on activation and on wake, and by the re-check.
     func reconcile() {
-        lastSync = now()
         let truth = reader.read()
         update { applyTruth(truth) }
     }
@@ -149,12 +181,11 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
         sessionInactive = !truth.onConsole
         screensAsleep = truth.displaysAsleep
         screenSaverActive = truth.screenSaverRunning
-        systemAsleep = false   // this code is running, so the system is awake
+        // `systemAsleep` is not read from the system: only willSleep sets it and didWake clears it.
     }
 
     /// An "on" edge (locked, asleep, saver started): trust it as a hint until the next re-check.
     private func hint(_ change: () -> Void) {
-        lastSync = now()
         update(change)
     }
 
@@ -184,19 +215,19 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
         powerSourceNotification = PowerSourceNotification { [weak self] in self?.powerSourceChanged() }
 
         // Low Power Mode.
-        add(NotificationCenter.default, Notification.Name.NSProcessInfoPowerStateDidChange) { me in
+        add(appCenter, Notification.Name.NSProcessInfoPowerStateDidChange) { me in
             me.update { me.isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled }
         }
 
         // Thermal state and displays (v2).
-        add(NotificationCenter.default, ProcessInfo.thermalStateDidChangeNotification) { me in
+        add(appCenter, ProcessInfo.thermalStateDidChangeNotification) { me in
             me.update { me.thermalState = ProcessInfo.processInfo.thermalState }
         }
         add(appCenter, NSApplication.didChangeScreenParametersNotification) { me in
             me.update { me.isOnBuiltInDisplayOnly = Self.readBuiltInOnly() }
         }
         // Activation: the user is here, so whatever the flags say, ask the system.
-        add(appCenter, NSApplication.didBecomeActiveNotification) { me in me.reconcile() }
+        add(appCenter, NSApplication.didBecomeActiveNotification) { me in me.activated() }
 
         // Screens, system sleep and fast user switching. Every "off" edge re-reads the real state.
         let ws = workspaceCenter
@@ -204,12 +235,12 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
         add(ws, NSWorkspace.screensDidWakeNotification) { me in me.reconcile() }
         add(ws, NSWorkspace.willSleepNotification) { me in me.hint { me.systemAsleep = true } }
         add(ws, NSWorkspace.didWakeNotification) { me in
-            me.update { me.source = Self.readPowerSource() }
+            me.update { me.systemAsleep = false; me.source = Self.readPowerSource() }
             me.reconcile()
         }
         add(ws, NSWorkspace.sessionDidResignActiveNotification) { me in me.hint { me.sessionInactive = true } }
         add(ws, NSWorkspace.sessionDidBecomeActiveNotification) { me in me.reconcile() }
-        add(ws, NSWorkspace.didActivateApplicationNotification) { me in me.reconcile() }
+        add(ws, NSWorkspace.didActivateApplicationNotification) { me in me.activated() }
 
         // Screen lock.
         let dnc = distributedCenter
@@ -225,7 +256,6 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
     func screenSaverChanged(active: Bool) {
         if active { hint { screenSaverActive = true } } else {
             // The saver's engine may still be quitting, so its own stop notification wins over the read.
-            lastSync = now()
             let truth = reader.read()
             update { applyTruth(truth); screenSaverActive = false }
         }

@@ -138,6 +138,38 @@ private struct NoSecrets: SecretStoring {
         token.cancel()
     }
 
+    /// External displays drop offline during sleep: nothing is reported until the wake, then once.
+    @Test func noRediscoveryWhileAsleepThenOneOnWake() {
+        let displays = DisplayBox()
+        let workspace = NotificationCenter()
+        var asleep = false
+        let monitor = HardwareChangeMonitor(notificationCenter: NotificationCenter(), watchCameras: false,
+                                            displaySnapshot: { displays.set }, isAsleep: { asleep },
+                                            workspaceCenter: workspace)
+        var calls: [Set<HardwareChange>] = []
+        let token = monitor.observe { calls.append($0) }
+        asleep = true
+        displays.set = []                                 // the external display went offline
+        monitor.note(.displays)
+        monitor.flush()
+        #expect(calls.isEmpty)
+        displays.set = [DisplaySignature(id: 1, width: 100, height: 100)]   // and came back
+        asleep = false
+        workspace.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        monitor.flush()
+        #expect(calls.isEmpty)                            // same displays as before sleep: nothing changed
+        displays.set.insert(DisplaySignature(id: 2, width: 100, height: 100))
+        asleep = true
+        monitor.note(.displays)
+        monitor.flush()
+        #expect(calls.isEmpty)
+        asleep = false
+        workspace.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        monitor.flush()
+        #expect(calls == [[.displays]])
+        token.cancel()
+    }
+
     @Test func listensOnlyWhileObservedAndCoalescesBursts() async {
         let center = NotificationCenter()
         let displays = DisplayBox()

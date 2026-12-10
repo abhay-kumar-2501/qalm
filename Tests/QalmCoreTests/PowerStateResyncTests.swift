@@ -5,27 +5,43 @@ import Testing
 
 @MainActor final class FakeScreenReader: SystemScreenReading {
     var snapshot = SystemScreenSnapshot()
-    func read() -> SystemScreenSnapshot { snapshot }
+    private(set) var reads = 0
+    func read() -> SystemScreenSnapshot { reads += 1; return snapshot }
 }
 
-@MainActor final class ResyncClock {
-    var now = ContinuousClock.now
-    func advance(_ d: Duration) { now = now.advanced(by: d) }
+/// Holds the one armed re-check so tests fire it by hand instead of waiting.
+@MainActor final class ResyncScheduler {
+    private(set) var armed: [(delay: Duration, block: @MainActor () -> Void)?] = []
+    private(set) var cancelled = 0
+    var armedCount: Int { armed.compactMap { $0 }.count }
+    var recheck: PowerState.Recheck {
+        { [self] delay, block in
+            let index = armed.count
+            armed.append((delay, block))
+            return { [self] in if armed[index] != nil { armed[index] = nil; cancelled += 1 } }
+        }
+    }
+    /// Fires the oldest armed re-check, if any.
+    func fire() {
+        guard let index = armed.firstIndex(where: { $0 != nil }), let item = armed[index] else { return }
+        armed[index] = nil
+        item.block()
+    }
 }
 
 @MainActor private final class ResyncCounter { var value = 0 }
 
 @MainActor private struct Rig {
-    let reader = FakeScreenReader()
+    let reader: FakeScreenReader
     let app = NotificationCenter()
     let workspace = NotificationCenter()
     let distributed = NotificationCenter()
-    let clock = ResyncClock()
+    let scheduler = ResyncScheduler()
     let state: PowerState
 
-    init() {
-        let reader = self.reader, clock = self.clock
-        state = PowerState(reader: reader, now: { clock.now }, appCenter: app,
+    init(reader: FakeScreenReader = FakeScreenReader()) {
+        self.reader = reader
+        state = PowerState(reader: reader, recheck: scheduler.recheck, appCenter: app,
                            workspaceCenter: workspace, distributedCenter: distributed)
     }
 
@@ -39,9 +55,11 @@ import Testing
     @Test func startsFromTheRealState() {
         let reader = FakeScreenReader()
         reader.snapshot.screenLocked = true
-        let state = PowerState(reader: reader, appCenter: NotificationCenter(), workspaceCenter: NotificationCenter(),
-                               distributedCenter: NotificationCenter())
+        let scheduler = ResyncScheduler()
+        let state = PowerState(reader: reader, recheck: scheduler.recheck, appCenter: NotificationCenter(),
+                               workspaceCenter: NotificationCenter(), distributedCenter: NotificationCenter())
         #expect(state.isScreenAsleepOrLocked)
+        #expect(scheduler.armedCount == 1)
     }
 
     @Test func aMissedUnlockIsCorrectedOnTheNextActivation() {
@@ -81,27 +99,116 @@ import Testing
         #expect(!rig.state.isScreenAsleepOrLocked)
     }
 
-    @Test func askingWhileLockedRechecksAtMostOnceEveryFewSeconds() {
+    @Test func readingTheStateNeverNotifiesNorTouchesTheSystem() {
         let rig = Rig()
         let count = ResyncCounter()
         let token = rig.state.observe { count.value += 1 }
         rig.lock()
-        rig.reader.snapshot.screenLocked = false       // the unlock notification was missed
-        #expect(rig.state.isScreenAsleepOrLocked)      // too soon to re-read
-        rig.clock.advance(.seconds(1))
-        #expect(rig.state.isScreenAsleepOrLocked)
-        rig.clock.advance(.seconds(3))
-        #expect(!rig.state.isScreenAsleepOrLocked)     // the re-read corrects it
-        #expect(count.value == 2)
+        let reads = rig.reader.reads, calls = count.value
+        rig.reader.snapshot.screenLocked = false       // changed behind our back
+        for _ in 0..<5 { #expect(rig.state.isScreenAsleepOrLocked) }
+        #expect(rig.reader.reads == reads)
+        #expect(count.value == calls)
         token.cancel()
     }
 
-    @Test func aMissedScreenSaverStopIsCorrected() {
+    @Test func theRecheckRecoversAMissedUnlockWithNoAppSwitch() {
+        let rig = Rig()
+        let count = ResyncCounter()
+        let token = rig.state.observe { count.value += 1 }
+        rig.lock()
+        #expect(rig.scheduler.armedCount == 1)         // exactly one, however many hints came
+        rig.reader.snapshot.screenLocked = false       // the unlock notification was missed
+        rig.scheduler.fire()
+        #expect(!rig.state.isScreenAsleepOrLocked)
+        #expect(count.value == 2)
+        #expect(rig.scheduler.armedCount == 0)         // nothing armed once clear
+        token.cancel()
+    }
+
+    @Test func theRecheckKeepsWatchingWhileStillLockedAndStopsOnUnlock() {
+        let rig = Rig()
+        rig.lock()
+        rig.scheduler.fire()                           // still locked: re-arms
+        #expect(rig.state.isScreenAsleepOrLocked)
+        #expect(rig.scheduler.armedCount == 1)
+        rig.reader.snapshot.screenLocked = false
+        rig.distributed.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+        #expect(rig.scheduler.armedCount == 0)         // cancelled with the last flag
+        #expect(rig.scheduler.cancelled == 1)
+    }
+
+    @Test func anAppSwitchReadsNothingWhileTheFlagsAreClear() {
+        let rig = Rig()
+        let reads = rig.reader.reads
+        rig.app.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        rig.workspace.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        #expect(rig.reader.reads == reads)
+    }
+
+    @Test func systemSleepSurvivesAReconcileUntilTheRealWake() {
+        let rig = Rig()
+        rig.workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+        rig.workspace.post(name: NSWorkspace.screensDidWakeNotification, object: nil)   // reconciles
+        #expect(rig.state.isScreenAsleepOrLocked)
+        rig.scheduler.fire()
+        #expect(rig.state.isScreenAsleepOrLocked)
+        rig.workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
+        #expect(!rig.state.isScreenAsleepOrLocked)
+    }
+
+    @Test func lowPowerModeNeverDisturbsALockedScreen() {
+        let rig = Rig()
+        rig.lock()
+        let reads = rig.reader.reads
+        rig.app.post(name: Notification.Name.NSProcessInfoPowerStateDidChange, object: nil)
+        #expect(rig.state.isScreenAsleepOrLocked)
+        #expect(rig.reader.reads == reads)
+    }
+
+    @Test func theLoginWindowAndFastUserSwitchCountAsAway() {
+        let reader = FakeScreenReader()
+        reader.snapshot.onConsole = false              // another user, or the login window, owns the console
+        let rig = Rig(reader: reader)
+        #expect(rig.state.isScreenAsleepOrLocked)
+        reader.snapshot.onConsole = true
+        rig.workspace.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        #expect(!rig.state.isScreenAsleepOrLocked)
+    }
+
+    @Test func aLidClosedOnAnExternalDisplayDoesNotStayAsleep() {
+        let rig = Rig()
+        // Clamshell: the built-in panel sleeps, but the main display (the external one) is awake.
+        rig.workspace.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+        #expect(rig.state.isScreenAsleepOrLocked)      // the hint, until the system is asked
+        rig.scheduler.fire()
+        #expect(!rig.state.isScreenAsleepOrLocked)
+    }
+
+    @Test func theLiveReaderIsReadOnlyAndFast() {
+        let reader = LiveSystemScreenReader()
+        let took = ContinuousClock().measure { _ = reader.read() }
+        #expect(took < .milliseconds(100))
+    }
+
+    @Test func aMissedScreenSaverStopIsCorrectedByTheRecheck() {
         let rig = Rig()
         rig.state.screenSaverChanged(active: true)
         #expect(rig.state.isScreenAsleepOrLocked)
-        rig.clock.advance(.seconds(4))
+        rig.scheduler.fire()                           // the system says no saver is running
         #expect(!rig.state.isScreenAsleepOrLocked)
+    }
+
+    @Test func theScreenSaverStopNotifiesOnceNotTwice() {
+        let rig = Rig()
+        let count = ResyncCounter()
+        let token = rig.state.observe { count.value += 1 }
+        rig.state.screenSaverChanged(active: true)
+        #expect(count.value == 1)
+        rig.state.screenSaverChanged(active: false)
+        #expect(count.value == 2)
+        #expect(!rig.state.isScreenAsleepOrLocked)
+        token.cancel()
     }
 
     // MARK: Main-thread stall watchdog
@@ -139,7 +246,7 @@ import Testing
             rig.reader.snapshot.displaysAsleep = true
             ws.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
         }
-        rig.clock.advance(.seconds(10))
+        rig.scheduler.fire()                          // still closed: the re-check keeps it asleep
         #expect(rig.state.isScreenAsleepOrLocked)
         run {
             rig.reader.snapshot.displaysAsleep = false
@@ -178,15 +285,4 @@ import Testing
         #expect(worst < .milliseconds(100))
     }
 
-    @Test func theScreenSaverStopNotifiesOnceNotTwice() {
-        let rig = Rig()
-        let count = ResyncCounter()
-        let token = rig.state.observe { count.value += 1 }
-        rig.state.screenSaverChanged(active: true)
-        #expect(count.value == 1)
-        rig.state.screenSaverChanged(active: false)
-        #expect(count.value == 2)
-        #expect(!rig.state.isScreenAsleepOrLocked)
-        token.cancel()
-    }
 }
