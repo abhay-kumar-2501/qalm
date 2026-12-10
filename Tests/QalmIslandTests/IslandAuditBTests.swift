@@ -110,7 +110,9 @@ private func barrier(_ background: IslandBackground) async {
         IslandAppIdentity(key: bundleID ?? path ?? "k", bundleID: bundleID, bundlePath: path, name: "Meetly")
     }
 
-    @Test func aPathBasedAppNeverResolvesOnMainAndShowsThePlaceholderUntilItArrives() async {
+    // No suspension point in this test: the icon cache and its runner are process-wide, so another
+    // suite must never run between the stubs going in and coming out.
+    @Test func aPathBasedAppNeverResolvesOnMainAndShowsThePlaceholderUntilItArrives() {
         let original = IslandAppIcon.resolver, originalRunner = IslandAppIcon.runner
         defer {
             IslandAppIcon.resolver = original
@@ -127,13 +129,11 @@ private func barrier(_ background: IslandBackground) async {
             return .init(image: NSImage(size: NSSize(width: 4, height: 4)))
         }
         var queued: [() -> Void] = []
-        let background = IslandBackground.serial("test.icon-lookup")
         IslandAppIcon.runner = { work, done in
-            queued.append {                                                   // the real shape: off main, then back
-                background.perform {
-                    let result = work()
-                    Task { @MainActor in done(result) }
-                }
+            queued.append {
+                nonisolated(unsafe) var result: IslandAppIcon.Resolved?
+                DispatchQueue.global().sync { result = work() }              // off the main thread, then back
+                done(result!)
             }
         }
         IslandAppPresence.set(identity(path: path), for: "test.path.icon")
@@ -142,16 +142,9 @@ private func barrier(_ background: IslandBackground) async {
         #expect(IslandAppPresence.icon(forActivityID: "test.path.icon") == nil)
         #expect(log.names.isEmpty && queued.count == 1)                       // one lookup, not one per redraw
         queued.removeFirst()()
-        await barrier(background)
-        await Task.yield()
-        var spins = 0
-        while IslandAppPresence.iconState(forActivityID: "test.path.icon")?.isLoading == true, spins < 1_000_000 {
-            spins += 1
-            await Task.yield()
-        }
         #expect(IslandAppPresence.icon(forActivityID: "test.path.icon") != nil)   // published on arrival
         #expect(keys.withLock { $0 } == [path])                               // cache key = path
-        #expect(!log.anyOnMain)
+        #expect(log.names == ["resolve"] && !log.anyOnMain)
         #expect(queued.isEmpty)                                               // reading again does not look up again
     }
 
