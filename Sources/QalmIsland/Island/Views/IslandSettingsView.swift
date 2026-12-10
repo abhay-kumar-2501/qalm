@@ -163,6 +163,27 @@ struct IslandMenuBarSettingsView: View {
                                                          activityKinds: activityKinds))
     }
 
+    /// Which optional sections the pane shows (a seam for tests, and the one place the rules live).
+    struct Sections: Equatable {
+        /// The "Show the readout in the Island" switch (needs the Island on and a menu bar readout).
+        var readoutSwitch: Bool
+        /// The menu bar readout section.
+        var readoutSection: Bool
+        /// The optional pill under the system pop-up.
+        var levelsPill: Bool
+        /// The Accessibility "let the Island see app menus" row (every configuration keeps it).
+        var menus: Bool
+    }
+
+    static func sections(islandVisible: Bool, readout: Bool, levelsPill: Bool) -> Sections {
+        Sections(readoutSwitch: islandVisible && readout, readoutSection: readout, levelsPill: levelsPill,
+                 menus: islandVisible)
+    }
+
+    var sections: Sections {
+        Self.sections(islandVisible: model.visible, readout: readoutSection != nil, levelsPill: showsLevelsPill)
+    }
+
     var body: some View {
         Form {
             Section {
@@ -189,7 +210,7 @@ struct IslandMenuBarSettingsView: View {
                 Text("While nothing is happening the Island is exactly the notch. It never takes a click meant for the menu bar and never takes focus from your app. Hover opens the details along the top edge only when the menu bar shows and has room (not while a menu is open, or with an auto-hidden or full-screen menu bar); a click always works.")
             }
 
-            if model.visible, readoutSection != nil {
+            if sections.readoutSwitch {
                 Section {
                     Toggle("Show the readout in the Island",
                            isOn: binding(model.readoutInIsland, model.setReadoutInIsland))
@@ -198,7 +219,7 @@ struct IslandMenuBarSettingsView: View {
                 }
             }
 
-            if showsLevelsPill {
+            if sections.levelsPill {
                 LevelsCompanionSettingsSection(settings: context.settings)
             }
 
@@ -215,6 +236,7 @@ struct IslandMenuBarSettingsView: View {
                     ForEach(model.activityKinds, id: \.self, content: kindToggle)
                 }
 
+                if sections.menus {
                 Section {
                     // On asks again (macOS's own flow); off opens System Settings, where it is revoked.
                     Toggle("Let the Island see app menus", isOn: Binding(
@@ -224,6 +246,7 @@ struct IslandMenuBarSettingsView: View {
                     Text("Menus")
                 } footer: {
                     Text(IslandAccessibility.why)
+                }
                 }
 
                 Section {
@@ -272,7 +295,7 @@ struct IslandMenuBarSettingsView: View {
                 }
             }
 
-            if let readoutSection {
+            if sections.readoutSection, let readoutSection {
                 Section {
                     readoutSection
                 } header: {

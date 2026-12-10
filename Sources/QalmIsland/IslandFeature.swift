@@ -164,16 +164,18 @@ import SwiftUI
 
     public var commandProviders: [any CommandProvider] { [] }
 
-    public func makeSettingsView() -> AnyView? {
+    public func makeSettingsView() -> AnyView? { AnyView(settingsView()) }
+
+    func settingsView() -> IslandMenuBarSettingsView {
         var readoutSection: AnyView?
         if configuration.menuBarReadout {
             readoutSection = readout?.makeSettingsSection()
                 ?? MenuBarReadoutController(context: context, scheduler: deps.island.scheduler, host: deps.readoutHost()).makeSettingsSection()
         }
-        return AnyView(IslandMenuBarSettingsView(context: context, readoutSection: readoutSection,
-                                                 showsLevelsPill: configuration.levelsPill,
-                                                 activityKinds: configuration.activityKinds,
-                                                 notifier: deps.island.notifier))
+        return IslandMenuBarSettingsView(context: context, readoutSection: readoutSection,
+                                         showsLevelsPill: configuration.levelsPill,
+                                         activityKinds: configuration.activityKinds,
+                                         notifier: deps.island.notifier)
     }
 
     public func menuItems() -> [NSMenuItem] { readout?.fallbackMenuItems ?? [] }

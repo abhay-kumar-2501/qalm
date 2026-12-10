@@ -830,17 +830,45 @@ private func mirrored(_ path: CGPath, rule: CGPathFillRule = .winding, _ rng: in
         #expect(!driver.isAnimating && scheduler.pending == 0 && driver.layers.fill.animationKeys() == nil)
     }
 
-    /// A spring morph arriving during a dissolve replaces it (and any waiting target) at once.
+    /// A spring morph arriving during a dissolve replaces it and the waiting target: the queued shape
+    /// never runs, and nothing else follows.
     @Test func aSpringMorphDuringADissolveDropsTheWaitingTarget() {
         let geometry = pill
         let open = geometry.morphState(for: .below(ear: 0))
+        let mid = geometry.morphState(for: .below(ear: 10))
         let driver = driver(geometry, at: open)
         driver.morph(to: .pillSeed, reduceMotion: true, opacity: 0)
-        driver.morph(to: open, reduceMotion: true, opacity: 1)
-        driver.morph(to: open, reduceMotion: false, opacity: 1)
+        var started: [String] = []
+        driver.morph(to: mid, reduceMotion: true, opacity: 1, onStart: { started.append("mid") })
+        #expect(started.isEmpty)
+        driver.morph(to: open, reduceMotion: false, opacity: 1, onStart: { started.append("open") })
+        #expect(started == ["open"])
         scheduler.advance(by: 2)
+        #expect(started == ["open"])                               // the waiting mid never ran
+        #expect(driver.timeline.target == open && driver.layers.fill.path == IslandOutline.path(open, concave: false))
         #expect(!driver.isAnimating && scheduler.pending == 0)
-        #expect(driver.timeline.target == open)
+    }
+
+    /// While a target waits behind a dissolve, what is shown with the shape (the content and the hover
+    /// area) is held; it follows together with the dissolve that starts, and only the latest runs.
+    @Test func contentAndHoverWaitForTheQueuedDissolve() {
+        let geometry = pill
+        let open = geometry.morphState(for: .below(ear: 0))
+        let mid = geometry.morphState(for: .below(ear: 10))
+        let driver = driver(geometry, at: open)
+        var started: [String] = []
+        driver.morph(to: .pillSeed, reduceMotion: true, opacity: 0, onStart: { started.append("seed") })
+        #expect(started == ["seed"])                               // nothing waits: it starts at once
+        scheduler.advance(by: 0.05)
+        driver.morph(to: mid, reduceMotion: true, opacity: 1, onStart: { started.append("mid") })
+        driver.morph(to: open, reduceMotion: true, opacity: 1, onStart: { started.append("open") })
+        #expect(started == ["seed"])                               // content still matches the current shape
+        #expect(driver.layers.fill.path == IslandOutline.path(.pillSeed, concave: false))
+        scheduler.advance(by: IslandMotion.crossFade - 0.05)       // the first settles; the latest starts
+        #expect(started == ["seed", "open"])
+        #expect(driver.layers.fill.path == IslandOutline.path(open, concave: false))
+        scheduler.advance(by: IslandMotion.crossFade)
+        #expect(started == ["seed", "open"] && scheduler.pending == 0)
     }
 
     /// A dissolve that interrupts a spring morph starts from the shape on screen (the model takes the

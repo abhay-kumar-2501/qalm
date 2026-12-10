@@ -89,15 +89,7 @@ import QalmCore
     /// file in `directory` (pass `context.settingsDirectory`), next to `settings.json`.
     public convenience init(power: any PowerStateProviding, settings: any SettingsStoring, log: Log,
                             directory: URL) {
-        let queue = DispatchQueue(label: "dev.qalm.sensors", qos: .utility)
-        let slowQueue = DispatchQueue(label: "dev.qalm.sensors.slow", qos: .utility)
-        self.init(power: power, settings: settings, log: log,
-                  factories: ProbeRegistry.all,
-                  executor: SerialQueueExecutor(queue: queue),
-                  slowLane: SerialQueueExecutor(queue: slowQueue),
-                  timers: DispatchTimerScheduler(queue: queue),
-                  quarantine: { Quarantine(directory: directory) },
-                  force: nil, hardware: HardwareChangeMonitor())
+        self.init(power: power, settings: settings, log: log, directory: directory, profile: .full)
     }
 
     /// The shell's initializer with a profile. `.island` loads only the probes the Island reads, never

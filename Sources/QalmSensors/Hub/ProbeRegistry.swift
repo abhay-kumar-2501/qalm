@@ -17,13 +17,11 @@ public enum SensorProfile: Sendable, Equatable {
     case island
 }
 
-/// The metrics the Island reads from the hub: volume, output and microphone state, the apps using
-/// audio, and brightness changes. Adding a metric here adds its probe to the island profile.
-public let islandMetrics: [MetricID] = [
-    "audio.output.volume", "audio.output.volumeDB", "audio.output.muted", "audio.output.device",
-    "audio.output.transport", "audio.input.muted", "audio.input.inUse", "audio.clients",
-    "display.brightnessEvents",
-]
+/// The metrics the Island reads from the hub: volume, output, sample rate and bit depth, microphone
+/// and camera use, the apps using audio, and brightness changes (`IslandSensorNeeds`, shared with a
+/// QalmIsland test that checks the Island's sources against it). Adding a metric here adds its probe
+/// to the island profile.
+public let islandMetrics: [MetricID] = IslandSensorNeeds.metrics
 
 extension ProbeRegistry {
     /// The probes of `factories` that `profile` loads, in their order.

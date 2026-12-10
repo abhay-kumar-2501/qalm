@@ -172,7 +172,8 @@ import QuartzCore
     /// A Reduce Motion dissolve is running. It is never interrupted by another dissolve (that would
     /// pop): the latest target waits in `pending` and fades in when this one has settled.
     private var dissolving = false
-    private var pending: (target: IslandMorphState, opacity: Float, settled: (@MainActor () -> Void)?)?
+    private var pending: (target: IslandMorphState, opacity: Float, settled: (@MainActor () -> Void)?,
+                          onStart: (@MainActor () -> Void)?)?
 
     /// `now`: the Core Animation clock (`CACurrentMediaTime`) in the app; a fake one in tests.
     init(scheduler: any OneShotScheduling, now: @escaping @MainActor () -> Double = { CACurrentMediaTime() }) {
@@ -202,10 +203,14 @@ import QuartzCore
 
     /// Morphs to `target` from the shape as it is now. `opacity` fades the fill with it (the pill).
     /// `settled` runs once it has settled and the panel has shrunk; a new morph replaces it.
+    /// `onStart` runs when the shape starts moving to `target`: at once, or, when a running dissolve
+    /// makes this one wait, together with the dissolve that follows it (so what the caller shows
+    /// with the shape, the content and the hover area, never runs ahead of it). Only the latest
+    /// waiting call's `onStart` runs.
     func morph(to target: IslandMorphState, reduceMotion: Bool, opacity: Float = 1,
-               settled: (@MainActor () -> Void)? = nil) {
+               settled: (@MainActor () -> Void)? = nil, onStart: (@MainActor () -> Void)? = nil) {
         if reduceMotion, dissolving {
-            pending = (target, opacity, settled)   // only the latest is kept
+            pending = (target, opacity, settled, onStart)   // only the latest is kept
             self.settled = nil
             return
         }
@@ -242,6 +247,7 @@ import QuartzCore
         } else {
             settle()
         }
+        onStart?()
     }
 
     /// The morph is done: drop its animations, shrink the panel to the shape, idle.
@@ -257,7 +263,8 @@ import QuartzCore
         self.settled = nil
         if let next = pending {
             pending = nil
-            morph(to: next.target, reduceMotion: true, opacity: next.opacity, settled: next.settled)
+            morph(to: next.target, reduceMotion: true, opacity: next.opacity, settled: next.settled,
+                  onStart: next.onStart)
             return
         }
         settled?()

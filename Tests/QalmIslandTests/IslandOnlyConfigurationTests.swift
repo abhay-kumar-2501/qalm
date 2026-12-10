@@ -88,15 +88,37 @@ import Testing
         #expect(full.activityKinds.contains(.power) && full.activityKinds.contains(.clipboard))
     }
 
-    @Test func theSettingsViewRendersInBothConfigurations() {
-        for configuration in [IslandFeature.Configuration.full, .islandOnly] {
-            let feature = feature(configuration, built: Built())
-            let view = feature.makeSettingsView()
-            #expect(view != nil)
-            let host = NSHostingView(rootView: view ?? AnyView(EmptyView()))
+    @Test func theSettingsViewShowsTheRightSectionsInBothConfigurations() {
+        let expected: [(IslandFeature.Configuration, IslandMenuBarSettingsView.Sections)] = [
+            (.full, .init(readoutSwitch: true, readoutSection: true, levelsPill: true, menus: true)),
+            (.islandOnly, .init(readoutSwitch: false, readoutSection: false, levelsPill: false, menus: true)),
+        ]
+        for (configuration, sections) in expected {
+            let view = feature(configuration, built: Built()).settingsView()
+            #expect(IslandMenuBarSettingsView.sections(islandVisible: true, readout: view.readoutSection != nil,
+                                                       levelsPill: view.showsLevelsPill) == sections)
+            // Island off: only the Island switch itself is left.
+            #expect(IslandMenuBarSettingsView.sections(islandVisible: false, readout: view.readoutSection != nil,
+                                                       levelsPill: view.showsLevelsPill).readoutSwitch == false)
+            let host = NSHostingView(rootView: view)
             host.frame = CGRect(x: 0, y: 0, width: 560, height: 700)
             host.layoutSubtreeIfNeeded()
             #expect(host.fittingSize.height > 0)
         }
+    }
+
+    /// Everything the audio, brightness, privacy and media sources subscribe to is in the Island-only
+    /// sensor profile's list (`IslandSensorNeeds`, which QalmSensors turns into `islandMetrics`): taken
+    /// from the sources' own subscriptions, so a new metric a source reads fails here.
+    @Test func everyMetricTheIslandSourcesReadIsInTheSensorProfile() {
+        let env = IslandSystemSources.Environment(hub: h.hub, activities: h.activities, verbs: VerbRegistry(),
+                                                  appName: { $0 }, scheduler: h.scheduler)
+        let sources = IslandSystemSources(environment: env)
+        sources.update(enabled: [.audio, .brightness, .privacy, .nowPlaying], needsFocusState: false)
+        let subscribed = Set(h.hub.activeSubscriptions.flatMap(\.ids))
+        #expect(subscribed.contains("camera.inUse") && subscribed.contains("audio.output.sampleRate"))
+        #expect(subscribed.isSubset(of: Set(IslandSensorNeeds.metrics)),
+                "\(subscribed.subtracting(IslandSensorNeeds.metrics))")
+        sources.stop()
     }
 }

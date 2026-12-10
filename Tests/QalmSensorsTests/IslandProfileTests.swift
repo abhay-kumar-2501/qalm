@@ -6,7 +6,7 @@ import Testing
 /// A probe that declares island metrics, standing in for the audio and brightness probes.
 final class IslandStandInProbe: ScriptedProbe, @unchecked Sendable {
     override class var id: String { "test.islandStandIn" }
-    override class var metricIDs: [MetricID] { ["audio.output.volume", "display.brightnessEvents"] }
+    override class var metricIDs: [MetricID] { ["audio.output.volume", "display.brightnessEvents", "cpu.load.total"] }
 }
 
 private func standIn(_ ids: [MetricID]) -> ProbeFactory {
@@ -27,12 +27,13 @@ private func standIn(_ ids: [MetricID]) -> ProbeFactory {
     }
 
     @Test func theRegistryFilterKeepsOnlyTheAudioAndBrightnessProbes() {
-        #expect(ProbeRegistry.factories(for: .island).map(\.id) == [DisplayBrightnessWatchProbe.id, AudioProbe.id])
+        let ids = ProbeRegistry.factories(for: .island).map { $0.id }
+        #expect(Set(ids) == [DisplayBrightnessWatchProbe.id, AudioProbe.id, CameraProbe.id])
         #expect(ProbeRegistry.factories(for: .full).map(\.id) == ProbeRegistry.all.map(\.id))
         // Every island metric belongs to one of the two probes.
         let covered = Set(ProbeRegistry.factories(for: .island).flatMap(\.metricIDs))
         #expect(covered.isSuperset(of: islandMetrics))
-        #expect(ProbeRegistry.factories(for: .island).count == 2)
+        #expect(ids.count == 3)
     }
 
     @Test func aHubWithTheProfileDiscoversOnlyThoseProbes() {
@@ -46,8 +47,12 @@ private func standIn(_ ids: [MetricID]) -> ProbeFactory {
 
     @Test func noTimerAtIdleAndHistoryStaysOffEvenWithKeepHistoryOn() {
         let f = HubFixture(backgroundHistory: true)
-        let hub = islandHub(f, [standIn(["audio.output.volume", "display.brightnessEvents"])])
-        #expect(hub.catalog.count == 2)
+        // The stand-in also has a background-history metric (cpu.load.total), so the gate is exercised:
+        // the same factory on a full hub runs the ambient timer.
+        let factory = standIn(["audio.output.volume", "display.brightnessEvents", "cpu.load.total"])
+        #expect(HubFixture(backgroundHistory: true).hub([factory]).load.timedTiers == [.ambient])
+        let hub = islandHub(f, [factory])
+        #expect(hub.catalog.count == 3)
         #expect(hub.load.timers == 0 && hub.load.timedTiers.isEmpty && f.timers.live.isEmpty)
         // Changing the switch while running changes nothing either.
         f.settings.set(SettingKey<Bool>.telemetryKeepHistory, false)
