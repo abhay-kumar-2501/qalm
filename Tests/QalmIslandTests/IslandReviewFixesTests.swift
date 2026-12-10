@@ -192,16 +192,19 @@ import Testing
         h.system.frontmostPID = 88
         h.system.send(.appActivated)
         #expect(surface.display.mode == .closed, "dropped on quit")
+        h.system.holdMenuReads = false
         h.system.releaseMenuReads()
-        h.system.menuEdge = nil                      // a failed read drops 77's entry too
+        h.system.menuEdge = nil                      // a failed read drops that app's entry
         h.system.frontmostPID = 77
-        h.system.send(.appActivated)
-        h.system.frontmostPID = 88
-        h.system.holdMenuReads = true
-        h.system.send(.appActivated)
-        h.system.frontmostPID = 77
-        h.system.send(.appActivated)
+        h.system.send(.appActivated)                 // provisional from the cache, then the read fails
         #expect(surface.display.mode == .closed, "failed read: nothing cached")
+        h.system.menuEdge = IslandMenuCoverTests.menus(count: 4)
+        h.system.holdMenuReads = true
+        h.system.frontmostPID = 88
+        h.system.send(.appActivated)
+        h.system.frontmostPID = 77
+        h.system.send(.appActivated)
+        #expect(surface.display.mode == .closed, "nothing cached for it any more")
         controller.stop()
     }
 
