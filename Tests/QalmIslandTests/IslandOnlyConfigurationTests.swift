@@ -63,7 +63,7 @@ import Testing
         h.settings.set(.levelsPlacement, .nextToHUD)
         h.settings.set(.levelsPlacementMigrated, true)
         h.system.addStatusItem(x: 1001)
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)
         let only = feature(.islandOnly, built: Built())
         h.hub.publish("audio.output.volume", .number(40))
         h.hub.publish("display.brightnessEvents", .vector([200, 50, 0]))
