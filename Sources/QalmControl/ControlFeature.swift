@@ -57,7 +57,13 @@ enum ControlPart: String, CaseIterable, Sendable {
     var statusSleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
     static func live(_ context: AppContext) -> ControlDependencies {
-        ControlDependencies(
+        let settings = context.settings
+        // Built at every launch, so a record an older build left in UserDefaults moves to
+        // settings.json once and the old key is removed. A test process never reads real defaults.
+        let gainStore = SettingsMicGainStore(settings: settings,
+                                             flush: { (settings as? SettingsStore)?.flush() },
+                                             legacyDefaults: RealDirectoryTrap.isTestProcess ? nil : UserDefaults.standard)
+        return ControlDependencies(
             assertions: IOPMPowerAssertion(),
             battery: LiveBatteryMonitor(power: context.power),
             audio: CoreAudioSystem(),
@@ -69,7 +75,7 @@ enum ControlPart: String, CaseIterable, Sendable {
             now: { Date() },
             notificationCenter: .default,
             workspaceCenter: NSWorkspace.shared.notificationCenter,
-            micGainStore: DefaultsMicGainStore())
+            micGainStore: gainStore)
     }
 }
 
@@ -104,6 +110,12 @@ enum ControlPart: String, CaseIterable, Sendable {
         system = SystemActions(permissions: context.permissions, confirm: context.confirm,
                                keystrokes: context.keystrokes, scripts: deps.scripts,
                                processes: deps.processes, notifier: deps.notifier,
+                               // Information only ("The Trash is empty"): a quiet notice, never a
+                               // modal that takes focus from the user's app.
+                               inform: { title, message in
+                                   context.notices.show(Notice(id: SystemActions.infoNoticeID, title: title,
+                                                               message: message, symbol: "info.circle"))
+                               },
                                settleDelay: deps.systemSettleDelay)
         let settings = context.settings
         keepAwake = KeepAwakeController(assertions: deps.assertions, battery: deps.battery,
@@ -114,7 +126,7 @@ enum ControlPart: String, CaseIterable, Sendable {
         dimming = DimmingController(gamma: deps.gamma, activities: context.activities,
                                     center: deps.notificationCenter, workspaceCenter: deps.workspaceCenter)
         keepAwake.onChange = { [weak self] in self?.keepAwakeChanged() }
-        audio.onChange = { [weak self] in self?.refreshModel() }
+        audio.onChange = { [weak self] in self?.audioChanged() }
         dimming.onChange = { [weak self] in self?.refreshModel() }
         // The panel follows the same `onChange` callbacks (forwarded from `refreshModel`): no
         // observer of its own.
@@ -136,6 +148,13 @@ enum ControlPart: String, CaseIterable, Sendable {
         })
         tokens.append(context.settings.observe(.controlKeepAwakeDisplay) { [weak self] display in
             self?.applyKeepAwakeDisplay(display)
+        })
+        // Switching Sensors swaps `context.sensors`. Control is not restarted for it (that would
+        // drop keep-awake, dimming and the mic mute mid-call); only its hub subscriptions move.
+        // The shell's own observer, added at launch before any feature starts, swaps the hub
+        // first, so this one sees the new hub.
+        tokens.append(context.settings.observe(.featureEnabled(.sensors)) { [weak self] _ in
+            self?.sensorHubChanged()
         })
         recoverMicGain()
         wakeToken = deps.workspaceCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil,
@@ -185,12 +204,15 @@ enum ControlPart: String, CaseIterable, Sendable {
         }
         if isEnabled(.keepAwake) {
             let item = ClosureMenuItem(title: keepAwakeMenuTitle) { [weak self] in self?.toggleKeepAwake() }
+            item.image = NSImage(systemSymbolName: "cup.and.saucer", accessibilityDescription: nil)
             MenuShortcut.decorate(item, hotkey: "control.keepAwake", registry: context.hotkeys)
             item.state = keepAwake.isOn ? .on : .off
             items.append(item)
         }
         if isEnabled(.dim), DimmingFeature.isVerified, dimming.isDimmed {
-            items.append(ClosureMenuItem(title: "Dim Off") { [weak self] in self?.dimming.off() })
+            let item = ClosureMenuItem(title: "Turn Off Dimming") { [weak self] in self?.dimming.off() }
+            item.image = NSImage(systemSymbolName: "sun.max", accessibilityDescription: nil)
+            items.append(item)
         }
         return items
     }
@@ -335,11 +357,41 @@ enum ControlPart: String, CaseIterable, Sendable {
         if result != .alreadyPast { reportKeepAwake(result) }
     }
 
-    /// Puts back a mic level left at 0 by a crash. When the mic is not attached yet, waits for an
-    /// input device to appear (an event, no polling) and drops the subscription once done.
+    /// The sensor hub was swapped: re-subscribe what reads it (mic recovery, an open panel) on
+    /// the new one. Keep-awake, dimming and the mic mute stay exactly as they are.
+    private func sensorHubChanged() {
+        guard isRunning else { return }
+        micRecoveryToken?.cancel()
+        micRecoveryToken = nil
+        recoverMicGain()
+        if let panelModel, panelModel.isOpen {
+            // Re-subscribe the open panel on the new hub, keeping the user's place in it.
+            let focus = panelModel.focus
+            panelModel.close()
+            panelModel.open()
+            panelModel.focus = focus
+        }
+    }
+
+    /// Puts back a mic qalm left muted (a crash, a quit or a switch while it was unplugged), then
+    /// waits for any that is not attached yet.
     private func recoverMicGain() {
         audio.recoverMicGain()
-        guard audio.hasPendingGainRecovery, micRecoveryToken == nil, isEnabled(.audio) else { return }
+        watchForMicRecovery()
+    }
+
+    /// Any audio change can leave a mic waiting to be put back (muting another mic while the first
+    /// is unplugged), so the wait starts from here too, not only at start or on a hub swap.
+    private func audioChanged() {
+        refreshModel()
+        watchForMicRecovery()
+    }
+
+    /// While a saved record waits for its mic, waits for an input device to appear (an event, no
+    /// polling) and drops the subscription once nothing waits. Never calls back into `audio`
+    /// itself, so an `onChange` from recovery cannot loop.
+    private func watchForMicRecovery() {
+        guard isRunning, micRecoveryToken == nil, isEnabled(.audio), audio.hasPendingGainRecovery else { return }
         micRecoveryToken = context.sensors.subscribe(["audio.input.device"], demand: .live) { [weak self] _ in
             guard let self else { return }
             self.audio.recoverMicGain()
@@ -422,12 +474,12 @@ enum ControlPart: String, CaseIterable, Sendable {
                                             isRequired: false)],
                  effect: .benign, affects: affects,
                  describe: { [weak self] params in
-                     guard let span = Self.awakeSpan(params) else { return Self.notATime(params) }
+                     guard let span = Self.awakeSpan(params) else { return Self.awakeProblem(params) }
                      let display = params["display"]?.flag ?? self?.context.settings.get(.controlKeepAwakeDisplay) ?? true
                      return span.title(display: display)
                  },
                  run: { feature, params in
-                     guard let span = Self.awakeSpan(params) else { return .failed(Self.notATime(params)) }
+                     guard let span = Self.awakeSpan(params) else { return .failed(Self.awakeProblem(params)) }
                      let display = params["display"]?.flag ?? feature.context.settings.get(.controlKeepAwakeDisplay)
                      return Self.outcome(feature.keepAwake.start(display: display, until: span.endDate(from: feature.deps.now())),
                                          span: span, display: display)
@@ -449,14 +501,32 @@ enum ControlPart: String, CaseIterable, Sendable {
     }
 
     /// The span a `control.keepAwake` call asks for: `until` (a time of day) wins over
-    /// `duration`; neither holds until turned off. nil when `until` is not a time.
+    /// `duration`; neither holds until turned off. nil when `until` is not a time or the duration
+    /// is out of range (`awakeProblem` says which).
     private static func awakeSpan(_ params: [String: VerbValue]) -> AwakeSpan? {
         if let text = params["until"]?.text?.trimmingCharacters(in: .whitespaces), !text.isEmpty {
             return DurationParser.clockTime(text).map { .until(hour: $0.hour, minute: $0.minute) }
         }
-        if let seconds = params["duration"]?.seconds, seconds > 0 { return .duration(seconds) }
+        // A duration must be 1 second to 7 days (a fraction of a second counts as 1). Anything
+        // else, such as not-a-number, infinity, zero or 1e300 from a rule or tool, is refused:
+        // it must never fall through to "until turned off".
+        if let seconds = params["duration"]?.seconds {
+            guard seconds.isFinite, seconds > 0, seconds <= Self.longestAwake else { return nil }
+            return .duration(max(seconds, 1))
+        }
         return .indefinite
     }
+
+    /// Why `awakeSpan` refused the call.
+    private static func awakeProblem(_ params: [String: VerbValue]) -> String {
+        if let text = params["until"]?.text?.trimmingCharacters(in: .whitespaces), !text.isEmpty {
+            return notATime(params)
+        }
+        return "Keep awake can last from 1 second to 7 days"
+    }
+
+    /// The longest timed keep-awake: 7 days, as the command bar's parser allows.
+    static let longestAwake: TimeInterval = 604_800
 
     private static func notATime(_ params: [String: VerbValue]) -> String {
         "\"\(params["until"]?.text ?? "")\" is not a time of day (try 17:00 or 5pm)"
@@ -566,6 +636,7 @@ enum ControlPart: String, CaseIterable, Sendable {
     }
 
     private func refreshModel() {
+        model.keepAwakeEnabled = isEnabled(.keepAwake)
         model.keepAwakeOn = keepAwake.isOn
         model.dimmed = dimming.isDimmed
         model.micMutedByQalm = audio.micMutedByQalm != nil

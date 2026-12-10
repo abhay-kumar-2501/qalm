@@ -89,13 +89,13 @@ import QalmCore
     @discardableResult func off(_ display: DimDisplay? = nil) -> Outcome {
         if let display {
             guard levels.removeValue(forKey: display.id) != nil else { return .done("\(display.name) is not dimmed") }
+            // Only this display: the others keep their level and never flash.
+            gamma.restore(display.id)
         } else {
             guard !levels.isEmpty else { return .done("Nothing is dimmed") }
             levels.removeAll()
+            gamma.restoreAll()
         }
-        // There is no per-display restore: restore all, then put the others back.
-        gamma.restoreAll()
-        applyAll()
         changed()
         return .done(display.map { "\($0.name) undimmed" } ?? "Dimming off")
     }

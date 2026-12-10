@@ -126,8 +126,10 @@ final class ClipboardLike: RecordingFeature { override class var id: FeatureID {
     }
 
     @Test func sensorConsumersAreTheFeaturesThatHoldTheHub() {
-        #expect(FeatureRunner.sensorConsumers == [.island, .telemetry, .scale, .automations, .control])
+        #expect(FeatureRunner.sensorConsumers == [.island, .telemetry, .scale, .automations])
         #expect(!FeatureRunner.sensorConsumers.contains(.sensors))
+        // Restarting Control would drop keep-awake, dimming and the mic mute; it re-subscribes itself.
+        #expect(!FeatureRunner.sensorConsumers.contains(.control))
     }
 
     @Test func stopAllStopsEverything() {
