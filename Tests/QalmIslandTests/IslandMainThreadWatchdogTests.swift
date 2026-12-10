@@ -132,8 +132,9 @@ struct MainThreadHold: CustomStringConvertible {
         let h: IslandHarness
         let controller: IslandController
 
-        /// Each tap create blocks its queue for `createSeconds` (or until `gate` is signalled).
-        init(createSeconds: Double = 0.25) {
+        /// Each tap create blocks its queue for `createSeconds`, or with nil until `gate` is
+        /// signalled (no time cap).
+        init(createSeconds: Double? = 0.25) {
             let watchdog = MainThreadWatchdog()
             let queue = DispatchQueue(label: "dev.qalm.tests.island.watchdog")
             let gate = DispatchSemaphore(value: 0)
@@ -357,15 +358,19 @@ struct MainThreadHold: CustomStringConvertible {
         await f.finish()
     }
 
-    /// A tap create that blocks until released (at least the 2 s of a busy coreaudiod; 30 s cap,
-    /// since other suites may hold the shared main thread while this one awaits): keys, hover and
-    /// Space switches stay responsive while it is being made, and the tap arrives once it answers.
+    /// A tap create that blocks until the test releases it (a busy coreaudiod, for as long as the
+    /// test needs, with no time cap that could run out under load): keys, hover and Space switches
+    /// stay responsive while it is being made, and the tap arrives once it answers. "Still being
+    /// made" is the fake's own signal (entered and waiting), never a timing guess.
     @Test func aBlockingTapCreate() async {
-        let f = Fixture(createSeconds: 30)
+        let f = Fixture(createSeconds: nil)                        // blocked until released, no time cap
+        defer { f.gate.signal() }                                  // never leave the queue blocked
         await f.run("start and play") {
             f.controller.start()
             f.h.activities.post(IslandMainThreadWatchdogTests.spotify)
         }
+        await f.backend.createHasBlocked()                         // the fake says: entered, waiting
+        #expect(f.backend.blockedCreates == 1)
         #expect(f.controller.meter?.isBuilding == true)
         for i in 0..<20 {
             await f.run("busy \(i)") {
@@ -376,7 +381,8 @@ struct MainThreadHold: CustomStringConvertible {
             }
             await f.run("space \(i)") { i.isMultiple(of: 2) ? f.enterFullScreen() : f.leaveFullScreen() }
         }
-        #expect(f.controller.meter?.isBuilding == true)            // still blocked, main still free
+        #expect(f.backend.blockedCreates == 1)                     // still blocked, main still free
+        #expect(f.controller.meter?.isBuilding == true)
         await f.run("the key faces end") { f.h.scheduler.advance(by: 3) }
         f.gate.signal()                                            // coreaudiod answers
         await f.settle()

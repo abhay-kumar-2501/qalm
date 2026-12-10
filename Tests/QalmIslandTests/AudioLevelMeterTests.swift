@@ -55,13 +55,31 @@ final class FakeTapBackend: AudioTapBackend {
     }
 
     private let state = Mutex(State())
-    /// `startTap` waits on this (at most `startBlockSeconds`) before it returns: a busy coreaudiod.
+    /// `startTap` waits on this before it returns: a busy coreaudiod. For `startBlockSeconds` at
+    /// most, or, with nil, until the test signals it (no time cap that could run out first).
     private let startGate: DispatchSemaphore?
-    private let startBlockSeconds: Double
+    private let startBlockSeconds: Double?
+    /// Signalled once per create as it starts to wait on `startGate`.
+    private let createEntered = DispatchSemaphore(value: 0)
+    private let blocked = Atomic<Int>(0)
 
-    init(startGate: DispatchSemaphore? = nil, startBlockSeconds: Double = 2) {
+    init(startGate: DispatchSemaphore? = nil, startBlockSeconds: Double? = 2) {
         self.startGate = startGate
         self.startBlockSeconds = startBlockSeconds
+    }
+
+    /// Creates that have entered `startTap` and are still waiting on the gate.
+    var blockedCreates: Int { blocked.load(ordering: .sequentiallyConsistent) }
+
+    /// Waits, off the main thread, until a create has entered `startTap` and blocks on the gate.
+    func createHasBlocked() async {
+        let entered = createEntered
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().async {
+                entered.wait()
+                done.resume()
+            }
+        }
     }
 
     /// Audio processes per bundle ID.
@@ -112,7 +130,16 @@ final class FakeTapBackend: AudioTapBackend {
 
     func startTap(processes: [UInt32]) throws -> any AudioTapSession {
         let onMain = Thread.isMainThread
-        if let startGate { _ = startGate.wait(timeout: .now() + startBlockSeconds) }
+        if let startGate {
+            blocked.add(1, ordering: .sequentiallyConsistent)
+            createEntered.signal()
+            if let startBlockSeconds {
+                _ = startGate.wait(timeout: .now() + startBlockSeconds)
+            } else {
+                startGate.wait()
+            }
+            blocked.subtract(1, ordering: .sequentiallyConsistent)
+        }
         let failure = state.withLock { state -> AudioTapError? in
             if onMain { state.mainThreadCalls += 1 }
             state.starts += 1
@@ -947,10 +974,11 @@ final class ManualTapWorker: Sendable {
         let settings = InMemorySettings()
         settings.set(.islandAudioCapturePermission, .granted)
         settings.set(.islandLiveMusicWaveform, true)
-        // The create blocks until the test lets it go (30 s cap): at least the 2 s of a busy
-        // coreaudiod, however long other suites keep the shared main thread while this one awaits.
+        // The create blocks until the test lets it go, with no time cap: a busy coreaudiod, held
+        // however long other suites keep the shared main thread while this one awaits.
         let gate = DispatchSemaphore(value: 0)
-        let backend = FakeTapBackend(startGate: gate, startBlockSeconds: 30)
+        defer { gate.signal() }                                        // never leave the queue blocked
+        let backend = FakeTapBackend(startGate: gate, startBlockSeconds: nil)
         let ticker = FakeTicker()
         let queue = DispatchQueue(label: "dev.qalm.tests.levelmeter")
         let meter = AudioLevelMeter(settings: settings, backend: backend, ticker: { ticker.make($0, $1) },
@@ -964,11 +992,15 @@ final class ManualTapWorker: Sendable {
         #expect(!held.isHang, "main was held: \(held)")
         #expect(meter.isBuilding)
         #expect(!meter.isTapping)
+        // The create has entered and is still blocked: an explicit signal from the fake.
+        await backend.createHasBlocked()
+        #expect(backend.blockedCreates == 1)
         // A main-queue marker runs although the tap is still being made.
         await withCheckedContinuation { (marker: CheckedContinuation<Void, Never>) in
             DispatchQueue.main.async { marker.resume() }
         }
         #expect(meter.isBuilding)
+        #expect(backend.blockedCreates == 1)
         gate.signal()                                                  // coreaudiod answers
         await settle(queue)
         #expect(meter.isTapping)
