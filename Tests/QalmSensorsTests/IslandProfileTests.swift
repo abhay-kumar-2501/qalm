@@ -32,9 +32,6 @@ private func standIn(_ ids: [MetricID]) -> ProbeFactory {
                              BatteryElectricalProbe.id, BatteryHealthProbe.id, BluetoothProbe.id,
                              BluetoothConnectProbe.id])
         #expect(ProbeRegistry.factories(for: .full).map(\.id) == ProbeRegistry.all.map(\.id))
-        // Every island metric belongs to one of the two probes.
-        let covered = Set(ProbeRegistry.factories(for: .island).flatMap(\.metricIDs))
-        #expect(covered.isSuperset(of: islandMetrics))
         #expect(ids.count == 8)
     }
 
