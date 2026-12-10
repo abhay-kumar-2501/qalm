@@ -66,7 +66,7 @@ public enum SecureInput {
     }
 }
 
-/// The only place qalm synthesises key events (rule C5): ⌘C, ⌘V and ⌃⌘Q, each only after an
+/// The only place qalm synthesizes key events (rule C5): ⌘C, ⌘V and ⌃⌘Q, each only after an
 /// explicit user action. The event goes to whichever app is frontmost and to its key window,
 /// so hide qalm' own key panels first.
 @MainActor public final class KeystrokePoster: KeystrokePosting {

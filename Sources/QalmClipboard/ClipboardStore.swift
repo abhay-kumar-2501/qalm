@@ -7,7 +7,11 @@ import Observation
 struct ClipboardStoreLimits: Equatable, Sendable {
     var maxUnpinned = ClipboardLimits.maxUnpinned
     var maxPinned = ClipboardLimits.maxPinned
+    /// Bytes of the unpinned items. Pinned items have their own budget: they can't be evicted,
+    /// so counting them here could leave no room for new copies.
     var maxTotalBytes = ClipboardLimits.maxTotalBytes
+    /// Bytes of the pinned items; pinning more is refused.
+    var maxPinnedBytes = 50 * 1024 * 1024
     /// Unpinned items last used longer ago than this are deleted. Nil keeps them until the count
     /// or size cap evicts them. The feature sets it from `clipboard.maxAgeDays` (default 7 days).
     var maxAge: TimeInterval?
@@ -16,10 +20,14 @@ struct ClipboardStoreLimits: Equatable, Sendable {
 /// History on disk: `index.json` plus one blob file per item, directory mode 0700, excluded
 /// from backups. Memory holds the index and short previews only; blobs load on demand.
 ///
-/// Retention: at most `limits.maxUnpinned` unpinned items, `limits.maxTotalBytes` in all, and
-/// none older than `limits.maxAge` (by last use). Pinned items are exempt from the count and
-/// age caps because the user chose to keep them. Nothing that looks like a secret is ever kept,
-/// pinned or not: `add` refuses it and `load` purges any left by an older version.
+/// Retention: at most `limits.maxUnpinned` unpinned items taking `limits.maxTotalBytes`, and
+/// none older than `limits.maxAge` (by last use). Pinned items are exempt from these caps because
+/// the user chose to keep them; they have their own count and byte caps, checked when pinning.
+/// Nothing that looks like a secret is ever kept, pinned or not: `add` refuses it and `load`
+/// purges any left by an older version.
+///
+/// "Copy as file" images go in `Temporary/`, one folder each: removed by Clear History, and at
+/// launch or the next such copy once they are a day old; never while still on the clipboard.
 ///
 /// Copying something already in the history moves that item to the top instead of adding a
 /// second copy. Search looks at the first `ClipboardLimits.searchPrefixBytes` of long text items
@@ -76,6 +84,9 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     @ObservationIgnored private let fileManager = FileManager.default
     /// The classifier's path rule; tests substitute a fake.
     @ObservationIgnored var fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    /// The file URLs on the clipboard now: a "Copy as file" image still there is never deleted.
+    /// The feature reads the pasteboard; tests substitute a list.
+    @ObservationIgnored var clipboardFileURLs: @MainActor () -> [URL] = { [] }
     /// Set when items changed in memory but not yet on disk (lazy classification, or an index
     /// write waiting out `indexWriteDelay`).
     @ObservationIgnored private(set) var hasPendingIndexWrite = false
@@ -112,6 +123,8 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     private var indexURL: URL { directory.appendingPathComponent("index.json") }
 
     var totalBytes: Int { items.reduce(0) { $0 + $1.byteSize } }
+    var pinnedBytes: Int { items.reduce(0) { $1.isPinned ? $0 + $1.byteSize : $0 } }
+    var unpinnedBytes: Int { totalBytes - pinnedBytes }
     var pinnedCount: Int { items.filter(\.isPinned).count }
     var unpinnedCount: Int { items.count - pinnedCount }
 
@@ -122,6 +135,7 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         ensureDirectory()
         indexWasUnreadable = false
         pruneCorruptCopies()
+        removeStaleTemporaryFiles()
         guard fileManager.fileExists(atPath: indexURL.path) else {
             removeOrphans(keeping: [])
             return
@@ -401,11 +415,16 @@ struct ClipboardStoreLimits: Equatable, Sendable {
     func setPinned(id: UUID, _ pinned: Bool) -> Bool {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return false }
         if items[index].isPinned == pinned { return true }
-        if pinned && pinnedCount >= limits.maxPinned { return false }
+        if pinned && !canPin(items[index]) { return false }
         items[index].isPinned = pinned
         if !pinned { evict() }
         scheduleIndexWrite()
         return true
+    }
+
+    /// Whether pinning `item` stays within the pinned count and byte caps.
+    func canPin(_ item: ClipboardItem) -> Bool {
+        pinnedCount < limits.maxPinned && pinnedBytes + item.byteSize <= limits.maxPinnedBytes
     }
 
     /// Moves an item to the top (used after it was picked).
@@ -497,7 +516,62 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         // do the item files only those copies still referenced (the sweep is allowed again).
         corruptCopies().forEach(removeBlob)
         removeOrphans(keeping: Set(items.flatMap(blobNames(of:))))
+        removeTemporaryFolders(olderThan: nil)
         scheduleIndexWrite()
+    }
+
+    // MARK: Copy as file
+
+    static let temporaryFolderName = "Temporary"
+    /// A "Copy as file" image is kept this long, enough to paste it somewhere.
+    static let temporaryFileLifetime: TimeInterval = 86_400
+
+    var temporaryDirectory: URL { directory.appendingPathComponent(Self.temporaryFolderName, isDirectory: true) }
+
+    /// Writes an image item to a file of its own ("Image 1200x800.png" in a fresh folder, so two
+    /// images of one size never share a name) and returns it. Private to this user, like the
+    /// history; nil when the image can't be read or written.
+    func temporaryImageFile(for item: ClipboardItem) -> URL? {
+        guard item.kind == .image, let data = data(for: item) else { return nil }
+        ensureDirectory()
+        removeStaleTemporaryFiles()
+        let folder = temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do {
+            try fileManager.createDirectory(at: folder, withIntermediateDirectories: true,
+                                            attributes: [.posixPermissions: 0o700])
+            try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        } catch {
+            log.error("Could not create a folder for a copied image", category: "clipboard")
+            return nil
+        }
+        let name = item.pixelWidth.flatMap { w in item.pixelHeight.map { h in "Image \(w)x\(h).png" } } ?? "Image.png"
+        let url = folder.appendingPathComponent(name)
+        guard fileManager.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            try? fileManager.removeItem(at: folder)
+            log.error("Could not write a copied image", category: "clipboard")
+            return nil
+        }
+        return url
+    }
+
+    /// Deletes "Copy as file" folders older than `temporaryFileLifetime`.
+    private func removeStaleTemporaryFiles() {
+        removeTemporaryFolders(olderThan: clock().addingTimeInterval(-Self.temporaryFileLifetime))
+    }
+
+    /// Deletes "Copy as file" folders (nil cutoff: all of them), except one holding a file that
+    /// is on the clipboard right now, so a paste still finds it.
+    private func removeTemporaryFolders(olderThan cutoff: Date?) {
+        guard let folders = try? fileManager.contentsOfDirectory(at: temporaryDirectory, includingPropertiesForKeys: nil),
+              !folders.isEmpty else { return }
+        let inUse = Set(clipboardFileURLs().map { $0.deletingLastPathComponent().resolvingSymlinksInPath().path })
+        for folder in folders where !inUse.contains(folder.resolvingSymlinksInPath().path) {
+            if let cutoff {
+                let date = (try? fileManager.attributesOfItem(atPath: folder.path))?[.modificationDate] as? Date
+                guard date.map({ $0 < cutoff }) ?? true else { continue }
+            }
+            try? fileManager.removeItem(at: folder)
+        }
     }
 
     // MARK: Retention
@@ -526,9 +600,10 @@ struct ClipboardStoreLimits: Equatable, Sendable {
 
     // MARK: Internals
 
-    /// Evicts the oldest unpinned items until both caps hold. Pinned items are exempt.
+    /// Evicts the oldest unpinned items until both caps hold. Pinned items are exempt and are
+    /// not counted, so they can never crowd out new copies.
     private func evict() {
-        while unpinnedCount > limits.maxUnpinned || totalBytes > limits.maxTotalBytes {
+        while unpinnedCount > limits.maxUnpinned || unpinnedBytes > limits.maxTotalBytes {
             guard let index = items.lastIndex(where: { !$0.isPinned }) else { break }
             remove(items[index])
             items.remove(at: index)
@@ -648,7 +723,7 @@ struct ClipboardStoreLimits: Equatable, Sendable {
         // A damaged index was set aside: its item files may still be wanted, so never sweep while
         // any such copy exists (on this launch or any later one).
         if files.contains(where: { $0.hasPrefix(Self.corruptPrefix) }) { return }
-        for file in files where !file.hasPrefix("index.json") && !names.contains(file) {
+        for file in files where !file.hasPrefix("index.json") && !names.contains(file) && file != Self.temporaryFolderName {
             try? fileManager.removeItem(at: blobURL(file))
         }
     }

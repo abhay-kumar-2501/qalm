@@ -207,6 +207,23 @@ private struct StubSecrets: SecretStoring {
         #expect(panel.isDismissing)
     }
 
+    /// A second press of the hotkey closes the same way as Esc, not like code (`close()`).
+    @Test func theHotkeyTogglesClosedWithAFade() throws {
+        let (context, _) = makeContext()
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ClipboardStore(directory: directory)
+        store.load()
+        let controller = ClipboardPanelController(context: context, store: store, pasteboard: FakePasteboard())
+        controller.toggle()
+        defer { controller.tearDown() }
+        let panel = try #require(controller.panel)
+        #expect(controller.isVisible)
+        panel.animatesFades = true
+        controller.toggle()
+        #expect(panel.isDismissing)
+    }
+
     @Test func noticeTextIsPlain() {
         #expect(ClipboardNotice.message == "Copied. Press ⌘V to paste.")
         #expect(ClipboardNotice.actionTitle == "Open Accessibility Settings")
@@ -221,6 +238,7 @@ private struct StubSecrets: SecretStoring {
         feature.start()
         defer { feature.stop() }
         #expect(feature.menuItems().map(\.title).contains("Pause Clipboard History"))
+        #expect(feature.menuItems().allSatisfy { $0.image != nil })   // every item has its symbol
         feature.setPaused(true)
         #expect(context.settings.get(ClipboardFeature.pausedKey))
         #expect(feature.menuItems().map(\.title).contains("Resume Clipboard History"))

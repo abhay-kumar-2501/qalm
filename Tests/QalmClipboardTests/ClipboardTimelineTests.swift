@@ -129,7 +129,7 @@ struct ClipboardSectionsTests {
         func previews(_ chip: ClipboardChip, _ q: String = "") -> [String] {
             ClipboardSearch.rank(Self.items, query: q, chip: chip).map(\.preview)
         }
-        #expect(previews(.colours) == ["#559286"])
+        #expect(previews(.colors) == ["#559286"])
         #expect(previews(.links) == ["https://apple.com"])
         #expect(previews(.code) == ["func a() {}"])
         #expect(previews(.images) == ["Image"])
@@ -144,7 +144,8 @@ struct ClipboardSectionsTests {
         #expect(ClipboardChip.all.step(1) == .text)
         #expect(ClipboardChip.all.step(-1) == .code)
         #expect(ClipboardChip.code.step(1) == .all)
-        #expect(ClipboardChip.allCases.map(\.title) == ["All", "Text", "Links", "Images", "Files", "Colours", "Code"])
+        #expect(ClipboardChip.allCases.map(\.title) == ["All", "Text", "Links", "Images", "Files", "Colors", "Code"])
+        #expect(ClipboardFlavor.color.title == "Color")
     }
 
     @Test func needleRejectsOnlyImpossibleCandidates() {
