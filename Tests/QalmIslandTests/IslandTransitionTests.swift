@@ -265,24 +265,54 @@ import Testing
         #expect(controller.meter?.state == .live)
         #expect(controller.content.expandedFace?.subtitle == "Live waveform")
 
-        h.power.isScreenAsleepOrLocked = true                      // locked: torn down
-        #expect(h.tapBackend.live == nil && h.ticker.active == 0)
-        h.power.isScreenAsleepOrLocked = false
-        #expect(h.tapBackend.live != nil)
+        let starts = h.tapBackend.starts
+        h.power.isScreenAsleepOrLocked = true                      // locked: paused, the tap stays
+        #expect(h.tapBackend.live != nil && h.ticker.active == 0)
+        h.power.isScreenAsleepOrLocked = false                     // unlocked: resumed on the same tap
+        #expect(h.tapBackend.live != nil && h.ticker.active == 1)
+        #expect(h.tapBackend.starts == starts && h.tapBackend.stops == 0)
 
         enterFullScreen()                                          // the ongoing music face hides there
         #expect(surface.last?.visible == false)
-        #expect(h.tapBackend.live == nil && h.ticker.active == 0)
+        #expect(h.tapBackend.live != nil && h.ticker.active == 0)  // paused; the tap stays
         h.system.windows.removeAll()
         h.system.addStatusItem(x: 1400, width: 70)                 // the clock: the right room is measured
         h.system.send(.appActivated)
-        #expect(h.tapBackend.live != nil)
+        #expect(h.tapBackend.live != nil && h.ticker.active == 1)
+        #expect(h.tapBackend.starts == starts)                     // no rebuild for a Space switch
 
-        h.activities.end(id: Self.spotify.id)                      // stopped: idle again
+        h.activities.end(id: Self.spotify.id)                      // stopped: paused for the grace period
+        #expect(h.tapBackend.live != nil && h.ticker.active == 0)
+        h.scheduler.advance(by: AudioLevelMeter.teardownGraceSeconds)   // then idle again
         #expect(h.tapBackend.live == nil && h.ticker.active == 0)
         #expect(controller.meter?.isObservingSystem == false)
         controller.stop()
         #expect(controller.meter == nil)
+    }
+
+    /// Freeze hunt, finding 1: volume keys while music plays put their face on top, but the meter
+    /// keeps its one tap and aggregate device (no device-list change for every audio app per key).
+    @Test func volumeKeysOverTheMusicFaceNeverRebuildTheTap() throws {
+        h.settings.set(.islandAudioCapturePermission, .granted)
+        h.settings.set(.islandLiveMusicWaveform, true)
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.spotify)
+        let session = try #require(h.tapBackend.live)
+        for step in 0..<5 {
+            h.activities.post(islandActivity("audio.volume", .audio, .transient(seconds: 1.6),
+                                             readout: .level(0.2 + 0.1 * Double(step))))
+            #expect(controller.content.presentation.primary?.id == "audio.volume")
+            #expect(h.ticker.active == 0)                          // the waveform is not on screen
+            h.scheduler.advance(by: 3)                             // the volume face ends
+            #expect(controller.content.presentation.primary?.id == Self.spotify.id)
+            #expect(h.ticker.active == 1)
+        }
+        #expect(h.tapBackend.starts == 1)
+        #expect(h.tapBackend.stops == 0)
+        #expect(h.tapBackend.live === session)
+        controller.stop()
+        #expect(h.tapBackend.activeTaps == 0)
     }
 
     @Test func withoutTheSwitchTheWaveformIsAmbientAndSaysSo() {

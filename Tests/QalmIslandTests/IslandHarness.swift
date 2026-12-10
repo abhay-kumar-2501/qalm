@@ -168,7 +168,9 @@ import QalmCore
     let surfaces = FakeSurfaceFactory()
     let notifier = RecordingNotifier()
     /// The live waveform meter's Core Audio seam and its 30 Hz tick: never real in tests.
-    let tapBackend = FakeTapBackend()
+    let tapBackend: FakeTapBackend
+    /// Inline by default (results within the call); the watchdog suites pass a real serial queue.
+    let tapWorker: AudioTapWorker
     let ticker = FakeTicker()
     /// Core Audio's process list and running apps: empty and fake, never the real Mac's.
     let appSystem = FakeAppSystem()
@@ -181,8 +183,11 @@ import QalmCore
     /// test turn it on.
     let autoBezel: Bool
 
-    init(catalog: [MetricDescriptor] = islandDescriptors(), autoBezel: Bool = false) {
+    init(catalog: [MetricDescriptor] = islandDescriptors(), autoBezel: Bool = false,
+         tapBackend: FakeTapBackend = FakeTapBackend(), tapWorker: AudioTapWorker = .inline) {
         self.autoBezel = autoBezel
+        self.tapBackend = tapBackend
+        self.tapWorker = tapWorker
         activities = ActivityCenter(scheduler: scheduler)
         base = ReadoutContextHarness(catalog: catalog, power: power, activities: activities, verbs: verbs)
         base.settings.set(.islandReadoutEnabled, false)
@@ -197,11 +202,12 @@ import QalmCore
 
     var islandDependencies: IslandController.Dependencies {
         let scheduler = self.scheduler
-        let backend = tapBackend, ticker = self.ticker, appSystem = self.appSystem
+        let backend = tapBackend, worker = tapWorker, ticker = self.ticker, appSystem = self.appSystem
         return IslandController.Dependencies(scheduler: scheduler, clock: { t0.addingTimeInterval(scheduler.now) },
                                              notifier: notifier, system: system, surfaces: surfaces,
                                              makeMeter: { AudioLevelMeter(settings: $0, backend: backend,
-                                                                          ticker: { ticker.make($0, $1) }) },
+                                                                          ticker: { ticker.make($0, $1) },
+                                                                          scheduler: scheduler, worker: worker) },
                                              autoBezel: autoBezel, makeAppSystem: { appSystem })
     }
 

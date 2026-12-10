@@ -11,8 +11,10 @@ import QalmCore
 /// - It sits in a private aggregate device clocked by the default output device; the IOProc reads
 ///   the tap's input buffers in place and only reduces them to RMS and peak (`AudioLevelSink`).
 ///   The output buffers are left untouched (silence), so nothing is added to what plays.
+/// - `processes(for:)` and `startTap(processes:)` run on the meter's worker queue, never on the
+///   main thread: creating a tap and an aggregate device can block while coreaudiod is busy.
 /// - Not exercised in CI: the tests drive `AudioLevelMeter` through a fake backend.
-@MainActor final class CoreAudioTapBackend: AudioTapBackend {
+final class CoreAudioTapBackend: AudioTapBackend {
     init() {}
 
     func processes(for target: AudioPlayerTarget) -> [AudioObjectID] {
@@ -39,7 +41,7 @@ import QalmCore
         return session
     }
 
-    func observeSystem(_ handler: @escaping @MainActor @Sendable (AudioSystemEvent) -> Void) -> ObservationToken {
+    @MainActor func observeSystem(_ handler: @escaping @MainActor @Sendable (AudioSystemEvent) -> Void) -> ObservationToken {
         let workspace = NSWorkspace.shared.notificationCenter
         let distributed = DistributedNotificationCenter.default()
         var workspaceTokens: [NSObjectProtocol] = []
@@ -81,7 +83,11 @@ import QalmCore
 
 /// One tap, its aggregate device and its IOProc. Built step by step; `stop()` undoes whatever
 /// was built, in reverse.
-@MainActor final class CoreAudioTapSession: AudioTapSession {
+///
+/// Confined to the meter's serial worker queue: `start` and `stop` run only there, in order, so
+/// the mutable IDs are never touched from two threads. The main actor only reads `sink`, which is
+/// set before the session is handed over and never changes after.
+final class CoreAudioTapSession: AudioTapSession, @unchecked Sendable {
     private(set) var sink = AudioLevelSink(sampleRate: 48_000)
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
@@ -135,33 +141,26 @@ import QalmCore
         started = true
     }
 
-    /// Tears the tap down on one serial queue, off the main thread: stopping IO and destroying
-    /// the aggregate device can block for tens of milliseconds. The order stays the same (stop,
-    /// destroy the IOProc, the aggregate, the tap, then release the sink), and a tap made after
-    /// this is a new tap and a new aggregate device with their own IDs, so nothing is shared.
+    /// Tears the tap down, synchronously, on the meter's worker queue (off the main thread:
+    /// stopping IO and destroying the aggregate device can block for tens of milliseconds). The
+    /// order is fixed: stop, destroy the IOProc, the aggregate, the tap, then release the sink.
+    /// A tap made after this is a new tap and a new aggregate device with their own IDs.
     func stop() {
         guard !stopped else { return }
         stopped = true
-        let procID = procID
-        let sink = retainedSink
-        let aggregateID = aggregateID, tapID = tapID, started = started
-        self.procID = nil
-        self.aggregateID = AudioObjectID(kAudioObjectUnknown)
-        self.tapID = AudioObjectID(kAudioObjectUnknown)
-        retainedSink = nil
-        Self.teardownQueue.async {
-            if let procID {
-                if started { AudioDeviceStop(aggregateID, procID) }
-                AudioDeviceDestroyIOProcID(aggregateID, procID)
-            }
-            if aggregateID != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggregateID) }
-            if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID) }
-            // Only after IO stopped: the callback no longer touches the sink.
-            sink?.release()
+        if let procID {
+            if started { AudioDeviceStop(aggregateID, procID) }
+            AudioDeviceDestroyIOProcID(aggregateID, procID)
         }
+        if aggregateID != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggregateID) }
+        if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID) }
+        // Only after IO stopped: the callback no longer touches the sink.
+        retainedSink?.release()
+        procID = nil
+        aggregateID = AudioObjectID(kAudioObjectUnknown)
+        tapID = AudioObjectID(kAudioObjectUnknown)
+        retainedSink = nil
     }
-
-    private nonisolated static let teardownQueue = DispatchQueue(label: "dev.qalm.levelmeter.teardown", qos: .utility)
 
     private func check(_ status: OSStatus) throws {
         guard status == noErr else { throw AudioTapError(.coreAudio(status)) }

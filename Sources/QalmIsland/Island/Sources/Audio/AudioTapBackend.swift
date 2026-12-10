@@ -28,7 +28,7 @@ enum AudioTapUnavailableReason: Equatable, Sendable {
     case coreAudio(OSStatus)
 }
 
-struct AudioTapError: Error, Equatable {
+struct AudioTapError: Error, Equatable, Sendable {
     let reason: AudioTapUnavailableReason
     init(_ reason: AudioTapUnavailableReason) { self.reason = reason }
 }
@@ -46,23 +46,46 @@ enum AudioSystemEvent: Equatable, Sendable {
     case processesChanged
 }
 
-/// A running tap. `stop()` ends it synchronously (IO stopped, aggregate device and tap
+/// A running tap. Made and stopped only on the meter's worker queue (`AudioTapWorker`), never on
+/// the main thread. `stop()` ends it synchronously there (IO stopped, aggregate device and tap
 /// destroyed) and is harmless to call twice.
-@MainActor protocol AudioTapSession: AnyObject {
-    /// Where the realtime callback leaves its levels.
+protocol AudioTapSession: AnyObject, Sendable {
+    /// Where the realtime callback leaves its levels (read on the main actor, lock-free).
     var sink: AudioLevelSink { get }
     func stop()
 }
 
 /// The seam over Core Audio: `CoreAudioTapBackend` in the app, a fake in tests.
-@MainActor protocol AudioTapBackend: AnyObject {
-    /// Core Audio process objects of `target` and its helpers, now. Empty when none.
+///
+/// `processes(for:)` and `startTap(processes:)` can block for a long time while coreaudiod is
+/// busy, so the meter calls them only on its serial worker queue, never on the main thread.
+protocol AudioTapBackend: AnyObject, Sendable {
+    /// Core Audio process objects of `target` and its helpers, now. Empty when none. Worker queue.
     func processes(for target: AudioPlayerTarget) -> [AudioObjectID]
     /// Creates a non-muting process tap on `processes`, a private aggregate device and an IOProc,
-    /// and starts IO. The first call ever prompts for System Audio Recording.
+    /// and starts IO. The first call ever prompts for System Audio Recording. Worker queue.
     func startTap(processes: [AudioObjectID]) throws -> any AudioTapSession
     /// Listens for sleep, lock, output-device and process-list changes until the token is cancelled.
-    func observeSystem(_ handler: @escaping @MainActor @Sendable (AudioSystemEvent) -> Void) -> ObservationToken
+    @MainActor func observeSystem(_ handler: @escaping @MainActor @Sendable (AudioSystemEvent) -> Void) -> ObservationToken
+}
+
+/// Where the meter runs its Core Audio work: one serial queue off the main thread, so creating,
+/// starting, stopping and destroying a tap stay in order and never block the main thread. The
+/// main actor never waits for a job: results come back through `deliver`.
+struct AudioTapWorker: Sendable {
+    /// Runs `job` off the main thread, after every job handed in before it.
+    let run: @Sendable (_ job: @escaping @Sendable () -> Void) -> Void
+    /// Hands `body` back to the main actor.
+    let deliver: @Sendable (_ body: @escaping @MainActor @Sendable () -> Void) -> Void
+
+    /// Jobs on `queue`; results on the main queue.
+    static func serial(_ queue: DispatchQueue) -> AudioTapWorker {
+        AudioTapWorker(run: { job in queue.async(execute: job) },
+                       deliver: { body in DispatchQueue.main.async { MainActor.assumeIsolated { body() } } })
+    }
+
+    /// The app's worker: one utility queue for the meter's whole life.
+    static let live = serial(DispatchQueue(label: "dev.qalm.levelmeter", qos: .utility))
 }
 
 /// What qalm knows about the System Audio Recording permission. macOS has no public way to ask,
