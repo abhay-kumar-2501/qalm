@@ -42,6 +42,8 @@ struct IslandView: View {
                     .animation(IslandMotion.value(reduceMotion: reduceMotion), value: display.hovered)
                     .frame(width: shape.size.width, height: shape.size.height, alignment: .top)
                     .clipShape(outline)
+                    // Nothing under the hardware cutout, in any frame of any morph (B3).
+                    .islandNotchClip(display.geometry.notch?.size)
             }
             .frame(width: shape.size.width, height: shape.size.height)
             .contentShape(outline)
@@ -74,7 +76,8 @@ struct IslandView: View {
         case .wings(let wings):
             if let face = content.collapsedFace, let pieces = content.wingContent, let notch = geometry.notch {
                 IslandWingsContent(face: face, pieces: pieces, badges: content.privacyBadges, wings: wings,
-                                   notch: notch.size, glyphs: glyphs, meter: content.meter)
+                                   notch: notch.size, bottomRadius: stage.shape.bottomRadius, glyphs: glyphs,
+                                   meter: content.meter)
                     .id("wings." + faceKey)
                     .transition(contentTransition)
             }
@@ -142,23 +145,34 @@ struct IslandWingsContent: View {
     let badges: [IslandEntry]
     let wings: IslandWings
     let notch: CGSize
+    /// The shape's bottom radius: the level bar stays clear of its corners.
+    let bottomRadius: CGFloat
     let glyphs: Namespace.ID?
     var meter: AudioLevelMeter?
 
+    /// Where each wing's content goes, in the shape's own coordinates (origin top-left): the two
+    /// regions beside the cutout, mirror images of each other about the shape's center (B3, A1).
+    static func regions(wings: IslandWings, notch: CGSize) -> (left: CGRect, right: CGRect) {
+        let left = CGRect(x: wings.ear, y: 0, width: wings.left, height: notch.height)
+        let right = CGRect(x: wings.ear + wings.left + notch.width, y: 0, width: wings.right, height: notch.height)
+        return (left, right)
+    }
+
     var body: some View {
+        let regions = Self.regions(wings: wings, notch: notch)
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                Color.clear.frame(width: wings.ear)
-                wing(width: wings.left, alignment: .leading) { leftContent }
-                Color.clear.frame(width: notch.width)
-                wing(width: wings.right, alignment: .trailing) { rightContent }
+                Color.clear.frame(width: regions.left.minX)
+                wing(width: regions.left.width, alignment: .leading) { leftContent }
+                Color.clear.frame(width: regions.right.minX - regions.left.maxX)
+                wing(width: regions.right.width, alignment: .trailing) { rightContent }
                 Color.clear.frame(width: wings.ear)
             }
             .frame(height: notch.height)
             if let level = face.level, wings.strip > 0 {
                 let width = notch.width + 2 * (wings.side + wings.ear)
                 IslandLevelBar(level: level, label: face.title)
-                    .frame(width: max(0, width - 2 * IslandConstants.peekBottomRadius))
+                    .frame(width: max(0, width - 2 * bottomRadius))
                     .frame(height: wings.strip, alignment: .center)
                     .offset(y: -1)
             }

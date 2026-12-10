@@ -105,6 +105,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
     private var occupancyRecheck: ObservationToken?
     /// One status-item re-measure after a burst of move/resize notifications (trailing debounce).
     private var statusItemsRemeasure: ObservationToken?
+    /// The next window-list read while the Island is out (`liveRecheckInterval`, C1).
+    private var liveRecheck: ObservationToken?
     /// The frontmost app's focused window is in full screen (`AXFullScreen`), read on events
     /// while the menu bar auto-hides; nil without Accessibility (N1).
     private var frontmostFullScreen: Bool?
@@ -292,6 +294,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         menuBarStates.removeAll()
         occupancyRecheck = nil
         statusItemsRemeasure = nil
+        liveRecheck = nil
         indicatorRemeasure = nil
         frontmostFullScreen = nil
         fullScreenReadGeneration += 1
@@ -309,7 +312,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             + deps.system.observerCount + (powerToken == nil ? 0 : 1)
         let oneShots = (deadlineToken == nil ? 0 : 1) + (autoBezelToken == nil ? 0 : 1) + (occupancyRecheck == nil ? 0 : 1)
             + (statusItemsRemeasure == nil ? 0 : 1) + (indicatorRemeasure == nil ? 0 : 1)
-            + (menuTrackingReset == nil ? 0 : 1) + sources.pendingOneShots
+            + (menuTrackingReset == nil ? 0 : 1) + (liveRecheck == nil ? 0 : 1) + sources.pendingOneShots
             + displays.values.reduce(0) { $0 + $1.pointer.pendingOneShots }
         return IslandDiagnostics(windowsOnScreen: displays.values.reduce(0) { $0 + $1.surface.windowsOnScreen },
                                  listenersInstalled: listeners, sensorSubscriptions: sensors, oneShotsPending: oneShots)
@@ -585,13 +588,26 @@ public struct IslandDiagnostics: Sendable, Equatable {
         guard let entry = displays[id] else { return }
         // Unpinned: the event's bar, or one the hover dwell opened while it showed. Closing it
         // with the pointer still inside keeps hover from reopening it until the pointer leaves.
+        // Decided before the window list is read: a click on the bar always ends it, whatever
+        // that read finds.
         if isAutoBezelActive, entry.model.mode.isBezel, !entry.pointer.isPinned {
             endAutoBezel()
             entry.pointer.escape()
             render()
             return
         }
-        entry.pointer.clicked()
+        refreshBeforeOpening(id)
+        displays[id]?.pointer.clicked()
+    }
+
+    /// Hover and a click may open the bar or the card: the window list is read first, so it opens
+    /// at a width that leaves clear an item or indicator that came without any event (C1), and
+    /// the hover and click rules (`hoverMayOpen`, `clickOpensCard`) are planned on that read.
+    private func refreshBeforeOpening(_ id: UInt32) {
+        guard isRunning, !isSuspended, displays[id]?.pointer.isOpen == false else { return }
+        let before = spans
+        refreshSpans()
+        if spans != before { render() }
     }
 
     /// The bezel bar is out because of an event.
@@ -656,6 +672,44 @@ public struct IslandDiagnostics: Sendable, Equatable {
         syncMeter()
         updateBatteryDetails()
         scheduleDeadline()
+        syncLiveRecheck()
+    }
+
+    /// Some display shows a shape whose width the menu bar's spans decide, so a fresh window list
+    /// can change it: on a notched display whose menu bar shows, the bar, the card, or wings (a
+    /// live activity's or the idle readout's, both capped by status items and privacy indicators).
+    /// Not the closed notch, the strip under it, the pill, or a hidden bar (full screen, auto-hide:
+    /// its spans are not re-read).
+    private var widthFollowsSpans: Bool {
+        !isSuspended && displayOrder.contains { id in
+            guard isVisible(id), !barHidden(id), let entry = displays[id], entry.model.geometry.notch != nil else {
+                return false
+            }
+            switch entry.model.mode {
+            case .bezel, .expanded, .wings: return true
+            case .closed, .below: return false
+            }
+        }
+    }
+
+    /// While `widthFollowsSpans`, re-reads the window list every `liveRecheckInterval` (one read
+    /// on the main actor, like every other occupancy read), so a privacy indicator or status item
+    /// that appeared without any event qalm sees is never grown over: the spans change and both
+    /// sides shrink equally on the next render. Stops as soon as nothing depends on the spans.
+    private func syncLiveRecheck() {
+        guard isRunning, widthFollowsSpans else {
+            liveRecheck = nil
+            return
+        }
+        guard liveRecheck == nil else { return }
+        liveRecheck = deps.scheduler.schedule(after: IslandConstants.liveRecheckInterval) { [weak self] in
+            guard let self else { return }
+            self.liveRecheck = nil
+            guard self.isRunning, !self.isSuspended else { return }
+            let before = self.spans
+            self.refreshSpans()
+            if self.spans != before { self.render() } else { self.syncLiveRecheck() }
+        }
     }
 
     /// The music face shows (as the primary, beside the notch or open) for an app with its own
@@ -883,7 +937,10 @@ public struct IslandDiagnostics: Sendable, Equatable {
                 self?.render()
             }
             let events = IslandSurfaceEvents(
-                entered: { [weak self] in self?.displays[id]?.pointer.entered() },
+                entered: { [weak self] in
+                    self?.refreshBeforeOpening(id)
+                    self?.displays[id]?.pointer.entered()
+                },
                 exited: { [weak self] in self?.displays[id]?.pointer.exited() },
                 clicked: { [weak self] in self?.clicked(id) },
                 settledInside: { [weak self] in self?.displays[id]?.pointer.entered(intent: false) },
@@ -1121,6 +1178,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             endAutoBezel()
             occupancyRecheck = nil
             statusItemsRemeasure = nil
+            liveRecheck = nil
             indicatorRemeasure = nil
             glyphTokens.removeAll()
             batteryTokens.removeAll()
