@@ -21,14 +21,18 @@ final class IslandLatestReadLane<Value: Sendable>: Sendable {
     }
 
     private let background: IslandBackground
-    private let deliver: @Sendable (@escaping @Sendable () -> Void) -> Void
+    private let deliver: @Sendable (@escaping @MainActor @Sendable () -> Void) -> Void
     /// `running`: a read is in flight (or about to be started). `waiting`: the newest request behind it.
     private let state = Mutex<(running: Bool, waiting: Request?)>((false, nil))
 
-    /// `deliver` hands a completion to the main actor (tests pass one that runs it in place).
+    /// `deliver` hands a completion to the main actor (tests pass one that hops with a task).
     init(background: IslandBackground,
-         deliver: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { work in
-             if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
+         deliver: @escaping @Sendable (@escaping @MainActor @Sendable () -> Void) -> Void = { work in
+             if Thread.isMainThread {
+                 MainActor.assumeIsolated { work() }
+             } else {
+                 DispatchQueue.main.async { MainActor.assumeIsolated { work() } }
+             }
          }) {
         self.background = background
         self.deliver = deliver
@@ -64,6 +68,6 @@ final class IslandLatestReadLane<Value: Sendable>: Sendable {
     }
 
     private func finish(_ request: Request, _ outcome: Outcome) {
-        deliver { MainActor.assumeIsolated { request.completion(outcome) } }
+        deliver { request.completion(outcome) }
     }
 }

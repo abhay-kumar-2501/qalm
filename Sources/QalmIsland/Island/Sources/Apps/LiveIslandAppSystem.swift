@@ -194,7 +194,7 @@ struct IslandAudioRestartRegistrar: Sendable {
 /// Adds the coreaudiod-restart listener and removes it, both on one serial background queue, so
 /// neither the Island's start (init) nor its stop (deinit) waits on Core Audio. Because the add
 /// and the remove share the queue, a stop that arrives while the add is still queued runs after
-/// it (and a stop before the add ever ran makes the add a no-op): the listener is never left behind.
+/// it, and an add queued after a stop does nothing: the listener is never left behind.
 final class IslandAudioRestartListener: Sendable {
     private let registrar: IslandAudioRestartRegistrar
     private let background: IslandBackground

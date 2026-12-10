@@ -70,7 +70,7 @@ private func barrier(_ background: IslandBackground) async {
         listener.stop()                                        // the deinit arrives before the add ran
         listener.stop()                                        // and a second stop changes nothing
         manual.runAll()
-        #expect(log.names.isEmpty)                             // the add became a no-op: no listener left behind
+        #expect(log.names == ["add", "remove"])                // the queued add ran first, the remove undid it, once
     }
 
     @MainActor @Test func aStopAfterTheAddRemovesItOnceAndANewStartAfterStopDoesNothing() {
@@ -222,7 +222,7 @@ private func barrier(_ background: IslandBackground) async {
 @Suite struct IslandLatestReadLaneTests {
     @MainActor @Test func fiveRequestsWhileOneHangsEndInTwoReadsAndTheNewestWins() async {
         let background = IslandBackground.serial("test.ax-lane")
-        let lane = IslandLatestReadLane<Int32>(background: background, deliver: { $0() })   // completions in place
+        let lane = IslandLatestReadLane<Int32>(background: background, deliver: { work in Task { @MainActor in work() } })
         let reads = CallLog()
         let readPIDs = Mutex<[Int32]>([])
         let hang = DispatchSemaphore(value: 0)
@@ -235,7 +235,6 @@ private func barrier(_ background: IslandBackground) async {
                     if pid == 1 { hang.wait() }                                  // the first read hangs until released
                     return pid
                 }, completion: { outcome in
-                    MainActor.assumeIsolated {}
                     switch outcome {
                     case .value(let value): outcomes.withLock { $0[pid] = "value \(value)" }
                     case .superseded: outcomes.withLock { $0[pid] = "superseded" }
@@ -253,7 +252,7 @@ private func barrier(_ background: IslandBackground) async {
 
     @MainActor @Test func aLaterRequestAfterTheLaneIsIdleRunsAtOnce() async {
         let background = IslandBackground.serial("test.ax-lane-idle")
-        let lane = IslandLatestReadLane<Int>(background: background, deliver: { $0() })
+        let lane = IslandLatestReadLane<Int>(background: background, deliver: { work in Task { @MainActor in work() } })
         for value in 1...2 {
             let got = await withCheckedContinuation { (continuation: CheckedContinuation<Int?, Never>) in
                 lane.submit({ value }, completion: { outcome in
