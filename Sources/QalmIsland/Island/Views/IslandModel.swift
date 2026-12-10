@@ -85,10 +85,13 @@ struct IslandFace: Sendable, Equatable {
     var playing = true
     /// Drawn as this app's icon instead of the SF Symbol (the app playing audio).
     var appBundleID: String?
-    /// A music face of a player with an optional adapter (`IslandNowPlayingDetails`): drawn as
-    /// its album cover (its icon at the cover's size until the cover is known), and planned at
-    /// that width whatever the permission says, so the wings never resize when the cover arrives.
-    var showsCover: Bool { waveform && appBundleID.map(IslandNowPlayingDetails.coverBundleIDs.contains) == true }
+    /// The music face's details key (`IslandNowPlayingDetails.detail(for:)`): the app's bundle ID,
+    /// or web audio's.
+    var mediaKey: String?
+    /// A music face: drawn as its album cover when the system or an adapter knows it (its icon at
+    /// the cover's size until then), and planned at that width whatever is known, so the wings
+    /// never resize when the cover arrives. Any player: the system reports covers for every app.
+    var showsCover: Bool { waveform && mediaKey != nil }
     /// A mic, camera or call face: drawn as the icon of the app using it, when known
     /// (`IslandAppPresence`), in the left wing; the live element stays on the right.
     var privacyActivityID: String?
@@ -142,6 +145,7 @@ struct IslandFace: Sendable, Equatable {
         appBundleID = IslandMediaSource.bundleID(fromActivityID: activity.id)
         if activity.kind == .privacy { privacyActivityID = activity.id }
         waveform = activity.kind == .nowPlaying
+        if waveform { mediaKey = IslandMediaSource.mediaKey(fromActivityID: activity.id) }
         playing = !(waveform && activity.readout == .text(IslandMediaSource.pausedText))
         if activity.readout == .none, activity.kind == .notice || IslandRanking.isNoticeID(activity.id) {
             // A notice with a message and no value (NoticeCenter's form): never in the value slot
@@ -447,6 +451,18 @@ struct IslandTrayRow: Identifiable {
            let meter {
             meterActions = Self.waveformActions(meter)
         }
+        // Music: the player's own transport buttons (only those it supports). They leave the
+        // Island open (a deliberate exception to B9: skipping several tracks, or seeing play/pause
+        // flip, needs it open). A waveform permission button keeps its place beside play/pause.
+        if let primary, primary.activity.kind == .nowPlaying, let nowPlaying,
+           let key = IslandMediaSource.mediaKey(fromActivityID: primary.id) {
+            let transport = Self.transportActions(nowPlaying, key: key)
+            if !transport.isEmpty {
+                let offered = meterActions.isEmpty ? transport
+                    : meterActions + transport.filter { $0.id == Self.playPauseActionID }
+                return Array(offered.prefix(IslandConstants.maxActions))
+            }
+        }
         let keepAwakeShown = primary?.id == Self.keepAwakeID || presentation.trayRows.contains { $0.id == Self.keepAwakeID }
         let offered = meterActions + quickActions.filter { !(keepAwakeShown && $0.id == Self.keepAwakeID) }
         return Array(offered.prefix(IslandConstants.maxActions)).map { action in
@@ -454,6 +470,37 @@ struct IslandTrayRow: Identifiable {
                               isOn: action.isOn) { [weak self] in
                 action.run()
                 self?.onActionRun?(nil)
+            }
+        }
+    }
+
+    static let playPauseActionID = "island.music.playPause"
+    static let transportPrefix = "island.music."
+
+    /// The actions are the music transport alone (the card then draws its own controls row).
+    static func isTransportOnly(_ actions: [IslandQuickAction]) -> Bool {
+        !actions.isEmpty && actions.allSatisfy { $0.id.hasPrefix(transportPrefix) }
+    }
+
+    /// The music face's transport buttons for the face of `key`: previous, play or pause, next,
+    /// each only when the player supports it now (`IslandNowPlayingDetails.controls(for:)`).
+    static func transportActions(_ nowPlaying: IslandNowPlayingDetails, key: String) -> [IslandQuickAction] {
+        let playing = nowPlaying.isPlaying(key) ?? false
+        return nowPlaying.controls(for: key).map { control -> IslandQuickAction in
+            switch control {
+            case .previous:
+                IslandQuickAction(id: "island.music.previous", title: "Previous track", symbol: "backward.fill") {
+                    nowPlaying.perform(.previous, for: key)
+                }
+            case .playPause:
+                IslandQuickAction(id: playPauseActionID, title: playing ? "Pause" : "Play",
+                                  symbol: playing ? "pause.fill" : "play.fill") {
+                    nowPlaying.perform(.playPause, for: key)
+                }
+            case .next:
+                IslandQuickAction(id: "island.music.next", title: "Next track", symbol: "forward.fill") {
+                    nowPlaying.perform(.next, for: key)
+                }
             }
         }
     }
