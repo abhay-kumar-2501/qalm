@@ -246,10 +246,10 @@ final class IslandRootView: NSView {
     }
 
     private func setInside(_ inside: Bool, intent: Bool) {
-        guard inside != pointerInside else {
-            if inside, intent { onEnter?() }   // a real entry while already settled inside
-            return
-        }
+        // Already inside (settled or entered): a repeated enter, such as the one AppKit sends after
+        // the tracking areas swap under a resting pointer, is nothing. Real movement arrives
+        // through `mouseMoved` and the pointer's 2 pt anchor.
+        guard inside != pointerInside else { return }
         pointerInside = inside
         if !inside { onExit?() } else if intent { onEnter?() } else { onSettleInside?() }
     }
