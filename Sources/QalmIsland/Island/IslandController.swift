@@ -876,7 +876,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
                 exited: { [weak self] in self?.displays[id]?.pointer.exited() },
                 clicked: { [weak self] in self?.clicked(id) },
                 settledInside: { [weak self] in self?.displays[id]?.pointer.entered(intent: false) },
-                moved: { [weak self] in self?.displays[id]?.pointer.moved() },
+                moved: { [weak self] in self?.displays[id]?.pointer.moved(to: $0) },
                 openDetails: { [weak self] in self?.displays[id]?.pointer.openDetails() },
                 escape: { [weak self] in self?.displays[id]?.pointer.escape() })
             let surface = deps.surfaces.makeSurface(for: model, rendering: context.hud, events: events)
