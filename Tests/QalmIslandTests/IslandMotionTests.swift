@@ -330,13 +330,13 @@ private func elements(_ path: CGPath) -> [Int32] {
         let card = geometry.morphState(for: .expanded(height: 160, side: 180))
         let open = IslandMorphTimeline(resting: geometry.morphState(for: .closed)).retarget(to: card, at: 0)
         #expect(open.spring == IslandMotion.expand)
-        let heights: [CGFloat] = open.keyframes.map { (frame: IslandMorphState) -> CGFloat in frame.height }
-        let peak: CGFloat = heights.max() ?? 0
+        let openHeights: [CGFloat] = open.keyframes.map { (frame: IslandMorphState) -> CGFloat in frame.height }
+        let peak: CGFloat = openHeights.max() ?? 0
         #expect(peak > card.height && peak <= card.height + IslandMorphTimeline.overshootAllowance)
         // Closing it: no overshoot, every frame on the way.
         let close = IslandMorphTimeline(resting: card).retarget(to: geometry.morphState(for: .closed), at: 0)
         #expect(close.spring == IslandMotion.contract)
-        let heights = close.keyframes.map(\.height)
+        let heights: [CGFloat] = close.keyframes.map { (frame: IslandMorphState) -> CGFloat in frame.height }
         #expect(zip(heights.dropFirst(), heights).allSatisfy { $0 <= $1 + 1e-9 })
         #expect(heights.min() == geometry.morphState(for: .closed).height)
     }
