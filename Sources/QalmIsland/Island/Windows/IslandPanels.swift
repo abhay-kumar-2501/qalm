@@ -170,6 +170,12 @@ final class IslandRootView: NSView {
     var neck: CGRect? {
         didSet { if neck != oldValue { updateTrackingAreas() } }
     }
+    /// The menu bar band's height from the top (0: none). With a neck, the body takes the pointer
+    /// only below it: when the band is taller than the notch (and so than the neck), the sliver of
+    /// the body inside the band never takes a click meant for the menu bar (B6).
+    var band: CGFloat = 0 {
+        didSet { if band != oldValue { updateTrackingAreas() } }
+    }
 
     /// The shape's rectangle in this view's coordinates (origin bottom-left).
     var shapeRect: CGRect {
@@ -182,9 +188,11 @@ final class IslandRootView: NSView {
         let rect = shapeRect
         guard rect.width > 0, rect.height > 0 else { return [] }
         guard let neck, neck.height < rect.height else { return [rect] }
-        let neckRect = CGRect(x: rect.minX + neck.minX, y: rect.maxY - neck.height, width: neck.width, height: neck.height)
-        let body = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height - neck.height)
-        return [neckRect, body]
+        // The neck's column reaches the band's bottom; the body starts there (B6, see `band`).
+        let top = min(rect.height, max(neck.height, band))
+        let neckRect = CGRect(x: rect.minX + neck.minX, y: rect.maxY - top, width: neck.width, height: top)
+        let body = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height - top)
+        return [neckRect, body].filter { !$0.isEmpty }
     }
 
     /// Clicks on the shape go to its controls. Anywhere else (the band beside the neck, a panel
@@ -347,7 +355,7 @@ final class IslandLayerView: NSView {
         guard state.visible else {
             panel.orderOut(nil)
             driver.jump(to: target, geometry: geometry, opacity: opacity)
-            present(mode: state.mode, shape: shape, shown: state.shown, animated: false)
+            present(mode: state.mode, shape: shape, shown: state.shown, animated: false, band: geometry.bandHeight)
             return
         }
         let appearing = !panel.isVisible || previous?.visible == false
@@ -355,7 +363,7 @@ final class IslandLayerView: NSView {
             // Back after unlock or wake, or on a new display geometry (never morphed across): the
             // shape as it is, at once.
             driver.jump(to: target, geometry: geometry, opacity: opacity)
-            present(mode: state.mode, shape: shape, shown: state.shown, animated: false)
+            present(mode: state.mode, shape: shape, shown: state.shown, animated: false, band: geometry.bandHeight)
             if state.shown { panel.orderFrontRegardless() } else { panel.orderOut(nil) }
             return
         }
@@ -374,14 +382,15 @@ final class IslandLayerView: NSView {
         var leave: (@MainActor () -> Void)?
         if !state.shown { leave = { @MainActor in panel.orderOut(nil) } }
         driver.morph(to: target, reduceMotion: reduceMotion, opacity: opacity, settled: leave)
-        present(mode: state.mode, shape: shape, shown: state.shown, animated: true)
+        present(mode: state.mode, shape: shape, shown: state.shown, animated: true, band: geometry.bandHeight)
     }
 
     /// Shows `mode`'s content and moves the hover area onto that shape (nothing while hidden).
-    private func present(mode: IslandMode, shape: IslandShapeSpec, shown: Bool, animated: Bool) {
+    private func present(mode: IslandMode, shape: IslandShapeSpec, shown: Bool, animated: Bool, band: CGFloat) {
         stage.present(mode: mode, shape: shape, shown: shown, animated: animated, reduceMotion: reduceMotion)
         root.shapeSize = shown && last?.visible != false ? shape.size : .zero
         root.neck = shape.neck
+        root.band = shape.neck == nil ? 0 : band
     }
 
     func tearDown() {

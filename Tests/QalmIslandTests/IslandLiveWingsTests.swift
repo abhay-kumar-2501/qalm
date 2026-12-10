@@ -105,7 +105,7 @@ func liveWingWidth(_ mode: IslandMode) -> CGFloat? {
     /// Two notched displays: the menus read on one display shrink the wings on both (the titles
     /// start at the same offset from each display's left edge); an edge on no display is 0 pt.
     @Test func theMenuEdgeOnAnotherDisplayShrinksTheWingsHereToo() {
-        var second = notchedScreen(width: 1470, height: 956, notchMinX: 646, notchWidth: 179, safeTop: 32, band: 32,
+        var second = notchedScreen(width: 1470, height: 956, notchMinX: 646, notchWidth: 179, safeTop: 32, band: 33,
                                    origin: CGPoint(x: 1470, y: 0))
         second.id = 2
         second.isMain = false

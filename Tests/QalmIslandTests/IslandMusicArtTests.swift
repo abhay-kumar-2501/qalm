@@ -143,7 +143,10 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
 /// The music face's optional richer details (user requirement 2): a Spotify or Music adapter adds
 /// the track's cover in the left wing and tints the bars from it; every other player, and any
 /// player without Automation permission, keeps the generic face (icon, icon tint).
-@MainActor @Suite struct IslandMusicArtTests {
+// A backstop only: the waits are deterministic (`IslandPendingWork`) and never end on a clock.
+// Swift Testing times a test from its start, which in the full parallel run includes queueing
+// behind every other main-actor suite (about 70 s here), so the limit sits well above that.
+@MainActor @Suite(.timeLimit(.minutes(5))) struct IslandMusicArtTests {
     static let spotify = "com.spotify.client"
     static let music = "com.apple.Music"
     static let artURL = "https://i.scdn.co/image/ab67616d00004851aaaa"

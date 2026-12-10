@@ -181,7 +181,10 @@ final class FakeCommandSender: IslandMediaCommandSending {
 
 // MARK: - Tests
 
-@MainActor @Suite struct IslandNowPlayingAnySourceTests {
+// A backstop only: the waits are deterministic (`IslandPendingWork`) and never end on a clock.
+// Swift Testing times a test from its start, which in the full parallel run includes queueing
+// behind every other main-actor suite (about 70 s here), so the limit sits well above that.
+@MainActor @Suite(.timeLimit(.minutes(5))) struct IslandNowPlayingAnySourceTests {
     typealias F = NowPlayingFixtures
 
     let scheduler = ManualScheduler()

@@ -75,15 +75,17 @@ struct SeededGenerator: RandomNumberGenerator {
 /// every state): left == right within 0.5 pt, flush with the top, nothing floating, and at least
 /// 36 pt per side whenever a live activity shows beside the notch.
 @MainActor @Suite struct IslandSymmetryPropertyTests {
-    @Test func everyPlannedShapeIsSymmetricFlushAndWideEnough() {
-        var rng = SeededGenerator(seed: 0x51A7_D0C5)
-        for i in 0..<5000 {
+    /// `bandExtra`: the menu bar band as tall as the notch (0) or 1 pt taller (this Mac, measured).
+    @Test(arguments: [0, 1] as [CGFloat])
+    func everyPlannedShapeIsSymmetricFlushAndWideEnough(bandExtra: CGFloat) {
+        var rng = SeededGenerator(seed: 0x51A7_D0C5 &+ UInt64(bandExtra))
+        for i in 0..<2500 {
             let width = CGFloat(Int.random(in: 1000...2560, using: &rng))
             let notchWidth = CGFloat(Int.random(in: 100...260, using: &rng))
             let notchHeight = CGFloat(Int.random(in: 28...38, using: &rng))
             let notchMinX = ((width - notchWidth) / 2).rounded(.down)
             let screen = notchedScreen(width: width, height: 900, notchMinX: notchMinX, notchWidth: notchWidth,
-                                       safeTop: notchHeight, band: notchHeight)
+                                       safeTop: notchHeight, band: notchHeight + bandExtra)
             let geometry = IslandGeometry(screen: screen)
             guard let notch = geometry.notch else { Issue.record("no notch"); continue }
             let menuEnd: CGFloat? = Bool.random(using: &rng) || Bool.random(using: &rng)
@@ -191,14 +193,15 @@ struct SeededGenerator: RandomNumberGenerator {
         controller.stop()
     }
 
-    @Test func theControllerKeepsEveryStateSymmetric() {
-        var rng = SeededGenerator(seed: 0xB0BA_CAFE)
-        for i in 0..<300 {
+    @Test(arguments: [0, 1] as [CGFloat])
+    func theControllerKeepsEveryStateSymmetric(bandExtra: CGFloat) {
+        var rng = SeededGenerator(seed: 0xB0BA_CAFE &+ UInt64(bandExtra))
+        for i in 0..<150 {
             let width = [1000, 1280, 1470, 1512, 1710, 2056].randomElement(using: &rng)!
             let notchWidth = CGFloat(Int.random(in: 100...220, using: &rng))
             let w = CGFloat(width)
             let notchMinX = ((w - notchWidth) / 2).rounded(.down)
-            let screen = notchedScreen(width: w, height: 800, notchMinX: notchMinX, notchWidth: notchWidth, safeTop: 32, band: 32)
+            let screen = notchedScreen(width: w, height: 800, notchMinX: notchMinX, notchWidth: notchWidth, safeTop: 32, band: 32 + bandExtra)
             let menuEnd: CGFloat? = Bool.random(using: &rng) ? CGFloat.random(in: 0...(notchMinX + 40), using: &rng) : nil
             let statusStart: CGFloat? = Bool.random(using: &rng)
                 ? CGFloat.random(in: (notchMinX + notchWidth)...(w - 40), using: &rng) : nil

@@ -18,8 +18,14 @@ import QuartzCore
     nonisolated static let fadeKey = "fade"
     /// Core Animation files every `CATransition` under this key, whatever key it was added with.
     nonisolated static let transitionKey = "transition"
-    /// The frame rate the morph asks for: 120 Hz on ProMotion, never under 80.
+    /// The frame rate the morph asks for: 120 Hz on ProMotion, never under 80. The fades ask the
+    /// same, so nothing in one shape change runs at a lower rate than the rest.
     static let frameRate = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+
+    /// What is on screen now: the presentation layer's opacity and path (nil: nothing rendered
+    /// yet, the model is what shows). A seam, so tests can give a mid-animation value.
+    var presentedOpacity: @MainActor (CALayer) -> Float? = { $0.presentation()?.opacity }
+    var presentedPath: @MainActor (CAShapeLayer) -> CGPath? = { $0.presentation()?.path }
 
     init() {
         let still: [String: any CAAction] = ["path": NSNull(), "position": NSNull(), "bounds": NSNull(),
@@ -35,6 +41,13 @@ import QuartzCore
         maskRoot.addSublayer(mask)
     }
 
+    /// Draws at the display's pixel density (`backingScaleFactor`); set again when the Island
+    /// moves to another display or its scale changes.
+    func setScale(_ scale: CGFloat) {
+        let scale = scale > 0 ? scale : 1
+        for layer in [fillRoot, fill, maskRoot, mask] where layer.contentsScale != scale { layer.contentsScale = scale }
+    }
+
     /// Lays the shapes out for a panel at `frame` whose shapes are drawn from `anchor` (both global):
     /// the outline's origin at the anchor, y down. Changing it never moves the shape on screen.
     func layout(frame: CGRect, anchor: CGPoint) {
@@ -45,8 +58,10 @@ import QuartzCore
         }
     }
 
-    /// Shows `state`; with `timeline`, plays it (its target must be `state`).
-    func show(_ state: IslandMorphState, concave: Bool, hole: IslandMorphState?, timeline: IslandMorphTimeline? = nil) {
+    /// Shows `state`; with `timeline`, plays it (its target must be `state`). `keyframes`: the
+    /// timeline's, when the caller already has them (computed once per morph).
+    func show(_ state: IslandMorphState, concave: Bool, hole: IslandMorphState?, timeline: IslandMorphTimeline? = nil,
+              keyframes: [IslandMorphState]? = nil) {
         for layer in [fill, mask] {
             layer.removeAnimation(forKey: Self.morphKey)
             layer.removeAnimation(forKey: Self.transitionKey)
@@ -54,7 +69,7 @@ import QuartzCore
         fill.path = IslandOutline.path(state, concave: concave)
         mask.path = IslandOutline.mask(state, concave: concave, hole: hole)
         guard let timeline, timeline.frameCount > 0 else { return }
-        let frames = timeline.keyframes
+        let frames = keyframes ?? timeline.keyframes
         let times = (0..<frames.count).map { NSNumber(value: Double($0) / Double(frames.count - 1)) }
         let pairs: [(CAShapeLayer, [CGPath])] = [
             (fill, frames.map { IslandOutline.path($0, concave: concave) }),
@@ -74,7 +89,10 @@ import QuartzCore
 
     /// Reduce Motion: shows `state` by cross-fading from what is drawn now (a dissolve, so where the
     /// old and new shapes overlap nothing dims). No spring, no scale.
+    /// Interrupting a morph or another dissolve, it starts from what is on screen: the model is
+    /// first set to the presented shape, so removing the old animation never pops it back.
     func crossFade(to state: IslandMorphState, concave: Bool, hole: IslandMorphState?, duration: Double, at time: Double) {
+        freezePresented()
         show(state, concave: concave, hole: hole)
         for layer in [fill, mask] {
             let fade = CATransition()
@@ -82,14 +100,25 @@ import QuartzCore
             fade.duration = duration
             fade.beginTime = time
             fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            fade.preferredFrameRateRange = Self.frameRate
             layer.add(fade, forKey: Self.transitionKey)
         }
     }
 
+    /// The model takes what is presented now, for each layer with a shape animation in flight.
+    private func freezePresented() {
+        for layer in [fill, mask] where layer.animation(forKey: Self.morphKey) != nil || layer.animation(forKey: Self.transitionKey) != nil {
+            if let path = presentedPath(layer) { layer.path = path }
+        }
+    }
+
     /// Fades the fill in or out (the pill on a display without a notch appearing or leaving).
+    /// Interrupting a fade, it starts from the opacity on screen (the presentation layer's), not
+    /// from the model's end value: a pill shown again mid-fade never blinks.
     func setOpacity(_ opacity: Float, duration: Double?, at time: Double) {
+        let fading = fill.animation(forKey: Self.fadeKey) != nil
+        let from = (fading ? presentedOpacity(fill) : nil) ?? fill.opacity
         fill.removeAnimation(forKey: Self.fadeKey)
-        let from = fill.opacity
         fill.opacity = opacity
         guard let duration, from != opacity else { return }
         let fade = CABasicAnimation(keyPath: "opacity")
@@ -98,6 +127,7 @@ import QuartzCore
         fade.beginTime = time
         fade.duration = duration
         fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        fade.preferredFrameRateRange = Self.frameRate
         fill.add(fade, forKey: Self.fadeKey)
     }
 
@@ -123,12 +153,16 @@ import QuartzCore
     /// Moves the panel to a frame (global). Called inside the transaction that lays the layers out
     /// for it, before the first frame of a morph that needs it.
     var placePanel: @MainActor (CGRect) -> Void = { _ in }
+    /// Runs one change of the panel frame and the layers as a single commit, so the window and
+    /// what it draws land on the same frame (`IslandFrameCommit.appKit`); tests count commits.
+    var commit: IslandFrameCommit = .appKit
 
     private(set) var timeline = IslandMorphTimeline(resting: IslandMorphState.pillSeed)
     private(set) var panelFrame: CGRect = .null
     private var anchor: CGPoint = .zero
     private var concave = true
     private var hole: IslandMorphState?
+    private var scale: CGFloat = 1
     private let scheduler: any OneShotScheduling
     private let now: @MainActor () -> Double
     private var settleToken: ObservationToken?
@@ -181,9 +215,10 @@ import QuartzCore
         } else {
             timeline = timeline.retarget(to: target, at: time)
             duration = max(timeline.duration, fades ? IslandMotion.crossFade : 0)
+            let frames = timeline.keyframes   // once per morph: the panel's envelope and the layers'
             transaction {
-                if let grown = IslandPanelPlan.grow(panelFrame, for: timeline, anchor: anchor) { place(grown) }
-                layers.show(target, concave: concave, hole: hole, timeline: timeline)
+                if let grown = IslandPanelPlan.grow(panelFrame, frames: frames, anchor: anchor, scale: scale) { place(grown) }
+                layers.show(target, concave: concave, hole: hole, timeline: timeline, keyframes: frames)
                 layers.setOpacity(opacity, duration: IslandMotion.crossFade, at: time)
             }
         }
@@ -218,6 +253,8 @@ import QuartzCore
         anchor = geometry.morphAnchor
         concave = !geometry.usesPill
         hole = geometry.notchMorphState
+        scale = geometry.scale
+        layers.setScale(geometry.scale)
         panelFrame = .null   // relaid out for the new geometry
     }
 
@@ -228,10 +265,27 @@ import QuartzCore
         placePanel(frame)
     }
 
-    private func transaction(_ body: () -> Void) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        body()
-        CATransaction.commit()
+    private func transaction(_ body: () -> Void) { commit.run(body) }
+}
+
+/// One atomic change of the panel's frame and its layers. AppKit commits a window frame change
+/// and the layer tree together when both happen in one explicit transaction inside an animation
+/// group (with no duration and no implicit animation): the panel never shows a frame of the new
+/// size with the old shape, or the reverse. (`disableScreenUpdatesUntilFlush` is deprecated and
+/// does nothing on macOS 15 and later.)
+struct IslandFrameCommit {
+    let run: @MainActor (_ body: () -> Void) -> Void
+
+    @MainActor static let appKit = IslandFrameCommit { body in
+        withoutActuallyEscaping(body) { body in
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                context.allowsImplicitAnimation = false
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                body()
+                CATransaction.commit()
+            }
+        }
     }
 }

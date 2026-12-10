@@ -19,7 +19,17 @@ struct IslandMorphState: Sendable, Equatable {
     nonisolated static let count = 6
 
     nonisolated subscript(index: Int) -> CGFloat {
-        get { [halfWidth, height, ear, bottomRadius, neckInset, neckHeight][index] }
+        // A switch, not an array: read six times per frame of every morph, it allocates nothing.
+        get {
+            switch index {
+            case 0: halfWidth
+            case 1: height
+            case 2: ear
+            case 3: bottomRadius
+            case 4: neckInset
+            default: neckHeight
+            }
+        }
         set {
             switch index {
             case 0: halfWidth = newValue
@@ -188,9 +198,12 @@ struct IslandMorphTimeline: Sendable, Equatable {
     }
 
     /// The largest reach and height any frame takes (overshoot included), for the panel frame.
-    var envelope: (halfWidth: CGFloat, height: CGFloat) {
+    var envelope: (halfWidth: CGFloat, height: CGFloat) { Self.envelope(of: keyframes) }
+
+    /// The largest reach and height among `frames` (a morph's keyframes, computed once per morph).
+    nonisolated static func envelope(of frames: [IslandMorphState]) -> (halfWidth: CGFloat, height: CGFloat) {
         var halfWidth: CGFloat = 0, height: CGFloat = 0
-        for state in keyframes {
+        for state in frames {
             halfWidth = max(halfWidth, state.halfWidth)
             height = max(height, state.height)
         }
@@ -202,13 +215,32 @@ struct IslandMorphTimeline: Sendable, Equatable {
 /// grows, if it must, to hold every frame of it; once the morph has settled it shrinks to exactly
 /// the shape's bounding box. Pure.
 enum IslandPanelPlan {
-    /// The frame to grow to before `timeline` starts, or nil when `current` already holds it.
-    static func grow(_ current: CGRect, for timeline: IslandMorphTimeline, anchor: CGPoint) -> CGRect? {
-        let reach = timeline.envelope
-        let needed = IslandMorphState(halfWidth: reach.halfWidth, height: reach.height, ear: 0, bottomRadius: 0,
-                                      neckInset: 0, neckHeight: 0).rect(anchor: anchor)
+    /// The frame to grow to before a morph whose keyframes are `frames` starts, or nil when
+    /// `current` already holds it. Rounded outward to the pixel grid at `scale`, by the same amount
+    /// on both sides of the anchor, so the window's origin and size are whole pixels and the shape
+    /// stays centered in it.
+    static func grow(_ current: CGRect, frames: [IslandMorphState], anchor: CGPoint, scale: CGFloat) -> CGRect? {
+        let reach = IslandMorphTimeline.envelope(of: frames)
+        let needed = outward(IslandMorphState(halfWidth: reach.halfWidth, height: reach.height, ear: 0, bottomRadius: 0,
+                                              neckInset: 0, neckHeight: 0).rect(anchor: anchor), anchor: anchor, scale: scale)
         guard !current.isEmpty else { return needed }
         return current.contains(needed) ? nil : current.union(needed)
+    }
+
+    /// The frame to grow to before `timeline` starts (its keyframes computed here).
+    static func grow(_ current: CGRect, for timeline: IslandMorphTimeline, anchor: CGPoint, scale: CGFloat) -> CGRect? {
+        grow(current, frames: timeline.keyframes, anchor: anchor, scale: scale)
+    }
+
+    /// `rect` (centered on `anchor.x`, top at `anchor.y`) widened to the pixel grid: the left edge
+    /// rounds down and the right edge moves out by the same amount, so the center stays on the
+    /// anchor; the bottom rounds down. The anchor is on the half-pixel grid (a notch's center, a
+    /// pill's), so the right edge lands on the grid too.
+    static func outward(_ rect: CGRect, anchor: CGPoint, scale: CGFloat) -> CGRect {
+        let scale = scale > 0 ? scale : 1
+        let half = anchor.x - ((anchor.x - rect.width / 2) * scale).rounded(.down) / scale
+        let bottom = (rect.minY * scale).rounded(.down) / scale
+        return CGRect(x: anchor.x - half, y: bottom, width: 2 * half, height: rect.maxY - bottom)
     }
 
     /// The frame at rest: the settled shape's bounding box.

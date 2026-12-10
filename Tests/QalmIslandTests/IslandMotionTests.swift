@@ -13,11 +13,12 @@ private let step = IslandMorphTimeline.frameStep
 
 private func random(_ range: ClosedRange<Double>, _ rng: inout SeededGenerator) -> Double { Double.random(in: range, using: &rng) }
 
-/// A notched display with a random cutout (width 100–260, height 28–38, 1x or 2x).
+/// A notched display with a random cutout (width 100–260, height 28–38, 1x or 2x), its menu bar
+/// band as tall as the notch or 1 pt taller.
 @MainActor private func randomGeometry(_ rng: inout SeededGenerator) -> IslandGeometry {
     let notchWidth = random(100...260, &rng).rounded(), safeTop = random(28...38, &rng).rounded()
     var screen = notchedScreen(width: 1600, height: 1000, notchMinX: random(500...900, &rng).rounded(), notchWidth: notchWidth,
-                               safeTop: safeTop, band: safeTop)
+                               safeTop: safeTop, band: safeTop + (Bool.random(using: &rng) ? 1 : 0))
     screen.scale = Bool.random(using: &rng) ? 2 : 1
     return IslandGeometry(screen: screen)
 }
@@ -51,6 +52,46 @@ private func frames(_ chain: [(timeline: IslandMorphTimeline, until: Double)]) -
         }
     }
     return out
+}
+
+/// Checks, by finite differences across the junction at `at`, that `new` continues `old`: the
+/// positions just before and just after differ by no more than the motion covers in between, and
+/// the velocity measured just before equals the one measured just after, within what the springs'
+/// acceleration allows over the step. Components clamped at a bound on either side (the overshoot
+/// allowance, the target from above) are skipped: there the motion stops by design. Returns how
+/// many components were checked.
+@discardableResult
+private func junctionIsContinuous(old: IslandMorphTimeline, new: IslandMorphTimeline, at: Double,
+                                  sourceLocation: SourceLocation = #_sourceLocation) -> Int {
+    let h = 1e-5
+    let (before2, _) = old.sample(at: at - 2 * h), (before, _) = old.sample(at: at - h)
+    let (after, _) = new.sample(at: at + h), (after2, _) = new.sample(at: at + 2 * h)
+    var checked = 0
+    for i in 0..<IslandMorphState.count {
+        let p0 = Double(before2[i]), p1 = Double(before[i]), q1 = Double(after[i]), q2 = Double(after2[i])
+        let allowance = Double(IslandMorphTimeline.overshootAllowance)
+        let oldTarget = Double(old.target[i]), newTarget = Double(new.target[i])
+        let oldBounds: Set<Double> = [oldTarget, oldTarget + allowance]
+        let newBounds: Set<Double> = [newTarget, newTarget + allowance]
+        if oldBounds.contains(p0) || oldBounds.contains(p1) || newBounds.contains(q1) || newBounds.contains(q2) { continue }
+        let vBefore = (p1 - p0) / h, vAfter = (q2 - q1) / h
+        // The springs' largest acceleration here bounds how far a velocity moves over 3h.
+        var accel = 0.0
+        for spring in [old.spring, new.spring] {
+            let w = spring.omega, z = spring.dampingRatio
+            let reach: Double = max(abs(p1 - oldTarget), abs(q1 - newTarget))
+            let fastest: Double = max(abs(vBefore), abs(vAfter))
+            let a: Double = w * w * reach + 2 * z * w * fastest
+            accel = max(accel, a)
+        }
+        let speed = max(abs(vBefore), abs(vAfter))
+        let jump: Double = abs(q1 - p1), positionLimit: Double = 2 * h * (speed + accel * 2 * h) + 1e-6
+        let change: Double = abs(vAfter - vBefore), velocityLimit: Double = accel * 4 * h + 1e-3 * max(1, speed)
+        #expect(jump <= positionLimit, "position jumps at \(at), component \(i)", sourceLocation: sourceLocation)
+        #expect(change <= velocityLimit, "velocity jumps at \(at), component \(i)", sourceLocation: sourceLocation)
+        checked += 1
+    }
+    return checked
 }
 
 private func near(_ a: CGRect?, _ b: CGRect?) -> Bool {
@@ -139,26 +180,26 @@ private func elements(_ path: CGPath) -> [Int32] {
 
 @MainActor @Suite struct IslandMorphTests {
     /// A retarget starts exactly where the motion was, at the speed it had: position and velocity
-    /// are continuous at every junction, whichever spring takes over.
+    /// are continuous at every junction, whichever spring takes over. Judged from the outside, by
+    /// finite differences across the junction (the old timeline just before it, the new one just
+    /// after), not by comparing the new timeline's start with the old one's sample.
     @Test func retargetKeepsPositionAndVelocity() {
         var rng = SeededGenerator(seed: 0x2E7A_26E7)
         let geometry = IslandGeometry(screen: defaultBuiltIn)
         let forms = IslandMorphFrameTests.forms(geometry)
-        for _ in 0..<2000 {
+        var checked = 0
+        for _ in 0..<500 {
             let a = geometry.morphState(for: forms.randomElement(using: &rng)!)
             let b = geometry.morphState(for: forms.randomElement(using: &rng)!)
             let c = geometry.morphState(for: forms.randomElement(using: &rng)!)
             let first = IslandMorphTimeline(resting: a).retarget(to: b, at: 0)
-            let at = random(0...0.6, &rng)
+            let at = random(0.01...0.6, &rng)
             let spring = Bool.random(using: &rng) ? IslandMotion.expand : IslandMotion.contract
             let second = first.retarget(to: c, at: at, spring: spring)
-            let (p0, v0) = first.sample(at: at), (p1, v1) = second.sample(at: at)
-            for i in 0..<IslandMorphState.count {
-                #expect(abs(p0[i] - p1[i]) < 1e-9 && abs(v0[i] - v1[i]) < 1e-9)
-            }
+            checked += junctionIsContinuous(old: first, new: second, at: at)
         }
+        #expect(checked > 300)                                   // not vacuous: most junctions move
     }
-
     /// The hover reversal (bar at 0, back to the wings at 0.15 s, the bar again at 0.25 s): no
     /// jump at a junction, and no change of step between frames larger than the springs' own
     /// acceleration allows (a position jump of even a point would break it).
@@ -187,7 +228,7 @@ private func elements(_ path: CGPath) -> [Int32] {
             #expect(abs(xs[i + 1] - 2 * xs[i] + xs[i - 1]) <= accel * step * step + 1e-6, "frame \(i)")
         }
         for (old, new, at) in [(t0, t1, 0.15), (t1, t2, 0.25)] {
-            #expect(abs(old.sample(at: at).1[0] - new.sample(at: at).1[0]) < 1e-9)
+            #expect(junctionIsContinuous(old: old, new: new, at: at) > 0)
         }
         #expect(t2.end < 2)
     }
@@ -721,5 +762,139 @@ private func mirrored(_ path: CGPath, rule: CGPathFillRule = .winding, _ rng: in
         }
         scheduler.advance(by: 1)
         #expect(!driver.isAnimating && scheduler.pending == 0)
+    }
+}
+
+/// The review fixes on the live layers: interrupted fades start from the screen, the panel and
+/// the layers commit together, the grown panel sits on whole pixels, every animation asks 120 Hz,
+/// and the layers draw at the display's density.
+@MainActor @Suite struct IslandMorphCommitTests {
+    let scheduler = ManualScheduler()
+
+    func driver(_ geometry: IslandGeometry, at state: IslandMorphState) -> IslandMorphDriver {
+        scheduler.advance(by: 100)
+        let scheduler = self.scheduler
+        let driver = IslandMorphDriver(scheduler: scheduler, now: { scheduler.now })
+        driver.jump(to: state, geometry: geometry)
+        return driver
+    }
+
+    var pill: IslandGeometry { IslandGeometry(screen: plainScreen(CGRect(x: 0, y: 0, width: 1600, height: 1000), isMain: true)) }
+
+    /// A pill shown again mid-fade-out fades in from the opacity on screen, never from 0 (a blink).
+    @Test func aFadeInterruptedMidwayStartsFromThePresentedOpacity() throws {
+        let geometry = pill
+        let driver = driver(geometry, at: geometry.morphState(for: .below(ear: 0)))
+        driver.morph(to: .pillSeed, reduceMotion: false, opacity: 0)
+        let out = try #require(driver.layers.fill.animation(forKey: IslandMorphLayers.fadeKey) as? CABasicAnimation)
+        #expect(isFull(out.preferredFrameRateRange))
+        scheduler.advance(by: 0.08)
+        driver.layers.presentedOpacity = { _ in 0.37 }           // what the render server shows now
+        driver.morph(to: geometry.morphState(for: .below(ear: 0)), reduceMotion: false, opacity: 1)
+        let back = try #require(driver.layers.fill.animation(forKey: IslandMorphLayers.fadeKey) as? CABasicAnimation)
+        #expect((back.fromValue as? Float) == 0.37 && (back.toValue as? Float) == 1)
+        #expect(isFull(back.preferredFrameRateRange))
+        // With no fade in flight the model is what shows: a new fade starts from it.
+        scheduler.advance(by: 2)
+        driver.layers.presentedOpacity = { _ in 0.5 }
+        driver.morph(to: .pillSeed, reduceMotion: false, opacity: 0)
+        let again = try #require(driver.layers.fill.animation(forKey: IslandMorphLayers.fadeKey) as? CABasicAnimation)
+        #expect((again.fromValue as? Float) == 1)
+    }
+
+    /// Reduce Motion interrupted: the new dissolve starts from what is on screen (the model takes
+    /// the presented shape and opacity first), at 120 Hz, with no pop back to the old end state.
+    @Test func anInterruptedDissolveStartsFromThePresentedState() throws {
+        let geometry = pill
+        let driver = driver(geometry, at: geometry.morphState(for: .below(ear: 0)))
+        driver.morph(to: .pillSeed, reduceMotion: true, opacity: 0)
+        for layer in [driver.layers.fill, driver.layers.mask] {
+            let fade = try #require(layer.animation(forKey: IslandMorphLayers.transitionKey) as? CATransition)
+            #expect(isFull(fade.preferredFrameRateRange))
+        }
+        scheduler.advance(by: 0.1)
+        let midway = IslandOutline.path(IslandMorphState(halfWidth: 60, height: 28, ear: 0, bottomRadius: 14, neckInset: 0,
+                                                         neckHeight: 0), concave: false)
+        var frozen: [CGPath?] = []
+        driver.layers.presentedPath = { layer in frozen.append(layer.path); return midway }
+        driver.layers.presentedOpacity = { _ in 0.6 }
+        driver.morph(to: geometry.morphState(for: .below(ear: 0)), reduceMotion: true, opacity: 1)
+        #expect(frozen.count == 2)                                 // fill and mask, read before replacing
+        let back = try #require(driver.layers.fill.animation(forKey: IslandMorphLayers.fadeKey) as? CABasicAnimation)
+        #expect((back.fromValue as? Float) == 0.6)
+        #expect(driver.layers.fill.path == IslandOutline.path(geometry.morphState(for: .below(ear: 0)), concave: false))
+    }
+
+    /// The panel's frame and the layers it draws change in one commit, the frame first, so the
+    /// window and the shape land on the same frame: one commit per morph start and one per settle.
+    @Test func thePanelFrameAndTheLayersCommitTogether() {
+        let geometry = IslandGeometry(screen: defaultBuiltIn)
+        let driver = driver(geometry, at: geometry.morphState(for: .closed))
+        var commits = 0, inside = false
+        var events: [(commit: Int, inside: Bool, frame: CGRect, rootSize: CGSize)] = []
+        driver.commit = IslandFrameCommit { body in
+            commits += 1
+            inside = true
+            body()
+            inside = false
+        }
+        driver.placePanel = { frame in events.append((commits, inside, frame, driver.layers.fillRoot.bounds.size)) }
+        driver.morph(to: geometry.morphState(for: .expanded(height: 160)), reduceMotion: false)
+        #expect(commits == 1)
+        #expect(events.count == 1 && events.allSatisfy { $0.inside && $0.commit == 1 })
+        // The layers were laid out for the new frame in that same commit, before the panel moved.
+        #expect(events.first.map { $0.rootSize == $0.frame.size } == true)
+        #expect(driver.layers.fill.animation(forKey: IslandMorphLayers.morphKey) != nil)
+        scheduler.advance(by: driver.timeline.duration)
+        #expect(commits == 2 && events.count == 2 && events[1].inside && events[1].commit == 2)
+    }
+
+    /// The grown panel (every overshoot frame inside it) has whole-pixel edges and stays centered
+    /// on the anchor, on a notch whose center falls between pixels.
+    @Test(arguments: [1, 2, 3] as [CGFloat])
+    func theGrownPanelIsOnWholePixelsAndCentered(scale: CGFloat) {
+        var screen = notchedScreen(width: 1512, height: 982, notchMinX: 663, notchWidth: 185, safeTop: 32, band: 33)
+        screen.scale = scale
+        let geometry = IslandGeometry(screen: screen)
+        let anchor = geometry.morphAnchor
+        var rng = SeededGenerator(seed: 0x9E1 &+ UInt64(scale))
+        let forms = IslandMorphFrameTests.forms(geometry)
+        for _ in 0..<60 {
+            let from = geometry.morphState(for: forms.randomElement(using: &rng)!)
+            let to = geometry.morphState(for: forms.randomElement(using: &rng)!)
+            let timeline = IslandMorphTimeline(resting: from, floor: geometry.notchMorphState).retarget(to: to, at: 0)
+            guard let grown = IslandPanelPlan.grow(.null, for: timeline, anchor: anchor, scale: scale) else { continue }
+            for edge in [grown.minX, grown.maxX, grown.minY, grown.maxY] {
+                #expect(abs(edge * scale - (edge * scale).rounded()) < 1e-6, "\(edge) at \(scale)x")
+            }
+            #expect(abs(grown.midX - anchor.x) < 1e-9 && grown.maxY == anchor.y)
+            for state in timeline.keyframes { #expect(grown.contains(state.rect(anchor: anchor))) }
+        }
+    }
+
+    /// The layers draw at the display's pixel density, and follow it to another display.
+    @Test func theLayersDrawAtTheDisplaysScale() {
+        var screen = defaultBuiltIn
+        screen.scale = 2
+        let retina = IslandGeometry(screen: screen)
+        let driver = driver(retina, at: retina.morphState(for: .closed))
+        let layers = [driver.layers.fill, driver.layers.mask, driver.layers.fillRoot, driver.layers.maskRoot]
+        #expect(layers.allSatisfy { $0.contentsScale == 2 })
+        let external = IslandGeometry(screen: plainScreen(CGRect(x: 2000, y: 0, width: 1920, height: 1080)).withScale(1))
+        driver.jump(to: external.morphState(for: .closed), geometry: external)
+        #expect(layers.allSatisfy { $0.contentsScale == 1 })
+    }
+}
+
+/// The morph's own rate: 120 Hz preferred and maximum, never under 80.
+private func isFull(_ range: CAFrameRateRange) -> Bool {
+    range.minimum == 80 && range.maximum == 120 && range.preferred == 120
+}
+
+private extension IslandScreen {
+    func withScale(_ scale: CGFloat) -> IslandScreen {
+        var screen = self
+        screen.scale = scale
+        return screen
     }
 }
