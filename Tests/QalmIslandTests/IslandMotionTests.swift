@@ -492,3 +492,226 @@ private func elements(_ path: CGPath) -> [Int32] {
         #expect(left == 1 && scheduler.pending == 0)
     }
 }
+
+/// Whether `path` is mirror-symmetric about x = 0 at `count` seeded points of its box.
+private func mirrored(_ path: CGPath, rule: CGPathFillRule = .winding, _ rng: inout SeededGenerator, count: Int = 60) -> Bool {
+    let box = path.boundingBoxOfPath.insetBy(dx: -2, dy: -2)
+    guard !box.isNull, box.width > 0 else { return true }
+    let reach = max(abs(box.minX), abs(box.maxX))
+    for _ in 0..<count {
+        let p = CGPoint(x: random(-Double(reach)...Double(reach), &rng), y: random(Double(box.minY)...Double(box.maxY), &rng))
+        if path.contains(p, using: rule) != path.contains(CGPoint(x: -p.x, y: p.y), using: rule) { return false }
+    }
+    return true
+}
+
+/// The neck (the card narrower inside the menu bar band beside an indicator) stays symmetric
+/// through overshoot: both insets come from one value, clamped alike (#120's lopsided case).
+@MainActor @Suite struct IslandNeckSymmetryTests {
+    let geometry = IslandGeometry(screen: defaultBuiltIn)
+    let necked = IslandMode.expanded(height: 160, side: 120, neck: 40)
+
+    @Test func theNeckStaysSymmetricThroughEveryMorphAndOvershoot() throws {
+        var rng = SeededGenerator(seed: 0x4EC4)
+        let target = geometry.morphState(for: necked)
+        #expect(target.neckInset > 0)   // the case under test has a neck
+        let starts: [IslandMode] = [.closed, .expanded(height: 160, side: 120), .expanded(height: 300, side: 140, neck: 10)]
+        for start in starts {
+            let timeline = IslandMorphTimeline(resting: geometry.morphState(for: start), floor: geometry.notchMorphState)
+                .retarget(to: target, at: 0)
+            for state in timeline.keyframes {
+                #expect(mirrored(IslandOutline.path(state, concave: true), &rng), "\(start) → \(state)")
+                #expect(mirrored(IslandOutline.mask(state, concave: true, hole: geometry.notchMorphState), rule: .evenOdd, &rng))
+            }
+        }
+        // The SwiftUI shape's builder mixed linearly past the end (progress 1.08), with the neck
+        // given as a left edge and a width: still mirrored.
+        let spec = geometry.shape(for: necked)
+        let neck = try #require(spec.neck)
+        let w = spec.size.width
+        for t in stride(from: 0.0, through: 1.08, by: 0.04) {
+            let mix = { (a: CGFloat, b: CGFloat) in a + (b - a) * CGFloat(t) }
+            let rect = CGRect(x: -w / 2, y: 0, width: w, height: spec.size.height)
+            let path = IslandOutline.concave(in: rect, topLeft: 0, topRight: 0, bottom: spec.bottomRadius,
+                                             neckMinX: mix(0, neck.minX), neckWidth: mix(w, neck.width),
+                                             neckHeight: mix(spec.size.height, neck.height))
+            #expect(mirrored(path, &rng, count: 200), "progress \(t)")
+        }
+    }
+}
+
+/// F2 and F3 on every morph frame: the top edge is the screen's top (no gap, no hairline), settled
+/// wings are exactly as tall as the notch with its corner radius, and the content area is mirrored.
+@MainActor @Suite struct IslandBezelFlushTests {
+    @Test(arguments: morphScreens)
+    func everyFrameIsFlushWithTheTopAndSettledWingsMatchTheNotch(screen: IslandScreen) throws {
+        let geometry = IslandGeometry(screen: screen)
+        let notch = try #require(geometry.notch)
+        let closed = geometry.morphState(for: .closed)
+        var rng = SeededGenerator(seed: 0xF2F3)
+        for _ in 0..<20 {
+            for state in frames(randomChain(geometry, &rng)) {
+                let box = IslandOutline.path(state, concave: true).boundingBoxOfPath
+                #expect(box.minY == 0)                                                   // flush with the top
+                #expect(state.height >= closed.height && state.halfWidth >= closed.halfWidth)   // never inside the notch
+            }
+        }
+        let wings = IslandMode.wings(wing: 60, strip: 0)
+        let settled = geometry.morphState(for: wings)
+        #expect(abs(settled.height - notch.height) < 1e-9)                               // as tall as the notch row
+        #expect(abs(settled.bottomRadius - geometry.notchRadius) < 1e-9)                 // concentric with its corners
+        let timeline = IslandMorphTimeline(resting: closed, floor: closed).retarget(to: settled, at: 0)
+        for state in timeline.keyframes {
+            // The wing band (the notch row) is mirrored: equal reach either side of the cutout.
+            let mask = IslandOutline.mask(state, concave: true, hole: closed)
+            for y in stride(from: 1.0, to: Double(notch.height) - 1, by: 3) {
+                for x in stride(from: 0.5, through: Double(state.halfWidth) + 1, by: 2) {
+                    let p = CGPoint(x: x, y: y), q = CGPoint(x: -x, y: y)
+                    #expect(mask.contains(p, using: .evenOdd) == mask.contains(q, using: .evenOdd))
+                }
+            }
+        }
+    }
+}
+
+/// G5, G8 and H7 at the engine.
+@MainActor @Suite struct IslandMotionStressTests {
+    let scheduler = ManualScheduler()
+    let geometry = IslandGeometry(screen: defaultBuiltIn)
+
+    func makeDriver() -> IslandMorphDriver {
+        scheduler.advance(by: 100)
+        let scheduler = self.scheduler
+        let driver = IslandMorphDriver(scheduler: scheduler, now: { scheduler.now })
+        driver.jump(to: geometry.morphState(for: .closed), geometry: geometry)
+        return driver
+    }
+
+    var wings: IslandMode { IslandPlanner.liveWings(IslandWingContent(left: 18, right: 40, compactRight: 30, bar: false), menuSpan: nil) }
+    var bar: IslandMode {
+        .bezel(IslandPlanner.bezel(notch: geometry.notch!, frame: geometry.frame, menuSpan: nil, statusSpan: nil))
+    }
+
+    /// Drives `changes` (a target and how long until the next), checking every 1/120 s frame in
+    /// between: symmetric, inside the panel, never inside the notch. Then lets it settle and checks
+    /// nothing is left: no animation, no pending one-shot, the panel exactly the last shape.
+    func run(_ driver: IslandMorphDriver, _ changes: [(IslandMode, Double)], rng: inout SeededGenerator) {
+        let anchor = geometry.morphAnchor, closed = geometry.morphState(for: .closed)
+        var asymmetric = 0, outside = 0, inside = 0
+        for (mode, wait) in changes {
+            driver.morph(to: geometry.morphState(for: mode), reduceMotion: false)
+            let timeline = driver.timeline
+            var t = timeline.begin
+            while t < min(timeline.end, timeline.begin + wait) {
+                let state = timeline.sample(at: t).0
+                if !driver.panelFrame.contains(state.rect(anchor: anchor)) { outside += 1 }
+                if state.height < closed.height || state.halfWidth < closed.halfWidth { inside += 1 }
+                if !mirrored(IslandOutline.path(state, concave: true), &rng, count: 12) { asymmetric += 1 }
+                t += step
+            }
+            scheduler.advance(by: wait)
+            #expect(scheduler.pending <= 1)
+        }
+        #expect(asymmetric == 0 && outside == 0 && inside == 0)
+        scheduler.advance(by: 2)
+        #expect(!driver.isAnimating && !driver.layers.isAnimating && scheduler.pending == 0)
+        #expect(driver.panelFrame == IslandPanelPlan.rest(driver.timeline.target, anchor: anchor))
+        #expect(driver.timeline.target == geometry.morphState(for: changes.last!.0))
+    }
+
+    @Test func rapidHoverInAndOut() {
+        var rng = SeededGenerator(seed: 0x407E)
+        let driver = makeDriver()
+        driver.morph(to: geometry.morphState(for: wings), reduceMotion: false)
+        scheduler.advance(by: 1)
+        let changes = (0..<300).map { i in (i % 2 == 0 ? bar : wings, random(0.004...0.06, &rng)) }
+        run(driver, changes, rng: &rng)
+    }
+
+    /// Key repeat while the wings grow: live levels at a new width every 30 ms.
+    @Test func rapidKeyPressesDuringAMorph() {
+        var rng = SeededGenerator(seed: 0x4E75)
+        let driver = makeDriver()
+        let changes = (0..<120).map { _ in
+            (IslandMode.wings(wing: CGFloat(random(40...90, &rng)).rounded(), strip: IslandConstants.barStrip), 0.03)
+        }
+        run(driver, changes, rng: &rng)
+    }
+
+    /// A new track while the wings are still opening: a new width mid-expand, then the card, then back.
+    @Test func trackChangeDuringExpand() {
+        var rng = SeededGenerator(seed: 0x77AC)
+        let driver = makeDriver()
+        let other = IslandPlanner.liveWings(IslandWingContent(left: 18, right: 70, compactRight: 50, bar: false), menuSpan: nil)
+        run(driver, [(wings, 0.05), (other, 0.02), (.expanded(height: 160, side: IslandConstants.bezelDefaultSide), 0.1),
+                     (other, 0.5), (.closed, 1)], rng: &rng)
+    }
+
+    /// G5 idle: when the music ends (`IslandMediaSource.graceSeconds` after pausing) the Island
+    /// goes back into the notch on the critically damped spring, without overshoot, and idles.
+    @Test func idleCollapsesBackIntoTheNotchSmoothly() {
+        let driver = makeDriver()
+        driver.morph(to: geometry.morphState(for: wings), reduceMotion: false)
+        scheduler.advance(by: 1)
+        driver.morph(to: geometry.morphState(for: .closed), reduceMotion: false)
+        let close = driver.timeline
+        #expect(close.spring == IslandMotion.contract)
+        let widths = close.keyframes.map(\.halfWidth)
+        #expect(zip(widths.dropFirst(), widths).allSatisfy { $0 <= $1 + 1e-9 })   // only inward
+        #expect(widths.last == geometry.morphState(for: .closed).halfWidth)
+        scheduler.advance(by: close.duration)
+        #expect(!driver.isAnimating && driver.layers.fill.animationKeys() == nil && scheduler.pending == 0)
+        #expect(driver.panelFrame == IslandPanelPlan.rest(geometry.morphState(for: .closed), anchor: geometry.morphAnchor))
+    }
+
+    /// G5 paused: the bars spring from the height they are drawn at down to the flat line (no snap).
+    @Test func pausedBarsSettleFlatFromWhereTheyAre() throws {
+        let view = IslandMusicVisualTests.bars()
+        view.configure(color: .systemGreen, mode: .ambient, reduceMotion: false)
+        let before = view.barHeights
+        view.configure(color: .systemGreen, mode: .resting, reduceMotion: false)
+        let springs = view.settleAnimations
+        #expect(!springs.isEmpty)
+        for spring in springs {
+            let from = try #require((spring.fromValue as? NSNumber).map { CGFloat($0.doubleValue) } ?? (spring.fromValue as? CGFloat))
+            #expect(before.contains { abs($0 - from) < 1e-6 })                      // starts where it was drawn
+            #expect((spring.toValue as? NSNumber)?.doubleValue ?? Double(spring.toValue as? CGFloat ?? -1)
+                    == Double(IslandWaveformView.restingHeight))
+        }
+        // Reduce Motion: no spring, a cross-fade.
+        let calm = IslandMusicVisualTests.bars()
+        calm.configure(color: .systemGreen, mode: .ambient, reduceMotion: true)
+        calm.configure(color: .systemGreen, mode: .resting, reduceMotion: true)
+        #expect(calm.settleAnimations.isEmpty && calm.isCrossFading)
+    }
+
+    /// G8: the Island is opaque black whatever the appearance or accent.
+    @Test func theShapeIsAlwaysBlack() throws {
+        for name in [NSAppearance.Name.aqua, .darkAqua, .accessibilityHighContrastAqua] {
+            var color: CGColor?
+            NSAppearance(named: name)?.performAsCurrentDrawingAppearance { color = IslandMorphLayers().fill.fillColor }
+            let rgb = try #require(color?.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent, options: nil))
+            #expect(rgb.components == [0, 0, 0, 1], "\(name)")
+        }
+    }
+
+    /// G8 Reduce Motion: every shape change is a dissolve; no keyframe, spring or scale is added.
+    @Test func reduceMotionNeverSprings() {
+        var rng = SeededGenerator(seed: 0x4ED0)
+        let driver = makeDriver()
+        let forms = IslandMorphFrameTests.forms(geometry)
+        for _ in 0..<40 {
+            driver.morph(to: geometry.morphState(for: forms.randomElement(using: &rng)!), reduceMotion: true)
+            for layer in [driver.layers.fill, driver.layers.mask] {
+                for key in layer.animationKeys() ?? [] {
+                    #expect(layer.animation(forKey: key) is CATransition || layer.animation(forKey: key) is CABasicAnimation)
+                    #expect(!(layer.animation(forKey: key) is CAKeyframeAnimation) && !(layer.animation(forKey: key) is CASpringAnimation))
+                }
+            }
+            #expect(driver.timeline.duration == 0)
+            scheduler.advance(by: random(0...0.3, &rng))
+        }
+        scheduler.advance(by: 1)
+        #expect(!driver.isAnimating && scheduler.pending == 0)
+    }
+}

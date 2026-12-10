@@ -117,9 +117,10 @@ enum IslandOutline {
         let topRight = max(0, min(topRightRadius, w / 4, h / 2))
         let top = max(topLeft, topRight)
         let bottom = max(0, min(bottomRadius, h - top, (w - topLeft - topRight) / 2))
-        // How far the neck stands in from each side (0: no neck on that side).
+        // How far the neck stands in from each side (0: no neck on that side), both from the
+        // unclamped neck and clamped alike, so a symmetric neck stays symmetric even mid-overshoot.
         let insetLeft = min(max(neckMinX, 0), w / 2)
-        let insetRight = min(max(w - neckMinX - min(neckWidth, w), 0), w / 2)
+        let insetRight = min(max(w - neckMinX - neckWidth, 0), w / 2)
         // Where the neck ends, kept inside the shape so the body below it is never negative.
         let neckBottom = min(max(neckHeight, top), h - bottom)
 
