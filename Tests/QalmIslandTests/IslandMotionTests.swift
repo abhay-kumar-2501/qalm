@@ -175,10 +175,14 @@ private func elements(_ path: CGPath) -> [Int32] {
         let chain = [(t0, 0.15), (t1, 0.25), (t2, t2.end)]
         let xs = frames(chain).map { Double($0.halfWidth) }
         let travel = Double(abs(bar.halfWidth - wings.halfWidth))
-        let speed = zip(xs.dropFirst(), xs).map { abs($0 - $1) / step }.max() ?? 0
-        let accel = [IslandMotion.expand, IslandMotion.contract].map { spring in
-            spring.omega * spring.omega * travel + 2 * spring.dampingRatio * spring.omega * speed
-        }.max() ?? 0
+        var speed = 0.0
+        for i in 1..<xs.count { speed = max(speed, abs(xs[i] - xs[i - 1]) / step) }
+        var accel = 0.0
+        for spring in [IslandMotion.expand, IslandMotion.contract] {
+            let stiffness: Double = spring.omega * spring.omega * travel
+            let damping: Double = 2 * spring.dampingRatio * spring.omega * speed
+            accel = max(accel, stiffness + damping)
+        }
         for i in 1..<(xs.count - 1) {
             #expect(abs(xs[i + 1] - 2 * xs[i] + xs[i - 1]) <= accel * step * step + 1e-6, "frame \(i)")
         }
@@ -246,14 +250,16 @@ private func elements(_ path: CGPath) -> [Int32] {
             let hole = try #require(geometry.notchMorphState)
             let holePath = IslandOutline.path(hole, concave: true)
             var points: [CGPoint] = []
-            for x in stride(from: -hole.halfWidth + 0.5, through: hole.halfWidth - 0.5, by: 3) {
-                for y in stride(from: 0.5, through: hole.height - 0.5, by: 2) where holePath.contains(CGPoint(x: x, y: y)) {
+            // Off the grid of whole and half points, so no sample sits exactly on a curve's edge.
+            for x in stride(from: -hole.halfWidth + 0.37, through: hole.halfWidth - 0.37, by: 3) {
+                for y in stride(from: 0.41, through: hole.height - 0.41, by: 2) where holePath.contains(CGPoint(x: x, y: y)) {
                     points.append(CGPoint(x: x, y: y))
                 }
             }
             for state in frames(randomChain(geometry, &rng)) {
                 let mask = IslandOutline.mask(state, concave: true, hole: hole)
-                #expect(!points.contains { mask.contains($0, using: .evenOdd) }, "\(state)")
+                let covered = points.first { mask.contains($0, using: .evenOdd) }
+                #expect(covered == nil, "\(state) over hole \(hole), at \(String(describing: covered))")
             }
         }
     }
@@ -380,7 +386,9 @@ private func elements(_ path: CGPath) -> [Int32] {
         let (state, velocity) = first.sample(at: scheduler.now)
         #expect(second.from == state && second.velocity == velocity && second.begin == scheduler.now)
         let fill = try #require(driver.layers.fill.animation(forKey: IslandMorphLayers.morphKey) as? CAKeyframeAnimation)
-        #expect((fill.values?.first as? CGPath) == IslandOutline.path(state, concave: true))
+        let firstValue = try #require(fill.values?.first)
+        #expect(CFGetTypeID(firstValue as CFTypeRef) == CGPath.typeID)
+        #expect(unsafeBitCast(firstValue as AnyObject, to: CGPath.self) == IslandOutline.path(state, concave: true))
         #expect(scheduler.pending == 1)   // the first settle was cancelled
     }
 
@@ -407,12 +415,13 @@ private func elements(_ path: CGPath) -> [Int32] {
         let (driver, log) = makeDriver(at: card)
         let start = driver.panelFrame
         driver.morph(to: geometry.morphState(for: .closed), reduceMotion: false)
+        let duration = driver.timeline.duration
         #expect(log.frames.isEmpty)   // shrinking: the old frame holds every frame
-        scheduler.advance(by: driver.timeline.duration - step)
+        scheduler.advance(by: duration - step)
         #expect(log.frames.isEmpty && driver.panelFrame == start)
         scheduler.advance(by: step)
         #expect(log.frames.map(\.frame) == [rest(.closed)])
-        #expect(log.frames.first?.time == 100 + driver.timeline.duration)
+        #expect(log.frames.first.map { abs($0.time - (100 + duration)) < 1e-9 } == true)
 
         log.frames.removeAll()
         let now = scheduler.now
@@ -437,10 +446,11 @@ private func elements(_ path: CGPath) -> [Int32] {
             driver.morph(to: geometry.morphState(for: forms.randomElement(using: &rng)!), reduceMotion: false)
             let timeline = driver.timeline
             let wait = random(0...0.5, &rng)
-            var t = timeline.begin
-            while t < min(timeline.end, timeline.begin + wait) {
-                #expect(driver.panelFrame.contains(timeline.sample(at: t).0.rect(anchor: anchor)))
-                t += step
+            // Every frame the render server plays (the frame at `end` is the target itself).
+            for i in 0..<timeline.frameCount where Double(i) * step < wait {
+                let sampled = timeline.sample(at: timeline.begin + Double(i) * step).0
+                #expect(driver.panelFrame.contains(sampled.rect(anchor: anchor)),
+                        "frame \(i) of \(timeline.frameCount): \(sampled), envelope \(timeline.envelope)")
             }
             scheduler.advance(by: wait)
             #expect(scheduler.pending <= 1)
@@ -455,9 +465,9 @@ private func elements(_ path: CGPath) -> [Int32] {
         let target = geometry.morphState(for: card)
         driver.morph(to: target, reduceMotion: true)
         for layer in [driver.layers.fill, driver.layers.mask] {
-            let fade = try #require(layer.animation(forKey: IslandMorphLayers.morphKey) as? CATransition)
+            let fade = try #require(layer.animation(forKey: IslandMorphLayers.transitionKey) as? CATransition)
             #expect(fade.type == .fade && fade.duration == IslandMotion.crossFade && fade.beginTime == 100)
-            #expect(!(layer.animation(forKey: IslandMorphLayers.morphKey) is CAKeyframeAnimation))
+            #expect(layer.animation(forKey: IslandMorphLayers.morphKey) == nil)
         }
         #expect(driver.layers.fill.path == IslandOutline.path(target, concave: true))
         #expect(log.frames.map(\.frame) == [rest(card)])   // grown at once
@@ -601,13 +611,11 @@ private func mirrored(_ path: CGPath, rule: CGPathFillRule = .winding, _ rng: in
         for (mode, wait) in changes {
             driver.morph(to: geometry.morphState(for: mode), reduceMotion: false)
             let timeline = driver.timeline
-            var t = timeline.begin
-            while t < min(timeline.end, timeline.begin + wait) {
-                let state = timeline.sample(at: t).0
+            for i in 0..<timeline.frameCount where Double(i) * step < wait {
+                let state = timeline.sample(at: timeline.begin + Double(i) * step).0
                 if !driver.panelFrame.contains(state.rect(anchor: anchor)) { outside += 1 }
                 if state.height < closed.height || state.halfWidth < closed.halfWidth { inside += 1 }
                 if !mirrored(IslandOutline.path(state, concave: true), &rng, count: 12) { asymmetric += 1 }
-                t += step
             }
             scheduler.advance(by: wait)
             #expect(scheduler.pending <= 1)

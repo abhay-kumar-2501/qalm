@@ -371,7 +371,8 @@ final class IslandLayerView: NSView {
             panel.orderFrontRegardless()
         }
         let panel = self.panel
-        let leave: (@MainActor () -> Void)? = state.shown ? nil : { panel.orderOut(nil) }
+        var leave: (@MainActor () -> Void)?
+        if !state.shown { leave = { @MainActor in panel.orderOut(nil) } }
         driver.morph(to: target, reduceMotion: reduceMotion, opacity: opacity, settled: leave)
         present(mode: state.mode, shape: shape, shown: state.shown, animated: true)
     }

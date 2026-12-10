@@ -16,6 +16,8 @@ import QuartzCore
 
     nonisolated static let morphKey = "morph"
     nonisolated static let fadeKey = "fade"
+    /// Core Animation files every `CATransition` under this key, whatever key it was added with.
+    nonisolated static let transitionKey = "transition"
     /// The frame rate the morph asks for: 120 Hz on ProMotion, never under 80.
     static let frameRate = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
 
@@ -45,8 +47,10 @@ import QuartzCore
 
     /// Shows `state`; with `timeline`, plays it (its target must be `state`).
     func show(_ state: IslandMorphState, concave: Bool, hole: IslandMorphState?, timeline: IslandMorphTimeline? = nil) {
-        fill.removeAnimation(forKey: Self.morphKey)
-        mask.removeAnimation(forKey: Self.morphKey)
+        for layer in [fill, mask] {
+            layer.removeAnimation(forKey: Self.morphKey)
+            layer.removeAnimation(forKey: Self.transitionKey)
+        }
         fill.path = IslandOutline.path(state, concave: concave)
         mask.path = IslandOutline.mask(state, concave: concave, hole: hole)
         guard let timeline, timeline.frameCount > 0 else { return }
@@ -78,7 +82,7 @@ import QuartzCore
             fade.duration = duration
             fade.beginTime = time
             fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            layer.add(fade, forKey: Self.morphKey)
+            layer.add(fade, forKey: Self.transitionKey)
         }
     }
 
@@ -102,6 +106,7 @@ import QuartzCore
     func removeAnimations() {
         for layer in [fill, mask] {
             layer.removeAnimation(forKey: Self.morphKey)
+            layer.removeAnimation(forKey: Self.transitionKey)
             layer.removeAnimation(forKey: Self.fadeKey)
         }
     }

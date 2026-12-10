@@ -126,6 +126,11 @@ struct IslandMorphTimeline: Sendable, Equatable {
             settle = max(settle, spring.settleTime(displacement: Double(from[i] - target[i]), velocity: velocity[i]))
         }
         duration = (settle / Self.frameStep).rounded(.up) * Self.frameStep
+        // A sub-threshold remainder still plays one frame, so a retarget from just short of rest
+        // keeps its position and velocity at the junction instead of snapping to the target.
+        if duration == 0, (0..<IslandMorphState.count).contains(where: { from[$0] != target[$0] || velocity[$0] != 0 }) {
+            duration = Self.frameStep
+        }
     }
 
     nonisolated var end: Double { begin + duration }
