@@ -132,6 +132,18 @@ import Testing
         #expect(windows.allSatisfy { $0.focusCount == 0 })
     }
 
+    @Test func commandBackspaceClearsATypedFilterBeforeItClosesAnything() {
+        let (switcher, _) = makeSwitcher()
+        switcher.hotkeyPressed(forward: true)
+        #expect(switcher.handle(.text("th")))
+        #expect(switcher.model.session?.filter == "th")
+        #expect(switcher.handle(.closeWindow))
+        #expect(switcher.model.session?.filter == "")
+        #expect(windows.allSatisfy { $0.closeCount == 0 })
+        #expect(switcher.handle(.closeWindow))
+        #expect(windows.reduce(0) { $0 + $1.closeCount } == 1)
+    }
+
     @Test func closingTheLastRowClosesThePanel() {
         let all = rows(["only"])
         let only = FakeSwitchable("only")
@@ -217,7 +229,8 @@ import Testing
                                           windowNumber: 0, context: nil, characters: chars,
                                           charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
         }
-        #expect(SwitcherPanelPresenter.key(for: try event(13, "w", .command)) == .closeWindow)
+        #expect(SwitcherPanelPresenter.key(for: try event(13, "w", .command)) == .cancel)
+        #expect(SwitcherPanelPresenter.key(for: try event(51, "\u{7F}", .command)) == .closeWindow)
         #expect(SwitcherPanelPresenter.key(for: try event(46, "m", .command)) == .minimize)
         #expect(SwitcherPanelPresenter.key(for: try event(4, "h", .command)) == .hideApp)
         #expect(SwitcherPanelPresenter.key(for: try event(5, "g", .command)) == .toggleStyle)

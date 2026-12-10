@@ -154,8 +154,10 @@ import SwiftUI
     static func key(for event: NSEvent) -> SwitcherKey? {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags.contains(.command) {
+            // ⌘W is matched by the letter, not the key position (like `FloatingPanel`'s close shortcut).
+            if event.charactersIgnoringModifiers?.lowercased() == "w" { return .cancel }   // closes the switcher
             switch Int(event.keyCode) {
-            case 13: return .closeWindow            // W
+            case 51: return .closeWindow            // ⌫: clears the filter, else closes the selected window
             case 46: return .minimize               // M
             case 4: return .hideApp                 // H
             case 5: return .toggleStyle             // G
@@ -227,7 +229,7 @@ struct SwitcherView: View {
 
     private var hints: [KeyHint] {
         var hints = [KeyHint(keys: ["⇥"], action: "Next"), KeyHint(keys: ["↩"], action: "Switch"),
-                     KeyHint(keys: ["⌘", "W"], action: "Close"), KeyHint(keys: ["esc"], action: "Cancel")]
+                     KeyHint(keys: ["⌘", "⌫"], action: "Close window"), KeyHint(keys: ["esc"], action: "Cancel")]
         if model.gridAvailable {
             hints.insert(KeyHint(keys: ["⌘", "G"], action: model.style == .grid ? "List" : "Grid"), at: 3)
         }
@@ -243,6 +245,8 @@ struct SwitcherView: View {
                 .foregroundStyle(filter.isEmpty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
                 .lineLimit(1)
             Spacer()
+            PanelCloseButton()
+                .padding(.trailing, -8)
         }
         .padding(.horizontal, 16)
         .frame(height: SwitcherPanelPresenter.filterHeight)

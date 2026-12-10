@@ -4,7 +4,7 @@ import CoreGraphics
 @MainActor protocol SwitchableWindow: AnyObject {
     /// Un-minimize if needed, `AXRaise`, then activate the owning app.
     func focus()
-    /// ⌘W: `AXPress` on the window's `AXCloseButton`. False when it has none or the press failed.
+    /// ⌘⌫: `AXPress` on the window's `AXCloseButton`. False when it has none or the press failed.
     func close() -> Bool
     /// ⌘M: minimise, or restore a minimised window. False when the app refused.
     func setMinimized(_ minimized: Bool) -> Bool
@@ -27,7 +27,7 @@ enum SwitcherKey: Equatable, Sendable {
     case cancel                 // Esc
     case deleteBackward
     case text(String)
-    /// ⌘W: close the selected window.
+    /// ⌘⌫: clear the filter when one is typed, else close the selected window. (⌘W closes the switcher, like Esc.)
     case closeWindow
     /// ⌘M: minimise or restore the selected window.
     case minimize
@@ -147,7 +147,13 @@ struct SwitcherCallbacks {
         case .text(let text):
             let filter = (model.session?.filter ?? "") + text
             model.session?.setFilter(filter)
-        case .closeWindow: closeSelected()
+        case .closeWindow:
+            // ⌘⌫ also clears typed text in most apps: with a filter typed, that is what it does.
+            if let filter = model.session?.filter, !filter.isEmpty {
+                model.session?.setFilter("")
+            } else {
+                closeSelected()
+            }
         case .minimize: toggleMinimizedSelected()
         case .hideApp: hideSelectedApp()
         case .toggleStyle:

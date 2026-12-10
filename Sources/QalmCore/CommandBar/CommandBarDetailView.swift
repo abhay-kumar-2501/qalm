@@ -538,7 +538,7 @@ struct CommandColorPreview: View {
                 .overlay(RoundedRectangle(cornerRadius: NativeMetrics.cardCornerRadius, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
                 .frame(width: 120, height: 120)
-                .accessibilityLabel("Colour \(hex)")
+                .accessibilityLabel("Color \(hex)")
             if let rgba {
                 CommandFactsGrid(rows: Self.rows(r: rgba.r, g: rgba.g, b: rgba.b, hex: hex))
             }

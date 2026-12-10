@@ -106,21 +106,21 @@ import SwiftUI
 
         let tab = KeyCode.tab
         context.hotkeys.declare(
-            HotkeyDescriptor(id: Self.switcherID, title: "Window Switcher", feature: .windows,
+            HotkeyDescriptor(id: Self.switcherID, title: "Window switcher", feature: .windows,
                              defaultCombo: KeyCombo(keyCode: tab, modifiers: [.control, .option]))
         ) { [weak self] in self?.switcherPressed(forward: true) }
         context.hotkeys.declare(
-            HotkeyDescriptor(id: Self.switcherBackID, title: "Window Switcher (Backward)", feature: .windows,
+            HotkeyDescriptor(id: Self.switcherBackID, title: "Window switcher (backward)", feature: .windows,
                              defaultCombo: KeyCombo(keyCode: tab, modifiers: [.control, .option, .shift]))
         ) { [weak self] in self?.switcherPressed(forward: false) }
         for action in SnapAction.allCases {
             context.hotkeys.declare(
-                HotkeyDescriptor(id: action.hotkeyID, title: action.title, feature: .windows,
+                HotkeyDescriptor(id: action.hotkeyID, title: action.shortcutTitle, feature: .windows,
                                  defaultCombo: action.defaultCombo)
             ) { [weak self] in self?.snapHotkey(action) }
         }
         context.hotkeys.declare(
-            HotkeyDescriptor(id: Self.restoreID, title: "Restore Window", feature: .windows, defaultCombo: nil)
+            HotkeyDescriptor(id: Self.restoreID, title: "Restore window", feature: .windows, defaultCombo: nil)
         ) { [weak self] in
             guard let self else { return }
             if self.switcher.isOpen {
@@ -131,7 +131,7 @@ import SwiftUI
         }
         // Ships unbound (design spec 0: thirteen default keys); a command-bar command too.
         context.hotkeys.declare(
-            HotkeyDescriptor(id: Self.pickerID, title: "Arrange Window", feature: .windows, defaultCombo: nil)
+            HotkeyDescriptor(id: Self.pickerID, title: "Arrange window", feature: .windows, defaultCombo: nil)
         ) { [weak self] in self?.openPicker(targetPID: nil) }
 
         configureSwitcher()
@@ -159,6 +159,7 @@ import SwiftUI
 
     public func makeSettingsView() -> AnyView? {
         AnyView(WindowsSettingsView(store: layoutStore, settings: context.settings, permissions: context.permissions,
+                                    hotkeys: context.hotkeys,
                                     preview: { [weak self] layout in self?.layoutPreview(layout).first }))
     }
 

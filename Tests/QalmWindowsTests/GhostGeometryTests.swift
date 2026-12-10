@@ -155,4 +155,15 @@ import Testing
         // Tiny rects clamp the radius instead of failing.
         #expect(SnapGhost.path(rect(0, 0, 8, 8)).boundingBox == rect(0, 0, 8, 8))
     }
+
+    /// A delayed ghost with nothing to draw (no screens, so no plan) must not keep its borrowed panel.
+    @MainActor @Test func aDelayedGhostWithNoPlanReleasesItsPanel() async {
+        _ = NSApplication.shared
+        let ghost = SnapGhost(screens: FakeScreens([]), showsSizeLabel: { false }, reduceMotion: { false })
+        ghost.show(from: nil, to: rect(0, 0, 100, 100), delay: 0.001)
+        #expect(ghost.borrowedCount == 1)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ghost.borrowedCount > 0, ContinuousClock.now < deadline { await Task.yield() }
+        #expect(ghost.borrowedCount == 0)
+    }
 }

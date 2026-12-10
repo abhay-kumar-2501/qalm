@@ -21,6 +21,29 @@ extension SettingKey where Value == SwitcherStyle {
 }
 
 enum WindowsSettings {
+    /// The Windows shortcuts that work, and how many have none (unset, or clashing with another).
+    struct ShortcutList: Equatable {
+        struct Row: Equatable { let title: String; let keys: String }
+        var rows: [Row]
+        var unboundCount: Int
+    }
+
+    /// Built from the shortcut registry, so it follows rebinding.
+    static func shortcutList(_ all: [(descriptor: HotkeyDescriptor, state: HotkeyState)]) -> ShortcutList {
+        var list = ShortcutList(rows: [], unboundCount: 0)
+        for (descriptor, state) in all where descriptor.feature == .windows {
+            switch state {
+            case .active(let combo), .suspended(let combo):
+                list.rows.append(.init(title: descriptor.title, keys: combo.displayString))
+            case .unbound, .conflict:
+                list.unboundCount += 1
+            case .featureDisabled:
+                break
+            }
+        }
+        return list
+    }
+
     /// The caption under the thumbnails toggle, verbatim from the spec.
     static let thumbnailsCaption =
         "Uses Screen Recording. macOS may show its screen-capture indicator while the switcher is open."

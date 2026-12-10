@@ -72,6 +72,58 @@ import Testing
         #expect(apps.queries == ["sa"])
     }
 
+    @Test func aLongQueryIsWholeForAskAndCappedForTheHeavyProviders() async {
+        let ask = FixedProvider(id: "claude.ask", items: [cmd("claude.ask:q", 0, fallback: true)])
+        let files = FixedProvider(id: "launcher.files", items: [cmd("launcher.files:a", 0.5)])
+        let bar = makeBar([ask, files])
+        let pasted = String(repeating: "abcdefghij", count: 100)   // 1,000 characters
+        bar.queryChanged(pasted)
+        await drainMainActor()
+        #expect(ask.queries.last == pasted)
+        #expect(files.queries.last?.count == CommandBarController.providerQueryLimit)
+        #expect(bar.model.query == pasted)
+    }
+
+    @Test func aLongQueryReachesTheChosenActionWhole() async {
+        let seen = Box<String?>(nil)
+        let action: CommandAction = { context in
+            seen.value = context.query.text
+            return .keepOpen
+        }
+        let ask = CommandItem(id: "claude.ask:q", title: "Ask Claude", score: 0.5, action: action)
+        let bar = makeBar([FixedProvider(id: "claude.ask", items: [ask])])
+        let pasted = String(repeating: "x", count: 1_000)
+        bar.queryChanged(pasted)
+        await drainMainActor()
+        bar.handle(.runPrimary)
+        await drainMainActor()
+        #expect(seen.value == pasted)
+    }
+
+    @Test func runningAppsAreReadOncePerShowNotOncePerRebuild() async {
+        let reads = Box(0)
+        let apps = FixedProvider(id: "launcher.apps", items: [cmd("launcher.apps:a", 0.5)])
+        let bar = makeBar([apps])
+        let center = NotificationCenter()
+        bar.workspaceCenter = center
+        bar.runningAppPaths = { reads.value += 1; return ["/Applications/A.app"] }
+        bar.queryChanged("a")
+        await drainMainActor()
+        bar.queryChanged("ab")
+        await drainMainActor()
+        bar.queryChanged("abc")
+        await drainMainActor()
+        #expect(reads.value == 1)
+        #expect(bar.model.runningAppPaths == ["/Applications/A.app"])
+        // An app launching or quitting makes the next rebuild read again.
+        center.post(name: NSWorkspace.didLaunchApplicationNotification, object: nil)
+        await eventually { !bar.runningAppsFresh }
+        bar.queryChanged("abcd")
+        await drainMainActor()
+        #expect(reads.value == 2)
+        bar.stopWatchingRunningApps()
+    }
+
     @Test func emptyQueryShowsSuggestionsAndRunsThemByRequery() async {
         let usage = MemoryUsageStore()
         usage.records = [CommandUsageRecord(id: "launcher.apps:safari", title: "Safari", count: 3, lastUsed: now),
@@ -229,7 +281,7 @@ import Testing
         bar.queryChanged("rep")
         await drainMainActor()
         let entries = bar.actionEntries(for: file, row: 0)
-        #expect(entries.map(\.title) == ["Open", "Reveal in Finder", "Delete", "Copy title", "Show details", "Add to favourites"])
+        #expect(entries.map(\.title) == ["Open", "Reveal in Finder", "Delete", "Copy title", "Show details", "Add to favorites"])
         #expect(entries[0].shortcut == ["↩"])
         #expect(entries[1].symbol == "folder")
         #expect(entries[1].shortcut == ["⌘", "↩"])
