@@ -109,14 +109,45 @@ private struct NoSecrets: SecretStoring {
     }
 }
 
+@MainActor private final class DisplayBox {
+    var set: Set<DisplaySignature> = [DisplaySignature(id: 1, width: 100, height: 100)]
+}
+
 @MainActor @Suite struct HardwareChangeMonitorTests {
+    /// A wake or lid event posts screen parameters with the same displays: nothing to rediscover.
+    @Test func anIdenticalDisplaySetDoesNotFireButAddOrRemoveDoes() {
+        let displays = DisplayBox()
+        let monitor = HardwareChangeMonitor(notificationCenter: NotificationCenter(), watchCameras: false,
+                                            displaySnapshot: { displays.set })
+        var calls: [Set<HardwareChange>] = []
+        let token = monitor.observe { calls.append($0) }
+        monitor.note(.displays)
+        monitor.flush()
+        #expect(calls.isEmpty)
+        displays.set.insert(DisplaySignature(id: 2, width: 200, height: 100))
+        monitor.note(.displays)
+        monitor.flush()
+        #expect(calls == [[.displays]])
+        monitor.note(.displays)                       // same set again
+        monitor.flush()
+        #expect(calls.count == 1)
+        displays.set.removeFirst()
+        monitor.note(.displays)
+        monitor.flush()
+        #expect(calls.count == 2)
+        token.cancel()
+    }
+
     @Test func listensOnlyWhileObservedAndCoalescesBursts() async {
         let center = NotificationCenter()
-        let monitor = HardwareChangeMonitor(notificationCenter: center, coalesce: .milliseconds(30), watchCameras: false)
+        let displays = DisplayBox()
+        let monitor = HardwareChangeMonitor(notificationCenter: center, coalesce: .milliseconds(30), watchCameras: false,
+                                            displaySnapshot: { displays.set })
         #expect(!monitor.isListening)
         var calls: [Set<HardwareChange>] = []
         let token = monitor.observe { calls.append($0) }
         #expect(monitor.isListening)
+        displays.set.insert(DisplaySignature(id: 2, width: 100, height: 100))
         for _ in 0..<5 { center.post(name: NSApplication.didChangeScreenParametersNotification, object: nil) }
         for _ in 0..<100 where calls.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
         #expect(calls == [[.displays]])
