@@ -71,7 +71,9 @@ struct IslandShape: Shape {
         let bottom = max(0, min(bottomRadius, h - top, (w - topLeft - topRight) / 2))
         // How far the neck stands in from each side (0: no neck on that side).
         let insetLeft = min(max(neckMinX, 0), w / 2)
-        let insetRight = min(max(w - neckMinX - min(neckWidth, w), 0), w / 2)
+        // Both from the unclamped neck, so a neck that overshoots (a spring past its end) is cut
+        // by the same amount on each side: mirrored whatever the neck's extent.
+        let insetRight = min(max(w - neckMinX - neckWidth, 0), w / 2)
         // Where the neck ends, kept inside the shape so the body below it is never negative.
         let neckBottom = min(max(neckHeight, top), h - bottom)
 
@@ -116,5 +118,41 @@ struct IslandShape: Shape {
         path.addQuadCurve(to: CGPoint(x: x1 - r.neckTop, y: y0), control: CGPoint(x: x1 - r.neckSide, y: y0))
         path.closeSubpath()
         return path
+    }
+}
+
+/// The region content may draw in (B3): the whole frame less the hardware cutout, which sits at
+/// the top, centered (every shape is centered on the notch and its top edge is the screen's).
+/// The frame animates with the shape and the hole is placed from it in every frame, so no glyph is
+/// ever under the cutout, nor slides under it during a morph.
+struct IslandNotchCutout: Shape {
+    /// The cutout's size; `.zero` (no notch) leaves the whole frame.
+    var notch: CGSize
+
+    /// The cutout inside a frame of `size`.
+    static func hole(in size: CGSize, notch: CGSize) -> CGRect {
+        CGRect(x: (size.width - notch.width) / 2, y: 0, width: notch.width, height: notch.height)
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect)
+        // Kept inside the frame, so even-odd filling never adds area outside it.
+        let hole = Self.hole(in: rect.size, notch: notch).offsetBy(dx: rect.minX, dy: rect.minY).intersection(rect)
+        if !hole.isNull, hole.width > 0, hole.height > 0 { path.addRect(hole) }
+        return path
+    }
+}
+
+extension View {
+    /// Masks the content out of the hardware cutout (`IslandNotchCutout`). No mask (and no
+    /// offscreen pass) on a display without one: the choice is fixed per display, so content
+    /// identity never flips. The closed mode keeps it: content leaving during the shrink to the
+    /// notch must stay out of the cutout.
+    @ViewBuilder func islandNotchClip(_ notch: CGSize?) -> some View {
+        if let notch, notch.width > 0, notch.height > 0 {
+            mask { IslandNotchCutout(notch: notch).fill(style: FillStyle(eoFill: true)) }
+        } else {
+            self
+        }
     }
 }

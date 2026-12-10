@@ -139,7 +139,8 @@ import Testing
         #expect(controller.diagnostics.oneShotsPending == 0)
         h.hub.publish([MetricReading(id: "battery.isCharging", value: .flag(true)),
                        MetricReading(id: "battery.percent", value: .number(9))])
-        #expect(h.scheduler.pending == 0)                        // an ongoing activity has no deadline
+        // An ongoing activity has no deadline: the only one-shot is the 2 s re-read while it shows (C1).
+        #expect(h.scheduler.pending == 1 && !surface.display.mode.isClosed)
         #expect(h.hub.load.timedTiers.isEmpty)
         let rect = surface.display.geometry.rect(for: surface.display.mode)
         #expect(rect.width > notch.width)                        // grows horizontally
