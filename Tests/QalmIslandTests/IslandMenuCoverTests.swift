@@ -15,11 +15,6 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
 /// The Island reads every menu title (Accessibility, off the main thread) and keeps every shape
 /// beside the notch clear of them, both sides equally, down to the notch alone; menus it cannot
 /// read count as reaching the notch. All on the fake system: no real screen, no real menus.
-/// How long a test's stand-in for a stalled system call waits for its gate before giving up (it
-/// is always signalled; this only bounds a hang). Longer than the whole suite takes under a
-/// loaded, low-priority run, where the main actor serves every test in turn.
-private let gateHangBound: Double = 180
-
 @MainActor @Suite struct IslandMenuCoverTests {
     /// The 1470 pt MacBook Air of the harness: notch 646 to 825.
     static let notchMinX: CGFloat = 646
@@ -431,7 +426,7 @@ private let gateHangBound: Double = 180
     }
 
     static func waitUntil(_ condition: @MainActor () -> Bool) async {
-        for _ in 0..<12_000 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<3000 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
     /// A stalled WindowServer: the read blocks (until the gate opens), off the main thread; the
@@ -445,13 +440,16 @@ private let gateHangBound: Double = 180
             windows: {
                 started.add()
                 if Thread.isMainThread { onMain.add() }
-                _ = gate.wait(timeout: .now() + gateHangBound)
+                gate.wait()
                 return [Self.statusWindow(pid: 400, x: 1400)]
             },
             bundleID: { _ in "com.apple.controlcenter" }, autoHidesMenuBar: { false })
         let reader = IslandWindowListReader(reads: reads, background: .serial("qalm.test.windows"),
                                             center: NotificationCenter(), distributed: NotificationCenter(),
                                             workspace: NotificationCenter())
+        // The stand-in read waits on the gate with no timeout (a wall-clock bound would race a
+        // main actor busy with other suites); the defer releases it whatever the test does.
+        defer { gate.signal(); gate.signal() }
         let box = Box()
         let asked = Date()
         reader.refresh { _ in box.done = true }
@@ -529,14 +527,14 @@ private let gateHangBound: Double = 180
         func parentPID(of pid: Int32) -> Int32? { nil }
         func appPath(bundleID: String) -> String? { "/Applications/Player.app" }
         func bundleInfo(atPath path: String) -> IslandBundleInfo? {
-            _ = gate.wait(timeout: .now() + gateHangBound)                  // a slow Info.plist read
+            gate.wait()                  // a slow Info.plist read
             return IslandBundleInfo(bundleID: "com.example.player", name: "Player", category: "public.app-category.music")
         }
         func runningName(bundleID: String) -> String? { nil }
         func isBrowser(appPath: String) -> Bool { false }
         func startTime(pid: Int32) -> UInt64? { 1 }
         func audioProcesses() -> [IslandAudioProcess]? {
-            _ = gate.wait(timeout: .now() + gateHangBound)                  // a stalled coreaudiod
+            gate.wait()                  // a stalled coreaudiod
             return [IslandAudioProcess(pid: 501, bundleID: "com.example.player", input: false, output: true)]
         }
         @MainActor func observeTermination(_ handler: @escaping @MainActor (Int32) -> Void) -> ObservationToken? { nil }
@@ -544,6 +542,7 @@ private let gateHangBound: Double = 180
 
     @Test func aStuckCoreAudioOrBundleReadNeverBlocksMain() async {
         let system = StuckAppSystem()
+        defer { system.gate.signal(); system.gate.signal() }   // never leave a read waiting
         let directory = IslandAppDirectory(system: system, background: .serial("qalm.test.apps"))
         let box = IslandWindowListReaderTests.Box()
         let token = directory.observeChanges { box.count += 1 }
