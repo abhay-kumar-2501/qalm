@@ -32,10 +32,42 @@ struct SeededGenerator: RandomNumberGenerator {
     #expect(abs(left - right) <= 0.5, "\(label): left \(left) right \(right) \(mode)", sourceLocation: sourceLocation)
     #expect(rect.maxY == geometry.frame.maxY, "\(label): top \(rect.maxY)", sourceLocation: sourceLocation)
     #expect(rect.contains(notch), "\(label)", sourceLocation: sourceLocation)
-    #expect(geometry.visibleRects(for: mode) == [rect], "\(label): a part floats", sourceLocation: sourceLocation)
     let shape = geometry.shape(for: mode)
-    #expect(shape.neck == nil && shape.centerOffset == 0 && shape.topRadius == shape.rightTopRadius,
-            "\(label)", sourceLocation: sourceLocation)
+    if let neck = shape.neck {
+        // The card beside a status item or privacy indicator (never covered): a neck centered on
+        // the notch inside the band, flush with the top, the body below it; nothing floats.
+        guard case .expanded = mode else {
+            Issue.record("\(label): only the card has a neck", sourceLocation: sourceLocation)
+            return
+        }
+        let parts = geometry.visibleRects(for: mode)
+        let band = parts.first ?? .zero
+        #expect(abs((band.midX) - notch.midX) <= 0.5, "\(label): neck off center", sourceLocation: sourceLocation)
+        #expect(band.maxY == geometry.frame.maxY && band.contains(notch), "\(label)", sourceLocation: sourceLocation)
+        #expect(abs(neck.midX - rect.width / 2) <= 0.5, "\(label)", sourceLocation: sourceLocation)
+        #expect(parts.count == 2 && parts[1].maxY == band.minY, "\(label): body detached", sourceLocation: sourceLocation)
+    } else {
+        #expect(geometry.visibleRects(for: mode) == [rect], "\(label): a part floats", sourceLocation: sourceLocation)
+    }
+    #expect(shape.centerOffset == 0 && shape.topRadius == shape.rightTopRadius, "\(label)", sourceLocation: sourceLocation)
+}
+
+/// The never-cover rule (design spec 6, PR 1b): no part of the Island's shape in `mode` overlaps
+/// a privacy indicator or a system status item, in any state; an app's item only under the
+/// 3-second event bar (`eventBar`).
+@MainActor func expectNeverCovers(_ mode: IslandMode, _ geometry: IslandGeometry, windows: [IslandWindowInfo],
+                                  primaryHeight: CGFloat, eventBar: Bool, _ label: String,
+                                  sourceLocation: SourceLocation = #_sourceLocation) {
+    let parts = geometry.visibleRects(for: mode)
+    for item in MenuBarOccupancy.statusItems(windows, primaryHeight: primaryHeight) {
+        if item.kind == .thirdParty, eventBar { continue }
+        if let notch = geometry.notch, item.rect.minX >= notch.minX - 0.5, item.rect.maxX <= notch.maxX + 0.5 { continue }
+        for part in parts {
+            let overlap = part.intersection(item.rect)
+            #expect(overlap.isNull || overlap.width <= 0 || overlap.height <= 0,
+                    "\(label): \(mode) covers \(item.kind) at \(item.rect)", sourceLocation: sourceLocation)
+        }
+    }
 }
 
 /// The one width rule over thousands of seeded-random inputs (screen and notch widths, menu ends
@@ -112,7 +144,7 @@ struct SeededGenerator: RandomNumberGenerator {
     /// One run: a screen, the menus, the status items, the readout, an activity, a state.
     static func run(screen: IslandScreen, menuEnd: CGFloat?, statusStart: CGFloat?, readout: Bool, activity: Activity?,
                     state: State, label: String, fullScreen: Bool = false, autoHides: Bool = false,
-                    autoBezel: Bool = true) {
+                    autoBezel: Bool = true, extraItems: [IslandWindowInfo] = []) {
         let h = IslandHarness(autoBezel: autoBezel)
         h.settings.set(.islandExpandOn, state == .hover ? .hover : .click)
         h.system.screens = [screen]
@@ -121,6 +153,7 @@ struct SeededGenerator: RandomNumberGenerator {
         h.system.menuEdge = menuEnd.map { IslandMenuEdge(maxX: $0, cgY: 0) }
         h.system.windows = statusStart.map { [IslandWindowInfo(number: 99, layer: 25, bounds: CGRect(x: $0, y: 0, width: 40, height: 24),
                                                                 ownerPID: 400, ownerName: "Control Center")] } ?? []
+        h.system.windows += extraItems
         if fullScreen {
             h.system.windows.append(IslandWindowInfo(number: 9, layer: 0, bounds: CGRect(origin: .zero, size: screen.frame.size),
                                                      ownerPID: 77, ownerName: "Game"))
@@ -143,6 +176,10 @@ struct SeededGenerator: RandomNumberGenerator {
         let geometry = surface.display.geometry
         let mode = surface.display.mode
         expectSymmetric(mode, geometry, "\(label) \(state) \(activity?.id ?? "idle") readout \(readout)")
+        if !fullScreen, !autoHides {
+            expectNeverCovers(mode, geometry, windows: h.system.windows, primaryHeight: screen.frame.height,
+                              eventBar: state == .event && mode.isBezel, "\(label) \(state) \(activity?.id ?? "idle")")
+        }
         let liveBeside = activity != nil && !fullScreen && !autoHides && geometry.notch != nil
             && controller.content.presentation.primary != nil && !controller.content.collapsedFaceIsIdle
             // An urgent item keeps the measured planner (it may take the strip under the notch).
@@ -165,10 +202,21 @@ struct SeededGenerator: RandomNumberGenerator {
             let menuEnd: CGFloat? = Bool.random(using: &rng) ? CGFloat.random(in: 0...(notchMinX + 40), using: &rng) : nil
             let statusStart: CGFloat? = Bool.random(using: &rng)
                 ? CGFloat.random(in: (notchMinX + notchWidth)...(w - 40), using: &rng) : nil
+            // A privacy indicator beside the notch, mid-bar or far right, or none; an app's item too.
+            var extra: [IslandWindowInfo] = []
+            let notchMaxX = notchMinX + notchWidth
+            if Bool.random(using: &rng) {
+                let x = [notchMaxX + CGFloat.random(in: 0...6, using: &rng), notchMaxX + CGFloat.random(in: 20...120, using: &rng),
+                         w - 120].randomElement(using: &rng)!
+                extra.append(privacyIndicator(x: min(x, w - 40)))
+            }
+            if Bool.random(using: &rng) {
+                extra.append(appItem(x: CGFloat.random(in: notchMaxX...(w - 40), using: &rng)))
+            }
             Self.run(screen: screen, menuEnd: menuEnd, statusStart: statusStart, readout: Bool.random(using: &rng),
                 activity: Bool.random(using: &rng) || Bool.random(using: &rng) ? Self.kinds.randomElement(using: &rng) : nil,
-                state: State.allCases.randomElement(using: &rng)!, label: "#\(i) w\(width) menus \(String(describing: menuEnd))",
-                autoBezel: i % 2 == 0)
+                state: State.allCases.randomElement(using: &rng)!, label: "#\(i) w\(width) menus \(String(describing: menuEnd)) extra \(extra.map(\.bounds.minX))",
+                autoBezel: i % 2 == 0, extraItems: extra)
         }
     }
 
@@ -234,4 +282,18 @@ struct SeededGenerator: RandomNumberGenerator {
         for surface in h.surfaces.live { expectSymmetric(surface.display.mode, surface.display.geometry, "card \(surface.display.screen.id)") }
         controller.stop()
     }
+}
+
+/// The microphone or camera indicator as the window list shows it on macOS 26 with names readable
+/// (Control Center's "AudioVideoModule"), CG coordinates.
+func privacyIndicator(x: CGFloat, width: CGFloat = 36, named: Bool = true) -> IslandWindowInfo {
+    IslandWindowInfo(number: 700, layer: 25, bounds: CGRect(x: x, y: 0, width: width, height: 24), ownerPID: 400,
+                     ownerName: "Control Center", name: named ? "AudioVideoModule" : nil,
+                     ownerBundleID: "com.apple.controlcenter")
+}
+
+/// An app's own status item (macOS 26 names it "Item-0" in Control Center), CG coordinates.
+func appItem(x: CGFloat, width: CGFloat = 30) -> IslandWindowInfo {
+    IslandWindowInfo(number: 701, layer: 25, bounds: CGRect(x: x, y: 0, width: width, height: 24), ownerPID: 400,
+                     ownerName: "Control Center", name: "Item-0", ownerBundleID: "com.apple.controlcenter")
 }
