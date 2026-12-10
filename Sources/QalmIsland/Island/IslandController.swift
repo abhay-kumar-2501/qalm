@@ -190,9 +190,6 @@ public struct IslandDiagnostics: Sendable, Equatable {
                                                          scheduler: dependencies.scheduler,
                                                          apps: IslandAppDirectory(system: dependencies.makeAppSystem(),
                                                                                    background: dependencies.appReads),
-                                                         levelsBesideHUD: { [settings = context.settings] in
-                                                             settings.get(.levelsPlacement) == .nextToHUD
-                                                         },
                                                          nowPlaying: nowPlaying))
     }
 
