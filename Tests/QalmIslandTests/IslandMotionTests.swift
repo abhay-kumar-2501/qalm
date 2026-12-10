@@ -1,0 +1,494 @@
+import AppKit
+import CoreGraphics
+import QalmCore
+import QuartzCore
+import Testing
+@testable import QalmIsland
+
+// The Island's motion engine (A2, B4, E1, E2): the springs in closed form, the morph timeline
+// sampled at 120 Hz (what Core Animation plays is what is tested), the panel frame rule, and the
+// layers the live panel draws with. No window, no real time: a fake clock and `ManualScheduler`.
+
+private let step = IslandMorphTimeline.frameStep
+
+private func random(_ range: ClosedRange<Double>, _ rng: inout SeededGenerator) -> Double { Double.random(in: range, using: &rng) }
+
+/// A notched display with a random cutout (width 100–260, height 28–38, 1x or 2x).
+@MainActor private func randomGeometry(_ rng: inout SeededGenerator) -> IslandGeometry {
+    let notchWidth = random(100...260, &rng).rounded(), safeTop = random(28...38, &rng).rounded()
+    var screen = notchedScreen(width: 1600, height: 1000, notchMinX: random(500...900, &rng).rounded(), notchWidth: notchWidth,
+                               safeTop: safeTop, band: safeTop + 1)
+    screen.scale = Bool.random(using: &rng) ? 2 : 1
+    return IslandGeometry(screen: screen)
+}
+
+/// A chain of morphs through random forms, retargeted at random times: every timeline, and the
+/// times each took over.
+@MainActor private func randomChain(_ geometry: IslandGeometry, _ rng: inout SeededGenerator, hops: Int = 3)
+    -> [(timeline: IslandMorphTimeline, until: Double)] {
+    let forms = IslandMorphFrameTests.forms(geometry)
+    var timeline = IslandMorphTimeline(resting: geometry.morphState(for: forms.randomElement(using: &rng)!),
+                                       floor: geometry.notchMorphState)
+    var chain: [(IslandMorphTimeline, Double)] = []
+    var time = 0.0
+    for hop in 0..<hops {
+        timeline = timeline.retarget(to: geometry.morphState(for: forms.randomElement(using: &rng)!), at: time)
+        let next = hop == hops - 1 ? timeline.end : time + random(0.02...0.4, &rng)
+        chain.append((timeline, max(next, time)))
+        time = max(next, time)
+    }
+    return chain
+}
+
+/// The frames a chain renders, one every 1/120 s, each from the timeline in charge then.
+private func frames(_ chain: [(timeline: IslandMorphTimeline, until: Double)]) -> [IslandMorphState] {
+    var out: [IslandMorphState] = []
+    var t = 0.0
+    for (timeline, until) in chain {
+        while t <= until + 1e-9 {
+            out.append(timeline.sample(at: t).0)
+            t += step
+        }
+    }
+    return out
+}
+
+private func near(_ a: CGRect?, _ b: CGRect?) -> Bool {
+    guard let a, let b else { return false }
+    return abs(a.minX - b.minX) < 1e-9 && abs(a.maxX - b.maxX) < 1e-9 && abs(a.minY - b.minY) < 1e-9 && abs(a.maxY - b.maxY) < 1e-9
+}
+
+private func elements(_ path: CGPath) -> [Int32] {
+    var types: [Int32] = []
+    path.applyWithBlock { types.append($0.pointee.type.rawValue) }
+    return types
+}
+
+@Suite struct IslandSpringTests {
+    @Test func parametersMatchSwiftUI() {
+        #expect(abs(IslandMotion.expand.omega - 2 * .pi / 0.40) < 1e-12)
+        #expect(abs(IslandMotion.expand.dampingRatio - 0.85) < 1e-12)
+        #expect(abs(IslandMotion.contract.omega - 2 * .pi / 0.32) < 1e-12)
+        #expect(IslandMotion.contract.dampingRatio == 1)
+    }
+
+    @Test func expandBouncesOnceWithinBounds() {
+        let peak = stride(from: 0.0, through: 1.0, by: 0.001).map { IslandMotion.expand.progress(at: $0) }.max() ?? 0
+        #expect(abs(peak - 1.0063) < 0.0002, "peak \(peak)")
+    }
+
+    @Test func contractNeverOvershoots() {
+        var last = 0.0
+        for t in stride(from: 0.0, through: 1.0, by: 0.001) {
+            let p = IslandMotion.contract.progress(at: t)
+            #expect(p >= last - 1e-12 && p <= 1 + 1e-12)
+            last = p
+        }
+    }
+
+    @Test func halfwayTimes() {
+        let expand = IslandMotion.expand.time(toReach: 0.5), contract = IslandMotion.contract.time(toReach: 0.5)
+        #expect(expand > 0.085 && expand < 0.115, "\(expand)")
+        #expect(contract > 0.08 && contract < 0.09, "\(contract)")
+    }
+
+    @Test func settleTimesAreShortAndTrue() {
+        let contract = IslandMotion.contract.settleTime(displacement: 200, velocity: 0)
+        let expand = IslandMotion.expand.settleTime(displacement: -200, velocity: 0)
+        #expect(contract <= 0.52, "\(contract)")
+        #expect(expand <= 0.6, "\(expand)")
+        #expect(IslandMotion.contract.settleTime(displacement: 0, velocity: 0) == 0)
+        // Settled for good: never again farther or faster than the thresholds.
+        var rng = SeededGenerator(seed: 0x5E77_1E)
+        for spring in [IslandMotion.expand, IslandMotion.contract] {
+            for _ in 0..<200 {
+                let d0 = random(-400...400, &rng), v0 = random(-4000...4000, &rng)
+                let settle = spring.settleTime(displacement: d0, velocity: v0)
+                #expect(settle < IslandSpring.maxSettle)
+                for t in stride(from: settle, through: settle + 1, by: 0.002) {
+                    let (d, v) = spring.evolve(displacement: d0, velocity: v0, after: t)
+                    #expect(abs(d) <= IslandSpring.settledDistance + 1e-9 && abs(v) <= IslandSpring.settledSpeed + 1e-9)
+                }
+            }
+        }
+    }
+
+    /// The closed form is the spring: a 1 kHz RK4 integration of x'' = −ω²x − 2ζωx' agrees.
+    @Test func closedFormMatchesIntegration() {
+        var rng = SeededGenerator(seed: 0xA11C_E5)
+        for spring in [IslandMotion.expand, IslandMotion.contract] {
+            for _ in 0..<20 {
+                let d0 = random(-300...300, &rng), v0 = random(-3000...3000, &rng)
+                let w = spring.omega, z = spring.dampingRatio, h = 0.001
+                func a(_ x: Double, _ v: Double) -> Double { -w * w * x - 2 * z * w * v }
+                var x = d0, v = v0
+                for i in 1...800 {
+                    let k1x = v, k1v = a(x, v)
+                    let k2x = v + h / 2 * k1v, k2v = a(x + h / 2 * k1x, v + h / 2 * k1v)
+                    let k3x = v + h / 2 * k2v, k3v = a(x + h / 2 * k2x, v + h / 2 * k2v)
+                    let k4x = v + h * k3v, k4v = a(x + h * k3x, v + h * k3v)
+                    x += h / 6 * (k1x + 2 * k2x + 2 * k3x + k4x)
+                    v += h / 6 * (k1v + 2 * k2v + 2 * k3v + k4v)
+                    let exact = spring.evolve(displacement: d0, velocity: v0, after: Double(i) * h)
+                    #expect(abs(exact.displacement - x) < 0.01 && abs(exact.velocity - v) < 0.5)
+                }
+            }
+        }
+    }
+}
+
+@MainActor @Suite struct IslandMorphTests {
+    /// A retarget starts exactly where the motion was, at the speed it had: position and velocity
+    /// are continuous at every junction, whichever spring takes over.
+    @Test func retargetKeepsPositionAndVelocity() {
+        var rng = SeededGenerator(seed: 0x2E7A_26E7)
+        let geometry = IslandGeometry(screen: defaultBuiltIn)
+        let forms = IslandMorphFrameTests.forms(geometry)
+        for _ in 0..<2000 {
+            let a = geometry.morphState(for: forms.randomElement(using: &rng)!)
+            let b = geometry.morphState(for: forms.randomElement(using: &rng)!)
+            let c = geometry.morphState(for: forms.randomElement(using: &rng)!)
+            let first = IslandMorphTimeline(resting: a).retarget(to: b, at: 0)
+            let at = random(0...0.6, &rng)
+            let spring = Bool.random(using: &rng) ? IslandMotion.expand : IslandMotion.contract
+            let second = first.retarget(to: c, at: at, spring: spring)
+            let (p0, v0) = first.sample(at: at), (p1, v1) = second.sample(at: at)
+            for i in 0..<IslandMorphState.count {
+                #expect(abs(p0[i] - p1[i]) < 1e-9 && abs(v0[i] - v1[i]) < 1e-9)
+            }
+        }
+    }
+
+    /// The hover reversal (bar at 0, back to the wings at 0.15 s, the bar again at 0.25 s): no
+    /// jump at a junction, and no change of step between frames larger than the springs' own
+    /// acceleration allows (a position jump of even a point would break it).
+    @Test func hoverReversalIsContinuous() throws {
+        let geometry = IslandGeometry(screen: defaultBuiltIn)
+        let notch = try #require(geometry.notch)
+        let wings = geometry.morphState(for: IslandPlanner.liveWings(IslandWingContent(left: 18, right: 40, compactRight: 30, bar: false),
+                                                                     menuSpan: nil))
+        let bar = geometry.morphState(for: .bezel(IslandPlanner.bezel(notch: notch, frame: geometry.frame, menuSpan: nil,
+                                                                      statusSpan: nil)))
+        let t0 = IslandMorphTimeline(resting: wings).retarget(to: bar, at: 0)
+        let t1 = t0.retarget(to: wings, at: 0.15)
+        let t2 = t1.retarget(to: bar, at: 0.25)
+        let chain = [(t0, 0.15), (t1, 0.25), (t2, t2.end)]
+        let xs = frames(chain).map { Double($0.halfWidth) }
+        let travel = Double(abs(bar.halfWidth - wings.halfWidth))
+        let speed = zip(xs.dropFirst(), xs).map { abs($0 - $1) / step }.max() ?? 0
+        let accel = [IslandMotion.expand, IslandMotion.contract].map { spring in
+            spring.omega * spring.omega * travel + 2 * spring.dampingRatio * spring.omega * speed
+        }.max() ?? 0
+        for i in 1..<(xs.count - 1) {
+            #expect(abs(xs[i + 1] - 2 * xs[i] + xs[i - 1]) <= accel * step * step + 1e-6, "frame \(i)")
+        }
+        for (old, new, at) in [(t0, t1, 0.15), (t1, t2, 0.25)] {
+            #expect(abs(old.sample(at: at).1[0] - new.sample(at: at).1[0]) < 1e-9)
+        }
+        #expect(t2.end < 2)
+    }
+
+    /// A2: every frame of every morph (random forms, random cutouts, random retargets) is
+    /// mirror-symmetric about the notch's centerline, fill and content mask alike.
+    @Test func everySampledFrameIsSymmetric() {
+        var rng = SeededGenerator(seed: 0x5133_E7)
+        var checked = 0
+        for _ in 0..<60 {
+            let geometry = randomGeometry(&rng)
+            let hole = geometry.notchMorphState
+            for state in frames(randomChain(geometry, &rng)) {
+                let outline = IslandOutline.path(state, concave: true)
+                let mask = IslandOutline.mask(state, concave: true, hole: hole)
+                let box = outline.boundingBoxOfPath
+                #expect(abs(box.minX + box.maxX) < 0.01 && abs(box.minY) < 0.01)
+                let points = (0..<40).map { _ in
+                    CGPoint(x: random(-1...Double(state.halfWidth) + 2, &rng), y: random(-1...Double(state.height) + 2, &rng))
+                }
+                let broken = points.first { p in
+                    let q = CGPoint(x: -p.x, y: p.y)
+                    return outline.contains(p) != outline.contains(q)
+                        || mask.contains(p, using: .evenOdd) != mask.contains(q, using: .evenOdd)
+                }
+                #expect(broken == nil, "\(state) at \(String(describing: broken))")
+                checked += 1
+            }
+        }
+        #expect(checked > 1000)
+    }
+
+    /// Core Animation interpolates only between paths of the same elements: every state of a
+    /// display builds the same ones (the pill its own).
+    @Test func pathTopologyIsConstant() throws {
+        let geometry = IslandGeometry(screen: defaultBuiltIn)
+        var rng = SeededGenerator(seed: 0x7090)
+        let reference = elements(IslandOutline.path(geometry.morphState(for: .closed), concave: true))
+        let maskReference = elements(IslandOutline.mask(geometry.morphState(for: .closed), concave: true, hole: geometry.notchMorphState))
+        for _ in 0..<40 {
+            for state in frames(randomChain(geometry, &rng)) {
+                #expect(elements(IslandOutline.path(state, concave: true)) == reference)
+                #expect(elements(IslandOutline.mask(state, concave: true, hole: geometry.notchMorphState)) == maskReference)
+            }
+        }
+        let pill = IslandGeometry(screen: plainScreen(CGRect(x: 0, y: 0, width: 1600, height: 1000), isMain: true))
+        let pillReference = elements(IslandOutline.path(.pillSeed, concave: false))
+        let pillChain = IslandMorphTimeline(resting: .pillSeed).retarget(to: pill.morphState(for: .below(ear: 0)), at: 0)
+            .retarget(to: pill.morphState(for: .expanded(height: 160)), at: 0.1)
+        for state in pillChain.keyframes {
+            #expect(elements(IslandOutline.path(state, concave: false)) == pillReference)
+        }
+    }
+
+    /// B3: the content mask never covers the hardware cutout, at any frame of any morph.
+    @Test func noContentUnderTheNotchAtAnyFrame() throws {
+        var rng = SeededGenerator(seed: 0xB3B3)
+        for _ in 0..<30 {
+            let geometry = randomGeometry(&rng)
+            let hole = try #require(geometry.notchMorphState)
+            let holePath = IslandOutline.path(hole, concave: true)
+            var points: [CGPoint] = []
+            for x in stride(from: -hole.halfWidth + 0.5, through: hole.halfWidth - 0.5, by: 3) {
+                for y in stride(from: 0.5, through: hole.height - 0.5, by: 2) where holePath.contains(CGPoint(x: x, y: y)) {
+                    points.append(CGPoint(x: x, y: y))
+                }
+            }
+            for state in frames(randomChain(geometry, &rng)) {
+                let mask = IslandOutline.mask(state, concave: true, hole: hole)
+                #expect(!points.contains { mask.contains($0, using: .evenOdd) }, "\(state)")
+            }
+        }
+    }
+
+    /// Bounce within bounds: a growing part passes its target by at most the allowance on the
+    /// bouncy spring (so it never nears an indicator by more than its clearance) and never on the
+    /// critically damped one; a shrinking part never passes its target.
+    @Test func overshootStaysWithinBounds() throws {
+        var rng = SeededGenerator(seed: 0x0B0B)
+        for _ in 0..<100 {
+            let geometry = randomGeometry(&rng)
+            for (timeline, _) in randomChain(geometry, &rng) {
+                let allowance = timeline.spring.bounce > 0 ? IslandMorphTimeline.overshootAllowance : 0
+                for state in timeline.keyframes {
+                    for i in 0..<IslandMorphState.count {
+                        let from = timeline.from[i], target = timeline.target[i]
+                        let above = from != target ? from > target : timeline.velocity[i] > 0
+                        if above { #expect(state[i] >= target - 1e-9) } else { #expect(state[i] <= target + allowance + 1e-9) }
+                    }
+                }
+            }
+        }
+        // The card opening from the closed notch: a visible but small bounce.
+        let geometry = IslandGeometry(screen: defaultBuiltIn)
+        let card = geometry.morphState(for: .expanded(height: 160, side: IslandConstants.bezelDefaultSide))
+        let open = IslandMorphTimeline(resting: geometry.morphState(for: .closed)).retarget(to: card, at: 0)
+        #expect(open.spring == IslandMotion.expand)
+        let peak = open.keyframes.map(\.height).max() ?? 0
+        #expect(peak > card.height && peak <= card.height + IslandMorphTimeline.overshootAllowance)
+        // Closing it: no overshoot, every frame on the way.
+        let close = IslandMorphTimeline(resting: card).retarget(to: geometry.morphState(for: .closed), at: 0)
+        #expect(close.spring == IslandMotion.contract)
+        let heights = close.keyframes.map(\.height)
+        #expect(zip(heights.dropFirst(), heights).allSatisfy { $0 <= $1 + 1e-9 })
+        #expect(heights.min() == geometry.morphState(for: .closed).height)
+    }
+
+    @Test func settleLandsExactlyOnTargetUnderTwoSeconds() {
+        var rng = SeededGenerator(seed: 0x5E77)
+        for _ in 0..<200 {
+            let geometry = randomGeometry(&rng)
+            for (timeline, _) in randomChain(geometry, &rng) {
+                #expect(timeline.duration < 2)
+                #expect(timeline.keyframes.last == timeline.target)
+                #expect(timeline.sample(at: timeline.end).0 == timeline.target)
+                #expect(abs(timeline.duration / step - Double(timeline.frameCount)) < 1e-6)
+            }
+        }
+    }
+
+    /// C13: at rest the panel is exactly the shape's bounding box, closed exactly the notch.
+    @Test func restFrameIsTheShapesBoundingBox() throws {
+        for screen in morphScreens {
+            let geometry = IslandGeometry(screen: screen)
+            for mode in IslandMorphFrameTests.forms(geometry) {
+                let rest = IslandPanelPlan.rest(geometry.morphState(for: mode), anchor: geometry.morphAnchor)
+                #expect(near(rest, geometry.rect(for: mode)), "\(mode)")
+            }
+            #expect(near(IslandPanelPlan.rest(geometry.morphState(for: .closed), anchor: geometry.morphAnchor), geometry.notch))
+        }
+        let pill = IslandGeometry(screen: plainScreen(CGRect(x: 0, y: 0, width: 1600, height: 1000), isMain: true))
+        #expect(near(IslandPanelPlan.rest(pill.morphState(for: .below(ear: 0)), anchor: pill.morphAnchor), pill.rect(for: .below(ear: 0))))
+    }
+}
+
+/// The live panel's layers and frame rule, driven on a fake clock (layers only, never a window).
+@MainActor @Suite struct IslandMorphDriverTests {
+    let scheduler = ManualScheduler()
+    let geometry = IslandGeometry(screen: defaultBuiltIn)
+
+    /// A driver at rest on `mode`, at t = 100 s, recording every panel frame and when it was set.
+    func makeDriver(at mode: IslandMode = .closed) -> (IslandMorphDriver, PlaceLog) {
+        scheduler.advance(by: 100)
+        let scheduler = self.scheduler
+        let driver = IslandMorphDriver(scheduler: scheduler, now: { scheduler.now })
+        let log = PlaceLog()
+        driver.placePanel = { log.frames.append((scheduler.now, $0)) }
+        driver.jump(to: geometry.morphState(for: mode), geometry: geometry)
+        log.frames.removeAll()
+        return (driver, log)
+    }
+
+    @MainActor final class PlaceLog {
+        var frames: [(time: Double, frame: CGRect)] = []
+    }
+
+    var card: IslandMode { .expanded(height: 160, side: IslandConstants.bezelDefaultSide) }
+
+    /// The panel frame at rest on `mode` (equal to `geometry.rect(for:)`, see the morph tests).
+    func rest(_ mode: IslandMode) -> CGRect { IslandPanelPlan.rest(geometry.morphState(for: mode), anchor: geometry.morphAnchor) }
+
+    /// The keyframes are the timeline, and the fill and the content mask play them in lockstep at
+    /// up to 120 Hz.
+    @Test func keyframesAreTheTimelineFrameLocked() throws {
+        let (driver, _) = makeDriver()
+        let target = geometry.morphState(for: card)
+        driver.morph(to: target, reduceMotion: false)
+        let timeline = driver.timeline
+        let fill = try #require(driver.layers.fill.animation(forKey: IslandMorphLayers.morphKey) as? CAKeyframeAnimation)
+        let mask = try #require(driver.layers.mask.animation(forKey: IslandMorphLayers.morphKey) as? CAKeyframeAnimation)
+        let frames = timeline.keyframes
+        let paths = try #require(fill.values as? [CGPath])
+        #expect(paths.count == frames.count && frames.count > 30)
+        for (path, state) in zip(paths, frames) { #expect(path == IslandOutline.path(state, concave: true)) }
+        let times = try #require(fill.keyTimes).map(\.doubleValue)
+        for (i, time) in times.enumerated() { #expect(abs(time - Double(i) / Double(times.count - 1)) < 1e-12) }
+        #expect(fill.calculationMode == .linear)
+        #expect(fill.beginTime == 100 && fill.duration == timeline.duration)
+        #expect(fill.preferredFrameRateRange.preferred == 120 && fill.preferredFrameRateRange.maximum == 120)
+        #expect(mask.beginTime == fill.beginTime && mask.duration == fill.duration && mask.keyTimes == fill.keyTimes)
+        #expect((mask.values as? [CGPath])?.count == paths.count)
+        // The model is already the target: what shows once the animation is gone.
+        #expect(driver.layers.fill.path == IslandOutline.path(target, concave: true))
+        #expect(driver.layers.mask.path == IslandOutline.mask(target, concave: true, hole: geometry.notchMorphState))
+    }
+
+    @Test func retargetStartsFromThePresentedState() throws {
+        let (driver, _) = makeDriver()
+        driver.morph(to: geometry.morphState(for: card), reduceMotion: false)
+        let first = driver.timeline
+        scheduler.advance(by: 0.1)
+        driver.morph(to: geometry.morphState(for: .closed), reduceMotion: false)
+        let second = driver.timeline
+        let (state, velocity) = first.sample(at: scheduler.now)
+        #expect(second.from == state && second.velocity == velocity && second.begin == scheduler.now)
+        let fill = try #require(driver.layers.fill.animation(forKey: IslandMorphLayers.morphKey) as? CAKeyframeAnimation)
+        #expect((fill.values?.first as? CGPath) == IslandOutline.path(state, concave: true))
+        #expect(scheduler.pending == 1)   // the first settle was cancelled
+    }
+
+    /// E1: once settled nothing runs: no animation on any layer, no pending one-shot, no timer or
+    /// display link anywhere in the engine.
+    @Test func idleAfterSettle() {
+        let (driver, _) = makeDriver()
+        driver.morph(to: geometry.morphState(for: card), reduceMotion: false)
+        #expect(driver.isAnimating && driver.layers.isAnimating)
+        scheduler.advance(by: driver.timeline.duration)
+        #expect(!driver.isAnimating && !driver.layers.isAnimating)
+        for layer in [driver.layers.fill, driver.layers.mask, driver.layers.fillRoot, driver.layers.maskRoot] {
+            #expect(layer.animationKeys() == nil)
+        }
+        #expect(scheduler.pending == 0)
+        for value in [Mirror(reflecting: driver), Mirror(reflecting: driver.layers)].flatMap(\.children).map(\.value) {
+            #expect(!(value is CADisplayLink) && !(value is Timer), "\(value)")
+        }
+    }
+
+    /// The panel grows (once, before the first frame) to hold every frame of the morph, overshoot
+    /// included, and shrinks to exactly the settled shape only once it has settled.
+    @Test func panelGrowsFirstAndShrinksAfterSettle() {
+        let (driver, log) = makeDriver(at: card)
+        let start = driver.panelFrame
+        driver.morph(to: geometry.morphState(for: .closed), reduceMotion: false)
+        #expect(log.frames.isEmpty)   // shrinking: the old frame holds every frame
+        scheduler.advance(by: driver.timeline.duration - step)
+        #expect(log.frames.isEmpty && driver.panelFrame == start)
+        scheduler.advance(by: step)
+        #expect(log.frames.map(\.frame) == [rest(.closed)])
+        #expect(log.frames.first?.time == 100 + driver.timeline.duration)
+
+        log.frames.removeAll()
+        let now = scheduler.now
+        driver.morph(to: geometry.morphState(for: card), reduceMotion: false)
+        let timeline = driver.timeline
+        #expect(log.frames.count == 1 && log.frames.first?.time == now)
+        let grown = driver.panelFrame
+        let anchor = geometry.morphAnchor
+        for state in timeline.keyframes { #expect(grown.contains(state.rect(anchor: anchor)), "\(state)") }
+        scheduler.advance(by: timeline.duration)
+        #expect(log.frames.last?.frame == rest(card))
+    }
+
+    /// Interrupted growth: the pending shrink is dropped, the frame grows again only if the new
+    /// motion needs more room, and every frame of every timeline stays inside the panel.
+    @Test func frameContainsEveryFrameThroughInterruptions() throws {
+        var rng = SeededGenerator(seed: 0xF2A3)
+        let (driver, _) = makeDriver()
+        let forms = IslandMorphFrameTests.forms(geometry)
+        let anchor = geometry.morphAnchor
+        for _ in 0..<200 {
+            driver.morph(to: geometry.morphState(for: forms.randomElement(using: &rng)!), reduceMotion: false)
+            let timeline = driver.timeline
+            let wait = random(0...0.5, &rng)
+            var t = timeline.begin
+            while t < min(timeline.end, timeline.begin + wait) {
+                #expect(driver.panelFrame.contains(timeline.sample(at: t).0.rect(anchor: anchor)))
+                t += step
+            }
+            scheduler.advance(by: wait)
+            #expect(scheduler.pending <= 1)
+        }
+        scheduler.advance(by: 2)
+        #expect(!driver.isAnimating && driver.panelFrame == IslandPanelPlan.rest(driver.timeline.target, anchor: anchor))
+    }
+
+    /// E2 Reduce Motion: a 0.2 s dissolve from the old shape to the new one, no spring, then idle.
+    @Test func reduceMotionCrossFades() throws {
+        let (driver, log) = makeDriver()
+        let target = geometry.morphState(for: card)
+        driver.morph(to: target, reduceMotion: true)
+        for layer in [driver.layers.fill, driver.layers.mask] {
+            let fade = try #require(layer.animation(forKey: IslandMorphLayers.morphKey) as? CATransition)
+            #expect(fade.type == .fade && fade.duration == IslandMotion.crossFade && fade.beginTime == 100)
+            #expect(!(layer.animation(forKey: IslandMorphLayers.morphKey) is CAKeyframeAnimation))
+        }
+        #expect(driver.layers.fill.path == IslandOutline.path(target, concave: true))
+        #expect(log.frames.map(\.frame) == [rest(card)])   // grown at once
+        scheduler.advance(by: IslandMotion.crossFade)
+        #expect(!driver.isAnimating && driver.layers.fill.animationKeys() == nil)
+        // Back to closed: the old shape stays in the frame for the fade, then the frame shrinks.
+        log.frames.removeAll()
+        driver.morph(to: geometry.morphState(for: .closed), reduceMotion: true)
+        #expect(log.frames.isEmpty)
+        scheduler.advance(by: IslandMotion.crossFade)
+        #expect(log.frames.map(\.frame) == [rest(.closed)])
+    }
+
+    /// The pill leaving: it shrinks to its seed and fades, and the panel leaves once, at settle;
+    /// coming back before then cancels the leave.
+    @Test func pillFadesOutAndLeavesOnceSettled() throws {
+        scheduler.advance(by: 100)
+        let pill = IslandGeometry(screen: plainScreen(CGRect(x: 0, y: 0, width: 1600, height: 1000), isMain: true))
+        let scheduler = self.scheduler
+        let driver = IslandMorphDriver(scheduler: scheduler, now: { scheduler.now })
+        driver.jump(to: pill.morphState(for: .below(ear: 0)), geometry: pill)
+        var left = 0
+        driver.morph(to: .pillSeed, reduceMotion: false, opacity: 0, settled: { left += 1 })
+        #expect(driver.layers.fill.opacity == 0)
+        #expect(driver.layers.fill.animation(forKey: IslandMorphLayers.fadeKey) != nil)
+        scheduler.advance(by: 0.05)
+        driver.morph(to: pill.morphState(for: .below(ear: 0)), reduceMotion: false, opacity: 1)
+        scheduler.advance(by: 2)
+        #expect(left == 0 && driver.layers.fill.opacity == 1)
+        driver.morph(to: .pillSeed, reduceMotion: false, opacity: 0, settled: { left += 1 })
+        scheduler.advance(by: 2)
+        #expect(left == 1 && scheduler.pending == 0)
+    }
+}

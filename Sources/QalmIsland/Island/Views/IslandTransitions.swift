@@ -3,7 +3,7 @@ import SwiftUI
 
 // The live transitions of the closed Island (round 2 H, "one shared animation language"): the
 // charger connect and disconnect transient, and the music face's waveform. The wings growing out
-// and back is the shape's own spring morph (`IslandStage.animation`); what is here plays inside
+// and back is the shape's own spring morph (`IslandMorphTimeline`); what is here plays inside
 // the wings. The entrances are one-shot SwiftUI animations on the shared `IslandMotion` timing,
 // started when their view appears (no timer, nothing left running when the view goes). The
 // ambient waveform repeats only while the music face is visible (not in Low Power Mode) as Core
@@ -553,9 +553,9 @@ final class IslandMusicBarsView: NSView {
         }
     }
 
-    /// The shared spring as a layer animation: `IslandMotion.response`, no bounce.
+    /// The shared spring as a layer animation: `IslandMotion.contract`, no bounce.
     static func settleAnimation(from: CGFloat, to: CGFloat) -> CASpringAnimation {
-        let spring = CASpringAnimation(perceptualDuration: IslandMotion.response, bounce: 0)
+        let spring = CASpringAnimation(perceptualDuration: IslandMotion.contract.duration, bounce: 0)
         spring.keyPath = "bounds.size.height"
         spring.fromValue = from
         spring.toValue = to

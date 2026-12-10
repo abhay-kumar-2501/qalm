@@ -55,21 +55,16 @@ struct IslandSurfaceEvents {
 
 // MARK: - Presented state
 
-/// What the panel's SwiftUI content draws: the mode and shape it has been told to show, set with
-/// the animation that morphs to it. Only the panel writes it, so a panel resize and the start of a
-/// morph never land in the same transaction.
+/// What the panel's SwiftUI content draws: the mode and shape it has been told to show. The shape
+/// itself is drawn and morphed by `IslandMorphDriver` (Core Animation); the content here is laid
+/// out at its final place and revealed through the morph's mask.
 @MainActor @Observable final class IslandStage {
     private(set) var mode: IslandMode
     private(set) var shape: IslandShapeSpec
     private(set) var shown: Bool
-    /// Bumped on every present; keys the cross-fade under Reduce Motion.
-    private(set) var revision = 0
-    /// The last present morphed with an animation: the content plays its entrance. False when the
-    /// state was put back without one (unlock, wake), so nothing replays.
+    /// The last present was animated: the content plays its entrance. False when the state was put
+    /// back without one (unlock, wake), so nothing replays.
     private(set) var animatesContent = true
-    /// The panel's center less the notch's center, set (without animation) whenever the panel
-    /// moves, so a shape with unequal wings stays put on screen while the panel resizes.
-    private(set) var panelOffset: CGFloat = 0
     @ObservationIgnored var onTap: (@MainActor () -> Void)?
     /// The bezel bar's chevron.
     @ObservationIgnored var onOpenDetails: (@MainActor () -> Void)?
@@ -80,29 +75,21 @@ struct IslandSurfaceEvents {
         self.shown = shown
     }
 
-    /// The motion for a change from `old` to `new` (the shared `IslandMotion` spring; Reduce
-    /// Motion: a plain cross-fade).
-    static func animation(from old: IslandMode, to new: IslandMode, reduceMotion: Bool) -> Animation {
-        IslandMotion.shape(from: old, to: new, reduceMotion: reduceMotion)
+    /// What moves in place inside the content when the stage changes (the content's own
+    /// entrances and exits carry their timing): the shared spring, or a cross-fade under Reduce Motion.
+    static func contentAnimation(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .easeInOut(duration: IslandMotion.crossFade) : IslandMotion.spring
     }
 
-    func setPanelOffset(_ offset: CGFloat) {
-        guard offset != panelOffset else { return }
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) { panelOffset = offset }
-    }
-
-    func present(mode: IslandMode, shape: IslandShapeSpec, shown: Bool, animation: Animation?) {
-        guard mode != self.mode || shape != self.shape || shown != self.shown else { return }
+    func present(mode: IslandMode, shape: IslandShapeSpec, shown: Bool, animated: Bool, reduceMotion: Bool) {
+        guard mode != self.mode || shape != self.shape || shown != self.shown || animated != animatesContent else { return }
         let apply = {
             self.mode = mode
             self.shape = shape
             self.shown = shown
-            self.revision += 1
-            self.animatesContent = animation != nil
+            self.animatesContent = animated
         }
-        if let animation { withAnimation(animation, apply) } else {
+        if animated { withAnimation(Self.contentAnimation(reduceMotion: reduceMotion), apply) } else {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction, apply)
@@ -176,10 +163,6 @@ final class IslandRootView: NSView {
     var shapeSize: CGSize = .zero {
         didSet { if shapeSize != oldValue { updateTrackingAreas() } }
     }
-    /// How far the shape sits right of the panel's center (unequal wings).
-    var shapeOffset: CGFloat = 0 {
-        didSet { if shapeOffset != oldValue { updateTrackingAreas() } }
-    }
     /// The expanded shape's part inside the menu bar band (B6), in the shape's coordinates (origin
     /// top-left): only it and the body below the band track the pointer and take clicks, so the
     /// band beside it is outside the Island.
@@ -189,7 +172,7 @@ final class IslandRootView: NSView {
 
     /// The shape's rectangle in this view's coordinates (origin bottom-left).
     var shapeRect: CGRect {
-        CGRect(x: ((bounds.width - shapeSize.width) / 2).rounded() + shapeOffset, y: bounds.height - shapeSize.height,
+        CGRect(x: ((bounds.width - shapeSize.width) / 2).rounded(), y: bounds.height - shapeSize.height,
                width: shapeSize.width, height: shapeSize.height)
     }
 
@@ -267,25 +250,41 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-/// One display's Island: a single panel whose frame is the visible shape's bounding box. The shape
-/// itself animates in SwiftUI; the panel is never resized while it animates. When the shape grows,
-/// the panel takes the larger frame first and the morph starts on the next runloop turn; when it
-/// shrinks, the morph runs inside the old frame and the panel takes the smaller one once it has
-/// settled. The shape is laid out from the top center, and every frame is centered on the notch with
+/// A plain layer-backed view for the morph's layers (the fill; the content's mask).
+final class IslandLayerView: NSView {
+    init(sublayer: CALayer? = nil) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        autoresizingMask = [.width, .height]
+        if let sublayer { layer?.addSublayer(sublayer) }
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === self ? nil : hit
+    }
+}
+
+/// One display's Island: a single panel whose frame, at rest, is the visible shape's bounding box
+/// (C13). The shape is Core Animation layers morphed by `IslandMorphDriver`, which grows the panel
+/// before a morph that needs the room and shrinks it once the morph has settled; the SwiftUI
+/// content sits above the fill, masked by the same morph. Every frame is centered on the notch with
 /// its top on the top of the screen, so a resize never moves what is drawn.
 @MainActor final class IslandWindowSurface: IslandSurface {
     private let display: IslandDisplayModel
     private let panel = IslandPanel()
     private let stage: IslandStage
     private let root = IslandRootView()
+    private let driver: IslandMorphDriver
     private let hud: HUDEnvironment
     private var last: IslandSurfaceState?
-    private var generation = 0
-    private var pendingShrink: DispatchWorkItem?
 
-    init(display: IslandDisplayModel, hud: HUDEnvironment, events: IslandSurfaceEvents) {
+    init(display: IslandDisplayModel, hud: HUDEnvironment, events: IslandSurfaceEvents, scheduler: any OneShotScheduling) {
         self.display = display
         self.hud = hud
+        driver = IslandMorphDriver(scheduler: scheduler)
         let geometry = display.geometry
         stage = IslandStage(mode: .closed, shape: geometry.shape(for: .closed), shown: !geometry.usesPill)
         stage.onTap = { events.clicked() }
@@ -296,130 +295,94 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
         root.onSettleInside = { events.settledInside() }
         root.onMove = { events.moved() }
         root.onEscape = { events.escape() }
-        let host = IslandHostingView(rootView: IslandView(display: display, stage: stage).islandEnvironment(hud))
+        root.wantsLayer = true
+        // The fill under the content; the content clipped to the same morph (less the notch).
+        let fill = IslandLayerView(sublayer: driver.layers.fillRoot)
+        let clip = IslandLayerView()
+        clip.layer?.mask = driver.layers.maskRoot
+        let host = IslandHostingView(rootView: IslandView(display: display, stage: stage, drawsShape: false).islandEnvironment(hud))
         host.sizingOptions = []
         host.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(host)
+        clip.addSubview(host)
         NSLayoutConstraint.activate([
-            host.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            host.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            host.topAnchor.constraint(equalTo: root.topAnchor),
-            host.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            host.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: clip.trailingAnchor),
+            host.topAnchor.constraint(equalTo: clip.topAnchor),
+            host.bottomAnchor.constraint(equalTo: clip.bottomAnchor),
         ])
+        root.addSubview(fill)
+        root.addSubview(clip)
         panel.contentView = root
+        fill.frame = root.bounds
+        clip.frame = root.bounds
+        let panel = self.panel
+        driver.placePanel = { frame in
+            if panel.frame != frame { panel.setFrame(frame, display: true) }
+        }
+        driver.jump(to: Self.target(geometry, mode: .closed, shown: stage.shown), geometry: geometry,
+                    opacity: stage.shown ? 1 : 0)
     }
 
     private var reduceMotion: Bool { hud.rendering.accessibility.reduceMotion }
+
+    /// The shape for `mode`; when nothing is shown, the pill's seed (or the notch).
+    private static func target(_ geometry: IslandGeometry, mode: IslandMode, shown: Bool) -> IslandMorphState {
+        if shown { return geometry.morphState(for: mode) }
+        return geometry.usesPill ? .pillSeed : geometry.morphState(for: .closed)
+    }
 
     func apply(_ state: IslandSurfaceState) {
         panel.sharingType = state.hideWhileSharing ? .none : .readOnly
         guard state != last else { return }
         let previous = last
         last = state
-        generation += 1
-        pendingShrink?.cancel()
-        pendingShrink = nil
         let geometry = state.geometry
         let shape = geometry.shape(for: state.mode)
+        let target = Self.target(geometry, mode: state.mode, shown: state.shown)
+        let opacity: Float = state.shown ? 1 : 0
 
         guard state.visible else {
             panel.orderOut(nil)
-            present(mode: state.mode, shape: shape, shown: state.shown, animation: nil)
+            driver.jump(to: target, geometry: geometry, opacity: opacity)
+            present(mode: state.mode, shape: shape, shown: state.shown, animated: false)
             return
         }
-        let animation = state.animated ? IslandStage.animation(from: stage.mode, to: state.mode, reduceMotion: reduceMotion)
-            : nil
-        guard state.shown else {
-            // Fade away, then leave (the idle pill).
-            present(mode: state.mode, shape: shape, shown: false, animation: panel.isVisible ? animation : nil)
-            schedule(after: IslandConstants.shrinkSettle) { [weak self] in self?.panel.orderOut(nil) }
+        let appearing = !panel.isVisible || previous?.visible == false
+        if !state.animated || (!appearing && previous?.geometry != geometry) {
+            // Back after unlock or wake, or on a new display geometry (never morphed across): the
+            // shape as it is, at once.
+            driver.jump(to: target, geometry: geometry, opacity: opacity)
+            present(mode: state.mode, shape: shape, shown: state.shown, animated: false)
+            if state.shown { panel.orderFrontRegardless() } else { panel.orderOut(nil) }
             return
         }
-        let target = geometry.panelFrame(for: state.mode)
-        if !panel.isVisible || previous?.visible == false, !state.animated {
-            // Back after unlock or wake: the shape as it is, at once.
-            place(target)
-            present(mode: state.mode, shape: shape, shown: true, animation: nil)
+        if appearing {
+            guard state.shown else {
+                driver.jump(to: target, geometry: geometry, opacity: 0)
+                panel.orderOut(nil)
+                return
+            }
+            // Grows out of the notch (the pill: out of its seed, fading in).
+            driver.jump(to: Self.target(geometry, mode: .closed, shown: !geometry.usesPill), geometry: geometry,
+                        opacity: geometry.usesPill ? 0 : 1)
             panel.orderFrontRegardless()
-            return
         }
-        if !panel.isVisible || previous?.visible == false {
-            // Appear: place the panel, show the current shape, then morph on the next turn.
-            let appearing = !panel.isVisible && geometry.usesPill
-            present(mode: appearing ? .closed : stage.mode, shape: stage.shape, shown: !appearing, animation: nil)
-            place(target)
-            panel.orderFrontRegardless()
-            nextTurn { [weak self] in
-                self?.present(mode: state.mode, shape: shape, shown: true, animation: animation)
-            }
-            return
-        }
-        let current = panel.frame
-        if current.contains(target) {
-            present(mode: state.mode, shape: shape, shown: true, animation: animation)
-            if target != current {
-                schedule(after: IslandConstants.shrinkSettle) { [weak self] in self?.place(target) }
-            }
-        } else {
-            let grown = current.union(target)
-            place(grown)
-            nextTurn { [weak self] in
-                self?.present(mode: state.mode, shape: shape, shown: true, animation: animation)
-            }
-            if grown != target {
-                schedule(after: IslandConstants.shrinkSettle) { [weak self] in self?.place(target) }
-            }
-        }
+        let panel = self.panel
+        driver.morph(to: target, reduceMotion: reduceMotion, opacity: opacity,
+                     settled: state.shown ? nil : { panel.orderOut(nil) })
+        present(mode: state.mode, shape: shape, shown: state.shown, animated: true)
     }
 
-    /// Shows `mode` and moves the hover area onto that shape (nothing while hidden).
-    private func present(mode: IslandMode, shape: IslandShapeSpec, shown: Bool, animation: Animation?) {
-        stage.present(mode: mode, shape: shape, shown: shown, animation: animation)
+    /// Shows `mode`'s content and moves the hover area onto that shape (nothing while hidden).
+    private func present(mode: IslandMode, shape: IslandShapeSpec, shown: Bool, animated: Bool) {
+        stage.present(mode: mode, shape: shape, shown: shown, animated: animated, reduceMotion: reduceMotion)
         root.shapeSize = shown && last?.visible != false ? shape.size : .zero
         root.neck = shape.neck
-        root.shapeOffset = shape.centerOffset - stage.panelOffset
-    }
-
-    /// Moves the panel. The shape's offset inside it changes first and in the same transaction
-    /// (implicit animations off), so a shape with unequal wings never jumps sideways for a frame.
-    private func place(_ frame: CGRect) {
-        let notchMidX = display.geometry.notch?.midX ?? frame.midX
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        stage.setPanelOffset(frame.midX - notchMidX)
-        root.shapeOffset = stage.shape.centerOffset - stage.panelOffset
-        root.layoutSubtreeIfNeeded()
-        if panel.frame != frame { panel.setFrame(frame, display: true) }
-        CATransaction.commit()
-    }
-
-    /// Runs `body` on the next runloop turn unless another state arrived first.
-    private func nextTurn(_ body: @escaping @MainActor () -> Void) {
-        let generation = self.generation
-        DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.generation == generation else { return }
-                body()
-            }
-        }
-    }
-
-    private func schedule(after seconds: Double, _ body: @escaping @MainActor () -> Void) {
-        let generation = self.generation
-        let item = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.generation == generation else { return }
-                body()
-            }
-        }
-        pendingShrink = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
     }
 
     func tearDown() {
-        generation += 1
-        pendingShrink?.cancel()
-        pendingShrink = nil
+        driver.cancelSettle()
+        driver.placePanel = { _ in }
         stage.onTap = nil
         stage.onOpenDetails = nil
         panel.orderOut(nil)
@@ -434,7 +397,14 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
 }
 
 @MainActor final class IslandWindowSurfaceFactory: IslandSurfaceMaking {
+    /// Runs each surface's one settle per morph.
+    private let scheduler: any OneShotScheduling
+
+    init(scheduler: any OneShotScheduling = RunLoopScheduler()) {
+        self.scheduler = scheduler
+    }
+
     func makeSurface(for display: IslandDisplayModel, rendering: HUDEnvironment, events: IslandSurfaceEvents) -> any IslandSurface {
-        IslandWindowSurface(display: display, hud: rendering, events: events)
+        IslandWindowSurface(display: display, hud: rendering, events: events, scheduler: scheduler)
     }
 }

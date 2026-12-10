@@ -1,0 +1,232 @@
+import AppKit
+import QalmCore
+import QuartzCore
+
+/// The Island's shape as Core Animation layers: the black fill, and the mask the content is
+/// revealed through (the same outline, less the hardware cutout). Both play the same keyframes
+/// (same begin, key times and duration), so the fill and the content's edge are frame-locked. The
+/// render server plays them at up to 120 Hz; the main thread does nothing per frame.
+@MainActor final class IslandMorphLayers {
+    /// Holds `fill`; add it to the shape view's layer.
+    let fillRoot = CALayer()
+    let fill = CAShapeLayer()
+    /// Holds `mask`; the content container's `layer.mask`.
+    let maskRoot = CALayer()
+    let mask = CAShapeLayer()
+
+    nonisolated static let morphKey = "morph"
+    nonisolated static let fadeKey = "fade"
+    /// The frame rate the morph asks for: 120 Hz on ProMotion, never under 80.
+    static let frameRate = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+
+    init() {
+        let still: [String: any CAAction] = ["path": NSNull(), "position": NSNull(), "bounds": NSNull(),
+                                             "sublayerTransform": NSNull(), "opacity": NSNull(), "contents": NSNull()]
+        for layer in [fillRoot, fill, maskRoot, mask] {
+            layer.actions = still
+            layer.anchorPoint = .zero
+        }
+        fill.fillColor = NSColor.black.cgColor
+        mask.fillColor = NSColor.black.cgColor
+        mask.fillRule = .evenOdd
+        fillRoot.addSublayer(fill)
+        maskRoot.addSublayer(mask)
+    }
+
+    /// Lays the shapes out for a panel at `frame` whose shapes are drawn from `anchor` (both global):
+    /// the outline's origin at the anchor, y down. Changing it never moves the shape on screen.
+    func layout(frame: CGRect, anchor: CGPoint) {
+        let flip = CGAffineTransform(translationX: anchor.x - frame.minX, y: anchor.y - frame.minY).scaledBy(x: 1, y: -1)
+        for root in [fillRoot, maskRoot] {
+            root.frame = CGRect(origin: .zero, size: frame.size)
+            root.sublayerTransform = CATransform3DMakeAffineTransform(flip)
+        }
+    }
+
+    /// Shows `state`; with `timeline`, plays it (its target must be `state`).
+    func show(_ state: IslandMorphState, concave: Bool, hole: IslandMorphState?, timeline: IslandMorphTimeline? = nil) {
+        fill.removeAnimation(forKey: Self.morphKey)
+        mask.removeAnimation(forKey: Self.morphKey)
+        fill.path = IslandOutline.path(state, concave: concave)
+        mask.path = IslandOutline.mask(state, concave: concave, hole: hole)
+        guard let timeline, timeline.frameCount > 0 else { return }
+        let frames = timeline.keyframes
+        let times = (0..<frames.count).map { NSNumber(value: Double($0) / Double(frames.count - 1)) }
+        let pairs: [(CAShapeLayer, [CGPath])] = [
+            (fill, frames.map { IslandOutline.path($0, concave: concave) }),
+            (mask, frames.map { IslandOutline.mask($0, concave: concave, hole: hole) }),
+        ]
+        for (layer, paths) in pairs {
+            let animation = CAKeyframeAnimation(keyPath: "path")
+            animation.values = paths
+            animation.keyTimes = times
+            animation.calculationMode = .linear
+            animation.beginTime = timeline.begin
+            animation.duration = timeline.duration
+            animation.preferredFrameRateRange = Self.frameRate
+            layer.add(animation, forKey: Self.morphKey)
+        }
+    }
+
+    /// Reduce Motion: shows `state` by cross-fading from what is drawn now (a dissolve, so where the
+    /// old and new shapes overlap nothing dims). No spring, no scale.
+    func crossFade(to state: IslandMorphState, concave: Bool, hole: IslandMorphState?, duration: Double, at time: Double) {
+        show(state, concave: concave, hole: hole)
+        for layer in [fill, mask] {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = duration
+            fade.beginTime = time
+            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            layer.add(fade, forKey: Self.morphKey)
+        }
+    }
+
+    /// Fades the fill in or out (the pill on a display without a notch appearing or leaving).
+    func setOpacity(_ opacity: Float, duration: Double?, at time: Double) {
+        fill.removeAnimation(forKey: Self.fadeKey)
+        let from = fill.opacity
+        fill.opacity = opacity
+        guard let duration, from != opacity else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = from
+        fade.toValue = opacity
+        fade.beginTime = time
+        fade.duration = duration
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        fill.add(fade, forKey: Self.fadeKey)
+    }
+
+    /// Drops every finished animation (Core Animation would on completion; doing it here keeps the
+    /// idle state exact, on screen and in tests).
+    func removeAnimations() {
+        for layer in [fill, mask] {
+            layer.removeAnimation(forKey: Self.morphKey)
+            layer.removeAnimation(forKey: Self.fadeKey)
+        }
+    }
+
+    var isAnimating: Bool { [fill, mask].contains { $0.animationKeys()?.isEmpty == false } }
+}
+
+/// Runs the Island's shape: morphs it on the shared springs from wherever it is (position and
+/// velocity kept on a retarget), grows the panel before a morph needs the room and shrinks it to
+/// the settled shape's bounding box once the morph has settled (one one-shot, nothing per frame).
+/// Idle: no animation, no timer, no display link.
+@MainActor final class IslandMorphDriver {
+    let layers = IslandMorphLayers()
+    /// Moves the panel to a frame (global). Called inside the transaction that lays the layers out
+    /// for it, before the first frame of a morph that needs it.
+    var placePanel: @MainActor (CGRect) -> Void = { _ in }
+
+    private(set) var timeline = IslandMorphTimeline(resting: IslandMorphState.pillSeed)
+    private(set) var panelFrame: CGRect = .null
+    private var anchor: CGPoint = .zero
+    private var concave = true
+    private var hole: IslandMorphState?
+    private let scheduler: any OneShotScheduling
+    private let now: @MainActor () -> Double
+    private var settleToken: ObservationToken?
+    private var settled: (@MainActor () -> Void)?
+
+    /// `now`: the Core Animation clock (`CACurrentMediaTime`) in the app; a fake one in tests.
+    init(scheduler: any OneShotScheduling, now: @escaping @MainActor () -> Double = { CACurrentMediaTime() }) {
+        self.scheduler = scheduler
+        self.now = now
+    }
+
+    /// A morph (or cross-fade) is still running: its settle is pending.
+    var isAnimating: Bool { settleToken != nil }
+
+    /// The shape at `time` (now by default).
+    func state(at time: Double? = nil) -> IslandMorphState { timeline.sample(at: time ?? now()).0 }
+
+    /// Shows `state` at once, no motion (unlock, wake, a new display geometry, a hidden panel); the
+    /// panel takes its bounding box.
+    func jump(to state: IslandMorphState, geometry: IslandGeometry, opacity: Float = 1) {
+        cancelSettle()
+        adopt(geometry)
+        timeline = IslandMorphTimeline(resting: state, at: now(), floor: hole)
+        transaction {
+            layers.removeAnimations()
+            layers.setOpacity(opacity, duration: nil, at: 0)
+            place(IslandPanelPlan.rest(state, anchor: anchor))
+            layers.show(state, concave: concave, hole: hole)
+        }
+    }
+
+    /// Morphs to `target` from the shape as it is now. `opacity` fades the fill with it (the pill).
+    /// `settled` runs once it has settled and the panel has shrunk; a new morph replaces it.
+    func morph(to target: IslandMorphState, reduceMotion: Bool, opacity: Float = 1,
+               settled: (@MainActor () -> Void)? = nil) {
+        cancelSettle()
+        let time = now()
+        let fades = layers.fill.opacity != opacity
+        let duration: Double
+        if reduceMotion {
+            timeline = IslandMorphTimeline(resting: target, at: time, floor: hole)
+            duration = IslandMotion.crossFade
+            transaction {
+                // The old shape stays in the frame until the fade is done.
+                let grown = panelFrame.union(IslandPanelPlan.rest(target, anchor: anchor))
+                if !panelFrame.contains(grown) { place(grown) }
+                layers.crossFade(to: target, concave: concave, hole: hole, duration: duration, at: time)
+                layers.setOpacity(opacity, duration: duration, at: time)
+            }
+        } else {
+            timeline = timeline.retarget(to: target, at: time)
+            duration = max(timeline.duration, fades ? IslandMotion.crossFade : 0)
+            transaction {
+                if let grown = IslandPanelPlan.grow(panelFrame, for: timeline, anchor: anchor) { place(grown) }
+                layers.show(target, concave: concave, hole: hole, timeline: timeline)
+                layers.setOpacity(opacity, duration: IslandMotion.crossFade, at: time)
+            }
+        }
+        self.settled = settled
+        if duration > 0 {
+            settleToken = scheduler.schedule(after: duration, tolerance: .precise) { [weak self] in self?.settle() }
+        } else {
+            settle()
+        }
+    }
+
+    /// The morph is done: drop its animations, shrink the panel to the shape, idle.
+    private func settle() {
+        settleToken = nil
+        timeline = IslandMorphTimeline(resting: timeline.target, at: now(), floor: hole)
+        transaction {
+            layers.removeAnimations()
+            place(IslandPanelPlan.rest(timeline.target, anchor: anchor))
+        }
+        let settled = self.settled
+        self.settled = nil
+        settled?()
+    }
+
+    func cancelSettle() {
+        settleToken?.cancel()
+        settleToken = nil
+        settled = nil
+    }
+
+    private func adopt(_ geometry: IslandGeometry) {
+        anchor = geometry.morphAnchor
+        concave = !geometry.usesPill
+        hole = geometry.notchMorphState
+        panelFrame = .null   // relaid out for the new geometry
+    }
+
+    private func place(_ frame: CGRect) {
+        guard frame != panelFrame else { return }
+        panelFrame = frame
+        layers.layout(frame: frame, anchor: anchor)
+        placePanel(frame)
+    }
+
+    private func transaction(_ body: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        body()
+        CATransaction.commit()
+    }
+}
