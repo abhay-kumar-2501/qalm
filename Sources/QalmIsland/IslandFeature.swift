@@ -18,6 +18,8 @@ import SwiftUI
         var makeLevels: @MainActor (AppContext) -> LevelsCompanion? = { _ in nil }
         /// The system behind the readout that Settings builds when none runs (tests pass a fake).
         var readoutHost: @MainActor () -> MenuBarReadoutController.Host = { .live() }
+        /// Prefetches app icons on launch and activation (live only; tests pass none).
+        var observeIconLaunches: @MainActor () -> ObservationToken? = { nil }
 
         @MainActor static func live() -> Dependencies {
             Dependencies(
@@ -27,7 +29,8 @@ import SwiftUI
                                                       makeNowPlaying: { IslandNowPlayingDetails.live() }),
                 makeReadout: { MenuBarReadoutController(context: $0) },
                 makeLevels: { LevelsCompanion(hub: $0.sensors, settings: $0.settings,
-                                              dependencies: .live(scheduler: RunLoopScheduler())) })
+                                              dependencies: .live(scheduler: RunLoopScheduler())) },
+                observeIconLaunches: { IslandAppIcon.observeLaunches() })
         }
     }
 
@@ -39,6 +42,8 @@ import SwiftUI
     private var island: IslandController?
     private var visibleToken: ObservationToken?
     private var alerts: IslandAlerts?
+    /// Prefetches an app's icon off the main thread when it launches or comes to the front.
+    private var iconToken: ObservationToken?
     /// The readout's text while it has moved to the Island; kept across Island restarts.
     private var fallback: MenuBarReadoutController.IslandFallback?
 
@@ -74,6 +79,7 @@ import SwiftUI
 
         // The Island shows levels in its wings; an old "next to the pop-up" choice no longer hides them.
         LevelsPlacement.migrateStoredPlacement(in: context.settings)
+        iconToken = deps.observeIconLaunches()
         levels = deps.makeLevels(context)
         levels?.start()
 
@@ -88,6 +94,7 @@ import SwiftUI
         guard started else { return }
         started = false
         visibleToken = nil
+        iconToken = nil
         levels?.stop()
         levels = nil
         stopIsland()

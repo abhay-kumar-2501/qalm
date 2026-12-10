@@ -230,6 +230,72 @@ import Testing
         #expect(IslandAppIcon.cachedCount <= IslandAppIcon.capacity)
     }
 
+    @Test func aLookupNeverRunsOnTheMainThread() async {
+        let original = IslandAppIcon.resolver, real = IslandAppIcon.runner
+        defer { IslandAppIcon.resolver = original; IslandAppIcon.runner = real; IslandAppIcon.reset() }
+        IslandAppIcon.reset()
+        let threads = ThreadLog()
+        IslandAppIcon.resolver = { _ in
+            threads.add(Thread.isMainThread)
+            return .init(image: NSImage(size: NSSize(width: 4, height: 4)))
+        }
+        let before = IslandAppIcon.updates.version
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            // The real runner, wrapped only to learn when the result has been published.
+            IslandAppIcon.runner = { work, publish in real(work) { result in publish(result); done.resume() } }
+            #expect(IslandAppIcon.image(for: "thread.app") == nil)           // a miss answers at once
+            #expect(IslandAppIcon.state(for: "thread.app").isLoading)
+        }
+        #expect(IslandAppIcon.updates.version == before + 1)                // published
+        #expect(IslandAppIcon.image(for: "thread.app") != nil)
+        #expect(threads.values == [false])                                  // resolved once, never on main
+    }
+
+    @Test func aMissNeverResolvesSynchronouslyAndTheResultIsPublished() {
+        let original = IslandAppIcon.resolver, originalRunner = IslandAppIcon.runner
+        defer { IslandAppIcon.resolver = original; IslandAppIcon.runner = originalRunner; IslandAppIcon.reset() }
+        IslandAppIcon.reset()
+        let calls = CallCounter()
+        IslandAppIcon.resolver = { id in calls.add(id); return .init(image: NSImage(size: NSSize(width: 4, height: 4))) }
+        var queued: [() -> Void] = []
+        IslandAppIcon.runner = { work, done in queued.append { done(work()) } }
+        let before = IslandAppIcon.updates.version
+        #expect(IslandAppIcon.image(for: "late.app") == nil)
+        #expect(IslandAppIcon.image(for: "late.app") == nil)                // still on its way: asked once
+        #expect(calls.ids.isEmpty)                                          // nothing resolved on this thread
+        #expect(queued.count == 1)
+        queued.forEach { $0() }
+        #expect(IslandAppIcon.updates.version == before + 1)
+        #expect(IslandAppIcon.image(for: "late.app") != nil)
+    }
+
+    @Test func thePlaceholderIsExactlyTheIconsSize() throws {
+        for side in [IslandSymbolView.side(IslandConstants.wingFontSize), IslandSymbolView.coverSide(IslandConstants.wingFontSize), 18] {
+            let placeholder = ImageRenderer(content: IslandIconPlaceholder(side: side))
+            let icon = ImageRenderer(content: Image(nsImage: NSImage(size: NSSize(width: 8, height: 8)))
+                .resizable().aspectRatio(contentMode: .fit).frame(width: side, height: side))
+            #expect(try #require(placeholder.nsImage).size == (try #require(icon.nsImage).size))
+            #expect(try #require(placeholder.nsImage).size == CGSize(width: side, height: side))
+        }
+    }
+
+    @Test func launchNotificationsPrefetchTheAppsIcon() throws {
+        let original = IslandAppIcon.resolver, originalRunner = IslandAppIcon.runner
+        defer { IslandAppIcon.resolver = original; IslandAppIcon.runner = originalRunner; IslandAppIcon.reset() }
+        IslandAppIcon.reset()
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else { return }
+        let calls = CallCounter()
+        IslandAppIcon.runner = { work, done in done(work()) }
+        IslandAppIcon.resolver = { id in calls.add(id); return .init(image: nil) }
+        let center = NotificationCenter()
+        let token = IslandAppIcon.observeLaunches(center: center)
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didActivateApplicationNotification] {
+            center.post(name: name, object: nil, userInfo: [NSWorkspace.applicationUserInfoKey: app])
+        }
+        #expect(calls.ids == ["com.apple.finder"])                          // once: the second finds it cached
+        withExtendedLifetime(token) {}
+    }
+
     // MARK: PR 4 (c): what VoiceOver reads
 
     @Test func voiceOverReadsTheValueNotJustTheName() {
@@ -253,4 +319,11 @@ private final class CallCounter: @unchecked Sendable {
     private var stored: [String] = []
     var ids: [String] { lock.withLock { stored } }
     func add(_ id: String) { lock.withLock { stored.append(id) } }
+}
+
+private final class ThreadLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [Bool] = []
+    var values: [Bool] { lock.withLock { stored } }
+    func add(_ onMain: Bool) { lock.withLock { stored.append(onMain) } }
 }

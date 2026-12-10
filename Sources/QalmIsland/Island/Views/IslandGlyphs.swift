@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import QalmCore
 import SwiftUI
 
@@ -70,6 +71,8 @@ struct IslandSymbolView: View {
         } else if face.showsCover, let bundleID = face.appBundleID,
                   IslandMusicCover.canDraw(bundleID: bundleID, art: nowPlaying?.detail(for: bundleID)?.art) {
             IslandMusicCover(bundleID: bundleID, art: nowPlaying?.detail(for: bundleID)?.art, side: Self.coverSide(size))
+        } else if let bundleID = face.appBundleID, IslandAppIcon.state(for: bundleID).isLoading {
+            IslandIconPlaceholder(side: Self.side(size))
         } else if let bundleID = face.appBundleID, let icon = IslandAppIcon.image(for: bundleID) {
             appIcon(icon)
         } else if let id = face.privacyActivityID, let icon = IslandAppPresence.icon(forActivityID: id) {
@@ -206,22 +209,39 @@ extension View {
     }
 }
 
-/// App icons for the Island (the app playing audio): one LaunchServices seam (`resolver`), a small
-/// cache by bundle ID (a miss is cached too, so an app that is not installed is looked up once),
-/// and `prefetch`, which resolves off the main thread so the face finds the icon ready. `image(for:)`
-/// stays a plain cache read; only a bundle ID nobody prefetched is resolved on the spot.
+/// App icons for the Island (the app playing audio): one LaunchServices seam (`resolver`) that
+/// never runs on the main thread, and a small LRU cache by bundle ID (a miss is cached too, so an
+/// app that is not installed is looked up once). `image(for:)` is a plain cache read: on a miss it
+/// starts the lookup and says "loading"; views draw `IslandIconPlaceholder` (the icon's own size,
+/// so nothing shifts) until the result is published through `updates`, which views that read an
+/// icon observe.
 @MainActor enum IslandAppIcon {
     static let capacity = 8
 
     /// What a lookup found (NSImage is read-only here once resolved).
     struct Resolved: @unchecked Sendable { var image: NSImage? }
+    enum State {
+        case loading
+        case found(NSImage)
+        /// Looked up; there is no such app (draw the generic symbol).
+        case missing
+
+        var isLoading: Bool { if case .loading = self { true } else { false } }
+    }
+
+    /// Bumped whenever an icon arrives; a view that read `state(for:)` redraws.
+    @Observable @MainActor final class Updates {
+        fileprivate(set) var version = 0
+    }
+    static let updates = Updates()
+
     /// bundle ID to icon; the live one asks LaunchServices through NSWorkspace. Tests replace it.
     nonisolated(unsafe) static var resolver: @Sendable (String) -> Resolved = { bundleID in
         let icon = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
             .map { NSWorkspace.shared.icon(forFile: $0.path) }
         return Resolved(image: icon)
     }
-    /// Runs a lookup away from the main thread and hands the result back on it. Tests run it inline.
+    /// Runs a lookup away from the main thread and hands the result back on it. Tests replace it.
     static var runner: (@escaping @Sendable () -> Resolved, @escaping @MainActor (Resolved) -> Void) -> Void = { work, done in
         DispatchQueue.global(qos: .utility).async {
             let result = work()
@@ -233,11 +253,23 @@ extension View {
     private static var order: [String] = []
     private static var pending: Set<String> = []
 
+    /// Never resolves on the calling thread: a miss starts an off-main lookup and reads `.loading`.
+    static func state(for bundleID: String) -> State {
+        _ = updates.version                                  // observation: redraw when an icon arrives
+        if let hit = cache[bundleID] {
+            if let index = order.firstIndex(of: bundleID), index != order.count - 1 {
+                order.append(order.remove(at: index))        // most recently used
+            }
+            return hit.map(State.found) ?? .missing
+        }
+        prefetch(bundleID)
+        return .loading
+    }
+
+    /// The cached icon, or nil while loading or when there is no such app.
     static func image(for bundleID: String) -> NSImage? {
-        if let hit = cache[bundleID] { return hit }
-        let icon = resolver(bundleID).image
-        store(bundleID, icon)
-        return icon
+        if case .found(let image) = state(for: bundleID) { return image }
+        return nil
     }
 
     /// Resolves `bundleID` off the main thread, once; nothing when it is cached or already on its way.
@@ -247,7 +279,22 @@ extension View {
         runner({ resolve(bundleID) }) { result in
             pending.remove(bundleID)
             if !cache.keys.contains(bundleID) { store(bundleID, result.image) }
+            updates.version += 1
         }
+    }
+
+    /// Prefetches the icon of every app that launches or comes to the front, so it is ready before
+    /// a face asks. One observer pair; release the token to remove them.
+    static func observeLaunches(center: NotificationCenter = NSWorkspace.shared.notificationCenter) -> ObservationToken {
+        let names: [Notification.Name] = [NSWorkspace.didLaunchApplicationNotification,
+                                          NSWorkspace.didActivateApplicationNotification]
+        let tokens = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { note in
+                let id = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
+                MainActor.assumeIsolated { if let id { prefetch(id) } }
+            }
+        }
+        return ObservationToken { tokens.forEach { center.removeObserver($0) } }
     }
 
     /// Empties the cache (tests).
@@ -263,5 +310,18 @@ extension View {
         cache[bundleID] = .some(icon)
         order.append(bundleID)
         if order.count > capacity { cache.removeValue(forKey: order.removeFirst()) }
+    }
+}
+
+/// What an icon's place shows until the icon is ready: a quiet tile of exactly the icon's size, so
+/// the wing never shifts when it arrives.
+struct IslandIconPlaceholder: View {
+    let side: CGFloat
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: (side * 0.23).rounded(), style: .continuous)
+            .fill(Color.white.opacity(0.12))
+            .frame(width: side, height: side)
+            .accessibilityHidden(true)
     }
 }

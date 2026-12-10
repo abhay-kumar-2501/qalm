@@ -690,6 +690,7 @@ final class IslandMusicBarsView: NSView {
         }
         let icon: RGB? = bundleID.flatMap { id in
             if let hit = icons[id] { return hit }
+            if IslandAppIcon.state(for: id).isLoading { return nil }   // not cached: asked again once it arrives
             let found = IslandAppIcon.image(for: id).flatMap(IslandAppIcon.dominantColor).map { RGB(r: $0.r, g: $0.g, b: $0.b) }
             if icons.count >= IslandAppIcon.capacity { icons.removeAll() }
             icons[id] = .some(found)
