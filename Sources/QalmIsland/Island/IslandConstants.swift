@@ -137,8 +137,10 @@ enum IslandConstants {
     /// Status item moves and resizes (the readout's width changes on ticks) are re-measured once,
     /// this long after the last one: a trailing one-shot, cancelled on suspend and stop.
     static let statusItemsSettle: Double = 0.15
-    /// While the Island shows a shape the menu bar's spans size (wings, the bar, the card), the window list is read again this often, so an indicator or status item that
-    /// came without any event qalm sees is given way to (C1). Never while closed or idle.
+    /// While the Island shows a shape the menu bar's spans size (wings, the bar, the card), the
+    /// window list is read again this often, so an indicator or status item that
+    /// came without any event qalm sees is given way to (C1). Never while the Island is closed, on
+    /// the strip or the pill, in full screen, with an auto-hidden menu bar, or while suspended.
     static let liveRecheckInterval: Double = 2
 
     // MARK: Motion
