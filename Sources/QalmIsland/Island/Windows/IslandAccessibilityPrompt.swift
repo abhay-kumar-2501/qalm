@@ -33,7 +33,12 @@ import SwiftUI
         let view = IslandAccessibilityPromptView(
             allow: { [weak self] in self?.dismiss(); allow() },
             notNow: { [weak self] in self?.dismiss(); notNow() })
-        panel.contentView = NSHostingView(rootView: view)
+        let host = NSHostingView(rootView: view)
+        // Key only once the pointer is on it (so Esc and Command-W reach it), never at show:
+        // nothing the person is typing into loses focus.
+        host.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                            owner: panel, userInfo: nil))
+        panel.contentView = host
         panel.orderFrontRegardless()
         self.panel = panel
     }
@@ -59,6 +64,8 @@ import SwiftUI
         }
 
         override var canBecomeKey: Bool { true }
+
+        override func mouseEntered(with event: NSEvent) { makeKey() }
     }
 }
 

@@ -22,6 +22,8 @@ enum IslandSystemEvent: Sendable, Equatable {
     case windowsChanged
     /// The Accessibility grant may have changed (`com.apple.accessibility.api`): trust is read again.
     case accessibilityChanged
+    /// The frontmost app's focused or main window changed (an `AXObserver`): its menus may differ.
+    case frontWindowChanged
 }
 
 /// The last frame seen per status bar window, so a notification with an unchanged frame is dropped.
@@ -44,6 +46,16 @@ struct IslandMenuTitles: Sendable, Equatable {
     var frames: [CGRect]
 }
 
+/// One menu read, which also tells whether qalm may use Accessibility (checked on the reading
+/// queue, never on main).
+enum IslandMenuRead: Sendable, Equatable {
+    /// Accessibility is not granted.
+    case untrusted
+    /// Granted, but this read failed: the menus count as reaching the notch.
+    case failed
+    case titles(IslandMenuTitles)
+}
+
 /// Everything the Island reads from the system, behind one seam so tests use a fake.
 @MainActor protocol IslandSystemProviding: AnyObject {
     var screens: [IslandScreen] { get }
@@ -51,6 +63,9 @@ struct IslandMenuTitles: Sendable, Equatable {
     var primaryScreenHeight: CGFloat { get }
     /// The last on-screen window list read (`IslandWindowListReader`): never a read on main.
     var windowList: [IslandWindowInfo] { get }
+    /// A window list has landed at least once. Before that the status items are unknown, so
+    /// nothing is measured from `windowList` and the closed Island stays the bare notch.
+    var windowListLoaded: Bool { get }
     /// Reads the window list again off the main thread; `.windowsChanged` follows when it differs.
     func refreshWindowList()
     var frontmostPID: Int32? { get }
@@ -62,11 +77,14 @@ struct IslandMenuTitles: Sendable, Equatable {
     /// Reads `AXFullScreen` of the app's focused window off the main thread with a 150 ms
     /// timeout; nil without Accessibility or on failure.
     func readFocusedWindowFullScreen(pid: Int32, _ completion: @escaping @MainActor @Sendable (Bool?) -> Void)
-    /// Reads the app's menu titles off the main thread with a 150 ms timeout per call; nil without
-    /// Accessibility or on failure (the Island then treats the menus as reaching the notch).
-    func readMenuTitles(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuTitles?) -> Void)
-    /// Whether qalm may use Accessibility now (`AXIsProcessTrusted`: a check, never a prompt).
-    var accessibilityTrusted: Bool { get }
+    /// Reads the app's menu titles off the main thread with a 150 ms timeout per call. The answer
+    /// also carries whether Accessibility is granted (`AXIsProcessTrusted`: a check, never a
+    /// prompt, made on the reading queue). Without titles the Island treats the menus as
+    /// reaching the notch.
+    func readMenuTitles(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuRead) -> Void)
+    /// Watches this app's focused-window and main-window changes (`AXObserver`, set up off main);
+    /// `.frontWindowChanged` follows. nil stops watching.
+    func watchFrontApp(pid: Int32?)
     /// Opens macOS's own Accessibility flow (`AXIsProcessTrustedWithOptions` with the prompt
     /// option). Only after the person chose "Allow" in the Island's prompt or Settings.
     func requestAccessibility()
@@ -105,6 +123,8 @@ struct IslandMenuTitles: Sendable, Equatable {
 
     var windowList: [IslandWindowInfo] { reader.windows }
 
+    var windowListLoaded: Bool { reader.hasRead }
+
     func refreshWindowList() { reader.refresh() }
 
     var frontmostPID: Int32? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
@@ -132,15 +152,37 @@ struct IslandMenuTitles: Sendable, Equatable {
         return number.boolValue
     }
 
-    var accessibilityTrusted: Bool { AXIsProcessTrusted() }
-
     func requestAccessibility() {
         _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
     }
 
-    func readMenuTitles(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuTitles?) -> Void) {
-        // `AXIsProcessTrusted` only checks: it never prompts.
-        Self.accessibility.run({ AXIsProcessTrusted() ? LiveIslandSystem.menuTitles(pid: pid) : nil }, then: completion)
+    func readMenuTitles(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuRead) -> Void) {
+        // `AXIsProcessTrusted` only checks: it never prompts. Off main, like the read itself.
+        Self.accessibility.run({
+            guard AXIsProcessTrusted() else { return .untrusted }
+            return LiveIslandSystem.menuTitles(pid: pid).map(IslandMenuRead.titles) ?? .failed
+        }, then: completion)
+    }
+
+    /// The window-change observer of the frontmost app: created and torn down on the accessibility
+    /// queue (adding a notification is an IPC to the app), its run loop source on the main run
+    /// loop, where the callback only hops to `.frontWindowChanged`.
+    private var watch: AppWindowWatch?
+    private var sink: (@MainActor (IslandSystemEvent) -> Void)?
+
+    func watchFrontApp(pid: Int32?) {
+        let old = watch
+        watch = nil
+        if let old { Self.accessibility.perform { old.stop() } }
+        guard let pid else { return }
+        let new = AppWindowWatch { [weak self] in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.sink?(.frontWindowChanged) } }
+        }
+        watch = new
+        Self.accessibility.perform {
+            guard AXIsProcessTrusted() else { return }
+            new.start(pid: pid)
+        }
     }
 
     /// Runs off the main thread. Reads `kAXMenuBarAttribute`, then each title's position and size
@@ -155,7 +197,7 @@ struct IslandMenuTitles: Sendable, Equatable {
         AXUIElementSetMessagingTimeout(bar, IslandConstants.accessibilityTimeout)
         var childrenRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(bar, kAXChildrenAttribute as CFString, &childrenRef) == .success,
-              let children = childrenRef as? [AXUIElement], !children.isEmpty else { return nil }
+              let children = childrenRef as? [AXUIElement] else { return nil }   // an empty list is a real answer
         let attributes = [kAXPositionAttribute, kAXSizeAttribute] as CFArray
         var frames: [CGRect] = []
         for child in children {
@@ -212,6 +254,7 @@ struct IslandMenuTitles: Sendable, Equatable {
         }
         // A fresh read of the shared window list (or the auto-hide setting) that differs.
         let windows = reader.observe { handler(.windowsChanged) }
+        sink = handler
         let count = entries.count + 1
         observerCount += count
         nonisolated(unsafe) let installed = entries
@@ -219,6 +262,9 @@ struct IslandMenuTitles: Sendable, Equatable {
             performOnMain {
                 for (nc, token) in installed { nc.removeObserver(token) }
                 windows.cancel()
+                self?.sink = nil
+                self?.watch.map { old in Self.accessibility.perform { old.stop() } }
+                self?.watch = nil
                 self?.observerCount -= count
             }
         }
@@ -230,5 +276,41 @@ struct IslandMenuTitles: Sendable, Equatable {
             return name
         }
         return bundleID.split(separator: ".").last.map(String.init) ?? bundleID
+    }
+}
+
+/// One `AXObserver` for the focused-window and main-window notifications of one app. Touched
+/// only on the accessibility queue (start, stop), apart from the callback, which only calls `onChange`.
+nonisolated private final class AppWindowWatch: @unchecked Sendable {
+    let onChange: @Sendable () -> Void
+    private var observer: AXObserver?
+    private var stopped = false
+
+    init(onChange: @escaping @Sendable () -> Void) { self.onChange = onChange }
+
+    func start(pid: pid_t) {
+        guard !stopped else { return }
+        var created: AXObserver?
+        let callback: AXObserverCallback = { _, _, _, refcon in
+            guard let refcon else { return }
+            Unmanaged<AppWindowWatch>.fromOpaque(refcon).takeUnretainedValue().onChange()
+        }
+        guard AXObserverCreate(pid, callback, &created) == .success, let created else { return }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, IslandConstants.accessibilityTimeout)
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        for name in [kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification] {
+            _ = AXObserverAddNotification(created, app, name as CFString, refcon)
+        }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .defaultMode)
+        observer = created
+    }
+
+    func stop() {
+        stopped = true
+        if let observer {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+        }
+        observer = nil
     }
 }

@@ -15,11 +15,29 @@ final class LiveIslandAppSystem: IslandAppSystem {
     private let browsers = Mutex<(paths: Set<String>, at: Date)?>(nil)
     /// How many live systems this process has made; the test harness asserts it never moves.
     @MainActor private(set) static var created = 0
-    /// Per Core Audio process object: the fields that never change for it (PID, bundle ID), read
-    /// once; only the running flags are read each time. Entries leave with the object.
-    private let audioStatics = Mutex<[AudioObjectID: (pid: pid_t, bundleID: String?)]>([:])
+    /// The bundle ID of each Core Audio process object, keyed by object and the PID it had when
+    /// read (the PID is read every time: a recycled object ID with another PID is read afresh).
+    /// Dropped with the object, on a failed list read, and when coreaudiod restarts.
+    private let audioBundles = Mutex<[AudioObjectID: (pid: pid_t, bundleID: String?)]>([:])
+    nonisolated(unsafe) private var restartListener: AudioObjectPropertyListenerBlock?   // set once in init
 
-    @MainActor init() { Self.created += 1 }
+    @MainActor init() {
+        Self.created += 1
+        // coreaudiod restarted: every object ID may mean something else now.
+        var address = CoreAudioProperty.address(kAudioHardwarePropertyServiceRestarted)
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.audioBundles.withLock { $0.removeAll() }
+        }
+        restartListener = listener
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.global(qos: .utility), listener)
+    }
+
+    deinit {
+        guard let restartListener else { return }
+        var address = CoreAudioProperty.address(kAudioHardwarePropertyServiceRestarted)
+        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address,
+                                               DispatchQueue.global(qos: .utility), restartListener)
+    }
 
     func process(pid: Int32) -> IslandRunningProcess? {
         if let app = NSRunningApplication(processIdentifier: pid) {
@@ -90,27 +108,31 @@ final class LiveIslandAppSystem: IslandAppSystem {
         let system = AudioObjectID(kAudioObjectSystemObject)
         var address = CoreAudioProperty.address(kAudioHardwarePropertyProcessObjectList)
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return nil }
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else {
+            audioBundles.withLock { $0.removeAll() }
+            return nil
+        }
         let all = CoreAudioProperty.objects(system, kAudioHardwarePropertyProcessObjectList)
-        if size > 0, all.isEmpty { return nil }
+        if size > 0, all.isEmpty {
+            audioBundles.withLock { $0.removeAll() }
+            return nil
+        }
         let listed = Set(all)
-        audioStatics.withLock { cache in cache = cache.filter { listed.contains($0.key) } }
+        audioBundles.withLock { cache in cache = cache.filter { listed.contains($0.key) } }
         return all.compactMap { process in
             let input = (CoreAudioProperty.value(process, kAudioProcessPropertyIsRunningInput, UInt32(0)) ?? 0) != 0
             let output = (CoreAudioProperty.value(process, kAudioProcessPropertyIsRunningOutput, UInt32(0)) ?? 0) != 0
             guard input || output else { return nil }
-            let known = audioStatics.withLock { $0[process] }
-            let fixed: (pid: pid_t, bundleID: String?)
-            if let known {
-                fixed = known
+            let pid = CoreAudioProperty.value(process, kAudioProcessPropertyPID, pid_t(0)) ?? 0
+            let bundleID: String?
+            if let known = audioBundles.withLock({ $0[process] }), known.pid == pid {
+                bundleID = known.bundleID
             } else {
-                let pid = CoreAudioProperty.value(process, kAudioProcessPropertyPID, pid_t(0)) ?? 0
-                let bundleID = CoreAudioProperty.string(process, kAudioProcessPropertyBundleID).flatMap { $0.isEmpty ? nil : $0 }
-                fixed = (pid, bundleID)
-                audioStatics.withLock { $0[process] = fixed }
+                bundleID = CoreAudioProperty.string(process, kAudioProcessPropertyBundleID).flatMap { $0.isEmpty ? nil : $0 }
+                audioBundles.withLock { $0[process] = (pid, bundleID) }
             }
-            guard fixed.pid > 0 || fixed.bundleID != nil else { return nil }
-            return IslandAudioProcess(pid: fixed.pid > 0 ? fixed.pid : nil, bundleID: fixed.bundleID, input: input, output: output)
+            guard pid > 0 || bundleID != nil else { return nil }
+            return IslandAudioProcess(pid: pid > 0 ? pid : nil, bundleID: bundleID, input: input, output: output)
         }
     }
 

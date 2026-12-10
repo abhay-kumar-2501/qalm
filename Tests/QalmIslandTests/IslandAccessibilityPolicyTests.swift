@@ -33,7 +33,7 @@ import Testing
         let controller = denied()
         #expect(surface.display.mode == .closed)
         #expect(h.prompt.presented == 0, "never at launch, even with an idle face")
-        #expect(h.system.menuReads == 0, "no reads without Accessibility")
+        #expect(h.system.accessibilityRequests == 0, "never opens the system flow by itself")
         controller.stop()
     }
 
@@ -42,8 +42,9 @@ import Testing
         h.activities.post(Self.music)
         #expect(surface.display.mode == .closed, "safe rule: nothing beside the notch")
         #expect(h.prompt.presented == 1)
-        #expect(h.settings.get(.islandAccessibilityAsked))
+        #expect(!h.settings.get(.islandAccessibilityAsked), "remembered once answered, not when shown")
         h.prompt.pressNotNow()
+        #expect(h.settings.get(.islandAccessibilityAsked))
         h.activities.post(islandActivity("keepAwake.active", .keepAwake, .ongoing, readout: .text("1:00")))
         h.system.send(.appActivated)
         h.system.send(.spaceChanged)

@@ -48,11 +48,16 @@ import QalmCore
             syncHover()
         }
     }
+    /// Where the bar cannot show only because the menus are unread, the hover dwell opens the card
+    /// (unpinned, closing when the pointer leaves), as a click does. Set by the controller on every layout.
+    var hoverOpensCard = false {
+        didSet { if !hoverOpensCard, !(hoverMayOpen && !clickOpensCard) { dwellToken = nil } }
+    }
     /// The hover dwell may open the bar on this display: set by the controller on every layout
     /// (false while the bar would be at its floor, the status items are unmeasured, or a menu is
     /// being tracked). A click still opens it.
     var hoverMayOpen = true {
-        didSet { if !hoverMayOpen { dwellToken = nil } }
+        didSet { if !hoverMayOpen, !hoverOpensCard { dwellToken = nil } }
     }
     /// Called whenever `isExpanded` or `isBezel` changes, with `isExpanded`.
     var onChange: (@MainActor (Bool) -> Void)?
@@ -121,14 +126,18 @@ import QalmCore
     }
 
     private func startDwell() {
-        guard !isOpen, expandOn == .hover, hoverMayOpen, !clickOpensCard, dwellToken == nil,
+        guard !isOpen, expandOn == .hover, (hoverMayOpen && !clickOpensCard) || hoverOpensCard, dwellToken == nil,
               !suppressDwellUntilExit else { return }
         dwellToken = scheduler.schedule(after: IslandConstants.hoverDwell) { [weak self] in
             guard let self else { return }
             self.dwellToken = nil
             // Hover only ever enters the bar, never the card.
-            guard self.inside, !self.isOpen, self.hoverMayOpen, !self.clickOpensCard else { return }
-            self.openBezel(pinned: false)
+            guard self.inside, !self.isOpen else { return }
+            if self.hoverMayOpen, !self.clickOpensCard {
+                self.openBezel(pinned: false)
+            } else if self.hoverOpensCard {
+                self.expand(pinned: false)
+            }
         }
     }
 

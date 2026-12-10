@@ -15,7 +15,7 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
 /// The Island reads every menu title (Accessibility, off the main thread) and keeps every shape
 /// beside the notch clear of them, both sides equally, down to the notch alone; menus it cannot
 /// read count as reaching the notch. All on the fake system: no real screen, no real menus.
-@MainActor @Suite struct IslandMenuCoverTests {
+@MainActor @Suite(.timeLimit(.minutes(1))) struct IslandMenuCoverTests {
     /// The 1470 pt MacBook Air of the harness: notch 646 to 825.
     static let notchMinX: CGFloat = 646
     static let notchMaxX: CGFloat = 825
@@ -122,7 +122,7 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
 
     /// The wings follow the menus of whichever app is frontmost: a short-menu app widens them, a
     /// long-menu app shrinks them to the notch, and an app whose menus are still being read shows
-    /// nothing beside the notch until they are (a switch back uses the titles read before).
+    /// nothing beside the notch until they are (a switch back too: titles read before are never taken as current).
     @Test func activatingAnotherAppReadsItsMenusAndWidensOrShrinks() {
         let h = IslandHarness()
         let short = Self.menus(count: 4)
@@ -148,7 +148,7 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
         h.system.frontmostPID = 77
         h.system.menuEdge = short
         h.system.send(.appActivated)
-        #expect(liveWingWidth(surface.display.mode) == wide, "back, before the read: \(surface.display.mode)")
+        #expect(surface.display.mode == .closed, "back, before the read: unread \(surface.display.mode)")
         h.system.releaseMenuReads()
         #expect(liveWingWidth(surface.display.mode) == wide, "back: \(surface.display.mode)")
         controller.stop()
@@ -200,7 +200,7 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
 
 /// The acceptance scenario matrix (H2, H3, H4) on the fake system: every case checks the shape
 /// symmetric and clear of the menu titles, status items and privacy indicators it can see.
-@MainActor @Suite struct IslandScenarioMatrixTests {
+@MainActor @Suite(.timeLimit(.minutes(1))) struct IslandScenarioMatrixTests {
     typealias M = IslandMenuCoverTests
 
     // MARK: H2 menu bar
@@ -403,7 +403,7 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
 
 /// The shared window reader: off the main thread, one read per request burst, the auto-hide
 /// setting read once until it may have changed, bundle IDs cached by PID until the app quits.
-@MainActor @Suite struct IslandWindowListReaderTests {
+@MainActor @Suite(.timeLimit(.minutes(1))) struct IslandWindowListReaderTests {
     @MainActor final class Box {
         var done = false
         var count = 0
@@ -425,8 +425,45 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
         var count: Int { lock.withLock { value } }
     }
 
-    static func waitUntil(_ condition: @MainActor () -> Bool) async {
-        for _ in 0..<3000 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+    /// Counts events from any thread; `wait(for:)` returns once that many happened. Tests wait on
+    /// the events themselves (a read starting, a read landing, a notification delivered), never on
+    /// a clock.
+    final class Latch: @unchecked Sendable {
+        private let lock = NSLock()
+        private var fired = 0
+        private var waiters: [(Int, CheckedContinuation<Void, Never>)] = []
+
+        func fire() {
+            lock.lock()
+            fired += 1
+            let ready = waiters.filter { $0.0 <= fired }
+            waiters.removeAll { $0.0 <= fired }
+            lock.unlock()
+            for (_, waiter) in ready { waiter.resume() }
+        }
+
+        func wait(for count: Int = 1) async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                lock.lock()
+                if fired >= count {
+                    lock.unlock()
+                    continuation.resume()
+                } else {
+                    waiters.append((count, continuation))
+                    lock.unlock()
+                }
+            }
+        }
+    }
+
+    /// Posts `name` and returns once it was delivered to an observer added after the code under
+    /// test (main-queue observers run in order, so the code under test has seen it by then).
+    static func delivered(_ center: NotificationCenter, _ name: Notification.Name, userInfo: [AnyHashable: Any]? = nil) async {
+        let latch = Latch()
+        let token = center.addObserver(forName: name, object: nil, queue: .main) { _ in latch.fire() }
+        center.post(name: name, object: nil, userInfo: userInfo)
+        await latch.wait()
+        center.removeObserver(token)
     }
 
     /// A stalled WindowServer: the read blocks (until the gate opens), off the main thread; the
@@ -436,9 +473,11 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
         let gate = DispatchSemaphore(value: 0)
         let started = Counter()
         let onMain = Counter()
+        let startedLatch = Latch()
         let reads = IslandWindowListReader.Reads(
             windows: {
                 started.add()
+                startedLatch.fire()
                 if Thread.isMainThread { onMain.add() }
                 gate.wait()
                 return [Self.statusWindow(pid: 400, x: 1400)]
@@ -447,24 +486,22 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
         let reader = IslandWindowListReader(reads: reads, background: .serial("qalm.test.windows"),
                                             center: NotificationCenter(), distributed: NotificationCenter(),
                                             workspace: NotificationCenter())
-        // The stand-in read waits on the gate with no timeout (a wall-clock bound would race a
-        // main actor busy with other suites); the defer releases it whatever the test does.
+        // The stand-in read waits on the gate with no timeout; the defer releases it whatever the
+        // test does.
         defer { gate.signal(); gate.signal() }
         let box = Box()
-        let asked = Date()
+        let landed = Latch()
         reader.refresh { _ in box.done = true }
-        reader.refresh()                                         // a burst: one more read after this one
-        #expect(Date().timeIntervalSince(asked) < 1)            // returned while the read is stuck
-        await Self.waitUntil { started.count == 1 }
-        try? await Task.sleep(for: .milliseconds(50))
-        #expect(started.count == 1 && onMain.count == 0)        // stuck, and not on main
+        reader.refresh { _ in landed.fire() }                   // a burst: one more read after this one
+        await startedLatch.wait()                               // the read is stuck off main
+        #expect(started.count == 1 && onMain.count == 0)
         #expect(!box.done && reader.windows.isEmpty)            // the last read stands meanwhile
         gate.signal()
         gate.signal()
-        await Self.waitUntil { box.done && reader.reads == 2 && started.count == 2 }
+        await landed.wait()
         #expect(box.done)
         #expect(reader.windows.map(\.bounds.minX) == [1400])
-        #expect(reader.reads == 2 && onMain.count == 0)
+        #expect(reader.reads == 2 && started.count == 2 && onMain.count == 0)
     }
 
     @Test func theAutoHideSettingIsReadOnceUntilItsNotificationArrives() async {
@@ -481,13 +518,11 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
         #expect(preference.count == 1)
         #expect(reader.autoHidesMenuBar)
         #expect(box.count == 1)                                 // the setting changed once (false to true)
-        distributed.post(name: Notification.Name("AppleInterfaceMenuBarHidingChangedNotification"), object: nil)
-        await Self.waitUntil { preference.count == 2 }
+        await Self.delivered(distributed, Notification.Name("AppleInterfaceMenuBarHidingChangedNotification"))
         #expect(preference.count == 2)                          // read again, at once, off the request path
         for _ in 0..<5 { reader.refresh() }
         #expect(preference.count == 2)
-        center.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        await Self.waitUntil { preference.count == 3 }
+        await Self.delivered(center, NSApplication.didChangeScreenParametersNotification)
         #expect(preference.count == 3)
         #expect(box.count == 1)                                 // unchanged since: no news
         token.cancel()
@@ -506,9 +541,8 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
         reader.refresh()
         #expect(lookups.count == 1)
         #expect(reader.windows.allSatisfy { $0.ownerBundleID == "dev.qalm.test" })
-        workspace.post(name: NSWorkspace.didTerminateApplicationNotification, object: nil,
-                       userInfo: [NSWorkspace.applicationUserInfoKey: NSRunningApplication.current])
-        try? await Task.sleep(for: .milliseconds(50))            // let the notification land
+        await Self.delivered(workspace, NSWorkspace.didTerminateApplicationNotification,
+                             userInfo: [NSWorkspace.applicationUserInfoKey: NSRunningApplication.current])
         reader.refresh()
         #expect(lookups.count == 2)
     }
@@ -516,7 +550,7 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
 
 /// The app directory's Core Audio and LaunchServices reads run off the main thread: a stuck read
 /// never holds main, the last answer stands meanwhile, and the sources hear when it lands.
-@MainActor @Suite struct IslandAppDirectoryOffMainTests {
+@MainActor @Suite(.timeLimit(.minutes(1))) struct IslandAppDirectoryOffMainTests {
     /// Core Audio's process list behind a gate (a stalled coreaudiod), one app.
     final class StuckAppSystem: IslandAppSystem, @unchecked Sendable {
         let gate = DispatchSemaphore(value: 0)
@@ -544,21 +578,18 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
         let system = StuckAppSystem()
         defer { system.gate.signal(); system.gate.signal() }   // never leave a read waiting
         let directory = IslandAppDirectory(system: system, background: .serial("qalm.test.apps"))
-        let box = IslandWindowListReaderTests.Box()
-        let token = directory.observeChanges { box.count += 1 }
-        let started = Date()
+        let landed = IslandWindowListReaderTests.Latch()
+        let token = directory.observeChanges { landed.fire() }
+        // The read is stuck off main: the call returns with nothing yet.
         #expect(directory.audioProcesses(clients: .text("x"), date: Date(timeIntervalSinceReferenceDate: 1)).isEmpty)
-        #expect(Date().timeIntervalSince(started) < 1)          // the read is stuck off main
         system.gate.signal()
-        await IslandWindowListReaderTests.waitUntil { box.count == 1 }
+        await landed.wait(for: 1)
         let processes = directory.audioProcesses(clients: .text("x"), date: Date(timeIntervalSinceReferenceDate: 1))
         #expect(processes.map(\.pid) == [501])
         // The identity: nil (never a guessed name) until the slow read lands, then the app's.
-        let asked = Date()
         #expect(directory.identity(pid: 501, bundleID: "com.example.player") == nil)
-        #expect(Date().timeIntervalSince(asked) < 1)
         system.gate.signal()
-        await IslandWindowListReaderTests.waitUntil { box.count == 2 }
+        await landed.wait(for: 2)
         let identity = directory.identity(pid: 501, bundleID: "com.example.player")
         #expect(identity?.name == "Player" && identity?.role == .player)
         token.cancel()
@@ -597,17 +628,13 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
         let system = RecordingAudioSystem()
         defer { system.gate.signal() }
         let directory = IslandAppDirectory(system: system, background: .serial("qalm.test.audio"))
-        var landed = 0
-        var resume: CheckedContinuation<Void, Never>?
-        let token = directory.observeChanges {
-            landed += 1
-            if landed == 2 { resume?.resume(); resume = nil }
-        }
+        let landed = IslandWindowListReaderTests.Latch()
+        let token = directory.observeChanges { landed.fire() }
         for n in 1...10 {
             _ = directory.audioProcesses(clients: .text("tab\(n)"), date: Date(timeIntervalSinceReferenceDate: Double(n)))
         }
         system.gate.signal()
-        await withCheckedContinuation { resume = $0 }
+        await landed.wait(for: 2)
         let latest = directory.audioProcesses(clients: .text("tab10"), date: Date(timeIntervalSinceReferenceDate: 10))
         #expect(latest.map(\.pid) == [501])
         let reads = system.reads

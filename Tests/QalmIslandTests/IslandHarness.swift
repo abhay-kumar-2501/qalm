@@ -41,8 +41,11 @@ import QalmCore
     /// The frontmost app's menus end far left of the notch by default (Accessibility granted);
     /// nil is the unread state (a failed read).
     var menuEdge: IslandMenuTitles? = IslandMenuTitles(maxX: 300, cgY: 0)
-    /// Without Accessibility the menu read answers nil, whatever `menuEdge` says.
+    /// Without Accessibility the menu read answers `.untrusted`, whatever `menuEdge` says.
     var accessibilityTrusted = true
+    /// The apps whose window changes are watched (nil: stopped).
+    private(set) var watchedPIDs: [Int32?] = []
+    func watchFrontApp(pid: Int32?) { watchedPIDs.append(pid) }
     private(set) var menuReads = 0
     /// The system's own Accessibility flow was asked for (never a real prompt in tests).
     private(set) var accessibilityRequests = 0
@@ -55,16 +58,43 @@ import QalmCore
     /// Off-main window-list reads asked for. The fake's list is always current, as if every read
     /// had landed at once.
     private(set) var windowReads = 0
-    var windowList: [IslandWindowInfo] { windows }
-    func refreshWindowList() { windowReads += 1 }
+    /// Deferred mode: reads land only on `releaseWindowReads()`. Until then `windowList` is the
+    /// last landed list (empty and not loaded before the first), as with a slow WindowServer.
+    var deferWindowReads = false {
+        didSet { if deferWindowReads, !oldValue { landed = landed ?? nil } }
+    }
+    private var landed: [IslandWindowInfo]??
+    private var pendingWindowReads = 0
+    var windowList: [IslandWindowInfo] {
+        if deferWindowReads { return landed.flatMap { $0 } ?? [] }
+        return windows
+    }
+    var windowListLoaded: Bool { !deferWindowReads || (landed != nil && landed! != nil) }
+    func refreshWindowList() {
+        windowReads += 1
+        if deferWindowReads { pendingWindowReads += 1 }
+    }
+    /// Delivers the held window reads: the list is now `windows`, and `.windowsChanged` follows.
+    func releaseWindowReads() {
+        guard pendingWindowReads > 0 else { return }
+        pendingWindowReads = 0
+        let changed = landed.flatMap { $0 } != windows
+        landed = .some(windows)
+        if changed { send(.windowsChanged) }
+    }
+    /// Starts deferred mode with `list` as the last landed list (a stale one).
+    func deferWindowReads(staleList list: [IslandWindowInfo]?) {
+        deferWindowReads = true
+        landed = list.map { .some($0) } ?? nil
+    }
 
     /// Holds menu reads until `releaseMenuReads()`, as a slow Accessibility read would.
     var holdMenuReads = false
     private var heldMenuReads: [@MainActor () -> Void] = []
 
-    func readMenuTitles(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuTitles?) -> Void) {
+    func readMenuTitles(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuRead) -> Void) {
         menuReads += 1
-        let answer = accessibilityTrusted ? menuEdge : nil
+        let answer: IslandMenuRead = !accessibilityTrusted ? .untrusted : menuEdge.map { .titles($0) } ?? .failed
         if holdMenuReads { heldMenuReads.append { completion(answer) } } else { completion(answer) }
     }
 

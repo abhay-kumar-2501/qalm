@@ -56,6 +56,8 @@ struct IslandBackground: Sendable {
     private(set) var windows: [IslandWindowInfo] = []
     /// The last `_HIHideMenuBar` read (false until read).
     private(set) var autoHidesMenuBar = false
+    /// A read has landed (false until the first).
+    private(set) var hasRead = false
     /// Reads started (Diagnostics and tests).
     private(set) var reads = 0
 
@@ -136,6 +138,7 @@ struct IslandBackground: Sendable {
     private func finish(_ result: Worker.Result, batch: [@MainActor @Sendable ([IslandWindowInfo]) -> Void],
                         generation: Int?) {
         running = false
+        hasRead = true
         var changed = result.windows != windows
         windows = result.windows
         if let generation, let value = result.autoHidesMenuBar {

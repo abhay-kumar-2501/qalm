@@ -142,22 +142,20 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// failed read, an app just activated whose titles were never read): then the menus count as
     /// reaching the notch and nothing shows beside it.
     private var menuTitles: IslandMenuTitles?
-    /// The titles last read per app, so switching back to an app does not wait for a read.
-    private var menuTitlesByPID: [Int32: IslandMenuTitles] = [:]
     /// A menu is being tracked in some app (HIToolbox notifications): hover opens nothing. Cleared
     /// on the end notification, an app activation, or `menuTrackingTimeout` without an end (a
     /// missed end notification must not keep hover off).
     private var menuTracking = false
     private var menuTrackingReset: ObservationToken?
     private var menuReadGeneration = 0
-    /// Whether qalm may read other apps' menus, as last checked (start, the accessibility
-    /// notification, an app activation). Without it the safe rule applies: unread menus count as
-    /// reaching the notch.
-    private var axTrusted = true
+    /// Whether qalm may read other apps' menus, as the last menu read (off main) found; nil until
+    /// one lands. Without it the safe rule applies: unread menus count as reaching the notch.
+    private var axTrusted: Bool?
     /// The first-time prompt is on screen.
     private var axPromptShown = false
-    /// The prompt may show once the Island has started: never during `start()` itself.
-    private var axOffersEnabled = false
+    /// The prompt may show only once something real happened after start: an activity arrived
+    /// or the person used the Island. Never from the first read or render after launch.
+    private var axOfferArmed = false
     private var notifiedUrgent: Set<String> = []
     /// Widest value seen per activity while it shows, so a readout never narrows (no jitter).
     private var widestValue: [String: CGFloat] = [:]
@@ -250,11 +248,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
             updateGlyphSubscriptions()
             updateBatterySubscriptions()
         }
-        axTrusted = deps.system.accessibilityTrusted
+        axTrusted = nil
         rebuildDisplays()
         refreshOccupancy(readMenu: true)
+        deps.system.watchFrontApp(pid: isSuspended ? nil : deps.system.frontmostPID)
         render()
-        axOffersEnabled = true
         #if QALM_ISLAND_DEMO
         installDemoHook()
         #endif
@@ -321,9 +319,10 @@ public struct IslandDiagnostics: Sendable, Equatable {
         content.pinnedMetric = nil
         menuReadGeneration += 1
         menuTitles = nil
-        menuTitlesByPID.removeAll()
+        deps.system.watchFrontApp(pid: nil)
         dismissAccessibilityPrompt()
-        axOffersEnabled = false
+        axOfferArmed = false
+        axTrusted = nil
     }
 
     var diagnostics: IslandDiagnostics {
@@ -450,6 +449,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let now = deps.clock()
         switch event {
         case .posted(let activity):
+            axOfferArmed = true     // real content arrived after start
             let rank = IslandRanking.rank(of: activity)
             if rank.islandClass == .urgent, !isShowing, !notifiedUrgent.contains(activity.id) {
                 // Hidden (full screen, locked): an urgent activity becomes a user notification.
@@ -607,6 +607,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// (back to the wings) instead of pinning it; otherwise the pointer handles it.
     private func clicked(_ id: UInt32) {
         guard let entry = displays[id] else { return }
+        axOfferArmed = true
+        offerAccessibilityIfNeeded()
         // Unpinned: the event's bar, or one the hover dwell opened while it showed. Closing it
         // with the pointer still inside keeps hover from reopening it until the pointer leaves.
         // Decided before the window list is read: a click on the bar always ends it, whatever
@@ -632,6 +634,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
               deps.clock().timeIntervalSince(lastSpansRead) >= minimumInterval else { return }
         let before = spans
         refreshSpans()
+        // The menus too: an app may have changed its menu bar without any event (a document
+        // opened, a mode switched). Planned as unread until the read lands.
+        readMenus(pid: deps.system.frontmostPID)
         if spans != before { render() }
     }
 
@@ -708,17 +713,24 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// never again once asked (the answer is the stored flag; Settings can ask again). qalm never
     /// presses either button.
     private func offerAccessibilityIfNeeded() {
-        guard axOffersEnabled, !axTrusted, !axPromptShown, !isSuspended,
+        // A prompt up while no bar shows anywhere (full screen) is taken down; unanswered, it
+        // comes back when wings wait on the menus again.
+        if axPromptShown, displayOrder.allSatisfy({ barHidden($0) || !isVisible($0) }) { dismissAccessibilityPrompt() }
+        guard axOfferArmed, axTrusted == false, !axPromptShown, !isSuspended,
               !context.settings.get(.islandAccessibilityAsked) else { return }
         guard let id = displayOrder.first(where: { wingsWaitOnMenus($0) }),
               let geometry = displays[id]?.model.geometry else { return }
-        context.settings.set(.islandAccessibilityAsked, true)
         axPromptShown = true
         deps.accessibilityPrompt.present(on: geometry, allow: { [weak self] in
             guard let self, self.isRunning else { return }
             self.axPromptShown = false
+            self.context.settings.set(.islandAccessibilityAsked, true)   // answered
             self.deps.system.requestAccessibility()
-        }, notNow: { [weak self] in self?.axPromptShown = false })
+        }, notNow: { [weak self] in
+            guard let self else { return }
+            self.axPromptShown = false
+            self.context.settings.set(.islandAccessibilityAsked, true)   // answered
+        })
     }
 
     /// The closed Island on this display would show wings were the menus readable, and is held
@@ -735,25 +747,6 @@ public struct IslandDiagnostics: Sendable, Equatable {
         deps.accessibilityPrompt.dismiss()
     }
 
-    /// Reads trust again (the accessibility notification, an app activation). A grant reads the
-    /// menus at once; a revoke drops what was read, and the safe rule applies silently.
-    private func checkAccessibility() {
-        let trusted = deps.system.accessibilityTrusted
-        guard trusted != axTrusted else { return }
-        axTrusted = trusted
-        menuReadGeneration += 1
-        menuTitles = nil
-        menuTitlesByPID.removeAll()
-        if trusted {
-            dismissAccessibilityPrompt()
-            if !isSuspended { readMenus(pid: deps.system.frontmostPID) }
-        } else {
-            // Revoked: the safe rule, silently. Someone who had it and took it away is not asked.
-            context.settings.set(.islandAccessibilityAsked, true)
-        }
-        render()
-    }
-
     /// Some display shows a shape whose width the menu bar's spans decide, so a fresh window list
     /// can change it: on a notched display whose menu bar shows, the bar, the card, or wings (a
     /// live activity's or the idle readout's, both capped by status items and privacy indicators),
@@ -767,10 +760,20 @@ public struct IslandDiagnostics: Sendable, Equatable {
             }
             switch entry.model.mode {
             case .bezel, .expanded, .wings: return true
-            case .closed: return content.wingContent != nil
+            case .closed: return content.wingContent != nil && menusLeaveRoom(id)
             case .below: return false
             }
         }
+    }
+
+    /// The menu titles alone leave room for wings on this display: they were read and end clear
+    /// of the notch on both sides. Otherwise the menus force the bare notch, and nothing the
+    /// status items do can change that, so nothing is rechecked.
+    private func menusLeaveRoom(_ id: UInt32) -> Bool {
+        guard axTrusted == true, let geometry = displays[id]?.model.geometry, menuTitles != nil,
+              let spans = menuSpans(geometry) else { return false }
+        let minimum = IslandPlanner.liveWingMinimum
+        return (IslandPlanner.room(spans.left) ?? 0) >= minimum && (IslandPlanner.room(spans.right) ?? .greatestFiniteMagnitude) >= minimum
     }
 
     /// While `widthFollowsSpans`, the fallback for what comes without any event qalm sees (screen
@@ -861,6 +864,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
         // whose band part keeps to a neck, and events keep the wings.
         let bezelAllowed = geometry.notch != nil && !barHidden(id) && bezelFits(id, event: false)
         entry.pointer.clickOpensCard = !bezelAllowed
+        // Without the menus read (no Accessibility, a failed read) the bar stays out, but opening is
+        // a deliberate, temporary overlay that closes on leave: hover opens the card as a click does.
+        // Only the persistent wings obey never-cover.
+        entry.pointer.hoverOpensCard = !bezelAllowed && geometry.notch != nil && !barHidden(id)
+            && menuTitles == nil && !menuTracking
         // Hover opens the bar only where it has real room: the status items measured (unread menus,
         // no Accessibility, take the bar's default width rule), the bar above its floor, no menu open.
         entry.pointer.hoverMayOpen = bezelAllowed && !menuTracking && geometry.notch.map { notch in
@@ -947,6 +955,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// the last measured while it showed (the bar slides back in over the Island).
     private func measuredSpans(_ id: UInt32, geometry: IslandGeometry, event: Bool = false,
                                     menusReadable: Bool = false) -> (left: CGFloat?, right: CGFloat?) {
+        // No window list has landed yet: the status items are unknown, so nothing beside the
+        // notch is free (the closed Island stays the bare notch until the read lands).
+        if spans[id] == nil, !barHidden(id), !deps.system.windowListLoaded { return (0, 0) }
         let stored = spans[id] ?? Spans()
         // `menusReadable` plans as if Accessibility were granted and no title were in the way.
         let menus = menusReadable ? nil : menuSpans(geometry)
@@ -1018,6 +1029,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
             }
             let events = IslandSurfaceEvents(
                 entered: { [weak self] in
+                    self?.axOfferArmed = true     // the person is using the Island
+                    self?.offerAccessibilityIfNeeded()
                     self?.refreshBeforeOpening(id, minimumInterval: IslandConstants.openReadInterval)
                     self?.displays[id]?.pointer.entered()
                 },
@@ -1058,6 +1071,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
 
     /// Each display's menu bar state and spans from the last window list read.
     private func applyWindowList() {
+        guard deps.system.windowListLoaded else { return }
         spansReadThisRender = true
         lastSpansRead = deps.clock()
         let windows = deps.system.windowList
@@ -1071,7 +1085,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         deps.system.refreshWindowList()
         spansReadThisRender = true
         lastSpansRead = deps.clock()
-        measureSpans(deps.system.windowList)
+        if deps.system.windowListLoaded { measureSpans(deps.system.windowList) }
     }
 
     /// The spans of each display whose bar shows; a hidden bar keeps the spans measured while it
@@ -1102,18 +1116,35 @@ public struct IslandDiagnostics: Sendable, Equatable {
     }
 
     /// Reads the frontmost app's menu titles off the main thread (Accessibility, never a prompt).
+    /// The read also reports whether Accessibility is granted.
     private func readMenus(pid: Int32?) {
-        guard let pid, axTrusted else { return }
+        guard let pid else { return }
         menuReadGeneration += 1
         let generation = menuReadGeneration
-        deps.system.readMenuTitles(pid: pid) { [weak self] titles in
+        deps.system.readMenuTitles(pid: pid) { [weak self] read in
             guard let self, self.isRunning, generation == self.menuReadGeneration else { return }
-            if self.menuTitlesByPID.count >= 32 { self.menuTitlesByPID.removeAll() }   // stay bounded
-            self.menuTitlesByPID[pid] = titles
-            guard titles != self.menuTitles else { return }
-            self.menuTitles = titles
-            self.render()
+            self.menuReadLanded(read)
         }
+    }
+
+    private func menuReadLanded(_ read: IslandMenuRead) {
+        let trusted = read != .untrusted
+        var titles: IslandMenuTitles?
+        if case .titles(let read) = read { titles = read }
+        let trustChanged = trusted != axTrusted
+        if trustChanged {
+            let was = axTrusted
+            axTrusted = trusted
+            if trusted {
+                dismissAccessibilityPrompt()
+            } else if was == true {
+                // Revoked: the safe rule, silently. Someone who had it and took it away is not asked.
+                context.settings.set(.islandAccessibilityAsked, true)
+            }
+        }
+        guard trustChanged || titles != menuTitles else { return }
+        menuTitles = titles
+        render()
     }
 
     /// Each display's menu bar state from one window list (the shared signal).
@@ -1192,16 +1223,21 @@ public struct IslandDiagnostics: Sendable, Equatable {
                 self.render()
             } : nil
         case .accessibilityChanged:
-            checkAccessibility()
+            // A grant or revoke shows in the next menu read (the trust check runs off main).
+            if !isSuspended { readMenus(pid: deps.system.frontmostPID) }
+            return
+        case .frontWindowChanged:
+            // The app's window changed without an activation: its menus may differ.
+            if !isSuspended { readMenus(pid: deps.system.frontmostPID) }
             return
         case .appActivated:
-            checkAccessibility()
             menuTracking = false
             menuTrackingReset = nil
             displays.values.forEach { $0.pointer.appActivated() }
-            // Another app's menus: its titles as last read, else unread (nothing beside the
-            // notch) until the read below lands.
-            menuTitles = deps.system.frontmostPID.flatMap { menuTitlesByPID[$0] }
+            // Another app's menus are unread (nothing beside the notch) until the read below
+            // lands: titles read for an app before are never taken as current.
+            menuTitles = nil
+            deps.system.watchFrontApp(pid: isSuspended ? nil : deps.system.frontmostPID)
             // The main display may have changed: `.main`, and the pill `.notch` falls back to
             // while no notched display is active, follow it (B20). Unchanged displays stay.
             rebuildDisplays()
@@ -1279,6 +1315,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
             deadlineToken = nil
             deadline = nil
             endAutoBezel()
+            dismissAccessibilityPrompt()    // unanswered: it is offered again when wings wait on the menus
+            deps.system.watchFrontApp(pid: nil)
             occupancyRecheck = nil
             statusItemsRemeasure = nil
             liveRecheck = nil
@@ -1315,6 +1353,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             updateBatterySubscriptions()
             rebuildDisplays()
             refreshOccupancy(readMenu: true)
+            deps.system.watchFrontApp(pid: deps.system.frontmostPID)
             render()
         }
     }
