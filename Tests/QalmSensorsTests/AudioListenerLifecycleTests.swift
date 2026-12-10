@@ -1,6 +1,7 @@
 import AudioToolbox
 import CoreAudio
 import Foundation
+import QalmCore
 import Synchronization
 import Testing
 @testable import QalmSensors
