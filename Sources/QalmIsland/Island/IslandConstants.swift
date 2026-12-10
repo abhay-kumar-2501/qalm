@@ -6,10 +6,10 @@ import Foundation
 enum IslandConstants {
     // MARK: Shape radii (top = the concave ears flaring into the menu bar, bottom = convex)
 
-    static let closedTopRadius: CGFloat = 6
-    static let closedBottomRadius: CGFloat = 10
+    /// The hardware notch's bottom radius over its height (`NotchMetrics.bottomRadius`): 10 pt at
+    /// the default 32 pt. Closed, wings, strip and bar take their bottom radius from it.
+    static let notchRadiusRatio: CGFloat = 10.0 / 32.0
     static let peekTopRadius: CGFloat = 7
-    static let peekBottomRadius: CGFloat = 12
     static let openTopRadius: CGFloat = 12
     static let openBottomRadius: CGFloat = 22
 
@@ -137,6 +137,11 @@ enum IslandConstants {
     /// Status item moves and resizes (the readout's width changes on ticks) are re-measured once,
     /// this long after the last one: a trailing one-shot, cancelled on suspend and stop.
     static let statusItemsSettle: Double = 0.15
+    /// While the Island shows a shape the menu bar's spans size (wings, the bar, the card), the
+    /// window list is read again this often, so an indicator or status item that
+    /// came without any event qalm sees is given way to (C1). Never while the Island is closed, on
+    /// the strip or the pill, in full screen, with an auto-hidden menu bar, or while suspended.
+    static let liveRecheckInterval: Double = 2
 
     // MARK: Motion
 
