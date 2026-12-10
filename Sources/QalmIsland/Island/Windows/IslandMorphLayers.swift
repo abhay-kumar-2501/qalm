@@ -90,10 +90,8 @@ import QuartzCore
     /// Reduce Motion: shows `state` by cross-fading from what is drawn now (a dissolve, so where the
     /// old and new shapes overlap nothing dims). No spring, no scale.
     /// Interrupting a morph, it starts from what is on screen: the model is first set to the
-    /// presented shape, so removing the old animation never pops it back. Interrupting another
-    /// dissolve, that one is finished at once (it shows its end shape, which the model already holds)
-    /// and the new one fades from there: a transition has no presented shape to read, and starting
-    /// from the old target would show the shape the first dissolve had left.
+    /// presented shape, so removing the old animation never pops it back. A dissolve is never
+    /// interrupted by another (`IslandMorphDriver` holds the latest target until it settles).
     func crossFade(to state: IslandMorphState, concave: Bool, hole: IslandMorphState?, duration: Double, at time: Double) {
         freezePresented()
         show(state, concave: concave, hole: hole)
@@ -171,6 +169,10 @@ import QuartzCore
     private let now: @MainActor () -> Double
     private var settleToken: ObservationToken?
     private var settled: (@MainActor () -> Void)?
+    /// A Reduce Motion dissolve is running. It is never interrupted by another dissolve (that would
+    /// pop): the latest target waits in `pending` and fades in when this one has settled.
+    private var dissolving = false
+    private var pending: (target: IslandMorphState, opacity: Float, settled: (@MainActor () -> Void)?)?
 
     /// `now`: the Core Animation clock (`CACurrentMediaTime`) in the app; a fake one in tests.
     init(scheduler: any OneShotScheduling, now: @escaping @MainActor () -> Double = { CACurrentMediaTime() }) {
@@ -202,7 +204,13 @@ import QuartzCore
     /// `settled` runs once it has settled and the panel has shrunk; a new morph replaces it.
     func morph(to target: IslandMorphState, reduceMotion: Bool, opacity: Float = 1,
                settled: (@MainActor () -> Void)? = nil) {
+        if reduceMotion, dissolving {
+            pending = (target, opacity, settled)   // only the latest is kept
+            self.settled = nil
+            return
+        }
         cancelSettle()
+        dissolving = reduceMotion
         let time = now()
         let fades = layers.fill.opacity != opacity
         let duration: Double
@@ -239,6 +247,7 @@ import QuartzCore
     /// The morph is done: drop its animations, shrink the panel to the shape, idle.
     private func settle() {
         settleToken = nil
+        dissolving = false
         timeline = IslandMorphTimeline(resting: timeline.target, at: now(), floor: hole)
         transaction {
             layers.removeAnimations()
@@ -246,6 +255,11 @@ import QuartzCore
         }
         let settled = self.settled
         self.settled = nil
+        if let next = pending {
+            pending = nil
+            morph(to: next.target, reduceMotion: true, opacity: next.opacity, settled: next.settled)
+            return
+        }
         settled?()
     }
 
@@ -253,6 +267,8 @@ import QuartzCore
         settleToken?.cancel()
         settleToken = nil
         settled = nil
+        pending = nil
+        dissolving = false
     }
 
     private func adopt(_ geometry: IslandGeometry) {

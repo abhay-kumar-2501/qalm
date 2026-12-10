@@ -802,34 +802,42 @@ private func mirrored(_ path: CGPath, rule: CGPathFillRule = .winding, _ rng: in
         #expect((again.fromValue as? Float) == 1)
     }
 
-    /// Reduce Motion, a dissolve interrupted by another: the first is finished at once (a dissolve has
-    /// no presented shape to read, so the model, already its end shape, is left alone), the opacity
-    /// starts from the screen's, and the new dissolve is added at 120 Hz with no pop back to the old
-    /// end state.
-    @Test func aDissolveInterruptedByAnotherFinishesTheFirstThenFadesOn() throws {
+    /// Reduce Motion: a dissolve is never interrupted. Targets arriving during it keep only the latest,
+    /// which dissolves in when the first settles: one follow-up, then nothing pends.
+    @Test func aRunningDissolveIsNeverInterruptedAndTheLatestTargetFollows() throws {
         let geometry = pill
         let open = geometry.morphState(for: .below(ear: 0))
         let driver = driver(geometry, at: open)
         driver.morph(to: .pillSeed, reduceMotion: true, opacity: 0)
-        for layer in [driver.layers.fill, driver.layers.mask] {
-            let fade = try #require(layer.animation(forKey: IslandMorphLayers.transitionKey) as? CATransition)
-            #expect(isFull(fade.preferredFrameRateRange))
-        }
-        let firstEnd = driver.layers.fill.path
-        #expect(firstEnd == IslandOutline.path(.pillSeed, concave: false))
-        scheduler.advance(by: 0.1)
-        var read = 0
-        driver.layers.presentedPath = { _ in read += 1; return nil }
-        driver.layers.presentedOpacity = { _ in 0.6 }
+        let first = try #require(driver.layers.fill.animation(forKey: IslandMorphLayers.transitionKey) as? CATransition)
+        scheduler.advance(by: 0.05)
+        let mid = geometry.morphState(for: .below(ear: 10))
+        driver.morph(to: mid, reduceMotion: true, opacity: 1)
         driver.morph(to: open, reduceMotion: true, opacity: 1)
-        #expect(read == 0)                                         // a dissolve is not read as a shape
-        let back = try #require(driver.layers.fill.animation(forKey: IslandMorphLayers.fadeKey) as? CABasicAnimation)
-        #expect((back.fromValue as? Float) == 0.6)
-        for layer in [driver.layers.fill, driver.layers.mask] {
-            let fade = try #require(layer.animation(forKey: IslandMorphLayers.transitionKey) as? CATransition)
-            #expect(fade.beginTime == scheduler.now && isFull(fade.preferredFrameRateRange))
-        }
+        // Untouched: same transition, same end shape, one timer.
+        #expect(driver.layers.fill.animation(forKey: IslandMorphLayers.transitionKey) === first)
+        #expect(driver.layers.fill.path == IslandOutline.path(.pillSeed, concave: false))
+        #expect(scheduler.pending == 1)
+        scheduler.advance(by: IslandMotion.crossFade - 0.05)    // the first settles; the follow-up starts
+        let second = try #require(driver.layers.fill.animation(forKey: IslandMorphLayers.transitionKey) as? CATransition)
+        #expect(second !== first && second.beginTime > first.beginTime && isFull(second.preferredFrameRateRange))
         #expect(driver.layers.fill.path == IslandOutline.path(open, concave: false))
+        #expect(driver.layers.fill.opacity == 1 && scheduler.pending == 1)
+        scheduler.advance(by: IslandMotion.crossFade)
+        #expect(!driver.isAnimating && scheduler.pending == 0 && driver.layers.fill.animationKeys() == nil)
+    }
+
+    /// A spring morph arriving during a dissolve replaces it (and any waiting target) at once.
+    @Test func aSpringMorphDuringADissolveDropsTheWaitingTarget() {
+        let geometry = pill
+        let open = geometry.morphState(for: .below(ear: 0))
+        let driver = driver(geometry, at: open)
+        driver.morph(to: .pillSeed, reduceMotion: true, opacity: 0)
+        driver.morph(to: open, reduceMotion: true, opacity: 1)
+        driver.morph(to: open, reduceMotion: false, opacity: 1)
+        scheduler.advance(by: 2)
+        #expect(!driver.isAnimating && scheduler.pending == 0)
+        #expect(driver.timeline.target == open)
     }
 
     /// A dissolve that interrupts a spring morph starts from the shape on screen (the model takes the
