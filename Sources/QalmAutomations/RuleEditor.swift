@@ -181,6 +181,7 @@ struct RuleEditor: View {
     private var footer: some View {
         HStack {
             Button("Cancel") { close() }
+                .keyboardShortcut(.cancelAction)
             Spacer()
             Button("Test run") {
                 testing = true
@@ -201,6 +202,10 @@ struct RuleEditor: View {
             .buttonStyle(.borderedProminent)
         }
         .padding(12)
+        .background {
+            // Command-W closes the editor like Cancel. It sits in the background so it takes no space.
+            Button("") { close() }.keyboardShortcut("w", modifiers: .command).opacity(0).accessibilityHidden(true)
+        }
     }
 
     // MARK: Helpers

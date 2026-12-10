@@ -46,7 +46,7 @@ extension TimeController {
             run: { [weak self] _, _ in
                 guard let self else { return .failed("feature is off") }
                 let count = self.cancelAllTimers()
-                return .done(count == 0 ? "No timers were running" : "Cancelled \(count) timer\(count == 1 ? "" : "s")")
+                return .done(count == 0 ? "No timers were running" : "Canceled \(count) timer\(count == 1 ? "" : "s")")
             }))
 
         verbs.register(Verb(

@@ -3,7 +3,7 @@ import QalmCore
 
 /// The command-bar commands of `QalmTime` (spec 10.1, 10.18): `timer <spec>`, `timers`,
 /// `stopwatch`, `pomodoro`, `schedule` and `today`, plus `clock` / `plan`, which open the
-/// Plan & time panel; the existing rows offer "Open in Plan & time" as a secondary action.
+/// Plan & Time panel; the existing rows offer "Open in Plan & Time" as a secondary action.
 ///
 /// Scores follow the command bar's convention: a complete, valid command scores 1.0, a
 /// recognised keyword with nothing to do yet 0.95, and a partial keyword a prefix-proportional
@@ -19,9 +19,9 @@ import QalmCore
         self.openPanel = openPanel
     }
 
-    static let openInPanelTitle = "Open in Plan & time"
+    static let openInPanelTitle = "Open in Plan & Time"
 
-    /// The "Open in Plan & time" secondary action, on `tab`.
+    /// The "Open in Plan & Time" secondary action, on `tab`.
     private func openInPanel(_ tab: TimePanelTab?) -> (title: String, action: CommandAction) {
         let open = openPanel
         return (Self.openInPanelTitle, { context in
@@ -62,9 +62,9 @@ import QalmCore
                 symbol: "calendar", completion: "schedule"),
         Keyword(word: "today", title: "My Schedule", subtitle: "Today and tomorrow from Calendar",
                 symbol: "calendar", completion: "today"),
-        Keyword(word: "clock", title: "Plan & time", subtitle: "Timers, stopwatch, focus and your schedule",
+        Keyword(word: "clock", title: "Plan & Time", subtitle: "Timers, stopwatch, focus and your schedule",
                 symbol: "clock", completion: "clock"),
-        Keyword(word: "plan", title: "Plan & time", subtitle: "Timers, stopwatch, focus and your schedule",
+        Keyword(word: "plan", title: "Plan & Time", subtitle: "Timers, stopwatch, focus and your schedule",
                 symbol: "clock", completion: "plan"),
     ]
 
@@ -106,7 +106,7 @@ import QalmCore
 
     private func panelItems() -> [CommandItem] {
         let open = openPanel
-        return [CommandItem(id: "\(id):panel", title: "Plan & time",
+        return [CommandItem(id: "\(id):panel", title: "Plan & Time",
                             subtitle: "Timers, stopwatch, focus and your schedule",
                             icon: .symbol("clock"), score: 0.95,
                             action: { context in

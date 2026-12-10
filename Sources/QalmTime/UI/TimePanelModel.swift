@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import QalmCore
 
-/// The four tabs of Plan & time, in order (⌘1…⌘4).
+/// The four tabs of Plan & Time, in order (⌘1…⌘4).
 enum TimePanelTab: String, CaseIterable, Identifiable, Sendable {
     case timers, stopwatch, focus, schedule
 
@@ -28,7 +28,7 @@ enum TimePanelTab: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// The Plan & time panel's state (M2). It mirrors `TimeController` (book, finished timers),
+/// The Plan & Time panel's state (M2). It mirrors `TimeController` (book, finished timers),
 /// adds what only the panel has (selection, tab, entry text, the dial setter, schedule state)
 /// and sends every change through the controller's existing methods.
 ///

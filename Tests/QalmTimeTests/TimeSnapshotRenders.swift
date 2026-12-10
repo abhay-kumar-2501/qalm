@@ -5,7 +5,7 @@ import SwiftUI
 import Testing
 @testable import QalmTime
 
-/// Renders the Plan & time panel in each tab to PNG files for design review
+/// Renders the Plan & Time panel in each tab to PNG files for design review
 /// (`QALM_TIME_SNAPSHOTS=<dir> scripts/test.sh --filter TimeSnapshotRenders`). Off unless the
 /// variable is set; it asserts nothing about pixels. Hands are drawn at their pose for the
 /// moment of the render (offscreen, nothing animates).

@@ -126,7 +126,7 @@ import Testing
         let items = provider(h).items(for: "timers")
         #expect(titles(items) == ["tea  4:30", "Timer  0:30"])
         #expect(items[0].score > items[1].score)
-        #expect(items[0].secondary.map(\.title) == ["Pause", "Add 1 minute", "Cancel timer", "Open in Plan & time"])
+        #expect(items[0].secondary.map(\.title) == ["Pause", "Add 1 minute", "Cancel timer", "Open in Plan & Time"])
         _ = await items[0].secondary[0].action(commandContext("timers"))
         #expect(h.controller.book.timers.first?.isPaused == true)
         let again = provider(h).items(for: "timers")

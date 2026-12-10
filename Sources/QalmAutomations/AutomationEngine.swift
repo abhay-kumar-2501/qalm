@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import Observation
@@ -15,6 +16,14 @@ import QalmCore
     static let maxChainDepth = 3
     static let globalMaxPerHour = 60
     static let confirmTimeout: TimeInterval = 300
+    /// A clock, interval or calendar run that comes due this late (the Mac slept, the clock
+    /// changed) is skipped, not run at a surprising time.
+    static let staleLimit: TimeInterval = 120
+    /// The log line for a timed run skipped because it came due too late.
+    static let missedDetail = "Missed: the Mac was asleep or the clock changed"
+    /// When each "every N hours" rule last came due, in seconds since 1970 by rule ID, so its
+    /// next run keeps its rhythm across edits to other rules, relaunches and sleep.
+    static let intervalAnchorsKey = SettingKey<[String: Double]>("automations.intervalAnchors", default: [:])
 
     // MARK: Observable state (the pane reads these)
 
@@ -35,6 +44,11 @@ import QalmCore
     @ObservationIgnored let now: @MainActor () -> Date
     @ObservationIgnored let idleSeconds: @MainActor () -> TimeInterval?
     @ObservationIgnored let scripts: ScriptInspector
+    /// The calendar clock rules, time conditions and `{date}`/`{time}` use. It follows the
+    /// Mac's time zone (`Calendar.autoupdatingCurrent`) unless a test pins one.
+    @ObservationIgnored let calendar: @MainActor () -> Calendar
+    /// Calls back when wall-clock time may have jumped: wake, unlock, a clock or time zone change.
+    @ObservationIgnored let observeTimeJumps: @MainActor (@escaping @MainActor () -> Void) -> ObservationToken
 
     // MARK: Runtime (all dropped by stop() and by pausing)
 
@@ -45,6 +59,18 @@ import QalmCore
     @ObservationIgnored private var values: LeafValues = [:]
     @ObservationIgnored private var readings: [MetricID: MetricReading] = [:]
     @ObservationIgnored private var timers: [String: ObservationToken] = [:]
+    /// The armed due date of each clock, interval and calendar rule (the one-shot in `timers`).
+    @ObservationIgnored private var slots: [String: TimedSlot] = [:]
+    /// Held only while a clock, interval or calendar rule is armed.
+    @ObservationIgnored private var timeJumpToken: ObservationToken?
+    @ObservationIgnored private var intervalAnchors: [String: Double] = [:]
+    /// The start of the event each calendar rule last reminded about (run or missed), so a
+    /// re-arm before the event starts does not remind twice.
+    @ObservationIgnored private var calendarHandled: [String: Date] = [:]
+    /// The rules file could not be loaded this session: its rules (and their rhythm) may come back.
+    @ObservationIgnored private var rulesLoadFailed = false
+    /// Collapsed log entries not yet written (see `append`).
+    @ObservationIgnored private var logDirty = false
     @ObservationIgnored private var debounces: [String: ObservationToken] = [:]
     @ObservationIgnored private var idleFired: Set<String> = []
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
@@ -65,6 +91,16 @@ import QalmCore
         var digest: String
     }
 
+    struct TimedSlot {
+        var due: Date
+        var value: String
+        /// A late run is still worth it until this moment: a calendar reminder until the event
+        /// starts. Nil means `due + staleLimit` (clock and interval rules).
+        var runUntil: Date?
+        /// The event a calendar reminder is about.
+        var eventStart: Date?
+    }
+
     struct GuardWindow {
         var leaves: Set<MetricID>
         /// nil while the rule's actions are running.
@@ -78,13 +114,18 @@ import QalmCore
                 scheduler: any OneShotScheduling = RunLoopScheduler(),
                 now: @escaping @MainActor () -> Date = { Date() },
                 idleSeconds: @escaping @MainActor () -> TimeInterval? = { AutomationEngine.systemIdleSeconds() },
-                scripts: ScriptInspector = .live) {
+                scripts: ScriptInspector = .live,
+                calendar: @escaping @MainActor () -> Calendar = { .autoupdatingCurrent },
+                observeTimeJumps: @escaping @MainActor (@escaping @MainActor () -> Void) -> ObservationToken
+                    = { AutomationEngine.observeSystemTimeJumps($0) }) {
         self.context = context
         self.store = store ?? RuleStore(directory: context.settingsDirectory, log: context.log)
         self.scheduler = scheduler
         self.now = now
         self.idleSeconds = idleSeconds
         self.scripts = scripts
+        self.calendar = calendar
+        self.observeTimeJumps = observeTimeJumps
     }
 
     var sensors: any SensorHubProviding { context.sensors }
@@ -100,11 +141,13 @@ import QalmCore
         let loaded = store.loadRules()
         rules = loaded.rules
         lastError = loaded.error
+        rulesLoadFailed = loaded.error != nil
         runLog = store.loadLog()
         for entry in runLog where Self.countsAsRun(entry.result) {
             runStarts[entry.ruleID, default: []].append(entry.date)
         }
         isPaused = context.settings.get(Self.pausedKey)
+        intervalAnchors = context.settings.get(Self.intervalAnchorsKey)
         withdrawInvalidTrust()
         pauseToken = context.settings.observe(Self.pausedKey) { [weak self] paused in
             self?.pausedChanged(paused)
@@ -119,6 +162,7 @@ import QalmCore
         guard isRunning else { return }
         isRunning = false
         tearDownRuntime()
+        flushLog()
         pauseToken = nil
         catalogToken = nil
         context.activities.end(id: Self.pausedActivityID)
@@ -145,6 +189,9 @@ import QalmCore
         subscription = nil
         timers.values.forEach { $0.cancel() }
         timers = [:]
+        slots = [:]
+        timeJumpToken?.cancel()
+        timeJumpToken = nil
         debounces.values.forEach { $0.cancel() }
         debounces = [:]
         evaluators = [:]
@@ -180,8 +227,13 @@ import QalmCore
             tearDownRuntime()
             return
         }
+        // A one-shot that is already due (its run-loop timer has not fired yet) runs after the
+        // re-arm below instead of being pushed to its next occurrence.
+        let date = now()
+        let overdue = slots.filter { $0.value.due <= date }
         resetTriggers()
         let active = rules.filter(\.enabled)
+        if !rulesLoadFailed { pruneIntervalAnchors(keeping: active) }
         guard !active.isEmpty else { return }
         var leaves = Set<MetricID>()
         for rule in active {
@@ -201,10 +253,19 @@ import QalmCore
             evaluators[rule.id]?.prime(values: values, readings: readings)
             armTimer(for: rule)
         }
+        if active.contains(where: { rule in evaluators[rule.id].map { Self.isTimed($0.kind.mode) } ?? false }) {
+            timeJumpToken = observeTimeJumps { [weak self] in self?.timeMayHaveJumped() }
+        }
         if !leaves.isEmpty {
             subscription = sensors.subscribe(leaves, demand: .passive) { [weak self] batch in
                 self?.handle(batch)
             }
+        }
+        for (id, slot) in overdue {
+            guard rule(id)?.enabled == true, let mode = evaluators[id]?.kind.mode, Self.isTimed(mode) else { continue }
+            timers.removeValue(forKey: id)?.cancel()
+            slots[id] = slot
+            slotDue(id)
         }
     }
 
@@ -262,27 +323,23 @@ import QalmCore
 
     // MARK: Timers (time, idle, calendar rules only; none exist otherwise)
 
-    private func armTimer(for rule: Rule) {
+    /// `notBefore`: a clock rule that just came due is armed from at least its due time, so a
+    /// clock moved back a moment (NTP) cannot bring today's run around again.
+    private func armTimer(for rule: Rule, notBefore: Date? = nil) {
         timers.removeValue(forKey: rule.id)?.cancel()
+        slots.removeValue(forKey: rule.id)
         guard let kind = TriggerCatalog.kind(rule.trigger.type) else { return }
         let ruleID = rule.id
         switch kind.mode {
         case .clock:
             let days = Schedule.weekdays(from: rule.trigger.params["weekdays"]?.text ?? "")
             let time = rule.trigger.params["time"]?.text ?? "18:00"
-            guard let next = Schedule.nextOccurrence(after: now(), time: time, days: days) else { return }
-            timers[ruleID] = scheduler.schedule(after: next.timeIntervalSince(now())) { [weak self] in
-                guard let self, self.isRunning, !self.isPaused else { return }
-                self.fire(ruleID, value: time)
-                if let current = self.rules.first(where: { $0.id == ruleID }), current.enabled { self.armTimer(for: current) }
-            }
+            let after = max(now(), notBefore ?? .distantPast)
+            guard let next = Schedule.nextOccurrence(after: after, time: time, days: days, calendar: calendar()) else { return }
+            armSlot(ruleID, due: next, value: time)
         case .interval:
             let hours = max(1, rule.trigger.params["hours"]?.number ?? 1)
-            timers[ruleID] = scheduler.schedule(after: hours * 3600) { [weak self] in
-                guard let self, self.isRunning, !self.isPaused else { return }
-                self.fire(ruleID, value: "every \(Scalar.number(hours).text) h")
-                if let current = self.rules.first(where: { $0.id == ruleID }), current.enabled { self.armTimer(for: current) }
-            }
+            armSlot(ruleID, due: nextIntervalDue(ruleID, period: hours * 3600), value: "every \(Scalar.number(hours).text) h")
         case .idle:
             armIdleCheck(rule)
         case .calendar:
@@ -290,6 +347,87 @@ import QalmCore
         case .predicate, .appeared, .disappeared, .event:
             break
         }
+    }
+
+    static func isTimed(_ mode: TriggerKind.Mode) -> Bool {
+        mode == .clock || mode == .interval || mode == .calendar
+    }
+
+    /// One precise one-shot to `due`: the user expects "at 18:00" at 18:00, not minutes later.
+    private func armSlot(_ ruleID: String, due: Date, value: String, eventStart: Date? = nil) {
+        slots[ruleID] = TimedSlot(due: due, value: value, runUntil: eventStart, eventStart: eventStart)
+        timers[ruleID] = scheduler.schedule(after: max(0, due.timeIntervalSince(now())), tolerance: .precise) { [weak self] in
+            self?.slotDue(ruleID)
+        }
+    }
+
+    /// A clock, interval or calendar one-shot came due, or a wake found it overdue. Runs the rule
+    /// unless it is too late (more than `staleLimit` for clock and interval rules, after the event
+    /// started for a calendar reminder), which is logged as missed. Then arms the next clock or
+    /// interval run.
+    private func slotDue(_ ruleID: String) {
+        guard isRunning, !isPaused, let slot = slots.removeValue(forKey: ruleID) else { return }
+        timers.removeValue(forKey: ruleID)?.cancel()
+        guard let mode = evaluators[ruleID]?.kind.mode, let current = rule(ruleID), current.enabled else { return }
+        if mode == .interval { setIntervalAnchor(ruleID, slot.due) }
+        if let start = slot.eventStart { calendarHandled[ruleID] = start }
+        if now() <= slot.runUntil ?? slot.due.addingTimeInterval(Self.staleLimit) {
+            fire(ruleID, value: slot.value)
+        } else {
+            record(current, trigger: slot.value, result: .skipped, detail: Self.missedDetail)
+        }
+        if mode == .clock || mode == .interval, let again = rule(ruleID), again.enabled {
+            armTimer(for: again, notBefore: slot.due)
+        }
+    }
+
+    /// Wake, unlock, a clock or time zone change: a run-loop timer stalls during sleep and its
+    /// date was worked out with the old clock. Overdue runs fire (or are skipped when stale), and
+    /// every other clock, interval and calendar rule is armed again from the wall clock now.
+    func timeMayHaveJumped() {
+        guard isRunning, !isPaused else { return }
+        let date = now()
+        for id in rules.filter(\.enabled).map(\.id) {
+            guard let rule = self.rule(id), rule.enabled, let mode = evaluators[id]?.kind.mode, Self.isTimed(mode) else { continue }
+            if let slot = slots[id], slot.due <= date { slotDue(id) } else { armTimer(for: rule) }
+        }
+    }
+
+    /// When an armed clock, interval or calendar rule runs next (tests, Diagnostics).
+    func nextDue(of ruleID: String) -> Date? { slots[ruleID]?.due }
+
+    /// The next run of an "every N hours" rule: one period after it last came due. A rule seen
+    /// for the first time starts now. Runs that passed while paused, asleep or quit are skipped,
+    /// keeping the rhythm (a wake that finds one just due runs it through `slotDue` instead).
+    private func nextIntervalDue(_ ruleID: String, period: TimeInterval) -> Date {
+        let date = now()
+        guard let saved = intervalAnchors[ruleID] else {
+            setIntervalAnchor(ruleID, date)
+            return date.addingTimeInterval(period)
+        }
+        var anchor = Date(timeIntervalSince1970: saved)
+        if anchor > date {
+            anchor = date   // the clock moved back: start over from now
+        } else if anchor.addingTimeInterval(period) <= date {
+            anchor = anchor.addingTimeInterval((date.timeIntervalSince(anchor) / period).rounded(.down) * period)
+        }
+        if anchor.timeIntervalSince1970 != saved { setIntervalAnchor(ruleID, anchor) }
+        return anchor.addingTimeInterval(period)
+    }
+
+    private func setIntervalAnchor(_ ruleID: String, _ date: Date) {
+        intervalAnchors[ruleID] = date.timeIntervalSince1970
+        context.settings.set(Self.intervalAnchorsKey, intervalAnchors)
+    }
+
+    /// Forgets the rhythm of rules that are gone, switched off or no longer "every N hours", so
+    /// switching one on again starts from then.
+    private func pruneIntervalAnchors(keeping active: [Rule]) {
+        let keep = Set(active.filter { TriggerCatalog.kind($0.trigger.type)?.mode == .interval }.map(\.id))
+        let kept = intervalAnchors.filter { keep.contains($0.key) }
+        guard kept.count != intervalAnchors.count else { return }
+        intervalAnchors = kept
+        context.settings.set(Self.intervalAnchorsKey, kept)
     }
 
     /// "N minutes after the last input", re-armed when it fires early.
@@ -331,13 +469,9 @@ import QalmCore
         guard let leaf = kind.leaves.first, let event = Self.parseEvent(values[leaf]),
               kind.filter?(rule.trigger, event.description) ?? true else { return }
         let before = (rule.trigger.params["minutesBefore"]?.number ?? 0) * 60
-        let delay = event.start.timeIntervalSince(now()) - before
-        guard delay >= 0 else { return }
-        timers[ruleID] = scheduler.schedule(after: delay) { [weak self] in
-            guard let self, self.isRunning, !self.isPaused else { return }
-            self.timers.removeValue(forKey: ruleID)
-            self.fire(ruleID, value: event.title)
-        }
+        // Until the event starts a reminder is still useful, even if its moment passed (asleep).
+        guard event.start > now(), calendarHandled[ruleID] != event.start else { return }
+        armSlot(ruleID, due: event.start.addingTimeInterval(-before), value: event.title, eventStart: event.start)
     }
 
     /// `system.calendar.nextEvent`: text `"<epoch seconds>\t<title>\t<calendar>"`, or a number
@@ -465,7 +599,7 @@ import QalmCore
 
     func conditionEnvironment(for rule: Rule) -> ConditionEnvironment {
         ConditionEnvironment(value: { [weak self] leaf in self?.value(of: leaf) }, now: now(),
-                             lastRun: runStarts[rule.id]?.max())
+                             lastRun: runStarts[rule.id]?.max(), calendar: calendar())
     }
 
     /// The current value of a leaf: what the hub last published, not a new read.
@@ -520,7 +654,8 @@ import QalmCore
     func verb(for id: String) -> Verb? { context.verbs.verb(id) }
 
     func templateResolver(trigger: String) -> TemplateResolver {
-        TemplateResolver(triggerValue: trigger, leafText: { [weak self] leaf in self?.leafText(leaf) }, now: now())
+        TemplateResolver(triggerValue: trigger, leafText: { [weak self] leaf in self?.leafText(leaf) }, now: now(),
+                         calendar: calendar())
     }
 
     /// A leaf's current value formatted with its unit. `cpu.top.name` is the first process of `cpu.top`.
@@ -589,9 +724,20 @@ import QalmCore
             waiter.resolve(.expired)
         }
         let answer = await waiter.wait()
-        if waiters[ruleID] === waiter { waiters.removeValue(forKey: ruleID) }
-        waitingRuleIDs.remove(ruleID)
+        if waiters[ruleID] === waiter {
+            waiters.removeValue(forKey: ruleID)
+            waitingRuleIDs.remove(ruleID)
+        }
         return answer
+    }
+
+    /// Withdraws the rule's open "Run?" question (the rule was deleted, switched off or edited):
+    /// nothing runs from it, whatever the user clicks later.
+    func cancelPendingConfirmation(_ ruleID: String) {
+        guard let waiter = waiters.removeValue(forKey: ruleID) else { return }
+        waitingRuleIDs.remove(ruleID)
+        context.notices.dismiss(id: Self.confirmNoticeID(ruleID))
+        waiter.resolve(.cancelled)
     }
 
     // MARK: Log
@@ -611,10 +757,33 @@ import QalmCore
                            }))
     }
 
+    /// Adds a log entry. A rate-limited or loop-guarded entry that repeats the previous one (a
+    /// burst of edges) replaces it instead of adding a line, and is written
+    /// with the next new entry or at stop rather than rewriting the file every time.
     func append(_ entry: RunLogEntry) {
+        if let last = runLog.last, Self.collapses(entry, onto: last) {
+            runLog[runLog.count - 1] = entry
+            logDirty = true
+            return
+        }
         runLog.append(entry)
         if runLog.count > RunLogEntry.capacity { runLog.removeFirst(runLog.count - RunLogEntry.capacity) }
+        saveLog()
+    }
+
+    static func collapses(_ entry: RunLogEntry, onto last: RunLogEntry) -> Bool {
+        (entry.result == .rateLimited || entry.result == .loopGuarded)
+            && entry.ruleID == last.ruleID && entry.result == last.result
+            && entry.actions.first?.detail == last.actions.first?.detail
+    }
+
+    private func saveLog() {
+        logDirty = false
         if let error = store.saveLog(runLog) { lastError = error }
+    }
+
+    private func flushLog() {
+        if logDirty { saveLog() }
     }
 
     // MARK: Island badge
@@ -633,6 +802,31 @@ import QalmCore
             actions: [ActivityAction(id: "resume", title: "Resume", symbol: "play.fill") { [weak self] in
                 self?.setPaused(false)
             }]))
+    }
+
+    // MARK: Time jumps
+
+    /// Wake from sleep, screen wake, unlock, returning to the session, and clock or time zone
+    /// changes: notification-driven, nothing polls.
+    public static func observeSystemTimeJumps(_ onJump: @escaping @MainActor () -> Void) -> ObservationToken {
+        let local = NotificationCenter.default
+        let workspace = NSWorkspace.shared.notificationCenter
+        let distributed: NotificationCenter = DistributedNotificationCenter.default()
+        let sources: [(NotificationCenter, Notification.Name)] = [
+            (local, .NSSystemClockDidChange), (local, .NSSystemTimeZoneDidChange),
+            (workspace, NSWorkspace.didWakeNotification), (workspace, NSWorkspace.screensDidWakeNotification),
+            (workspace, NSWorkspace.sessionDidBecomeActiveNotification),
+            (distributed, Notification.Name("com.apple.screenIsUnlocked")),
+        ]
+        let registrations: [(NotificationCenter, any NSObjectProtocol)] = sources.map { center, name in
+            (center, center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { onJump() }
+            })
+        }
+        nonisolated(unsafe) let unsafeRegistrations = registrations
+        return ObservationToken {
+            for (center, token) in unsafeRegistrations { center.removeObserver(token) }
+        }
     }
 
     // MARK: System idle

@@ -2,7 +2,7 @@ import AppKit
 import QalmCore
 import SwiftUI
 
-/// Owns the Plan & time panel. The panel, its model and every subscription exist only while it
+/// Owns the Plan & Time panel. The panel, its model and every subscription exist only while it
 /// is on screen: closing it drops the SwiftUI tree, the controller observer, the calendar store
 /// observer, the occlusion and power observers, and tells the activity bus the timer surface
 /// is gone (no echo, design spec 2.8).
@@ -15,6 +15,8 @@ import SwiftUI
     private(set) var model: TimePanelModel?
     private var visibility: WindowActivityMonitor?
     private var powerToken: ObservationToken?
+    /// Where Copy writes (tests use a private pasteboard).
+    var pasteboard: NSPasteboard = .general
 
     init(context: AppContext, controller: TimeController) {
         self.context = context
@@ -45,7 +47,7 @@ import SwiftUI
         self.model = model
 
         let size = NSSize(width: TimePanelView.panelSize.width, height: TimePanelView.panelSize.height)
-        let panel = FloatingPanel(size: size, resizable: true, title: "Plan & time")
+        let panel = FloatingPanel(size: size, resizable: true, title: "Plan & Time")
         panel.closesOnResignKey = false
         panel.contentMinSize = NSSize(width: TimePanelView.minimumSize.width, height: TimePanelView.minimumSize.height)
         panel.setContent(TimePanelView(model: model))
@@ -93,10 +95,9 @@ import SwiftUI
         panel = nil
     }
 
-    private func copy(_ text: String) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        context.pasteboardGuard.markOwnWrite(changeCount: pasteboard.changeCount)
+    /// A copied time stays on this Mac (no Universal Clipboard), like every other qalm copy.
+    func copy(_ text: String) {
+        let changeCount = LocalPasteboard.write(string: text, to: pasteboard, options: .userCopy)
+        context.pasteboardGuard.markOwnWrite(changeCount: changeCount)
     }
 }
