@@ -1,8 +1,8 @@
 import Foundation
 import QalmCore
 
-/// A fixed-capacity ring of `(Float32 value, UInt32 milliseconds since the hub started)`, 8 bytes
-/// a slot (spec 4.3).
+/// A fixed-capacity ring of `(Float32 value, UInt32 milliseconds since the store's start)`, 8 bytes
+/// a slot (spec 4.3). The store moves its start forward long before the offsets could overflow.
 struct HistoryRing: Sendable {
     let capacity: Int
     private var values: ContiguousArray<Float32>
@@ -35,6 +35,15 @@ struct HistoryRing: Sendable {
         return out
     }
 
+    /// Moves the origin `milliseconds` later: offsets shrink by that much, and samples from
+    /// before the new origin are dropped (oldest first, so the rest keeps its order).
+    mutating func rebase(by milliseconds: UInt32) {
+        let kept = samples(since: milliseconds)
+        head = 0
+        count = 0
+        for sample in kept { append(Double(sample.value), milliseconds: sample.milliseconds - milliseconds) }
+    }
+
     /// Bytes held by the two buffers.
     var bytes: Int { capacity * (MemoryLayout<Float32>.size + MemoryLayout<UInt32>.size) }
 }
@@ -44,14 +53,26 @@ struct HistoryRing: Sendable {
 /// 720 slots per metric (10 minutes at ambient-to-live rates), 2,400 for fast-tier metrics
 /// (10 minutes at 4 Hz). Vector metrics keep one ring per element, addressed as `"<id>[<n>]"`.
 /// Samples older than 10 minutes are skipped when read.
+///
+/// Offsets are UInt32 milliseconds, which run out after 49.7 days. Once a sample is 2^31 ms
+/// (24.8 days) past the start, the start moves up to 10 minutes before it and every ring is
+/// re-based, so the store works for any uptime. A wall clock that steps back by more than a
+/// minute empties the store: older samples would otherwise read as the future.
 @MainActor final class HistoryStore {
     static let slots = MetricHistory.slots
     static let fastSlots = MetricHistory.fastSlots
     static let window: TimeInterval = MetricHistory.window
+    /// Offsets at or past this re-base the store (half the UInt32 range: plenty of headroom).
+    static let rebaseMilliseconds: Int64 = 1 << 31
+    /// Readings arrive slightly out of order (slow-lane reads keep their start time); a clock
+    /// going back further than this is a step, not a late reading.
+    static let backwardsStep: TimeInterval = 60
 
-    let start: Date
+    private(set) var start: Date
     private let now: @Sendable () -> Date
     private var rings: [MetricID: HistoryRing] = [:]
+    /// The newest offset recorded since the last start change.
+    private var newest: Int64 = 0
 
     init(start: Date = Date(), now: @escaping @Sendable () -> Date = { Date() }) {
         self.start = start
@@ -66,7 +87,7 @@ struct HistoryRing: Sendable {
     func record(_ reading: MetricReading, descriptor: MetricDescriptor) {
         guard descriptor.keepsHistory, reading.quality != .stale else { return }
         let capacity = MetricHistory.capacity(for: descriptor)
-        let ms = milliseconds(reading.date)
+        let ms = recordingOffset(reading.date)
         switch reading.value {
         case .number(let v):
             append(v, to: descriptor.id, capacity: capacity, ms: ms)
@@ -88,7 +109,10 @@ struct HistoryRing: Sendable {
         }
     }
 
-    func removeAll() { rings.removeAll() }
+    func removeAll() {
+        rings.removeAll()
+        newest = 0
+    }
 
     /// Drops the rings of metrics not in `ids` (vector elements follow their metric).
     func retain(_ ids: Set<MetricID>) {
@@ -110,8 +134,47 @@ struct HistoryRing: Sendable {
         rings[id]?.append(value, milliseconds: ms)
     }
 
+    /// The offset of a reading being recorded: re-bases first when it would pass
+    /// `rebaseMilliseconds`, and starts over when the clock stepped back.
+    private func recordingOffset(_ date: Date) -> UInt32 {
+        var ms = signedMilliseconds(date)
+        if ms < newest - Int64(Self.backwardsStep * 1000) {
+            rings.removeAll()
+            start = date
+            newest = 0
+            ms = 0
+        } else if ms >= Self.rebaseMilliseconds {
+            rebase(before: date)
+            ms = signedMilliseconds(date)
+        }
+        let offset = max(0, ms)
+        newest = max(newest, offset)
+        return UInt32(clamping: offset)
+    }
+
+    /// Moves the start to one window before `date` and shifts every ring to it.
+    private func rebase(before date: Date) {
+        let newStart = date.addingTimeInterval(-Self.window)
+        let shift = signedMilliseconds(newStart)
+        if shift > 0, shift <= Int64(UInt32.max) {
+            let by = UInt32(shift)
+            for key in rings.keys { rings[key]?.rebase(by: by) }
+        } else {
+            rings.removeAll()   // every sample is far older than the window
+        }
+        start = newStart
+        newest = max(0, newest - shift)
+    }
+
+    /// Milliseconds from the start to `date`, rounded; bounded so the conversion never traps.
+    private func signedMilliseconds(_ date: Date) -> Int64 {
+        let ms = (date.timeIntervalSince(start) * 1000).rounded()
+        guard ms.isFinite else { return 0 }
+        return Int64(min(max(ms, -1e15), 1e15))
+    }
+
+    /// The offset of `date` for reading: clamped into the UInt32 range.
     private func milliseconds(_ date: Date) -> UInt32 {
-        let ms = date.timeIntervalSince(start) * 1000
-        return UInt32(clamping: Int64(max(0, ms.rounded())))
+        UInt32(clamping: max(0, signedMilliseconds(date)))
     }
 }

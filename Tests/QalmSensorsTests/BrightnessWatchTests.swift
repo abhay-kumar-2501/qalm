@@ -72,14 +72,18 @@ import Testing
     }
 }
 
-/// On this Mac: the watch starts and stops cleanly, and its sample carries `[nits, slider %]`.
-/// Skipped on CI.
-@Suite(.enabled(if: ProcessInfo.processInfo.environment["CI"] == nil))
+/// On a Mac with a built-in panel: the watch starts and stops cleanly, and its sample carries
+/// `[nits, slider %]`. Read-only, but it registers with the real DisplayServices and the real
+/// workspace and distributed notification centers, so it is skipped on CI: the shared test
+/// process there must not hold real system registrations (since this ran on CI the whole test
+/// step stopped making progress and hit its time limit). Skipped, visibly, where there is no
+/// built-in panel (a desktop Mac, the lid closed).
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["CI"] == nil, "touches the real display services; local only"),
+       .enabled(if: DisplayList.builtIn() != nil, "needs an active built-in panel"))
 struct BrightnessWatchLiveTests {
-    @Test func watchInstallsAndRemovesAndSamplesTheCurrentState() {
+    @Test func watchInstallsAndRemovesAndSamplesTheCurrentState() throws {
         let probe = DisplayBrightnessWatchProbe()
-        let descriptors = probe.discover()
-        guard let descriptor = descriptors.first else { return }   // no built-in panel (lid closed)
+        let descriptor = try #require(probe.discover().first)
         #expect(descriptor.maxDemand == .event)
         let reading = probe.sample().first
         #expect(reading?.id == "display.brightnessEvents")
@@ -325,6 +329,61 @@ struct BrightnessWatchLiveTests {
         }
         #expect(lastReport < 1 + BrightnessChangeDetector.burst + 0.05)
         #expect(state.interval(at: t) != BrightnessWatchState.liveInterval)
+    }
+
+    // MARK: CE-5: seeded gates, start settles, no false press after silent drift
+
+    @Test func silentDriftThenANotificationIsNotAKeyPress() {
+        // Auto-brightness drifts the slider well past one key step while the idle reads see the
+        // luminance move under the noise floor each second (so the slider is never read). A
+        // notification then reads the slider: that is drift, not a press.
+        var state = BrightnessWatchState()
+        _ = state.step(nits: 190, slider: 0.65, at: 0)
+        var nits = 190.0
+        for i in 2...61 {
+            nits -= 0.3
+            #expect(!state.readsSlider(nits: nits, at: Double(i)))
+            #expect(state.step(nits: nits, slider: nil, at: Double(i)) == nil)
+        }
+        state.notified(at: 62)
+        #expect(state.step(nits: nits - 0.3, slider: 0.59, at: 62) == nil)
+        #expect(state.step(nits: nits - 0.3, slider: 0.59, at: 62.2) == nil)
+        // A real key step after it is still reported.
+        #expect(state.step(nits: 150, slider: 0.5275, at: 62.4) != nil)
+    }
+
+    @Test func startingWhileLockedDoesNotRead() {
+        let state = BrightnessWatchState.starting(screensAsleep: false, locked: true, sessionInactive: false)
+        #expect(!state.isActive)
+        #expect(!state.readsSlider(nits: 190, at: 0))
+        #expect(!BrightnessWatchState.starting(screensAsleep: true, locked: false, sessionInactive: false).isActive)
+        #expect(!BrightnessWatchState.starting(screensAsleep: false, locked: false, sessionInactive: true).isActive)
+    }
+
+    @Test func startingIsAResumeSoThePanelReadaptingIsNotReported() {
+        // A watch started at wake (the hub rediscovers displays then) must not report the panel
+        // settling as a key press.
+        var state = BrightnessWatchState.starting(screensAsleep: false, locked: false, sessionInactive: false)
+        #expect(state.step(nits: 120, slider: 0.55, at: 0) == nil)          // baseline
+        #expect(state.step(nits: 190, slider: 0.65, at: 0.4) == nil)        // re-adapting: settle
+        _ = state.step(nits: 190, slider: nil, at: 2.5)
+        #expect(state.step(nits: 215, slider: 0.7125, at: 3) != nil)        // a key press after it
+    }
+
+    @Test func gatedWhileTheSessionIsSwitchedOutOrTheScreenSaverRuns() {
+        var state = BrightnessWatchState()
+        _ = state.step(nits: 190, slider: 0.65, at: 0)
+        do { let changed = state.apply(.sessionResigned); #expect(changed) }
+        #expect(!state.isActive)
+        do { let changed = state.apply(.sessionActivated); #expect(changed) }
+        #expect(state.isActive)
+        do { let changed = state.apply(.screenSaverStarted); #expect(changed) }
+        #expect(!state.isActive)
+        state.notified(at: 2)
+        #expect(!state.readsSlider(nits: 190, at: 2))
+        do { let changed = state.apply(.screenSaverStopped); #expect(changed) }
+        #expect(state.isActive)
+        #expect(!state.detector.hasBaseline)                                // resumed: a fresh baseline
     }
 
     @Test func autoBrightnessNeverTriggersTheThirtyHertzCadence() {
