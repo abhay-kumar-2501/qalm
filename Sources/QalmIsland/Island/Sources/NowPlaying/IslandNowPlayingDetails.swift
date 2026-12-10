@@ -3,9 +3,19 @@ import Observation
 import QalmCore
 import SwiftUI
 
-/// The current track of the player the Island shows, when an optional adapter can read it: title,
-/// artist, play state and cover. The music face reads it; without it (any other player, no
-/// permission, nothing read yet) the face is the generic one: the app's icon and its tint.
+/// The current track of the player the Island shows: title, artist, play state, cover and the
+/// transport buttons. The music face reads it; without it (nothing known) the face is the generic
+/// one: the app's icon and its tint.
+///
+/// Two routes, the first preferred:
+/// 1. **The system's Now Playing, for any app** (`IslandNowPlayingFeed`: the bundled
+///    mediaremote-adapter's `stream`). Used for the shown app whenever the system reports it (a
+///    browser tab, Spotify, Music, Podcasts, VLC...). Its buttons follow the player's own
+///    supported commands and are sent through the adapter's `send` (`IslandCommandCoalescer`).
+/// 2. **The AppleScript adapters** (Spotify, Music), the fallback: used only while the system
+///    route is unavailable (the helper is missing, unsigned, refused, or kept stopping) or after
+///    a send failed. Their buttons are AppleScript commands.
+/// Without either, the face keeps what it knows (the app's icon and bars) and offers no buttons.
 ///
 /// - `IslandMediaSource` calls `follow(_:)` with the app it shows (nil when nothing shows). Only a
 ///   player with an adapter is followed; any other app clears the details at once.
@@ -43,6 +53,40 @@ import SwiftUI
     @ObservationIgnored private let notifications: any IslandPlayerNotifying
     @ObservationIgnored let loader: IslandArtworkLoader
 
+    /// The system's Now Playing (nil: the AppleScript adapters only, as in tests that pass none).
+    @ObservationIgnored let feed: IslandNowPlayingFeed?
+    /// The latest system state (nil: nothing playing, or the feed is not working).
+    private(set) var system: IslandSystemNowPlaying?
+    /// The system state's cover, decoded (it may still be the previous one while a new one decodes).
+    private(set) var systemArt: IslandAlbumArt?
+    @ObservationIgnored private var systemArtKey: String?
+    @ObservationIgnored private var systemArtLoad: Task<Void, Never>?
+    /// The adapter's `send` failed: its buttons are gone for this session; Spotify and Music fall
+    /// back to AppleScript.
+    private(set) var sendFailed = false
+    @ObservationIgnored private let commands: IslandCommandCoalescer?
+    /// Whether an app is a web browser (the media source sets it from its app directory): web
+    /// audio, which has no one app, takes the system's details only from a browser.
+    @ObservationIgnored var isWebHost: @MainActor (String) -> Bool = { $0.hasPrefix(IslandAppDirectory.webKitPrefix) }
+    /// The media source is installed (the Island runs with music on).
+    @ObservationIgnored private(set) var active = false
+    /// The Mac is locked, asleep or under the screen saver.
+    @ObservationIgnored private(set) var suspended = false
+    /// AppleScript commands run (tests).
+    @ObservationIgnored private(set) var scriptCommands = 0
+    /// For the optimistic play/pause deadline (nil: it reverts only when a send fails).
+    @ObservationIgnored private let scheduler: (any OneShotScheduling)?
+    /// A play/pause press shown at once, before the player confirms it: the face it is for and the
+    /// state it shows. Cleared when the player reports that state, when the send fails, or after
+    /// `optimisticSeconds` without a confirmation (the last reported state shows again).
+    private(set) var optimistic: (key: String, playing: Bool)?
+    /// A seek shown at once, until the player reports a new position (or the send times out).
+    private(set) var pendingSeek: (key: String, seconds: Double, at: Date)?
+    @ObservationIgnored private var pendingSeekToken: ObservationToken?
+    /// A seek failed: no more seeking this session.
+    private(set) var seekFailed = false
+    @ObservationIgnored private var optimisticToken: ObservationToken?
+
     /// The player followed now (only one with an adapter).
     @ObservationIgnored private(set) var followed: String?
     @ObservationIgnored private var notificationToken: ObservationToken?
@@ -62,7 +106,9 @@ import SwiftUI
     @ObservationIgnored private(set) var surfaceVisible = true
 
     init(adapters: [any IslandPlayerAdapter], runner: any IslandScriptRunning, permission: any IslandAutomationPermission,
-         notifications: any IslandPlayerNotifying, fetcher: any IslandArtworkFetching) {
+         notifications: any IslandPlayerNotifying, fetcher: any IslandArtworkFetching,
+         feed: IslandNowPlayingFeed? = nil, sender: (any IslandMediaCommandSending)? = nil,
+         scheduler: (any OneShotScheduling)? = nil) {
         var byID: [String: any IslandPlayerAdapter] = [:]
         for adapter in adapters { byID[adapter.bundleID] = adapter }
         self.adapters = byID
@@ -70,32 +116,77 @@ import SwiftUI
         self.permission = permission
         self.notifications = notifications
         loader = IslandArtworkLoader(fetcher: fetcher)
+        self.feed = feed
+        self.scheduler = scheduler
+        commands = sender.map { IslandCommandCoalescer(sender: $0) }
+        feed?.onUpdate = { [weak self] state, artwork in self?.systemUpdated(state, artwork: artwork) }
+        feed?.onStatus = { [weak self] _ in self?.routeChanged() }
+        commands?.onResult = { [weak self] press, ok in self?.sent(press, ok: ok) }
     }
 
-    /// The optional adapters: Spotify and Music. No other app is named anywhere.
+    /// The AppleScript fallback adapters: Spotify and Music. No other app is named anywhere.
     nonisolated static let liveAdapters: [any IslandPlayerAdapter] = [SpotifyAdapter(), MusicAdapter()]
-    /// Players whose music face draws a cover (and is planned at the cover's width); every other
-    /// player keeps its icon at the usual size.
-    nonisolated static let coverBundleIDs: Set<String> = Set(liveAdapters.map(\.bundleID))
 
     /// How many live details this process has made (Apple events, TCC, network); the tests
     /// assert it never moves.
     static var liveCreated = 0
 
-    /// The app's live details: Spotify and Music. Only `IslandFeature.Dependencies.live()` calls
-    /// this: NO TEST MAY CALL `live()` (it sends real Apple events, may show the Automation
+    /// The app's live details: the system's Now Playing through the bundled adapter, then
+    /// Spotify and Music over AppleScript. Only `IslandFeature.Dependencies.live()` calls this:
+    /// NO TEST MAY CALL `live()` (it starts perl, sends real Apple events, may show the Automation
     /// prompt and fetches from the network); tests build the details from fakes.
     static func live() -> IslandNowPlayingDetails {
         liveCreated += 1
         return IslandNowPlayingDetails(adapters: liveAdapters, runner: LiveIslandScriptRunner(),
-                                permission: LiveIslandAutomationPermission(),
-                                notifications: LiveIslandPlayerNotifications(), fetcher: LiveIslandArtworkFetcher())
+                                       permission: LiveIslandAutomationPermission(),
+                                       notifications: LiveIslandPlayerNotifications(), fetcher: LiveIslandArtworkFetcher(),
+                                       feed: IslandNowPlayingFeed(scheduler: RunLoopScheduler(),
+                                                                  makeStream: { await IslandAdapterPaths.makeLiveStream() }),
+                                       sender: IslandAdapterCommandSender(), scheduler: RunLoopScheduler())
     }
 
-    /// The details for `bundleID`'s face (nil for any other app).
-    func detail(for bundleID: String?) -> Detail? {
-        guard let bundleID, let detail, detail.bundleID == bundleID else { return nil }
+    /// The details for the face of `key` (an app's bundle ID, or web audio's): the system's when
+    /// it reports that app, else an AppleScript adapter's; nil for any other app.
+    func detail(for key: String?) -> Detail? {
+        guard let key else { return nil }
+        if let system = systemState(for: key) {
+            let app = key == IslandMediaSource.webAudioID ? (system.parentBundleID ?? system.bundleID ?? key) : key
+            return Detail(bundleID: app, title: system.title, artist: system.artist,
+                          state: shownState(key, reported: system.playing == false ? .paused : .playing),
+                          art: system.artworkKey == nil ? nil : systemArt)
+        }
+        guard var detail, detail.bundleID == key else { return nil }
+        detail.state = shownState(key, reported: detail.state)
         return detail
+    }
+
+    /// The reported state, or the press that is waiting for the player to confirm it.
+    private func shownState(_ key: String, reported: IslandTrackInfo.State) -> IslandTrackInfo.State {
+        guard let optimistic, optimistic.key == key, reported != .stopped else { return reported }
+        return optimistic.playing ? .playing : .paused
+    }
+
+    /// What the player itself last reported for `key` (no optimistic press).
+    private func reportedPlaying(_ key: String) -> Bool? {
+        if let system = systemState(for: key) { return system.playing }
+        guard let detail, detail.bundleID == key else { return nil }
+        return detail.state == .playing
+    }
+
+    /// The system's state when the feed works and it is about the app of `key`.
+    func systemState(for key: String) -> IslandSystemNowPlaying? {
+        guard feed?.status == .working, let system, system.isMedia else { return nil }
+        return Self.matches(system, key: key, isWebHost: isWebHost) ? system : nil
+    }
+
+    /// Whether the system's Now Playing is the app of `key`: the app itself, the app it plays for,
+    /// or the app its helper is named after. Web audio (WebKit's shared process, no one app):
+    /// a browser or WebKit process that is playing now. Pure but for `isWebHost`.
+    static func matches(_ system: IslandSystemNowPlaying, key: String, isWebHost: (String) -> Bool) -> Bool {
+        let apps = system.apps
+        guard key == IslandMediaSource.webAudioID else { return apps.contains(key) }
+        guard system.playing == true else { return false }
+        return apps.contains { $0 == key || $0.hasPrefix(IslandAppDirectory.webKitPrefix) || isWebHost($0) }
     }
 
     /// The Island shows `bundleID` now (nil: nothing). Idempotent. Followed only while the Island
@@ -113,8 +204,67 @@ import SwiftUI
         apply(follow: visible ? wanted : nil)
     }
 
+    /// The media source is installed (true) or removed (false): the system's stream runs only
+    /// while it is installed and the Mac is awake and unlocked.
+    func setActive(_ active: Bool) {
+        guard active != self.active else { return }
+        self.active = active
+        feed?.setWanted(active && !suspended)
+    }
+
+    /// Locked, asleep or under the screen saver (true): the stream is ended until it is not.
+    func setSuspended(_ suspended: Bool) {
+        guard suspended != self.suspended else { return }
+        self.suspended = suspended
+        feed?.setWanted(active && !suspended)
+    }
+
+    /// The AppleScript adapters are used: no system route, it is unavailable, or a send failed.
+    var usesScripts: Bool { feed == nil || feed?.status.isUnavailable == true || sendFailed }
+
+    /// The feed's status changed, or a send failed: the AppleScript adapters take over (or step
+    /// back) for the shown player.
+    private func routeChanged() {
+        if feed?.status != .working, system != nil { systemUpdated(nil, artwork: nil) }
+        apply(follow: surfaceVisible ? wanted : nil)
+    }
+
+    private func systemUpdated(_ state: IslandSystemNowPlaying?, artwork: Data?) {
+        // A new position from the player ends a seek waiting for it.
+        if pendingSeek != nil, state?.elapsed != system?.elapsed || state?.timestamp != system?.timestamp || state == nil {
+            clearPendingSeek()
+        }
+        if state != system { system = state }
+        confirmOptimistic()
+        guard let key = state?.artworkKey else {
+            systemArtLoad?.cancel()
+            systemArtLoad = nil
+            systemArtKey = nil
+            if systemArt != nil { systemArt = nil }
+            return
+        }
+        guard key != systemArtKey || (artwork != nil && systemArt?.key != key && systemArtLoad == nil) else { return }
+        systemArtKey = key
+        systemArtLoad?.cancel()
+        systemArtLoad = nil
+        guard let artwork else {
+            if systemArt?.key != key { systemArt = nil }
+            return
+        }
+        let loader = loader
+        // Decoded off main (`IslandArtworkLoader`: ImageIO thumbnail, 4096 px cap); the bytes are
+        // dropped once decoded.
+        systemArtLoad = Task { [weak self] in
+            let art = await Self.loadArt(loader, key: key, artwork: .data(artwork), hosts: [])
+            guard let self, !Task.isCancelled, self.systemArtKey == key else { return }
+            self.systemArtLoad = nil
+            self.systemArt = art
+            self.artLoads += 1
+        }
+    }
+
     private func apply(follow bundleID: String?) {
-        let target = bundleID.flatMap { adapters[$0] == nil ? nil : $0 }
+        let target = usesScripts ? bundleID.flatMap { adapters[$0] == nil ? nil : $0 } : nil
         guard target != followed else { return }
         reset()
         notificationToken = nil
@@ -233,6 +383,7 @@ import SwiftUI
         let art = key == nil ? nil : detail?.art
         let next = Detail(bundleID: bundleID, title: info.title, artist: info.artist, state: info.state, art: art)
         if next != detail { detail = next }
+        confirmOptimistic()
         guard key != artKey || key.map(retryDue) == true else { return }
         artKey = key
         artLoad?.cancel()
@@ -317,6 +468,161 @@ import SwiftUI
         await loader.art(key: key, artwork: artwork, hosts: hosts)
     }
 
+    // MARK: Transport
+
+    /// How long a play/pause press shows before the player must confirm it: the send's own limit.
+    nonisolated static let optimisticSeconds = IslandAdapterCommandSender.timeout
+
+    /// The buttons the face of `key` offers now, in reading order; empty when nothing can be sent.
+    /// - System route: only what the player has enabled (its supported commands).
+    /// - AppleScript route (Spotify, Music, with permission, a track known): all three.
+    func controls(for key: String?) -> [IslandMediaControl] {
+        guard let key else { return [] }
+        if commands != nil, !sendFailed, let system = systemState(for: key) {
+            let playing = shownState(key, reported: system.playing == false ? .paused : .playing) == .playing
+            return IslandMediaControl.ordered.filter {
+                IslandSystemNowPlaying.command(for: $0, commands: system.commands, playing: playing) != nil
+            }
+        }
+        return scriptAdapter(for: key) == nil ? [] : IslandMediaControl.ordered
+    }
+
+    /// Whether the face of `key` shows as playing (the press waiting for confirmation included).
+    func isPlaying(_ key: String) -> Bool? {
+        guard let reported = reportedPlaying(key) else { return nil }
+        return shownState(key, reported: reported ? .playing : .paused) == .playing
+    }
+
+    /// The AppleScript adapter that may send commands for `key` now.
+    private func scriptAdapter(for key: String) -> (any IslandPlayerAdapter)? {
+        guard followed == key, permitted == true, let adapter = adapters[key], detail?.bundleID == key,
+              adapter.commandScript(.playPause) != nil else { return nil }
+        return adapter
+    }
+
+    /// Runs a button of the face of `key`. Play/pause flips the face at once (optimistic).
+    func perform(_ control: IslandMediaControl, for key: String) {
+        let playing = isPlaying(key) ?? false
+        if commands != nil, !sendFailed, let system = systemState(for: key),
+           let command = IslandSystemNowPlaying.command(for: control, commands: system.commands, playing: playing) {
+            if control == .playPause { flip(key, to: !playing) }
+            commands?.press(.command(command), for: key, control: control)
+            return
+        }
+        guard let adapter = scriptAdapter(for: key), let script = adapter.commandScript(control) else { return }
+        if control == .playPause { flip(key, to: !playing) }
+        runScript(script, adapter: adapter, key: key, control: control)
+    }
+
+    private func runScript(_ script: String, adapter: any IslandPlayerAdapter, key: String, control: IslandMediaControl) {
+        scriptCommands += 1
+        let runner = runner, generation = generation
+        Task { [weak self] in
+            let outcome = await Self.runCommand(runner, script: script, bundleID: adapter.bundleID)
+            guard let self else { return }
+            if case .fields(let fields) = outcome, !fields.isEmpty {} else if control == .playPause {
+                self.revertOptimistic(key)
+            }
+            guard self.generation == generation else { return }
+            self.refresh()
+        }
+    }
+
+    @concurrent nonisolated private static func runCommand(_ runner: any IslandScriptRunning, script: String,
+                                                            bundleID: String) async -> IslandScriptOutcome {
+        await runner.run(script, bundleID: bundleID)
+    }
+
+    /// A send finished. A failure ends the adapter's buttons for the session: Spotify and Music
+    /// fall back to AppleScript (the press is retried there when it can be), any other player
+    /// shows no buttons.
+    private func sent(_ press: IslandCommandCoalescer.Press, ok: Bool) {
+        guard !ok else { return }
+        guard let control = press.control else {
+            // A seek the player refused: the bar goes back to what the player says, and this
+            // session offers no more seeking (the buttons stay).
+            seekFailed = true
+            clearPendingSeek()
+            return
+        }
+        if control == .playPause { revertOptimistic(press.key) }
+        guard !sendFailed else { return }
+        sendFailed = true
+        routeChanged()
+        if let adapter = scriptAdapter(for: press.key), let script = adapter.commandScript(control) {
+            if control == .playPause, let playing = isPlaying(press.key) { flip(press.key, to: !playing) }
+            runScript(script, adapter: adapter, key: press.key, control: control)
+        }
+    }
+
+    private func flip(_ key: String, to playing: Bool) {
+        optimistic = (key, playing)
+        optimisticToken = scheduler?.schedule(after: Self.optimisticSeconds) { [weak self] in
+            self?.optimisticToken = nil
+            self?.revertOptimistic(key)
+        }
+    }
+
+    private func revertOptimistic(_ key: String) {
+        guard optimistic?.key == key else { return }
+        optimistic = nil
+        optimisticToken = nil
+    }
+
+    /// The player reported the state the press asked for (the press is done), or it is gone (it
+    /// quit mid-track: nothing to show a press on).
+    private func confirmOptimistic() {
+        guard let optimistic else { return }
+        let reported = reportedPlaying(optimistic.key)
+        guard reported == nil || reported == optimistic.playing else { return }
+        self.optimistic = nil
+        optimisticToken = nil
+    }
+
+    // MARK: Progress and seeking
+
+    /// Where the track is, for the expanded card's bar: elapsed seconds now (extrapolated while
+    /// playing, so the card can redraw without any update) and the duration. nil: unknown (no
+    /// bar). A seek waiting for the player's confirmation shows at once.
+    func progress(for key: String?, at now: Date) -> IslandMusicProgress? {
+        guard let key, let system = systemState(for: key), let duration = system.duration else { return nil }
+        let playing = isPlaying(key) ?? false
+        let position: Double?
+        if let pendingSeek, pendingSeek.key == key {
+            position = pendingSeek.seconds + (playing ? max(0, now.timeIntervalSince(pendingSeek.at)) * (system.playbackRate ?? 1) : 0)
+        } else {
+            position = system.elapsed(at: now)
+        }
+        guard let elapsed = position, elapsed.isFinite else { return nil }
+        return IslandMusicProgress(elapsed: min(max(0, elapsed), duration), duration: duration, playing: playing,
+                                   seekable: canSeek(key))
+    }
+
+    /// The bar can be dragged: the player lists "change playback position", its duration is
+    /// known, and no seek or send has failed this session.
+    func canSeek(_ key: String) -> Bool {
+        guard commands != nil, !sendFailed, !seekFailed, let system = systemState(for: key), system.duration != nil,
+              system.commands?.contains(IslandMediaRequest.seekCommandID) == true else { return false }
+        return true
+    }
+
+    /// Seeks the face of `key` to `fraction` (0...1) of the track; the bar moves at once.
+    func seek(_ key: String, toFraction fraction: Double) {
+        guard canSeek(key), let duration = systemState(for: key)?.duration, fraction.isFinite else { return }
+        let seconds = min(max(0, fraction), 1) * duration
+        pendingSeek = (key, seconds, now())
+        pendingSeekToken = scheduler?.schedule(after: Self.optimisticSeconds) { [weak self] in
+            self?.pendingSeekToken = nil
+            self?.clearPendingSeek()
+        }
+        commands?.press(.seek(micros: Int64((seconds * 1_000_000).rounded())), for: key, control: nil)
+    }
+
+    private func clearPendingSeek() {
+        if pendingSeek != nil { pendingSeek = nil }
+        pendingSeekToken = nil
+    }
+
     // MARK: Words
 
     /// What VoiceOver reads for the music face: "Playing <title> by <artist> on <app>" with what
@@ -340,5 +646,24 @@ extension EnvironmentValues {
     var islandNowPlaying: IslandNowPlayingDetails? {
         get { self[IslandNowPlayingKey.self] }
         set { self[IslandNowPlayingKey.self] = newValue }
+    }
+}
+
+/// The expanded card's progress: what the bar and the two times show. Pure.
+struct IslandMusicProgress: Sendable, Equatable {
+    var elapsed: Double
+    var duration: Double
+    var playing: Bool
+    var seekable: Bool
+
+    var fraction: Double { duration > 0 ? min(max(elapsed / duration, 0), 1) : 0 }
+    var elapsedText: String { Self.clock(elapsed) }
+    var remainingText: String { "-" + Self.clock(max(0, duration - elapsed)) }
+
+    /// "0:07", "3:25", "1:02:03": whole seconds, rounded down.
+    static func clock(_ seconds: Double) -> String {
+        let total = seconds.isFinite ? max(0, Int(seconds)) : 0
+        let h = total / 3600, m = (total % 3600) / 60, s = total % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
     }
 }

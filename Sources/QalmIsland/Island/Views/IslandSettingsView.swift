@@ -209,6 +209,11 @@ struct IslandMenuBarSettingsView: View {
                 Section {
                     Toggle("Live music waveform", isOn: binding(model.liveMusicWaveform, model.setLiveMusicWaveform))
                         .disabled(!model.isEnabled(.nowPlaying))
+                    if let notices = Self.acknowledgementsURL {
+                        LabeledContent("Song details for any app") {
+                            Button("Acknowledgements") { NSWorkspace.shared.open(notices) }
+                        }
+                    }
                 } footer: {
                     Text(Self.waveformFooter)
                 }
@@ -267,6 +272,12 @@ struct IslandMenuBarSettingsView: View {
     }
 
     /// The one-line why of the live waveform switch.
+    /// The third-party notices shipped in the app (`THIRD_PARTY_NOTICES.md`): the Now Playing
+    /// helper's license and credits. nil outside an app bundle (tests, `swift run`).
+    static var acknowledgementsURL: URL? {
+        Bundle.main.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "md")
+    }
+
     static let waveformFooter = "Moves with the music's real loudness. macOS asks for System Audio Recording once, and shows its recording indicator while live levels are on; qalm still only measures the level on this Mac and never records. Off: a gentle ambient animation."
 
     static let readoutInIslandFooter = "Frees the space beside the notch for live activities. While one is showing, open the Island to see the readout."

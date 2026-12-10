@@ -698,17 +698,18 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
         let cover = IslandSymbolView.coverSide(IslandConstants.wingFontSize)
         #expect(cover + 2 * wings.padding <= wings.side)
         #expect(cover <= 32 - 2 * 4)                                              // fits the shortest notch row
-        // Web audio has no app: the globe glyph at its usual size.
+        // Web audio may get the browser's cover from the system: its wing is planned at the cover's
+        // side too, so nothing resizes when the cover arrives.
         let web = Activity(id: IslandMediaSource.activityID(bundleID: IslandMediaSource.webAudioID), kind: .nowPlaying,
                        lifetime: .ongoing, glyph: ActivityGlyph(symbol: "globe"), readout: .text("Playing"), title: "Web audio")
-        #expect(IslandText.wingContent(IslandFace(web)).left == IslandSymbolView.side(IslandConstants.wingFontSize))
+        #expect(IslandFace(web).showsCover && IslandFace(web).mediaKey == IslandMediaSource.webAudioID)
         #expect(IslandMusicCover.cornerRadius(22) == 5)
-        // A player without an adapter keeps its icon at the usual size, so its wings are as before.
+        // Any player can now show a cover (the system's Now Playing): every music face plans its width.
         let chrome = Activity(id: IslandMediaSource.activityID(bundleID: "com.google.Chrome"), kind: .nowPlaying,
                               lifetime: .ongoing, glyph: ActivityGlyph(symbol: "play.fill"), readout: .text("Playing"),
                               title: "Google Chrome", subtitle: "Playing audio")
-        #expect(!IslandFace(chrome).showsCover && IslandFace(IslandTransitionTests.spotify).showsCover)
-        #expect(IslandText.wingContent(IslandFace(chrome)).left == IslandSymbolView.side(IslandConstants.wingFontSize))
+        #expect(IslandFace(chrome).showsCover && IslandFace(IslandTransitionTests.spotify).showsCover)
+        #expect(IslandText.wingContent(IslandFace(chrome)).left == IslandText.wingContent(content).left)
         // The measured rules (full screen, an auto-hidden bar): still one width for both sides.
         for spans: (CGFloat, CGFloat) in [(300, 300), (60, 300), (300, 60), (48, 48)] {
             if case .wings(let measured) = IslandPlanner.collapsedMode(content, leftSpan: spans.0, rightSpan: spans.1) {
