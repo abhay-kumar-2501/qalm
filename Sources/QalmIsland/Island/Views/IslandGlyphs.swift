@@ -243,11 +243,15 @@ extension View {
     }
     /// Runs a lookup away from the main thread and hands the result back on it. Tests replace it.
     static var runner: (@escaping @Sendable () -> Resolved, @escaping @MainActor (Resolved) -> Void) -> Void = { work, done in
-        DispatchQueue.global(qos: .utility).async {
+        lookupQueue.async {
             let result = work()
             Task { @MainActor in done(result) }
         }
     }
+
+    /// One background thread for every lookup: LaunchServices can be slow, and a burst of
+    /// unknown apps must never take the shared thread pool from the rest of the app.
+    private nonisolated static let lookupQueue = DispatchQueue(label: "qalm.island.app-icons", qos: .utility)
 
     private static var cache: [String: NSImage?] = [:]
     private static var order: [String] = []
