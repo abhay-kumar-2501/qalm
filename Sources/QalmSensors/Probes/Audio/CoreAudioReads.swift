@@ -77,30 +77,77 @@ enum CoreAudioRead {
     }
 }
 
-/// A set of CoreAudio property listener blocks on one private queue, removed together.
+/// Which group a listener belongs to, so one object's listeners can be removed without
+/// touching the others.
+enum AudioListenerKey: Hashable, Sendable {
+    /// The system object (default devices, device list, process list).
+    case system
+    /// A default device's format, stream and level listeners.
+    case device(AudioObjectID)
+    /// "Running somewhere" on an input-capable device.
+    case running(AudioObjectID)
+    /// Running input and output of one process object.
+    case process(AudioObjectID)
+}
+
+/// CoreAudio property listener blocks delivered on one private queue, in groups.
 /// Not thread-safe: use it only from `queue`.
+///
+/// Removal never runs on `queue`. The calls that own `queue` remove listeners from inside it
+/// (a listener's own handler, `queue.sync` in `stopEvents`); if the HAL's
+/// `AudioObjectRemovePropertyListenerBlock` waited for blocks in flight on that queue, that
+/// would wait on itself. So the blocks are handed to `removalQueue` and removed there, in
+/// order. A handler that still fires meanwhile finds its probe stopped (or its object gone) and
+/// does nothing.
 final class CoreAudioListeners {
     let queue: DispatchQueue
-    private var registrations: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+    private typealias Registration = (object: AudioObjectID, address: AudioObjectPropertyAddress,
+                                      block: AudioObjectPropertyListenerBlock)
+    private var registrations: [AudioListenerKey: [Registration]] = [:]
+
+    /// One serial queue for every removal in the app.
+    static let removalQueue = DispatchQueue(label: "qalm.sensors.audio.unlisten", qos: .utility)
 
     init(queue: DispatchQueue) { self.queue = queue }
 
     func add(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
              scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeWildcard,
+             key: AudioListenerKey = .system,
              handler: @escaping @Sendable () -> Void) {
         var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope,
                                                  mElement: kAudioObjectPropertyElementWildcard)
         let block: AudioObjectPropertyListenerBlock = { _, _ in handler() }
         if AudioObjectAddPropertyListenerBlock(object, &address, queue, block) == noErr {
-            registrations.append((object, address, block))
+            registrations[key, default: []].append((object, address, block))
         }
     }
 
+    /// Removes every listener of one group.
+    func remove(_ key: AudioListenerKey) {
+        guard let gone = registrations.removeValue(forKey: key) else { return }
+        Self.remove(gone, queue: queue)
+    }
+
     func removeAll() {
-        for (object, address, block) in registrations {
-            var address = address
-            AudioObjectRemovePropertyListenerBlock(object, &address, queue, block)
-        }
+        let gone = registrations.values.flatMap { $0 }
         registrations.removeAll()
+        Self.remove(gone, queue: queue)
+    }
+
+    private static func remove(_ gone: [Registration], queue: DispatchQueue) {
+        guard !gone.isEmpty else { return }
+        let box = RemovalBatch(gone)
+        removalQueue.async {
+            for (object, address, block) in box.registrations {
+                var address = address
+                AudioObjectRemovePropertyListenerBlock(object, &address, queue, block)
+            }
+        }
+    }
+
+    /// The blocks are immutable once registered; only the removal queue reads them.
+    private final class RemovalBatch: @unchecked Sendable {
+        let registrations: [Registration]
+        init(_ registrations: [Registration]) { self.registrations = registrations }
     }
 }

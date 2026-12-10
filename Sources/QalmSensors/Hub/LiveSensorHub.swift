@@ -5,7 +5,9 @@ import QalmCore
 ///
 /// ```
 /// LiveSensorHub (@MainActor)
-///   ├─ SensorEngine      the probes, on one serial queue "dev.qalm.sensors"
+///   ├─ SensorEngine      probe state and event delivery, on the serial queue "dev.qalm.sensors"
+///   │   └─ lanes         every call into a probe, under a hang watchdog: ".probes" (fast reads,
+///   │                    listeners), ".slow" (command-line tools), ".discovery"
 ///   ├─ timers            one DispatchSourceTimer per active tier
 ///   ├─ HistoryStore      ring buffers
 ///   ├─ Quarantine        crash-loop breaker for undocumented probes
@@ -15,6 +17,11 @@ import QalmCore
 /// Each probe runs at the highest demand of its live subscribers, capped by its metrics'
 /// `maxDemand`; `passive` subscribers receive everything but never start or speed up a timer.
 /// A tick samples every probe due in its tier and makes one hop to the main actor with the batch.
+///
+/// The hub's queue never calls into a probe, so event readings (volume, brightness, the mic)
+/// keep flowing while a probe is slow or stuck. A call that does not return within five times
+/// its budget (at least 2 s) is given up on: the probe is skipped from then on (`hungProbes`)
+/// and the lane goes on with a fresh thread.
 @MainActor public final class LiveSensorHub: SensorHubProviding {
     /// The force stream, installed in `AppContext.force` together with the hub.
     public let force: any TrackpadForceProviding
@@ -25,9 +32,6 @@ import QalmCore
     private let log: Log
     private let factories: [ProbeFactory]
     private let executor: any SensorExecutor
-    /// Where slow probes (command-line tools, over the 50 ms budget) are read, so they never
-    /// hold up the hub's queue. The same executor as `executor` in tests.
-    private let slowLane: any SensorExecutor
     private let timerScheduler: any SensorTimerScheduling
     private let engine: SensorEngine
     private let sharedQuarantine: SharedQuarantine
@@ -49,6 +53,8 @@ import QalmCore
     private(set) var pendingQuarantineNotice: [String] = []
     private(set) var isDiscovered = false
     private var isShutDown = false
+    /// Probes the watchdog gave up on this session (a call never returned).
+    private(set) var hungProbes: Set<String> = []
 
     // Subscriptions and values
     private struct Subscription {
@@ -90,23 +96,29 @@ import QalmCore
     /// faster demand while they are visible, and every reading they cause lands in the history.
     nonisolated static let backgroundHistoryDemand: SampleDemand = .slow
 
-    /// The shell's initializer: the real probes on the "dev.qalm.sensors" queue, the quarantine
-    /// file in `directory` (pass `context.settingsDirectory`), next to `settings.json`.
+    /// The shell's initializer: the real probes, the hub on the "dev.qalm.sensors" queue and its
+    /// lanes, the quarantine file in `directory` (pass `context.settingsDirectory`), next to
+    /// `settings.json`.
     public convenience init(power: any PowerStateProviding, settings: any SettingsStoring, log: Log,
                             directory: URL) {
         let queue = DispatchQueue(label: "dev.qalm.sensors", qos: .utility)
-        let slowQueue = DispatchQueue(label: "dev.qalm.sensors.slow", qos: .utility)
         self.init(power: power, settings: settings, log: log,
                   factories: ProbeRegistry.all,
                   executor: SerialQueueExecutor(queue: queue),
-                  slowLane: SerialQueueExecutor(queue: slowQueue),
+                  slowLane: WatchdogLane(label: "dev.qalm.sensors.slow"),
+                  probeLane: WatchdogLane(label: "dev.qalm.sensors.probes"),
+                  discoveryLane: WatchdogLane(label: "dev.qalm.sensors.discovery"),
                   timers: DispatchTimerScheduler(queue: queue),
                   quarantine: { Quarantine(directory: directory) },
                   force: nil, hardware: HardwareChangeMonitor())
     }
 
+    /// `executor` is the hub's queue (and the timers' queue). The lanes default to it, so tests
+    /// with an inline executor run everything in place.
     init(power: any PowerStateProviding, settings: any SettingsStoring, log: Log,
          factories: [ProbeFactory], executor: any SensorExecutor, slowLane: (any SensorExecutor)? = nil,
+         probeLane: (any SensorExecutor)? = nil, discoveryLane: (any SensorExecutor)? = nil,
+         hangFloor: TimeInterval = SensorEngine.defaultHangFloor,
          timers: any SensorTimerScheduling,
          quarantine: @escaping @Sendable () -> Quarantine?,
          clock: @escaping SensorClock = monotonicClock,
@@ -119,9 +131,10 @@ import QalmCore
         self.log = log
         self.factories = factories
         self.executor = executor
-        self.slowLane = slowLane ?? executor
         self.timerScheduler = timers
-        self.engine = SensorEngine(clock: clock, log: log, osMajor: osMajor)
+        let lanes = SensorEngine.Lanes(hub: executor, probes: probeLane ?? executor, slow: slowLane ?? executor,
+                                       discovery: discoveryLane ?? executor)
+        self.engine = SensorEngine(clock: clock, log: log, osMajor: osMajor, lanes: lanes, hangFloor: hangFloor)
         let shared = SharedQuarantine(quarantine)
         self.sharedQuarantine = shared
         self.wallClock = now
@@ -139,6 +152,10 @@ import QalmCore
         // A display or camera connected after launch: discover the display or camera probes
         // again, keeping every other probe running and the values and history still there.
         tokens.append(hardware.observe { [weak self] changes in self?.rediscover(changes) })
+        let engine = self.engine
+        executor.run {
+            engine.onHung = { id in onMain { [weak self] in self?.hungProbes.insert(id) } }
+        }
         rebuild()
         updateBackgroundHistory()
     }
@@ -331,9 +348,9 @@ import QalmCore
         let shared = self.sharedQuarantine
         let ids = Set(affected.map(\.id))
         executor.run {
-            let quarantine = shared.get()
-            let discovery = engine.rediscover(affected, options: options, quarantine: quarantine)
-            onMain { [weak self] in self?.applyPartial(discovery, probes: ids, generation: generation) }
+            engine.rediscover(affected, options: options, quarantine: shared.get()) { discovery in
+                onMain { [weak self] in self?.applyPartial(discovery, probes: ids, generation: generation) }
+            }
         }
     }
 
@@ -349,8 +366,9 @@ import QalmCore
         let shared = self.sharedQuarantine
         executor.run {
             let quarantine = shared.get()
-            let discovery = engine.discover(factories, options: options, quarantine: quarantine)
-            onMain { [weak self] in self?.apply(discovery, quarantine: quarantine, generation: generation) }
+            engine.discover(factories, options: options, quarantine: quarantine) { discovery in
+                onMain { [weak self] in self?.apply(discovery, quarantine: quarantine, generation: generation) }
+            }
         }
     }
 
@@ -361,6 +379,7 @@ import QalmCore
             pendingQuarantineNotice = quarantine.newlyQuarantined
         }
         probeDescriptors = discovery.descriptors
+        hungProbes = Set(discovery.hung)   // new instances: only this discovery's hangs count
         eventProbes = discovery.eventProbes
         onDemandByID = discovery.onDemand
         indexCatalog()
@@ -377,6 +396,8 @@ import QalmCore
             demotions[probe] = nil
         }
         probeDescriptors.merge(discovery.descriptors) { $1 }
+        hungProbes.subtract(probes)
+        hungProbes.formUnion(discovery.hung)
         eventProbes.subtract(probes)
         eventProbes.formUnion(discovery.eventProbes)
         onDemandByID.merge(discovery.onDemand) { $1 }
@@ -531,10 +552,8 @@ import QalmCore
     private func makeTimer(_ tier: SampleDemand, interval: TimeInterval, probes: [String]) -> any SensorTimer {
         let engine = self.engine
         let generation = self.generation
-        let executor = self.executor
-        let slowLane = self.slowLane
         return timerScheduler.repeating(interval: interval, leeway: TierPolicy.leeway(tier, interval: interval)) { [weak self] in
-            Self.sampleLanes(probes, engine: engine, executor: executor, slowLane: slowLane, each: { tick in
+            Self.sampleLanes(probes, engine: engine, each: { tick in
                 onMain { self?.deliver(tick, generation: generation) }
             })
         }
@@ -549,10 +568,8 @@ import QalmCore
         let probes = orderedProbes(for: missing)
         let engine = self.engine
         let generation = self.generation
-        let executor = self.executor
-        let slowLane = self.slowLane
         executor.run {
-            Self.sampleLanes(probes, engine: engine, executor: executor, slowLane: slowLane, each: { tick in
+            Self.sampleLanes(probes, engine: engine, each: { tick in
                 onMain { [weak self] in self?.deliver(tick, generation: generation) }
             })
         }
@@ -560,43 +577,53 @@ import QalmCore
 
     // MARK: Lanes
 
-    /// Samples `probes` on the hub's queue and their slow ones on the slow lane; resumes with
-    /// every reading merged once the slow reads are back. The hub's queue is free meanwhile.
+    /// Samples `probes` on their lanes; resumes with every reading merged once all reads are
+    /// back (or given up on). The hub's queue is free meanwhile.
     private func sampleBoth(_ probes: [String], fresh: Bool = false) async -> SensorEngine.Tick {
         let engine = self.engine
-        let executor = self.executor
-        let slowLane = self.slowLane
         return await withCheckedContinuation { continuation in
-            executor.run {
-                Self.sampleLanes(probes, fresh: fresh, engine: engine, executor: executor, slowLane: slowLane,
+            engine.lanes.hub.run {
+                Self.sampleLanes(probes, fresh: fresh, engine: engine,
                                  each: { _ in }, done: { continuation.resume(returning: $0) })
             }
         }
     }
 
-    /// Runs on the hub's queue. Reads the fast probes at once and hands the slow ones to
-    /// `slowLane`; each result comes back to the hub's queue for the engine's checks. `each`
-    /// gets the fast tick and then one tick per slow read; `done` gets them all merged.
+    /// Runs on the hub's queue. Hands each due probe's read to its lane (fast reads to the probe
+    /// lane, command-line tools to the slow lane); each result comes back to the hub's queue for
+    /// the engine's checks. `each` gets the fast reads as one tick once they are all back, then
+    /// one tick per slow read; `done` gets everything merged. A read the watchdog gives up on
+    /// counts as back, with its values marked stale.
     nonisolated static func sampleLanes(_ probes: [String], fresh: Bool = false, engine: SensorEngine,
-                                        executor: any SensorExecutor, slowLane: any SensorExecutor,
                                         each: @escaping @Sendable (SensorEngine.Tick) -> Void,
                                         done: (@Sendable (SensorEngine.Tick) -> Void)? = nil) {
-        let (fast, slow) = engine.sampleFast(probes, fresh: fresh)
-        each(fast)
-        guard !slow.isEmpty else {
-            done?(fast)
+        let reads = engine.beginReads(probes, fresh: fresh)
+        guard !reads.isEmpty else {
+            done?(SensorEngine.Tick())
             return
         }
-        let batch = SlowBatch(remaining: slow.count, merged: fast)
-        for read in slow {
-            slowLane.run {
-                let (raw, elapsed) = read.read()
-                executor.run {
-                    let tick = engine.finishSlow(read, raw: raw, elapsed: elapsed)
+        let lanes = engine.lanes
+        let fast = reads.filter { !$0.isSlow }
+        let all = SlowBatch(remaining: reads.count, merged: SensorEngine.Tick())
+        let fastBatch = SlowBatch(remaining: fast.count, merged: SensorEngine.Tick())
+        for read in reads {
+            // On the hub's queue, once per read: its result, or the watchdog giving up on it.
+            let settle: @Sendable (SensorEngine.Tick?) -> Void = { tick in
+                guard let tick else { return }   // already settled the other way
+                if read.isSlow {
                     each(tick)
-                    if let merged = batch.add(tick) { done?(merged) }
+                } else if let merged = fastBatch.add(tick) {
+                    each(merged)
                 }
+                if let merged = all.add(tick) { done?(merged) }
             }
+            let lane = read.isSlow ? lanes.slow : lanes.probes
+            lane.run(limit: read.limit, {
+                let (raw, elapsed) = read.read()
+                lanes.hub.run { settle(engine.finish(read, raw: raw, elapsed: elapsed)) }
+            }, hung: {
+                lanes.hub.run { settle(engine.abandon(read)) }
+            })
         }
     }
 
@@ -637,7 +664,7 @@ import QalmCore
     }
 }
 
-/// The slow reads of one `sampleLanes` call still out. Touched only on the hub's queue.
+/// The reads of one `sampleLanes` call still out. Touched only on the hub's queue.
 private final class SlowBatch: @unchecked Sendable {
     private var remaining: Int
     private var merged: SensorEngine.Tick

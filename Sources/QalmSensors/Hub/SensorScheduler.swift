@@ -1,8 +1,19 @@
 import Foundation
+import Synchronization
 
-/// Where probe work runs: the serial queue "dev.qalm.sensors" in the app, inline in tests.
+/// Where hub and probe work runs: serial queues in the app, inline in tests.
 protocol SensorExecutor: Sendable {
     func run(_ work: @escaping @Sendable () -> Void)
+    /// Runs one call into a probe. When `work` has not returned within `limit` seconds, `hung`
+    /// runs instead (once) and the executor moves on without it: later work never waits behind a
+    /// call that never returns. Executors without a watchdog (inline, plain queues) just run it.
+    func run(limit: TimeInterval, _ work: @escaping @Sendable () -> Void, hung: @escaping @Sendable () -> Void)
+}
+
+extension SensorExecutor {
+    func run(limit: TimeInterval, _ work: @escaping @Sendable () -> Void, hung: @escaping @Sendable () -> Void) {
+        run(work)
+    }
 }
 
 struct SerialQueueExecutor: SensorExecutor {
@@ -13,6 +24,110 @@ struct SerialQueueExecutor: SensorExecutor {
 /// Runs work immediately on the calling thread (tests: everything stays on the main thread).
 struct InlineExecutor: SensorExecutor {
     func run(_ work: @escaping @Sendable () -> Void) { work() }
+}
+
+/// A serial lane for calls into probes, with a hang watchdog. Work runs in order on a private
+/// serial queue. While a call with a limit runs, one one-shot timer is armed for its deadline
+/// (none while the lane is idle or runs work without a limit). If the call is still running at
+/// the deadline, the lane gives up on it: its `hung` handler runs, the stuck thread is left
+/// behind, and everything still waiting moves to a fresh serial queue in the same order. A
+/// probe stuck in the kernel (IOKit, SMC, HID, a pipe) can then cost one parked thread, never
+/// the probes behind it.
+final class WatchdogLane: SensorExecutor, @unchecked Sendable {
+    private struct Job: Sendable {
+        let id: UInt64
+        let limit: TimeInterval?
+        let work: @Sendable () -> Void
+        let hung: (@Sendable () -> Void)?
+    }
+
+    private struct State {
+        var queue: DispatchQueue
+        /// Bumped when the lane gives up on a call: work queued on the old queue is skipped there.
+        var generation = 0
+        var pending: [Job] = []
+        var running: (job: Job, deadline: DispatchTime?)?
+        var nextID: UInt64 = 0
+        var abandoned = 0
+    }
+
+    private let label: String
+    private let qos: DispatchQoS
+    private let state: Mutex<State>
+    private let watchdog: any DispatchSourceTimer
+
+    init(label: String, qos: DispatchQoS = .utility) {
+        self.label = label
+        self.qos = qos
+        state = Mutex(State(queue: DispatchQueue(label: label, qos: qos)))
+        watchdog = DispatchSource.makeTimerSource(queue: DispatchQueue(label: label + ".watchdog", qos: qos))
+        watchdog.schedule(deadline: .distantFuture)
+        watchdog.setEventHandler { [weak self] in self?.check() }
+        watchdog.resume()
+    }
+
+    deinit { watchdog.cancel() }
+
+    /// How many calls the lane gave up on (tests, Diagnostics).
+    var abandonedCalls: Int { state.withLock { $0.abandoned } }
+
+    func run(_ work: @escaping @Sendable () -> Void) {
+        enqueue(limit: nil, work, hung: nil)
+    }
+
+    func run(limit: TimeInterval, _ work: @escaping @Sendable () -> Void, hung: @escaping @Sendable () -> Void) {
+        enqueue(limit: limit, work, hung: hung)
+    }
+
+    private func enqueue(limit: TimeInterval?, _ work: @escaping @Sendable () -> Void, hung: (@Sendable () -> Void)?) {
+        let (queue, generation) = state.withLock { s -> (DispatchQueue, Int) in
+            s.nextID += 1
+            s.pending.append(Job(id: s.nextID, limit: limit, work: work, hung: hung))
+            return (s.queue, s.generation)
+        }
+        queue.async { [self] in next(generation) }
+    }
+
+    /// Runs on the lane's queue: one `next` is dispatched per queued job.
+    private func next(_ generation: Int) {
+        let job = state.withLock { s -> Job? in
+            guard s.generation == generation, !s.pending.isEmpty else { return nil }
+            let job = s.pending.removeFirst()
+            let deadline = job.limit.map { DispatchTime.now() + $0 }
+            s.running = (job, deadline)
+            if let deadline { watchdog.schedule(deadline: deadline) }
+            return job
+        }
+        guard let job else { return }
+        job.work()
+        state.withLock { s in
+            guard s.generation == generation, s.running?.job.id == job.id else { return }   // given up on
+            s.running = nil
+            if job.limit != nil { watchdog.schedule(deadline: .distantFuture) }
+        }
+    }
+
+    /// The watchdog fired: give up on the running call if it is past its deadline.
+    private func check() {
+        let outcome = state.withLock { s -> (hung: (@Sendable () -> Void)?, queue: DispatchQueue, generation: Int, moved: Int)? in
+            guard let running = s.running, let deadline = running.deadline else { return nil }
+            guard DispatchTime.now() >= deadline else {
+                watchdog.schedule(deadline: deadline)
+                return nil
+            }
+            s.running = nil
+            s.generation += 1
+            s.abandoned += 1
+            s.queue = DispatchQueue(label: label, qos: qos)
+            watchdog.schedule(deadline: .distantFuture)
+            return (running.job.hung, s.queue, s.generation, s.pending.count)
+        }
+        guard let outcome else { return }
+        for _ in 0..<outcome.moved {
+            outcome.queue.async { [self] in next(outcome.generation) }
+        }
+        outcome.hung?()
+    }
 }
 
 /// A repeating timer; `cancel()` stops it for good.

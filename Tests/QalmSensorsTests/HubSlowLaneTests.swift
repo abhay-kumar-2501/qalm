@@ -38,7 +38,7 @@ final class HeldExecutor: SensorExecutor, @unchecked Sendable {
         let (fast, slow) = probes()
         #expect(!SensorEngine.isSlowLane(fast))
         #expect(SensorEngine.isSlowLane(slow))
-        slow.events = true   // a probe with listeners stays on the hub's queue
+        slow.events = true   // a probe with listeners stays on the probe lane
         #expect(!SensorEngine.isSlowLane(slow))
         slow.events = false
         slow.budgetValue = SensorEngine.slowLaneBudget
@@ -114,13 +114,13 @@ final class HeldExecutor: SensorExecutor, @unchecked Sendable {
         _ = direct.discover([ProbeFactory(SlowCLIProbe.self) { _ in slow }], options: SensorOptions(), quarantine: nil)
         var demoted: [String: Int] = [:]
         for _ in 0..<SensorEngine.overrunLimit {
-            let (tick, reads) = direct.sampleFast([SlowCLIProbe.id], fresh: true)
-            #expect(tick.readings.isEmpty)
+            let reads = direct.beginReads([SlowCLIProbe.id], fresh: true)
             #expect(reads.count == 1)
+            #expect(reads.first?.isSlow == true)
             let (raw, elapsed) = reads[0].read()
-            let done = direct.finishSlow(reads[0], raw: raw, elapsed: elapsed)
-            #expect(done.readings.map(\.id) == [slowID])
-            demoted.merge(done.demoted) { $1 }
+            let done = direct.finish(reads[0], raw: raw, elapsed: elapsed)
+            #expect(done?.readings.map(\.id) == [slowID])
+            demoted.merge(done?.demoted ?? [:]) { $1 }
         }
         #expect(demoted[SlowCLIProbe.id] == 1)
     }
@@ -130,10 +130,10 @@ final class HeldExecutor: SensorExecutor, @unchecked Sendable {
         let (_, slow) = probes()
         let engine = SensorEngine(clock: f.clock.closure)
         _ = engine.discover([ProbeFactory(SlowCLIProbe.self) { _ in slow }], options: SensorOptions(), quarantine: nil)
-        let reads = engine.sampleFast([SlowCLIProbe.id]).slow
+        let reads = engine.beginReads([SlowCLIProbe.id])
         #expect(reads.count == 1)
         engine.shutDown()
         let (raw, elapsed) = reads[0].read()
-        #expect(engine.finishSlow(reads[0], raw: raw, elapsed: elapsed).readings.isEmpty)
+        #expect(engine.finish(reads[0], raw: raw, elapsed: elapsed)?.readings.isEmpty == true)
     }
 }
