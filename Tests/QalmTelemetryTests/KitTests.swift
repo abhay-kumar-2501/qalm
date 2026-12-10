@@ -414,7 +414,7 @@ private func series(_ values: [Double], step: TimeInterval = 1, start: Date = t0
         #expect(BatteryPackGeometry.dailyRange("14–82%") == 14...82)
         #expect(BatteryPackGeometry.dailyRange("n/a") == nil)
         #expect(BatteryPackGeometry.notChargingReason("none") == nil)
-        #expect(BatteryPackGeometry.notChargingReason("Optimised charging") == "Optimised charging")
+        #expect(BatteryPackGeometry.notChargingReason("Optimized charging") == "Optimized charging")
         #expect(BatteryPackGeometry.ratio(88, 1000) == 0.088)
         #expect(BatteryPackGeometry.ratio(88, nil) == nil)
         #expect(BatteryPackView.grouped(4566) == "4,566")

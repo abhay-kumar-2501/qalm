@@ -103,7 +103,7 @@ struct NetworkTestCard: View {
         case .failed(let message):
             Label(message, systemImage: MetricState.warning.symbolName).font(.body).foregroundStyle(.red).lineLimit(2)
         case .cancelled:
-            Text("Cancelled").font(.body).foregroundStyle(.secondary)
+            Text("Canceled").font(.body).foregroundStyle(.secondary)
         default:
             EmptyView()
         }

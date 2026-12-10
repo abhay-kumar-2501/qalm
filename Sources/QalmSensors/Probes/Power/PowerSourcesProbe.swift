@@ -9,6 +9,8 @@ import QalmCore
 final class PowerSourcesProbe: SensorProbe, @unchecked Sendable {
     static let id = "power.sources"
     static let isUndocumented = false
+    /// `battery.chargeLimit` while Optimized Battery Charging is holding the charge (ChargeAdvisor reads it).
+    static let chargeHoldText = "Holding (Optimized Charging)"
     static let title = "Battery charge and adapter (IOPowerSources)"
     static let metricIDs: [MetricID] = [
         "battery.percent", "battery.isCharging", "battery.timeRemaining", "power.source",
@@ -81,7 +83,7 @@ final class PowerSourcesProbe: SensorProbe, @unchecked Sendable {
                 out.append(.text("battery.timeRemaining", timeRemainingEstimating, at: now))
             }
             if let engaged = b["Optimized Battery Charging Engaged"] as? Bool {
-                out.append(.text("battery.chargeLimit", engaged ? "Optimised charging engaged" : "Not engaged", at: now))
+                out.append(.text("battery.chargeLimit", engaged ? Self.chargeHoldText : "Not engaged", at: now))
             }
         }
         let source: String = switch providing {

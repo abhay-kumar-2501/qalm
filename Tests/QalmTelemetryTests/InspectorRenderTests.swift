@@ -106,11 +106,10 @@ import Testing
 }
 
 /// Every inspector variant and the table draw something in light and dark (a crash or an empty
-/// view fails). Needs a window server, so skipped on CI.
+/// view fails). Needs a window server, so skipped on a Mac with no display.
 @MainActor @Suite struct InspectorRenderTests {
-    nonisolated static var onCI: Bool { ProcessInfo.processInfo.environment["CI"] != nil }
 
-    @Test(.disabled(if: InspectorRenderTests.onCI, "needs a window server"))
+    @Test(.enabled(if: !NSScreen.screens.isEmpty))
     func inspectorDrawsEveryVariant() async throws {
         for kind in InspectorScenario.Kind.allCases {
             let scenario = InspectorScenario(kind)
@@ -124,7 +123,7 @@ import Testing
         }
     }
 
-    @Test(.disabled(if: InspectorRenderTests.onCI, "needs a window server"))
+    @Test(.enabled(if: !NSScreen.screens.isEmpty))
     func inspectorDrawsInIncreasedContrastAndWithoutData() async throws {
         let scenario = InspectorScenario(.rich)
         let rep = try OffscreenRender.draw(InspectorView(model: scenario.model).environment(\._colorSchemeContrast, .increased),
@@ -140,7 +139,7 @@ import Testing
         empty.model.shutDown()
     }
 
-    @Test(.disabled(if: InspectorRenderTests.onCI, "needs a window server"))
+    @Test(.enabled(if: !NSScreen.screens.isEmpty))
     func tableDrawsInLightAndDark() async throws {
         let scenario = InspectorScenario(.rich)
         scenario.model.viewMode = .table

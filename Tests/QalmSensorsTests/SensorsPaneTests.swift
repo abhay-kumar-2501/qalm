@@ -1,4 +1,5 @@
 import Foundation
+import IOKit.ps
 import QalmCore
 import Testing
 @testable import QalmSensors
@@ -47,5 +48,35 @@ import Testing
         #expect(f.settings.get(SettingKey<Bool>.sensorsUndocumented) == false)
         #expect(model.rows.first { $0.id == "test.undocumented" }?.state == .off)
         #expect(hub.catalog.isEmpty)
+    }
+
+    @Test func everyExtraReadingHasAPlainTitleWithoutFrameworkNames() {
+        let undocumented = ProbeRegistry.all.filter(\.isUndocumented)
+        #expect(!undocumented.isEmpty)
+        for f in undocumented {
+            let title = SensorsPaneModel.displayTitle(forProbe: f.id, fallback: f.title)
+            #expect(SensorsPaneModel.displayTitles[f.id] != nil, "\(f.id) has no plain title")
+            #expect(!title.contains("("), "\(title) names a framework")
+            for jargon in ["AppleSMC", "DVFS", "MultitouchSupport", "IORegistry", "IOReport", "CoreBrightness", "IOHID"] {
+                #expect(!title.contains(jargon), "\(title) says \(jargon)")
+            }
+        }
+        let force = SensorsPaneModel.forceRow(quarantined: false, sensorsOn: true, undocumentedOn: true, available: true)
+        #expect(!force.title.contains("MultitouchSupport"))
+    }
+
+    @Test func theMasterSwitchIsNotDuplicatedHere() {
+        // `feature.sensors.enabled` has one switch (in the feature list); the pane only reads it.
+        let f = HubFixture()
+        let model = SensorsPaneModel(settings: f.settings, permissions: nil) { nil }
+        f.settings.set(.featureEnabled(.sensors), false)
+        model.refresh()
+        #expect(!model.sensorsEnabled)
+    }
+
+    @Test func theStoredPowerSourceStaysACAndOnlyTheDisplayIsPlain() {
+        let readings = PowerSourcesProbe.read(battery: nil, adapter: nil, providing: kIOPMACPowerKey, lowPower: false)
+        #expect(readings.first { $0.id == "power.source" }?.value == .text("AC"))
+        #expect(PowerSourcesProbe.chargeHoldText.lowercased().contains("holding"))
     }
 }

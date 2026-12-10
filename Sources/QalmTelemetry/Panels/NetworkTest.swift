@@ -156,6 +156,7 @@ public enum NetworkTestState: Equatable, Sendable {
     public static let executable = "/usr/bin/networkQuality"
     public static let arguments = ["-c"]
     public static let activityID = "telemetry.networkTest"
+    public static let noticeID = "telemetry.networkTest.notice"
     /// The leaf the test produces (spec 0A), recorded in the hub after each run.
     public static let metricID: MetricID = "network.quality"
 
@@ -178,6 +179,8 @@ public enum NetworkTestState: Equatable, Sendable {
     @ObservationIgnored private let hub: @MainActor () -> any SensorHubProviding
     @ObservationIgnored private let confirm: any ConfirmationPresenting
     @ObservationIgnored private let activities: any ActivityPosting
+    @ObservationIgnored private let notices: (any NoticePresenting)?
+    @ObservationIgnored private let isObserved: @MainActor () -> Bool
     @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var cancelRequested = false
@@ -185,11 +188,18 @@ public enum NetworkTestState: Equatable, Sendable {
     public init(runner: any ProcessRunning = SystemProcessRunner(),
                 hub: @escaping @MainActor () -> any SensorHubProviding,
                 confirm: any ConfirmationPresenting, activities: any ActivityPosting,
+                notices: (any NoticePresenting)? = nil, isObserved: (@MainActor () -> Bool)? = nil,
                 now: @escaping @MainActor () -> Date = { Date() }) {
         self.runner = runner
         self.hub = hub
         self.confirm = confirm
         self.activities = activities
+        self.notices = notices
+        // With nobody watching the activity bus (the Island is off) the result would show nowhere,
+        // so it goes out as a notice instead.
+        self.isObserved = isObserved ?? { [weak center = activities as? ActivityCenter] in
+            (center?.observerCount ?? 0) > 0
+        }
         self.now = now
     }
 
@@ -267,13 +277,25 @@ public enum NetworkTestState: Equatable, Sendable {
             // drill-down, export, automations and read_telemetry see the latest run too.
             hub().record([MetricReading(id: Self.metricID, value: .vector(Self.metricValue(stamped)), date: stamped.date)])
             postResult(stamped)
+            if !isObserved() {
+                notices?.show(Notice(
+                    id: Self.noticeID, title: "Network test done",
+                    message: "Download \(TelemetryFormat.value(stamped.downloadMbps, unit: .megabitsPerSecond, fractionDigits: 0)), "
+                        + "upload \(TelemetryFormat.value(stamped.uploadMbps, unit: .megabitsPerSecond, fractionDigits: 0)).",
+                    symbol: "speedometer"))
+            }
         case .success:
             state = .cancelled
         case .failure(let error):
             if cancelRequested || error is CancellationError {
                 state = .cancelled
             } else {
-                state = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                state = .failed(message)
+                if !isObserved() {
+                    notices?.show(Notice(id: Self.noticeID, title: "Network test failed", message: message,
+                                         symbol: "exclamationmark.triangle"))
+                }
             }
         }
     }

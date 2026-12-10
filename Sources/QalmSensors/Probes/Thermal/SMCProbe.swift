@@ -79,7 +79,7 @@ final class SMCProbe: SensorProbe, @unchecked Sendable {
         if !railKeys.isEmpty {
             out.append(.leaf("power.smcRails", "SMC power rails", short: "RAIL", unit: .none,
                              source: src(railKeys.map(\.key).joined(separator: ", ")), maxDemand: .live,
-                             note: "PSTR tracks the battery's SystemLoad and PDTR the adapter input; the other rails are unlabelled. \(inferred)"))
+                             note: "PSTR tracks the battery's SystemLoad and PDTR the adapter input; the other rails are unlabeled. \(inferred)"))
         }
         return out
     }

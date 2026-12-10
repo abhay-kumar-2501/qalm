@@ -10,13 +10,6 @@ struct SensorsSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Read sensors", isOn: $model.sensorsEnabled)
-            } header: {
-                Text("Sensors")
-            } footer: {
-                Text("Off: no sensor is read. Mac Stats, the Trackpad Scale and the Island have nothing to show.")
-            }
-            Section {
                 Toggle("Extra readings (temperature, fans)", isOn: $model.undocumented)
                     .disabled(!model.sensorsEnabled)
                 ForEach(model.rows) { row in rowView(row) }
