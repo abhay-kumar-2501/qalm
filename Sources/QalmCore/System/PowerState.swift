@@ -225,8 +225,9 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
     func screenSaverChanged(active: Bool) {
         if active { hint { screenSaverActive = true } } else {
             // The saver's engine may still be quitting, so its own stop notification wins over the read.
-            reconcile()
-            update { screenSaverActive = false }
+            lastSync = now()
+            let truth = reader.read()
+            update { applyTruth(truth); screenSaverActive = false }
         }
     }
 
