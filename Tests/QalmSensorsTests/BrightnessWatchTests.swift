@@ -72,10 +72,14 @@ import Testing
     }
 }
 
-/// On a Mac with a screen and a built-in panel: the watch starts and stops cleanly, and its sample
-/// carries `[nits, slider %]`. Read-only. Runs in CI too (the runner has a screen); skipped,
-/// visibly, where there is no screen or no built-in panel (a desktop Mac, the lid closed).
-@Suite(.enabled(if: DisplayList.builtIn() != nil, "needs an active built-in panel"))
+/// On a Mac with a built-in panel: the watch starts and stops cleanly, and its sample carries
+/// `[nits, slider %]`. Read-only, but it registers with the real DisplayServices and the real
+/// workspace and distributed notification centers, so it is skipped on CI: the shared test
+/// process there must not hold real system registrations (since this ran on CI the whole test
+/// step stopped making progress and hit its time limit). Skipped, visibly, where there is no
+/// built-in panel (a desktop Mac, the lid closed).
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["CI"] == nil, "touches the real display services; local only"),
+       .enabled(if: DisplayList.builtIn() != nil, "needs an active built-in panel"))
 struct BrightnessWatchLiveTests {
     @Test func watchInstallsAndRemovesAndSamplesTheCurrentState() throws {
         let probe = DisplayBrightnessWatchProbe()
