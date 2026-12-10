@@ -14,9 +14,7 @@ struct IslandMusicCover: View {
 
     /// Something to draw: the cover, or the app's icon.
     static func canDraw(bundleID: String, art: IslandAlbumArt?) -> Bool {
-        if art != nil { return true }
-        if case .missing = IslandAppIcon.state(for: bundleID) { return false }
-        return true   // found, or on its way (a placeholder of the cover's size)
+        art != nil || IslandAppIcon.image(for: bundleID) != nil   // while the icon loads, the face draws its placeholder
     }
 
     var body: some View {

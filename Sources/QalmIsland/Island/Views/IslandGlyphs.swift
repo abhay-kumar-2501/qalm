@@ -74,7 +74,7 @@ struct IslandSymbolView: View {
             // The app's icon until a cover is known: for web audio, the browser the system names.
             IslandMusicCover(bundleID: app, art: detail?.art, side: Self.coverSide(size))
         } else if let bundleID = face.appBundleID, IslandAppIcon.state(for: bundleID).isLoading {
-            IslandIconPlaceholder(side: Self.side(size))
+            IslandIconPlaceholder(side: face.showsCover ? Self.coverSide(size) : Self.side(size))
         } else if let bundleID = face.appBundleID, let icon = IslandAppIcon.image(for: bundleID) {
             appIcon(icon)
         } else if let id = face.privacyActivityID, let icon = IslandAppPresence.icon(forActivityID: id) {
