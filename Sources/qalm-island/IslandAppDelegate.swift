@@ -16,21 +16,13 @@ import QalmTime
     private var statusItem: NSStatusItem?
     private var settingsWindow: IslandSettingsWindowController?
 
-    /// The full app's bundle id. The settings-folder override is never honoured under it.
-    static let productionBundleID = "dev.qalm.qalm"
-
-    /// `QALM_SETTINGS_DIR` moves the settings folder for review and measurement builds only (a
-    /// different bundle id), so the owner's own settings are never touched by them.
-    static func settingsDirectory(bundleID: String?, environment: [String: String]) -> URL {
-        if bundleID != productionBundleID, let path = environment["QALM_SETTINGS_DIR"], !path.isEmpty {
-            return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
-        }
-        return AppContext.liveSettingsDirectory
-    }
+    /// Keeps the Island's calendar kind on while Events is on (Events is the only calendar switch here).
+    private var calendarLink: ObservationToken?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let directory = Self.settingsDirectory(bundleID: Bundle.main.bundleIdentifier,
-                                               environment: ProcessInfo.processInfo.environment)
+        // The real folder only for dev.qalm.qalm; a review build or a bare executable gets its own.
+        let directory = SettingsLocation.directory(bundleID: Bundle.main.bundleIdentifier,
+                                                   environment: ProcessInfo.processInfo.environment)
         let context = Self.makeContext(settingsDirectory: directory)
         self.context = context
         let settingsExisted = (context.settings as? SettingsStore)?.fileExistedAtLaunch
@@ -45,6 +37,9 @@ import QalmTime
         context.sensors = hub
         context.force = NoTrackpadForce()
         context.navigator = IslandOnlyNavigator { [weak self] in self?.openSettings() }
+
+        // Events (Time's calendar switch) is the one calendar control: on also shows it on the Island.
+        calendarLink = IslandFeature.follow(TimeFeature.calendarActivityKey, enabling: .calendar, in: context.settings)
 
         // Both always run, whatever `feature.<id>.enabled` says; `island.visible` is the user's on/off.
         let island = IslandFeature(context: context, configuration: .islandOnly)
@@ -70,6 +65,7 @@ import QalmTime
 
     func applicationWillTerminate(_ notification: Notification) {
         settingsWindow?.close()
+        calendarLink?.cancel()
         runner?.stopAll()
         sensorHub?.shutDown()
         (context?.settings as? SettingsStore)?.flush()

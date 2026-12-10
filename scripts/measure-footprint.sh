@@ -23,7 +23,7 @@ while [ $# -gt 0 ]; do
     --full) FULL="$2"; shift ;;
     --island) ISLAND="$2"; shift ;;
     --out) OUTFILE="$2"; shift ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
   shift

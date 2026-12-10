@@ -6,7 +6,8 @@ import Testing
 @testable import QalmIsland
 
 /// `IslandFeature.Configuration`: the full app is unchanged, the Island-only app has no menu bar
-/// readout, no pill under the system pop-up, and only music and calendar under Activities.
+/// readout, no pill under the system pop-up, and only music and timers under Activities (the
+/// calendar's one switch is the host's Events switch, linked by `IslandFeature.follow`).
 @MainActor @Suite struct IslandOnlyConfigurationTests {
     let h = IslandHarness()
 
@@ -77,9 +78,10 @@ import Testing
         only.stop()
     }
 
-    @Test func theSettingsKindsAreOnlyMusicAndCalendar() {
+    @Test func theSettingsKindsAreOnlyMusicAndTimers() {
         let only = IslandSettingsModel(context: h.context, activityKinds: IslandFeature.Configuration.islandOnly.activityKinds)
-        #expect(only.activityKinds == [.nowPlaying, .calendar])
+        #expect(only.activityKinds == [.nowPlaying, .timer])
+        #expect(!only.activityKinds.contains(.calendar))   // Events is the one calendar switch
         // The readouts keep their own section, as today.
         #expect(IslandSettingsModel.readoutKinds == [.audio, .brightness])
         let full = IslandSettingsModel(context: h.context)
@@ -147,6 +149,52 @@ import Testing
         union.formUnion(glance)
         #expect(union == Set(IslandSensorNeeds.metrics),
                 "list only: \(Set(IslandSensorNeeds.metrics).subtracting(union)), subscribed only: \(union.subtracting(IslandSensorNeeds.metrics))")
+    }
+
+    /// Calendar has one switch in the Island-only app: Events (`time.calendarActivity`, QalmTime's
+    /// `calendarActivityKey`). Turning it on also turns the Island's calendar kind on, even one the
+    /// full app had stored off; turning it off leaves the kind alone.
+    @Test func theEventsSwitchIsTheOneCalendarControl() {
+        let events = SettingKey<Bool>("time.calendarActivity", default: false)   // QalmTime's key, by name
+        h.settings.set(.islandKindEnabled(.calendar), false)                     // off from the full app
+        let model = IslandSettingsModel(context: h.context, activityKinds: IslandFeature.Configuration.islandOnly.activityKinds)
+        #expect(!model.activityKinds.contains(.calendar))
+        let link = IslandFeature.follow(events, enabling: .calendar, in: h.settings)
+        #expect(h.settings.get(.islandKindEnabled(.calendar)) == false)   // Events still off: nothing changes
+
+        let only = feature(.islandOnly, built: Built())
+        only.start()
+        let meeting = islandActivity("calendar.next", .calendar, .ongoing)
+        h.activities.post(meeting)
+        #expect(only.controller?.content.presentation.primary?.id != "calendar.next")   // kind off: not shown
+
+        h.settings.set(events, true)                                   // the user turns Events on
+        #expect(h.settings.get(.islandKindEnabled(.calendar)) == true)
+        h.activities.post(meeting)
+        #expect(only.controller?.content.presentation.primary?.id == "calendar.next")
+
+        h.settings.set(events, false)                                  // off again: the kind is left on
+        #expect(h.settings.get(.islandKindEnabled(.calendar)) == true)
+        only.stop()
+        link.cancel()
+
+        // Already on at launch: the link turns the kind on at once.
+        h.settings.set(.islandKindEnabled(.calendar), false)
+        h.settings.set(events, true)
+        let again = IslandFeature.follow(events, enabling: .calendar, in: h.settings)
+        #expect(h.settings.get(.islandKindEnabled(.calendar)) == true)
+        again.cancel()
+    }
+
+    /// A running timer or Pomodoro must stay visible and stoppable: the timers switch is listed even
+    /// when the full app stored it off, and the user can turn it back on.
+    @Test func theTimersSwitchIsListedEvenWhenStoredOff() {
+        h.settings.set(.islandKindEnabled(.timer), false)
+        let model = IslandSettingsModel(context: h.context, activityKinds: IslandFeature.Configuration.islandOnly.activityKinds)
+        #expect(model.activityKinds.contains(.timer))
+        #expect(model.isEnabled(.timer) == false)
+        model.setEnabled(.timer, true)
+        #expect(h.settings.get(.islandKindEnabled(.timer)) == true)
     }
 
     /// A metric pinned from Telemetry in the full app (`island.rightGlyph = .metric`) that is not one of

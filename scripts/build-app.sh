@@ -20,8 +20,10 @@
 #   QALM_BUILD           CFBundleVersion, default the git commit count (or 1)
 #   QALM_BUNDLE_ID       CFBundleIdentifier and signing identifier, default dev.qalm.qalm. Review and
 #                        measurement builds use another id (e.g. dev.qalm.island.review) so they never
-#                        share TCC grants, the login item or (with QALM_SETTINGS_DIR) settings with the
-#                        owner's app. --install refuses any id but the default.
+#                        share TCC grants or the login item with the owner's app. --install refuses any
+#                        id but the default. Under another id the Island-only app never uses the owner's
+#                        settings folder: it uses QALM_SETTINGS_DIR when set (and not blank), else
+#                        ~/Library/Application Support/<bundle id> (QalmCore's SettingsLocation).
 set -eu
 
 INSTALL=0
@@ -30,7 +32,7 @@ for arg in "$@"; do
   case "$arg" in
     --install) INSTALL=1 ;;
     --island-only) ISLAND_ONLY=1 ;;
-    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"; exit 0 ;;   # the header comment, however long
     *) echo "Unknown argument: $arg" >&2; exit 2 ;;
   esac
 done

@@ -52,6 +52,10 @@ import SwiftUI
                                  sound: controller.deps.sound))
     }
 
+    /// `time.calendarActivity`, the calendar switch (Settings > Time, or Events in the Island-only app),
+    /// for a host that links it to the Island (`IslandFeature.follow(_:enabling:in:)`).
+    public static var calendarActivityKey: SettingKey<Bool> { .timeCalendarActivity }
+
     /// Only the calendar switch (a `Section` for a grouped `Form`), for hosts that show no other Time settings.
     public static func calendarSettingsSection(context: AppContext) -> AnyView {
         AnyView(CalendarActivitySection(settings: context.settings, permissions: context.permissions))

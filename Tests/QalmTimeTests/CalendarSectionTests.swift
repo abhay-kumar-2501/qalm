@@ -22,6 +22,14 @@ import Testing
         #expect(h.settings.observerCount("time.calendarActivity") == 0)
     }
 
+    /// The public key a host links to the Island is the one switch the section and the controller use,
+    /// and the Island-only app's IslandFeature test refers to it by this name.
+    @Test func theCalendarKeyIsTheSwitchTheSectionWrites() {
+        #expect(TimeFeature.calendarActivityKey.name == "time.calendarActivity")
+        #expect(TimeFeature.calendarActivityKey.defaultValue == false)
+        #expect(TimeFeature.calendarActivityKey.name == SettingKey<Bool>.timeCalendarActivity.name)
+    }
+
     @Test func theTimePaneStillRendersWithItsCalendarSection() throws {
         let h = TimeHarness(start: false)
         #expect(fits(try #require(h.feature.makeSettingsView())))
