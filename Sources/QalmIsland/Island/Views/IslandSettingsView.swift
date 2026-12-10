@@ -34,11 +34,15 @@ import SwiftUI
 
     /// Which Activities switches to list; nil lists every switchable kind (the full app).
     @ObservationIgnored private let allowedKinds: [ActivityKind]?
+    /// Which metrics a pin may show; nil allows any (the full app).
+    @ObservationIgnored private let pinnableMetrics: Set<MetricID>?
 
     init(context: AppContext, notifier: (any IslandNotifying)? = nil, activityKinds: [ActivityKind]? = nil,
+         pinnableMetrics: Set<MetricID>? = nil,
          isTrusted: @escaping @MainActor () -> Bool = { AXIsProcessTrusted() }) {
         self.context = context
         allowedKinds = activityKinds
+        self.pinnableMetrics = pinnableMetrics
         self.notifier = notifier
         self.isTrusted = isTrusted
         accessibilityTrusted = isTrusted()
@@ -109,8 +113,9 @@ import SwiftUI
         return allowedKinds.filter(others.contains)
     }
 
-    /// The metric pinned to the Island from the Telemetry inspector, if any.
-    var pinnedMetric: MetricID? { rightGlyph.metric }
+    /// The metric pinned to the Island from the Telemetry inspector, if any, and only if this app
+    /// may show it (`IslandPinning`): the Island-only app lists only the Island's own metrics.
+    var pinnedMetric: MetricID? { IslandPinning.effective(rightGlyph, allowed: pinnableMetrics).metric }
 
     func title(_ glyph: IslandIdleGlyph) -> String {
         glyph.title(metricTitle: glyph.metric.flatMap { context.sensors.descriptor($0)?.title })
@@ -152,15 +157,20 @@ struct IslandMenuBarSettingsView: View {
     /// The menu bar readout section; nil hides it and the "readout in the Island" switch too.
     let readoutSection: AnyView?
     let showsLevelsPill: Bool
+    /// The metrics a pin may show; nil allows any.
+    let pinnableMetrics: Set<MetricID>?
     @State private var model: IslandSettingsModel
 
     init(context: AppContext, readoutSection: AnyView?, showsLevelsPill: Bool = true,
-         activityKinds: [ActivityKind]? = nil, notifier: (any IslandNotifying)? = nil) {
+         activityKinds: [ActivityKind]? = nil, pinnableMetrics: Set<MetricID>? = nil,
+         notifier: (any IslandNotifying)? = nil) {
         self.context = context
         self.readoutSection = readoutSection
         self.showsLevelsPill = showsLevelsPill
+        self.pinnableMetrics = pinnableMetrics
         _model = State(initialValue: IslandSettingsModel(context: context, notifier: notifier,
-                                                         activityKinds: activityKinds))
+                                                         activityKinds: activityKinds,
+                                                         pinnableMetrics: pinnableMetrics))
     }
 
     /// Which optional sections the pane shows (a seam for tests, and the one place the rules live).

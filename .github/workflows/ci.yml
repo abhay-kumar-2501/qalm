@@ -116,6 +116,30 @@ jobs:
       - name: Build app bundle
         run: scripts/build-app.sh
 
+      - name: Build Island-only app bundle
+        # Build only: nothing here launches, opens or installs either app. A non-production bundle id,
+        # so this bundle can never share the owner's privacy grants, login item or settings.
+        env:
+          QALM_BUNDLE_ID: dev.qalm.island.ci
+        run: scripts/build-app.sh --island-only
+
+      - name: Measure footprint (static)
+        # Sizes and linked frameworks of both bundles, plus the check that the Island-only executable
+        # links no other feature module. Reads files only; runtime memory and CPU are an on-device check.
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/measure-footprint.sh --out build/footprint.md
+          { echo "### Footprint"; echo; cat build/footprint.md; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload footprint
+        uses: actions/upload-artifact@v4
+        with:
+          name: footprint-${{ github.sha }}
+          path: build/footprint.md
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Zip app
         run: ditto -c -k --keepParent build/qalm.app build/qalm.app.zip
 

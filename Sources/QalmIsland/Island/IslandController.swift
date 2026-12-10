@@ -43,6 +43,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
         /// Where the app directory's system reads run: off the main thread in the app; tests
         /// whose fake answers at once run them in place.
         var appReads: IslandBackground = .serial("qalm.island.apps")
+        /// The metrics a pin may show (`IslandFeature.Configuration.pinnableMetrics`); nil allows any.
+        var pinnableMetrics: Set<MetricID>?
     }
 
     private struct DisplayEntry {
@@ -1406,7 +1408,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
         glyphTokens.removeAll()
         guard isRunning, !isSuspended else { return }
         let hub = context.sensors
-        guard let metric = context.settings.get(.islandRightGlyph).metric, hub.descriptor(metric) != nil else {
+        let glyph = IslandPinning.effective(context.settings.get(.islandRightGlyph), allowed: deps.pinnableMetrics)
+        guard let metric = glyph.metric, hub.descriptor(metric) != nil else {
             content.pinnedMetric = nil
             return
         }

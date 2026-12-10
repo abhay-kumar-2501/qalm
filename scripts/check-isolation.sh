@@ -14,6 +14,9 @@
 # private calls, I6 child processes are enumerated, I7 no new login or launch items. Each is a
 # `check` line below with its own description comment.
 #
+# Island-only app: Sources/qalm-island may import only QalmCore, QalmIsland, QalmSensors, QalmTime
+# and modules of the macOS SDK (QALM_ISOLATION_SDK overrides the SDK path xcrun reports).
+#
 # SMC heuristic (rule "SMC command other than 5, 8, 9"): there is no SMC code to parse, so the
 # check flags (a) an explicit `data8 = <n>` / `data8: <n>` with n not in {5, 8, 9}, and
 # (b) write-style selector names: kSMCWrite*, kSMCSet*, kSMCUpdate*, kSMCReset*, SMCWrite*,
@@ -149,6 +152,30 @@ run_checks() {
   check "QalmAutopilotTestKit or its SPI imported outside the eval targets" \
     '(^|[[:space:]])import[[:space:]]+QalmAutopilotTestKit|@_spi\(QalmTestKit\)[[:space:]]+import' \
     outside Sources/QalmAutopilotTestKit Sources/qalm-eval
+
+  # Island-only app (docs/ENGINEERING.md, "Two products"): Sources/qalm-island imports only
+  # QalmCore, QalmIsland, QalmSensors and QalmTime, plus Apple's own modules (a framework or Swift
+  # module in the macOS SDK). Anything else, another qalm module or a third-party package, would
+  # link code the Island-only app must not ship. `@testable`, `@preconcurrency` and
+  # `import struct M.T` forms are all read for the module name.
+  if [ -d Sources/qalm-island ]; then
+    SDK="${QALM_ISOLATION_SDK:-$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)}"
+    IMPORT_RE='^[[:space:]]*(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*import[[:space:]]+((typealias|struct|class|enum|protocol|let|var|func)[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)'
+    LC_ALL=C grep -rnE --include='*.swift' -- "$IMPORT_RE" Sources/qalm-island 2>/dev/null |
+    while IFS= read -r hit; do
+      f="${hit%%:*}"; rest="${hit#*:}"; n="${rest%%:*}"; line="${rest#*:}"
+      module="$(printf '%s\n' "$line" | sed -nE "s/${IMPORT_RE}.*/\\5/p")"
+      [ -n "$module" ] || continue
+      case "$module" in
+        QalmCore|QalmIsland|QalmSensors|QalmTime) continue ;;
+        Qalm*|qalm*) ;;   # any other qalm module: never
+        *)
+          if [ -n "$SDK" ] && { [ -d "$SDK/System/Library/Frameworks/$module.framework" ] \
+               || [ -d "$SDK/usr/lib/swift/$module.swiftmodule" ]; }; then continue; fi ;;
+      esac
+      echo "$f:$n: qalm-island imports $module (allowed: QalmCore, QalmIsland, QalmSensors, QalmTime, Apple SDK modules)" >> "$OUT"
+    done
+  fi
 
   rc=0
   if [ -s "$OUT" ]; then
@@ -311,6 +338,18 @@ expect_fail "tools SPI imported by the app" Sources/qalm/Planted.swift '@_spi(Qa
 expect_pass "test kit imported by qalm-eval" Sources/qalm-eval/Planted.swift 'import QalmAutopilotTestKit'
 expect_pass "tools SPI imported by the kit" Sources/QalmAutopilotTestKit/Planted.swift '@_spi(QalmTestKit) import QalmAutopilotTools'
 expect_pass "removeItem allowed in the test kit (temp sandbox)" Sources/QalmAutopilotTestKit/Planted.swift 'try fm.removeItem(at: u)'
+# Island-only app imports
+for tok in 'import QalmCore' 'import QalmIsland' 'import QalmSensors' 'import QalmTime' 'import AppKit' 'import SwiftUI' \
+           'import Observation' 'import os' '@preconcurrency import ServiceManagement' 'import struct Foundation.URL'; do
+  expect_pass "island-only allows $tok" Sources/qalm-island/Planted.swift "$tok"
+done
+for tok in 'import QalmClipboard' 'import QalmTelemetry' 'import QalmAutopilot' '@testable import QalmLauncher' \
+           'import QalmCoreObjC' 'import qalm_eval' 'import class QalmWindows.WindowsFeature' 'import SomePackage' \
+           '@preconcurrency import QalmControl'; do
+  expect_fail "island-only rejects $tok" Sources/qalm-island/Planted.swift "$tok"
+done
+expect_pass "island-only: a commented import is ignored" Sources/qalm-island/Planted.swift '// import QalmClipboard'
+expect_pass "other targets may import any module" Sources/qalm/Planted.swift 'import QalmClipboard'
 # Comments
 expect_pass "comment //" Sources/QalmCore/Planted.swift '// No CGEventTap and no dlopen here'
 expect_pass "comment ///" Sources/QalmCore/Planted.swift '    /// Never calls CGEventPost'
