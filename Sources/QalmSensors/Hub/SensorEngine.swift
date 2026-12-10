@@ -62,14 +62,18 @@ final class SensorEngine: @unchecked Sendable {
         var eventsRunning = false
         /// The read that is out; no second one starts until it comes back or is given up on.
         var inflight: ReadTicket?
-        /// A call into this probe never returned: it is never called again (a rediscovery or a
-        /// rebuild makes a new one).
-        var hung = false
+        /// Where a call into this probe never returned; it is never read again. Only a hang in
+        /// `startEvents`/`stopEvents` also stops `stopEvents` from being sent.
+        var hangSite: HangSite?
+        var hung: Bool { hangSite != nil }
         init(probe: any SensorProbe, isUndocumented: Bool) {
             self.probe = probe
             self.isUndocumented = isUndocumented
         }
     }
+
+    /// Which call into a probe the watchdog gave up on.
+    enum HangSite: Sendable { case read, listeners }
 
     /// One read handed out; resolved once, by its result or by the watchdog. Hub queue only.
     final class ReadTicket: @unchecked Sendable {
@@ -95,6 +99,9 @@ final class SensorEngine: @unchecked Sendable {
     private let hangFloor: TimeInterval
     /// Bumped by `shutDown`: a discovery started before it installs nothing.
     private var epoch = 0
+    /// Factory IDs the watchdog gave up on this session. Kept across rebuilds and rediscoveries:
+    /// such a probe is never made again, so it can't park one more thread each time.
+    private(set) var sessionHung: Set<String> = []
     /// Told (on the hub's queue) about every probe the watchdog gave up on.
     var onHung: (@Sendable (String) -> Void)?
 
@@ -153,11 +160,16 @@ final class SensorEngine: @unchecked Sendable {
                 return step(rest, options: options, quarantine: quarantine, epoch: epoch, result: result, done: done)
             }
         }
+        if sessionHung.contains(factory.id) {   // hung earlier this session: never again
+            result.hung.append(factory.id)
+            return step(rest, options: options, quarantine: quarantine, epoch: epoch, result: result, done: done)
+        }
         // Constructing a probe only stores its settings; every call into it runs on a lane.
         let probe = factory.make(options)
         let checked = factory.isUndocumented && (quarantine?.needsCheck(factory.id) ?? false)
         let selfTest = factory.isUndocumented && !Self.knownMajorVersions.contains(osMajor)
-        let limit = 3 * hangLimit(probe) + (selfTest ? Self.selfTestRetryDelay : 0)
+        // One hang limit, plus the self-test's retry wait only when a self-test runs.
+        let limit = hangLimit(probe) + (selfTest ? Self.selfTestRetryDelay : 0)
         let resolved = ReadTicket()
         let hub = lanes.hub
         let soFar = result
@@ -216,6 +228,7 @@ final class SensorEngine: @unchecked Sendable {
             // Discovery never came back. An undocumented probe's quarantine entry stays
             // `inflight`, so the next launch treats it like a crash.
             result.hung.append(factory.id)
+            sessionHung.insert(factory.id)
             log.info("probe \(public: factory.id) did not finish discovery; skipped", category: "sensors")
             onHung?(factory.id)
         case .hidden:
@@ -323,22 +336,23 @@ final class SensorEngine: @unchecked Sendable {
         read.ticket.resolved = true
         var tick = Tick()
         guard let runner = runners[read.probeID], runner.probe === read.probe else { return tick }
-        markHung(read.probeID, runner)
+        markHung(read.probeID, runner, at: .read)
         tick.stale += runner.lastReadings.map(\.id)
         runner.lastReadings = []
         return tick
     }
 
-    private func markHung(_ id: String, _ runner: Runner) {
+    private func markHung(_ id: String, _ runner: Runner, at site: HangSite) {
+        sessionHung.insert(id)
         guard !runner.hung else { return }
-        runner.hung = true
+        runner.hangSite = site
         log.info("probe \(public: id) did not return within \(public: Int(hangLimit(runner.probe) * 1000)) ms; skipped",
                  category: "sensors")
         onHung?(id)
     }
 
-    /// Probes the watchdog gave up on (tests, Diagnostics).
-    var hungProbes: Set<String> { Set(runners.filter { $0.value.hung }.keys) }
+    /// Probes the watchdog gave up on this session (tests, Diagnostics).
+    var hungProbes: Set<String> { sessionHung }
 
     private func accept(_ raw: [MetricReading], elapsed: TimeInterval, id: String, runner: Runner,
                         into tick: inout Tick) {
@@ -411,11 +425,13 @@ final class SensorEngine: @unchecked Sendable {
         call(probeID, runner) { $0.startEvents(emit) }
     }
 
-    /// Removes the probe's listeners on the probe lane. A probe that hung is not called again.
+    /// Removes the probe's listeners on the probe lane, under the watchdog. A probe that hung
+    /// in a read still gets it (its listeners must not leak); one that hung in `startEvents` or
+    /// `stopEvents` is not called again.
     func stopEvents(_ probeID: String) {
         guard let runner = runners[probeID], runner.eventsRunning else { return }
         runner.eventsRunning = false
-        guard !runner.hung else { return }
+        guard runner.hangSite != .listeners else { return }
         call(probeID, runner) { $0.stopEvents() }
     }
 
@@ -425,8 +441,13 @@ final class SensorEngine: @unchecked Sendable {
         let hub = lanes.hub
         lanes.probes.run(limit: hangLimit(probe), { body(probe) }, hung: { [self] in
             hub.run { [self] in
-                guard let runner = runners[probeID], runner.probe === probe else { return }
-                markHung(probeID, runner)
+                // The runner may be gone (shutDown): the probe is still never made again.
+                guard let runner = runners[probeID], runner.probe === probe else {
+                    sessionHung.insert(probeID)
+                    onHung?(probeID)
+                    return
+                }
+                markHung(probeID, runner, at: .listeners)
             }
         })
     }

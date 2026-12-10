@@ -20,7 +20,7 @@ import QalmCore
 ///
 /// The hub's queue never calls into a probe, so event readings (volume, brightness, the mic)
 /// keep flowing while a probe is slow or stuck. A call that does not return within five times
-/// its budget (at least 2 s) is given up on: the probe is skipped from then on (`hungProbes`)
+/// its budget (at least 2 s) is given up on: the probe is skipped for the rest of the session (`hungProbes`)
 /// and the lane goes on with a fresh thread.
 @MainActor public final class LiveSensorHub: SensorHubProviding {
     /// The force stream, installed in `AppContext.force` together with the hub.
@@ -379,7 +379,7 @@ import QalmCore
             pendingQuarantineNotice = quarantine.newlyQuarantined
         }
         probeDescriptors = discovery.descriptors
-        hungProbes = Set(discovery.hung)   // new instances: only this discovery's hangs count
+        hungProbes.formUnion(discovery.hung)   // a hung probe stays skipped for the whole session
         eventProbes = discovery.eventProbes
         onDemandByID = discovery.onDemand
         indexCatalog()
@@ -396,8 +396,7 @@ import QalmCore
             demotions[probe] = nil
         }
         probeDescriptors.merge(discovery.descriptors) { $1 }
-        hungProbes.subtract(probes)
-        hungProbes.formUnion(discovery.hung)
+        hungProbes.formUnion(discovery.hung)   // never forgotten: the engine won't remake them
         eventProbes.subtract(probes)
         eventProbes.formUnion(discovery.eventProbes)
         onDemandByID.merge(discovery.onDemand) { $1 }

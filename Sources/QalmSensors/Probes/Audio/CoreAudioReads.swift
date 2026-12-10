@@ -101,23 +101,51 @@ enum AudioListenerKey: Hashable, Sendable {
 /// does nothing.
 final class CoreAudioListeners {
     let queue: DispatchQueue
-    private typealias Registration = (object: AudioObjectID, address: AudioObjectPropertyAddress,
-                                      block: AudioObjectPropertyListenerBlock)
+    /// Where removals run; never `queue`.
+    let removalQueue: DispatchQueue
+    typealias Registration = (object: AudioObjectID, address: AudioObjectPropertyAddress,
+                              block: AudioObjectPropertyListenerBlock)
+
+    /// The HAL calls, injectable so tests never register a real listener.
+    struct HAL: Sendable {
+        var add: @Sendable (AudioObjectID, AudioObjectPropertyAddress, DispatchQueue,
+                            @escaping AudioObjectPropertyListenerBlock) -> Bool
+        var remove: @Sendable (AudioObjectID, AudioObjectPropertyAddress, DispatchQueue,
+                               @escaping AudioObjectPropertyListenerBlock) -> Void
+
+        static let live = HAL(
+            add: { object, address, queue, block in
+                var address = address
+                return AudioObjectAddPropertyListenerBlock(object, &address, queue, block) == noErr
+            },
+            remove: { object, address, queue, block in
+                var address = address
+                AudioObjectRemovePropertyListenerBlock(object, &address, queue, block)
+            })
+    }
+
+    private let hal: HAL
     private var registrations: [AudioListenerKey: [Registration]] = [:]
 
     /// One serial queue for every removal in the app.
-    static let removalQueue = DispatchQueue(label: "qalm.sensors.audio.unlisten", qos: .utility)
+    static let sharedRemovalQueue = DispatchQueue(label: "qalm.sensors.audio.unlisten", qos: .utility)
 
-    init(queue: DispatchQueue) { self.queue = queue }
+    init(queue: DispatchQueue, removalQueue: DispatchQueue = CoreAudioListeners.sharedRemovalQueue,
+         hal: HAL = .live) {
+        precondition(queue !== removalQueue, "removal must never run on the delivery queue")
+        self.queue = queue
+        self.removalQueue = removalQueue
+        self.hal = hal
+    }
 
     func add(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
              scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeWildcard,
              key: AudioListenerKey = .system,
              handler: @escaping @Sendable () -> Void) {
-        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope,
+        let address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope,
                                                  mElement: kAudioObjectPropertyElementWildcard)
         let block: AudioObjectPropertyListenerBlock = { _, _ in handler() }
-        if AudioObjectAddPropertyListenerBlock(object, &address, queue, block) == noErr {
+        if hal.add(object, address, queue, block) {
             registrations[key, default: []].append((object, address, block))
         }
     }
@@ -125,22 +153,22 @@ final class CoreAudioListeners {
     /// Removes every listener of one group.
     func remove(_ key: AudioListenerKey) {
         guard let gone = registrations.removeValue(forKey: key) else { return }
-        Self.remove(gone, queue: queue)
+        remove(gone)
     }
 
     func removeAll() {
         let gone = registrations.values.flatMap { $0 }
         registrations.removeAll()
-        Self.remove(gone, queue: queue)
+        remove(gone)
     }
 
-    private static func remove(_ gone: [Registration], queue: DispatchQueue) {
+    private func remove(_ gone: [Registration]) {
         guard !gone.isEmpty else { return }
         let box = RemovalBatch(gone)
+        let (queue, hal) = (queue, hal)
         removalQueue.async {
             for (object, address, block) in box.registrations {
-                var address = address
-                AudioObjectRemovePropertyListenerBlock(object, &address, queue, block)
+                hal.remove(object, address, queue, block)
             }
         }
     }

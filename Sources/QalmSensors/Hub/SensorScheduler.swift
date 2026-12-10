@@ -55,10 +55,14 @@ final class WatchdogLane: SensorExecutor, @unchecked Sendable {
     private let qos: DispatchQoS
     private let state: Mutex<State>
     private let watchdog: any DispatchSourceTimer
+    /// Each call given up on parks one thread for good. Past this many, the lane refuses new
+    /// limited calls (their `hung` runs at once) instead of parking more.
+    let maxAbandoned: Int
 
-    init(label: String, qos: DispatchQoS = .utility) {
+    init(label: String, qos: DispatchQoS = .utility, maxAbandoned: Int = 4) {
         self.label = label
         self.qos = qos
+        self.maxAbandoned = maxAbandoned
         state = Mutex(State(queue: DispatchQueue(label: label, qos: qos)))
         watchdog = DispatchSource.makeTimerSource(queue: DispatchQueue(label: label + ".watchdog", qos: qos))
         watchdog.schedule(deadline: .distantFuture)
@@ -80,10 +84,15 @@ final class WatchdogLane: SensorExecutor, @unchecked Sendable {
     }
 
     private func enqueue(limit: TimeInterval?, _ work: @escaping @Sendable () -> Void, hung: (@Sendable () -> Void)?) {
-        let (queue, generation) = state.withLock { s -> (DispatchQueue, Int) in
+        let accepted = state.withLock { s -> (DispatchQueue, Int)? in
+            if limit != nil, s.abandoned >= maxAbandoned { return nil }   // full: park no more threads
             s.nextID += 1
             s.pending.append(Job(id: s.nextID, limit: limit, work: work, hung: hung))
             return (s.queue, s.generation)
+        }
+        guard let (queue, generation) = accepted else {
+            if let hung { DispatchQueue.global(qos: qos.qosClass).async { hung() } }
+            return
         }
         queue.async { [self] in next(generation) }
     }

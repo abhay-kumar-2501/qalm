@@ -268,6 +268,9 @@ enum CommandRunner {
             _ = kevent(queue, &change, 1, nil, 0, nil)
         }
 
+        /// One kevent wait is at most a day; a longer deadline just loops.
+        static let longestWait: TimeInterval = 86_400
+
         /// Seconds of uptime: a clock change never stretches a deadline.
         static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
@@ -279,12 +282,17 @@ enum CommandRunner {
                 return .exited
             }
             while true {
-                let remaining = max(0, deadline - Self.now)
+                // Clamped: an infinite or huge timeout must not trap in `Int(_:)`; NaN waits not at all.
+                let left = deadline - Self.now
+                let remaining = left.isNaN ? 0 : min(max(0, left), Self.longestWait)
                 var timeout = timespec(tv_sec: Int(remaining), tv_nsec: Int((remaining - remaining.rounded(.down)) * 1e9))
                 var event = kevent()
                 let count = kevent(queue, nil, 0, &event, 1, &timeout)
                 if count < 0, errno == EINTR { continue }
-                guard count > 0 else { return nil }
+                guard count > 0 else {
+                    if Self.now < deadline { continue }   // a clamped wait ran out early
+                    return nil
+                }
                 if event.filter == Int16(EVFILT_PROC) {
                     exitSeen = false   // reported now
                     return .exited
