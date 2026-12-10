@@ -33,8 +33,8 @@ struct IslandSurfaceEvents {
     var clicked: @MainActor () -> Void
     /// The shape grew (or moved) under a pointer that did not move: inside, but no hover intent.
     var settledInside: @MainActor () -> Void = {}
-    /// The pointer moved while inside the shape.
-    var moved: @MainActor () -> Void = {}
+    /// The pointer moved while inside the shape, to this screen point.
+    var moved: @MainActor (CGPoint) -> Void = { _ in }
     /// The chevron at the end of the bezel bar: open the drop-down card.
     var openDetails: @MainActor () -> Void = {}
     /// Esc reached the Island's own panel (never a global key monitor).
@@ -166,7 +166,8 @@ final class IslandRootView: NSView {
     var onExit: (@MainActor () -> Void)?
     /// Inside without the pointer moving (the shape grew under it): not a hover intent.
     var onSettleInside: (@MainActor () -> Void)?
-    var onMove: (@MainActor () -> Void)?
+    /// The pointer moved inside the shape: its screen point (the pointer judges real movement).
+    var onMove: (@MainActor (CGPoint) -> Void)?
     /// Esc, when this panel receives it (`cancelOperation`); there is no global key monitor.
     var onEscape: (@MainActor () -> Void)?
     private var areas: [NSTrackingArea] = []
@@ -245,10 +246,10 @@ final class IslandRootView: NSView {
     }
 
     private func setInside(_ inside: Bool, intent: Bool) {
-        guard inside != pointerInside else {
-            if inside, intent { onMove?() }   // a real entry while already settled inside
-            return
-        }
+        // Already inside (settled or entered): a repeated enter, such as the one AppKit sends after
+        // the tracking areas swap under a resting pointer, is nothing. Real movement arrives
+        // through `mouseMoved` and the pointer's 2 pt anchor.
+        guard inside != pointerInside else { return }
         pointerInside = inside
         if !inside { onExit?() } else if intent { onEnter?() } else { onSettleInside?() }
     }
@@ -257,7 +258,9 @@ final class IslandRootView: NSView {
     override func mouseEntered(with event: NSEvent) { setInside(true, intent: true) }
     override func mouseExited(with event: NSEvent) { settle(at: convert(event.locationInWindow, from: nil), intent: true) }
     override func mouseMoved(with event: NSEvent) {
-        if pointerInside { onMove?() }
+        // Screen coordinates: the panel's frame moves as the shape resizes, the screen does not.
+        guard pointerInside else { return }
+        onMove?(event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation)
     }
 }
 
@@ -294,7 +297,7 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
         root.onEnter = { events.entered() }
         root.onExit = { events.exited() }
         root.onSettleInside = { events.settledInside() }
-        root.onMove = { events.moved() }
+        root.onMove = { events.moved($0) }
         root.onEscape = { events.escape() }
         let host = IslandHostingView(rootView: IslandView(display: display, stage: stage).islandEnvironment(hud))
         host.sizingOptions = []

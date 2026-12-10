@@ -418,6 +418,20 @@ import Testing
         #expect(overlay.panel == nil)
     }
 
+    /// The frozen frame is a full-screen, opaque black window above everything. Under test it is
+    /// ordered in (the overlay's logic runs) but the window server never draws it.
+    @Test func theFrameIsNeverDrawnOnTheRealScreen() async {
+        let overlay = OCROverlay()
+        guard let task = await start(overlay), let panel = overlay.panel else { return }
+        let alphas = Headless.onScreenWindowAlphas()
+        #expect(panel.isVisible)
+        #expect(alphas[panel.windowNumber] == 0)
+        #expect(alphas.values.allSatisfy { $0 == 0 }, "windows drawn on the real screen: \(alphas)")
+        overlay.cancel()
+        let outcome = await result(of: task, from: overlay)
+        #expect(!outcome.timedOut)
+    }
+
     @Test func anotherWindowLosingKeyDoesNotCancel() async {
         let overlay = OCROverlay()
         guard let task = await start(overlay) else { return }
