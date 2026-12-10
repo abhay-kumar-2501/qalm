@@ -42,6 +42,49 @@ import Testing
         #expect(plan(statusSpan: 10).side == IslandPlanner.liveWingMinimum)
     }
 
+    /// A repeated `mouseEntered` while the pointer is already inside (AppKit sends one after the
+    /// tracking areas swap under a resting pointer) starts nothing: no second entry, no move.
+    @Test func aRepeatedEnterWhileInsideStartsNothing() throws {
+        let rect = geometry.rect(for: .bezel(plan()))
+        let root = IslandRootView(frame: CGRect(origin: .zero, size: rect.size))
+        root.shapeSize = rect.size
+        var enters = 0, moves = 0
+        root.onEnter = { enters += 1 }
+        root.onMove = { _ in moves += 1 }
+        let event = try #require(NSEvent.enterExitEvent(with: .mouseEntered, location: CGPoint(x: 5, y: 5), modifierFlags: [],
+                                                        timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
+                                                        trackingNumber: 0, userData: nil))
+        root.mouseEntered(with: event)
+        #expect(enters == 1)
+        root.mouseEntered(with: event)
+        root.mouseEntered(with: event)
+        #expect(enters == 1 && moves == 0)
+    }
+
+    /// Wired to the pointer: a repeated enter while settled neither restarts the dwell nor resets
+    /// the movement anchor, so the next real move (3 pt from the anchor) restarts it exactly once.
+    @Test func aRepeatedEnterKeepsTheDwellAndTheAnchor() {
+        let rect = geometry.rect(for: .bezel(plan()))
+        let root = IslandRootView(frame: CGRect(origin: .zero, size: rect.size))
+        root.shapeSize = rect.size
+        let scheduler = ManualScheduler()
+        let pointer = IslandPointer(scheduler: scheduler, expandOn: .hover)
+        root.onEnter = { pointer.entered() }
+        root.onMove = { pointer.moved(to: $0) }
+        let event = NSEvent.enterExitEvent(with: .mouseEntered, location: CGPoint(x: 5, y: 5), modifierFlags: [],
+                                           timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
+                                           trackingNumber: 0, userData: nil)!
+        root.mouseEntered(with: event)
+        pointer.moved(to: CGPoint(x: 100, y: 100))                  // anchors
+        scheduler.advance(by: IslandConstants.hoverDwell * 0.6)
+        root.mouseEntered(with: event)                              // redundant: ignored
+        pointer.moved(to: CGPoint(x: 103, y: 100))                  // 3 pt from the anchor: a real move
+        scheduler.advance(by: IslandConstants.hoverDwell * 0.6)
+        #expect(!pointer.isOpen)                                    // dwell restarted by the move, not by the enter
+        scheduler.advance(by: IslandConstants.hoverDwell * 0.5)
+        #expect(pointer.isBezel)
+    }
+
     @Test func onlyTheBlackShapeTakesTheMouse() {
         let mode = IslandMode.bezel(plan())
         let rect = geometry.rect(for: mode)
@@ -418,7 +461,8 @@ import Testing
         h.scheduler.advance(by: IslandConstants.hoverDwell)
         surface.events.clicked()
         #expect(!bezel && !everExpanded)
-        surface.events.moved()
+        surface.events.moved(CGPoint(x: 610, y: 950))
+        surface.events.moved(CGPoint(x: 615, y: 950))         // a real move: still no reopen until it leaves
         h.scheduler.advance(by: 1)
         #expect(!bezel)
         surface.events.exited()
