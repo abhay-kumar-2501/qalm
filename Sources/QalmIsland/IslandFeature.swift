@@ -72,6 +72,8 @@ import SwiftUI
             self.readout = readout
         }
 
+        // The Island shows levels in its wings; an old "next to the pop-up" choice no longer hides them.
+        LevelsPlacement.migrateStoredPlacement(in: context.settings)
         levels = deps.makeLevels(context)
         levels?.start()
 

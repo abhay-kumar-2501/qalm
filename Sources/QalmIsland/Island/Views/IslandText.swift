@@ -173,8 +173,11 @@ import Foundation
         }
         let music = face.showsCover
         // A volume readout's device name follows the glyph in the left wing.
+        // A level keeps its press-mark slot ("+", "−", max) after the glyph, shown or not: the left
+        // wing is as wide as the value's, so this costs no width.
         let left = IslandSymbolView.width(battery: face.battery != nil, music: music)
             + (face.wingDevice.map { IslandConstants.symbolGap + deviceWidth($0) } ?? 0)
+            + (isLevel ? IslandConstants.levelMarkSlot + IslandConstants.levelMarkGap : 0)
         let smallLeft = IslandSymbolView.width(battery: face.battery != nil, music: music, size: IslandConstants.tightGlyphSize)
         if face.waveform {
             // A declared width (the bars are drawn at exactly this size), whatever the value says.

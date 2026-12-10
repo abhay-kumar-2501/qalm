@@ -206,21 +206,62 @@ extension View {
     }
 }
 
-/// App icons for the Island (the app playing audio), looked up once per app through the public
-/// NSWorkspace API and kept in a small cache (a handful of apps at most).
+/// App icons for the Island (the app playing audio): one LaunchServices seam (`resolver`), a small
+/// cache by bundle ID (a miss is cached too, so an app that is not installed is looked up once),
+/// and `prefetch`, which resolves off the main thread so the face finds the icon ready. `image(for:)`
+/// stays a plain cache read; only a bundle ID nobody prefetched is resolved on the spot.
 @MainActor enum IslandAppIcon {
     static let capacity = 8
-    /// nil for an app that is not installed: a miss is cached too, so it is looked up once.
+
+    /// What a lookup found (NSImage is read-only here once resolved).
+    struct Resolved: @unchecked Sendable { var image: NSImage? }
+    /// bundle ID to icon; the live one asks LaunchServices through NSWorkspace. Tests replace it.
+    nonisolated(unsafe) static var resolver: @Sendable (String) -> Resolved = { bundleID in
+        let icon = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+            .map { NSWorkspace.shared.icon(forFile: $0.path) }
+        return Resolved(image: icon)
+    }
+    /// Runs a lookup away from the main thread and hands the result back on it. Tests run it inline.
+    static var runner: (@escaping @Sendable () -> Resolved, @escaping @MainActor (Resolved) -> Void) -> Void = { work, done in
+        DispatchQueue.global(qos: .utility).async {
+            let result = work()
+            Task { @MainActor in done(result) }
+        }
+    }
+
     private static var cache: [String: NSImage?] = [:]
     private static var order: [String] = []
+    private static var pending: Set<String> = []
 
     static func image(for bundleID: String) -> NSImage? {
         if let hit = cache[bundleID] { return hit }
-        let icon = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
-            .map { NSWorkspace.shared.icon(forFile: $0.path) }
+        let icon = resolver(bundleID).image
+        store(bundleID, icon)
+        return icon
+    }
+
+    /// Resolves `bundleID` off the main thread, once; nothing when it is cached or already on its way.
+    static func prefetch(_ bundleID: String) {
+        guard !cache.keys.contains(bundleID), pending.insert(bundleID).inserted else { return }
+        let resolve = resolver
+        runner({ resolve(bundleID) }) { result in
+            pending.remove(bundleID)
+            if !cache.keys.contains(bundleID) { store(bundleID, result.image) }
+        }
+    }
+
+    /// Empties the cache (tests).
+    static func reset() {
+        cache.removeAll()
+        order.removeAll()
+        pending.removeAll()
+    }
+
+    static var cachedCount: Int { cache.count }
+
+    private static func store(_ bundleID: String, _ icon: NSImage?) {
         cache[bundleID] = .some(icon)
         order.append(bundleID)
         if order.count > capacity { cache.removeValue(forKey: order.removeFirst()) }
-        return icon
     }
 }

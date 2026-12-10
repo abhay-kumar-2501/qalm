@@ -27,6 +27,26 @@ extension SettingKey where Value == LevelsPlacement {
     static var levelsPlacement: SettingKey<LevelsPlacement> { SettingKey("island.levels.placement", default: .island) }
 }
 
+extension SettingKey where Value == Bool {
+    /// Set once `LevelsPlacement.migrateStoredPlacement` has run.
+    static var levelsPlacementMigrated: SettingKey<Bool> { SettingKey("island.levels.placementMigrated", default: false) }
+}
+
+extension LevelsPlacement {
+    /// One-time: a stored "next to the pop-up" (chosen when it was the only place for exact levels)
+    /// becomes "In the Island", so the old pill never shows unasked and those users get the
+    /// Island's levels. A pill chosen again afterwards is an explicit option and is kept.
+    /// Returns true when it changed the stored value.
+    @MainActor @discardableResult
+    static func migrateStoredPlacement(in settings: any SettingsStoring) -> Bool {
+        guard !settings.get(.levelsPlacementMigrated) else { return false }
+        settings.set(.levelsPlacementMigrated, true)
+        guard settings.get(.levelsPlacement) == .nextToHUD else { return false }
+        settings.set(.levelsPlacement, .island)
+        return true
+    }
+}
+
 /// Draws the pill. Frames are in CoreGraphics coordinates (origin top-left of the main display).
 @MainActor protocol LevelsPresenting: AnyObject {
     /// `entrance` is true only when the pill was not on screen; otherwise it updates in place.

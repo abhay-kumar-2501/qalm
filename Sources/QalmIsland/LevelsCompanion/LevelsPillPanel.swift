@@ -171,7 +171,7 @@ struct LevelsCompanionSettingsSection: View {
         } header: {
             Text("Exact levels")
         } footer: {
-            Text("Nits and dB with the system's own pop-up. qalm never intercepts the keys or changes your volume or brightness.")
+            Text("The Island always shows the level in its wings. This can add nits and dB in a small pill under the system pop-up. qalm never intercepts the keys or changes your volume or brightness.")
         }
     }
 }

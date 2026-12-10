@@ -33,6 +33,9 @@ enum IslandConstants {
     static let barStrip: CGFloat = 6
     /// The volume or brightness bar under its value in the right wing, and the gap above it.
     static let wingLevelBarHeight: CGFloat = 3
+    /// The fixed slot before a level's value for its press mark, and the gap after it.
+    static let levelMarkSlot: CGFloat = 9
+    static let levelMarkGap: CGFloat = 2
     static let wingLevelBarGap: CGFloat = 2
     /// The strip under the notch when the wings have no room.
     static let belowStrip: CGFloat = 22
@@ -168,6 +171,8 @@ enum IslandConstants {
     static let unplugSeconds: Double = 1.6
     static let lowPowerSeconds: Double = 3
     static let criticalSeconds: Double = 8
+    /// "Fully charged": shown once when the battery reaches 100 % on the charger.
+    static let fullSeconds: Double = 3
     /// Volume and brightness readouts stay this long after the last change.
     static let volumeSeconds: Double = 1.5
     static let brightnessSeconds: Double = 1.5

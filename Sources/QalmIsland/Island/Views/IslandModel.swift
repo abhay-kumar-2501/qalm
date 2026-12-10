@@ -104,6 +104,9 @@ struct IslandFace: Sendable, Equatable {
     /// A volume readout's output device when it is not the built-in one (the activity's "Output"
     /// row).
     var levelDevice: String?
+    /// A level's "+" / "−" press mark, or "max" at the top (`IslandLevels`); a fixed slot in the
+    /// right wing, so it coming and going never moves the wings.
+    var levelMark: IslandLevelMark?
     /// The device's short name as the left wing draws it after the glyph ("AirPods Pro"), when it
     /// fits a live wing (`compactForWings`); the right wing keeps the level and its bar.
     var wingDevice: String?
@@ -162,8 +165,11 @@ struct IslandFace: Sendable, Equatable {
             self.level = level
             // The exact value travels in the subtitle ("62%", "412 nits", "Muted").
             value = .text(subtitle ?? Self.percent(level))
-            self.subtitle = activity.rows.first?.value
-            levelDevice = activity.rows.first { $0.label == Self.outputRowLabel }?.value
+            let shownRows = activity.rows.filter { $0.label != IslandLevels.markRowLabel }
+            self.subtitle = shownRows.first?.value
+            levelDevice = shownRows.first { $0.label == Self.outputRowLabel }?.value
+            levelMark = activity.rows.first { $0.label == IslandLevels.markRowLabel }
+                .flatMap { IslandLevelMark(rawValue: $0.value) }
         case .text(let text):
             level = nil
             value = .text(text)

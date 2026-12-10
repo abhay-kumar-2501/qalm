@@ -127,7 +127,7 @@ struct IslandView: View {
 
     private var accessibilityText: String {
         guard let face = display.content.collapsedFace else { return "Island" }
-        return "Island: \(face.title)"
+        return "Island: \(face.spokenSummary)"
     }
 }
 
@@ -178,8 +178,28 @@ struct IslandWingsContent: View {
     /// One piece at its budgeted width.
     @ViewBuilder private func piece(_ piece: IslandWingPiece, width: CGFloat) -> some View {
         switch piece {
+        case .glyph where face.level != nil && wings.glyphSize >= IslandConstants.wingFontSize:
+            // A level: the glyph (and the device's name) then the press mark, in the width planned for both.
+            HStack(spacing: IslandConstants.levelMarkGap) {
+                glyphPiece(width: width - IslandConstants.levelMarkSlot - IslandConstants.levelMarkGap)
+                IslandLevelMarkView(mark: face.levelMark, size: wings.fontSize)
+            }
+            .frame(width: width, alignment: .leading)
         case .glyph:
-            if let device = face.wingDevice, wings.glyphSize >= IslandConstants.wingFontSize {
+            glyphPiece(width: width)
+        case .value:
+            value.fixedSize(horizontal: true, vertical: false).frame(width: width, alignment: .trailing)
+        case .waveform:
+            HStack(spacing: IslandText.detailGap) {
+                IslandWaveformView(meter: meter, bundleID: face.appBundleID, playing: face.playing, appName: face.title)
+                ForEach(badges) { badge in IslandBadgeDot(tone: IslandFace(badge.activity).tone) }
+            }
+            .frame(width: width, alignment: .trailing)
+        }
+    }
+
+    @ViewBuilder private func glyphPiece(width: CGFloat) -> some View {
+        if let device = face.wingDevice, wings.glyphSize >= IslandConstants.wingFontSize {
                 // A volume readout on another output: the glyph, then the device's short name.
                 HStack(spacing: IslandConstants.symbolGap) {
                     IslandSymbolView(face: face, size: wings.glyphSize).islandGlyph(glyphs)
@@ -193,15 +213,6 @@ struct IslandWingsContent: View {
             } else {
                 IslandSymbolView(face: face, size: wings.glyphSize).islandGlyph(glyphs).frame(width: width)
             }
-        case .value:
-            value.fixedSize(horizontal: true, vertical: false).frame(width: width, alignment: .trailing)
-        case .waveform:
-            HStack(spacing: IslandText.detailGap) {
-                IslandWaveformView(meter: meter, bundleID: face.appBundleID, playing: face.playing, appName: face.title)
-                ForEach(badges) { badge in IslandBadgeDot(tone: IslandFace(badge.activity).tone) }
-            }
-            .frame(width: width, alignment: .trailing)
-        }
     }
 
     private var leading: some View { piece(pieces.leading, width: pieces.leadingWidth(glyphSize: wings.glyphSize)) }
