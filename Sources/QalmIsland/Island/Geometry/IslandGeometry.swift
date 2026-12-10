@@ -62,7 +62,10 @@ enum IslandMode: Sendable, Equatable {
     /// across its whole width and nothing floats under the menu bar. `side`: how far it reaches
     /// past the notch on each side, the bezel bar's own reach (`IslandPlanner.bezel`, the one
     /// width rule), so it hangs from the bar exactly as wide; nil: the default card width.
-    case expanded(height: CGFloat, side: CGFloat? = nil)
+    /// `neck`: how far the card may reach past the notch inside the menu bar band when a privacy
+    /// indicator or a status item is nearer than `side` (never covered, design spec 6): the band
+    /// part keeps to that neck and the card widens only below the band. Nil: no neck.
+    case expanded(height: CGFloat, side: CGFloat? = nil, neck: CGFloat? = nil)
 
     /// Equal wings of `wing` points each, the symbol left and the value right.
     static func wings(wing: CGFloat, strip: CGFloat) -> IslandMode {
@@ -203,14 +206,14 @@ struct IslandGeometry: Sendable, Equatable {
             return around(side: ear, height: notch.height + IslandConstants.belowStrip)
         case .bezel(let bezel):
             return around(side: bezel.side, height: bezel.height)
-        case .expanded(let height, let side):
+        case .expanded(let height, let side, _):
             return around(side: side ?? expandedSide, height: max(height, notch.height))
         }
     }
 
     private func pillRect(for mode: IslandMode) -> CGRect {
         let pill = self.pill ?? .zero
-        guard case .expanded(let height, _) = mode else { return pill }
+        guard case .expanded(let height, _, _) = mode else { return pill }
         let width = min(IslandConstants.pillExpandedWidth, frame.width)
         return CGRect(x: (frame.midX - width / 2).rounded(.down), y: pill.maxY - height, width: width, height: height)
     }
@@ -236,10 +239,16 @@ struct IslandGeometry: Sendable, Equatable {
         case .bezel:
             // Square top corners on the top edge of the screen (no ear).
             return IslandShapeSpec(size: size, topRadius: 0, bottomRadius: bottomRadius(depth: depth), concaveTop: true)
-        case .expanded:
+        case .expanded(_, let side, let neck):
             // Square top corners, like the bar it opens from: flush along the top across its width.
-            return IslandShapeSpec(size: size, topRadius: 0, bottomRadius: IslandConstants.openBottomRadius,
-                                   concaveTop: true)
+            var spec = IslandShapeSpec(size: size, topRadius: 0, bottomRadius: IslandConstants.openBottomRadius,
+                                       concaveTop: true)
+            if let neckRect = neckRect(side: side ?? expandedSide, neck: neck) {
+                // Inside the band only the neck: a privacy indicator or status item is near.
+                spec.neck = CGRect(x: neckRect.minX - rect(for: mode).minX, y: 0, width: neckRect.width,
+                                   height: neckRect.height)
+            }
+            return spec
         }
     }
 
@@ -258,7 +267,21 @@ struct IslandGeometry: Sendable, Equatable {
 
     /// What the visible shape covers in `mode` (global AppKit): its bounding rectangle, one
     /// width from the top of the screen down. The pointer's tracking areas follow it.
-    func visibleRects(for mode: IslandMode) -> [CGRect] { [rect(for: mode)] }
+    func visibleRects(for mode: IslandMode) -> [CGRect] {
+        let whole = rect(for: mode)
+        guard case .expanded(_, let side, let neck) = mode, let neckRect = neckRect(side: side ?? expandedSide, neck: neck)
+        else { return [whole] }
+        // The neck in the band, the card's body below it: nothing beside the neck in the band.
+        let body = CGRect(x: whole.minX, y: whole.minY, width: whole.width, height: max(0, neckRect.minY - whole.minY))
+        return [neckRect, body].filter { !$0.isEmpty }
+    }
+
+    /// The card's neck in the band (global AppKit), when `neck` is narrower than `side`.
+    private func neckRect(side: CGFloat, neck: CGFloat?) -> CGRect? {
+        guard let notch, let neck, neck < side else { return nil }
+        let reach = max(0, neck)
+        return CGRect(x: notch.minX - reach, y: frame.maxY - neckHeight, width: notch.width + 2 * reach, height: neckHeight)
+    }
 
     /// The panel frame for `mode`: exactly the shape's bounding rectangle (no shadow room: no
     /// Island shape casts one).

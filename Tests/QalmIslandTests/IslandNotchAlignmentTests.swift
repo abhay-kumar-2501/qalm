@@ -70,11 +70,13 @@ let morphScreens: [IslandScreen] = hugScreens + [
         #expect(metrics.rect.maxY == screen.frame.maxY)                                   // the top of the screen
         // Width = frame − left − right, center = left end + width / 2 (within one pixel), never midX.
         let width = screen.frame.width - 640.3 - (1512 - 830.6)
+        // Exactly the pixels wholly inside the reported cutout.
+        let snapped = ((830.6 * scale).rounded(.down) - (640.3 * scale).rounded(.up)) / scale
         // Snapped inward: inside the reported cutout, by less than a pixel at each end.
         #expect(metrics.rect.minX >= 640.3 && metrics.rect.minX - 640.3 < 1 / scale)
         #expect(metrics.rect.maxX <= 830.6 && 830.6 - metrics.rect.maxX < 1 / scale)
         #expect(metrics.rect.height <= 32.2 && 32.2 - metrics.rect.height < 1 / scale)
-        #expect(abs(metrics.rect.width - width) < 1 / scale)
+        #expect(abs(metrics.rect.width - snapped) < 1e-9 && width - metrics.rect.width < 2 / scale)
         #expect(abs(metrics.centerX - (640.3 + width / 2)) < 1 / scale)
         #expect(abs(metrics.centerX - screen.frame.midX) > 10)
         #expect(Self.onGrid(metrics.bottomRadius, scale))
@@ -308,6 +310,16 @@ let morphScreens: [IslandScreen] = hugScreens + [
                 let inside = hole.contains(CGPoint(x: CGFloat(x) + 0.5, y: CGFloat(y) + 0.5))
                 #expect(pixel(x, y).a == (inside ? 0 : 255), "(\(x), \(y))")
             }
+        }
+    }
+
+    /// A display without a notch (the pill): no mask at all, every pixel is drawn.
+    @Test(arguments: [nil, CGSize.zero] as [CGSize?])
+    func withoutANotchNothingIsMasked(notch: CGSize?) throws {
+        let size = CGSize(width: 120, height: 30)
+        let pixel = try Self.render(Color.white.frame(width: size.width, height: size.height).islandNotchClip(notch), size: size)
+        for y in 0..<Int(size.height) {
+            for x in 0..<Int(size.width) { #expect(pixel(x, y).a == 255, "(\(x), \(y))") }
         }
     }
 

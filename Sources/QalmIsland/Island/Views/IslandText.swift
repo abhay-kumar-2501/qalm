@@ -105,7 +105,7 @@ import Foundation
     /// Gap between a value and its secondary detail.
     static let detailGap: CGFloat = 4
 
-    /// A device name without its owner (V6): "Abhay's AirPods Pro" reads "AirPods Pro", as the
+    /// A device name without its owner (V6): "Alex's AirPods Pro" reads "AirPods Pro", as the
     /// wing has room for one short word and the owner is the least useful one. Unchanged when the
     /// first word is not a possessive or nothing would be left.
     nonisolated static func withoutOwner(_ name: String) -> String {

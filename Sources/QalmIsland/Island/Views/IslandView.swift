@@ -102,7 +102,7 @@ struct IslandView: View {
                     .id("bezel")
                     .transition(contentTransition)
             }
-        case .expanded(_, let side):
+        case .expanded(_, let side, _):
             let width = geometry.expandedShapeWidth(side: side)
             IslandExpandedContent(face: content.expandedFace, actions: content.actions, trayRows: content.trayRows,
                                   readout: content.expandedReadout,

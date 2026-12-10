@@ -4,9 +4,10 @@ import QalmCore
 import Testing
 @testable import QalmIsland
 
-/// C1 in real time: while the Island is out, the window list is read again every 2 s (fake
-/// clock), so something macOS puts in the menu bar without any event qalm sees is given way to,
-/// both sides equally; while closed or idle nothing is read.
+/// C1 in real time: while the Island shows a shape the menu bar's spans size, the window list is
+/// read again every 2 s (fake clock), so something macOS puts in the menu bar without any event
+/// qalm sees is given way to, both sides equally; while closed, on the pill or in full screen
+/// nothing is read.
 @MainActor @Suite struct IslandLiveRecheckTests {
     static let keepAwake = IslandSymmetryPropertyTests.kinds[4]
     let interval = IslandConstants.liveRecheckInterval
@@ -75,5 +76,98 @@ import Testing
         #expect(h.system.windowReads == closedReads)                 // closed: no poll
         #expect(controller.diagnostics.oneShotsPending == 0)
         controller.stop()
+    }
+
+    /// The reported case: a privacy indicator appears beside the wings with no event qalm sees
+    /// (screen recording, location). On the next re-check both wings stop short of it equally, or,
+    /// with under `liveWingMinimum` left, the Island falls back to the notch. Never covered after
+    /// the read, for a live activity's wings and the idle readout's.
+    @Test(arguments: [(60, false), (30, false), (60, true), (30, true)] as [(CGFloat, Bool)])
+    func anIndicatorThatAppearsWithoutAnEventIsGivenWayToSymmetrically(offset: CGFloat, idle: Bool) throws {
+        let h = IslandHarness()
+        let controller = h.makeController()
+        controller.start()
+        if idle { controller.fallbackText = "21.6W 41°C" } else { h.activities.post(Self.keepAwake) }
+        let surface = h.surfaces.live[0]
+        guard case .wings = surface.display.mode else {
+            Issue.record("expected wings, got \(surface.display.mode)")
+            return
+        }
+        let geometry = surface.display.geometry
+        let notch = try #require(geometry.notch)
+        let indicator = privacyIndicator(x: notch.maxX + offset)
+        h.system.windows.append(indicator)
+        #expect(geometry.rect(for: surface.display.mode).maxX > indicator.bounds.minX)   // covered until re-read
+        h.scheduler.advance(by: interval)
+        let mode = surface.display.mode
+        let rect = geometry.rect(for: mode)
+        #expect(abs((notch.minX - rect.minX) - (rect.maxX - notch.maxX)) < 1e-6)        // both sides equally
+        #expect(rect.maxX <= indicator.bounds.minX - IslandConstants.indicatorClearance)
+        if offset == 30 {
+            #expect(mode == .closed)                                                    // notch-only
+        } else if !idle {
+            // The live wings keep exactly the room the indicator leaves (the readout's own widths are fixed).
+            guard case .wings(let wings) = mode else {
+                Issue.record("expected wings, got \(mode)")
+                return
+            }
+            #expect(wings.side == offset - IslandConstants.indicatorClearance - IslandConstants.peekTopRadius)
+        }
+        controller.stop()
+    }
+
+    /// A click or the hover dwell opens the bar: the window list is read first, so the bar opens
+    /// at a width that leaves an item that came without an event clear.
+    @Test(arguments: [false, true])
+    func theBarOpensAtAFreshWidth(hover: Bool) throws {
+        let h = IslandHarness()
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.keepAwake)
+        let surface = h.surfaces.live[0]
+        let notch = try #require(surface.display.geometry.notch)
+        h.system.addStatusItem(x: notch.maxX + 90)
+        if hover {
+            surface.events.entered()
+            h.scheduler.advance(by: IslandConstants.hoverDwell)
+        } else {
+            surface.events.clicked()
+        }
+        guard case .bezel(let bar) = surface.display.mode else {
+            Issue.record("expected the bar, got \(surface.display.mode)")
+            return
+        }
+        #expect(bar.side == 90 - IslandConstants.occupancyMargin)
+        controller.stop()
+    }
+
+    @Test func nothingIsReadOnThePillOrInFullScreen() {
+        // A display without a notch: the pill has no spans.
+        do {
+            let h = IslandHarness()
+            h.system.screens = [plainScreen(CGRect(x: 0, y: 0, width: 1920, height: 1080), isMain: true)]
+            h.system.primaryScreenHeight = 1080
+            let controller = h.makeController()
+            controller.start()
+            h.activities.post(Self.keepAwake)
+            #expect(!h.surfaces.live[0].display.mode.isClosed)
+            let reads = h.system.windowReads
+            h.scheduler.advance(by: interval * 5)
+            #expect(h.system.windowReads == reads, "pill")
+            controller.stop()
+        }
+        // Full screen: the menu bar is hidden and its spans are kept, not re-read.
+        do {
+            let h = IslandHarness()
+            h.system.windows.append(IslandWindowInfo(number: 9, layer: 0, bounds: CGRect(x: 0, y: 0, width: 1470, height: 956),
+                                                     ownerPID: 77, ownerName: "Game"))
+            let controller = h.makeController()
+            controller.start()
+            h.activities.post(Self.keepAwake)
+            let reads = h.system.windowReads
+            h.scheduler.advance(by: interval * 5)
+            #expect(h.system.windowReads == reads, "full screen")
+            controller.stop()
+        }
     }
 }
