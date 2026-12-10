@@ -563,4 +563,56 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
         #expect(identity?.name == "Player" && identity?.role == .player)
         token.cancel()
     }
+
+    /// Records the thread of every system read; the first Core Audio read waits on a gate.
+    final class RecordingAudioSystem: IslandAppSystem, @unchecked Sendable {
+        let gate = DispatchSemaphore(value: 0)
+        private let lock = NSLock()
+        private var onMain: [Bool] = []
+        private var audioReads = 0
+        var reads: (audio: Int, anyOnMain: Bool) {
+            lock.lock(); defer { lock.unlock() }
+            return (audioReads, onMain.contains(true))
+        }
+        private func note() { lock.lock(); onMain.append(Thread.isMainThread); lock.unlock() }
+        func process(pid: Int32) -> IslandRunningProcess? { note(); return nil }
+        func parentPID(of pid: Int32) -> Int32? { note(); return nil }
+        func appPath(bundleID: String) -> String? { note(); return nil }
+        func bundleInfo(atPath path: String) -> IslandBundleInfo? { note(); return nil }
+        func runningName(bundleID: String) -> String? { note(); return nil }
+        func isBrowser(appPath: String) -> Bool { note(); return false }
+        func startTime(pid: Int32) -> UInt64? { 1 }
+        func audioProcesses() -> [IslandAudioProcess]? {
+            note()
+            lock.lock(); audioReads += 1; let first = audioReads == 1; lock.unlock()
+            if first { gate.wait() }
+            return [IslandAudioProcess(pid: 501, bundleID: "com.example.player", input: false, output: true)]
+        }
+        @MainActor func observeTermination(_ handler: @escaping @MainActor (Int32) -> Void) -> ObservationToken? { nil }
+    }
+
+    /// Browser tab churn stamps `audio.clients` over and over: one Core Audio read in flight, and
+    /// the burst behind it is answered by one trailing read, all off the main thread.
+    @Test func aBurstOfStampsMakesAtMostTwoCoreAudioReadsAllOffMain() async {
+        let system = RecordingAudioSystem()
+        defer { system.gate.signal() }
+        let directory = IslandAppDirectory(system: system, background: .serial("qalm.test.audio"))
+        var landed = 0
+        var resume: CheckedContinuation<Void, Never>?
+        let token = directory.observeChanges {
+            landed += 1
+            if landed == 2 { resume?.resume(); resume = nil }
+        }
+        for n in 1...10 {
+            _ = directory.audioProcesses(clients: .text("tab\(n)"), date: Date(timeIntervalSinceReferenceDate: Double(n)))
+        }
+        system.gate.signal()
+        await withCheckedContinuation { resume = $0 }
+        let latest = directory.audioProcesses(clients: .text("tab10"), date: Date(timeIntervalSinceReferenceDate: 10))
+        #expect(latest.map(\.pid) == [501])
+        let reads = system.reads
+        #expect(reads.audio == 2)
+        #expect(!reads.anyOnMain)
+        token.cancel()
+    }
 }

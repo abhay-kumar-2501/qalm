@@ -99,8 +99,11 @@ protocol IslandAppSystem: AnyObject, Sendable {
     /// The last Core Audio read and the `audio.clients` reading it answered (one read per batch,
     /// shared by every source).
     private var lastRead: (stamp: String, processes: [IslandAudioProcess])?
-    /// The `audio.clients` reading a Core Audio read is running for.
+    /// The `audio.clients` reading a Core Audio read is running for, if one is in flight (at most
+    /// one ever is).
     private var readingStamp: String?
+    /// The newest reading asked for while a read was in flight: one trailing read answers it.
+    private var wanted: (stamp: String, clients: MetricValue?)?
     /// Identities being resolved (`pid.<n>`, `bundle.<id>`).
     private var resolving: Set<String> = []
     /// Inside a call: a read that lands in place (`IslandBackground.inline`) is the answer, not news.
@@ -151,20 +154,26 @@ protocol IslandAppSystem: AnyObject, Sendable {
     func audioProcesses(clients: MetricValue?, date: Date?) -> [IslandAudioProcess] {
         let stamp = "\(date?.timeIntervalSinceReferenceDate ?? -1)|\(SensorValues.text(clients) ?? "")"
         if let lastRead, lastRead.stamp == stamp { return lastRead.processes }
-        if readingStamp != stamp {
-            readingStamp = stamp
-            let system = self.system
-            depth += 1
-            background.run({ system.audioProcesses() }) { [weak self] live in
-                self?.finishRead(stamp: stamp, live: live, clients: clients)
-            }
-            depth -= 1
+        if readingStamp == nil {
+            startRead(stamp: stamp, clients: clients)
+        } else if readingStamp != stamp {
+            wanted = (stamp, clients)     // single-flight: a trailing read runs when this one lands
         }
         return lastRead?.processes ?? []
     }
 
+    private func startRead(stamp: String, clients: MetricValue?) {
+        readingStamp = stamp
+        let system = self.system
+        depth += 1
+        background.run({ system.audioProcesses() }) { [weak self] live in
+            self?.finishRead(stamp: stamp, live: live, clients: clients)
+        }
+        depth -= 1
+    }
+
     private func finishRead(stamp: String, live: [IslandAudioProcess]?, clients: MetricValue?) {
-        guard readingStamp == stamp else { return }   // a newer reading's read is on its way
+        guard readingStamp == stamp else { return }
         readingStamp = nil
         let processes: [IslandAudioProcess]
         if let live {
@@ -176,6 +185,10 @@ protocol IslandAppSystem: AnyObject, Sendable {
             processes = IslandAudioProcess.parse(clients: clients)
         }
         lastRead = (stamp, processes)
+        if let next = wanted {
+            wanted = nil
+            if next.stamp != stamp { startRead(stamp: next.stamp, clients: next.clients) }
+        }
         changed()
     }
 
