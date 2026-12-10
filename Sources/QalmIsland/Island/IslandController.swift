@@ -723,6 +723,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
         // The music adapters read nothing while the Island cannot be seen (hidden, locked, asleep,
         // screen saver); shown again, they follow the player afresh.
         content.nowPlaying?.setSurfaceVisible(visible)
+        // The system's Now Playing stream ends while locked or asleep, and starts again on wake.
+        content.nowPlaying?.setSuspended(isSuspended)
         guard let meter else { return }
         // The meter follows the music that plays, shown or not: a transient face on top, a
         // full-screen Space, a hidden Island, lock or sleep only pause the waveform, so a key

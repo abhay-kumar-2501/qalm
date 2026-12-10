@@ -209,6 +209,11 @@ struct IslandMenuBarSettingsView: View {
                 Section {
                     Toggle("Live music waveform", isOn: binding(model.liveMusicWaveform, model.setLiveMusicWaveform))
                         .disabled(!model.isEnabled(.nowPlaying))
+                    if let notices = Self.acknowledgementsURL {
+                        LabeledContent("Song details for any app") {
+                            Button("Acknowledgements") { NSWorkspace.shared.open(notices) }
+                        }
+                    }
                 } footer: {
                     Text(Self.waveformFooter)
                 }
@@ -264,6 +269,12 @@ struct IslandMenuBarSettingsView: View {
     private var behaviorFooter: String {
         let sharing = "Screen sharing apps are asked to leave the Island out; some ignore this."
         return model.focusAvailable ? sharing + " In a Focus, clipboard and window snap activities stay quiet." : sharing
+    }
+
+    /// The third-party notices shipped in the app (`THIRD_PARTY_NOTICES.md`): the Now Playing
+    /// helper's license and credits. nil outside an app bundle (tests, `swift run`).
+    static var acknowledgementsURL: URL? {
+        Bundle.main.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "md")
     }
 
     /// The one-line why of the live waveform switch.
