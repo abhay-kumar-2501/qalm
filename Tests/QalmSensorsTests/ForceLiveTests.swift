@@ -35,11 +35,15 @@ struct ForceLiveTests {
         let frames = Atomic<Int>(0)
         #expect(backend.start { _ in frames.add(1, ordering: .relaxed) } == .started)
         #expect(backend.isRunning)
+        // The registry is global and other suites run in parallel with this one (the fake-device
+        // tests add entries and some never stop), so check this device's own entry, not the count.
+        let key = try #require(backend.registryKey)
+        #expect(ContactFrameRegistry.contains(key))
         try await Task.sleep(for: .milliseconds(500))
         let whileRunning = frames.load(ordering: .relaxed)
         backend.stop()
         #expect(!backend.isRunning)
-        #expect(ContactFrameRegistry.count == 0)
+        #expect(!ContactFrameRegistry.contains(key), "stop left this device's callback registered")
         let atStop = frames.load(ordering: .relaxed)
         try await Task.sleep(for: .milliseconds(700))
         #expect(frames.load(ordering: .relaxed) == atStop, "frames arrived after MTDeviceStop")

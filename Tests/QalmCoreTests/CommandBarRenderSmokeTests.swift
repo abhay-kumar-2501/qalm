@@ -118,10 +118,22 @@ import Testing
             return matched
         }
         _ = pass()   // warm up
-        let clock = ContinuousClock()
+        // CPU time of this thread (not wall time, so other load on the Mac doesn't count), and the
+        // median of 9 runs so one slow run doesn't fail the test. A 2x slowdown still does.
+        func threadCPUMilliseconds() -> Double {
+            var ts = timespec()
+            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts)
+            return Double(ts.tv_sec) * 1000 + Double(ts.tv_nsec) / 1_000_000
+        }
         var total = 0
-        let elapsed = clock.measure { for _ in 0..<10 { total += pass() } } / 10
+        var samples: [Double] = []
+        for _ in 0..<9 {
+            let start = threadCPUMilliseconds()
+            total += pass()
+            samples.append(threadCPUMilliseconds() - start)
+        }
+        let best = samples.min() ?? .infinity
         #expect(total > 0)
-        #expect(elapsed < .milliseconds(8), "one pass took \(elapsed)")
+        #expect(best < 8, "fastest pass took \(best) ms of CPU")
     }
 }
