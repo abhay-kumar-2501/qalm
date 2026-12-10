@@ -253,6 +253,8 @@ extension IslandMenuTitles {
     /// Core Audio's process list and running apps: empty and fake, never the real Mac's.
     let appSystem = FakeAppSystem()
     let prompt = FakeAccessibilityPrompt()
+    /// Who has focus, and every app the Island activates: never the real Mac's.
+    let focus = FakeIslandFocus()
     let activities: ActivityCenter
     let verbs = VerbRegistry()
     let base: ReadoutContextHarness
@@ -281,7 +283,7 @@ extension IslandMenuTitles {
 
     var islandDependencies: IslandController.Dependencies {
         let scheduler = self.scheduler
-        let backend = tapBackend, worker = tapWorker, ticker = self.ticker, appSystem = self.appSystem, prompt = self.prompt
+        let backend = tapBackend, worker = tapWorker, ticker = self.ticker, appSystem = self.appSystem, prompt = self.prompt, focus = self.focus
         return IslandController.Dependencies(scheduler: scheduler, clock: { t0.addingTimeInterval(scheduler.now) },
                                              notifier: notifier, system: system, surfaces: surfaces,
                                              accessibilityPrompt: prompt,
@@ -289,7 +291,7 @@ extension IslandMenuTitles {
                                                                           ticker: { ticker.make($0, $1) },
                                                                           scheduler: scheduler, worker: worker) },
                                              autoBezel: autoBezel, makeAppSystem: { appSystem },
-                                             appReads: .inline)
+                                             appReads: .inline, focus: focus)
     }
 
     func makeController() -> IslandController {

@@ -45,6 +45,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
         var appReads: IslandBackground = .serial("qalm.island.apps")
         /// The metrics a pin may show (`IslandFeature.Configuration.pinnableMetrics`); nil allows any.
         var pinnableMetrics: Set<MetricID>?
+        /// Who had focus when the card was clicked, and giving it back (tests pass a fake).
+        var focus: any IslandFocusRestoring = LiveIslandFocus()
     }
 
     private struct DisplayEntry {
@@ -112,8 +114,23 @@ public struct IslandDiagnostics: Sendable, Equatable {
     private var occupancyRecheck: ObservationToken?
     /// One status-item re-measure after a burst of move/resize notifications (trailing debounce).
     private var statusItemsRemeasure: ObservationToken?
-    /// The next window-list read while the Island is out (`liveRecheckInterval`, C1).
+    /// The next window-list read while the Island is out (`liveRecheckBackoff`, C1).
     private var liveRecheck: ObservationToken?
+    /// Where the re-check is in `liveRecheckBackoff`: a re-read that finds the same spans moves it
+    /// on (2, 4, 8, then 15 s for as long as nothing changes); an app switch, a display change, a
+    /// change in what shows, or spans that changed put it back to the first step.
+    private var liveRecheckStep = 0
+    /// The backoff was reset: the pending re-check (maybe 15 s away) is re-armed at the first step.
+    private var liveRecheckRestart = false
+    /// The activities shown when the re-check last looked (primary, badges, tray): a new one or one
+    /// gone resets the backoff; a re-post that changes only a value (a charging tick) does not.
+    private var liveRecheckActivities: [String] = []
+    /// The displays whose clicked (pinned) card shows now: only it may take the keyboard (Esc, ⌘W, ✕).
+    private var closableCards: Set<UInt32> = []
+    /// The frontmost app and whether qalm was active, recorded at the last click on the Island.
+    private var clickFocus: IslandFocusRecord?
+    /// The same, for the pinned card showing now: given back when it closes.
+    private var cardFocus: IslandFocusRecord?
     /// The frontmost app's focused window is in full screen (`AXFullScreen`), read on events
     /// while the menu bar auto-hides; nil without Accessibility (N1).
     private var frontmostFullScreen: Bool?
@@ -121,7 +138,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// The free spans beside the notch, measured while the menu bar shows. A hidden bar (full
     /// screen, auto-hide) keeps the last spans measured while it showed: the window list then has
     /// no menu bar or status items, and that absence is not "no room".
-    private var spans: [UInt32: Spans] = [:]
+    private var spans: [UInt32: Spans] = [:] {
+        didSet { if spans != oldValue { resetLiveRecheckBackoff() } }
+    }
     /// The re-reads of the window list after a mic, camera or call started or ended
     /// (`IslandConstants.indicatorSettleReads`), while macOS fades its indicator in or out.
     private var indicatorRemeasure: ObservationToken?
@@ -318,6 +337,15 @@ public struct IslandDiagnostics: Sendable, Equatable {
         statusItemsRemeasure = nil
         liveRecheck = nil
         indicatorRemeasure = nil
+        liveRecheckStep = 0
+        liveRecheckRestart = false
+        liveRecheckActivities = []
+        closableCards.removeAll()
+        clickFocus = nil
+        if let record = cardFocus {
+            cardFocus = nil
+            restoreFocus(record)
+        }
         frontmostFullScreen = nil
         fullScreenReadGeneration += 1
         spans.removeAll()
@@ -611,6 +639,12 @@ public struct IslandDiagnostics: Sendable, Equatable {
         autoBezelRunStart = nil
     }
 
+    /// Who has focus at a click on the Island (before anything opens), for the pinned card.
+    private func recordClickFocus() {
+        guard cardFocus == nil else { return }
+        clickFocus = currentFocus()
+    }
+
     /// A click on the Island. While the bar shows only because of an event, the click ends it
     /// (back to the wings) instead of pinning it; otherwise the pointer handles it.
     private func clicked(_ id: UInt32) {
@@ -628,7 +662,12 @@ public struct IslandDiagnostics: Sendable, Equatable {
             return
         }
         refreshBeforeOpening(id)
-        displays[id]?.pointer.clicked()
+        guard let pointer = displays[id]?.pointer else { return }
+        let wasPinned = pointer.isPinned
+        pointer.clicked()
+        // A click on the hover card pins it in place (the pointer reports no change of shape):
+        // laid out again so the pinned card takes its ✕ and the keyboard.
+        if pointer.isExpanded, pointer.isPinned != wasPinned { render() }
     }
 
     /// Hover and a click may open the bar or the card: the window list is read first, so it opens
@@ -704,7 +743,13 @@ public struct IslandDiagnostics: Sendable, Equatable {
         }
         refreshBattery(rerender: false)
         if displays.values.contains(where: { $0.pointer.isExpanded }) { refreshQuickActions() }
+        let shownActivities = ([presentation.primary].compactMap { $0 } + presentation.badges + presentation.trayRows).map(\.id)
+        if shownActivities != liveRecheckActivities {
+            liveRecheckActivities = shownActivities
+            resetLiveRecheckBackoff()
+        }
         for id in displayOrder { layout(id) }
+        syncCardFocus()
         quietNextLayout = false
         syncReadoutHost()
         syncMeter()
@@ -785,17 +830,27 @@ public struct IslandDiagnostics: Sendable, Equatable {
     }
 
     /// While `widthFollowsSpans`, the fallback for what comes without any event qalm sees (screen
-    /// recording's or location's indicator): when no read has happened for `liveRecheckInterval`,
-    /// one more off-main read of the shared window list (`.windowsChanged` brings a change back),
-    /// so both sides shrink equally. A read on an event pushes it back. Stops as soon as nothing
-    /// depends on the spans.
+    /// recording's or location's indicator): when no read has happened for the current step of
+    /// `liveRecheckBackoff`, one more off-main read of the shared window list (`.windowsChanged`
+    /// brings a change back), so both sides shrink equally. A read on an event pushes it back.
+    /// While re-reads keep finding the same spans the wait grows (2, 4, 8, then 15 s, capped), so a
+    /// shape that stays out for hours (charging) is not read every 2 s; an app switch, a display
+    /// change, a change in the activities shown, or spans that changed start again at 2 s. Stops as
+    /// soon as nothing depends on the spans.
     private func syncLiveRecheck() {
         guard isRunning, widthFollowsSpans else {
             liveRecheck = nil
+            liveRecheckStep = 0
+            liveRecheckRestart = false
             return
         }
+        if liveRecheckRestart {
+            liveRecheckRestart = false
+            liveRecheck = nil
+        }
         guard liveRecheck == nil else { return }
-        let interval = IslandConstants.liveRecheckInterval
+        let backoff = Self.liveRecheckBackoff
+        let interval = backoff[min(liveRecheckStep, backoff.count - 1)]
         let wait = max(0.05, interval - deps.clock().timeIntervalSince(lastSpansRead))
         liveRecheck = deps.scheduler.schedule(after: wait) { [weak self] in
             guard let self else { return }
@@ -804,10 +859,28 @@ public struct IslandDiagnostics: Sendable, Equatable {
             if self.deps.clock().timeIntervalSince(self.lastSpansRead) >= interval - 0.001 {
                 let before = self.spans
                 self.refreshSpans()
+                // A different result has reset the backoff (`spans`); the same one moves it on.
                 if self.spans != before { return self.render() }
+                self.liveRecheckStep = min(self.liveRecheckStep + 1, backoff.count - 1)
+                self.liveRecheckRestart = false
             }
             self.syncLiveRecheck()
         }
+    }
+
+    /// The re-check's waits while nothing changes: `liveRecheckInterval` (2 s), doubling, capped at 15 s.
+    static let liveRecheckBackoff: [Double] = [IslandConstants.liveRecheckInterval, 4, 8, 15]
+
+    /// Something the spans may follow changed: the next re-check is `liveRecheckInterval` after
+    /// the last read again (re-armed on the next `syncLiveRecheck`).
+    private func resetLiveRecheckBackoff() {
+        liveRecheckStep = 0
+        liveRecheckRestart = true
+    }
+
+    /// The re-check's current wait (tests).
+    var liveRecheckWait: Double? {
+        liveRecheck == nil ? nil : Self.liveRecheckBackoff[min(liveRecheckStep, Self.liveRecheckBackoff.count - 1)]
     }
 
     /// Music plays (the primary, a badge or a tray row) for an app with its own process: the
@@ -858,9 +931,43 @@ public struct IslandDiagnostics: Sendable, Equatable {
         // The pill shows only while something happens (or `island.pillWhenIdle`); the notch is always there.
         let shown = !geometry.usesPill || !mode.isClosed || context.settings.get(.islandPillWhenIdle)
         let visible = isVisible(id)
+        // Only the clicked (pinned) card may take the keyboard and shows the ✕; never the hover
+        // card, the bar or the wings.
+        let closable = visible && shown && mode.isExpanded && entry.pointer.isExpanded && entry.pointer.isPinned
+        if closable { closableCards.insert(id) } else { closableCards.remove(id) }
         entry.surface.apply(IslandSurfaceState(visible: visible, mode: mode, shown: shown,
                                                hideWhileSharing: context.settings.get(.islandHideWhileSharing),
-                                               geometry: geometry, animated: !quietNextLayout))
+                                               geometry: geometry, animated: !quietNextLayout, closable: closable))
+    }
+
+    // MARK: The clicked card's focus
+
+    /// A pinned card came up: the app that was in front at the click is kept. It went: focus goes
+    /// back to it, only if qalm itself became active since the click. The card's panel is
+    /// non-activating (it takes the keyboard without activating qalm), so normally nothing is
+    /// activated here; this puts focus back if anything did activate qalm.
+    private func syncCardFocus() {
+        if !closableCards.isEmpty {
+            if cardFocus == nil { cardFocus = clickFocus ?? currentFocus() }
+            clickFocus = nil
+        } else if let record = cardFocus {
+            cardFocus = nil
+            restoreFocus(record)
+        }
+    }
+
+    private func currentFocus() -> IslandFocusRecord {
+        IslandFocusRecord(pid: deps.focus.frontmostOtherPID, ownWasActive: deps.focus.isOwnAppActive)
+    }
+
+    private func restoreFocus(_ record: IslandFocusRecord) {
+        guard !isSuspended, !record.ownWasActive, deps.focus.isOwnAppActive, let pid = record.pid else { return }
+        deps.focus.activate(pid: pid)
+    }
+
+    /// Esc, ⌘W or the ✕ on the clicked card (its own panel only; no event monitor).
+    private func closeCard(_ id: UInt32) {
+        displays[id]?.pointer.escape()
     }
 
     /// The mode one display's shape takes now (`layout` applies it).
@@ -903,7 +1010,15 @@ public struct IslandDiagnostics: Sendable, Equatable {
             let side = geometry.notch.map { max(bezelPlan(id, geometry: geometry, notch: $0).side, geometry.expandedSide) }
             let layout = content.expandedLayout(topInset: geometry.expandedTopInset,
                                                 shapeWidth: geometry.expandedShapeWidth(side: side), ear: geometry.expandedEar)
-            return .expanded(height: layout.height, side: side, neck: cardNeck(id, side: side ?? geometry.expandedSide))
+            let card = IslandMode.expanded(height: layout.height, side: side,
+                                           neck: cardNeck(id, side: side ?? geometry.expandedSide))
+            // The clicked card's ✕: where the menu bar band beside the notch has no room for it (the
+            // pill, a neck too narrow), the content moves down to leave it a row of its own.
+            guard entry.pointer.isPinned, isVisible(id),
+                  let offset = IslandCardClose.placement(geometry: geometry, mode: card)?.contentOffset, offset > 0
+            else { return card }
+            return .expanded(height: layout.height + offset, side: side,
+                             neck: cardNeck(id, side: side ?? geometry.expandedSide))
         }
         if !isSuspended, let notch = geometry.notch, (bezelAllowed && entry.pointer.isBezel) || autoBezel {
             return .bezel(bezelPlan(id, geometry: geometry, notch: notch, event: !entry.pointer.isBezel))
@@ -1049,11 +1164,18 @@ public struct IslandDiagnostics: Sendable, Equatable {
                     self?.displays[id]?.pointer.entered()
                 },
                 exited: { [weak self] in self?.displays[id]?.pointer.exited() },
-                clicked: { [weak self] in self?.clicked(id) },
+                clicked: { [weak self] in
+                    self?.recordClickFocus()
+                    self?.clicked(id)
+                },
                 settledInside: { [weak self] in self?.displays[id]?.pointer.entered(intent: false) },
                 moved: { [weak self] in self?.displays[id]?.pointer.moved(to: $0) },
-                openDetails: { [weak self] in self?.displays[id]?.pointer.openDetails() },
-                escape: { [weak self] in self?.displays[id]?.pointer.escape() })
+                openDetails: { [weak self] in
+                    self?.recordClickFocus()
+                    self?.displays[id]?.pointer.openDetails()
+                },
+                escape: { [weak self] in self?.closeCard(id) },
+                close: { [weak self] in self?.closeCard(id) })
             let surface = deps.surfaces.makeSurface(for: model, rendering: context.hud, events: events)
             displays[id] = DisplayEntry(model: model, surface: surface, pointer: pointer)
         }
@@ -1231,6 +1353,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         switch event {
         case .screensChanged:
             occupancyRecheck = nil
+            resetLiveRecheckBackoff()
             rebuildDisplays()
             refreshOccupancy(readMenu: true)
         case .menuTracking(let tracking):
@@ -1259,6 +1382,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             if !isSuspended { readMenus(pid: deps.system.frontmostPID) }
             return
         case .appActivated:
+            resetLiveRecheckBackoff()
             menuTracking = false
             menuTrackingReset = nil
             displays.values.forEach { $0.pointer.appActivated() }
@@ -1348,7 +1472,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
             occupancyRecheck = nil
             statusItemsRemeasure = nil
             liveRecheck = nil
+            liveRecheckStep = 0
             indicatorRemeasure = nil
+            closableCards.removeAll()
+            cardFocus = nil         // locked: nothing is activated
+            clickFocus = nil
             glyphTokens.removeAll()
             batteryTokens.removeAll()
             batteryDetailTokens.removeAll()
@@ -1551,5 +1679,34 @@ public struct IslandDiagnostics: Sendable, Equatable {
         }
         guard key(actions) != key(content.quickActions) else { return }
         content.quickActions = actions
+    }
+}
+
+/// The app in front at a click on the Island, and whether qalm itself was active then.
+struct IslandFocusRecord: Equatable {
+    var pid: Int32?
+    var ownWasActive: Bool
+}
+
+/// Reads who has focus and gives it back (the clicked card's Esc, ⌘W and ✕). Tests pass a fake.
+@MainActor protocol IslandFocusRestoring: AnyObject {
+    /// The frontmost app's process; nil when it is qalm itself (or none).
+    var frontmostOtherPID: Int32? { get }
+    /// qalm is the active app.
+    var isOwnAppActive: Bool { get }
+    /// Activates that app (only ever the one recorded at the click).
+    func activate(pid: Int32)
+}
+
+@MainActor final class LiveIslandFocus: IslandFocusRestoring {
+    var frontmostOtherPID: Int32? {
+        guard let app = NSWorkspace.shared.frontmostApplication, app != NSRunningApplication.current else { return nil }
+        return app.processIdentifier
+    }
+
+    var isOwnAppActive: Bool { NSRunningApplication.current.isActive }
+
+    func activate(pid: Int32) {
+        NSRunningApplication(processIdentifier: pid)?.activate(from: .current, options: [])
     }
 }

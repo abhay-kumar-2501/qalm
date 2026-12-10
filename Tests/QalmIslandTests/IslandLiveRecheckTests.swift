@@ -5,9 +5,9 @@ import Testing
 @testable import QalmIsland
 
 /// C1 in real time: while the Island shows a shape the menu bar's spans size, the window list is
-/// read again every 2 s (fake clock), so something macOS puts in the menu bar without any event
-/// qalm sees is given way to, both sides equally; while closed, on the pill or in full screen
-/// nothing is read.
+/// read again 2 s after the last read (fake clock), backing off to 4, 8 and then every 15 s while
+/// nothing changes, so something macOS puts in the menu bar without any event qalm sees is given
+/// way to, both sides equally; while closed, on the pill or in full screen nothing is read.
 @MainActor @Suite struct IslandLiveRecheckTests {
     static let keepAwake = IslandSymmetryPropertyTests.kinds[4]
     let interval = IslandConstants.liveRecheckInterval
@@ -52,9 +52,9 @@ import Testing
         let rect = geometry.rect(for: surface.display.mode)
         #expect(abs((notch.minX - rect.minX) - (rect.maxX - notch.maxX)) < 1e-6)   // both sides equally
         #expect(rect.maxX <= notch.maxX + 60 - IslandConstants.occupancyMargin)
-        // It keeps reading while the bar is out.
+        // It keeps reading while the bar is out: the change started the backoff again (2 s), then 4 s.
         h.scheduler.advance(by: interval * 3)
-        #expect(h.system.windowReads == reads + 4)
+        #expect(h.system.windowReads == reads + 3)
         controller.stop()
         #expect(controller.diagnostics == .off)
     }
@@ -67,8 +67,8 @@ import Testing
         #expect(!h.surfaces.live[0].display.mode.isClosed)
         h.scheduler.advance(by: interval)
         let reads = h.system.windowReads
-        h.scheduler.advance(by: interval)
-        #expect(h.system.windowReads == reads + 1)                   // live wings: read every 2 s
+        h.scheduler.advance(by: interval * 2)
+        #expect(h.system.windowReads == reads + 1)                   // live wings: read again, 4 s later
         h.activities.end(id: Self.keepAwake.id)
         #expect(h.surfaces.live[0].display.mode.isClosed)
         let closedReads = h.system.windowReads
@@ -218,5 +218,113 @@ import Testing
             #expect(h.system.windowReads == reads, "full screen")
             controller.stop()
         }
+    }
+
+    // MARK: Backoff (final audit B, item 7)
+
+    let backoff = IslandController.liveRecheckBackoff
+
+    /// Live wings out and the first re-check through: the backoff at its cap.
+    private func atCap(_ h: IslandHarness, _ controller: IslandController) {
+        h.activities.post(Self.keepAwake)
+        for wait in backoff { h.scheduler.advance(by: wait) }
+        #expect(controller.liveRecheckWait == backoff.last)
+    }
+
+    @Test func theRecheckBacksOffTo15SecondsWhileNothingChanges() {
+        #expect(backoff == [2, 4, 8, 15])
+        let h = IslandHarness()
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.keepAwake)
+        for (step, wait) in (backoff + [15, 15]).enumerated() {
+            #expect(controller.liveRecheckWait == wait, "step \(step)")
+            let reads = h.system.windowReads
+            h.scheduler.advance(by: wait - 0.01)
+            #expect(h.system.windowReads == reads, "read early at step \(step)")
+            h.scheduler.advance(by: 0.01)
+            #expect(h.system.windowReads == reads + 1, "no read at step \(step)")
+        }
+        // An hour of charging: 15 s apart, not 2 s.
+        let reads = h.system.windowReads
+        h.scheduler.advance(by: 3600)
+        #expect((reads + 239...reads + 240).contains(h.system.windowReads))
+        controller.stop()
+    }
+
+    @Test(arguments: ["app", "screen", "activity", "activityEnded"])
+    func eachTriggerStartsTheBackoffAgain(_ trigger: String) {
+        let h = IslandHarness()
+        let controller = h.makeController()
+        controller.start()
+        if trigger == "activityEnded" { h.activities.post(IslandSymmetryPropertyTests.kinds[3]) }   // a timer too
+        atCap(h, controller)
+        switch trigger {
+        case "app": h.system.send(.appActivated)
+        case "screen": h.system.send(.screensChanged)
+        case "activity": h.activities.post(IslandSymmetryPropertyTests.kinds[3])               // a timer starts
+        default: h.activities.end(id: IslandSymmetryPropertyTests.kinds[3].id)
+        }
+        #expect(controller.liveRecheckWait == interval, "\(trigger)")
+        // Within 15 s, re-reads at 2, 6 and 14 s after the trigger's settling (not one at 15 s).
+        let reads = h.system.windowReads
+        h.scheduler.advance(by: 15)
+        #expect(h.system.windowReads >= reads + 3, "\(trigger)")
+        controller.stop()
+    }
+
+    /// A re-post that only changes a value (a charging percentage tick) is no change.
+    @Test func aValueTickDoesNotResetTheBackoff() {
+        let h = IslandHarness()
+        let controller = h.makeController()
+        controller.start()
+        atCap(h, controller)
+        var tick = Self.keepAwake
+        tick.readout = .text("Awake 2")
+        h.activities.post(tick)
+        #expect(controller.liveRecheckWait == backoff.last)
+        controller.stop()
+    }
+
+    /// A re-read that finds different spans starts again at 2 s; the same spans move it on.
+    @Test func aChangedReadResetsTheBackoff() throws {
+        let h = IslandHarness()
+        let controller = h.makeController()
+        controller.start()
+        atCap(h, controller)
+        let notch = try #require(h.surfaces.live[0].display.geometry.notch)
+        h.system.addStatusItem(x: notch.maxX + 150)                  // comes without an event
+        h.scheduler.advance(by: backoff.last!)
+        #expect(controller.liveRecheckWait == interval)              // changed: back to 2 s
+        h.scheduler.advance(by: interval)
+        #expect(controller.liveRecheckWait == backoff[1])            // the same again: 4 s
+        controller.stop()
+    }
+
+    @Test func noRecheckIsScheduledWhenNothingDependsOnTheSpans() {
+        let h = IslandHarness()
+        let controller = h.makeController()
+        controller.start()
+        #expect(controller.liveRecheckWait == nil)                   // closed
+        atCap(h, controller)
+        h.activities.end(id: Self.keepAwake.id)
+        #expect(controller.liveRecheckWait == nil)                   // closed again
+        #expect(controller.diagnostics.oneShotsPending == 0)
+        h.activities.post(Self.keepAwake)
+        #expect(controller.liveRecheckWait == interval)              // out again: from the start
+        controller.stop()
+    }
+
+    @Test func nothingIsLeftPendingAfterStop() {
+        let h = IslandHarness()
+        let controller = h.makeController()
+        controller.start()
+        atCap(h, controller)
+        controller.stop()
+        #expect(controller.liveRecheckWait == nil)
+        #expect(controller.diagnostics == .off)
+        let reads = h.system.windowReads
+        h.scheduler.advance(by: 60)
+        #expect(h.system.windowReads == reads)
     }
 }

@@ -23,6 +23,9 @@ struct IslandSurfaceState: Equatable {
     /// False for the first state after unlock or wake: the shape and its content are put back as
     /// they were, without the morph or the entrance (an unchanged state never replays).
     var animated = true
+    /// The clicked (pinned) card shows: only then may the panel take the keyboard (Esc, ⌘W) and
+    /// show its ✕. Never the hover card, the bar or the wings.
+    var closable = false
 }
 
 /// Pointer events from one display's panel.
@@ -39,6 +42,8 @@ struct IslandSurfaceEvents {
     var openDetails: @MainActor () -> Void = {}
     /// Esc reached the Island's own panel (never a global key monitor).
     var escape: @MainActor () -> Void = {}
+    /// ⌘W or the ✕ on the clicked card (its own panel; never a global key monitor).
+    var close: @MainActor () -> Void = {}
 }
 
 /// One display's Island panel. The live one is `IslandWindowSurface`; tests use a fake.
@@ -99,9 +104,18 @@ struct IslandSurfaceEvents {
 
 // MARK: - Live window
 
-/// The one borderless, non-activating panel per display: level `.statusBar + 1`, never key or
-/// main, never activates qalm, on every Space and beside full-screen apps (spec 6.2, 6.3).
+/// The one borderless, non-activating panel per display: level `.statusBar + 1`, never main, never
+/// activates qalm, on every Space and beside full-screen apps (spec 6.2, 6.3). It becomes key only
+/// while the clicked (pinned) card shows (`allowsKey`), like a menu bar popover, so Esc and ⌘W reach
+/// it; being non-activating, it takes the keyboard without activating qalm.
 final class IslandPanel: NSPanel {
+    /// The clicked card shows: the panel may become key. False for the hover card, the bar and the wings.
+    var allowsKey = false
+    /// ⌘W, or `performClose` (the panel has no title bar close button; its ✕ is in the card).
+    var onClose: (@MainActor () -> Void)?
+    /// Esc when the panel itself is the first responder.
+    var onEscape: (@MainActor () -> Void)?
+
     init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 10, height: 10),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -122,8 +136,42 @@ final class IslandPanel: NSPanel {
         appearance = NSAppearance(named: .darkAqua)
     }
 
-    override var canBecomeKey: Bool { false }
+    override var canBecomeKey: Bool { allowsKey }
     override var canBecomeMain: Bool { false }
+
+    /// ⌘W closes the clicked card (only while it may be key: nothing else reaches it).
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if allowsKey, Self.isCloseShortcut(event), let onClose {
+            onClose()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func performClose(_ sender: Any?) {
+        if let onClose { onClose() } else { super.performClose(sender) }
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if let onEscape { onEscape() } else { super.cancelOperation(sender) }
+    }
+
+    /// ⌘W, with no other modifier (⌥⌘W and ⇧⌘W are other commands).
+    static func isCloseShortcut(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
+        return modifiers == .command && event.charactersIgnoringModifiers?.lowercased() == "w"
+    }
+
+    /// Gives the keyboard back once the clicked card closes: a key window cannot resign by itself,
+    /// so the panel is ordered out and straight back in (one turn, nothing drawn in between); the
+    /// window server then returns key focus to the active app, which qalm never took.
+    func giveUpKey() {
+        guard isKeyWindow else { return }
+        let wasVisible = isVisible
+        orderOut(nil)
+        if wasVisible { orderFrontRegardless() }
+    }
 
     // Ordering in or out has no notification of its own: the music bars re-check visibility on it.
     override func orderFrontRegardless() {
@@ -157,12 +205,28 @@ final class IslandRootView: NSView {
     var onMove: (@MainActor (CGPoint) -> Void)?
     /// Esc, when this panel receives it (`cancelOperation`); there is no global key monitor.
     var onEscape: (@MainActor () -> Void)?
+    /// The ✕ on the clicked card.
+    var onClose: (@MainActor () -> Void)? {
+        didSet { closeButton.onPress = onClose }
+    }
+    /// The clicked card's ✕ (`closeFrame`), above the content.
+    let closeButton = IslandCloseButton()
+    /// Where the ✕ shows, in the shape's coordinates (origin top-left); nil: no ✕ (everything but
+    /// the clicked card).
+    var closeFrame: CGRect? {
+        didSet { if closeFrame != oldValue { layoutCloseButton() } }
+    }
     private var areas: [NSTrackingArea] = []
     private var pointerInside = false
 
     /// The size of the shape the panel shows, laid out from its top center (as SwiftUI draws it).
     var shapeSize: CGSize = .zero {
-        didSet { if shapeSize != oldValue { updateTrackingAreas() } }
+        didSet {
+            if shapeSize != oldValue {
+                updateTrackingAreas()
+                layoutCloseButton()
+            }
+        }
     }
     /// The expanded shape's part inside the menu bar band (B6), in the shape's coordinates (origin
     /// top-left): only it and the body below the band track the pointer and take clicks, so the
@@ -208,9 +272,26 @@ final class IslandRootView: NSView {
         if let onEscape { onEscape() } else { super.cancelOperation(sender) }
     }
 
+    /// First responder only while the ✕ shows (the clicked card), so Esc comes here.
+    override var acceptsFirstResponder: Bool { closeFrame != nil }
+
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         updateTrackingAreas()
+        layoutCloseButton()
+    }
+
+    /// Keeps the ✕ above the content and at `closeFrame` in the shape being shown.
+    private func layoutCloseButton() {
+        guard let closeFrame, shapeSize.width > 0, shapeSize.height > 0 else {
+            closeButton.isHidden = true
+            return
+        }
+        if closeButton.superview !== self || subviews.last !== closeButton { addSubview(closeButton) }
+        let shape = shapeRect
+        closeButton.frame = CGRect(x: shape.minX + closeFrame.minX, y: shape.maxY - closeFrame.maxY,
+                                   width: closeFrame.width, height: closeFrame.height)
+        closeButton.isHidden = false
     }
 
     override func updateTrackingAreas() {
@@ -261,6 +342,106 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+/// The clicked card's ✕: a small circle in the symbol's tint (`IslandStyle.symbolBackground`) with
+/// an xmark in the secondary white, like the card's own symbol. Works on the first click without
+/// activating qalm; VoiceOver reads it as "Close".
+final class IslandCloseButton: NSButton {
+    var onPress: (@MainActor () -> Void)?
+    private var hovered = false
+    private var tracking: NSTrackingArea?
+
+    init() {
+        super.init(frame: CGRect(x: 0, y: 0, width: IslandCardClose.size, height: IslandCardClose.size))
+        title = ""
+        isBordered = false
+        bezelStyle = .regularSquare
+        imagePosition = .imageOnly
+        let config = NSImage.SymbolConfiguration(pointSize: IslandCardClose.glyph, weight: .bold)
+        image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close")?.withSymbolConfiguration(config)
+        contentTintColor = NSColor.white.withAlphaComponent(0.6)
+        wantsLayer = true
+        isHidden = true
+        target = self
+        action = #selector(press)
+        setAccessibilityLabel("Close")
+        setAccessibilityRole(.button)
+        toolTip = "Close"
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+
+    @objc private func press() { onPress?() }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { setHovered(true) }
+    override func mouseExited(with event: NSEvent) { setHovered(false) }
+
+    private func setHovered(_ value: Bool) {
+        guard value != hovered else { return }
+        hovered = value
+        contentTintColor = NSColor.white.withAlphaComponent(value ? 0.9 : 0.6)
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.white.withAlphaComponent(hovered ? 0.22 : 0.12).setFill()
+        NSBezierPath(ovalIn: bounds).fill()
+        super.draw(dirtyRect)
+    }
+}
+
+/// Where the clicked card's ✕ goes. On a notched display it sits in the menu bar band beside the
+/// notch, on the leading side (where macOS puts a close button), level with the content's leading
+/// edge and centered in the notch's height: that strip is the card's and holds nothing, so the
+/// card keeps its size. Inside the shape and never changing it, so the card stays centered on the
+/// notch. Where the band has no room (the pill; a neck, beside a status item or an indicator, too
+/// narrow for it), it sits at the top of the body on the content's leading edge, and the content
+/// moves down by `contentOffset` to give it that row.
+enum IslandCardClose {
+    /// The ✕'s circle, and its glyph's point size.
+    static let size: CGFloat = 18
+    static let glyph: CGFloat = 8
+    /// Clear space around it inside the band (from the neck's edge and from the notch).
+    static let gap: CGFloat = 6
+
+    struct Placement: Equatable {
+        /// In the shape's coordinates (origin top-left).
+        var frame: CGRect
+        /// How far the content moves down to make room (0 in the band).
+        var contentOffset: CGFloat
+    }
+
+    static func placement(geometry: IslandGeometry, mode: IslandMode) -> Placement? {
+        guard case .expanded(_, let side, let neck) = mode else { return nil }
+        let leading = geometry.expandedEar + IslandConstants.expandedPadding
+        if let notch = geometry.notch {
+            let shape = geometry.rect(for: mode)
+            let notchStart = notch.minX - shape.minX
+            var start = leading
+            if let neck, neck < (side ?? geometry.expandedSide) {
+                start = max(leading, notchStart - max(0, neck) + gap)
+            }
+            let height = geometry.neckHeight
+            if start + size + gap <= notchStart, height >= size {
+                let y = ((height - size) / 2).rounded()
+                return Placement(frame: CGRect(x: start, y: y, width: size, height: size), contentOffset: 0)
+            }
+        }
+        let top = geometry.expandedTopInset + IslandConstants.expandedTopPadding
+        return Placement(frame: CGRect(x: leading, y: top, width: size, height: size),
+                         contentOffset: IslandConstants.expandedTopPadding + size)
+    }
+}
+
 /// A plain layer-backed view for the morph's layers (the fill; the content's mask).
 final class IslandLayerView: NSView {
     init(sublayer: CALayer? = nil) {
@@ -291,6 +472,8 @@ final class IslandLayerView: NSView {
     private let driver: IslandMorphDriver
     private let hud: HUDEnvironment
     private var last: IslandSurfaceState?
+    /// The content's top, moved down when the clicked card's ✕ takes a row of its own.
+    private var contentTop: NSLayoutConstraint?
 
     init(display: IslandDisplayModel, hud: HUDEnvironment, events: IslandSurfaceEvents, scheduler: any OneShotScheduling) {
         self.display = display
@@ -306,6 +489,9 @@ final class IslandLayerView: NSView {
         root.onSettleInside = { events.settledInside() }
         root.onMove = { events.moved($0) }
         root.onEscape = { events.escape() }
+        root.onClose = { events.close() }
+        panel.onEscape = { events.escape() }
+        panel.onClose = { events.close() }
         root.wantsLayer = true
         // The fill under the content; the content clipped to the same morph (less the notch).
         let fill = IslandLayerView(sublayer: driver.layers.fillRoot)
@@ -315,10 +501,12 @@ final class IslandLayerView: NSView {
         host.sizingOptions = []
         host.translatesAutoresizingMaskIntoConstraints = false
         clip.addSubview(host)
+        let top = host.topAnchor.constraint(equalTo: clip.topAnchor)
+        contentTop = top
         NSLayoutConstraint.activate([
             host.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
             host.trailingAnchor.constraint(equalTo: clip.trailingAnchor),
-            host.topAnchor.constraint(equalTo: clip.topAnchor),
+            top,
             host.bottomAnchor.constraint(equalTo: clip.bottomAnchor),
         ])
         root.addSubview(fill)
@@ -342,12 +530,34 @@ final class IslandLayerView: NSView {
         return geometry.usesPill ? .pillSeed : geometry.morphState(for: .closed)
     }
 
+    /// Only the clicked (pinned) card, on screen, may take the keyboard.
+    static func isKeyable(_ state: IslandSurfaceState) -> Bool {
+        state.closable && state.visible && state.shown && state.mode.isExpanded
+    }
+
+    /// The ✕ for `state`: only on the clicked card.
+    static func closePlacement(_ state: IslandSurfaceState) -> IslandCardClose.Placement? {
+        guard isKeyable(state) else { return nil }
+        return IslandCardClose.placement(geometry: state.geometry, mode: state.mode)
+    }
+
     func apply(_ state: IslandSurfaceState) {
         panel.sharingType = state.hideWhileSharing ? .none : .readOnly
         guard state != last else { return }
         let previous = last
         last = state
+        defer { syncKey(state) }
+        if var same = previous, same.closable != state.closable {
+            same.closable = state.closable
+            if same == state {
+                // Only pinned or let go (the hover card clicked, the same shape): the ✕ and the keyboard.
+                present(mode: state.mode, shape: state.geometry.shape(for: state.mode), shown: state.shown,
+                        animated: true, band: state.geometry.bandHeight, close: Self.closePlacement(state))
+                return
+            }
+        }
         let geometry = state.geometry
+        let close = Self.closePlacement(state)
         let shape = geometry.shape(for: state.mode)
         let target = Self.target(geometry, mode: state.mode, shown: state.shown)
         let opacity: Float = state.shown ? 1 : 0
@@ -355,7 +565,7 @@ final class IslandLayerView: NSView {
         guard state.visible else {
             panel.orderOut(nil)
             driver.jump(to: target, geometry: geometry, opacity: opacity)
-            present(mode: state.mode, shape: shape, shown: state.shown, animated: false, band: geometry.bandHeight)
+            present(mode: state.mode, shape: shape, shown: state.shown, animated: false, band: geometry.bandHeight, close: close)
             return
         }
         let appearing = !panel.isVisible || previous?.visible == false
@@ -363,7 +573,7 @@ final class IslandLayerView: NSView {
             // Back after unlock or wake, or on a new display geometry (never morphed across): the
             // shape as it is, at once.
             driver.jump(to: target, geometry: geometry, opacity: opacity)
-            present(mode: state.mode, shape: shape, shown: state.shown, animated: false, band: geometry.bandHeight)
+            present(mode: state.mode, shape: shape, shown: state.shown, animated: false, band: geometry.bandHeight, close: close)
             if state.shown { panel.orderFrontRegardless() } else { panel.orderOut(nil) }
             return
         }
@@ -384,16 +594,35 @@ final class IslandLayerView: NSView {
         // Content and hover area follow the shape: with the shape, or, under Reduce Motion while a
         // dissolve still runs, with the dissolve that waits for it.
         driver.morph(to: target, reduceMotion: reduceMotion, opacity: opacity, settled: leave, onStart: { [weak self] in
-            self?.present(mode: state.mode, shape: shape, shown: state.shown, animated: true, band: geometry.bandHeight)
+            self?.present(mode: state.mode, shape: shape, shown: state.shown, animated: true, band: geometry.bandHeight,
+                          close: close)
         })
     }
 
     /// Shows `mode`'s content and moves the hover area onto that shape (nothing while hidden).
-    private func present(mode: IslandMode, shape: IslandShapeSpec, shown: Bool, animated: Bool, band: CGFloat) {
+    private func present(mode: IslandMode, shape: IslandShapeSpec, shown: Bool, animated: Bool, band: CGFloat,
+                         close: IslandCardClose.Placement?) {
         stage.present(mode: mode, shape: shape, shown: shown, animated: animated, reduceMotion: reduceMotion)
+        contentTop?.constant = close?.contentOffset ?? 0
         root.shapeSize = shown && last?.visible != false ? shape.size : .zero
         root.neck = shape.neck
         root.band = shape.neck == nil ? 0 : band
+        root.closeFrame = close?.frame
+    }
+
+    /// The clicked card takes the keyboard (the panel is non-activating: qalm is not activated);
+    /// anything else gives it back.
+    private func syncKey(_ state: IslandSurfaceState) {
+        let keyable = Self.isKeyable(state)
+        if keyable {
+            panel.allowsKey = true
+            guard panel.isVisible, !panel.isKeyWindow else { return }
+            panel.makeKey()
+            panel.makeFirstResponder(root)
+        } else {
+            panel.giveUpKey()
+            panel.allowsKey = false
+        }
     }
 
     func tearDown() {
@@ -401,6 +630,11 @@ final class IslandLayerView: NSView {
         driver.placePanel = { _ in }
         stage.onTap = nil
         stage.onOpenDetails = nil
+        root.onClose = nil
+        root.onEscape = nil
+        panel.onClose = nil
+        panel.onEscape = nil
+        panel.allowsKey = false
         panel.orderOut(nil)
         panel.contentView = nil
         panel.close()
