@@ -8,7 +8,15 @@ import Testing
 @MainActor @Suite(.serialized) struct HeadlessWindowTests {
     /// The window server lists `window` on screen, and nothing of this process is drawn.
     private func expectOrderedInButInvisible(_ window: NSWindow, sourceLocation: SourceLocation = #_sourceLocation) {
-        let alphas = Headless.onScreenWindowAlphas()
+        // The window server lists a newly ordered window a moment later, longer on a loaded
+        // runner: wait (bounded) for it to appear, checking nothing is ever drawn meanwhile.
+        var alphas = Headless.onScreenWindowAlphas()
+        let deadline = Date().addingTimeInterval(5)
+        while alphas[window.windowNumber] == nil, Date() < deadline {
+            #expect(alphas.filter { $0.value > 0 }.isEmpty, sourceLocation: sourceLocation)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            alphas = Headless.onScreenWindowAlphas()
+        }
         #expect(window.isVisible, sourceLocation: sourceLocation)
         #expect(alphas[window.windowNumber] == 0, "window server alpha \(String(describing: alphas[window.windowNumber]))",
                 sourceLocation: sourceLocation)
