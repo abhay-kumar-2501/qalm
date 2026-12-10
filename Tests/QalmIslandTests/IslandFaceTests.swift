@@ -62,11 +62,10 @@ import Testing
     }
 
     @Test func motionFollowsTheSpecAndReduceMotionCrossFades() {
-        // Only checks which branch is picked; SwiftUI animations are opaque values.
-        #expect(IslandStage.animation(from: .closed, to: .expanded(height: 150), reduceMotion: true)
-                == .easeInOut(duration: IslandMotion.crossFade))
-        #expect(IslandStage.animation(from: .closed, to: .expanded(height: 150), reduceMotion: false) == IslandMotion.spring)
-        #expect(IslandStage.animation(from: .closed, to: .wings(wing: 40, strip: 0), reduceMotion: false) == IslandMotion.spring)
+        // Only checks which branch is picked; SwiftUI animations are opaque values. The shape's
+        // own motion is `IslandMorphTimeline` (IslandMotionTests).
+        #expect(IslandStage.contentAnimation(reduceMotion: true) == .easeInOut(duration: IslandMotion.crossFade))
+        #expect(IslandStage.contentAnimation(reduceMotion: false) == IslandMotion.spring)
     }
 }
 

@@ -75,9 +75,14 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
     var pendingOneShots: Int { (startupToken == nil ? 0 : 1) + (restartToken == nil ? 0 : 1) }
     var isRunning: Bool { stream != nil }
 
-    init(scheduler: any OneShotScheduling, makeStream: @escaping @Sendable () async -> (any IslandNowPlayingStream)?) {
+    /// Test hook: the work in flight (`IslandPendingWork`); nil in the app.
+    private let work: IslandPendingWork?
+
+    init(scheduler: any OneShotScheduling, makeStream: @escaping @Sendable () async -> (any IslandNowPlayingStream)?,
+         work: IslandPendingWork? = nil) {
         self.scheduler = scheduler
         self.makeStream = makeStream
+        self.work = work
     }
 
     /// Run the stream (true) or end it (false). Idempotent.
@@ -109,7 +114,7 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
         status = .starting
         launches += 1
         let make = makeStream
-        Task { [weak self] in
+        work.task { [weak self] in
             let stream = await Self.make(make)
             guard let self, self.generation == generation, self.wanted else {
                 stream?.terminate()
@@ -130,15 +135,20 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
 
     private func started(_ stream: any IslandNowPlayingStream, generation: Int) {
         let reader = IslandStreamReader()
+        let work = work
         let ok = stream.start(onData: { [weak self] data in
             let updates = reader.feed(data)
             guard !updates.isEmpty else { return }
+            work?.begin()
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.received(updates, generation: generation) }
+                work?.end()
             }
         }, onExit: { [weak self] exit in
+            work?.begin()
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.exited(exit, generation: generation) }
+                work?.end()
             }
         })
         guard ok else {

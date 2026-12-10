@@ -1,12 +1,14 @@
 import QalmCore
 import SwiftUI
 
-/// The panel's whole content: one pure-black shape, laid out from the top center of the panel (on
-/// a notched display that is the top of the screen, centered on the notch), morphing between the
-/// notch, the collapsed readout and the expanded view, with the content inside fading in after it.
+/// The panel's whole content, laid out from the top center of the panel (on a notched display that
+/// is the top of the screen, centered on the notch). The live panel draws the black shape and
+/// clips the content with Core Animation (`IslandMorphLayers`); `drawsShape` draws both here
+/// instead, for still renders.
 struct IslandView: View {
     let display: IslandDisplayModel
     let stage: IslandStage
+    var drawsShape = true
     @Environment(\.hudRendering) private var rendering
     @Namespace private var glyphs
 
@@ -14,13 +16,7 @@ struct IslandView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            if stage.shown {
-                if reduceMotion {
-                    island.id(stage.revision).transition(.opacity)
-                } else {
-                    island.transition(.opacity)
-                }
-            }
+            if stage.shown { island.transition(.opacity) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.islandNowPlaying, display.content.nowPlaying)
@@ -32,24 +28,18 @@ struct IslandView: View {
     private var island: some View {
         let shape = stage.shape
         let outline = IslandShape(spec: shape)
-        return outline
-            .fill(IslandStyle.fill)
-            .overlay(alignment: .top) {
-                content
-                    // Hover affordance: the content grows slightly (inside the shape, which stays
-                    // exactly the bezel's size); a click opens the details.
-                    .scaleEffect(display.hovered ? IslandConstants.hoverContentScale : 1, anchor: .top)
-                    .animation(IslandMotion.value(reduceMotion: reduceMotion), value: display.hovered)
-                    .frame(width: shape.size.width, height: shape.size.height, alignment: .top)
-                    .clipShape(outline)
-                    // Nothing under the hardware cutout, in any frame of any morph (B3).
-                    .islandNotchClip(display.geometry.notch?.size)
-            }
-            .frame(width: shape.size.width, height: shape.size.height)
-            .contentShape(outline)
-            .onTapGesture { stage.onTap?() }
-            // The shape is centered on the notch; the panel is too (kept for a panel mid-move).
-            .offset(x: shape.centerOffset - stage.panelOffset)
+        return ZStack(alignment: .top) {
+            if drawsShape { outline.fill(IslandStyle.fill) }
+            content
+                // Hover affordance: the content grows slightly (inside the shape, which stays
+                // exactly the bezel's size); a click opens the details.
+                .scaleEffect(display.hovered ? IslandConstants.hoverContentScale : 1, anchor: .top)
+                .animation(IslandMotion.value(reduceMotion: reduceMotion), value: display.hovered)
+                .modifier(IslandStillClip(outline: outline, notch: display.geometry.notch?.size, enabled: drawsShape))
+        }
+        .frame(width: shape.size.width, height: shape.size.height, alignment: .top)
+        .contentShape(outline)
+        .onTapGesture { stage.onTap?() }
     }
 
     // MARK: Content
@@ -78,6 +68,7 @@ struct IslandView: View {
                 IslandWingsContent(face: face, pieces: pieces, badges: content.privacyBadges, wings: wings,
                                    notch: notch.size, bottomRadius: stage.shape.bottomRadius, glyphs: glyphs,
                                    meter: content.meter)
+                    .frame(width: stage.shape.size.width, height: stage.shape.size.height, alignment: .top)   // kept while it leaves
                     .id("wings." + faceKey)
                     .transition(contentTransition)
             }
@@ -91,6 +82,7 @@ struct IslandView: View {
                         IslandPillContent(face: face, badges: content.privacyBadges, glyphs: glyphs)
                     }
                 }
+                .frame(width: stage.shape.size.width, height: stage.shape.size.height, alignment: .top)   // kept while it leaves
                 .id("below." + faceKey)
                 .transition(contentTransition)
             }
@@ -100,6 +92,7 @@ struct IslandView: View {
                 IslandBezelContent(face: content.bezelFace, line: content.bezelLine, bezel: bezel,
                                    notchWidth: notch.width, action: content.bezelAction, meter: content.meter,
                                    glyphs: glyphs, onOpenDetails: stage.onOpenDetails)
+                    .frame(width: stage.shape.size.width, height: stage.shape.size.height, alignment: .top)   // kept while it leaves
                     .id("bezel")
                     .transition(contentTransition)
             }
@@ -110,6 +103,7 @@ struct IslandView: View {
                                   layout: content.expandedLayout(topInset: geometry.expandedTopInset, shapeWidth: width,
                                                                  ear: geometry.expandedEar),
                                   ear: geometry.expandedEar, width: width, glyphs: glyphs)
+                .frame(width: stage.shape.size.width, height: stage.shape.size.height, alignment: .top)   // kept while it leaves
                 .id("expanded." + faceKey)
                 .transition(contentTransition)
         }
@@ -540,5 +534,21 @@ struct IslandTrayRowView: View {
         }
         .frame(height: IslandConstants.trayRowHeight)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// A still render's clip: the content inside the outline and out of the cutout (B3). The live panel
+/// masks with the morph's own layer instead, frame-locked to the fill.
+private struct IslandStillClip: ViewModifier {
+    let outline: IslandShape
+    let notch: CGSize?
+    let enabled: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled {
+            content.clipShape(outline).islandNotchClip(notch)
+        } else {
+            content
+        }
     }
 }
