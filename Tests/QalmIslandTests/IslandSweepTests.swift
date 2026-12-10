@@ -30,7 +30,7 @@ import Testing
         let right = CGRect(x: m.left + m.notchWidth, y: m.height - m.safeTop,
                            width: m.width - m.left - m.notchWidth, height: m.safeTop)
         let info = try #require(ScreenGeometry.notch(frame: frame, safeAreaTop: m.safeTop, leftArea: left,
-                                                     rightArea: right)
+                                                     rightArea: right))
         return (info, frame, (m.left, m.left + m.notchWidth))
     }
 
