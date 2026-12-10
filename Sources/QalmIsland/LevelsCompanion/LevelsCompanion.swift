@@ -3,9 +3,10 @@ import Foundation
 import QalmCore
 
 /// `island.levels.placement`: where the exact levels show when a volume or brightness key is
-/// pressed. Exactly one qalm readout per key press: next to the pop-up turns the Island's volume,
-/// output and brightness readouts off (`IslandSystemSources.Environment.levelsBesideHUD`).
-/// The default is the Island (no separate widget); a choice the user stored is kept.
+/// pressed. The Island's own wing readouts always show, whatever this says; `nextToHUD` only adds
+/// the optional pill under the system pop-up (off by default; the Island-only build has none).
+/// The default is the Island (no separate widget). A "next to the pop-up" choice stored before the
+/// Island showed levels itself is moved to the Island once (`migrateStoredPlacement`).
 enum LevelsPlacement: String, Codable, Sendable, CaseIterable {
     /// A small pill right under the system's own pop-up (an option, off by default).
     case nextToHUD
@@ -13,18 +14,30 @@ enum LevelsPlacement: String, Codable, Sendable, CaseIterable {
     case island
     /// Neither.
     case off
-
-    var title: String {
-        switch self {
-        case .nextToHUD: "Next to the system pop-up"
-        case .island: "In the Island"
-        case .off: "Off"
-        }
-    }
 }
 
 extension SettingKey where Value == LevelsPlacement {
     static var levelsPlacement: SettingKey<LevelsPlacement> { SettingKey("island.levels.placement", default: .island) }
+}
+
+extension SettingKey where Value == Bool {
+    /// Set once `LevelsPlacement.migrateStoredPlacement` has run.
+    static var levelsPlacementMigrated: SettingKey<Bool> { SettingKey("island.levels.placementMigrated", default: false) }
+}
+
+extension LevelsPlacement {
+    /// One-time: a stored "next to the pop-up" (chosen when it was the only place for exact levels)
+    /// becomes "In the Island", so the old pill never shows unasked and those users get the
+    /// Island's levels. A pill chosen again afterwards is an explicit option and is kept.
+    /// Returns true when it changed the stored value.
+    @MainActor @discardableResult
+    static func migrateStoredPlacement(in settings: any SettingsStoring) -> Bool {
+        guard !settings.get(.levelsPlacementMigrated) else { return false }
+        settings.set(.levelsPlacementMigrated, true)
+        guard settings.get(.levelsPlacement) == .nextToHUD else { return false }
+        settings.set(.levelsPlacement, .island)
+        return true
+    }
 }
 
 /// Draws the pill. Frames are in CoreGraphics coordinates (origin top-left of the main display).

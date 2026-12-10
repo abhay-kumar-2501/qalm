@@ -251,28 +251,6 @@ private let decoy = HUDLocator.Window(bundleID: "com.apple.controlcenter", layer
         #expect(!companion.isSubscribed)
         #expect(hub.activeSubscriptions.isEmpty)
     }
-
-    @Test func besideThePopUpOneKeyPressShowsExactlyOneQalmReadout() {
-        let h = IslandHarness()
-        h.settings.set(.levelsPlacement, .nextToHUD)
-        h.system.addStatusItem(x: 1001)
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
-        let controller = h.makeController()
-        controller.start()
-        let rig = Rig(hub: h.hub, settings: h.settings)
-        h.scheduler.advance(by: 1)
-        rig.publish(LevelsCompanion.volume, .number(43.75))
-        rig.publish(LevelsCompanion.brightness, .vector([215, 71.25, 0]))
-        #expect(controller.content.presentation.primary?.id != "audio.volume")
-        #expect(controller.content.presentation.primary?.id != "display.brightness")
-        #expect(rig.companion.entrances == 1)
-        // "In the Island": the Island's readout, no pill.
-        h.settings.set(.levelsPlacement, .island)
-        h.hub.publish("audio.output.volume", .number(50))
-        #expect(controller.content.presentation.primary?.id == "audio.volume")
-        #expect(rig.companion.entrances == 1)
-        controller.stop()
-    }
 }
 
 @MainActor @Suite struct IslandBrightnessEstimateTests {
@@ -290,21 +268,5 @@ private let decoy = HUDLocator.Window(bundleID: "com.apple.controlcenter", layer
         #expect(posted?.rows.first?.value == "78%")
         hub.publish("display.brightnessEvents", .vector([260, 80, 0]))
         #expect(log.posts("display.brightness").last?.subtitle == "260 nits")
-    }
-
-    @Test func besideThePopUpTheIslandPostsNoLevelReadouts() {
-        let scheduler = ManualScheduler()
-        let hub = FakeSensorHub(catalog: islandDescriptors())
-        let log = ActivityLog(scheduler: scheduler)
-        let sources = IslandSystemSources(environment: .init(hub: hub, activities: log.center, verbs: VerbRegistry(),
-                                                             appName: { $0 }, scheduler: scheduler,
-                                                             levelsBesideHUD: { true }))
-        hub.publish("display.brightnessEvents", .vector([190, 65, 0]))
-        hub.publish("audio.output.volume", .number(40))
-        sources.update(enabled: [.brightness, .audio], needsFocusState: false)
-        hub.publish("display.brightnessEvents", .vector([240, 77.5, 0]))
-        hub.publish("audio.output.volume", .number(50))
-        #expect(log.posts("display.brightness").isEmpty)
-        #expect(log.posts("audio.volume").isEmpty)
     }
 }

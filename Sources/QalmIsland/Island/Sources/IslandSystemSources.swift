@@ -32,10 +32,6 @@ import QalmCore
         var now: @MainActor () -> Date = { Date() }
         /// qalm's own PID: only this process (and qalm's bundle) is left out, not processes it started.
         var ownPID: Int32 = ProcessInfo.processInfo.processIdentifier
-        /// True while the exact levels show next to the system pop-up (`LevelsCompanion`): the
-        /// Island then leaves its volume, output and brightness readouts to that pill, so one
-        /// key press never shows two qalm readouts. Keep this rule when merging #92/#94.
-        var levelsBesideHUD: @MainActor () -> Bool = { false }
         /// The shown player's track details from an optional adapter (Spotify, Music): the media
         /// source tells it which app shows. nil: the generic music face only.
         var nowPlaying: IslandNowPlayingDetails?
@@ -214,6 +210,8 @@ import QalmCore
 
     func post(_ activity: Activity) {
         if activity.lifetime == .ongoing { postedOngoing.insert(activity.id) }
+        // The face draws the app's icon: resolve it off the main thread now, once.
+        if let bundleID = IslandMediaSource.bundleID(fromActivityID: activity.id) { IslandAppIcon.prefetch(bundleID) }
         env.activities.post(activity)
     }
 
@@ -322,7 +320,18 @@ import QalmCore
             settledExternal = knownExternal
         }
         checkCritical(batch, previous)
+        checkFull(batch, previous)
         updateCharging()
+    }
+
+    /// The battery reached 100 % on the charger (a crossing, never the state at install or a repeat).
+    private func checkFull(_ batch: [MetricID: MetricValue], _ previous: [MetricID: MetricValue]) {
+        guard batch[Self.percent] != nil, onExternalPower,
+              let old = SensorValues.percent(previous[Self.percent], unit: unit(Self.percent)),
+              let new = percent(Self.percent), old < 100, new >= 100 else { return }
+        post(Activity(id: "power.full", kind: .power, lifetime: .transient(seconds: IslandConstants.fullSeconds),
+                      glyph: ActivityGlyph(symbol: "battery.100percent", tint: .accent),
+                      readout: .text(Self.percentText(new)), title: "Fully charged"))
     }
 
     private var onExternalPower: Bool {
@@ -465,13 +474,34 @@ import QalmCore
          [Self.volumeDB, Self.sampleRate, Self.bitDepth])
     }
 
+    /// The current output reports a volume. False after a device change that brought none (HDMI,
+    /// some AirPlay): the level the hub still holds belongs to the previous device.
+    private var deviceHasVolume = true
+    private lazy var marks = IslandLevelMarks(scheduler: env.scheduler)
+
+    override func start() {
+        deviceHasVolume = last[Self.volume] != nil
+        marks.seed(percent(Self.volume).map { $0 / 100 })
+    }
+
+    override func willUninstall() { marks.cancel() }
+
     override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
         if changed(Self.inputMuted, batch, previous) { postMicMute() }
-        guard !env.levelsBesideHUD() else { return }   // the pill beside the system pop-up shows these
-        if changed(Self.device, batch, previous) {
+        let deviceChanged = changed(Self.device, batch, previous)
+        if batch[Self.volume] != nil {
+            deviceHasVolume = true
+        } else if deviceChanged {
+            deviceHasVolume = false
+        }
+        if deviceChanged {
             // A new device brings its own volume in the same batch: that is not a volume change.
+            marks.seed(deviceHasVolume ? percent(Self.volume).map { $0 / 100 } : nil)
             postRoute()
         } else if changed(Self.volume, batch, previous) || changed(Self.muted, batch, previous) {
+            // The sources are installed before the state arrives: the value before this press is
+            // the first press's direction.
+            marks.seedIfEmpty(SensorValues.percent(previous[Self.volume], unit: unit(Self.volume)).map { $0 / 100 })
             postVolume()
         }
     }
@@ -483,13 +513,16 @@ import QalmCore
     }
 
     static func volumeSymbol(level: Double, muted: Bool) -> String {
-        if muted || level <= 0 { return "speaker.slash.fill" }
-        return level < 0.34 ? "speaker.wave.1.fill" : level < 0.67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
+        IslandLevels.volumeSymbol(level: level, muted: muted)
     }
 
     private func postVolume() {
         let muted = SensorValues.flag(value(Self.muted)) ?? false
-        let level = muted ? 0 : (percent(Self.volume) ?? 0) / 100
+        let reported = deviceHasVolume ? percent(Self.volume).map { $0 / 100 } : nil
+        // An output with no volume control never shows a number: it says so (muted still shows).
+        let raw: Double
+        if let reported { raw = reported } else if muted { raw = 0 } else { return postNoVolume() }
+        let level = muted ? 0 : raw
         var rows: [(label: String, value: String)] = []
         if let device = SensorValues.text(value(Self.device)) {
             // Not the built-in speakers: an "Output" row, which the wing shows after the level.
@@ -498,10 +531,38 @@ import QalmCore
         }
         if let db = formatted(Self.volumeDB, unit: .decibels, digits: 1) { rows.append(("Level", db)) }
         if let format = formatText() { rows.append(("Format", format)) }
-        post(Activity(id: "audio.volume", kind: .audio, lifetime: .transient(seconds: IslandConstants.volumeSeconds),
-                      glyph: ActivityGlyph(symbol: Self.volumeSymbol(level: level, muted: muted), tint: .primary),
-                      readout: .level(level), title: "Volume",
-                      subtitle: muted ? "Muted" : IslandFace.percent(level), rows: rows))
+        let mark = reported == nil ? nil : marks.press(to: raw) { [weak self] resting in self?.settleVolume(resting) }
+        let activity = IslandLevels.marked(
+            Activity(id: "audio.volume", kind: .audio, lifetime: .transient(seconds: IslandConstants.volumeSeconds),
+                     glyph: ActivityGlyph(symbol: Self.volumeSymbol(level: level, muted: muted), tint: .primary),
+                     readout: .level(level), title: "Volume",
+                     subtitle: muted ? "Muted" : IslandFace.percent(level), rows: rows), muted ? nil : mark)
+        shownVolume = activity
+        post(activity)
+    }
+
+    /// The last volume readout, re-posted without its direction when that fades.
+    private var shownVolume: Activity?
+
+    private func settleVolume(_ resting: IslandLevelMark?) {
+        guard let shown = shownVolume else { return }
+        let muted = SensorValues.flag(value(Self.muted)) ?? false
+        let seconds = IslandConstants.volumeSeconds - IslandLevels.markSeconds
+        post(IslandLevels.marked(shown, muted ? nil : resting, seconds: seconds))
+    }
+
+    private func postNoVolume() {
+        marks.cancel()
+        shownVolume = nil
+        let transport = SensorValues.text(value(Self.transport))
+        post(noVolumeActivity(id: "audio.volume", transport: transport, seconds: IslandConstants.volumeSeconds))
+    }
+
+    private func noVolumeActivity(id: String, transport: String?, seconds: Double) -> Activity {
+        let name = SensorValues.text(value(Self.device)) ?? "Output"
+        return Activity(id: id, kind: .audio, lifetime: .transient(seconds: seconds),
+                        glyph: ActivityGlyph(symbol: Self.routeSymbol(transport: transport), tint: .primary),
+                        readout: .text(IslandLevels.noVolumeText), title: name, subtitle: IslandLevels.noVolumeMessage)
     }
 
     /// The output is the Mac's own (or its connection is unknown: never named in the wing then).
@@ -521,8 +582,16 @@ import QalmCore
     }
 
     private func postRoute() {
+        // A route change ends the press: no fade re-post of the previous output's level.
+        marks.cancel()
+        shownVolume = nil
         let name = SensorValues.text(value(Self.device)) ?? "Output"
         let transport = SensorValues.text(value(Self.transport))
+        if !deviceHasVolume {
+            // Said in the wing: the keys do nothing on this output, and no number is made up.
+            post(noVolumeActivity(id: "audio.route", transport: transport, seconds: IslandConstants.routeSeconds))
+            return
+        }
         var rows: [(label: String, value: String)] = []
         if let transport { rows.append(("Transport", transport)) }
         if let format = formatText() { rows.append(("Format", format)) }
@@ -553,21 +622,44 @@ import QalmCore
 
     override var metrics: (event: Set<MetricID>, passive: Set<MetricID>) { ([Self.events], []) }
 
+    private lazy var marks = IslandLevelMarks(scheduler: env.scheduler)
+    private var shown: Activity?
+
+    override func start() {
+        marks.seed(last[Self.events].flatMap(BrightnessEvent.decode).map(Self.level))
+    }
+
+    override func willUninstall() { marks.cancel() }
+
+    private static func level(_ event: (nits: Double, percent: Double?, estimated: Bool)) -> Double {
+        event.percent.map { $0 / 100 } ?? min(event.nits / referenceNits, 1)
+    }
+
+    /// An external display (or any with no brightness read) never sends an event, so nothing
+    /// shows: brightness is simply absent there.
     override func handle(_ batch: [MetricID: MetricValue], previous: [MetricID: MetricValue]) {
-        guard !env.levelsBesideHUD() else { return }   // the pill beside the system pop-up shows it
         guard changed(Self.events, batch, previous), let reading = batch[Self.events] else { return }
         guard let event = BrightnessEvent.decode(reading) else { return }
         let slider = event.percent
-        let level = slider.map { $0 / 100 } ?? min(event.nits / Self.referenceNits, 1)
+        let level = min(max(Self.level(event), 0), 1)
         var rows: [(label: String, value: String)] = []
         // The luminance is the value ("312 nits"); an estimate is never a plain number ("≈ 312 nits").
         let subtitle = Self.nitsText(event.nits, estimated: event.estimated)
         if let slider { rows.append(("Brightness", IslandFace.percent(slider / 100))) }
-        post(Activity(id: "display.brightness", kind: .brightness,
-                      lifetime: .transient(seconds: IslandConstants.brightnessSeconds),
-                      glyph: ActivityGlyph(symbol: level < 0.5 ? "sun.min.fill" : "sun.max.fill", tint: .primary),
-                      readout: .level(min(max(level, 0), 1)), title: "Brightness",
-                      subtitle: subtitle, rows: rows))
+        marks.seedIfEmpty(previous[Self.events].flatMap(BrightnessEvent.decode).map(Self.level))
+        let mark = marks.press(to: level) { [weak self] resting in self?.settle(resting) }
+        let activity = IslandLevels.marked(
+            Activity(id: "display.brightness", kind: .brightness,
+                     lifetime: .transient(seconds: IslandConstants.brightnessSeconds),
+                     glyph: ActivityGlyph(symbol: level < 0.5 ? "sun.min.fill" : "sun.max.fill", tint: .primary),
+                     readout: .level(level), title: "Brightness", subtitle: subtitle, rows: rows), mark)
+        shown = activity
+        post(activity)
+    }
+
+    private func settle(_ resting: IslandLevelMark?) {
+        guard let shown else { return }
+        post(IslandLevels.marked(shown, resting, seconds: IslandConstants.brightnessSeconds - IslandLevels.markSeconds))
     }
 
     /// `[nits]`, `[nits, slider %]` or `[nits, slider %, estimated]`.
