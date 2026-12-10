@@ -13,15 +13,15 @@ func notchedScreen(width: CGFloat, height: CGFloat, notchMinX: CGFloat, notchWid
     let right = CGRect(x: notchMinX + notchWidth, y: height - safeTop, width: width - notchMinX - notchWidth, height: safeTop)
     let notch = ScreenGeometry.notch(frame: frame, safeAreaTop: safeTop, leftArea: left, rightArea: right)
     return IslandScreen(id: 1, frame: frame, visibleFrame: CGRect(x: frame.minX, y: frame.minY, width: width, height: height - band),
-                        notch: notch, isBuiltIn: true, isMain: true)
+                        notch: notch, isBuiltIn: true, isMain: true, scale: 2)
 }
 
 func plainScreen(_ frame: CGRect, band: CGFloat = 25, id: UInt32 = 2, isMain: Bool = false) -> IslandScreen {
     IslandScreen(id: id, frame: frame, visibleFrame: CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height - band),
-                 notch: nil, isBuiltIn: false, isMain: isMain)
+                 notch: nil, isBuiltIn: false, isMain: isMain, scale: 2)
 }
 
-/// This Mac: 1470 × 956, notch x 646 to 825 (179 × 32), menu bar band 33.
+/// This Mac: 1470 × 956, notch x 646 to 825 (179 × 32), menu bar band 33 (measured: 1 pt taller than the notch).
 let defaultBuiltIn = notchedScreen(width: 1470, height: 956, notchMinX: 646, notchWidth: 179, safeTop: 32, band: 33)
 /// "More Space" and "Larger Text" style modes: the notch rectangle changes with the mode.
 let moreSpace = notchedScreen(width: 1710, height: 1112, notchMinX: 751, notchWidth: 208, safeTop: 37, band: 38)
@@ -82,9 +82,9 @@ let everyMode: [IslandMode] = [
     @Test func radiiFollowTheSpec() {
         let geometry = IslandGeometry(screen: defaultBuiltIn)
         let closed = geometry.shape(for: .closed)
-        #expect(closed.topRadius == 6 && closed.bottomRadius == 10)
+        #expect(closed.topRadius == 0 && closed.bottomRadius == 10)    // the cutout itself: no ear
         let peek = geometry.shape(for: .wings(wing: 40, strip: 0))
-        #expect(peek.topRadius == 7 && peek.bottomRadius == 12)
+        #expect(peek.topRadius == 7 && peek.bottomRadius == 10)        // flat wings: the cutout's corner
         let open = geometry.shape(for: .expanded(height: 160))
         #expect(open.topRadius == 0 && open.bottomRadius == 22)       // square top: flush with the top edge
     }

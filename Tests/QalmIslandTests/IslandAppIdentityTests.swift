@@ -4,7 +4,8 @@ import Testing
 @testable import QalmIsland
 
 /// A fake process tree and LaunchServices for `IslandAppDirectory`.
-@MainActor final class FakeAppSystem: IslandAppSystem {
+/// Answers at once on the main thread (its directories run `.inline`).
+final class FakeAppSystem: IslandAppSystem, @unchecked Sendable {
     var processes: [Int32: IslandRunningProcess] = [:]
     var parents: [Int32: Int32] = [:]
     var installed: [String: String] = [:]               // bundle ID → app path
@@ -28,7 +29,7 @@ import Testing
     func audioProcesses() -> [IslandAudioProcess]? { audio }
     var startTimes: [Int32: UInt64] = [:]
     func startTime(pid: Int32) -> UInt64? { startTimes[pid] }
-    func observeTermination(_ handler: @escaping @MainActor (Int32) -> Void) -> ObservationToken? {
+    @MainActor func observeTermination(_ handler: @escaping @MainActor (Int32) -> Void) -> ObservationToken? {
         onTerminate = handler
         return ObservationToken {}
     }
@@ -41,7 +42,7 @@ import Testing
         infos[path] = IslandBundleInfo(bundleID: bundleID, name: name, category: category)
     }
 
-    func terminate(_ pid: Int32) {
+    @MainActor func terminate(_ pid: Int32) {
         processes.removeValue(forKey: pid)
         onTerminate?(pid)
     }
@@ -51,7 +52,7 @@ import Testing
     let system = FakeAppSystem()
 
     func directory(capacity: Int = IslandAppDirectory.capacity) -> IslandAppDirectory {
-        IslandAppDirectory(system: system, capacity: capacity)
+        IslandAppDirectory(system: system, background: .inline, capacity: capacity)
     }
 
     /// No raw bundle ID ever reaches what the Island shows.
@@ -228,7 +229,7 @@ import Testing
         log = ActivityLog(scheduler: scheduler)
         sources = IslandSystemSources(environment: .init(hub: hub, activities: log.center, verbs: VerbRegistry(),
                                                          appName: { $0 }, ownBundleID: "dev.qalm.app",
-                                                         apps: IslandAppDirectory(system: system), now: { clock.now },
+                                                         apps: IslandAppDirectory(system: system, background: .inline), now: { clock.now },
                                                          ownPID: 40))
         system.addApp(pid: 20, bundleID: "org.fake-\(UUID().uuidString.prefix(6)).meet", path: "/Applications/Meetly.app", name: "Meetly")
         system.addApp(pid: 30, bundleID: "net.voice.notes", path: "/Applications/Notes Vocales.app", name: "Notes vocales")
@@ -375,7 +376,7 @@ import Testing
         log = ActivityLog(scheduler: scheduler)
         sources = IslandSystemSources(environment: .init(hub: hub, activities: log.center, verbs: VerbRegistry(),
                                                          appName: { $0 }, scheduler: scheduler, ownBundleID: "dev.qalm.app",
-                                                         apps: IslandAppDirectory(system: system)))
+                                                         apps: IslandAppDirectory(system: system, background: .inline)))
         sources.update(enabled: [.nowPlaying], needsFocusState: false)
     }
 

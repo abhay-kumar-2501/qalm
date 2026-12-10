@@ -85,9 +85,17 @@ import SwiftUI
 
     /// The Menus row's button: macOS's own Accessibility prompt the first time, System Settings after.
     func allowAccessibility() { context.permissions.request(.accessibility) }
+    func openAccessibilitySettings() { context.permissions.openSystemSettings(for: .accessibility) }
 
     /// The readouts shown like the system's own: volume (and output, microphone) and brightness.
     static let readoutKinds: [ActivityKind] = [.audio, .brightness]
+
+    /// Brightness exists only where the Mac reads a built-in display's brightness; with none (a
+    /// desktop Mac with an external display) its switch is hidden, not shown dead.
+    var brightnessSupported: Bool { context.sensors.descriptor(IslandBrightnessSource.events) != nil }
+    var shownReadoutKinds: [ActivityKind] {
+        Self.readoutKinds.filter { $0 != .brightness || brightnessSupported }
+    }
 
     var switchableKinds: [ActivityKind] { IslandKinds.switchable(focusAvailable: focusAvailable) }
     /// The other activity kinds, after the readouts.
@@ -181,7 +189,7 @@ struct IslandMenuBarSettingsView: View {
 
             if model.visible {
                 Section {
-                    ForEach(IslandSettingsModel.readoutKinds, id: \.self, content: kindToggle)
+                    ForEach(model.shownReadoutKinds, id: \.self, content: kindToggle)
                 } header: {
                     Text("Readouts")
                 } footer: {
@@ -193,13 +201,10 @@ struct IslandMenuBarSettingsView: View {
                 }
 
                 Section {
-                    LabeledContent("Accessibility") {
-                        if model.accessibilityTrusted {
-                            Text("Allowed").foregroundStyle(.secondary)
-                        } else {
-                            Button("Open Settings") { model.allowAccessibility() }
-                        }
-                    }
+                    // On asks again (macOS's own flow); off opens System Settings, where it is revoked.
+                    Toggle("Let the Island see app menus", isOn: Binding(
+                        get: { model.accessibilityTrusted },
+                        set: { $0 ? model.allowAccessibility() : model.openAccessibilitySettings() }))
                 } header: {
                     Text("Menus")
                 } footer: {
@@ -209,6 +214,11 @@ struct IslandMenuBarSettingsView: View {
                 Section {
                     Toggle("Live music waveform", isOn: binding(model.liveMusicWaveform, model.setLiveMusicWaveform))
                         .disabled(!model.isEnabled(.nowPlaying))
+                    if let notices = Self.acknowledgementsURL {
+                        LabeledContent("Song details for any app") {
+                            Button("Acknowledgements") { NSWorkspace.shared.open(notices) }
+                        }
+                    }
                 } footer: {
                     Text(Self.waveformFooter)
                 }
@@ -264,6 +274,12 @@ struct IslandMenuBarSettingsView: View {
     private var behaviorFooter: String {
         let sharing = "Screen sharing apps are asked to leave the Island out; some ignore this."
         return model.focusAvailable ? sharing + " In a Focus, clipboard and window snap activities stay quiet." : sharing
+    }
+
+    /// The third-party notices shipped in the app (`THIRD_PARTY_NOTICES.md`): the Now Playing
+    /// helper's license and credits. nil outside an app bundle (tests, `swift run`).
+    static var acknowledgementsURL: URL? {
+        Bundle.main.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "md")
     }
 
     /// The one-line why of the live waveform switch.

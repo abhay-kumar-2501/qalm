@@ -13,7 +13,7 @@ import Testing
 
     private func plan(menuSpan: CGFloat? = nil, statusSpan: CGFloat? = nil, screen: IslandScreen = defaultBuiltIn) -> IslandBezel {
         let geometry = IslandGeometry(screen: screen)
-        return IslandPlanner.bezel(notch: geometry.notch!, frame: geometry.frame, menuSpan: menuSpan, statusSpan: statusSpan)
+        return IslandPlanner.bezel(notch: geometry.notch!, frame: geometry.frame, leftSpan: menuSpan, rightSpan: statusSpan)
     }
 
     @Test(arguments: [defaultBuiltIn, moreSpace, largerText])
@@ -28,13 +28,14 @@ import Testing
         #expect(rect.contains(notch))
         let shape = geometry.shape(for: mode)
         #expect(shape.topRadius == 0 && shape.rightTopRadius == 0)              // square top corners
-        #expect(shape.bottomRadius == IslandConstants.closedBottomRadius)        // the notch's own bottom radius
+        // The cutout's own radius plus how far the bar runs below it.
+        #expect(shape.bottomRadius == geometry.notchRadius + rect.height - notch.height)
         #expect(geometry.panelFrame(for: mode) == rect)                         // no shadow room
     }
 
-    @Test func theReachIsTheDefaultOrTheMeasuredLimitNeverUnderTheFloor() {
-        #expect(plan().side == IslandConstants.bezelDefaultSide)                  // nothing measured: 180
-        #expect(plan(menuSpan: 400).side == IslandConstants.bezelMaximumSide)     // measured, plenty of room: 200
+    @Test func theReachIsTheMaximumOrTheMeasuredLimitNeverUnderTheFloor() {
+        #expect(plan().side == IslandConstants.bezelMaximumSide)                  // nothing beside the notch: 200
+        #expect(plan(menuSpan: 400).side == IslandConstants.bezelMaximumSide)     // plenty of room: 200
         #expect(plan(menuSpan: 120).side == 120 - IslandConstants.occupancyMargin)  // the menus limit it
         #expect(plan(menuSpan: 400, statusSpan: 100).side == 100 - IslandConstants.occupancyMargin)   // the status items
         #expect(plan(menuSpan: 0).side == IslandPlanner.liveWingMinimum)          // never under the 36 pt floor
@@ -343,8 +344,22 @@ import Testing
         controller.stop()
     }
 
+    /// An item that appeared with no event just before the click must not turn the click that
+    /// ends the event's bar into one that opens the card.
+    @Test func aClickOnTheAutoBarStillEndsItWhenAnItemAppearedJustBefore() throws {
+        let controller = started()
+        h.activities.post(plug)
+        #expect(bezel && controller.isAutoBezelActive)
+        let notch = try #require(surface.display.geometry.notch)
+        h.system.addStatusItem(x: notch.maxX + 30)       // no event: only the click's read would see it
+        surface.events.clicked()
+        #expect(!bezel && !controller.isAutoBezelActive)
+        #expect(mode?.isExpanded != true)
+        controller.stop()
+    }
+
     @Test func aCrowdedMenuBarKeepsTheWingsForEventsButAClickShowsTheBar() {
-        h.system.menuEdge = IslandMenuEdge(maxX: 560, cgY: 0)   // menus end 86 pt before the notch: side 74
+        h.system.menuEdge = IslandMenuTitles(maxX: 560, cgY: 0)   // menus end 86 pt before the notch: side 74
         let controller = started()
         h.activities.post(plug)
         #expect(!bezel)
@@ -366,17 +381,26 @@ import Testing
         controller.stop()
     }
 
+    /// Menus at the notch: no bar fits, a click opens the card, never narrower than the default,
+    /// and inside the menu bar it keeps to the notch (a neck), so it covers no menu title.
     @Test func theCardIsNeverNarrowerThanTheDefaultEvenWithCrowdedMenus() throws {
-        h.system.menuEdge = IslandMenuEdge(maxX: 640, cgY: 0)   // menus at the notch: the bar is 36 pt a side
+        h.system.menuEdge = IslandMenuTitles(maxX: 640, cgY: 0)
         let controller = started()
         surface.openCard()
         let geometry = surface.display.geometry
         let notch = try #require(geometry.notch)
         let open = try #require(mode)
+        #expect(open.isExpanded, "\(open)")
         let card = geometry.rect(for: open)
         #expect(card.width == geometry.expandedShapeWidth)       // the old 419 pt card
         #expect(abs((notch.minX - card.minX) - (card.maxX - notch.maxX)) <= 0.5)
-        #expect(card.maxY == geometry.frame.maxY && geometry.visibleRects(for: open) == [card])
+        #expect(card.maxY == geometry.frame.maxY)
+        let title = MenuBarOccupancy.appKitRect(fromCG: try #require(h.system.menuEdge?.frames.first),
+                                                primaryHeight: h.system.primaryScreenHeight)
+        for part in geometry.visibleRects(for: open) {
+            let overlap = part.intersection(title)
+            #expect(overlap.isNull || overlap.width <= 0 || overlap.height <= 0, "\(part) covers the menu title \(title)")
+        }
         controller.stop()
     }
 

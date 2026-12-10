@@ -34,8 +34,9 @@ import QalmCore
 ///   swap back and forth.
 /// - One-shots: one at a time per stage: the debounce while a player has just started, or the
 ///   pause and then the rest of the grace while the shown one is silent.
-/// - Richer details: the app shown is handed to `env.nowPlaying` (optional adapters add the
-///   track's title, artist and cover for Spotify and Music); every app keeps this generic face.
+/// - Richer details: the app shown (or web audio) is handed to `env.nowPlaying`, which adds the
+///   track's title, artist, cover and buttons from the system's Now Playing for any app (Spotify
+///   and Music over AppleScript as the fallback); without them every app keeps this generic face.
 @MainActor final class IslandMediaSource: IslandActivitySource {
     nonisolated static let clients: MetricID = "audio.clients"
     nonisolated static let idPrefix = "media.nowPlaying"
@@ -77,6 +78,7 @@ import QalmCore
     /// Players playing since the pending debounce was armed (each must still play when it fires).
     private var pendingSet: Set<String> = []
     private var pendingToken: ObservationToken?
+    private var changesToken: ObservationToken?
     /// While the shown player is silent: marks it paused, then ends it when the grace runs out.
     private var graceToken: ObservationToken?
     /// The shown player was re-posted as paused.
@@ -106,6 +108,13 @@ import QalmCore
         let bundleID = String(id.dropFirst(prefix.count))
         // Web audio has no one app; an unbundled process (`pid.<n>`) or a bare path has no bundle ID.
         return bundleID == webAudioID || bundleID.hasPrefix("pid.") || bundleID.hasPrefix("/") ? nil : bundleID
+    }
+
+    /// The key the music face's details are looked up by: the app's bundle ID, or web audio's
+    /// (which has no one app, but the system's Now Playing may name the browser playing it).
+    nonisolated static func mediaKey(fromActivityID id: String) -> String? {
+        if let bundleID = bundleID(fromActivityID: id) { return bundleID }
+        return id == activityID(bundleID: webAudioID) ? webAudioID : nil
     }
 
     /// The app a process belongs to: `com.google.Chrome.helper.Renderer` → `com.google.Chrome`,
@@ -141,7 +150,17 @@ import QalmCore
         return out.filter { !recording.contains($0.key) }
     }
 
-    override func start() { evaluate() }
+    override func start() {
+        // An off-main audio or app read landed: who plays may be known now.
+        changesToken = apps.observeChanges { [weak self] in self?.evaluate() }
+        // The system's Now Playing runs while this source is installed; web audio takes its details
+        // only from a browser (this directory's role, from LaunchServices).
+        if let nowPlaying = env.nowPlaying {
+            nowPlaying.isWebHost = { [weak self] id in self?.apps.identity(pid: nil, bundleID: id)?.role == .browser }
+            nowPlaying.setActive(true)
+        }
+        evaluate()
+    }
 
     override func resync() { evaluate() }
 
@@ -151,6 +170,8 @@ import QalmCore
 
     override func willUninstall() {
         env.nowPlaying?.follow(nil)
+        changesToken = nil
+        env.nowPlaying?.setActive(false)
         pendingToken = nil
         graceToken = nil
         pendingSet = []
@@ -324,6 +345,7 @@ import QalmCore
                       readout: .text(paused ? Self.pausedText : "Playing"), title: web ? "Web audio" : (identity?.name ?? "App"),
                       subtitle: identity?.role == .player || web ? nil : "Playing audio"))
         IslandAppPresence.set(web ? nil : identity, for: id)
-        env.nowPlaying?.follow(web ? nil : identity?.bundleID ?? key)
+        // Web audio too: the system's Now Playing may name the browser playing it.
+        env.nowPlaying?.follow(web ? key : identity?.bundleID ?? key)
     }
 }

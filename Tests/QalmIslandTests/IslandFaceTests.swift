@@ -62,11 +62,10 @@ import Testing
     }
 
     @Test func motionFollowsTheSpecAndReduceMotionCrossFades() {
-        // Only checks which branch is picked; SwiftUI animations are opaque values.
-        #expect(IslandStage.animation(from: .closed, to: .expanded(height: 150), reduceMotion: true)
-                == .easeInOut(duration: IslandMotion.crossFade))
-        #expect(IslandStage.animation(from: .closed, to: .expanded(height: 150), reduceMotion: false) == IslandMotion.spring)
-        #expect(IslandStage.animation(from: .closed, to: .wings(wing: 40, strip: 0), reduceMotion: false) == IslandMotion.spring)
+        // Only checks which branch is picked; SwiftUI animations are opaque values. The shape's
+        // own motion is `IslandMorphTimeline` (IslandMotionTests).
+        #expect(IslandStage.contentAnimation(reduceMotion: true) == .easeInOut(duration: IslandMotion.crossFade))
+        #expect(IslandStage.contentAnimation(reduceMotion: false) == IslandMotion.spring)
     }
 }
 
@@ -257,7 +256,7 @@ import Testing
         let line = IslandText.lineHeight(IslandText.messageFont)
         #expect(notice.header == max(IslandConstants.expandedSymbolFrame, title + 2 + 2 * line))
         // No floor under a notice: 8 pt under the band, its rows, 14 pt at the bottom; nothing else.
-        #expect(notice.height == (33 + 8 + notice.header + 6 + 26 + 14).rounded(.up))
+        #expect(notice.height == (33 + 8 + notice.header + 6 + IslandConstants.expandedActionsHeight + 14).rounded(.up))
         #expect(notice.isNotice)
         // Anything else keeps the minimum height.
         let timer = makeLayout(IslandFace(symbol: "timer", tone: .plain, value: .text("4:12"), title: "Tea"), actions: false)

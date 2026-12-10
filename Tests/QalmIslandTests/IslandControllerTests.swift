@@ -49,13 +49,12 @@ import Testing
     }
 
     @Test func hoverOpensTheBarFromTheTopOfTheScreenAndTheChevronTheCard() throws {
-        h.system.menuEdge = nil                                 // menus unread: the default width
-        let controller = h.makeController()
+        let controller = h.makeController()                     // menus far left: the full reach
         controller.start()
         surface.events.entered()
         h.scheduler.advance(by: IslandConstants.hoverDwell)
         let bar = try #require(surface.last)
-        #expect(bar.mode.isBezel)                               // hover (menus unread too): the bar, never the card
+        #expect(bar.mode.isBezel)                               // hover: the bar, never the card
         surface.events.openDetails()
         let state = try #require(surface.last)
         #expect(state.mode.isExpanded)
@@ -63,7 +62,7 @@ import Testing
         let shape = surface.display.geometry.rect(for: state.mode)
         #expect(shape.maxY == 956)                              // the top edge is the screen's top
         #expect(shape.contains(notch))                          // one shape, containing the notch
-        #expect(shape.width == notch.width + 2 * IslandConstants.bezelDefaultSide)   // as wide as the bar it hangs from
+        #expect(shape.width == notch.width + 2 * IslandConstants.bezelMaximumSide)   // as wide as the bar it hangs from
         #expect(shape.height >= IslandConstants.expandedMinHeight && shape.height <= IslandConstants.expandedMaxHeight)
         #expect(frame == shape)                                 // no shadow room
         // One width from the top down: no neck, nothing floats under the menu bar.
@@ -79,7 +78,7 @@ import Testing
 
     @Test func activityMorphsTheShapeAndOneDeadlineClosesIt() throws {
         h.system.addStatusItem(x: 1001)
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)
         let controller = h.makeController()
         controller.start()
         h.activities.post(islandActivity("audio.volume", .audio, .transient(seconds: 1.5), readout: .level(0.5)))
@@ -101,7 +100,7 @@ import Testing
 
     @Test func aHeldKeyUpdatesTheReadoutInPlaceWithoutResizing() throws {
         h.system.addStatusItem(x: 1001)
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)
         let controller = h.makeController()
         controller.start()
         func volume(_ level: Double) -> Activity {
@@ -123,19 +122,19 @@ import Testing
         controller.stop()
     }
 
-    /// Round 4: a menu title right at the notch only shrinks a live activity's equal wings to the
-    /// minimum; it is never closed and never under the notch.
-    @Test func aMenuAtTheNotchShrinksTheLiveWingsToTheMinimum() throws {
-        h.system.menuEdge = IslandMenuEdge(maxX: 640, cgY: 0)   // a menu title right at the notch
+    /// The owner's report: the wings covered the frontmost app's last menus ("Window", "Help").
+    /// A menu title right at the notch leaves no room for a wing on that side, so both sides give
+    /// way: the notch alone, never under it; menus ending further away bring the wings back.
+    @Test func aMenuAtTheNotchLeavesTheNotchAlone() throws {
+        h.system.menuEdge = IslandMenuTitles(maxX: 640, cgY: 0)   // a menu title right at the notch
         let controller = h.makeController()
         controller.start()
         h.activities.post(islandActivity("power.plug", .power, .transient(seconds: 4), readout: .text("67 W")))
-        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
-        _ = notch
-        // A status item close on the right too: never covered (PR 1b), so the notch alone.
-        h.system.addStatusItem(x: 830)
-        h.system.send(.appsChanged)
         #expect(surface.display.mode == .closed, "\(surface.display.mode)")
+        _ = notch
+        h.system.menuEdge = IslandMenuTitles(maxX: 646 - 69, cgY: 0)   // 69 pt free: 50 pt wings
+        h.system.send(.appActivated)
+        #expect(liveWingWidth(surface.display.mode) == 50, "\(surface.display.mode)")
         controller.stop()
     }
 
@@ -171,7 +170,7 @@ import Testing
     // MARK: Occupancy
 
     @Test func wingsFollowTheStatusItemsAndMoveToTheSideWithRoom() throws {
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)
         h.system.addStatusItem(x: 1001)
         let controller = h.makeController()
         controller.start()
@@ -188,22 +187,22 @@ import Testing
         if case .wings(let wings) = surface.display.mode { #expect(wings.left == wings.right) }
         _ = notch
         // Menus close to the notch too; the item 25 pt right is never covered (PR 1b): the notch alone.
-        h.system.menuEdge = IslandMenuEdge(maxX: 620, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 620, cgY: 0)
         h.system.send(.appActivated)
         #expect(surface.display.mode == .closed, "\(surface.display.mode)")
         controller.stop()
     }
 
     @Test func leftRoomComesFromTheFrontmostAppsMenuEdge() {
-        h.system.menuEdge = IslandMenuEdge(maxX: 620, cgY: 0)   // 26 pt free: 14 after the margin
+        h.system.menuEdge = IslandMenuTitles(maxX: 620, cgY: 0)   // 26 pt free: 14 after the margin
         h.system.addStatusItem(x: 1001)
         let controller = h.makeController()
         controller.start()
         #expect(h.system.menuReads == 1)
         h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
-        // 14 pt: both wings at the minimum (round 4), never closed or under the notch.
-        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        // 14 pt: under the minimum wing, so the notch alone (never over a menu, never under the notch).
+        #expect(surface.display.mode == .closed, "\(surface.display.mode)")
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)
         h.system.send(.appActivated)
         #expect(h.system.menuReads == 2)
         guard case .wings(let wide) = surface.display.mode else {
@@ -243,7 +242,7 @@ import Testing
     /// "window equals the display" test; the shared signal (no menu bar on screen) does. Idle faces
     /// hide with the menu bar; a timer still shows.
     @Test func fullScreenSpaceHidesIdleFacesButKeepsTimers() {
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)
         h.system.addStatusItem(x: 1150)
         let controller = h.makeController()
         controller.start()
@@ -266,7 +265,7 @@ import Testing
     }
 
     @Test func anIdleFaceWithoutRoomStaysClosedAndShowsWhenExpanded() {
-        h.system.menuEdge = IslandMenuEdge(maxX: 640, cgY: 0)   // a menu title right at the notch
+        h.system.menuEdge = IslandMenuTitles(maxX: 640, cgY: 0)   // a menu title right at the notch
         h.system.addStatusItem(x: 850)                            // 13 pt of room on the right
         let controller = h.makeController()
         controller.start()
@@ -366,7 +365,7 @@ import Testing
     }
 
     @Test func idleIsExactlyTheNotchAndTheFallbackTextShowsInWings() {
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)
         h.system.addStatusItem(x: 1150)
         let controller = h.makeController()
         controller.start()
@@ -473,7 +472,7 @@ import Testing
             Issue.record("expected expanded")
             return
         }
-        var layout = controller.content.expandedLayout(topInset: 33, shapeWidth: surface.display.geometry.expandedShapeWidth(side: side), ear: 12)
+        var layout = controller.content.expandedLayout(topInset: surface.display.geometry.neckHeight, shapeWidth: surface.display.geometry.expandedShapeWidth(side: side), ear: 12)
         #expect(height == layout.height)                          // the layout the view draws
         layout.trayRows = 0
         #expect(height > layout.height)                           // room for the rows
@@ -514,7 +513,7 @@ import Testing
     /// notch, so the resting pointer was outside it: closed after 0.35 s, the wings came back
     /// under the pointer, and it opened again (a ~0.6 s flicker loop).
     @Test func aPointerRestingOnAWingStaysInsideAfterTheIslandOpens() throws {
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)
         h.system.addStatusItem(x: 1150)
         let controller = h.makeController()
         controller.start()
@@ -586,7 +585,7 @@ import Testing
         h.activities.post(islandActivity("claude.streaming", .claude, .ongoing))
         #expect(surface.last?.visible == true)
         h.system.send(.spaceChanged)                             // still mid-animation: the bar is there
-        #expect(controller.diagnostics.oneShotsPending == 1)
+        #expect(controller.diagnostics.oneShotsPending == 2)     // the settle read and the 2 s live re-read
         h.system.windows = [IslandWindowInfo(number: 42, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 923),
                                              ownerPID: 77, ownerName: "Keynote")]
         h.scheduler.advance(by: 0.49)
@@ -613,7 +612,7 @@ import Testing
         h.system.send(.spaceChanged)
         h.scheduler.advance(by: 0.2)
         h.system.send(.appActivated)                             // the app comes forward mid-animation
-        #expect(controller.diagnostics.oneShotsPending == 1)
+        #expect(controller.diagnostics.oneShotsPending == 2)     // the settle read and the 2 s live re-read
         h.system.windows = [IslandWindowInfo(number: 42, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 923),
                                              ownerPID: 77, ownerName: "Keynote")]
         h.scheduler.advance(by: 0.49)
@@ -759,7 +758,7 @@ import Testing
             Issue.record("expected expanded")
             return
         }
-        var layout = controller.content.expandedLayout(topInset: 33, shapeWidth: surface.display.geometry.expandedShapeWidth(side: side), ear: 12)
+        var layout = controller.content.expandedLayout(topInset: surface.display.geometry.neckHeight, shapeWidth: surface.display.geometry.expandedShapeWidth(side: side), ear: 12)
         #expect(layout.readoutLine != nil)
         #expect(height == layout.height)
         layout.readoutLine = nil

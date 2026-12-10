@@ -166,7 +166,7 @@ import Testing
     }
 
     @Test func parsesTheClientsText() {
-        let apps = IslandAppDirectory(system: IslandNamedAppSystem(appName: { Self.names[$0] ?? $0 }))
+        let apps = IslandAppDirectory(system: IslandNamedAppSystem(appName: { Self.names[$0] ?? $0 }), background: .inline)
         func playing(_ text: String, own: String? = nil) -> Set<String> {
             Set(IslandMediaSource.playing(IslandAudioProcess.parse(text), ownBundleID: own, apps: apps).keys)
         }
