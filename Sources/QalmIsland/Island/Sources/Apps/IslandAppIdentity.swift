@@ -471,6 +471,7 @@ protocol IslandAppSystem: AnyObject, Sendable {
         } else {
             byActivity.removeValue(forKey: id)
         }
+        IslandAppIcon.pinned = Set(byActivity.values.compactMap { $0.identity.isSystem ? nil : iconKey($0.identity) })
     }
 
     /// What the icon lookup is keyed by: the bundle path (any app, bundled or not), else the bundle ID.

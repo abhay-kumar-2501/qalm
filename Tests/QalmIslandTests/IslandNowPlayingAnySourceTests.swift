@@ -759,16 +759,66 @@ final class FakeCommandSender: IslandMediaCommandSending {
         #expect(feed.launches == factory.made.count)
     }
 
-    @Test func aMissingHelperIsCheckedAgainAfterTheCoolDownAndNeverWithoutFailures() async throws {
+    @Test func aMissingOrUnsignedHelperIsNeverRetriedAndNothingIsScheduled() async throws {
         let fallback = IslandNowPlayingAnySourceTests(missing: true)
         fallback.details.setActive(true)
         await fallback.settle { fallback.feed.status.isUnavailable }
-        #expect(fallback.scheduler.pending == 1)
-        fallback.scheduler.advance(by: IslandNowPlayingFeed.retrySeconds)
-        await fallback.settle { fallback.feed.launches == 2 && fallback.feed.status.isUnavailable }
-        #expect(fallback.scheduler.pending == 1)                   // and again after the next cool-down
-        fallback.details.setActive(false)
-        #expect(fallback.scheduler.pending == 0)                   // stopped: the cool-down is gone
+        #expect(fallback.scheduler.pending == 0 && fallback.feed.pendingOneShots == 0)   // the answer is fixed for the session
+        fallback.scheduler.advance(by: 3600)
+        await fallback.drain()
+        #expect(fallback.feed.launches == 1)
+    }
+
+    /// Gives up after the full set of restarts; returns the last stream.
+    func giveUpAfterRestarts() async throws {
+        var current = try await working(F.full(F.spotify))
+        for wait in IslandNowPlayingFeed.backoffSeconds {
+            current.exit(1)
+            await settle { !feed.isRunning && scheduler.pending == 1 }
+            scheduler.advance(by: wait)
+            await settle { feed.isRunning }
+            current = try #require(factory.last)
+        }
+        current.exit(1)
+        await settle { feed.status.isUnavailable }
+    }
+
+    @Test func aFailedProbeKeepsTheAppleScriptFallbackOnAndGoesStraightBackToTheCoolDown() async throws {
+        runner.result = IslandMusicArtTests.spotifyFields()
+        try await giveUpAfterRestarts()
+        details.follow(F.spotify)
+        #expect(details.usesScripts && details.followed == F.spotify)
+        let before = factory.made.count
+        scheduler.advance(by: IslandNowPlayingFeed.retrySeconds)                    // the probe starts
+        await settle { factory.made.count == before + 1 && feed.isRunning }
+        #expect(feed.status.isUnavailable && details.usesScripts && details.followed == F.spotify)   // still on AppleScript
+        runner.result = [.text("ok")]
+        details.perform(.next, for: F.spotify)
+        await settle { runner.calls.contains { $0.script.contains("next track") } }  // a tap goes over AppleScript meanwhile
+        factory.last?.exit(1)                                                        // the probe fails: no backoff set
+        await settle { !feed.isRunning && scheduler.pending == 1 }
+        #expect(feed.status.isUnavailable && details.usesScripts && factory.made.count == before + 1)
+        scheduler.advance(by: IslandNowPlayingFeed.retrySeconds)                    // the next cool-down: one more try only
+        await settle { factory.made.count == before + 2 && feed.isRunning }
+        #expect(details.usesScripts)
+    }
+
+    @Test func aProbeThatSucceedsLateSwitchesToTheHelperOnlyAtItsFirstLine() async throws {
+        runner.result = IslandMusicArtTests.spotifyFields()
+        try await giveUpAfterRestarts()
+        details.follow(F.spotify)
+        let before = factory.made.count
+        scheduler.advance(by: IslandNowPlayingFeed.retrySeconds)
+        await settle { factory.made.count == before + 1 && feed.isRunning }
+        let probe = try #require(factory.last)
+        #expect(details.usesScripts && feed.status.isUnavailable)                   // started, no line yet
+        runner.result = [.text("ok")]
+        details.perform(.next, for: F.spotify)
+        await settle { runner.calls.contains { $0.script.contains("next track") } }
+        #expect(details.usesScripts)
+        probe.emitLine(F.full(F.spotify))                                            // the first line
+        await settle { feed.status == .working }
+        #expect(!details.usesScripts && details.followed == nil)                    // now the live helper
     }
 
     @Test func aSilentStartIsEndedAndCountsAsAFailedRun() async throws {

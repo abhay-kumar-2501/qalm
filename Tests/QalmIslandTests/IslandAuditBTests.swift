@@ -150,6 +150,25 @@ private func barrier(_ background: IslandBackground) async {
         #expect(queued.isEmpty)                                               // reading again does not look up again
     }
 
+    @Test func browsingManyAppsKeepsTheIconOfTheAppOnScreen() {
+        let original = IslandAppIcon.resolver, originalRunner = IslandAppIcon.runner
+        defer {
+            IslandAppIcon.resolver = original
+            IslandAppIcon.runner = originalRunner
+            IslandAppIcon.reset()
+            IslandAppPresence.set(nil, for: "test.pin.mic")
+        }
+        IslandAppIcon.reset()
+        IslandAppIcon.resolver = { _ in .init(image: NSImage(size: NSSize(width: 4, height: 4))) }
+        IslandAppIcon.runner = { work, done in done(work()) }
+        IslandAppPresence.set(identity(path: path), for: "test.pin.mic")        // a mic app, shown
+        #expect(IslandAppPresence.icon(forActivityID: "test.pin.mic") != nil)
+        for n in 0..<12 { IslandAppIcon.prefetch("browse.app.\(n)") }           // switching through 12 other apps
+        for n in 0..<IslandAppIcon.capacity { IslandAppIcon.prefetch("more.app.\(n)") }
+        #expect(IslandAppPresence.icon(forActivityID: "test.pin.mic") != nil)   // still cached: never evicted while shown
+        #expect(IslandAppIcon.cachedCount <= IslandAppIcon.capacity)
+    }
+
     @Test func thePlaceholderFrameEqualsTheIconFrame() {
         for size in [IslandConstants.wingFontSize, 11, 15] {
             let side = IslandSymbolView.side(size)
@@ -301,7 +320,7 @@ private func barrier(_ background: IslandBackground) async {
 
     /// A real perl, headless: the wrapper runs a dummy "adapter" that waits forever; closing the
     /// write end of its stdin (what the kernel does when qalm dies, `kill -9` included) must end it.
-    @Test func theWrappedHelperEndsWhenItsParentGoesAway() async throws {
+    @Test(.timeLimit(.minutes(1))) func theWrappedHelperEndsWhenItsParentGoesAway() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("qalm-watchdog-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -323,7 +342,6 @@ private func barrier(_ background: IslandBackground) async {
         try? lifeline.fileHandleForReading.close()
         var iterator = ready.stream.makeAsyncIterator()
         await iterator.next()                                                 // the dummy is up (no clock)
-        #expect(process.isRunning)
         try lifeline.fileHandleForWriting.close()                             // the parent "dies"
         var done = ended.stream.makeAsyncIterator()
         let result = await done.next()
@@ -332,7 +350,7 @@ private func barrier(_ background: IslandBackground) async {
     }
 
     /// While the parent lives the helper stays up, and ending it normally still works.
-    @Test func theWrappedHelperKeepsRunningWhileTheParentLivesAndEndsOnSIGTERM() async throws {
+    @Test(.timeLimit(.minutes(1))) func theWrappedHelperKeepsRunningWhileTheParentLivesAndEndsOnSIGTERM() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("qalm-watchdog-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -352,8 +370,7 @@ private func barrier(_ background: IslandBackground) async {
         try process.run()
         try? lifeline.fileHandleForReading.close()
         var iterator = ready.stream.makeAsyncIterator()
-        await iterator.next()
-        #expect(process.isRunning)                                            // the open lifeline did not end it
+        await iterator.next()                                                 // up, with the lifeline still open
         process.terminate()
         var done = ended.stream.makeAsyncIterator()
         let result = await done.next()

@@ -179,6 +179,8 @@ final class IslandAdapterProcess: IslandNowPlayingStream, @unchecked Sendable {
 
     func start(onData: @escaping @Sendable (Data) -> Void, onExit: @escaping @Sendable (IslandStreamExit) -> Void) -> Bool {
         let hold = Pipe()
+        // The write end must never reach a child (only the read end is handed over): EOF depends on it.
+        _ = fcntl(hold.fileHandleForWriting.fileDescriptor, F_SETFD, FD_CLOEXEC)
         let process = paths.process(IslandAdapterPaths.streamArguments, lifeline: hold.fileHandleForReading)
         let output = Pipe()
         process.standardOutput = output

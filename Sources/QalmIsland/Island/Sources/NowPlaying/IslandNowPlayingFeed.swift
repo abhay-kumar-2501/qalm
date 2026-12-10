@@ -30,8 +30,11 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
 ///   `backoffSeconds[n]`, at most `backoffSeconds.count` times in a row; then it is
 ///   `unavailable`. So it can never spin, and a fatal setup (perl, the script or the framework
 ///   refused, or Apple closed the door) costs at most a few tries minutes apart. It does not give
-///   up for good: one more full set of tries starts on wake and after `retrySeconds` (one
-///   one-shot, only while unavailable and wanted), so a transient fault heals by itself.
+///   up for good: one more single try (a probe, no backoff set) starts on wake and after
+///   `retrySeconds` (one one-shot, only while unavailable and wanted, and not when the helper is
+///   missing or fails its signature check: that answer is fixed for the session). A probe keeps
+///   the status `unavailable` (so the AppleScript fallback stays on) until its first line
+///   arrives; a failed probe goes straight back to the next cool-down.
 /// - `unavailable`: `onStatus` tells the details, which fall back to the AppleScript adapters.
 /// - Not wanted (the Island stopped, quit, locked or asleep): the process is ended at once.
 /// - Parsing runs on the stream's reader thread (`IslandNowPlayingParser`); the main actor only
@@ -74,10 +77,12 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
     /// The cool-down after giving up: set only while unavailable and wanted.
     private var retryToken: ObservationToken?
     private var restarts = 0
-    /// Streams started this session (tests: never more than 1 + `backoffSeconds.count`).
+    /// A retry from `unavailable` is running: the status stays `unavailable` until its first data.
+    private var probing = false
+    /// Streams started this session (tests: never more than 1 + `backoffSeconds.count`, plus one per probe).
     private(set) var launches = 0
 
-    /// One-shots pending (the startup deadline or a restart): zero while it streams or is idle.
+    /// One-shots pending (the startup deadline, a restart, or the unavailable cool-down): zero while it streams or is idle.
     var pendingOneShots: Int { (startupToken == nil ? 0 : 1) + (restartToken == nil ? 0 : 1) + (retryToken == nil ? 0 : 1) }
     var isRunning: Bool { stream != nil }
 
@@ -98,7 +103,10 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
         if wanted {
             restarts = 0                       // a wake starts with a full set of restarts
             retryToken = nil                   // a wake also ends an unavailable cool-down
-            if stream == nil, restartToken == nil { launch() }
+            if stream == nil, restartToken == nil {
+                probing = status.isUnavailable
+                launch()
+            }
         } else {
             stop()
         }
@@ -106,6 +114,7 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
 
     private func stop() {
         generation += 1
+        probing = false
         startupToken = nil
         restartToken = nil
         retryToken = nil
@@ -119,7 +128,7 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
         generation += 1
         let generation = generation
         sawData = false
-        status = .starting
+        if !probing { status = .starting }
         launches += 1
         let make = makeStream
         work.task { [weak self] in
@@ -129,7 +138,8 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
                 return
             }
             guard let stream else {
-                self.giveUp("The Now Playing helper is missing or its signature did not check out")
+                // Fixed for the session (the check is remembered): no cool-down retry.
+                self.giveUp("The Now Playing helper is missing or its signature did not check out", retry: false)
                 return
             }
             self.started(stream, generation: generation)
@@ -178,6 +188,7 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
         if !sawData {
             sawData = true
             startupToken = nil
+            probing = false
             status = .working
         }
         for update in updates {
@@ -200,6 +211,7 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
 
     /// A run ended unexpectedly: another try after the next backoff, or give up for the session.
     private func failedRun(_ reason: String) {
+        if probing { giveUp(reason); return }       // a probe is one try: back to the next cool-down
         generation += 1
         publish(nil, artwork: nil)
         guard restarts < Self.backoffSeconds.count else {
@@ -218,20 +230,22 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
         }
     }
 
-    private func giveUp(_ reason: String) {
+    private func giveUp(_ reason: String, retry: Bool = true) {
         generation += 1
+        probing = false
         startupToken = nil
         restartToken = nil
         stream?.terminate()
         stream = nil
         publish(nil, artwork: nil)
         status = .unavailable(reason)
-        guard wanted else { return }
+        guard wanted, retry else { return }
         retryToken = scheduler.schedule(after: Self.retrySeconds) { [weak self] in
             guard let self else { return }
             self.retryToken = nil
             guard self.wanted, self.stream == nil, self.restartToken == nil, self.status.isUnavailable else { return }
             self.restarts = 0
+            self.probing = true
             self.launch()
         }
     }

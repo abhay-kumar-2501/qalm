@@ -232,7 +232,10 @@ struct IslandAppIconImage: View {
 /// so nothing shifts) until the result is published through `updates`, which views that read an
 /// icon observe.
 @MainActor enum IslandAppIcon {
-    static let capacity = 8
+    static let capacity = 32
+    /// Keys the Island is showing or about to show (`IslandAppPresence`): never evicted while pinned,
+    /// so browsing many apps cannot blank the icon of a mic or call app that is on screen.
+    static var pinned: Set<String> = []
 
     /// What a lookup found (NSImage is read-only here once resolved).
     struct Resolved: @unchecked Sendable { var image: NSImage? }
@@ -332,7 +335,10 @@ struct IslandAppIconImage: View {
     private static func store(_ bundleID: String, _ icon: NSImage?) {
         cache[bundleID] = .some(icon)
         order.append(bundleID)
-        if order.count > capacity { cache.removeValue(forKey: order.removeFirst()) }
+        if order.count > capacity {
+            let victim = order.firstIndex { !pinned.contains($0) } ?? 0
+            cache.removeValue(forKey: order.remove(at: victim))
+        }
     }
 }
 
