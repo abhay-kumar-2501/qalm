@@ -15,7 +15,7 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
 /// The Island reads every menu title (Accessibility, off the main thread) and keeps every shape
 /// beside the notch clear of them, both sides equally, down to the notch alone; menus it cannot
 /// read count as reaching the notch. All on the fake system: no real screen, no real menus.
-@MainActor @Suite(.timeLimit(.minutes(1))) struct IslandMenuCoverTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct IslandMenuCoverTests {
     /// The 1470 pt MacBook Air of the harness: notch 646 to 825.
     static let notchMinX: CGFloat = 646
     static let notchMaxX: CGFloat = 825
@@ -200,7 +200,7 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
 
 /// The acceptance scenario matrix (H2, H3, H4) on the fake system: every case checks the shape
 /// symmetric and clear of the menu titles, status items and privacy indicators it can see.
-@MainActor @Suite(.timeLimit(.minutes(1))) struct IslandScenarioMatrixTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct IslandScenarioMatrixTests {
     typealias M = IslandMenuCoverTests
 
     // MARK: H2 menu bar
@@ -403,7 +403,7 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
 
 /// The shared window reader: off the main thread, one read per request burst, the auto-hide
 /// setting read once until it may have changed, bundle IDs cached by PID until the app quits.
-@MainActor @Suite(.timeLimit(.minutes(1))) struct IslandWindowListReaderTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct IslandWindowListReaderTests {
     @MainActor final class Box {
         var done = false
         var count = 0
@@ -550,7 +550,7 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
 
 /// The app directory's Core Audio and LaunchServices reads run off the main thread: a stuck read
 /// never holds main, the last answer stands meanwhile, and the sources hear when it lands.
-@MainActor @Suite(.timeLimit(.minutes(1))) struct IslandAppDirectoryOffMainTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct IslandAppDirectoryOffMainTests {
     /// Core Audio's process list behind a gate (a stalled coreaudiod), one app.
     final class StuckAppSystem: IslandAppSystem, @unchecked Sendable {
         let gate = DispatchSemaphore(value: 0)

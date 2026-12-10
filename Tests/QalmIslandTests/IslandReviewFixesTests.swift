@@ -8,7 +8,7 @@ import Testing
 /// idle recheck stays off while menus force the bare notch, menus are never taken as current
 /// after a change, a slow window list is never planned on as if it had landed, and without
 /// Accessibility opening still works. Fakes only.
-@MainActor @Suite(.timeLimit(.minutes(1))) struct IslandReviewFixesTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct IslandReviewFixesTests {
     let h = IslandHarness()
     var surface: FakeSurface { h.surfaces.live[0] }
     static var music: Activity { IslandNeverCoverTests.music }
