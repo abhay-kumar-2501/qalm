@@ -96,12 +96,23 @@ public struct KeychainStore: SecretStoring {
     }
 
     /// Checks for the item's attributes only: the secret is not decrypted or returned.
-    public func exists(account: String) -> Bool {
+    public func exists(account: String) -> Bool { presence(account: account) == .stored }
+
+    /// Like `exists`, but tells "no item" apart from "the keychain didn't answer" (locked, denied).
+    public func presence(account: String) -> SecretPresence {
         var query = baseQuery(account: account)
         query[kSecReturnAttributes as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        return SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess
+        return Self.presence(for: SecItemCopyMatching(query as CFDictionary, &result))
+    }
+
+    static func presence(for status: OSStatus) -> SecretPresence {
+        switch status {
+        case errSecSuccess: .stored
+        case errSecItemNotFound: .absent
+        default: .unreadable
+        }
     }
 
     private func postChange(account: String) {
@@ -130,3 +141,18 @@ public struct KeychainStore: SecretStoring {
         }
     }
 }
+
+/// Whether a secret is stored, with "couldn't tell" kept apart from "no".
+public enum SecretPresence: Sendable, Equatable {
+    case stored
+    case absent
+    /// The keychain didn't answer (locked, access denied): the key may well be there.
+    case unreadable
+}
+
+/// A secret store that can say when it couldn't check, so the UI never claims "no key" on an error.
+public protocol SecretPresenceChecking: SecretStoring {
+    func presence(account: String) -> SecretPresence
+}
+
+extension KeychainStore: SecretPresenceChecking {}

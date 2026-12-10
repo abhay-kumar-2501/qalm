@@ -284,6 +284,17 @@ private let v2Defaults: [(id: HotkeyID, feature: FeatureID, combo: KeyCombo?)] =
         watcher.stop()
     }
 
+    @Test func aFallbackThatIsTakenTooOpensShortcuts() {
+        let (center, watcher) = make()
+        registrar.refused[InputSourceWatcher.fallbackCombo] = -9878
+        system.entries = [Self.selectNextSource]
+        watcher.start()
+        notices.click("useFallback", in: InputSourceWatcher.noticeID)
+        #expect(center.state(of: "launcher.toggle").isConflict)
+        #expect(navigation.settingsRequests == [.shortcuts])      // never silently left without a key
+        watcher.stop()
+    }
+
     @Test func stopRemovesTheListeners() {
         let (center, watcher) = make()
         watcher.start()
@@ -300,4 +311,162 @@ private let v2Defaults: [(id: HotkeyID, feature: FeatureID, combo: KeyCombo?)] =
 final class SystemShortcutSwitch: SystemShortcutProviding, @unchecked Sendable {
     var entries: [SystemShortcut] = []
     func symbolicHotKeys() -> [SystemShortcut] { entries }
+}
+
+/// Audit fixes: shortcuts are never lost, and the recorder can capture any combo.
+@MainActor @Suite struct HotkeyKeepingTests {
+    let settings = SettingsStore(fileURL: makeTempDirectory().appendingPathComponent("settings.json"))
+    let registrar = FakeRegistrar()
+
+    func makeCenter() -> HotkeyCenter {
+        let center = HotkeyCenter(settings: settings, systemShortcuts: FakeSystemShortcuts(),
+                                  registrar: registrar, observeWorkspace: false)
+        for d in v2Defaults {
+            center.declare(HotkeyDescriptor(id: d.id, title: d.id.rawValue, feature: d.feature, defaultCombo: d.combo)) {}
+        }
+        return center
+    }
+
+    // ST-1
+    @Test func resetAllSettingsReleasesCustomKeysAndRegistersTheDefaults() {
+        let center = makeCenter()
+        let custom = KeyCombo.k(KeyCode.k, coc)
+        center.rebind("launcher.toggle", to: custom)
+        #expect(center.state(of: "launcher.toggle") == .active(custom))
+        settings.resetAll()
+        #expect(center.state(of: "launcher.toggle") == .active(.k(KeyCode.space, co)))
+        #expect(!registrar.registered.values.contains(custom))
+        #expect(registrar.registered.values.contains(.k(KeyCode.space, co)))
+    }
+
+    @Test func anOverrideWrittenElsewhereTakesEffectAtOnce() {
+        let center = makeCenter()
+        settings.set(.hotkeyBindings, ["clipboard.history": KeyCombo?.none])
+        #expect(center.state(of: "clipboard.history") == .unbound)
+        #expect(!registrar.registered.values.contains(.k(KeyCode.v, co)))
+    }
+
+    // ST-2
+    @Test func theV1LayoutKeepsAV1UsersCustomKeys() {
+        let custom = KeyCombo.k(KeyCode.b, coc)
+        settings.set(.hotkeyBindingsV1Backup, ["clipboard.history": custom, "windows.center": KeyCombo?.none])
+        let center = makeCenter()
+        center.applyPreset(.v1Legacy)
+        #expect(center.state(of: "clipboard.history") == .active(custom))       // not back to ⌃⌥⌘V
+        #expect(center.state(of: "windows.center") == .unbound)                 // cleared stays cleared
+        #expect(center.state(of: "launcher.toggle") == .active(.k(KeyCode.space, coc)))   // v1 default
+        #expect(center.state(of: "telemetry.dashboard") == .unbound)            // ⌃⌥D is first third again
+        #expect(center.conflicts.isEmpty)
+    }
+
+    @Test func aNewDefaultOnAV1CustomKeyIsUnbound() {
+        // The v1 user put first third on ⌃⌥S, the new Scale default.
+        let backup: [String: KeyCombo?] = ["windows.firstThird": .k(KeyCode.s, co)]
+        let declared = v2Defaults.map { HotkeyDescriptor(id: $0.id, title: "", feature: $0.feature, defaultCombo: $0.combo) }
+        let result = HotkeyPreset.v1Legacy.overrides(declared: declared, v1Backup: backup)
+        #expect(result["windows.firstThird"] == .some(.k(KeyCode.s, co)))
+        #expect(result["scale.toggle"] == .some(nil))
+        #expect(HotkeyPreset.v1Legacy.overrides(declared: declared, v1Backup: nil)["scale.toggle"] == nil)
+    }
+
+    // MB-1
+    @Test func suspendAllReleasesEveryKeyAndResumeRestoresThem() {
+        settings.set(.featureEnabled(.autopilot), true)
+        let center = makeCenter()
+        var fired = 0
+        center.declare(HotkeyDescriptor(id: "launcher.toggle", title: "Command bar", feature: .launcher,
+                                        defaultCombo: .k(KeyCode.space, co))) { fired += 1 }
+        let registered = registrar.registered
+        let states = center.all.map(\.state)
+        #expect(registered.count == 14)
+
+        center.suspendAll()
+        #expect(registrar.registered.isEmpty)                  // the recorder gets every key press
+        #expect(center.all.map(\.state) == states)             // Settings shows no change
+        registrar.press(.k(KeyCode.space, co))
+        #expect(fired == 0)
+        // The combo this hotkey already has can be typed into its own recorder.
+        #expect(center.validate(.k(KeyCode.space, co), for: "launcher.toggle") == nil)
+        #expect(center.validate(.k(KeyCode.v, co), for: "launcher.toggle") == .duplicateInQalm("clipboard.history"))
+        center.suspendAll()                                    // twice is the same as once
+
+        center.resumeAll()
+        #expect(registrar.registered == registered)
+        registrar.press(.k(KeyCode.space, co))
+        #expect(fired == 1)
+    }
+
+    @Test func aChangeWhileSuspendedRegistersOnlyOnResume() {
+        let center = makeCenter()
+        center.suspendAll()
+        let custom = KeyCombo.k(KeyCode.k, coc)
+        #expect(center.rebind("launcher.toggle", to: custom) == .active(custom))
+        #expect(registrar.registered.isEmpty)
+        center.resumeAll()
+        #expect(registrar.registered.values.contains(custom))
+        #expect(!registrar.registered.values.contains(.k(KeyCode.space, co)))
+    }
+
+    @Test func aKeyAnotherAppHoldsKeepsItsWarningWhileRecording() {
+        registrar.refused[.k(KeyCode.space, co)] = -9878
+        let center = makeCenter()
+        #expect(center.state(of: "launcher.toggle") == .conflict(.k(KeyCode.space, co), .registrationFailed(osStatus: -9878)))
+        let states = center.all.map(\.state)
+        var changes = 0
+        let token = center.observeStates { _, _ in changes += 1 }
+        center.suspendAll()
+        #expect(center.all.map(\.state) == states)            // the warning stays while recording
+        center.resumeAll()
+        #expect(center.all.map(\.state) == states)
+        #expect(changes == 0)                                  // no flicker, no repeated log or alerts
+        token.cancel()
+    }
+
+    // Review: the user's own v1 choice beats a v1 default on the same key.
+    @Test func aV1BackupKeyBeatsTheV1DefaultOnThatKey() {
+        // The v1 user moved center to ⌃⌥D, first third's v1 default.
+        let backup: [String: KeyCombo?] = ["windows.center": .k(KeyCode.d, co)]
+        let declared = v2Defaults.map { HotkeyDescriptor(id: $0.id, title: "", feature: $0.feature, defaultCombo: $0.combo) }
+        let result = HotkeyPreset.v1Legacy.overrides(declared: declared, v1Backup: backup)
+        #expect(result["windows.center"] == .some(.k(KeyCode.d, co)))
+        #expect(result["windows.firstThird"] == .some(nil))
+        settings.set(.hotkeyBindingsV1Backup, backup)
+        let center = makeCenter()
+        center.applyPreset(.v1Legacy)
+        #expect(center.state(of: "windows.center") == .active(.k(KeyCode.d, co)))
+        #expect(center.conflicts.isEmpty)
+    }
+
+    // Review: a settings file that can't be read is never migrated.
+    @Test func anUnreadableSettingsFileIsNotMigrated() throws {
+        let url = makeTempDirectory().appendingPathComponent("settings.json")
+        try Data(#"{"hotkeys.bindings": {}}"#.utf8).write(to: url)
+        let store = SettingsStore(fileURL: url, readFile: { _ in throw CocoaError(.fileReadNoPermission) })
+        #expect(store.writesBlocked)
+        let r = HotkeyMigration.migrateIfNeeded(settings: store, isExistingInstall: true)
+        #expect(!r.migratedFromV1)                             // so no v2 notice either
+        #expect(store.get(.hotkeySchemaVersion) == nil)
+        #expect(store.get(.hotkeyBindingsV1Backup) == nil)
+    }
+
+    // ST-21
+    @Test func aRefusedRegistrationIsExplainedWithoutAnErrorCode() {
+        let text = HotkeyConflict.registrationFailed(osStatus: -9878).message
+        #expect(text == "Another app is already using this shortcut")
+        #expect(!text.contains("9878") && !text.contains("error"))
+        #expect(HotkeyConflict.registrationFailed(osStatus: -9878).logDescription.contains("-9878"))
+    }
+
+    // ST-36
+    @Test func conflictsAreAnnouncedWithQalmsOwnNotice() {
+        #expect(ShortcutConflictNotice.make(count: 0) {} == nil)
+        let one = ShortcutConflictNotice.make(count: 1) {}
+        #expect(one?.message == "1 shortcut is off because something else on this Mac uses it.")
+        final class Opened: @unchecked Sendable { var count = 0 }
+        let opened = Opened()
+        let two = ShortcutConflictNotice.make(count: 2) { opened.count += 1 }
+        #expect(two?.message.hasPrefix("2 shortcuts are off") == true)
+        two?.actions.first { $0.role == .primary }?.run()
+        #expect(opened.count == 1)
+    }
 }
