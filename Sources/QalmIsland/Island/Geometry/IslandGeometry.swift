@@ -125,6 +125,8 @@ struct IslandGeometry: Sendable, Equatable {
     let notchRadius: CGFloat
     /// Points to pixels: every shape edge lands on the display's pixel grid.
     let scale: CGFloat
+    /// The centerline every shape is mirrored about: the cutout's center (the screen's without one).
+    let centerX: CGFloat
 
     init(screen: IslandScreen) {
         self.init(frame: screen.frame, visibleFrame: screen.visibleFrame, metrics: screen.metrics)
@@ -136,6 +138,7 @@ struct IslandGeometry: Sendable, Equatable {
         notch = metrics.isVirtual ? nil : metrics.rect
         notchRadius = metrics.bottomRadius
         scale = metrics.scale
+        centerX = metrics.centerX
     }
 
     var usesPill: Bool { notch == nil }
@@ -249,8 +252,10 @@ struct IslandGeometry: Sendable, Equatable {
         }
     }
 
-    /// Height of the menu bar band the expanded content starts under (the band, at least the notch).
-    var neckHeight: CGFloat { max(bandHeight, notch?.height ?? 0) }
+    /// Height of the card's neck, where the expanded content starts: on a notched display exactly
+    /// the notch (`safeAreaInsets.top`, pixel-aligned by `NotchMetrics`), never the band when the
+    /// band is taller, so the card's top joins the cutout with no step; the menu bar band without one.
+    var neckHeight: CGFloat { notch?.height ?? bandHeight }
 
     /// Where the expanded content starts (the bottom of the band; 0 for the pill), its side ear
     /// and the open shape's width: the inputs of `IslandExpandedLayout`, the same for the
@@ -268,9 +273,14 @@ struct IslandGeometry: Sendable, Equatable {
         let whole = rect(for: mode)
         guard case .expanded(_, let side, let neck) = mode, let neckRect = neckRect(side: side ?? expandedSide, neck: neck)
         else { return [whole] }
-        // The neck in the band, the card's body below it: nothing beside the neck in the band.
-        let body = CGRect(x: whole.minX, y: whole.minY, width: whole.width, height: max(0, neckRect.minY - whole.minY))
-        return [neckRect, body].filter { !$0.isEmpty }
+        // The neck in the band, the card's body below it: nothing beside the neck in the band. When
+        // the band is taller than the notch (the neck's height), the body's sliver inside the menu
+        // bar beside the neck never takes a click (B6): the neck's column reaches down to the band's
+        // bottom and the body starts there, so the two still meet.
+        let bodyTop = min(neckRect.minY, bandBottom)
+        let neckHit = CGRect(x: neckRect.minX, y: bodyTop, width: neckRect.width, height: neckRect.maxY - bodyTop)
+        let body = CGRect(x: whole.minX, y: whole.minY, width: whole.width, height: max(0, bodyTop - whole.minY))
+        return [neckHit, body].filter { !$0.isEmpty }
     }
 
     /// The card's neck in the band (global AppKit), when `neck` is narrower than `side`.

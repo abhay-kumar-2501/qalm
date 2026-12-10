@@ -181,8 +181,7 @@ import Testing
         #expect(IslandWaveformView.mode(.needsPermission, reduceMotion: false) == .ambient(animated: true))
         #expect(IslandWaveformView.mode(.live, reduceMotion: true) == .live)
         // The wings growing out is a cross-fade too.
-        #expect(IslandStage.animation(from: .closed, to: .below(ear: 0), reduceMotion: true)
-            == .easeInOut(duration: IslandMotion.crossFade))
+        #expect(IslandStage.contentAnimation(reduceMotion: true) == .easeInOut(duration: IslandMotion.crossFade))
     }
 
     // MARK: Full screen

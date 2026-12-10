@@ -63,8 +63,14 @@ final class FakePermission: IslandAutomationPermission {
         next += 1
         let id = next
         handlers[name, default: [:]][id] = handler
+        // Removed at once when cancelled on the main thread (the details drop their token there),
+        // so a test never waits for the removal.
         return ObservationToken { [weak self] in
-            Task { @MainActor in self?.handlers[name]?.removeValue(forKey: id) }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { _ = self?.handlers[name]?.removeValue(forKey: id) }
+            } else {
+                Task { @MainActor in self?.handlers[name]?.removeValue(forKey: id) }
+            }
         }
     }
 
@@ -80,27 +86,52 @@ final class FakePermission: IslandAutomationPermission {
 /// Serves image bytes per URL; records every fetch.
 final class FakeArtworkFetcher: IslandArtworkFetching {
     struct Unavailable: Error {}
-    private let state = Mutex<(bodies: [String: Data], fetched: [String], onMain: [Bool], held: Set<String>)>(
-        ([:], [], [], []))
+    private struct State {
+        var bodies: [String: Data] = [:]
+        var fetched: [String] = []
+        var onMain: [Bool] = []
+        var held: Set<String> = []
+        var waiting: [String: [CheckedContinuation<Void, Never>]] = [:]
+    }
+    private let state = Mutex(State())
+    /// Held fetches are parked here: they wait for the test, so they never keep a wait going.
+    let work: IslandPendingWork?
+
+    init(work: IslandPendingWork? = nil) { self.work = work }
 
     /// `held`: the fetch waits until `release(_:)`, a slow network that no clock can outrun.
     func serve(_ url: String, _ data: Data, held: Bool = false) {
         state.withLock { $0.bodies[url] = data; if held { $0.held.insert(url) } }
     }
-    func release(_ url: String) { state.withLock { _ = $0.held.remove(url) } }
+    func release(_ url: String) {
+        let waiters = state.withLock { s -> [CheckedContinuation<Void, Never>] in
+            s.held.remove(url)
+            return s.waiting.removeValue(forKey: url) ?? []
+        }
+        for waiter in waiters {
+            work?.unpark()                // in flight again from now, until its load lands
+            waiter.resume()
+        }
+    }
     var fetched: [String] { state.withLock { $0.fetched } }
     var fetchedOnMain: [Bool] { state.withLock { $0.onMain } }
 
     func fetch(_ url: URL, maxBytes: Int, hosts: Set<String>?) async throws -> Data {
         let onMain = pthread_main_np() != 0
+        let key = url.absoluteString
         let body: Data? = state.withLock { s in
-            s.fetched.append(url.absoluteString)
+            s.fetched.append(key)
             s.onMain.append(onMain)
-            return s.bodies[url.absoluteString]
+            return s.bodies[key]
         }
-        let deadline = ContinuousClock.now + .seconds(60)                 // never hang a run
-        while state.withLock({ $0.held.contains(url.absoluteString) }), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let held = state.withLock { s -> Bool in
+                guard s.held.contains(key) else { return false }
+                s.waiting[key, default: []].append(continuation)
+                work?.park()
+                return true
+            }
+            if !held { continuation.resume() }
         }
         guard let body else { throw Unavailable() }
         return body
@@ -112,7 +143,10 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
 /// The music face's optional richer details (user requirement 2): a Spotify or Music adapter adds
 /// the track's cover in the left wing and tints the bars from it; every other player, and any
 /// player without Automation permission, keeps the generic face (icon, icon tint).
-@MainActor @Suite struct IslandMusicArtTests {
+// A backstop only: the waits are deterministic (`IslandPendingWork`) and never end on a clock.
+// Swift Testing times a test from its start, which in the full parallel run includes queueing
+// behind every other main-actor suite (about 70 s here), so the limit sits well above that.
+@MainActor @Suite(.timeLimit(.minutes(5))) struct IslandMusicArtTests {
     static let spotify = "com.spotify.client"
     static let music = "com.apple.Music"
     static let artURL = "https://i.scdn.co/image/ab67616d00004851aaaa"
@@ -123,12 +157,15 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
     let runner = FakeScriptRunner()
     let permission = FakePermission()
     let notifications = FakePlayerNotifications()
-    let fetcher = FakeArtworkFetcher()
+    let work = IslandPendingWork()
+    let fetcher: FakeArtworkFetcher
     let details: IslandNowPlayingDetails
 
     init() {
+        fetcher = FakeArtworkFetcher(work: work)
         details = IslandNowPlayingDetails(adapters: [SpotifyAdapter(), MusicAdapter()], runner: runner,
-                                          permission: permission, notifications: notifications, fetcher: fetcher)
+                                          permission: permission, notifications: notifications, fetcher: fetcher,
+                                          work: work)
     }
 
     /// A small solid-color PNG.
@@ -150,17 +187,24 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
         [.text(state), .text(title), .text(artist), .text(url)]
     }
 
-    /// Waits until `condition` holds (the details read off the main thread and hop back to it),
-    /// at most 60 s: a test never hangs on it, and a condition still false then fails the
-    /// expectation that follows. Generous because on CI every suite shares the main actor (seen:
-    /// 20 s before a hop back ran under the full parallel run).
+    /// Waits until `condition` holds or nothing the details started is still in flight (the reads,
+    /// fetches and decodes run off the main thread and hop back to it). No clock: however busy the
+    /// machine or the main thread, it returns exactly when the work has landed, and a condition
+    /// still false then fails the expectation that follows.
     func settle(_ condition: @MainActor () -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(60)
-        while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        await IslandMusicArtTests.settle(work, condition)
     }
 
-    /// Lets pending off-main work finish when there is nothing to wait for (a negative check).
-    func drain() async { try? await Task.sleep(for: .milliseconds(200)) }
+    /// Lets all pending work finish (for a negative check): returns once nothing is in flight.
+    func drain() async { await settle { false } }
+
+    static func settle(_ work: IslandPendingWork, _ condition: @MainActor () -> Bool) async {
+        while !condition() {
+            let version = work.version
+            if work.isQuiet { return }
+            await work.changed(since: version)
+        }
+    }
 
     // MARK: Art → cover and tint
 

@@ -101,6 +101,8 @@ import SwiftUI
     /// Bumped on every follow change: results of an older follow are dropped.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var reading: Task<Void, Never>?
+    /// Test hook: the work in flight (`IslandPendingWork`); nil in the app.
+    @ObservationIgnored private let work: IslandPendingWork?
     @ObservationIgnored private var readAgain = false
     /// Test hook: reads finished.
     @ObservationIgnored private(set) var reads = 0
@@ -112,7 +114,8 @@ import SwiftUI
     init(adapters: [any IslandPlayerAdapter], runner: any IslandScriptRunning, permission: any IslandAutomationPermission,
          notifications: any IslandPlayerNotifying, fetcher: any IslandArtworkFetching,
          feed: IslandNowPlayingFeed? = nil, sender: (any IslandMediaCommandSending)? = nil,
-         scheduler: (any OneShotScheduling)? = nil) {
+         scheduler: (any OneShotScheduling)? = nil, work: IslandPendingWork? = nil) {
+        self.work = work
         var byID: [String: any IslandPlayerAdapter] = [:]
         for adapter in adapters { byID[adapter.bundleID] = adapter }
         self.adapters = byID
@@ -122,7 +125,7 @@ import SwiftUI
         loader = IslandArtworkLoader(fetcher: fetcher)
         self.feed = feed
         self.scheduler = scheduler
-        commands = sender.map { IslandCommandCoalescer(sender: $0) }
+        commands = sender.map { IslandCommandCoalescer(sender: $0, work: work) }
         feed?.onUpdate = { [weak self] state, artwork in self?.systemUpdated(state, artwork: artwork) }
         feed?.onStatus = { [weak self] _ in self?.routeChanged() }
         commands?.onResult = { [weak self] press, result in self?.sent(press, result: result) }
@@ -258,7 +261,7 @@ import SwiftUI
         let loader = loader
         // Decoded off main (`IslandArtworkLoader`: ImageIO thumbnail, 4096 px cap); the bytes are
         // dropped once decoded.
-        systemArtLoad = Task { [weak self] in
+        systemArtLoad = work.task { [weak self] in
             let art = await Self.loadArt(loader, key: key, artwork: .data(artwork), hosts: [])
             guard let self, !Task.isCancelled, self.systemArtKey == key else { return }
             self.systemArtLoad = nil
@@ -319,7 +322,7 @@ import SwiftUI
         // except a failed one whose retry is due (Music then hands its bytes over once more).
         let knownKey = artKey.flatMap { retryDue($0) ? nil : $0 }
         let runner = runner, permission = permission
-        reading = Task { [weak self] in
+        reading = work.task { [weak self] in
             if checkPermission {
                 let status = await Self.determine(permission, bundleID: bundleID, ask: ask)
                 guard let self, self.generation == generation else { return }
@@ -402,7 +405,7 @@ import SwiftUI
         let generation = generation, loader = loader, hosts = adapters[bundleID]?.artworkHosts ?? []
         if detail?.art != nil {
             // The previous track's cover may show only briefly: then the icon, until the new one lands.
-            staleCover = Task { [weak self] in
+            staleCover = work.task { [weak self] in
                 try? await Task.sleep(for: .seconds(Self.staleCoverSeconds))
                 guard let self, !Task.isCancelled, self.generation == generation, self.artKey == key,
                       var detail = self.detail, let art = detail.art, art.key != key else { return }
@@ -412,7 +415,7 @@ import SwiftUI
         }
         failedArtKeys.remove(key)          // trying now: no second retry while this one runs
         // Its own task: a slow fetch never delays the next read (a pause shows at once).
-        artLoad = Task { [weak self] in
+        artLoad = work.task { [weak self] in
             let art = await Self.loadArt(loader, key: key, artwork: artwork, hosts: hosts)
             guard let self, self.generation == generation, self.artKey == key else { return }
             self.artLoad = nil
@@ -522,7 +525,7 @@ import SwiftUI
     private func runScript(_ script: String, adapter: any IslandPlayerAdapter, key: String, control: IslandMediaControl) {
         scriptCommands += 1
         let runner = runner, generation = generation
-        Task { [weak self] in
+        work.task { [weak self] in
             let outcome = await Self.runCommand(runner, script: script, bundleID: adapter.bundleID)
             guard let self else { return }
             if case .fields(let fields) = outcome, !fields.isEmpty {} else if control == .playPause {

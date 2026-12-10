@@ -152,8 +152,6 @@ enum IslandConstants {
     /// How much the closed Island's content grows under the pointer (the click affordance).
     static let hoverContentScale: CGFloat = 1.03
     // The springs, fades and content swap live in `IslandMotion` (one source for every transition).
-    /// The panel shrinks to the new shape this long after a shrinking morph starts (the spring has settled).
-    static let shrinkSettle: Double = IslandMotion.settleSeconds
 
     // MARK: Arbitration (6.4)
 

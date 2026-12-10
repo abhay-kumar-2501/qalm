@@ -21,7 +21,7 @@ func plainScreen(_ frame: CGRect, band: CGFloat = 25, id: UInt32 = 2, isMain: Bo
                  notch: nil, isBuiltIn: false, isMain: isMain, scale: 2)
 }
 
-/// This Mac: 1470 × 956, notch x 646 to 825 (179 × 32), menu bar band 33.
+/// This Mac: 1470 × 956, notch x 646 to 825 (179 × 32), menu bar band 33 (measured: 1 pt taller than the notch).
 let defaultBuiltIn = notchedScreen(width: 1470, height: 956, notchMinX: 646, notchWidth: 179, safeTop: 32, band: 33)
 /// "More Space" and "Larger Text" style modes: the notch rectangle changes with the mode.
 let moreSpace = notchedScreen(width: 1710, height: 1112, notchMinX: 751, notchWidth: 208, safeTop: 37, band: 38)

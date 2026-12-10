@@ -101,8 +101,22 @@ final class FakeStreamFactory: Sendable {
 
 /// Records sends; each can be held until released, and answers `result`.
 final class FakeCommandSender: IslandMediaCommandSending {
-    private let state = Mutex<(requests: [IslandMediaRequest], result: Bool, hold: Bool, released: Int, onMain: [Bool], unusable: Bool)>(
-        ([], true, false, 0, [], false))
+    private struct State {
+        var requests: [IslandMediaRequest] = []
+        var result = true
+        var hold = false
+        var released = 0
+        var onMain: [Bool] = []
+        var unusable = false
+        /// Held sends, by their 1-based index.
+        var waiting: [(index: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    }
+    private let state = Mutex(State())
+    /// Held sends are parked here: they wait for the test, so they never keep a wait going.
+    let work: IslandPendingWork?
+
+    init(work: IslandPendingWork? = nil) { self.work = work }
+
     var requests: [IslandMediaRequest] { state.withLock { $0.requests } }
     /// The transport commands sent (seeks left out).
     var sent: [IslandMediaCommand] {
@@ -121,9 +135,28 @@ final class FakeCommandSender: IslandMediaCommandSending {
     }
     var hold: Bool {
         get { state.withLock { $0.hold } }
-        set { state.withLock { $0.hold = newValue } }
+        set {
+            state.withLock { $0.hold = newValue }
+            if !newValue { resumeReleased(all: true) }
+        }
     }
-    func release() { state.withLock { $0.released += 1 } }
+    func release() {
+        state.withLock { $0.released += 1 }
+        resumeReleased(all: false)
+    }
+
+    private func resumeReleased(all: Bool) {
+        let ready = state.withLock { s -> [CheckedContinuation<Void, Never>] in
+            let released = s.released
+            let ready = s.waiting.filter { all || $0.index <= released }.map(\.continuation)
+            s.waiting.removeAll { all || $0.index <= released }
+            return ready
+        }
+        for continuation in ready {
+            work?.unpark()                // in flight again from now, until its result lands
+            continuation.resume()
+        }
+    }
 
     func send(_ request: IslandMediaRequest) async -> IslandSendResult {
         let onMain = pthread_main_np() != 0
@@ -132,9 +165,14 @@ final class FakeCommandSender: IslandMediaCommandSending {
             s.onMain.append(onMain)
             return s.requests.count
         }
-        let deadline = ContinuousClock.now + .seconds(60)
-        while state.withLock({ $0.hold && $0.released < index }), ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(5))
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let held = state.withLock { s -> Bool in
+                guard s.hold, s.released < index else { return false }
+                s.waiting.append((index, continuation))
+                work?.park()
+                return true
+            }
+            if !held { continuation.resume() }
         }
         if unusable { return .unusable }
         return result ? .success : .failed
@@ -143,12 +181,16 @@ final class FakeCommandSender: IslandMediaCommandSending {
 
 // MARK: - Tests
 
-@MainActor @Suite struct IslandNowPlayingAnySourceTests {
+// A backstop only: the waits are deterministic (`IslandPendingWork`) and never end on a clock.
+// Swift Testing times a test from its start, which in the full parallel run includes queueing
+// behind every other main-actor suite (about 70 s here), so the limit sits well above that.
+@MainActor @Suite(.timeLimit(.minutes(5))) struct IslandNowPlayingAnySourceTests {
     typealias F = NowPlayingFixtures
 
     let scheduler = ManualScheduler()
+    let work = IslandPendingWork()
     let factory: FakeStreamFactory
-    let sender = FakeCommandSender()
+    let sender: FakeCommandSender
     let runner = FakeScriptRunner()
     let permission = FakePermission()
     let notifications = FakePlayerNotifications()
@@ -160,18 +202,22 @@ final class FakeCommandSender: IslandMediaCommandSending {
     init(missing: Bool) {
         let factory = FakeStreamFactory(missing: missing)
         self.factory = factory
-        feed = IslandNowPlayingFeed(scheduler: scheduler, makeStream: { factory.make() })
+        sender = FakeCommandSender(work: work)
+        feed = IslandNowPlayingFeed(scheduler: scheduler, makeStream: { factory.make() }, work: work)
         details = IslandNowPlayingDetails(adapters: [SpotifyAdapter(), MusicAdapter()], runner: runner,
                                           permission: permission, notifications: notifications,
-                                          fetcher: FakeArtworkFetcher(), feed: feed, sender: sender, scheduler: scheduler)
+                                          fetcher: FakeArtworkFetcher(work: work), feed: feed, sender: sender,
+                                          scheduler: scheduler, work: work)
     }
 
+    /// Waits until `condition` holds or nothing started is still in flight (no clock; see
+    /// `IslandMusicArtTests.settle`).
     func settle(_ condition: @MainActor () -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(60)
-        while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        await IslandMusicArtTests.settle(work, condition)
     }
 
-    func drain() async { try? await Task.sleep(for: .milliseconds(200)) }
+    /// Lets all pending work finish (for a negative check): returns once nothing is in flight.
+    func drain() async { await settle { false } }
 
     /// Runs the feed with a working stream, showing `line`.
     func working(_ line: String = F.full(F.chrome)) async throws -> FakeNowPlayingStream {
@@ -346,7 +392,7 @@ final class FakeCommandSender: IslandMediaCommandSending {
     }
 
     @Test func aSeekAndAPressCoalesceSeparatelyAndNeitherIsDropped() async throws {
-        let coalescer = IslandCommandCoalescer(sender: sender)
+        let coalescer = IslandCommandCoalescer(sender: sender, work: work)
         sender.hold = true
         coalescer.press(.command(.nextTrack), for: F.chrome, control: .next)
         await settle { sender.requests.count == 1 }
@@ -586,9 +632,11 @@ final class FakeCommandSender: IslandMediaCommandSending {
         _ = try await working(F.full(F.chrome, commands: [0, 1, 4, 5]))
         let actions = IslandContentModel.transportActions(details, key: F.chrome)
         #expect(actions.map(\.id) == ["island.music.previous", IslandContentModel.playPauseActionID, "island.music.next"])
+        try #require(actions.count == 3)
         #expect(actions[1].title == "Pause" && actions[1].symbol == "pause.fill")
         actions[1].run()
         let flipped = IslandContentModel.transportActions(details, key: F.chrome)
+        try #require(flipped.count == 3)
         #expect(flipped[1].title == "Play" && flipped[1].symbol == "play.fill")
     }
 
@@ -602,6 +650,7 @@ final class FakeCommandSender: IslandMediaCommandSending {
         #expect(stream.terminated == 1 && !feed.isRunning && details.system == nil)
         details.setSuspended(false)                               // wake: a fresh stream
         await settle { factory.made.count == 2 && feed.isRunning }
+        try #require(factory.made.count == 2)
         details.setActive(false)                                  // the Island stopped or qalm quits
         #expect(factory.made[1].terminated == 1 && !feed.isRunning)
     }
