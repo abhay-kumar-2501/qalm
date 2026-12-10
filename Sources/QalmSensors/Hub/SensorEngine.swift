@@ -264,6 +264,17 @@ final class SensorEngine: @unchecked Sendable {
         discover(factories, options: options, quarantine: quarantine, done: done)
     }
 
+    /// Discovers `factories` again (hardware changed): their old probes stop their listeners and
+    /// are dropped, then each is constructed and discovered as at start. Every other probe keeps
+    /// running with its state. The result covers only `factories`.
+    func rediscover(_ factories: [ProbeFactory], options: SensorOptions, quarantine: Quarantine?) -> Discovery {
+        for factory in factories {
+            stopEvents(factory.id)
+            runners.removeValue(forKey: factory.id)
+        }
+        return discover(factories, options: options, quarantine: quarantine)
+    }
+
     // MARK: Sampling
 
     /// A probe budget above this marks a slow read (a command-line tool, a registry walk). Such
