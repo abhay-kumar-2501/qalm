@@ -32,9 +32,13 @@ import SwiftUI
     @ObservationIgnored private let notifier: (any IslandNotifying)?
     @ObservationIgnored private var tokens: [ObservationToken] = []
 
-    init(context: AppContext, notifier: (any IslandNotifying)? = nil,
+    /// Which Activities switches to list; nil lists every switchable kind (the full app).
+    @ObservationIgnored private let allowedKinds: [ActivityKind]?
+
+    init(context: AppContext, notifier: (any IslandNotifying)? = nil, activityKinds: [ActivityKind]? = nil,
          isTrusted: @escaping @MainActor () -> Bool = { AXIsProcessTrusted() }) {
         self.context = context
+        allowedKinds = activityKinds
         self.notifier = notifier
         self.isTrusted = isTrusted
         accessibilityTrusted = isTrusted()
@@ -98,7 +102,11 @@ import SwiftUI
 
     var switchableKinds: [ActivityKind] { IslandKinds.switchable(focusAvailable: focusAvailable) }
     /// The other activity kinds, after the readouts.
-    var activityKinds: [ActivityKind] { switchableKinds.filter { !Self.readoutKinds.contains($0) } }
+    var activityKinds: [ActivityKind] {
+        let others = switchableKinds.filter { !Self.readoutKinds.contains($0) }
+        guard let allowedKinds else { return others }
+        return allowedKinds.filter(others.contains)
+    }
 
     /// The metric pinned to the Island from the Telemetry inspector, if any.
     var pinnedMetric: MetricID? { rightGlyph.metric }
@@ -140,13 +148,18 @@ import SwiftUI
 /// readout section.
 struct IslandMenuBarSettingsView: View {
     let context: AppContext
-    let readoutSection: AnyView
+    /// The menu bar readout section; nil hides it and the "readout in the Island" switch too.
+    let readoutSection: AnyView?
+    let showsLevelsPill: Bool
     @State private var model: IslandSettingsModel
 
-    init(context: AppContext, readoutSection: AnyView, notifier: (any IslandNotifying)? = nil) {
+    init(context: AppContext, readoutSection: AnyView?, showsLevelsPill: Bool = true,
+         activityKinds: [ActivityKind]? = nil, notifier: (any IslandNotifying)? = nil) {
         self.context = context
         self.readoutSection = readoutSection
-        _model = State(initialValue: IslandSettingsModel(context: context, notifier: notifier))
+        self.showsLevelsPill = showsLevelsPill
+        _model = State(initialValue: IslandSettingsModel(context: context, notifier: notifier,
+                                                         activityKinds: activityKinds))
     }
 
     var body: some View {
@@ -175,7 +188,7 @@ struct IslandMenuBarSettingsView: View {
                 Text("While nothing is happening the Island is exactly the notch. It never takes a click meant for the menu bar and never takes focus from your app. Hover opens the details along the top edge only when the menu bar shows and has room (not while a menu is open, or with an auto-hidden or full-screen menu bar); a click always works.")
             }
 
-            if model.visible {
+            if model.visible, readoutSection != nil {
                 Section {
                     Toggle("Show the readout in the Island",
                            isOn: binding(model.readoutInIsland, model.setReadoutInIsland))
@@ -184,7 +197,9 @@ struct IslandMenuBarSettingsView: View {
                 }
             }
 
-            LevelsCompanionSettingsSection(settings: context.settings)
+            if showsLevelsPill {
+                LevelsCompanionSettingsSection(settings: context.settings)
+            }
 
             if model.visible {
                 Section {
@@ -259,12 +274,14 @@ struct IslandMenuBarSettingsView: View {
                 }
             }
 
-            Section {
-                readoutSection
-            } header: {
-                Text(ReadoutSettingsCopy.header)
-            } footer: {
-                Text(ReadoutSettingsCopy.footer)
+            if let readoutSection {
+                Section {
+                    readoutSection
+                } header: {
+                    Text(ReadoutSettingsCopy.header)
+                } footer: {
+                    Text(ReadoutSettingsCopy.footer)
+                }
             }
         }
         .formStyle(.grouped)

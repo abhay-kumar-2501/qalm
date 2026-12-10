@@ -10,6 +10,31 @@ import SwiftUI
 @MainActor public final class IslandFeature: FeatureModule {
     public static let id: FeatureID = .island
 
+    /// What this build of the feature includes. `.full` is the whole app and is the default;
+    /// `.islandOnly` is the Island-only app: no menu bar readout, no pill under the system pop-up,
+    /// and only music and calendar under Activities. The Island's own volume and brightness
+    /// readouts do not depend on either of the first two.
+    public struct Configuration: Sendable, Equatable {
+        /// The menu bar readout (its status item, ambient sampling and settings section).
+        public var menuBarReadout: Bool
+        /// The optional pill under the system pop-up and its settings switch.
+        public var levelsPill: Bool
+        /// The Activities switches shown in Settings; nil shows every switchable kind.
+        public var activityKinds: [ActivityKind]?
+
+        public init(menuBarReadout: Bool, levelsPill: Bool, activityKinds: [ActivityKind]?) {
+            self.menuBarReadout = menuBarReadout
+            self.levelsPill = levelsPill
+            self.activityKinds = activityKinds
+        }
+
+        /// Everything, as in the full app.
+        public static let full = Configuration(menuBarReadout: true, levelsPill: true, activityKinds: nil)
+        /// The Island-only app.
+        public static let islandOnly = Configuration(menuBarReadout: false, levelsPill: false,
+                                                     activityKinds: [.nowPlaying, .calendar])
+    }
+
     /// Seams for tests: no real windows, notifications or system observers.
     struct Dependencies {
         var island: IslandController.Dependencies
@@ -36,6 +61,7 @@ import SwiftUI
 
     private let context: AppContext
     private let deps: Dependencies
+    let configuration: Configuration
     private var started = false
     private var readout: MenuBarReadoutController?
     private var levels: LevelsCompanion?
@@ -47,13 +73,19 @@ import SwiftUI
     /// The readout's text while it has moved to the Island; kept across Island restarts.
     private var fallback: MenuBarReadoutController.IslandFallback?
 
-    public init(context: AppContext) {
+    public convenience init(context: AppContext) {
+        self.init(context: context, configuration: .full)
+    }
+
+    public init(context: AppContext, configuration: Configuration) {
         self.context = context
+        self.configuration = configuration
         deps = .live()
     }
 
-    init(context: AppContext, dependencies: Dependencies) {
+    init(context: AppContext, dependencies: Dependencies, configuration: Configuration = .full) {
         self.context = context
+        self.configuration = configuration
         deps = dependencies
     }
 
@@ -66,7 +98,7 @@ import SwiftUI
         self.alerts = alerts
         alerts.verbs().forEach(context.verbs.register)
 
-        if let readout = deps.makeReadout(context) {
+        if configuration.menuBarReadout, let readout = deps.makeReadout(context) {
             readout.onIslandFallback = { [weak self] text in
                 self?.fallback = text
                 self?.island?.fallbackWithoutBattery = text?.withoutBattery
@@ -80,7 +112,7 @@ import SwiftUI
         // The Island shows levels in its wings; an old "next to the pop-up" choice no longer hides them.
         LevelsPlacement.migrateStoredPlacement(in: context.settings)
         iconToken = deps.observeIconLaunches()
-        levels = deps.makeLevels(context)
+        levels = configuration.levelsPill ? deps.makeLevels(context) : nil
         levels?.start()
 
         visibleToken = context.settings.observe(.islandVisible) { [weak self] visible in
@@ -132,9 +164,14 @@ import SwiftUI
     public var commandProviders: [any CommandProvider] { [] }
 
     public func makeSettingsView() -> AnyView? {
-        let readoutSection = readout?.makeSettingsSection()
-            ?? MenuBarReadoutController(context: context, scheduler: deps.island.scheduler, host: deps.readoutHost()).makeSettingsSection()
+        var readoutSection: AnyView?
+        if configuration.menuBarReadout {
+            readoutSection = readout?.makeSettingsSection()
+                ?? MenuBarReadoutController(context: context, scheduler: deps.island.scheduler, host: deps.readoutHost()).makeSettingsSection()
+        }
         return AnyView(IslandMenuBarSettingsView(context: context, readoutSection: readoutSection,
+                                                 showsLevelsPill: configuration.levelsPill,
+                                                 activityKinds: configuration.activityKinds,
                                                  notifier: deps.island.notifier))
     }
 
