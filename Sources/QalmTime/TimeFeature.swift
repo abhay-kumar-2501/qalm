@@ -52,6 +52,11 @@ import SwiftUI
                                  sound: controller.deps.sound))
     }
 
+    /// Only the calendar switch (a `Section` for a grouped `Form`), for hosts that show no other Time settings.
+    public static func calendarSettingsSection(context: AppContext) -> AnyView {
+        AnyView(CalendarActivitySection(settings: context.settings, permissions: context.permissions))
+    }
+
     /// "Plan & Time", then running timers, the stopwatch and the Pomodoro, one disabled line each.
     public func menuItems() -> [NSMenuItem] {
         let action = TimeMenuAction { [weak self] in self?.showPanel(tab: nil) }
