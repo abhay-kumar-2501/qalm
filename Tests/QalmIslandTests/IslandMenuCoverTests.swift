@@ -15,6 +15,11 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
 /// The Island reads every menu title (Accessibility, off the main thread) and keeps every shape
 /// beside the notch clear of them, both sides equally, down to the notch alone; menus it cannot
 /// read count as reaching the notch. All on the fake system: no real screen, no real menus.
+/// How long a test's stand-in for a stalled system call waits for its gate before giving up (it
+/// is always signalled; this only bounds a hang). Longer than the whole suite takes under a
+/// loaded, low-priority run, where the main actor serves every test in turn.
+private let gateHangBound: Double = 180
+
 @MainActor @Suite struct IslandMenuCoverTests {
     /// The 1470 pt MacBook Air of the harness: notch 646 to 825.
     static let notchMinX: CGFloat = 646
@@ -426,7 +431,7 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
     }
 
     static func waitUntil(_ condition: @MainActor () -> Bool) async {
-        for _ in 0..<3000 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<12_000 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
     /// A stalled WindowServer: the read blocks (until the gate opens), off the main thread; the
@@ -440,7 +445,7 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
             windows: {
                 started.add()
                 if Thread.isMainThread { onMain.add() }
-                _ = gate.wait(timeout: .now() + 30)
+                _ = gate.wait(timeout: .now() + gateHangBound)
                 return [Self.statusWindow(pid: 400, x: 1400)]
             },
             bundleID: { _ in "com.apple.controlcenter" }, autoHidesMenuBar: { false })
@@ -524,14 +529,14 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
         func parentPID(of pid: Int32) -> Int32? { nil }
         func appPath(bundleID: String) -> String? { "/Applications/Player.app" }
         func bundleInfo(atPath path: String) -> IslandBundleInfo? {
-            _ = gate.wait(timeout: .now() + 30)                  // a slow Info.plist read
+            _ = gate.wait(timeout: .now() + gateHangBound)                  // a slow Info.plist read
             return IslandBundleInfo(bundleID: "com.example.player", name: "Player", category: "public.app-category.music")
         }
         func runningName(bundleID: String) -> String? { nil }
         func isBrowser(appPath: String) -> Bool { false }
         func startTime(pid: Int32) -> UInt64? { 1 }
         func audioProcesses() -> [IslandAudioProcess]? {
-            _ = gate.wait(timeout: .now() + 30)                  // a stalled coreaudiod
+            _ = gate.wait(timeout: .now() + gateHangBound)                  // a stalled coreaudiod
             return [IslandAudioProcess(pid: 501, bundleID: "com.example.player", input: false, output: true)]
         }
         @MainActor func observeTermination(_ handler: @escaping @MainActor (Int32) -> Void) -> ObservationToken? { nil }
