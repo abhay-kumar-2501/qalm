@@ -155,6 +155,7 @@ import Testing
         #expect(log.posts("audio.route").count == 1)
     }
 
+    // The mark sits in the left wing, after the icon and the device name: that wing must still fit the cap.
     @Test func aLevelWithADeviceNameAndTheMarkSlotStaysWithinTheWingCap() {
         let activity = Activity(id: "audio.volume", kind: .audio, lifetime: .ongoing,
                                 glyph: ActivityGlyph(symbol: "speaker.wave.2.fill"), readout: .level(1),

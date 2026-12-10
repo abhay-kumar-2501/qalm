@@ -14,14 +14,6 @@ enum LevelsPlacement: String, Codable, Sendable, CaseIterable {
     case island
     /// Neither.
     case off
-
-    var title: String {
-        switch self {
-        case .nextToHUD: "Next to the system pop-up"
-        case .island: "In the Island"
-        case .off: "Off"
-        }
-    }
 }
 
 extension SettingKey where Value == LevelsPlacement {
