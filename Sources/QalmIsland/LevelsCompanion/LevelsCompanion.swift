@@ -3,9 +3,10 @@ import Foundation
 import QalmCore
 
 /// `island.levels.placement`: where the exact levels show when a volume or brightness key is
-/// pressed. Exactly one qalm readout per key press: next to the pop-up turns the Island's volume,
-/// output and brightness readouts off (`IslandSystemSources.Environment.levelsBesideHUD`).
-/// The default is the Island (no separate widget); a choice the user stored is kept.
+/// pressed. The Island's own wing readouts always show, whatever this says; `nextToHUD` only adds
+/// the optional pill under the system pop-up (off by default; the Island-only build has none).
+/// The default is the Island (no separate widget). A "next to the pop-up" choice stored before the
+/// Island showed levels itself is moved to the Island once (`migrateStoredPlacement`).
 enum LevelsPlacement: String, Codable, Sendable, CaseIterable {
     /// A small pill right under the system's own pop-up (an option, off by default).
     case nextToHUD

@@ -1,9 +1,10 @@
 import Foundation
 import QalmCore
 
-/// The small mark beside a level readout's value in the right wing: which way the key pressed
+/// The small mark after a level readout's icon in the left wing: which way the key pressed
 /// moved the level ("+" / "−"), or that the level is at its top. It sits in a fixed slot, so the
-/// wings never change width when it comes and goes (they stay mirror-symmetric about the notch).
+/// wings never change width when it comes and goes (the left wing is already as wide as the
+/// value's), and they stay mirror-symmetric about the notch.
 enum IslandLevelMark: String, Sendable, Equatable {
     case up, down, max
 }
@@ -64,11 +65,11 @@ enum IslandLevels {
 
     init(scheduler: (any OneShotScheduling)?) { self.scheduler = scheduler }
 
-    /// True while a fade is pending.
-    var isArmed: Bool { token != nil }
-
     /// The level now shown is the current state, not a press.
     func seed(_ level: Double?) { self.level = level }
+
+    /// Seeds only when nothing is known yet (the first press after install).
+    func seedIfEmpty(_ level: Double?) { if self.level == nil { self.level = level } }
 
     /// A level moved to `new`: its mark now, and `settle` called with the resting mark once the
     /// direction has faded.

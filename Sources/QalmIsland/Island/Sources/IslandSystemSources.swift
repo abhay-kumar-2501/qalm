@@ -499,6 +499,9 @@ import QalmCore
             marks.seed(deviceHasVolume ? percent(Self.volume).map { $0 / 100 } : nil)
             postRoute()
         } else if changed(Self.volume, batch, previous) || changed(Self.muted, batch, previous) {
+            // The sources are installed before the state arrives: the value before this press is
+            // the first press's direction.
+            marks.seedIfEmpty(SensorValues.percent(previous[Self.volume], unit: unit(Self.volume)).map { $0 / 100 })
             postVolume()
         }
     }
@@ -579,12 +582,13 @@ import QalmCore
     }
 
     private func postRoute() {
+        // A route change ends the press: no fade re-post of the previous output's level.
+        marks.cancel()
+        shownVolume = nil
         let name = SensorValues.text(value(Self.device)) ?? "Output"
         let transport = SensorValues.text(value(Self.transport))
         if !deviceHasVolume {
             // Said in the wing: the keys do nothing on this output, and no number is made up.
-            shownVolume = nil
-            marks.cancel()
             post(noVolumeActivity(id: "audio.route", transport: transport, seconds: IslandConstants.routeSeconds))
             return
         }
@@ -642,6 +646,7 @@ import QalmCore
         // The luminance is the value ("312 nits"); an estimate is never a plain number ("≈ 312 nits").
         let subtitle = Self.nitsText(event.nits, estimated: event.estimated)
         if let slider { rows.append(("Brightness", IslandFace.percent(slider / 100))) }
+        marks.seedIfEmpty(previous[Self.events].flatMap(BrightnessEvent.decode).map(Self.level))
         let mark = marks.press(to: level) { [weak self] resting in self?.settle(resting) }
         let activity = IslandLevels.marked(
             Activity(id: "display.brightness", kind: .brightness,

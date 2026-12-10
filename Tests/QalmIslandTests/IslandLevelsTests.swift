@@ -48,8 +48,8 @@ import Testing
     // MARK: D2 / G6: every press shows, with a direction that fades
 
     @Test func everyPressShowsTheLevelWithADirectionThatFadesAndTheLevelStays() throws {
+        sources.update(enabled: [.audio], needsFocusState: false)   // production order: install, then the state
         seedBuiltInSpeakers()
-        sources.update(enabled: [.audio], needsFocusState: false)
         hub.publish("audio.output.volume", .number(46.25))
         var posts = log.posts("audio.volume")
         #expect(posts.count == 1)
@@ -68,9 +68,10 @@ import Testing
     }
 
     @Test func brightnessPressesShowADirectionToo() {
-        hub.publish("display.brightnessEvents", .vector([200, 50, 0]))
-        sources.update(enabled: [.brightness], needsFocusState: false)
-        hub.publish("display.brightnessEvents", .vector([240, 56.25, 0]))
+        sources.update(enabled: [.brightness], needsFocusState: false)   // install first, as in the app
+        hub.publish("display.brightnessEvents", .vector([200, 50, 0]))    // the state
+        #expect(log.posts("display.brightness").isEmpty)
+        hub.publish("display.brightnessEvents", .vector([240, 56.25, 0])) // the very first press
         #expect(mark(log.posts("display.brightness").last) == .up)
         hub.publish("display.brightnessEvents", .vector([200, 50, 0]))
         #expect(mark(log.posts("display.brightness").last) == .down)
@@ -120,9 +121,50 @@ import Testing
         seedBuiltInSpeakers()
         sources.update(enabled: [.audio], needsFocusState: false)
         hub.publish("audio.output.volume", .number(50))
+        #expect(scheduler.pending > 0)
         sources.stop()
+        #expect(scheduler.pending == 0)
         scheduler.advance(by: 5)
         #expect(hub.activeSubscriptions.isEmpty)
+    }
+
+    @Test func theFirstPressAfterInstallShowsADirection() {
+        sources.update(enabled: [.audio], needsFocusState: false)          // as in the app: install, then state
+        seedBuiltInSpeakers(volume: 40)
+        hub.publish("audio.output.volume", .number(46.25))
+        #expect(mark(log.posts("audio.volume").last) == .up)
+        scheduler.advance(by: 5)
+        hub.publish("audio.output.volume", .number(40))
+        #expect(mark(log.posts("audio.volume").last) == .down)
+    }
+
+    @Test func aRouteChangeEndsThePressWithNoStaleRepost() {
+        seedBuiltInSpeakers()
+        sources.update(enabled: [.audio], needsFocusState: false)
+        hub.publish("audio.output.volume", .number(46.25))
+        let before = log.posts("audio.volume").count
+        scheduler.advance(by: 0.3)
+        hub.publish([MetricReading(id: "audio.output.device", value: .text("AirPods Pro")),
+                     MetricReading(id: "audio.output.transport", value: .text("Bluetooth")),
+                     MetricReading(id: "audio.output.volume", value: .number(20))])
+        scheduler.advance(by: 5)
+        #expect(log.posts("audio.volume").count == before)                 // no "Volume 46%" after the route post
+        #expect(log.posts("audio.route").count == 1)
+    }
+
+    @Test func aLevelWithADeviceNameAndTheMarkSlotStaysWithinTheWingCap() {
+        let activity = Activity(id: "audio.volume", kind: .audio, lifetime: .ongoing,
+                                glyph: ActivityGlyph(symbol: "speaker.wave.2.fill"), readout: .level(1),
+                                title: "Volume", subtitle: "100%", rows: [(IslandFace.outputRowLabel, "AirPods Pro")])
+        let face = IslandFace(activity).compactForWings()
+        #expect(face.wingDevice != nil)
+        let content = IslandText.wingContent(face)
+        guard case .wings(let wings) = IslandPlanner.collapsedMode(content, leftSpan: 400, rightSpan: 400) else {
+            Issue.record("expected wings")
+            return
+        }
+        #expect(wings.side <= IslandConstants.maximumWing)
+        #expect(abs(wings.left - wings.right) <= 1)
     }
 
     // MARK: G6: mute and max
@@ -255,7 +297,6 @@ import Testing
         let settings = InMemorySettings()
         #expect(settings.get(.levelsPlacement) == .island)                 // default: no separate widget
         #expect(!LevelsPlacement.migrateStoredPlacement(in: settings))     // nothing stored: nothing to do
-        settings.set(.levelsPlacementMigrated, false)
 
         let stored = InMemorySettings()
         stored.set(.levelsPlacement, .nextToHUD)

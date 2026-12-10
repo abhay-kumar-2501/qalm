@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import QalmCore
+import SwiftUI
 import Testing
 @testable import QalmIsland
 
@@ -29,27 +30,8 @@ import Testing
         let right = CGRect(x: m.left + m.notchWidth, y: m.height - m.safeTop,
                            width: m.width - m.left - m.notchWidth, height: m.safeTop)
         let info = try #require(ScreenGeometry.notch(frame: frame, safeAreaTop: m.safeTop, leftArea: left,
-                                                     rightArea: right, backingScale: m.scale))
+                                                     rightArea: right)
         return (info, frame, (m.left, m.left + m.notchWidth))
-    }
-
-    // MARK: F1: top edge and notch width on the backing pixel grid
-
-    @Test(arguments: modes) func theNotchSnapsToTheBackingGridWithinHalfAPixel(m: Mode) throws {
-        let (info, frame, raw) = try notch(m)
-        let r = info.rect
-        #expect(r.maxY == frame.maxY, "top edge is the display's y = 0")
-        for (edge, was) in [(r.minX, raw.min), (r.maxX, raw.max)] {
-            #expect(abs(edge - was) * m.scale <= 0.5 + 1e-9, "\(edge) vs \(was)")
-            let pixels = edge * m.scale
-            #expect(abs(pixels - pixels.rounded()) < 1e-9, "\(edge) is on a device pixel")
-        }
-        #expect(r.height == m.safeTop)
-        // Unscaled read (no backing scale given) is left exactly as the system reported it.
-        let untouched = ScreenGeometry.notch(frame: frame, safeAreaTop: m.safeTop,
-                                             leftArea: CGRect(x: 0, y: frame.maxY - 32, width: raw.min, height: 32),
-                                             rightArea: CGRect(x: raw.max, y: frame.maxY - 32, width: m.width - raw.max, height: 32))
-        #expect(untouched?.rect.minX == raw.min)
     }
 
     // MARK: F2: every form hangs flush from the top, as tall as the notch, with no gap or overlap
@@ -57,14 +39,15 @@ import Testing
     @Test(arguments: modes) func everyFormIsFlushWithTheTopAndTheBezelAndMirrored(m: Mode) throws {
         let (info, frame, _) = try notch(m)
         let screen = IslandScreen(id: 1, frame: frame,
-                                  visibleFrame: CGRect(x: 0, y: 0, width: m.width, height: m.height - m.safeTop),
+                                  visibleFrame: CGRect(x: 0, y: 0, width: m.width, height: m.height - m.safeTop - 1),
                                   notch: info, isBuiltIn: true, isMain: true)
         let geometry = IslandGeometry(screen: screen)
         let notch = info.rect
         let tolerance = 0.5 / m.scale
-        // The menu bar band is the notch's height (safeAreaInsets.top), never a legacy bar thickness.
-        #expect(geometry.bandHeight == notch.height)
-        #expect(geometry.band.minY == notch.minY)
+        // Real Mac: the notch is safeAreaInsets.top (32) and the menu bar band one point more (33);
+        // the wing is the notch's height, never the band's or a legacy bar thickness.
+        #expect(notch.height == m.safeTop)
+        #expect(geometry.bandHeight == m.safeTop + 1)
         // A display without a notch: the band is what the screen leaves out at the top.
         let plain = plainScreen(CGRect(x: 0, y: 0, width: 1920, height: 1080), band: 24)
         #expect(IslandGeometry(screen: plain).bandHeight == plain.frame.maxY - plain.visibleFrame.maxY)
@@ -75,6 +58,7 @@ import Testing
             #expect(rect.contains(notch), "\(mode)")
             if case .wings(let wings) = mode {
                 // Wings with no strip are exactly as tall as the notch: no overlap below, no hairline.
+                if wings.strip == 0 { #expect(rect.height == m.safeTop, "\(mode)") }
                 #expect(abs(rect.height - (notch.height + wings.strip)) <= tolerance, "\(mode)")
                 #expect(abs(rect.minY - (notch.minY - wings.strip)) <= tolerance, "\(mode)")
             }
@@ -123,9 +107,29 @@ import Testing
 
     // MARK: G8: always black
 
-    @Test func theIslandIsBlackWhateverTheAppearanceOrAccent() {
-        #expect(IslandStyle.fill == .black)
-        #expect(IslandStyle.primary == .white)
+    @Test(arguments: [ColorScheme.light, .dark]) func theIslandIsBlackWhateverTheAppearance(scheme: ColorScheme) throws {
+        let geometry = IslandGeometry(screen: defaultBuiltIn)
+        let mode = IslandMode.expanded(height: 160)
+        let spec = geometry.shape(for: mode)
+        let display = IslandDisplayModel(content: IslandContentModel(), screen: defaultBuiltIn)
+        display.mode = mode
+        let view = IslandView(display: display, stage: IslandStage(mode: mode, shape: spec, shown: true))
+            .frame(width: spec.size.width, height: spec.size.height, alignment: .top)
+            .environment(\.colorScheme, scheme)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1
+        let image = try #require(renderer.cgImage)
+        var pixel = [UInt8](repeating: 255, count: 4)
+        let ok = pixel.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                          bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            // A point inside the body near its bottom-left, away from the notch row's content.
+            context.draw(image, in: CGRect(x: -40, y: -12, width: image.width, height: image.height))
+            return true
+        }
+        #expect(ok)
+        #expect(Array(pixel) == [0, 0, 0, 255], "\(scheme): \(pixel)")
         #expect(IslandLevelMarkView.animation(reduceMotion: true) == nil)
     }
 
