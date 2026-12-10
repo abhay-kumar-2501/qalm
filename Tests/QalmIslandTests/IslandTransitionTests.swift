@@ -355,10 +355,11 @@ import Testing
         h.system.addStatusItem(x: 830)
         let controller = h.makeController()
         controller.start()
+        // PR 1b: the status item 5 pt right of the notch is never covered: the notch alone.
         h.activities.post(Self.spotify)
-        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
+        #expect(surface.display.mode == .closed, "\(surface.display.mode)")
         h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
-        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
+        #expect(surface.display.mode == .closed, "\(surface.display.mode)")
         h.activities.post(islandActivity("autopilot.needsYou", .autopilot, .ongoing, urgency: .urgent))
         if case .below = surface.display.mode {} else { Issue.record("urgent takes the strip, got \(surface.display.mode)") }
         controller.stop()
@@ -442,14 +443,19 @@ import Testing
         #expect(key(connect: true) != key(connect: false))
     }
 
-    /// Round 4: a status item under the right wing (qalm's readout) is covered while the activity
-    /// is live; it never closes or shrinks the wings.
-    @Test func aStatusItemBesideTheNotchKeepsTheDefaultWings() {
+    /// PR 1b (replaces round 4's "covered while live"): a status item within the right wing's reach
+    /// shrinks both wings equally to stop short of it; it is never covered.
+    @Test func aStatusItemBesideTheNotchShrinksBothWingsToStopShort() {
         let controller = h.makeController()
         controller.start()
         h.system.addStatusItem(x: 900)                             // no event: the readout's item appears
         h.activities.post(islandActivity("timer.running.tea", .timer, .ongoing, readout: .text("4:12")))
-        #expect(liveWingWidth(surface.display.mode).map(IslandPlanner.liveWingRange.contains) == true, "\(surface.display.mode)")
+        let side = liveWingWidth(surface.display.mode)
+        #expect(side.map { $0 >= IslandPlanner.liveWingMinimum && $0 < IslandPlanner.liveWingRange.upperBound } == true,
+                "\(surface.display.mode)")
+        let rect = surface.display.geometry.rect(for: surface.display.mode)
+        #expect(rect.maxX <= 900 - IslandConstants.occupancyMargin + 0.5)
+        expectSymmetric(surface.display.mode, surface.display.geometry, "shrunk")
         controller.stop()
     }
 
@@ -493,8 +499,9 @@ import Testing
         h.system.menuEdge = nil                                     // menus unread (no Accessibility)
         h.system.send(.appActivated)
         h.activities.post(Self.spotify)
-        // Round 4: unknown menus are the default width, equal on both sides.
-        #expect(liveWingWidth(surface.display.mode).map(IslandPlanner.liveWingRange.contains) == true, "\(surface.display.mode)")
+        // PR 1b: 43 pt leaves under 36 pt after the margin and the ear: the readout is never
+        // covered, so the notch alone (the music is on click).
+        #expect(surface.display.mode == .closed, "\(surface.display.mode)")
         controller.stop()
     }
 }
