@@ -593,7 +593,8 @@ extension Harness {
     @Test func aFolderNameNeverReadsAsACardNumberOrCode() {
         for _ in 0..<5_000 {
             let name = TempDir.uniqueName()
-            #expect(!name.contains(where: \.isNumber), "\(name)")
+            let hasDigit = name.contains { $0.isNumber }
+            #expect(!hasDigit, "\(name)")
             let base = FileManager.default.temporaryDirectory.path
             let listing = "Found \(base)/qalm-autopilot-tests-\(name)/Root/Desktop/a.pdf here"
             #expect(CredentialFilter.redact(listing) == listing, "\(name)")
