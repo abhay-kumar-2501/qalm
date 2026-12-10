@@ -689,9 +689,10 @@ public struct IslandDiagnostics: Sendable, Equatable {
 
     /// Some display shows a shape whose width the menu bar's spans decide, so a fresh window list
     /// can change it: on a notched display whose menu bar shows, the bar, the card, or wings (a
-    /// live activity's or the idle readout's, both capped by status items and privacy indicators).
-    /// Not the closed notch, the strip under it, the pill, or a hidden bar (full screen, auto-hide:
-    /// its spans are not re-read).
+    /// live activity's or the idle readout's, both capped by status items and privacy indicators),
+    /// or the closed notch while there is a face to show beside it (an indicator or item may have
+    /// left no room, and it can go away without an event). Not the strip under the notch, the
+    /// pill, or a hidden bar (full screen, auto-hide: its spans are not re-read).
     private var widthFollowsSpans: Bool {
         !isSuspended && displayOrder.contains { id in
             guard isVisible(id), !barHidden(id), let entry = displays[id], entry.model.geometry.notch != nil else {
@@ -699,7 +700,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
             }
             switch entry.model.mode {
             case .bezel, .expanded, .wings: return true
-            case .closed, .below: return false
+            case .closed: return content.wingContent != nil
+            case .below: return false
             }
         }
     }
@@ -972,8 +974,10 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// One window-list read (off the main thread, through the shared reader; this turn uses the
     /// last read and `.windowsChanged` brings a different one back): the spans from status items,
     /// full-screen covering windows; and, with `readMenu`, one Accessibility read of the frontmost
-    /// app's menu titles.
+    /// app's menu titles. Nothing while locked or asleep: the Island is hidden, and unlocking
+    /// reads everything again.
     private func refreshOccupancy(readMenu: Bool) {
+        guard !isSuspended else { return }
         deps.system.refreshWindowList()
         applyWindowList()
         let front = deps.system.frontmostPID
@@ -1002,9 +1006,15 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// The spans of each display whose bar shows; a hidden bar keeps the spans measured while it
     /// showed (its list has no status items).
     private func measureSpans(_ windows: [IslandWindowInfo]) {
-        let items = MenuBarOccupancy.statusItems(windows, primaryHeight: deps.system.primaryScreenHeight)
-        for id in displayOrder where !barHidden(id) {
+        let height = deps.system.primaryScreenHeight
+        let items = MenuBarOccupancy.statusItems(windows, primaryHeight: height)
+        for id in displayOrder {
             guard let geometry = displays[id]?.model.geometry, geometry.notch != nil else { continue }
+            // An auto-hidden bar is measured whenever it is on screen (revealed), so the shape
+            // never relies on spans from before items were added.
+            let revealed = menuBarStates[id] == .autoHidden && MenuBarPresence.barOnScreen(
+                windows, displayCG: MenuBarOccupancy.cgRect(fromAppKit: geometry.frame, primaryHeight: height))
+            guard !barHidden(id) || revealed else { continue }
             spans[id] = measure(geometry, items: items)
         }
     }
@@ -1103,7 +1113,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         case .menuTracking(let tracking):
             menuTracking = tracking
             // A menu was used: the app may have changed its menu bar (event-driven, no poll).
-            if !tracking { readMenus(pid: deps.system.frontmostPID) }
+            if !tracking, !isSuspended { readMenus(pid: deps.system.frontmostPID) }
             menuTrackingReset = tracking ? deps.scheduler.schedule(after: IslandConstants.menuTrackingTimeout) { [weak self] in
                 guard let self, self.isRunning else { return }
                 self.menuTrackingReset = nil
