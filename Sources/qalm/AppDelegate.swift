@@ -27,6 +27,7 @@ import QalmWindows
     private var runningIDs: Set<FeatureID> { runner?.runningIDs ?? [] }
     private var sensorHub: LiveSensorHub?
     private var sensorsToken: ObservationToken?
+    private var islandSensorsToken: ObservationToken?
     private var hapticsToken: ObservationToken?
     private var instrumentTokens: [ObservationToken] = []
     private var inputSourceWatcher: InputSourceWatcher?
@@ -70,11 +71,11 @@ import QalmWindows
             settings: context.settings,
             isExistingInstall: settingsExisted || context.settings.get(.onboardingCompleted))
 
-        // Sensors (spec 3.2): the live hub while `feature.sensors.enabled` is on, `NoSensors` otherwise.
-        installSensors(enabled: context.settings.get(.featureEnabled(.sensors)))
-        sensorsToken = context.settings.observe(.featureEnabled(.sensors)) { [weak self] enabled in
-            self?.installSensors(enabled: enabled)
-        }
+        // Sensors (spec 3.2): the live hub while Sensors or the Island is on (the Island needs its
+        // signals), `NoSensors` otherwise.
+        syncSensorHub()
+        sensorsToken = context.settings.observe(.featureEnabled(.sensors)) { [weak self] _ in self?.syncSensorHub() }
+        islandSensorsToken = context.settings.observe(.featureEnabled(.island)) { [weak self] _ in self?.syncSensorHub() }
 
         // The cheat sheet (spec 2.7): its hotkey has no default binding. It belongs to the command
         // bar's feature, whose switch also removes the sheet's command-bar row.
@@ -212,6 +213,7 @@ import QalmWindows
         hotkeyToken = nil
         inputSourceWatcher?.stop()
         sensorsToken?.cancel()
+        islandSensorsToken?.cancel()
         hapticsToken?.cancel()
         instrumentTokens.forEach { $0.cancel() }
         sensorHub?.shutDown()
@@ -236,6 +238,13 @@ import QalmWindows
     /// that captured the old hub when they started (`FeatureRunner.sensorConsumers`): `stop()`
     /// closes their dashboards and panels and drops their subscriptions, and `start()` picks up
     /// the new hub, so nothing keeps showing or reading a hub that was shut down.
+    private func syncSensorHub() {
+        guard let context else { return }
+        installSensors(enabled: SensorHubPolicy.shouldRun(
+            islandOn: context.settings.get(.featureEnabled(.island)),
+            sensorsOn: context.settings.get(.featureEnabled(.sensors))))
+    }
+
     private func installSensors(enabled: Bool) {
         guard let context, enabled != (sensorHub != nil) else { return }
         let swap = { [self] in
