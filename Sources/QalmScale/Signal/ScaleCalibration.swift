@@ -55,6 +55,8 @@ public enum CalibrationFailure: Sendable, Equatable {
     case fingerChanged
     /// A gain outside 0.4…2.5: the wrong coin or count.
     case farOff
+    /// The pad still saw a second contact when the step gave up: the coins touch it.
+    case extraContact
 
     public var message: String {
         switch self {
@@ -64,6 +66,7 @@ public enum CalibrationFailure: Sendable, Equatable {
             "The second step read \(Int(read.rounded())) g, expected about \(Int(expected.rounded())) g. Keep your finger pressure the same and try again."
         case .fingerChanged: "Your finger pressure changed during calibration. Rest your wrist and try again."
         case .farOff: "Readings are far from the coin weight. Check the coin type and count."
+        case .extraContact: "The trackpad took the coins for a finger. Put them in a paper cup and try again."
         }
     }
 }
@@ -126,14 +129,14 @@ public struct CalibrationRecord: Codable, Sendable, Equatable {
 
     public var version: Int
     public var points: [CalibrationPoint]
-    /// "US nickel", or "10 US nickels" for a migrated v2 record.
+    /// "US nickel", "2.5 g item" for Other, or "10 US nickels" for a migrated v2 record.
     public var item: String
     /// Grams of one item (the step's mass for a migrated record).
     public var itemGrams: Double
     /// Items per step (1 for a migrated record).
     public var perStep: Int
     public var date: Date
-    /// Grams above which there is no number; nil means 1.5 × the heaviest point.
+    /// Grams above which there is no number; nil means 1.5 × the heaviest point, at least 300 g.
     public var limit: Double?
 
     private enum CodingKeys: String, CodingKey {
@@ -158,8 +161,8 @@ public struct CalibrationRecord: Codable, Sendable, Equatable {
 
     public var model: ScaleModel { ScaleModel(points: points, limit: limit) }
 
-    /// The grams the heaviest load weighed: "up to" 1.5 × this, or the cap.
-    public var rangeLimit: Double { model.limit }
+    /// How far it weighs: "up to" this many grams.
+    public var rangeLimit: Double { model.shownLimit }
 
     /// A usable version, points and limit; anything else counts as not calibrated.
     public var isUsable: Bool {
@@ -211,8 +214,9 @@ enum JSONValue: Codable, Sendable, Equatable {
     }
 
     var version: Int? {
-        if case .object(let fields) = self, case .number(let v)? = fields["v"] { return Int(v) }
-        return nil
+        // Any number can sit in a file: `Int(1e20)` or `Int(.nan)` would trap.
+        guard case .object(let fields) = self, case .number(let v)? = fields["v"], v.isFinite else { return nil }
+        return Int(exactly: v.rounded(.towardZero))
     }
 }
 
@@ -329,12 +333,19 @@ enum ScaleSettings {
 
     /// This Mac's record. A record saved before the device was resolved (`-1-<model>`) counts once
     /// it is. Before the device is resolved, the newest record for this model counts.
-    var record: CalibrationRecord? {
+    var record: CalibrationRecord? { current?.record }
+
+    /// `record` and the key it is stored under.
+    private var current: (key: String, record: CalibrationRecord)? {
         let all = usable
         if let familyID = force.deviceFamilyID {
-            return all[Self.key(familyID: familyID, model: model)] ?? all[Self.key(familyID: nil, model: model)]
+            for key in [Self.key(familyID: familyID, model: model), Self.key(familyID: nil, model: model)] {
+                if let record = all[key] { return (key, record) }
+            }
+            return nil
         }
-        return all.filter { $0.key.hasSuffix("-\(model)") }.values.max { $0.date < $1.date }
+        guard let newest = all.filter({ $0.key.hasSuffix("-\(model)") }).max(by: { $0.value.date < $1.value.date }) else { return nil }
+        return (newest.key, newest.value)
     }
 
     func save(_ record: CalibrationRecord) {
@@ -346,15 +357,18 @@ enum ScaleSettings {
         settings.set(ScaleSettings.calibrations, all)
     }
 
-    /// Removes this Mac's record, whichever key it was saved under.
+    /// Removes this Mac's record, whichever key it was saved under. Before the device is resolved
+    /// only the record shown goes: another trackpad on this Mac keeps its own calibration.
     func reset() {
         cleanUp()
         var all = settings.get(ScaleSettings.calibrations)
         if let familyID = force.deviceFamilyID {
             all[Self.key(familyID: familyID, model: model)] = nil
             all[Self.key(familyID: nil, model: model)] = nil
+        } else if let key = current?.key {
+            all[key] = nil
         } else {
-            all.records = all.records.filter { !$0.key.hasSuffix("-\(model)") }
+            return
         }
         settings.set(ScaleSettings.calibrations, all)
     }
@@ -502,10 +516,11 @@ public struct CalibrationFlow: Sendable, Equatable {
         step = .result(.failed(.unsteady))
     }
 
-    /// Gave up waiting (the session's timeouts): `.first`/`.second` → barely noticed, `.back` → finger changed.
-    public mutating func timedOut() {
+    /// Gave up waiting (the session's timeouts): `.first`/`.second` → barely noticed, or the coins
+    /// touch the pad when a second contact is still there (`extraContact`); `.back` → finger changed.
+    public mutating func timedOut(extraContact: Bool = false) {
         switch stage {
-        case .first, .second: step = .result(.failed(.barelyNoticed))
+        case .first, .second: step = .result(.failed(extraContact ? .extraContact : .barelyNoticed))
         case .back: step = .result(.failed(.fingerChanged))
         default: break
         }
@@ -514,7 +529,19 @@ public struct CalibrationFlow: Sendable, Equatable {
     /// The record an accepted result saves.
     public func record(date: Date) -> CalibrationRecord? {
         guard case .result(.accepted(let points)) = step, let grams = coinGrams else { return nil }
-        return CalibrationRecord(points: points, item: coin.name, itemGrams: grams, perStep: perStep, date: date)
+        return CalibrationRecord(points: points, item: itemName(grams: grams), itemGrams: grams, perStep: perStep, date: date)
+    }
+
+    /// The coin's name, or "2.5 g item" for Other (its name, "Other", says nothing later).
+    func itemName(grams: Double) -> String {
+        guard coin == .custom else { return coin.name }
+        // As stored, to 2 decimals with trailing zeros trimmed: 2.25, not 2.2; 6, not 6.00.
+        var text = String(format: "%.2f", grams)
+        if text.contains(".") {
+            while text.hasSuffix("0") { text.removeLast() }
+            if text.hasSuffix(".") { text.removeLast() }
+        }
+        return "\(text) g item"
     }
 
     private mutating func clearCaptures() {

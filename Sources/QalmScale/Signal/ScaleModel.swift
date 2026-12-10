@@ -16,11 +16,13 @@ public struct CalibrationPoint: Codable, Sendable, Equatable {
 /// With two or three noisy points it hits each point exactly, is monotone by construction and
 /// assumes nothing about the sensor's curve (a saturating fit through two points would let ±3 %
 /// noise make the saturation point wild). Beyond the last point it continues with the last
-/// segment's slope, clamped to 0.8…1.25 × the overall slope, up to `limit`.
+/// segment's slope, clamped to 0.8…1.25 × the overall slope, up to `limit`: 1.5 × the heaviest
+/// load, and never less than the uncalibrated 300 g, so calibrating never shortens the range.
 public struct ScaleModel: Sendable, Equatable {
-    /// The uncalibrated cap, also used by a migrated v2 record (one gain, no linearity check).
+    /// The uncalibrated cap, also used by a migrated v2 record (one gain, no linearity check), and
+    /// the least range a calibration gives.
     public static let defaultLimit = 300.0
-    /// The calibrated range runs to this multiple of the heaviest load measured.
+    /// The calibrated range runs to this multiple of the heaviest load measured (at least `defaultLimit`).
     public static let rangeFactor = 1.5
     public static let slopeClamp = 0.8...1.25
 
@@ -42,7 +44,7 @@ public struct ScaleModel: Sendable, Equatable {
     /// `points` must be increasing in both raw and grams (see `CalibrationRecord.isUsable`).
     public init(points: [CalibrationPoint], limit: Double? = nil) {
         self.points = points
-        self.limit = limit ?? (points.last.map { $0.grams * Self.rangeFactor } ?? Self.defaultLimit)
+        self.limit = limit ?? (points.last.map { max($0.grams * Self.rangeFactor, Self.defaultLimit) } ?? Self.defaultLimit)
     }
 
     /// Grams for a raw step; 0 for a step at or below 0. Continues past the last point; callers
@@ -66,6 +68,19 @@ public struct ScaleModel: Sendable, Equatable {
         let overall = top.grams / top.raw
         let last = (top.grams - before.grams) / (top.raw - before.raw)
         return min(max(last, Self.slopeClamp.lowerBound * overall), Self.slopeClamp.upperBound * overall)
+    }
+
+    /// How far the scale can really weigh, as shown ("up to"): `limit`, or less when the raw ceiling
+    /// (`ScaleEngine.maxRaw`, finger included) comes first, assuming the firmest finger the zero accepts.
+    public var shownLimit: Double {
+        min(limit, grams(forRaw: ScaleEngine.maxRaw - ScaleEngine.maxZeroRaw))
+    }
+
+    /// True past `rangeFactor` × the heaviest calibration point: that reading is extrapolated, so it
+    /// is shown as approximate.
+    public func isExtrapolated(grams: Double) -> Bool {
+        guard let top = points.last else { return true }
+        return grams > top.grams * Self.rangeFactor
     }
 
     /// True when `raw` reads above `limit` (scaled by `factor`, for an exit hysteresis).

@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import QalmCore
 import SwiftUI
 
@@ -111,25 +112,13 @@ import SwiftUI
     @objc func run() { handler() }
 }
 
-
-/// The scale's window: a `FloatingPanel` whose Esc cancels calibration first (via the base `onEscape` hook), and which closes
-/// on ⌘W whatever has focus.
-@MainActor final class ScalePanel: FloatingPanel {
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {
-            close()
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
-    }
-}
-
-/// Owns the panel. The panel is created when shown and released when closed.
+/// Owns the panel. The panel is created when shown and released when closed. It is a plain
+/// `FloatingPanel`: Esc cancels calibration first (the `onEscape` hook), and Esc, ⌘W and ✕ fade it
+/// out and hand focus back like every other panel.
 @MainActor final class ScalePanelController {
     private let context: AppContext
     private let session: ScaleSession
-    private var panel: ScalePanel?
+    private var panel: FloatingPanel?
     private var powerToken: ObservationToken?
 
     init(context: AppContext, session: ScaleSession) {
@@ -139,21 +128,26 @@ import SwiftUI
 
     var isVisible: Bool { panel?.isVisible ?? false }
 
+    /// The hotkey: closes the panel only when the user is looking at it; a covered panel, or one on
+    /// another Space, comes forward instead.
     func toggle() {
-        if isVisible { close() } else { show() }
+        if let panel, panel.isVisible { panel.toggle() } else { show() }
     }
 
     func show() {
-        guard !isVisible else { return }
+        if let panel, panel.isVisible {
+            panel.orderFrontFading()       // already open (or fading out): bring it forward
+            return
+        }
         let pointer = NSEvent.mouseLocation
         session.open()
         let size = ScalePanelView.panelSize
-        let panel = ScalePanel(size: NSSize(width: size.width, height: size.height))
+        let panel = FloatingPanel(size: NSSize(width: size.width, height: size.height))
         panel.closesOnResignKey = false      // the pointer leaves it on purpose; Esc, ⌘W, ✕ and ⌃⌥S close it
         panel.onEscape = { [weak self] in self?.session.escape() ?? false }
         let actions = ScalePanelActions(
             copy: { [weak self] text in self?.copy(text) },
-            close: { [weak self] in self?.close() },
+            close: { [weak self] in self?.dismiss() },
             openSettings: { [weak self] in
                 self?.close()
                 self?.context.navigator.openSettings(.sensors)
@@ -169,6 +163,17 @@ import SwiftUI
         }
     }
 
+    /// The user closed it (✕, Esc, ⌘W): fade out and hand focus back. The stream stops when the
+    /// panel has closed (`onClose`).
+    func dismiss() {
+        guard let panel, panel.isVisible else {
+            panelClosed()
+            return
+        }
+        panel.dismiss()
+    }
+
+    /// Closed by code (screen locked, Settings opened, feature stopped): at once.
     func close() {
         panel?.close()
         // `onClose` fires only when the panel was visible; make sure the stream stops anyway.
@@ -218,27 +223,67 @@ public enum ScalePlacement {
     }
 }
 
+/// What Settings > Scale shows: this Mac's calibration and the unit, kept current while the pane
+/// is open (a calibration saved in the panel, or the unit changed there, shows at once).
+@MainActor @Observable final class ScaleSettingsModel {
+    private(set) var record: CalibrationRecord?
+    var unit: ScaleUnit {
+        didSet { if unit != oldValue, !applyingStoredUnit { settings.set(ScaleSettings.unit, unit) } }
+    }
+
+    @ObservationIgnored private let store: CalibrationStore
+    @ObservationIgnored private let settings: any SettingsStoring
+    @ObservationIgnored private var tokens: [ObservationToken] = []
+    @ObservationIgnored private var applyingStoredUnit = false
+
+    init(store: CalibrationStore, settings: any SettingsStoring) {
+        self.store = store
+        self.settings = settings
+        store.cleanUp()
+        record = store.record
+        unit = settings.get(ScaleSettings.unit)
+        tokens = [
+            settings.observe(ScaleSettings.calibrations) { [weak self] _ in self?.reload() },
+            settings.observe(ScaleSettings.unit) { [weak self] stored in self?.applyStoredUnit(stored) },
+        ]
+    }
+
+    func reset() {
+        store.reset()
+        reload()
+    }
+
+    private func reload() {
+        let current = store.record
+        if current != record { record = current }
+    }
+
+    private func applyStoredUnit(_ stored: ScaleUnit) {
+        guard stored != unit else { return }
+        applyingStoredUnit = true
+        unit = stored
+        applyingStoredUnit = false
+    }
+}
+
 /// Settings > Scale: this Mac's calibration, the unit and the honest limits.
 struct ScaleSettingsView: View {
-    let store: CalibrationStore
-    let settings: any SettingsStoring
     let openScale: () -> Void
-    @State private var record: CalibrationRecord?
-    @State private var unit: ScaleUnit = .grams
+    @State private var model: ScaleSettingsModel
+    @State private var confirmsReset = false
+
+    init(store: CalibrationStore, settings: any SettingsStoring, openScale: @escaping () -> Void) {
+        self.openScale = openScale
+        _model = State(initialValue: ScaleSettingsModel(store: store, settings: settings))
+    }
 
     var body: some View {
         Form {
             Section("Calibration") {
-                if let record {
-                    LabeledContent("This Mac", value: ScaleCopy.calibrationLine(record, unit: unit))
-                    LabeledContent("Measured with", value: "\(record.perStep) × \(record.item)")
-                    ForEach(Array(record.points.enumerated()), id: \.offset) { _, point in
-                        LabeledContent("Raw \(Int(point.raw.rounded()))", value: "\(Int(point.grams.rounded())) g")
-                    }
-                    Button("Reset to default") {
-                        store.reset()
-                        self.record = store.record
-                    }
+                if let record = model.record {
+                    LabeledContent("This Mac", value: ScaleCopy.calibrationLine(record, unit: model.unit))
+                    LabeledContent("Measured with", value: ScaleCopy.measuredWith(record, unit: model.unit))
+                    Button("Reset to default…") { confirmsReset = true }
                 } else {
                     Text("Not calibrated. Readings show the trackpad's own grams, marked ≈ and capped at 300 g. Open the scale and choose Calibrate… to correct them with coins of a known weight.")
                         .foregroundStyle(.secondary)
@@ -246,20 +291,20 @@ struct ScaleSettingsView: View {
                 Button("Open the scale") { openScale() }
             }
             Section("Display") {
-                Picker("Unit", selection: $unit) {
+                Picker("Unit", selection: $model.unit) {
                     ForEach(ScaleUnit.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                .onChange(of: unit) { _, new in settings.set(ScaleSettings.unit, new) }
             }
             Section(ScaleLimits.title) {
                 ForEach(ScaleLimits.points, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
             }
         }
         .formStyle(.grouped)
-        .onAppear {
-            store.cleanUp()
-            record = store.record
-            unit = settings.get(ScaleSettings.unit)
+        .confirmationDialog("Reset the scale's calibration?", isPresented: $confirmsReset) {
+            Button("Reset", role: .destructive) { model.reset() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Readings go back to the trackpad's own grams, marked ≈. You can calibrate again any time.")
         }
     }
 }
