@@ -7,14 +7,14 @@ How PRs are sized, built, tested, reviewed and merged is in [docs/ENGINEERING.md
 - Never push to `main`. Every change goes through a pull request with green CI.
 - Branch from `main` using a prefix: `feat/`, `fix/`, `chore/`, `docs/`, `refactor/`, `test/`, for example `fix/snap-cycle-order`.
 - Make small, focused commits. Each commit builds and passes tests on its own.
-- Write commit messages and PR titles as [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`, for example `feat(windows): add centre-third snap`. Types match the branch prefixes (plus `ci`, `build`, `perf` when they fit).
+- Write commit messages and PR titles as [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`, for example `feat(windows): add center-third snap`. Types match the branch prefixes (plus `ci`, `build`, `perf` when they fit).
 - PRs are squash-merged, and the PR title becomes the commit subject on `main`. Keep the title in Conventional Commit form.
 - Branches are deleted after merge.
 
 ## Before you open a PR
 
 ```sh
-# Targeted tests only, in this session's build folder, run through the build lock.
+# Targeted tests only, in your own build folder.
 QALM_SCRATCH=~/Library/Caches/qalm-build-<name> scripts/test.sh --filter <SuiteName>
 ```
 

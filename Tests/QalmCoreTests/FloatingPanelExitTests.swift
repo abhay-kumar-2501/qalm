@@ -45,6 +45,7 @@ import Testing
         panel.closesOnResignKey = false
         var closes = 0
         panel.onClose = { closes += 1 }
+        quiet(panel)
         panel.orderFrontRegardless()
         return (panel, { closes })
     }
@@ -55,9 +56,27 @@ import Testing
                                       charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode))
     }
 
-    /// Longer than the 0.08 s fade-out.
-    private func afterFade() async {
+    /// Waits for the panel to close, however busy the main actor is (no fixed fade length).
+    private func untilClosed(_ panel: NSWindow, sourceLocation: SourceLocation = #_sourceLocation) async {
+        await eventually(sourceLocation: sourceLocation) { !panel.isVisible }
+    }
+
+    /// For "nothing happened" checks on a panel that closes at once when not fading: lets queued
+    /// main-actor work run. It cannot fail a correct panel; a longer wait would only make the check stricter.
+    private func settle() async { await drainMainActor() }
+
+    /// For a cancelled or reopened fade: the stale close fallback is a 0.08 s fade plus 60 ms
+    /// away. There is nothing to observe when it does nothing, so wait past it. A late wake-up
+    /// under load only makes the wait longer, which makes the check stricter, never flaky.
+    private func outlastStaleFade() async {
         try? await Task.sleep(for: .milliseconds(300))
+    }
+
+    /// Test panels sit on the owner's screen only for as long as the test needs them: invisible
+    /// and click-through.
+    private func quiet(_ panel: NSPanel) {
+        panel.alphaValue = 0
+        panel.ignoresMouseEvents = true
     }
 
     // MARK: Esc, ⌘W, Close
@@ -65,7 +84,7 @@ import Testing
     @Test func escClosesABasePanelWhateverHasFocus() async throws {
         let (panel, closes) = makePanel()
         panel.sendEvent(try key(53, "\u{1b}", window: panel))
-        await afterFade()
+        await untilClosed(panel)
         #expect(!panel.isVisible)
         #expect(closes() == 1)
     }
@@ -80,11 +99,11 @@ import Testing
                              replacementRange: NSRange(location: NSNotFound, length: 0))
         #expect(editor.hasMarkedText())
         panel.sendEvent(try key(53, "\u{1b}", window: panel))
-        await afterFade()
+        await settle()
         #expect(panel.isVisible)            // Esc cancels the composition first
         editor.unmarkText()
         panel.sendEvent(try key(53, "\u{1b}", window: panel))
-        await afterFade()
+        await untilClosed(panel)
         #expect(!panel.isVisible)
         #expect(closes() == 1)
     }
@@ -95,12 +114,12 @@ import Testing
         var asked = 0
         panel.onEscape = { asked += 1; return handled }
         panel.sendEvent(try key(53, "\u{1b}", window: panel))
-        await afterFade()
+        await settle()
         #expect(asked == 1)
         #expect(panel.isVisible)            // content went Back
         handled = false
         panel.sendEvent(try key(53, "\u{1b}", window: panel))
-        await afterFade()
+        await untilClosed(panel)
         #expect(asked == 2)
         #expect(!panel.isVisible)
         #expect(closes() == 1)
@@ -110,7 +129,7 @@ import Testing
         let (panel, closes) = makePanel()
         panel.closesOnEscape = false
         panel.sendEvent(try key(53, "\u{1b}", window: panel))
-        await afterFade()
+        await settle()
         #expect(panel.isVisible)
         #expect(closes() == 0)
         panel.close()
@@ -121,7 +140,7 @@ import Testing
         let hooked = try #require(panel as? EscapeHookPanel)
         panel.sendEvent(try key(53, "\u{1b}", window: panel))
         panel.cancelOperation(nil)
-        await afterFade()
+        await settle()
         #expect(hooked.escapes == 2)
         #expect(panel.isVisible)
         #expect(closes() == 0)
@@ -131,12 +150,12 @@ import Testing
     @Test func commandWClosesThroughKeyEquivalentAndSendEvent() async throws {
         let (a, closesA) = makePanel()
         #expect(a.performKeyEquivalent(with: try key(13, "w", .command, window: a)))
-        await afterFade()
+        await untilClosed(a)
         #expect(!a.isVisible && closesA() == 1)
 
         let (b, closesB) = makePanel()
         b.sendEvent(try key(13, "w", .command, window: b))
-        await afterFade()
+        await untilClosed(b)
         #expect(!b.isVisible && closesB() == 1)
 
         // ⌥⌘W and plain W are not Close.
@@ -153,7 +172,7 @@ import Testing
         #expect(panel.validateMenuItem(item))
         #expect(panel.validateUserInterfaceItem(item))
         panel.performClose(nil)
-        await afterFade()
+        await untilClosed(panel)
         #expect(!panel.isVisible)
         #expect(closes() == 1)
         #expect(!panel.validateMenuItem(item))   // nothing to close once hidden
@@ -166,7 +185,7 @@ import Testing
         #expect(!panel.validateMenuItem(item))
         panel.performClose(nil)
         #expect(panel.performKeyEquivalent(with: try key(13, "w", .command, window: panel)))
-        await afterFade()
+        await settle()
         #expect(panel.isVisible)
         #expect(closes() == 0)
         panel.close()                        // code can still close it
@@ -180,7 +199,7 @@ import Testing
         panel.dismiss()
         #expect(panel.isDismissing)
         #expect(panel.isVisible)            // still fading
-        await afterFade()
+        await untilClosed(panel)
         #expect(!panel.isVisible)
         #expect(!panel.isDismissing)
         #expect(closes() == 1)
@@ -190,11 +209,26 @@ import Testing
         other.animatesFades = true
         other.dismiss()
         other.cancelDismiss()
-        await afterFade()
+        await outlastStaleFade()
         #expect(other.isVisible)
         #expect(other.alphaValue == 1)
         #expect(otherCloses() == 0)
         other.close()
+    }
+
+    @Test func aFadeStillEndsWhenTheMainActorIsBusyLongerThanTheFade() async {
+        let (panel, closes) = makePanel()
+        panel.animatesFades = true
+        panel.dismiss()
+        // A busy main actor (a loaded CI Mac) holds the fade's completion back past any fixed wait.
+        let hog = Task { @MainActor in
+            let end = ContinuousClock.now + .milliseconds(300)
+            while ContinuousClock.now < end {}
+        }
+        await untilClosed(panel)
+        #expect(!panel.isVisible)
+        #expect(closes() == 1)
+        await hog.value
     }
 
     @Test func reopeningDuringTheFadeKeepsThePanel() async {
@@ -208,7 +242,7 @@ import Testing
             #expect(panel.isDismissing)
             reopen(panel)
             #expect(!panel.isDismissing)
-            await afterFade()
+            await outlastStaleFade()
             #expect(panel.isVisible)
             #expect(panel.alphaValue == 1)
             #expect(closes() == 0)
@@ -305,14 +339,14 @@ import Testing
         let (transient, closes) = makePanel()
         transient.closesOnResignKey = true
         transient.resignKey()
-        await afterFade()
+        await untilClosed(transient)
         #expect(!transient.isVisible)
         #expect(closes() == 1)
 
         let (persistent, persistentCloses) = makePanel()
         persistent.closesOnResignKey = false
         persistent.resignKey()
-        await afterFade()
+        await settle()
         #expect(persistent.isVisible)
         #expect(persistentCloses() == 0)
         persistent.close()
@@ -321,6 +355,7 @@ import Testing
     @Test func noResignObserverIsLeftOnAShownPanel() {
         _ = NSApplication.shared
         let panel = FloatingPanel(size: NSSize(width: 200, height: 100))
+        quiet(panel)
         panel.orderFrontRegardless()
         #expect(panel.closesOnResignKey)
         // The old per-panel block observer closed on this notification and was never removed;
@@ -365,17 +400,17 @@ import Testing
         panel.fakeKey = true
         panel.fakeOnActiveSpace = false
         panel.toggle()
-        await afterFade()
+        await settle()
         #expect(panel.isVisible)            // on another Space: brought back, not closed
         panel.fakeOnActiveSpace = true
         panel.fakeKey = false
         panel.toggle()
-        await afterFade()
+        await settle()
         #expect(panel.isVisible)            // behind another window: brought back, not closed
         #expect(closes() == 0)
         panel.fakeKey = true
         panel.toggle()
-        await afterFade()
+        await untilClosed(panel)
         #expect(!panel.isVisible)
         #expect(closes() == 1)
     }
@@ -386,6 +421,7 @@ import Testing
         _ = NSApplication.shared
         let panel = KeyPanel(size: NSSize(width: 200, height: 100))
         panel.focusHost = host
+        quiet(panel)
         panel.orderFrontRegardless()
         panel.becomeKey()
         return panel
@@ -398,7 +434,7 @@ import Testing
         let panel = focusPanel(host: host)
         panel.fakeKey = true
         panel.dismiss()                     // Esc, ⌘W, Close or ✕
-        await afterFade()
+        await untilClosed(panel)
         #expect(!panel.isVisible)
         #expect(app.activations == 1)
         panel.close()                       // a second close does nothing more
@@ -422,7 +458,7 @@ import Testing
         let panel = focusPanel(host: host)
         panel.fakeKey = false               // another window already has the keys
         panel.dismiss()
-        await afterFade()
+        await untilClosed(panel)
         #expect(app.activations == 0)
     }
 
@@ -434,7 +470,7 @@ import Testing
         let panel = focusPanel(host: host)
         panel.fakeKey = true
         panel.dismiss()
-        await afterFade()
+        await untilClosed(panel)
         #expect(app.activations == 0)
     }
 
@@ -446,7 +482,7 @@ import Testing
         let panel = focusPanel(host: host)
         panel.fakeKey = true
         panel.dismiss()
-        await afterFade()
+        await untilClosed(panel)
         #expect(app.activations == 0)
     }
 
@@ -458,7 +494,7 @@ import Testing
         app.isTerminated = true
         panel.fakeKey = true
         panel.dismiss()
-        await afterFade()
+        await untilClosed(panel)
         #expect(app.activations == 0)
     }
 
@@ -468,6 +504,7 @@ import Testing
         let other = FloatingPanel(size: NSSize(width: 200, height: 100))
         let toast = FloatingPanel(size: NSSize(width: 200, height: 100))
         toast.becomesKeyOnlyIfNeeded = true
+        [closing, toast, other].forEach { quiet($0) }
         closing.orderFrontRegardless()
         toast.orderFrontRegardless()
         #expect(!SystemPanelFocusHost.takesFocus(among: [closing, toast, other], excluding: closing),

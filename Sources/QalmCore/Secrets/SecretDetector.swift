@@ -59,7 +59,7 @@ public struct SecretMatch: Sendable, Hashable {
     }
 }
 
-/// Recognises credentials in text: well-known API-key prefixes, JWTs, PEM private-key blocks and
+/// Recognizes credentials in text: well-known API-key prefixes, JWTs, PEM private-key blocks and
 /// long high-entropy tokens.
 ///
 /// **Stable seam.** This is the one credential detector in qalm. Clipboard history uses it to
@@ -461,8 +461,6 @@ public enum SecretDetector {
     /// above 0.8.
     static let maxWordCoverage = 0.7
 
-    /// Share of characters in word-like runs: an optional capital and three or more lower-case
-    /// letters ("Item", "Content", "pasteboard").
     /// Bits per character over the token's bytes (all ASCII: token bytes never exceed 0x7F).
     private static func shannonEntropy(_ b: UnsafeBufferPointer<UInt8>, _ s: Int, _ e: Int) -> Double {
         withUnsafeTemporaryAllocation(of: Int.self, capacity: 128) { counts in
@@ -478,6 +476,8 @@ public enum SecretDetector {
         }
     }
 
+    /// Share of characters in word-like runs: an optional capital and three or more lower-case
+    /// letters ("Item", "Content", "pasteboard").
     private static func wordCoverage(_ b: UnsafeBufferPointer<UInt8>, _ s: Int, _ e: Int, _ t: Table) -> Double {
         var covered = 0
         var i = s

@@ -11,10 +11,6 @@ enum MainMenu {
 
     static func install(on app: NSApplication, delegate: AppDelegate) {
         let controller = MainMenuController(
-            about: {
-                app.activate()
-                app.orderFrontStandardAboutPanel(nil)
-            },
             settings: { delegate.openSettings() },
             help: { delegate.openCheatSheet() })
         self.controller = controller
