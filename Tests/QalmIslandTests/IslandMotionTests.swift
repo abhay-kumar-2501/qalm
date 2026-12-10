@@ -207,9 +207,9 @@ private func elements(_ path: CGPath) -> [Int32] {
         let geometry = IslandGeometry(screen: defaultBuiltIn)
         let notch = try #require(geometry.notch)
         let wings = geometry.morphState(for: IslandPlanner.liveWings(IslandWingContent(left: 18, right: 40, compactRight: 30, bar: false),
-                                                                     menuSpan: nil))
-        let bar = geometry.morphState(for: .bezel(IslandPlanner.bezel(notch: notch, frame: geometry.frame, menuSpan: nil,
-                                                                      statusSpan: nil)))
+                                                                     leftSpan: nil, rightSpan: nil))
+        let bar = geometry.morphState(for: .bezel(IslandPlanner.bezel(notch: notch, frame: geometry.frame, leftSpan: nil,
+                                                                      rightSpan: nil)))
         let t0 = IslandMorphTimeline(resting: wings).retarget(to: bar, at: 0)
         let t1 = t0.retarget(to: wings, at: 0.15)
         let t2 = t1.retarget(to: bar, at: 0.25)
@@ -224,8 +224,10 @@ private func elements(_ path: CGPath) -> [Int32] {
             let damping: Double = 2 * spring.dampingRatio * spring.omega * speed
             accel = max(accel, stiffness + damping)
         }
+        let allowed: Double = accel * step * step + 1e-6
         for i in 1..<(xs.count - 1) {
-            #expect(abs(xs[i + 1] - 2 * xs[i] + xs[i - 1]) <= accel * step * step + 1e-6, "frame \(i)")
+            let change: Double = abs(xs[i + 1] - 2 * xs[i] + xs[i - 1])
+            #expect(change <= allowed, "frame \(i)")
         }
         for (old, new, at) in [(t0, t1, 0.15), (t1, t2, 0.25)] {
             #expect(junctionIsContinuous(old: old, new: new, at: at) > 0)
@@ -325,10 +327,11 @@ private func elements(_ path: CGPath) -> [Int32] {
         }
         // The card opening from the closed notch: a visible but small bounce.
         let geometry = IslandGeometry(screen: defaultBuiltIn)
-        let card = geometry.morphState(for: .expanded(height: 160, side: IslandConstants.bezelDefaultSide))
+        let card = geometry.morphState(for: .expanded(height: 160, side: 180))
         let open = IslandMorphTimeline(resting: geometry.morphState(for: .closed)).retarget(to: card, at: 0)
         #expect(open.spring == IslandMotion.expand)
-        let peak = open.keyframes.map(\.height).max() ?? 0
+        let heights: [CGFloat] = open.keyframes.map { (frame: IslandMorphState) -> CGFloat in frame.height }
+        let peak: CGFloat = heights.max() ?? 0
         #expect(peak > card.height && peak <= card.height + IslandMorphTimeline.overshootAllowance)
         // Closing it: no overshoot, every frame on the way.
         let close = IslandMorphTimeline(resting: card).retarget(to: geometry.morphState(for: .closed), at: 0)
@@ -387,7 +390,7 @@ private func elements(_ path: CGPath) -> [Int32] {
         var frames: [(time: Double, frame: CGRect)] = []
     }
 
-    var card: IslandMode { .expanded(height: 160, side: IslandConstants.bezelDefaultSide) }
+    var card: IslandMode { .expanded(height: 160, side: 180) }
 
     /// The panel frame at rest on `mode` (equal to `geometry.rect(for:)`, see the morph tests).
     func rest(_ mode: IslandMode) -> CGRect { IslandPanelPlan.rest(geometry.morphState(for: mode), anchor: geometry.morphAnchor) }
@@ -638,9 +641,9 @@ private func mirrored(_ path: CGPath, rule: CGPathFillRule = .winding, _ rng: in
         return driver
     }
 
-    var wings: IslandMode { IslandPlanner.liveWings(IslandWingContent(left: 18, right: 40, compactRight: 30, bar: false), menuSpan: nil) }
+    var wings: IslandMode { IslandPlanner.liveWings(IslandWingContent(left: 18, right: 40, compactRight: 30, bar: false), leftSpan: nil, rightSpan: nil) }
     var bar: IslandMode {
-        .bezel(IslandPlanner.bezel(notch: geometry.notch!, frame: geometry.frame, menuSpan: nil, statusSpan: nil))
+        .bezel(IslandPlanner.bezel(notch: geometry.notch!, frame: geometry.frame, leftSpan: nil, rightSpan: nil))
     }
 
     /// Drives `changes` (a target and how long until the next), checking every 1/120 s frame in
@@ -691,8 +694,8 @@ private func mirrored(_ path: CGPath, rule: CGPathFillRule = .winding, _ rng: in
     @Test func trackChangeDuringExpand() {
         var rng = SeededGenerator(seed: 0x77AC)
         let driver = makeDriver()
-        let other = IslandPlanner.liveWings(IslandWingContent(left: 18, right: 70, compactRight: 50, bar: false), menuSpan: nil)
-        run(driver, [(wings, 0.05), (other, 0.02), (.expanded(height: 160, side: IslandConstants.bezelDefaultSide), 0.1),
+        let other = IslandPlanner.liveWings(IslandWingContent(left: 18, right: 70, compactRight: 50, bar: false), leftSpan: nil, rightSpan: nil)
+        run(driver, [(wings, 0.05), (other, 0.02), (.expanded(height: 160, side: 180), 0.1),
                      (other, 0.5), (.closed, 1)], rng: &rng)
     }
 

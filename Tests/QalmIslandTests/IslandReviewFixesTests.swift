@@ -291,4 +291,38 @@ import Testing
         if case .expanded = surface.display.mode {} else { Issue.record("click should open the card: \(surface.display.mode)") }
         controller.stop()
     }
+
+    @Test func aGrantWatchesTheFrontAppAgain() {
+        h.system.accessibilityTrusted = false
+        let controller = h.makeController()
+        controller.start()
+        let before = h.system.watchedPIDs.count
+        h.system.accessibilityTrusted = true
+        h.system.send(.accessibilityChanged)
+        #expect(h.system.watchedPIDs.count == before + 1)
+        #expect(h.system.watchedPIDs.last == .some(77))
+        controller.stop()
+    }
+
+    @Test func anEmptyMenuReadIsAnEmptyMenuNotAFailure() {
+        h.system.menuEdge = IslandMenuTitles(frames: [])
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.music)
+        #expect(!surface.display.mode.isClosed, "no titles: all the room is free, \(surface.display.mode)")
+        controller.stop()
+    }
+
+    @Test func anUntrustedReadClearsTheWholeCache() {
+        let controller = twoApps()
+        h.system.accessibilityTrusted = false
+        h.system.send(.accessibilityChanged)                 // 77's read comes back untrusted
+        #expect(surface.display.mode == .closed)
+        h.system.accessibilityTrusted = true
+        h.system.holdMenuReads = true
+        h.system.frontmostPID = 88                           // cached before, now dropped with the rest
+        h.system.send(.appActivated)
+        #expect(surface.display.mode == .closed, "\(surface.display.mode)")
+        controller.stop()
+    }
 }

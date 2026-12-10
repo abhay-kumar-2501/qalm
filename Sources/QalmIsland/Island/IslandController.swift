@@ -641,7 +641,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         let before = spans
         refreshSpans()
         // The menus too: an app may have changed its menu bar without any event (a document
-        // opened, a mode switched). Planned as unread until the read lands.
+        // opened, a mode switched). The cached titles stand provisionally until the read lands.
         readMenus(pid: deps.system.frontmostPID)
         if spans != before { render() }
     }
@@ -1242,8 +1242,12 @@ public struct IslandDiagnostics: Sendable, Equatable {
                 self.render()
             } : nil
         case .accessibilityChanged:
-            // A grant or revoke shows in the next menu read (the trust check runs off main).
-            if !isSuspended { readMenus(pid: deps.system.frontmostPID) }
+            // A grant or revoke shows in the next menu read (the trust check runs off main). The
+            // window watch is set up again too: it cannot be made without Accessibility.
+            if !isSuspended {
+                deps.system.watchFrontApp(pid: deps.system.frontmostPID)
+                readMenus(pid: deps.system.frontmostPID)
+            }
             return
         case .appTerminated(let pid):
             menuTitlesByPID.removeValue(forKey: pid)
