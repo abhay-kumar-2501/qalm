@@ -28,7 +28,8 @@ import Testing
         #expect(rect.contains(notch))
         let shape = geometry.shape(for: mode)
         #expect(shape.topRadius == 0 && shape.rightTopRadius == 0)              // square top corners
-        #expect(shape.bottomRadius == IslandConstants.closedBottomRadius)        // the notch's own bottom radius
+        // The cutout's own radius plus how far the bar runs below it.
+        #expect(shape.bottomRadius == geometry.notchRadius + rect.height - notch.height)
         #expect(geometry.panelFrame(for: mode) == rect)                         // no shadow room
     }
 
@@ -340,6 +341,20 @@ import Testing
         #expect(!controller.isAutoBezelActive)
         surface.events.clicked()                         // a click now opens (and pins) the bar
         #expect(bezel)
+        controller.stop()
+    }
+
+    /// An item that appeared with no event just before the click must not turn the click that
+    /// ends the event's bar into one that opens the card.
+    @Test func aClickOnTheAutoBarStillEndsItWhenAnItemAppearedJustBefore() throws {
+        let controller = started()
+        h.activities.post(plug)
+        #expect(bezel && controller.isAutoBezelActive)
+        let notch = try #require(surface.display.geometry.notch)
+        h.system.addStatusItem(x: notch.maxX + 30)       // no event: only the click's read would see it
+        surface.events.clicked()
+        #expect(!bezel && !controller.isAutoBezelActive)
+        #expect(mode?.isExpanded != true)
         controller.stop()
     }
 

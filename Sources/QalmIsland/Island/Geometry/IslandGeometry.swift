@@ -14,6 +14,15 @@ struct IslandScreen: Sendable, Equatable {
     var isBuiltIn: Bool
     /// The display with the key window (`NSScreen.main`).
     var isMain: Bool
+    /// Points to pixels (`NSScreen.backingScaleFactor`).
+    var scale: CGFloat
+
+    /// The hardware notch as the Island draws it (a virtual one without a notch).
+    var metrics: NotchMetrics {
+        NotchMetrics(notch: notch, frame: frame, bandHeight: IslandGeometry.bandHeight(frame: frame, visibleFrame: visibleFrame,
+                                                                                  notchHeight: notch?.rect.height),
+                     scale: scale)
+    }
 }
 
 /// Which displays get an Island (6.3, `island.display`).
@@ -109,17 +118,24 @@ struct IslandShapeSpec: Sendable, Equatable {
 struct IslandGeometry: Sendable, Equatable {
     let frame: CGRect
     let visibleFrame: CGRect
-    /// The notch rectangle, or nil (the pill).
+    /// The hardware cutout, pixel-aligned (`NotchMetrics`), or nil (the pill).
     let notch: CGRect?
-
-    init(frame: CGRect, visibleFrame: CGRect, notch: CGRect?) {
-        self.frame = frame
-        self.visibleFrame = visibleFrame
-        self.notch = notch
-    }
+    /// The cutout's bottom radius: closed, wings, strip and bar keep their bottom corners
+    /// in step with it (`bottomRadius(depth:)`).
+    let notchRadius: CGFloat
+    /// Points to pixels: every shape edge lands on the display's pixel grid.
+    let scale: CGFloat
 
     init(screen: IslandScreen) {
-        self.init(frame: screen.frame, visibleFrame: screen.visibleFrame, notch: screen.notch?.rect)
+        self.init(frame: screen.frame, visibleFrame: screen.visibleFrame, metrics: screen.metrics)
+    }
+
+    init(frame: CGRect, visibleFrame: CGRect, metrics: NotchMetrics) {
+        self.frame = frame
+        self.visibleFrame = visibleFrame
+        notch = metrics.isVirtual ? nil : metrics.rect
+        notchRadius = metrics.bottomRadius
+        scale = metrics.scale
     }
 
     var usesPill: Bool { notch == nil }
@@ -127,9 +143,21 @@ struct IslandGeometry: Sendable, Equatable {
     /// Height of the menu bar band: what the screen leaves out of `visibleFrame` at the top, at
     /// least the notch's height. With the bar auto-hidden (nothing left out) the notch height, or
     /// the classic bar height on a display without a notch.
-    var bandHeight: CGFloat {
+    var bandHeight: CGFloat { Self.bandHeight(frame: frame, visibleFrame: visibleFrame, notchHeight: notch?.height) }
+
+    static func bandHeight(frame: CGRect, visibleFrame: CGRect, notchHeight: CGFloat?) -> CGFloat {
         let reserved = frame.maxY - visibleFrame.maxY
-        return max(reserved, notch?.height ?? 0, reserved > 0 ? 0 : IslandConstants.fallbackBandHeight)
+        return max(reserved, notchHeight ?? 0, reserved > 0 ? 0 : IslandConstants.fallbackBandHeight)
+    }
+
+    /// `value` on the display's pixel grid.
+    func aligned(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
+
+    /// The bottom radius of a shape along the bezel whose bottom edge runs `depth` points below the
+    /// cutout's: the cutout's own radius plus that depth (the corner widens as the shape deepens), so
+    /// the closed shape and flat wings have exactly the hardware's corner. At most the card's.
+    func bottomRadius(depth: CGFloat) -> CGFloat {
+        min(aligned(notchRadius + max(0, depth)), IslandConstants.openBottomRadius)
     }
 
     /// Bottom edge of the menu bar band (`visibleFrame.maxY` while the bar shows).
@@ -161,8 +189,10 @@ struct IslandGeometry: Sendable, Equatable {
     func rect(for mode: IslandMode) -> CGRect {
         guard let notch else { return pillRect(for: mode) }
         let top = frame.maxY
+        // Each side's reach on the pixel grid, the same both sides: mirrored about the cutout.
         func around(side: CGFloat, height: CGFloat) -> CGRect {
-            CGRect(x: notch.minX - side, y: top - height, width: notch.width + 2 * side, height: height)
+            let side = aligned(max(0, side))
+            return CGRect(x: notch.minX - side, y: top - height, width: notch.width + 2 * side, height: height)
         }
         switch mode {
         case .closed:
@@ -191,20 +221,21 @@ struct IslandGeometry: Sendable, Equatable {
             let radius = mode.isExpanded ? IslandConstants.openBottomRadius : IslandConstants.pillHeight / 2
             return IslandShapeSpec(size: size, topRadius: radius, bottomRadius: radius, concaveTop: false)
         }
+        // Along the bezel every bottom corner follows the cutout's radius (`bottomRadius(depth:)`).
+        let depth = size.height - (notch?.height ?? 0)
         switch mode {
         case .closed:
-            return IslandShapeSpec(size: size, topRadius: IslandConstants.closedTopRadius,
-                                   bottomRadius: IslandConstants.closedBottomRadius, concaveTop: true)
+            // Exactly the cutout: no ear, so the body spans the notch's full width and its bottom
+            // corners are the hardware's.
+            return IslandShapeSpec(size: size, topRadius: 0, bottomRadius: bottomRadius(depth: 0), concaveTop: true)
         case .wings(let wings):
-            return IslandShapeSpec(size: size, topRadius: wings.ear, bottomRadius: IslandConstants.peekBottomRadius,
+            return IslandShapeSpec(size: size, topRadius: wings.ear, bottomRadius: bottomRadius(depth: depth),
                                    concaveTop: true)
         case .below(let ear):
-            return IslandShapeSpec(size: size, topRadius: ear, bottomRadius: IslandConstants.peekBottomRadius,
-                                   concaveTop: true)
+            return IslandShapeSpec(size: size, topRadius: ear, bottomRadius: bottomRadius(depth: depth), concaveTop: true)
         case .bezel:
-            // Square top corners on the top edge of the screen (no ear), the notch's own bottom radius.
-            return IslandShapeSpec(size: size, topRadius: 0, bottomRadius: IslandConstants.closedBottomRadius,
-                                   concaveTop: true)
+            // Square top corners on the top edge of the screen (no ear).
+            return IslandShapeSpec(size: size, topRadius: 0, bottomRadius: bottomRadius(depth: depth), concaveTop: true)
         case .expanded(_, let side, let neck):
             // Square top corners, like the bar it opens from: flush along the top across its width.
             var spec = IslandShapeSpec(size: size, topRadius: 0, bottomRadius: IslandConstants.openBottomRadius,
