@@ -60,9 +60,9 @@ private func standIn(_ ids: [MetricID]) -> ProbeFactory {
     @Test func noTimerAtIdleAndHistoryStaysOffEvenWithKeepHistoryOn() {
         let f = HubFixture(backgroundHistory: true)
         // The stand-in also has a background-history metric (cpu.load.total), so the gate is exercised:
-        // the same factory on a full hub runs the ambient timer.
+        // the same factory on a full hub runs the background-history timer.
         let factory = standIn(["audio.output.volume", "display.brightnessEvents", "cpu.load.total"])
-        #expect(HubFixture(backgroundHistory: true).hub([factory]).load.timedTiers == [.ambient])
+        #expect(HubFixture(backgroundHistory: true).hub([factory]).load.timedTiers == [LiveSensorHub.backgroundHistoryDemand])
         let hub = islandHub(f, [factory])
         #expect(hub.catalog.count == 3)
         #expect(hub.load.timers == 0 && hub.load.timedTiers.isEmpty && f.timers.live.isEmpty)
@@ -75,7 +75,9 @@ private func standIn(_ ids: [MetricID]) -> ProbeFactory {
     @Test func theFullProfileStillSamplesBackgroundHistory() {
         let f = HubFixture(backgroundHistory: true)
         let hub = f.hub([ProbeFactory(PublicProbe.self) { _ in makePublicProbe(["cpu.load.total"]) }])
-        #expect(hub.load.timedTiers == [.ambient])
+        // Background history runs at the slow tier since #119 (once a minute when idle).
+        #expect(LiveSensorHub.backgroundHistoryDemand == .slow)
+        #expect(hub.load.timedTiers == [LiveSensorHub.backgroundHistoryDemand])
     }
 
     @Test func theIslandProfileHasNoTrackpadForce() {

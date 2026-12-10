@@ -183,9 +183,45 @@ struct DispatchTimerScheduler: SensorTimerScheduling {
 /// inline executor), otherwise one asynchronous hop per tick so SwiftUI invalidates once.
 func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
     if Thread.isMainThread {
-        MainActor.assumeIsolated { body() }
+        MainActor.assumeIsolated { MainHopMeter.run(queuedAt: nil, body) }
     } else {
-        DispatchQueue.main.async { MainActor.assumeIsolated { body() } }
+        let queuedAt = MainHopMeter.isOn ? MainHopMeter.now : nil
+        DispatchQueue.main.async { MainActor.assumeIsolated { MainHopMeter.run(queuedAt: queuedAt, body) } }
+    }
+}
+
+/// Tests only: times the hub's own work on the main thread, apart from the time a hop waited in
+/// the main queue behind other code. Off (one flag read per hop) unless a test turns it on.
+@MainActor enum MainHopMeter {
+    struct Hop: Sendable {
+        /// Seconds the hop waited in the main queue (other code on main); 0 for an inline hop.
+        let waited: TimeInterval
+        /// Seconds the hub's body ran on the main thread.
+        let ran: TimeInterval
+    }
+    nonisolated static var isOn: Bool { state.withLock { $0.on } }
+    nonisolated static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    nonisolated private static let state = Mutex((on: false, hops: [Hop]()))
+    /// How long the hop now running waited in the main queue (read from a subscriber's callback).
+    private(set) static var currentWait: TimeInterval = 0
+
+    static func start() { state.withLock { $0 = (true, []) } }
+    static func stop() -> [Hop] {
+        state.withLock { s in
+            defer { s = (false, []) }
+            return s.hops
+        }
+    }
+
+    static func run(queuedAt: TimeInterval?, _ body: @MainActor () -> Void) {
+        guard isOn else { return body() }
+        let started = now
+        let saved = currentWait
+        currentWait = queuedAt.map { started - $0 } ?? 0
+        body()
+        let hop = Hop(waited: currentWait, ran: now - started)
+        currentWait = saved
+        state.withLock { if $0.on { $0.hops.append(hop) } }
     }
 }
 

@@ -41,65 +41,29 @@ final class SlowDiscoveryProbe: ScriptedProbe, @unchecked Sendable {
     }
 }
 
-/// Measures how long the main thread was really blocked. A heartbeat on the main queue fires
-/// every `period`; a beat's gap past the period is blocking, less the lateness a control
-/// heartbeat on a background queue saw over the same span (scheduler noise: a busy CI machine
-/// delays both, a blocked main thread delays only the first).
-final class MainHangWatchdog: @unchecked Sendable {
-    private struct Beat { let at: TimeInterval; let late: TimeInterval }
-    private struct State {
-        var main: [Beat] = []
-        var control: [Beat] = []
-        var lastMain: TimeInterval?
-        var lastControl: TimeInterval?
+/// Times the hub's own work on the main thread: every hop the hub makes to main (`MainHopMeter`)
+/// and every call the test makes into the hub from main. Other suites share the main thread in
+/// a combined run (some block it on purpose, e.g. FloatingPanelExitTests' 300 ms hog), so a
+/// heartbeat would measure them too; this measures only the code under test.
+@MainActor final class HubMainWork {
+    private var calls: [TimeInterval] = []
+    init() { MainHopMeter.start() }
+    /// Runs one call into the hub from main and times it.
+    func call<T>(_ body: () -> T) -> T {
+        let started = MainHopMeter.now
+        defer { calls.append(MainHopMeter.now - started) }
+        return body()
     }
-    let period: TimeInterval = 0.005
-    private let state = Mutex(State())
-    private let mainBeat: any DispatchSourceTimer
-    private let controlBeat: any DispatchSourceTimer
-
-    init() {
-        mainBeat = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
-        controlBeat = DispatchSource.makeTimerSource(flags: .strict, queue: DispatchQueue(label: "test.heartbeat",
-                                                                                        qos: .userInteractive))
-        for (timer, isMain) in [(mainBeat, true), (controlBeat, false)] {
-            timer.schedule(deadline: .now() + period, repeating: period, leeway: .nanoseconds(0))
-            timer.setEventHandler { [self] in beat(isMain) }
-            timer.resume()
-        }
-    }
-
-    private func beat(_ isMain: Bool) {
-        let now = ProcessInfo.processInfo.systemUptime
-        state.withLock { s in
-            let last = isMain ? s.lastMain : s.lastControl
-            if let last {
-                let beat = Beat(at: now, late: max(0, now - last - period))
-                if isMain { s.main.append(beat) } else { s.control.append(beat) }
-            }
-            if isMain { s.lastMain = now } else { s.lastControl = now }
-        }
-    }
-
-    /// The longest real block of the main thread, in seconds.
-    var worst: TimeInterval {
-        state.withLock { s in
-            s.main.map { beat in
-                let from = beat.at - beat.late - period, to = beat.at + period
-                let noise = s.control.filter { $0.at >= from && $0.at <= to }.map(\.late).max() ?? 0
-                return max(0, beat.late - noise)
-            }.max() ?? 0
-        }
-    }
-    var pings: Int { state.withLock { $0.main.count } }
-    func stop() {
-        mainBeat.cancel()
-        controlBeat.cancel()
+    /// Stops measuring: the longest stretch of hub work on main, and how many hops were seen.
+    func stop() -> (worst: TimeInterval, hops: Int) {
+        let hops = MainHopMeter.stop()
+        return (max(hops.map(\.ran).max() ?? 0, calls.max() ?? 0), hops.count)
     }
 }
 
-/// How long an event may take to reach its subscriber: 100 ms locally, 250 ms on a shared CI
-/// machine whose scheduler adds its own delays.
+/// How long an event may take to reach its subscriber, not counting time its hop waited in the
+/// main queue behind other suites' code: 100 ms locally, 250 ms on a shared CI machine whose
+/// scheduler adds its own delays.
 let eventLatencyLimit: TimeInterval = ProcessInfo.processInfo.environment["CI"] == nil ? 0.1 : 0.25
 
 /// Waits on the main actor, letting main-queue work run, until `done()` or the limit.
@@ -183,7 +147,11 @@ let eventLatencyLimit: TimeInterval = ProcessInfo.processInfo.environment["CI"] 
         defer { hub.shutDown() }
         #expect(await eventually { hub.isDiscovered })
         var arrived: [TimeInterval] = []
-        let listen = hub.subscribe([volume], demand: .event) { _ in arrived.append(ProcessInfo.processInfo.systemUptime) }
+        MainHopMeter.start()                                // to take out time queued behind other suites
+        defer { _ = MainHopMeter.stop() }
+        let listen = hub.subscribe([volume], demand: .event) { _ in
+            arrived.append(ProcessInfo.processInfo.systemUptime - MainHopMeter.currentWait)
+        }
         defer { listen.cancel() }
         #expect(await eventually { events.emit != nil })
         let load = hub.subscribe(["cpu.load.total"], demand: .fast) { _ in }
@@ -242,7 +210,7 @@ let eventLatencyLimit: TimeInterval = ProcessInfo.processInfo.environment["CI"] 
     }
 
     /// H4 (sleep and wake, lock and unlock, display changes that rediscover) and H7 (rapid audio
-    /// and device changes), with fakes: the main thread never blocks for more than 100 ms and
+    /// and device changes), with fakes: the hub never holds the main thread for 100 ms or more and
     /// every volume change still arrives.
     @Test func theMainThreadStaysResponsiveThroughWakesAndAudioStorms() async {
         let power = FakePower()
@@ -275,13 +243,15 @@ let eventLatencyLimit: TimeInterval = ProcessInfo.processInfo.environment["CI"] 
         defer { live.cancel() }
         #expect(await eventually { audio.isListening })
 
-        let watchdog = MainHangWatchdog()
+        let work = HubMainWork()
         // H4: sleep, wake, lock, unlock; every wake posts a display change that rediscovers.
         for _ in 0..<8 {
-            power.isScreenAsleepOrLocked = true
-            hardware.fire(.displays)
-            power.isScreenAsleepOrLocked = false
-            hardware.fire(.displays)
+            work.call {
+                power.isScreenAsleepOrLocked = true
+                hardware.fire(.displays)
+                power.isScreenAsleepOrLocked = false
+                hardware.fire(.displays)
+            }
             try? await Task.sleep(for: .milliseconds(10))
         }
         // H7: apps starting and stopping sounds, devices coming and going, volume keys held.
@@ -298,7 +268,7 @@ let eventLatencyLimit: TimeInterval = ProcessInfo.processInfo.environment["CI"] 
             }
         }
         for _ in 0..<10 {
-            hardware.fire(.displays)
+            work.call { hardware.fire(.displays) }
             try? await Task.sleep(for: .milliseconds(20))
         }
         await storm.value
@@ -306,9 +276,9 @@ let eventLatencyLimit: TimeInterval = ProcessInfo.processInfo.environment["CI"] 
         let expected = presses * 2
         #expect(await eventually(.seconds(5)) { volumes >= expected }, "\(volumes) of \(expected) volume changes arrived")
         #expect(await eventually(.seconds(3)) { hub.isDiscovered && hub.descriptor("display.brightness") != nil })
-        watchdog.stop()
-        #expect(watchdog.pings > 20)
-        #expect(watchdog.worst < 0.1, "the main thread was blocked for \(Int(watchdog.worst * 1000)) ms")
+        let (worst, hops) = work.stop()
+        #expect(hops > 20)
+        #expect(worst < 0.1, "the hub held the main thread for \(Int(worst * 1000)) ms")
         #expect(hub.hungProbes == [BlockingProbe.id])       // the stuck read was given up on, nothing else
     }
 }
