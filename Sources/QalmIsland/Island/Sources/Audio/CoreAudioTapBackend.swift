@@ -41,7 +41,12 @@ final class CoreAudioTapBackend: AudioTapBackend {
         return session
     }
 
-    @MainActor func observeSystem(_ handler: @escaping @MainActor @Sendable (AudioSystemEvent) -> Void) -> ObservationToken {
+    func runningOutput(_ processes: [AudioObjectID]) -> Set<AudioObjectID> {
+        Set(processes.filter { CoreAudioProperty.value($0, kAudioProcessPropertyIsRunningOutput, UInt32(0)) ?? 0 != 0 })
+    }
+
+    @MainActor func observeSystem(on worker: AudioTapWorker,
+                                  _ handler: @escaping @MainActor @Sendable (AudioSystemEvent) -> Void) -> ObservationToken {
         let workspace = NSWorkspace.shared.notificationCenter
         let distributed = DistributedNotificationCenter.default()
         var workspaceTokens: [NSObjectProtocol] = []
@@ -65,17 +70,20 @@ final class CoreAudioTapBackend: AudioTapBackend {
                 MainActor.assumeIsolated { handler(event) }
             })
         }
-        let listeners = [
-            CoreAudioListener(kAudioHardwarePropertyDefaultOutputDevice) { handler(.defaultOutputChanged) },
-            CoreAudioListener(kAudioHardwarePropertyProcessObjectList) { handler(.processesChanged) },
-        ]
+        // Adding and removing a Core Audio listener is a call into coreaudiod: on the worker
+        // queue, in order (a remove never overtakes its add). The blocks are delivered on main.
+        let listeners = CoreAudioListeners()
+        worker.run {
+            listeners.add(kAudioHardwarePropertyDefaultOutputDevice) { handler(.defaultOutputChanged) }
+            listeners.add(kAudioHardwarePropertyProcessObjectList) { handler(.processesChanged) }
+        }
         nonisolated(unsafe) let unsafeWorkspaceTokens = workspaceTokens
         nonisolated(unsafe) let unsafeDistributedTokens = distributedTokens
         return ObservationToken {
+            worker.run { listeners.removeAll() }
             performOnMain {
                 unsafeWorkspaceTokens.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
                 unsafeDistributedTokens.forEach { DistributedNotificationCenter.default().removeObserver($0) }
-                listeners.forEach { $0.remove() }
             }
         }
     }
@@ -180,21 +188,25 @@ enum AudioLevelIOProc {
     }
 }
 
-/// A Core Audio property listener on the system object, delivered on the main queue.
-@MainActor private final class CoreAudioListener {
-    private let selector: AudioObjectPropertySelector
-    private let block: AudioObjectPropertyListenerBlock
+/// Core Audio property listeners on the system object, delivered on the main queue. Added and
+/// removed only on the meter's serial worker queue, so the list is never touched from two threads.
+private final class CoreAudioListeners: @unchecked Sendable {
+    private var listeners: [(selector: AudioObjectPropertySelector, block: AudioObjectPropertyListenerBlock)] = []
 
-    init(_ selector: AudioObjectPropertySelector, _ onChange: @escaping @MainActor @Sendable () -> Void) {
-        self.selector = selector
-        self.block = { _, _ in MainActor.assumeIsolated { onChange() } }
+    func add(_ selector: AudioObjectPropertySelector, _ onChange: @escaping @MainActor @Sendable () -> Void) {
+        let block: AudioObjectPropertyListenerBlock = { _, _ in MainActor.assumeIsolated { onChange() } }
         var address = CoreAudioProperty.address(selector)
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, block)
+        guard AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, block) == noErr
+        else { return }
+        listeners.append((selector, block))
     }
 
-    func remove() {
-        var address = CoreAudioProperty.address(selector)
-        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, block)
+    func removeAll() {
+        for listener in listeners {
+            var address = CoreAudioProperty.address(listener.selector)
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener.block)
+        }
+        listeners = []
     }
 }
 

@@ -21,8 +21,9 @@ enum AudioTapUnavailableReason: Equatable, Sendable {
     case playerNotFound
     /// The tap's stream is not 32-bit float PCM.
     case unsupportedFormat
-    /// The tap delivered only silence for `AudioLevelMeter.noSignalSeconds` although permission
-    /// was granted before. Torn down to save power; retried on the next player or device change.
+    /// A granted tap hears no signal (yet, or for `AudioLevelMeter.liveFallbackSeconds`): the
+    /// ambient animation shows. The tap stays; after `AudioLevelMeter.noSignalSeconds` its tick
+    /// slows to `AudioLevelMeter.quietHz`, and the first signal brings live levels back.
     case noSignal
     /// A Core Audio call failed with this status.
     case coreAudio(OSStatus)
@@ -57,16 +58,21 @@ protocol AudioTapSession: AnyObject, Sendable {
 
 /// The seam over Core Audio: `CoreAudioTapBackend` in the app, a fake in tests.
 ///
-/// `processes(for:)` and `startTap(processes:)` can block for a long time while coreaudiod is
-/// busy, so the meter calls them only on its serial worker queue, never on the main thread.
+/// Every Core Audio call can block for a long time while coreaudiod is busy, so the meter makes
+/// them only on its serial worker queue, never on the main thread.
 protocol AudioTapBackend: AnyObject, Sendable {
     /// Core Audio process objects of `target` and its helpers, now. Empty when none. Worker queue.
     func processes(for target: AudioPlayerTarget) -> [AudioObjectID]
+    /// Those of `processes` that are playing to an output device now. Worker queue.
+    func runningOutput(_ processes: [AudioObjectID]) -> Set<AudioObjectID>
     /// Creates a non-muting process tap on `processes`, a private aggregate device and an IOProc,
     /// and starts IO. The first call ever prompts for System Audio Recording. Worker queue.
     func startTap(processes: [AudioObjectID]) throws -> any AudioTapSession
-    /// Listens for sleep, lock, output-device and process-list changes until the token is cancelled.
-    @MainActor func observeSystem(_ handler: @escaping @MainActor @Sendable (AudioSystemEvent) -> Void) -> ObservationToken
+    /// Listens for sleep, lock, output-device and process-list changes until the token is
+    /// cancelled. Called on main; the Core Audio listeners are added and removed through
+    /// `worker`, off main. `handler` runs on main.
+    @MainActor func observeSystem(on worker: AudioTapWorker,
+                                  _ handler: @escaping @MainActor @Sendable (AudioSystemEvent) -> Void) -> ObservationToken
 }
 
 /// Where the meter runs its Core Audio work: one serial queue off the main thread, so creating,

@@ -4,21 +4,38 @@ import QalmCore
 import Testing
 @testable import QalmIsland
 
-/// Measures how long the main thread is blocked while a scenario runs.
-///
-/// - Every piece of main-thread work the scenario causes is timed exactly: each step the test
-///   runs (`step`), and each tap result the meter's worker hands back to main (`worker(on:)`).
-///   With fakes for everything else (manual scheduler and ticker), that is all of it. Any one of
-///   them over `limit` is a hang.
-/// - A main-queue heartbeat (every 5 ms) runs alongside, and the test waits for a beat between
-///   steps, so main must be free between them. Its largest gap is reported, not asserted at
-///   100 ms: Swift Testing runs other suites' main-actor tests in the same process while this one
-///   awaits, and their work lands in the gap too, which would make a 100 ms bound flaky.
-@MainActor final class MainThreadWatchdog {
-    static let limit: Duration = .milliseconds(100)
+/// How long one piece of main-thread work held the main thread.
+struct MainThreadHold: CustomStringConvertible {
+    /// Wall-clock time: what a user would feel, but inflated when a loaded machine preempts us.
+    var wall: Duration
+    /// The main thread's own CPU time: immune to preemption, blind to blocking waits.
+    var cpu: Duration
 
-    private(set) var longestBlock: Duration = .zero
-    private(set) var longestBlockName = "nothing"
+    /// A hang: 100 ms or more of the main thread's own work, or a second or more of wall time (a
+    /// blocking wait). Neither bound trips on a loaded CI runner; a blocking Core Audio call on
+    /// main is also caught exactly by the fake's `mainThreadCalls`.
+    var isHang: Bool { cpu >= MainThreadWatchdog.limit || wall >= MainThreadWatchdog.wallLimit }
+
+    var description: String { "\(wall) wall, \(cpu) CPU" }
+}
+
+/// Measures how long the main thread is held while a scenario runs.
+///
+/// - Every piece of main-thread work the scenario causes is timed: each step the test runs
+///   (`step`), and each tap result the meter's worker hands back to main (`worker(on:)`). With
+///   fakes for everything else (manual scheduler and ticker), that is all of it. Each is timed in
+///   the main thread's CPU time (limit 100 ms, so a loaded runner that preempts us cannot fail
+///   it) and in wall time (limit 1 s, which catches a blocking wait).
+/// - A main-queue heartbeat (every 5 ms) runs alongside, and the test waits for a beat between
+///   steps, so main must be free between them. Its largest gap is reported, not asserted: Swift
+///   Testing runs other suites' main-actor tests in the same process while this one awaits, and
+///   their work lands in the gap too.
+@MainActor final class MainThreadWatchdog {
+    nonisolated static let limit: Duration = .milliseconds(100)
+    nonisolated static let wallLimit: Duration = .seconds(1)
+
+    private(set) var longest = MainThreadHold(wall: .zero, cpu: .zero)
+    private(set) var hangs: [String] = []
     private(set) var largestGap: Duration = .zero
     private(set) var beats = 0
     private var lastBeat = ContinuousClock.now
@@ -58,17 +75,23 @@ import Testing
         await withCheckedContinuation { waiters.append($0) }
     }
 
-    /// Runs `body` on main and times it.
-    func step(_ name: String, _ body: () -> Void) {
-        let began = ContinuousClock.now
+    /// Runs `body` on the calling (main) thread and measures how long it held it.
+    static func measure(_ body: () -> Void) -> MainThreadHold {
+        let wallStart = ContinuousClock.now
+        let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         body()
-        record(ContinuousClock.now - began, name)
+        let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) &- cpuStart
+        return MainThreadHold(wall: ContinuousClock.now - wallStart, cpu: .nanoseconds(Int64(cpu)))
     }
 
-    func record(_ blocked: Duration, _ name: String) {
-        guard blocked > longestBlock else { return }
-        longestBlock = blocked
-        longestBlockName = name
+    /// Runs `body` on main and times it.
+    func step(_ name: String, _ body: () -> Void) {
+        record(Self.measure(body), name)
+    }
+
+    func record(_ hold: MainThreadHold, _ name: String) {
+        if hold.isHang { hangs.append("\(name): \(hold)") }
+        longest = MainThreadHold(wall: max(hold.wall, longest.wall), cpu: max(hold.cpu, longest.cpu))
     }
 
     /// A real serial worker on `queue` whose results are timed when they reach main.
@@ -77,16 +100,15 @@ import Testing
                        deliver: { [weak self] body in
                            DispatchQueue.main.async {
                                MainActor.assumeIsolated {
-                                   let began = ContinuousClock.now
-                                   body()
-                                   self?.record(ContinuousClock.now - began, "a tap result reaching main")
+                                   let hold = MainThreadWatchdog.measure { body() }
+                                   self?.record(hold, "a tap result reaching main")
                                }
                            }
                        })
     }
 
     var report: String {
-        "longest main-thread block \(longestBlock) (\(longestBlockName)); largest heartbeat gap \(largestGap) over \(beats) beats"
+        "hangs: \(hangs); longest \(longest); largest heartbeat gap \(largestGap) over \(beats) beats"
     }
 }
 
@@ -174,9 +196,63 @@ import Testing
             #expect(backend.activeTaps == 0, sourceLocation: sourceLocation)
             #expect(backend.mainThreadCalls == 0, "Core Audio ran on main", sourceLocation: sourceLocation)
             #expect(watchdog.beats > 0, sourceLocation: sourceLocation)
-            #expect(watchdog.longestBlock < MainThreadWatchdog.limit, Comment(rawValue: watchdog.report),
+            #expect(watchdog.hangs.isEmpty, Comment(rawValue: watchdog.report),
                     sourceLocation: sourceLocation)
         }
+    }
+
+    /// The music face's whole lifecycle (`IslandTransitionTests`' meter test) on a real serial
+    /// worker queue, so ordering between main and the worker shows: results arrive later, and
+    /// changes land while a tap is still being made.
+    @Test func theMusicFaceLifecycleOnARealQueue() async throws {
+        let f = Fixture()
+        f.backend.running["com.apple.Music"] = [9]
+        await f.playSpotify()
+        let meter = try #require(f.controller.meter)
+        #expect(meter.isTapping)
+        #expect(f.h.ticker.active == 1)
+        #expect(meter.isObservingSystem)
+
+        await f.run("lock") { f.h.power.isScreenAsleepOrLocked = true }
+        #expect(f.h.ticker.active == 0 && meter.isTapping)
+        await f.run("unlock") { f.h.power.isScreenAsleepOrLocked = false }
+        await f.run("full screen") { f.enterFullScreen() }
+        #expect(f.h.ticker.active == 0 && meter.isTapping)
+        await f.run("windowed") { f.leaveFullScreen() }
+        await f.settle()
+        #expect(f.h.ticker.active == 1)
+        #expect(f.backend.starts == 1 && f.backend.stops == 0)
+
+        // Everything at once, before any result comes back: another player, back again, a
+        // Space switch, a lock and unlock, the music ending and starting.
+        await f.run("burst") {
+            f.h.activities.post(IslandMainThreadWatchdogTests.music)
+            f.h.activities.end(id: IslandMainThreadWatchdogTests.spotify.id)
+            f.h.activities.post(IslandMainThreadWatchdogTests.spotify)
+            f.h.activities.end(id: IslandMainThreadWatchdogTests.music.id)
+            f.enterFullScreen()
+            f.h.power.isScreenAsleepOrLocked = true
+            f.h.power.isScreenAsleepOrLocked = false
+            f.leaveFullScreen()
+            f.h.activities.end(id: IslandMainThreadWatchdogTests.spotify.id)
+            f.h.activities.post(IslandMainThreadWatchdogTests.spotify)
+        }
+        await f.settle()
+        #expect(f.backend.activeTaps == 1)                         // exactly one tap, for Spotify
+        #expect(f.backend.live?.processes == [41, 42])
+        #expect(meter.isTapping && !meter.isBuilding)
+        #expect(f.h.ticker.active == 1)
+        #expect(f.backend.starts <= 3)                             // Music, then Spotify again, at most
+
+        // The music stops: paused for the grace period, then gone, off main.
+        await f.run("stop") { f.h.activities.end(id: IslandMainThreadWatchdogTests.spotify.id) }
+        #expect(meter.isTapping && f.h.ticker.active == 0)
+        await f.run("grace") { f.h.scheduler.advance(by: AudioLevelMeter.teardownGraceSeconds) }
+        await f.settle()
+        #expect(f.backend.activeTaps == 0)
+        #expect(!meter.isObservingSystem)
+        await f.finish()
+        #expect(f.backend.listenerCalls.isMultiple(of: 2))         // every listener add has its remove
     }
 
     @Test func rapidVolumeAndBrightnessKeysDuringMusic() async {

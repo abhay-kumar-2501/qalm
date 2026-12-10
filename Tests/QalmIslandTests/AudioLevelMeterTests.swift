@@ -47,6 +47,9 @@ final class FakeTapBackend: AudioTapBackend {
         var observersAdded = 0
         var observersActive = 0
         var mainThreadCalls = 0
+        var listenerCalls = 0
+        var outputQueries = 0
+        var silent: Set<UInt32> = []
         var sessions: [Session] = []
         var handler: (@MainActor @Sendable (AudioSystemEvent) -> Void)?
     }
@@ -83,9 +86,17 @@ final class FakeTapBackend: AudioTapBackend {
     var observersAdded: Int { state.withLock { $0.observersAdded } }
     var observersActive: Int { state.withLock { $0.observersActive } }
     var sessions: [Session] { state.withLock { $0.sessions } }
-    /// Core Audio work (process reads, tap creates and destroys) that ran on the main thread.
-    /// Zero with a real worker queue; the `.inline` test worker runs everything on main.
+    /// Core Audio work (process reads, output queries, listener adds and removes, tap creates
+    /// and destroys) that ran on the main thread. Zero with a real worker queue; the `.inline`
+    /// test worker runs everything on main.
     var mainThreadCalls: Int { state.withLock { $0.mainThreadCalls } }
+    /// Core Audio listener adds and removes.
+    var listenerCalls: Int { state.withLock { $0.listenerCalls } }
+    /// Processes that exist but play to no output (a helper that only appeared).
+    var silent: Set<UInt32> {
+        get { state.withLock { $0.silent } }
+        set { state.withLock { $0.silent = newValue } }
+    }
 
     var live: Session? { sessions.last.flatMap { $0.stopped ? nil : $0 } }
     var activeTaps: Int { state.withLock { $0.starts - $0.stops - $0.failedStarts } }
@@ -121,17 +132,39 @@ final class FakeTapBackend: AudioTapBackend {
         return session
     }
 
-    @MainActor func observeSystem(_ handler: @escaping @MainActor @Sendable (AudioSystemEvent) -> Void) -> ObservationToken {
+    func runningOutput(_ processes: [UInt32]) -> Set<UInt32> {
+        let onMain = Thread.isMainThread
+        return state.withLock { state in
+            state.outputQueries += 1
+            if onMain { state.mainThreadCalls += 1 }
+            return Set(processes).subtracting(state.silent)
+        }
+    }
+
+    /// The handler is live at once (tests send events right after); the Core Audio listener add
+    /// and remove go through `worker`, as in the real backend, and count toward `mainThreadCalls`.
+    @MainActor func observeSystem(on worker: AudioTapWorker,
+                                  _ handler: @escaping @MainActor @Sendable (AudioSystemEvent) -> Void) -> ObservationToken {
         state.withLock { state in
             state.observersAdded += 1
             state.observersActive += 1
             state.handler = handler
         }
+        worker.run { [weak self] in self?.recordListenerCall() }
         return ObservationToken { [weak self] in
             self?.state.withLock { state in
                 state.observersActive -= 1
                 state.handler = nil
             }
+            worker.run { [weak self] in self?.recordListenerCall() }
+        }
+    }
+
+    private func recordListenerCall() {
+        let onMain = Thread.isMainThread
+        state.withLock { state in
+            state.listenerCalls += 1
+            if onMain { state.mainThreadCalls += 1 }
         }
     }
 
@@ -466,18 +499,52 @@ final class ManualTapWorker: Sendable {
         #expect(backend.observersActive == 1, comment, sourceLocation: sourceLocation)   // to hear the resume
     }
 
-    /// H4: sleep pauses the meter without tearing the tap down; wake resumes it on the same tap.
-    @Test func sleepPausesAndWakeResumesOnTheSameTap() throws {
+    /// H4: sleep pauses the meter without tearing the tap down. Review of #132: after a real
+    /// sleep the HAL may not restart IO on the old aggregate device, so wake rebuilds once.
+    @Test func sleepPausesAndWakeRebuildsOnce() throws {
         goLive()
         hearSignal()
         let session = try #require(backend.live)
         backend.send(.willSleep)
         expectPaused()
         backend.send(.didWake)
-        #expect(backend.live === session)
-        #expect(backend.starts == 1)
+        #expect(session.stopped)
+        #expect(backend.starts == 2)
+        #expect(backend.activeTaps == 1)
         #expect(ticker.active == 1)
         hearSignal()
+        backend.send(.didWake)                                         // a wake without a sleep: nothing
+        #expect(backend.starts == 2)
+    }
+
+    /// Waking into the lock screen rebuilds at the unlock, not before.
+    @Test func wakeIntoTheLockScreenRebuildsAtTheUnlock() {
+        goLive()
+        backend.send(.willSleep)
+        backend.send(.screenLocked)
+        backend.send(.didWake)
+        #expect(backend.stops == 1)                                    // the old tap goes, off main
+        #expect(!meter.isTapping)
+        #expect(backend.starts == 1)
+        backend.send(.screenUnlocked)
+        #expect(backend.starts == 2)
+        hearSignal()
+    }
+
+    /// Review of #132: time asleep or locked never counts toward the soft "no permission" verdict.
+    @Test func timeAsleepNeverCountsTowardTheSoftDenial() {
+        settings.set(.islandLiveMusicWaveform, true)
+        meter.setIslandVisible(true)
+        meter.start(for: spotify)
+        #expect(meter.isAwaitingPermission)
+        let verdict = Int(AudioLevelMeter.permissionVerdictSeconds * AudioLevelMeter.publishHz)
+        ticker.fire(verdict - 10)
+        backend.send(.screenLocked)
+        backend.send(.screenUnlocked)
+        ticker.fire(verdict - 1)                                       // a fresh window after the unlock
+        #expect(meter.state == .needsPermission)
+        ticker.fire()
+        #expect(meter.state == .denied)
     }
 
     /// H4: lock and displays off pause until both end; unlock resumes on the same tap.
@@ -521,14 +588,20 @@ final class ManualTapWorker: Sendable {
         hearSignal()
     }
 
+    /// A process-list change, read after `processSettleSeconds`.
+    func processesChange() {
+        backend.send(.processesChanged)
+        scheduler.advance(by: AudioLevelMeter.processSettleSeconds)
+    }
+
     @Test func tearsDownWhenThePlayerQuitsAndResumesWhenItReturns() {
         goLive()
         backend.running["com.spotify.client"] = nil
-        backend.send(.processesChanged)
+        processesChange()
         expectIdle()
         #expect(meter.state == .unavailable(.playerNotFound))
         backend.running["com.spotify.client"] = [77]
-        backend.send(.processesChanged)
+        processesChange()
         #expect(backend.live?.processes == [77])
         hearSignal()
     }
@@ -536,12 +609,38 @@ final class ManualTapWorker: Sendable {
     @Test func unrelatedProcessChangesDoNotRestart() {
         goLive()
         backend.running["com.apple.Music"] = [9]
-        backend.send(.processesChanged)
+        processesChange()
         #expect(backend.starts == 1)
-        backend.running["com.spotify.client"] = [41, 42, 43]         // a new helper
-        backend.send(.processesChanged)
+        backend.running["com.spotify.client"] = [41, 42, 43]         // a new helper, playing
+        processesChange()
         #expect(backend.starts == 2)
         #expect(backend.live?.processes == [41, 42, 43])
+    }
+
+    /// Review of #132: a helper that only appears (no output) never rebuilds the tap; a tapped
+    /// process that goes, or a new one that plays, does. A burst of changes is read once.
+    @Test func onlyAGoneOrANewPlayingProcessRebuilds() {
+        goLive()
+        let lookups = backend.processLookups
+        backend.silent = [43]
+        backend.running["com.spotify.client"] = [41, 42, 43]
+        for _ in 0..<20 { backend.send(.processesChanged) }             // a burst within the settle time
+        #expect(backend.processLookups == lookups)                     // nothing read yet
+        scheduler.advance(by: AudioLevelMeter.processSettleSeconds)
+        #expect(backend.processLookups == lookups + 1)                 // read once
+        #expect(backend.starts == 1)                                   // a silent helper: no rebuild
+        backend.running["com.spotify.client"] = [41, 42]               // it leaves again
+        processesChange()
+        #expect(backend.starts == 1)
+        backend.running["com.spotify.client"] = [41, 42, 43]
+        backend.silent = []                                            // now it plays
+        processesChange()
+        #expect(backend.starts == 2)
+        #expect(backend.live?.processes == [41, 42, 43])
+        backend.running["com.spotify.client"] = [42, 43]               // a tapped process is gone
+        processesChange()
+        #expect(backend.starts == 3)
+        #expect(backend.activeTaps == 1)
     }
 
     @Test func switchingPlayersRebuilds() throws {
@@ -815,7 +914,9 @@ final class ManualTapWorker: Sendable {
         // A burst of process-list changes with a real new helper: one read at a time, one rebuild.
         backend.running["com.spotify.client"] = [41, 42, 43]
         for _ in 0..<10 { backend.send(.processesChanged) }
-        #expect(manual.pending == 1)
+        #expect(manual.pending == 0)                                   // gathered first
+        scheduler.advance(by: AudioLevelMeter.processSettleSeconds)
+        #expect(manual.pending == 1)                                   // then one read
         manual.drain()
         #expect(backend.starts == 3)
         #expect(backend.activeTaps == 1)
@@ -823,6 +924,7 @@ final class ManualTapWorker: Sendable {
 
         // The same set again: no rebuild.
         for _ in 0..<10 { backend.send(.processesChanged) }
+        scheduler.advance(by: AudioLevelMeter.processSettleSeconds)
         manual.drain()
         #expect(backend.starts == 3)
         meter.stop(immediately: true)
@@ -855,11 +957,11 @@ final class ManualTapWorker: Sendable {
                                     scheduler: ManualScheduler(), worker: .serial(queue))
         // Only this call's own time on main counts: an await below may also wait for other
         // suites' main-actor tests, which is not the meter blocking.
-        let began = ContinuousClock.now
-        meter.setIslandVisible(true)
-        meter.start(for: AudioPlayerTarget(bundleID: "com.spotify.client"))   // the tap blocks its queue
-        let blocked = ContinuousClock.now - began
-        #expect(blocked < MainThreadWatchdog.limit, "main was blocked for \(blocked)")
+        let held = MainThreadWatchdog.measure {
+            meter.setIslandVisible(true)
+            meter.start(for: AudioPlayerTarget(bundleID: "com.spotify.client"))   // the tap blocks its queue
+        }
+        #expect(!held.isHang, "main was held: \(held)")
         #expect(meter.isBuilding)
         #expect(!meter.isTapping)
         // A main-queue marker runs although the tap is still being made.
@@ -878,8 +980,8 @@ final class ManualTapWorker: Sendable {
         #expect(backend.mainThreadCalls == 0)                         // every Core Audio call off main
     }
 
-    /// H4 on a real queue: sleep and lock pause without any Core Audio call on main, and resume
-    /// on the same tap.
+    /// H4 on a real queue: lock, displays off and the screen saver pause without any Core Audio
+    /// call on main and resume on the same tap; a real sleep rebuilds once on wake, off main.
     @Test func sleepAndLockPauseWithoutCoreAudioOnMain() async throws {
         let settings = InMemorySettings()
         settings.set(.islandAudioCapturePermission, .granted)
@@ -893,9 +995,8 @@ final class ManualTapWorker: Sendable {
         meter.start(for: AudioPlayerTarget(bundleID: "com.spotify.client"))
         await settle(queue)
         let session = try #require(backend.live)
-        for (pause, resume) in [(AudioSystemEvent.willSleep, AudioSystemEvent.didWake),
-                                (.screenLocked, .screenUnlocked), (.screensDidSleep, .screensDidWake),
-                                (.screenSaverStarted, .screenSaverStopped)] {
+        for (pause, resume) in [(AudioSystemEvent.screenLocked, AudioSystemEvent.screenUnlocked),
+                                (.screensDidSleep, .screensDidWake), (.screenSaverStarted, .screenSaverStopped)] {
             backend.send(pause)
             await settle(queue)
             #expect(meter.isTapping && !meter.isTicking, "\(pause)")
@@ -906,9 +1007,19 @@ final class ManualTapWorker: Sendable {
         #expect(backend.live === session)
         #expect(backend.starts == 1)
         #expect(backend.stops == 0)
+        backend.send(.willSleep)
+        await settle(queue)
+        #expect(meter.isTapping && !meter.isTicking)
+        #expect(backend.stops == 0)
+        backend.send(.didWake)
+        await settle(queue)
+        #expect(session.stopped)
+        #expect(backend.starts == 2)
+        #expect(meter.isTapping && meter.isTicking)
         meter.stop(immediately: true)
         await settle(queue)
         #expect(backend.activeTaps == 0)
+        #expect(backend.listenerCalls == 2)                            // one add, one remove, both off main
         #expect(backend.mainThreadCalls == 0)
     }
 }

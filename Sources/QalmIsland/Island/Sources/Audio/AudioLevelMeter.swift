@@ -17,11 +17,13 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
 ///   private aggregate device makes coreaudiod tell every audio app that the device list changed.
 ///   So the tap outlives interruptions. A transient face on top of the music (a volume key, a
 ///   brightness change), a full-screen Space, a hidden Island, sleep, lock, displays off and the
-///   screen saver only pause the 30 Hz tick; wake or unlock resumes it on the same tap.
+///   screen saver only pause the 30 Hz tick; unlock resumes it on the same tap. Waking from a
+///   real sleep rebuilds once, off main: the HAL may not restart IO on the old aggregate device.
 ///   `stop()` keeps the tap for `teardownGraceSeconds` and `start(for:)` with the same player
 ///   takes it back. The tap is removed only when the music stays gone that long, or at once when
-///   the switch goes off, the Island stops (`stop(immediately: true)`), or the player, its
-///   processes or the output device really change.
+///   the switch goes off, the Island stops (`stop(immediately: true)`), the player or the output
+///   device changes, or a tapped process is gone or a new one plays to an output (process-list
+///   changes are gathered for `processSettleSeconds` first).
 /// - Every Core Audio create, start, stop and destroy runs on one serial worker queue off the main
 ///   thread (`AudioTapWorker`). The main actor never waits for it. A rebuild asked for while one
 ///   is in flight coalesces into at most one more. A failure retries with backoff
@@ -79,6 +81,8 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
     nonisolated static let retryMaxSeconds: Double = 60
     /// Retries after a Core Audio failure; then the meter waits for a new play or output device.
     nonisolated static let maxRetries = 5
+    /// Process-list changes within this long are read once, together.
+    nonisolated static let processSettleSeconds: Double = 1
     /// System Settings > Privacy & Security > Screen & System Audio Recording.
     nonisolated static let privacySettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture")!
 
@@ -133,6 +137,8 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
     @ObservationIgnored private var graceToken: ObservationToken?
     @ObservationIgnored private var retryToken: ObservationToken?
     @ObservationIgnored private var retries = 0
+    /// A process-list read waits out `processSettleSeconds`.
+    @ObservationIgnored private var processToken: ObservationToken?
 
     private enum Suspension: Hashable { case sleep, screensAsleep, locked, screenSaver }
 
@@ -246,7 +252,7 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
         }
         playTarget = target
         if systemToken == nil {
-            systemToken = backend.observeSystem { [weak self] event in self?.handle(event) }
+            systemToken = backend.observeSystem(on: worker) { [weak self] event in self?.handle(event) }
         }
         guard suspensions.isEmpty else {
             // Asleep, locked, displays off or the screen saver: pause, keep the tap (music may play
@@ -338,9 +344,18 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
     }
 
     private func handle(_ event: AudioSystemEvent) {
+        let wasSuspended = !suspensions.isEmpty
+        defer {
+            // Time asleep, locked or with the displays off never counts toward a verdict: the
+            // silence window starts afresh on resume.
+            if wasSuspended, suspensions.isEmpty { silentTicks = 0 }
+        }
         switch event {
         case .willSleep: suspensions.insert(.sleep)
-        case .didWake: suspensions.remove(.sleep)
+        case .didWake:
+            // After a real sleep the HAL may not restart IO on the old aggregate device, which
+            // would leave the waveform silent for good: rebuild once, off main, when it resumes.
+            if suspensions.remove(.sleep) != nil, session != nil || building { teardown() }
         case .screensDidSleep: suspensions.insert(.screensAsleep)
         case .screensDidWake: suspensions.remove(.screensAsleep)
         case .screenLocked: suspensions.insert(.locked)
@@ -357,19 +372,30 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
             retryToken = nil
             teardown()
         case .processesChanged:
-            guard playTarget != nil else { return }
-            if session != nil || building {
-                checkProcesses()
-                return
+            // Browsers and Electron apps start and end helpers all the time: changes are gathered
+            // for `processSettleSeconds` and then read once.
+            guard playTarget != nil, processToken == nil else { return }
+            processToken = scheduler.schedule(after: Self.processSettleSeconds) { [weak self] in
+                self?.processesSettled()
             }
-            guard failure == .playerNotFound else { return }
-            failure = nil
+            return
         }
         evaluate()
     }
 
-    /// Reads the player's process set on the worker queue and rebuilds only if it really differs
-    /// from the tapped one. One read at a time; changes meanwhile make one more read after it.
+    private func processesSettled() {
+        processToken = nil
+        if session != nil || building {
+            checkProcesses()
+        } else if failure == .playerNotFound {
+            failure = nil
+            evaluate()
+        }
+    }
+
+    /// Reads the player's process set on the worker queue and rebuilds only if a tapped process
+    /// is gone or a new one is playing to an output (a helper that only appears does not count).
+    /// One read at a time; changes meanwhile make one more read after it.
     private func checkProcesses() {
         guard !checking, !building else {
             recheck = true
@@ -378,16 +404,20 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
         guard let playTarget, session != nil else { return }
         checking = true
         let generation = self.generation
+        let tapped = self.tapped
         let backend = backend, worker = worker
         worker.run {
             let now = backend.processes(for: playTarget)
-            worker.deliver { [weak self] in self?.processesChecked(now, generation: generation) }
+            let added = now.filter { !tapped.contains($0) }
+            let gone = !tapped.isSubset(of: now)
+            let rebuild = gone || (!added.isEmpty && !backend.runningOutput(added).isEmpty)
+            worker.deliver { [weak self] in self?.processesChecked(now, rebuild: rebuild, generation: generation) }
         }
     }
 
-    private func processesChecked(_ now: [AudioObjectID], generation: Int) {
+    private func processesChecked(_ now: [AudioObjectID], rebuild: Bool, generation: Int) {
         checking = false
-        if generation == self.generation, session != nil, Set(now) != tapped {
+        if generation == self.generation, session != nil, rebuild {
             teardown()
             if now.isEmpty {
                 fail(.playerNotFound)
@@ -520,6 +550,8 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
         softDenied = false
         retries = 0
         recheck = false
+        processToken?.cancel()
+        processToken = nil
     }
 
     /// Back to idle: no tap, no tick, no listeners.
