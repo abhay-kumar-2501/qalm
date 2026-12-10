@@ -152,10 +152,11 @@ struct IslandBezelContent: View {
             if let text = line.leftText { label(text).fixedSize() }
         case .music:
             symbol
-            IslandWaveformView(meter: meter, bundleID: face.appBundleID, playing: face.playing, appName: face.title)
+            IslandWaveformView(meter: meter, bundleID: face.appBundleID, playing: face.playing, appName: face.title,
+                               detailKey: face.mediaKey)
                 .fixedSize()
             // The track's title when a player adapter knows it, else the app's name.
-            if let text = nowPlaying?.detail(for: face.appBundleID)?.title ?? line.leftText { label(text) }
+            if let text = nowPlaying?.detail(for: face.mediaKey)?.title ?? line.leftText { label(text) }
         case .call:
             symbol
             if let text = line.leftText { label(text) }
@@ -173,7 +174,7 @@ struct IslandBezelContent: View {
             IslandActionButton(action: action, size: .mini).layoutPriority(1)
         } else if line.style == .music, line.rightText != nil {
             // The player's own word when an adapter has it, as the bars show it.
-            let reported = nowPlaying?.detail(for: face.appBundleID)?.state
+            let reported = nowPlaying?.detail(for: face.mediaKey)?.state
             label(IslandWaveformView.isPlaying(output: face.playing, reported: reported) ? "Playing" : "Paused",
                   color: IslandStyle.secondary)
         } else if let text = line.rightText {

@@ -71,9 +71,32 @@ protocol IslandPlayerAdapter: Sendable {
     func script(knownArtworkKey: String?) -> String
     /// The script's fields as a track; nil when they say nothing usable.
     func parse(_ fields: [IslandScriptField], knownArtworkKey: String?) -> IslandTrackInfo?
+    /// The script that runs a transport button (the fallback when the system route cannot);
+    /// nil: this player has none. It never launches the player.
+    /// Play/pause is never a toggle: `play` is the state to reach (true: play, false: pause), so a
+    /// command that completes late and is then retried cannot flip the player twice.
+    func commandScript(_ control: IslandMediaControl, play: Bool) -> String?
 }
 
 extension IslandPlayerAdapter {
+    func commandScript(_ control: IslandMediaControl, play: Bool) -> String? { nil }
+
+    /// `verb` sent to the player only while it runs; returns a one-item list (a success).
+    static func transportScript(bundleID: String, _ control: IslandMediaControl, play: Bool) -> String {
+        let verb = switch control {
+        case .playPause: play ? "play" : "pause"
+        case .next: "next track"
+        case .previous: "previous track"
+        }
+        return """
+        if application id "\(bundleID)" is running then
+            tell application id "\(bundleID)" to \(verb)
+            return {"ok"}
+        end if
+        return {}
+        """
+    }
+
     static func state(_ text: String?) -> IslandTrackInfo.State? {
         switch text?.lowercased() {
         case "playing", "fast forwarding", "rewinding": .playing
@@ -90,6 +113,10 @@ struct SpotifyAdapter: IslandPlayerAdapter {
     var changeNotification: Notification.Name { Notification.Name("com.spotify.client.PlaybackStateChanged") }
     /// Spotify's image CDN (`i.scdn.co`).
     var artworkHosts: Set<String> { ["scdn.co"] }
+
+    func commandScript(_ control: IslandMediaControl, play: Bool) -> String? {
+        Self.transportScript(bundleID: bundleID, control, play: play)
+    }
 
     func script(knownArtworkKey: String?) -> String {
         """
@@ -134,6 +161,10 @@ struct MusicAdapter: IslandPlayerAdapter {
     var changeNotification: Notification.Name { Notification.Name("com.apple.Music.playerInfo") }
     /// Music hands over the cover's bytes; nothing is fetched.
     var artworkHosts: Set<String> { [] }
+
+    func commandScript(_ control: IslandMediaControl, play: Bool) -> String? {
+        Self.transportScript(bundleID: bundleID, control, play: play)
+    }
 
     /// The key a persistent ID is cached under.
     static func key(_ persistentID: String) -> String { "music:" + persistentID }
