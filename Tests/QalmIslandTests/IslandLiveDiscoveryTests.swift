@@ -211,7 +211,7 @@ import Testing
         let surface = h.surfaces.live[0]
         #expect(surface.last?.mode.isExpanded == false)          // a notice never opens it by itself
         surface.openCard()
-        guard case .expanded(let height, let side) = try #require(surface.last).mode else {
+        guard case .expanded(let height, let side, _) = try #require(surface.last).mode else {
             Issue.record("a click should open the Island")
             return
         }
