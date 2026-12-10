@@ -132,7 +132,7 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
     }
 
     /// A small solid-color PNG.
-    static func png(r: Double, g: Double, b: Double, side: Int = 16, width: Int? = nil, height: Int? = nil) -> Data {
+    nonisolated static func png(r: Double, g: Double, b: Double, side: Int = 16, width: Int? = nil, height: Int? = nil) -> Data {
         let context = CGContext(data: nil, width: width ?? side, height: height ?? side, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         context.setFillColor(CGColor(srgbRed: r, green: g, blue: b, alpha: 1))
@@ -709,7 +709,7 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
                               lifetime: .ongoing, glyph: ActivityGlyph(symbol: "play.fill"), readout: .text("Playing"),
                               title: "Google Chrome", subtitle: "Playing audio")
         #expect(IslandFace(chrome).showsCover && IslandFace(IslandTransitionTests.spotify).showsCover)
-        #expect(IslandText.wingContent(IslandFace(chrome)).left == IslandText.wingContent(content).left)
+        #expect(IslandText.wingContent(IslandFace(chrome)).left == content.left)
         // The measured rules (full screen, an auto-hidden bar): still one width for both sides.
         for spans: (CGFloat, CGFloat) in [(300, 300), (60, 300), (300, 60), (48, 48)] {
             if case .wings(let measured) = IslandPlanner.collapsedMode(content, leftSpan: spans.0, rightSpan: spans.1) {

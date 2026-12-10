@@ -1,32 +1,43 @@
 import Foundation
 
 /// Transport presses to the adapter's `send`: at most one send in flight. Presses that arrive
-/// meanwhile replace each other (the latest intent wins) and go, once, when it finishes. Sends
-/// run off the main thread (`IslandMediaCommandSending`).
+/// meanwhile coalesce per kind: transport presses replace each other, seeks replace each other
+/// (the latest intent wins), and a seek never cancels a press or the reverse. Queued sends go in
+/// arrival order when the one in flight finishes. Sends run off the main thread
+/// (`IslandMediaCommandSending`).
 @MainActor final class IslandCommandCoalescer {
     struct Press: Sendable, Equatable {
         var request: IslandMediaRequest
         /// The face it was pressed on, and the button (nil: a seek).
         var key: String
         var control: IslandMediaControl?
+        /// A seek (no button) coalesces only with other seeks.
+        var isSeek: Bool { control == nil }
     }
 
     private let sender: any IslandMediaCommandSending
     private(set) var inFlight: Press?
-    private(set) var pending: Press?
+    /// At most one queued press and one queued seek, oldest first.
+    private(set) var queue: [Press] = []
+    var pending: Press? { queue.first }
     /// Every send's result, in order.
     var onResult: (@MainActor (Press, Bool) -> Void)?
 
     init(sender: any IslandMediaCommandSending) { self.sender = sender }
 
     func press(_ request: IslandMediaRequest, for key: String, control: IslandMediaControl?) {
-        pending = Press(request: request, key: key, control: control)
+        let new = Press(request: request, key: key, control: control)
+        if let i = queue.firstIndex(where: { $0.isSeek == new.isSeek }) {
+            queue[i] = new
+        } else {
+            queue.append(new)
+        }
         if inFlight == nil { next() }
     }
 
     private func next() {
-        guard let press = pending else { return }
-        pending = nil
+        guard !queue.isEmpty else { return }
+        let press = queue.removeFirst()
         inFlight = press
         let sender = sender
         Task { [weak self] in

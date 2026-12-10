@@ -230,12 +230,13 @@ final class FakeCommandSender: IslandMediaCommandSending {
     @Test func untrustedValuesAreCappedOrRefused() throws {
         var parser = IslandNowPlayingParser()
         let long = String(repeating: "x", count: 5000)
-        let update = try #require(parser.apply(line: Data(F.line(diff: false, [
+        let updateOpt = parser.apply(line: Data(F.line(diff: false, [
             "bundleIdentifier": "bad id/../x", "parentApplicationBundleIdentifier": "com.example.ok",
             "title": "Line\none\u{0007}" + long, "artist": "   ", "playing": 1,
             "durationMicros": 1e300, "elapsedTimeMicros": -5, "playbackRate": 1000,
             "timestampEpochMicros": 1, "supportedCommands": (0..<500).map { ["id": $0 % 6, "enabled": true] },
-        ]).utf8)))
+        ]).utf8))
+        let update = try #require(updateOpt)
         let state = update.state
         #expect(state.bundleID == nil && state.parentBundleID == "com.example.ok")
         let title = try #require(state.title)
@@ -248,7 +249,8 @@ final class FakeCommandSender: IslandMediaCommandSending {
         // A diff whose duration is not finite or a boolean clears it, never keeps nonsense.
         var good = IslandNowPlayingParser()
         _ = good.feed(Data((F.full(F.player) + "\n").utf8))
-        let cleared = try #require(good.apply(line: Data(F.diff(["durationMicros": true]).utf8)))
+        let clearedUpdate = good.apply(line: Data(F.diff(["durationMicros": true]).utf8))
+        let cleared = try #require(clearedUpdate)
         #expect(cleared.state.duration == nil && cleared.state.title == "Track One")
         #expect(IslandNowPlayingParser.number(Double.infinity, in: 0...1e12) == nil)
         #expect(IslandNowPlayingParser.number(Double.nan, in: 0...1e12) == nil)
@@ -257,16 +259,20 @@ final class FakeCommandSender: IslandMediaCommandSending {
     @Test func artworkIsCappedKeyedAndHandedOverOnlyWhenItChanges() throws {
         var parser = IslandNowPlayingParser()
         let red = F.artwork(r: 0.9, g: 0.1, b: 0.1)
-        let first = try #require(parser.apply(line: Data(F.full(F.player, artwork: red).utf8)))
+        let firstUpdate = parser.apply(line: Data(F.full(F.player, artwork: red).utf8))
+        let first = try #require(firstUpdate)
         let key = try #require(first.state.artworkKey)
         #expect(first.artwork != nil)
         // The same cover again (a full line for the same track): no bytes handed over.
-        let again = try #require(parser.apply(line: Data(F.full(F.player, artwork: red).utf8)))
+        let againUpdate = parser.apply(line: Data(F.full(F.player, artwork: red).utf8))
+        let again = try #require(againUpdate)
         #expect(again.state.artworkKey == key && again.artwork == nil)
         // A diff without the key keeps it; null removes it.
-        let paused = try #require(parser.apply(line: Data(F.diff(["playing": false]).utf8)))
+        let pausedUpdate = parser.apply(line: Data(F.diff(["playing": false]).utf8))
+        let paused = try #require(pausedUpdate)
         #expect(paused.state.artworkKey == key)
-        let removed = try #require(parser.apply(line: Data(F.diff(["artworkData": NSNull()]).utf8)))
+        let removedUpdate = parser.apply(line: Data(F.diff(["artworkData": NSNull()]).utf8))
+        let removed = try #require(removedUpdate)
         #expect(removed.state.artworkKey == nil)
         // Too large, or not base64: refused.
         let tooLarge = String(repeating: "A", count: (IslandNowPlayingParser.maxArtworkBytes / 3 + 2) * 4)
@@ -327,6 +333,31 @@ final class FakeCommandSender: IslandMediaCommandSending {
         await drain()
         #expect(sender.sent == [.nextTrack, .previousTrack])   // only the latest of the burst
         #expect(sender.onMain.allSatisfy { !$0 })              // never on the main thread
+    }
+
+    @Test func theActionsRowFitsItsHitTargets() {
+        #expect(IslandConstants.expandedActionsHeight >= IslandTransportButton.hitSide)
+    }
+
+    @Test func aSeekAndAPressCoalesceSeparatelyAndNeitherIsDropped() async throws {
+        let coalescer = IslandCommandCoalescer(sender: sender)
+        sender.hold = true
+        coalescer.press(.command(.nextTrack), for: F.chrome, control: .next)
+        await settle { sender.requests.count == 1 }
+        coalescer.press(.seek(micros: 1_000_000), for: F.chrome, control: nil)
+        coalescer.press(.command(.previousTrack), for: F.chrome, control: .previous)
+        coalescer.press(.seek(micros: 2_000_000), for: F.chrome, control: nil)
+        coalescer.press(.command(.togglePlayPause), for: F.chrome, control: .playPause)
+        await drain()
+        #expect(sender.requests.count == 1)                   // still one in flight
+        #expect(coalescer.queue.count == 2)                   // one press, one seek
+        sender.release()
+        await settle { sender.requests.count == 2 }
+        sender.release()
+        await settle { sender.requests.count == 3 }
+        sender.release()
+        await drain()
+        #expect(sender.requests == [.command(.nextTrack), .seek(micros: 2_000_000), .command(.togglePlayPause)])
     }
 
     @Test func playPauseFlipsAtOnceAndTheStreamConfirmsIt() async throws {
@@ -614,7 +645,7 @@ final class FakeCommandSender: IslandMediaCommandSending {
         await settle { details.systemArt?.key != first.key }
         let second = try #require(details.systemArt)
         #expect(IslandCoverSwap.crossFades(from: first, to: second))   // one cross-fade
-        #expect(second.tint.b > first.tint.b)                    // the bars take the new color
+        #expect(try #require(second.tint).b > #require(first.tint).b)                   // the bars take the new color
     }
 
     @Test func theCardTitleIsTheTrackAndScrollsOnlyWhenTruncated() {
@@ -788,7 +819,7 @@ final class FakeCommandSender: IslandMediaCommandSending {
         let stream = try await working(F.full(F.chrome, title: titles[0]))
         for title in titles {
             stream.emitLine(F.full(F.chrome, title: title, artist: title))
-            await settle { details.system?.title == title }
+            await settle { details.system?.title == title && details.system?.artist == title }
             #expect(details.detail(for: F.chrome)?.title == title && details.detail(for: F.chrome)?.artist == title)
         }
         // Capped by characters, never mid-character.
