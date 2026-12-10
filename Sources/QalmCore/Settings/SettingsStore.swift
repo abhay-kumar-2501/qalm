@@ -26,10 +26,23 @@ import Foundation
     private(set) var unexpectedTypeLogCount = 0
     private let clock: () -> Date
     private let moveFile: (URL, URL) throws -> Void
-    /// `settings.json` was there when this store opened (damaged or not).
+    private let readFile: (URL) throws -> Data
+    /// `settings.json` was there when this store opened (damaged, unreadable or not). The
+    /// launch-time answer to "is this an existing install?": a damaged file is moved aside while
+    /// the store opens, so checking the disk afterwards would wrongly say "new".
     public let fileExistedAtLaunch: Bool
-    /// The damaged file could not be moved aside, so nothing is written over it.
-    private var writesBlocked = false
+    /// `settings.json` could not be kept safe (it can't be read, or it is damaged and could not be
+    /// moved aside), so nothing is written over it this launch. Changes stay in memory only.
+    public private(set) var writesBlocked = false
+    /// `settings.json` is there but could not be read at all (permissions, a disk error).
+    public private(set) var isUnreadable = false
+    /// Called once, the first time writing `settings.json` fails this launch (the shell shows a
+    /// notice). Set after a failure, it is called at once.
+    public var onSaveFailure: (@MainActor () -> Void)? {
+        didSet { reportSaveFailureIfNeeded() }
+    }
+    private var saveFailed = false
+    private var saveFailureReported = false
     /// The most damaged-settings backups kept next to `settings.json`.
     public static let maxBackups = 3
     /// Set when this launch found `settings.json` damaged: the backup it was moved to.
@@ -44,9 +57,11 @@ import Foundation
 
     public init(fileURL: URL, log: Log = Log(), debounce: Duration = .milliseconds(500),
                 clock: @escaping () -> Date = Date.init,
-                moveFile: @escaping (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) }) {
+                moveFile: @escaping (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) },
+                readFile: @escaping (URL) throws -> Data = { try Data(contentsOf: $0) }) {
         RealDirectoryTrap.trapIfTestTouchesRealDirectory(fileURL.deletingLastPathComponent())
         self.moveFile = moveFile
+        self.readFile = readFile
         self.fileExistedAtLaunch = FileManager.default.fileExists(atPath: fileURL.path)
         self.fileURL = fileURL
         self.log = log
@@ -80,7 +95,9 @@ import Foundation
     }
 
     public func set<V>(_ key: SettingKey<V>, _ value: V) {
-        if get(key) == value { return }   // unchanged (including "default, never set")
+        // Unchanged (including "default, never set"). A stored value that can't be read is never
+        // "unchanged", so setting the default replaces it.
+        if storedValue(key) == value { return }
         do {
             values[key.name] = try JSONValue.from(value)
         } catch {
@@ -91,6 +108,14 @@ import Foundation
         reportedBadKeys.remove(key.name)
         scheduleSave()
         observers[key.name]?.all.forEach { $0() }
+    }
+
+    /// What is stored under `key`: its default when nothing is, nil when the stored value can't
+    /// be read as `V`.
+    private func storedValue<V>(_ key: SettingKey<V>) -> V? {
+        guard let raw = values[key.name] else { return key.defaultValue }
+        if let entry = cache[key.name], let cached = entry as? V { return cached }
+        do { return try raw.decode(as: V.self) } catch { return nil }
     }
 
     public func observe<V>(_ key: SettingKey<V>, _ onChange: @escaping @MainActor (V) -> Void) -> ObservationToken {
@@ -173,7 +198,18 @@ import Foundation
     // MARK: Persistence
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL) else { return }
+        let data: Data
+        do {
+            data = try readFile(fileURL)
+        } catch {
+            guard !Self.isMissingFile(error) else { return }   // first launch: nothing to keep
+            // The file is there but can't be read. Treating it as "no file" would let the first
+            // change write defaults over every real setting, so it is left alone this launch.
+            log.error("settings.json exists but can't be read; using defaults and not writing it: \(error.localizedDescription)", category: "settings")
+            isUnreadable = true
+            writesBlocked = true
+            return
+        }
         do {
             values = try JSONDecoder().decode([String: JSONValue].self, from: data)
         } catch {
@@ -188,6 +224,16 @@ import Foundation
             recoveredKeyCount = values.count
             if !values.isEmpty && !writesBlocked { scheduleSave() }
         }
+    }
+
+    /// True for "there is no such file", the only read error that means a first launch. Any other
+    /// (no permission, a disk error) means a file may be there that must not be written over.
+    static func isMissingFile(_ error: any Error) -> Bool {
+        let ns = error as NSError
+        if ns.domain == NSCocoaErrorDomain, ns.code == NSFileReadNoSuchFileError || ns.code == NSFileNoSuchFileError { return true }
+        if ns.domain == NSPOSIXErrorDomain, ns.code == Int(ENOENT) || ns.code == Int(ENOTDIR) { return true }
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError { return isMissingFile(underlying) }
+        return false
     }
 
     // MARK: Damaged file
@@ -349,6 +395,34 @@ import Foundation
             try data.write(to: fileURL, options: .atomic)
         } catch {
             log.error("Could not write settings.json: \(error.localizedDescription)", category: "settings")
+            saveFailed = true
+            reportSaveFailureIfNeeded()
         }
+    }
+
+    private func reportSaveFailureIfNeeded() {
+        guard saveFailed, !saveFailureReported, let onSaveFailure else { return }
+        saveFailureReported = true
+        onSaveFailure()
+    }
+}
+
+/// The notices for a settings file qalm can't read or save, so changes never vanish silently.
+public enum SettingsFileNotice {
+    public static let blockedID = "settings.notSaved"
+    public static let saveFailedID = "settings.saveFailed"
+    public static let blockedMessage = "qalm couldn't read its settings file, so it's using defaults for now. The file is left as it is, and changes you make won't be saved."
+    public static let saveFailedMessage = "qalm couldn't save your settings, so recent changes may be lost when it quits. Check that your Mac has free disk space."
+
+    /// The file is there but qalm won't write it this launch (`SettingsStore.writesBlocked`).
+    /// `reveal` shows the file in Finder.
+    @MainActor public static func blocked(file: URL, reveal: @escaping @MainActor @Sendable (URL) -> Void) -> Notice {
+        Notice(id: blockedID, title: "Settings not loaded", message: blockedMessage, symbol: "exclamationmark.triangle",
+               actions: [Notice.Action(id: "settings.revealFile", title: "Show File", role: .primary) { reveal(file) }])
+    }
+
+    /// Writing `settings.json` failed (`SettingsStore.onSaveFailure`).
+    @MainActor public static func saveFailed() -> Notice {
+        Notice(id: saveFailedID, title: "Settings not saved", message: saveFailedMessage, symbol: "exclamationmark.triangle")
     }
 }

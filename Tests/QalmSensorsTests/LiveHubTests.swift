@@ -5,7 +5,7 @@ import Testing
 
 /// The real hub on this Mac: every real probe, the real serial queue and dispatch timers, the
 /// quarantine in a temp directory (never the app's folder). Skipped on CI.
-@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["CI"] == nil))
+@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["CI"] == nil, "runs every real probe on this Mac, outside CI"))
 struct LiveHubTests {
     func makeHub(_ settings: MemorySettings, _ directory: URL) -> LiveSensorHub {
         let queue = DispatchQueue(label: "dev.qalm.sensors.test")

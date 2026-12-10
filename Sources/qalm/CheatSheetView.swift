@@ -175,7 +175,7 @@ struct CheatSheetRowView: View {
     static func note(for status: CheatSheet.Row.Status) -> (text: String, caution: Bool)? {
         switch status {
         case .active: nil
-        case .suspended: ("paused while an excluded app is in front", false)
+        case .suspended: ("paused while another app is in front", false)
         case .featureOff: ("feature is off", false)
         case .conflict(let reason): ("▲ " + reason, true)
         }
@@ -218,21 +218,31 @@ private struct CheatSheetUnboundList: View {
     }
 }
 
-/// The cheat sheet panel's content: the sheet, and a status line.
+/// The cheat sheet panel's content: the sheet, "Edit in Settings", and a status line.
 struct CheatSheetPanelView: View {
     let model: CheatSheetModel
     let close: () -> Void
+    /// Opens Settings › Shortcuts, where the keys are changed.
+    let editInSettings: () -> Void
 
     var body: some View {
         let sheet = model.sheet
-        NativePanel(title: "Shortcuts",
+        NativePanel(title: CheatSheetController.title,
                     footer: PanelFooter(context: "\(sheet.bound.count) keys · \(sheet.unbound.count) in the command bar"
                                             + (sheet.conflictCount > 0 ? " · \(sheet.conflictCount) in conflict" : ""),
                                         keyHints: [KeyHint(keys: ["⎋"], action: "Close")]),
                     onClose: close) {
-            ScrollView {
-                CheatSheetView(model: model)
-                    .padding(16)
+            VStack(spacing: 0) {
+                ScrollView {
+                    CheatSheetView(model: model)
+                        .padding(16)
+                }
+                HStack {
+                    Spacer()
+                    Button("Edit in Settings…", action: editInSettings)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
             }
         }
     }
@@ -242,6 +252,9 @@ struct CheatSheetPanelView: View {
 /// SwiftUI tree and its registry observer are released when it closes.
 @MainActor final class CheatSheetController {
     static let size = NSSize(width: 520, height: 420)
+    /// The panel and its menu bar item. "Keyboard Shortcuts", so it is never mixed up with the
+    /// Shortcuts pane in Settings, where the keys are changed.
+    static let title = "Keyboard Shortcuts"
 
     private let context: AppContext
     private var panel: FloatingPanel?
@@ -252,8 +265,10 @@ struct CheatSheetPanelView: View {
 
     var isVisible: Bool { panel?.isVisible ?? false }
 
+    /// The hotkey: closes the way a user does (fade, focus back to their app) when they are looking
+    /// at it, and brings it forward when it is behind something.
     func toggle() {
-        if isVisible { close() } else { show() }
+        if let panel, panel.isVisible { panel.toggle() } else { show() }
     }
 
     func show() {
@@ -261,10 +276,17 @@ struct CheatSheetPanelView: View {
             panel.makeKeyAndOrderFront(nil)
             return
         }
-        let panel = self.panel ?? FloatingPanel(size: Self.size, title: "Shortcuts")
+        let panel = self.panel ?? FloatingPanel(size: Self.size, title: Self.title)
         panel.onClose = { [weak panel] in panel?.setContent(nil as EmptyView?) }
         let model = CheatSheetModel(hotkeys: context.hotkeys)
-        panel.setContent(CheatSheetPanelView(model: model, close: { [weak panel] in panel?.dismiss() }))
+        let context = self.context
+        panel.setContent(CheatSheetPanelView(
+            model: model,
+            close: { [weak panel] in panel?.dismiss() },
+            editInSettings: { [weak panel] in
+                panel?.dismiss()
+                context.navigator.openSettings(.shortcuts)
+            }))
         self.panel = panel
         panel.show(.centeredOnMouseScreen)
     }

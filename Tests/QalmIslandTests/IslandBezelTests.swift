@@ -344,6 +344,20 @@ import Testing
         controller.stop()
     }
 
+    /// An item that appeared with no event just before the click must not turn the click that
+    /// ends the event's bar into one that opens the card.
+    @Test func aClickOnTheAutoBarStillEndsItWhenAnItemAppearedJustBefore() throws {
+        let controller = started()
+        h.activities.post(plug)
+        #expect(bezel && controller.isAutoBezelActive)
+        let notch = try #require(surface.display.geometry.notch)
+        h.system.addStatusItem(x: notch.maxX + 30)       // no event: only the click's read would see it
+        surface.events.clicked()
+        #expect(!bezel && !controller.isAutoBezelActive)
+        #expect(mode?.isExpanded != true)
+        controller.stop()
+    }
+
     @Test func aCrowdedMenuBarKeepsTheWingsForEventsButAClickShowsTheBar() {
         h.system.menuEdge = IslandMenuTitles(maxX: 560, cgY: 0)   // menus end 86 pt before the notch: side 74
         let controller = started()

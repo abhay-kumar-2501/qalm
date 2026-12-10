@@ -71,7 +71,9 @@ struct IslandShape: Shape {
         let bottom = max(0, min(bottomRadius, h - top, (w - topLeft - topRight) / 2))
         // How far the neck stands in from each side (0: no neck on that side).
         let insetLeft = min(max(neckMinX, 0), w / 2)
-        let insetRight = min(max(w - neckMinX - min(neckWidth, w), 0), w / 2)
+        // Both from the unclamped neck, so a neck that overshoots (a spring past its end) is cut
+        // by the same amount on each side: mirrored whatever the neck's extent.
+        let insetRight = min(max(w - neckMinX - neckWidth, 0), w / 2)
         // Where the neck ends, kept inside the shape so the body below it is never negative.
         let neckBottom = min(max(neckHeight, top), h - bottom)
 

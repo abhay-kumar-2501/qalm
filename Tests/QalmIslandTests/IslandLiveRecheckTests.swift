@@ -141,6 +141,55 @@ import Testing
         controller.stop()
     }
 
+    /// A click plans on a fresh read: an item that came without an event, right beside the notch,
+    /// leaves the bar no room, so the click opens the card (on the stale read it would pick the bar).
+    @Test func aClickPlansOnAFreshRead() throws {
+        let h = IslandHarness()
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.keepAwake)
+        let surface = h.surfaces.live[0]
+        let notch = try #require(surface.display.geometry.notch)
+        h.system.addStatusItem(x: notch.maxX + 30)
+        let reads = h.system.windowReads
+        surface.events.clicked()
+        #expect(h.system.windowReads > reads)                        // read before the click was planned
+        #expect(surface.display.mode.isExpanded, "got \(surface.display.mode)")
+        controller.stop()
+    }
+
+    /// The re-check ends with the last notched display: nothing is read after it goes away.
+    @Test func theRecheckStopsWhenTheOnlyNotchedDisplayGoesAway() {
+        let h = IslandHarness()
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.keepAwake)
+        #expect(!h.surfaces.live[0].display.mode.isClosed)
+        let before = h.system.windowReads
+        h.scheduler.advance(by: interval)
+        #expect(h.system.windowReads == before + 1)                   // the re-check is running
+        h.system.screens = [plainScreen(CGRect(x: 0, y: 0, width: 1920, height: 1080), id: 7, isMain: true)]
+        h.system.primaryScreenHeight = 1080
+        h.system.send(.screensChanged)
+        h.scheduler.advance(by: 1)                                    // the display change's own settling reads
+        let reads = h.system.windowReads
+        h.scheduler.advance(by: interval * 10)
+        #expect(h.system.windowReads == reads, "the re-check kept reading")
+        controller.stop()
+    }
+
+    @Test func theRecheckStaysOffWithAnAutoHiddenMenuBar() {
+        let h = IslandHarness()
+        h.system.menuBarAutoHides = true
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.keepAwake)
+        let reads = h.system.windowReads
+        h.scheduler.advance(by: interval * 10)
+        #expect(h.system.windowReads == reads)
+        controller.stop()
+    }
+
     @Test func nothingIsReadOnThePillOrInFullScreen() {
         // A display without a notch: the pill has no spans.
         do {

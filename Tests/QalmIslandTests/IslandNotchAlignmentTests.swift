@@ -81,7 +81,7 @@ let morphScreens: [IslandScreen] = hugScreens + [
         #expect(abs(metrics.centerX - screen.frame.midX) > 10)
         #expect(Self.onGrid(metrics.bottomRadius, scale))
         let geometry = IslandGeometry(screen: screen)
-        #expect(geometry.notch == metrics.rect && geometry.centerX == metrics.centerX && geometry.scale == scale)
+        #expect(geometry.notch == metrics.rect && geometry.scale == scale)
     }
 
     @Test func theRadiusFollowsTheCutoutsHeightInEveryScaledMode() {
@@ -100,9 +100,9 @@ let morphScreens: [IslandScreen] = hugScreens + [
         #expect(metrics.isVirtual && metrics.rect.width == 0 && metrics.centerX == screen.frame.midX)
         #expect(metrics.rect.height == 25 && metrics.rect.maxY == screen.frame.maxY)    // menu-bar tall
         let geometry = IslandGeometry(screen: screen)
-        #expect(geometry.notch == nil && geometry.usesPill && geometry.centerX == screen.frame.midX)
+        #expect(geometry.notch == nil && geometry.usesPill)
         // The pill keeps its place under the bar, centered.
-        #expect(abs((geometry.pill?.midX ?? 0) - geometry.centerX) < 1e-6)
+        #expect(abs((geometry.pill?.midX ?? 0) - screen.frame.midX) < 1e-6)
     }
 
     /// Two displays, two scales, two notch positions: each Island follows its own cutout.
@@ -122,7 +122,8 @@ let morphScreens: [IslandScreen] = hugScreens + [
             let geometry = surface.display.geometry
             #expect(geometry.notch == screen.metrics.rect && geometry.scale == screen.scale)
             let rect = geometry.rect(for: surface.display.mode)
-            #expect(abs((geometry.centerX - rect.minX) - (rect.maxX - geometry.centerX)) < 1e-6, "\(screen.id)")
+            let center = screen.metrics.centerX
+            #expect(abs((center - rect.minX) - (rect.maxX - center)) < 1e-6, "\(screen.id)")
             #expect(NotchMetricsTests.onGrid(rect.minX, screen.scale) && NotchMetricsTests.onGrid(rect.maxX, screen.scale))
         }
         controller.stop()
@@ -176,6 +177,14 @@ let morphScreens: [IslandScreen] = hugScreens + [
 
     static func mix(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat { a + (b - a) * t }
 
+    /// The neck mid-morph, as `IslandShape` animates it (minX, width and height are each mixed; a
+    /// form without a neck is one as wide and tall as itself). Nil when neither form has one.
+    static func mixNeck(_ a: IslandShapeSpec, _ b: IslandShapeSpec, _ t: CGFloat) -> CGRect? {
+        guard a.neck != nil || b.neck != nil else { return nil }
+        let na = a.neck ?? CGRect(origin: .zero, size: a.size), nb = b.neck ?? CGRect(origin: .zero, size: b.size)
+        return CGRect(x: mix(na.minX, nb.minX, t), y: 0, width: mix(na.width, nb.width, t), height: mix(na.height, nb.height, t))
+    }
+
     /// The frame at progress `t` of a morph from `a` to `b`: the shape's spec and its global rect.
     static func frame(_ geometry: IslandGeometry, from a: IslandMode, to b: IslandMode,
                       at t: CGFloat) -> (spec: IslandShapeSpec, rect: CGRect) {
@@ -185,6 +194,7 @@ let morphScreens: [IslandScreen] = hugScreens + [
         spec.size = CGSize(width: mix(sa.size.width, sb.size.width, t), height: mix(sa.size.height, sb.size.height, t))
         spec.topRadius = mix(sa.topRadius, sb.topRadius, t)
         spec.bottomRadius = mix(sa.bottomRadius, sb.bottomRadius, t)
+        spec.neck = mixNeck(sa, sb, t)
         let rect = CGRect(x: mix(ra.minX, rb.minX, t), y: mix(ra.minY, rb.minY, t),
                           width: mix(ra.width, rb.width, t), height: mix(ra.height, rb.height, t))
         return (spec, rect)
@@ -195,15 +205,16 @@ let morphScreens: [IslandScreen] = hugScreens + [
         let face = IslandWingContent(left: 18, right: 40, compactRight: 30, bar: false)
         return [
             .closed,
-            IslandPlanner.liveWings(face, leftSpan: nil, rightSpan: nil),                         // compact wings
-            IslandPlanner.liveWings(face, leftSpan: 70, rightSpan: nil),                          // shrunk by the menus
+            IslandPlanner.liveWings(face, menuSpan: nil),                                 // compact wings
+            IslandPlanner.liveWings(face, menuSpan: 60),                                  // shrunk by the menus
             .wings(IslandWings(left: IslandPlanner.liveWingMinimum, right: IslandPlanner.liveWingMinimum, strip: 0)),
             .wings(wing: 60, strip: IslandConstants.barStrip),                            // live levels
             .below(ear: IslandConstants.peekTopRadius),
-            .bezel(IslandPlanner.bezel(notch: notch, frame: geometry.frame, leftSpan: nil, rightSpan: nil)),   // event bar
-            .bezel(IslandPlanner.bezel(notch: notch, frame: geometry.frame, leftSpan: 400, rightSpan: 90)),    // hover bar
-            .expanded(height: 160, side: 180),                                           // the card
+            .bezel(IslandPlanner.bezel(notch: notch, frame: geometry.frame, menuSpan: nil, statusSpan: nil)),   // event bar
+            .bezel(IslandPlanner.bezel(notch: notch, frame: geometry.frame, menuSpan: 400, statusSpan: 90)),    // hover bar
+            .expanded(height: 160, side: IslandConstants.bezelDefaultSide),               // the card
             .expanded(height: IslandConstants.expandedMaxHeight),
+            .expanded(height: 160, side: 120, neck: 40),                                  // the card shrunk around an indicator
         ]
     }
 
@@ -219,7 +230,7 @@ let morphScreens: [IslandScreen] = hugScreens + [
                     let (spec, rect) = Self.frame(geometry, from: a, to: b, at: t)
                     let label = "\(a) → \(b) at \(t)"
                     // The frame: centered on the cutout's center, top on the top of the screen.
-                    #expect(abs((geometry.centerX - rect.minX) - (rect.maxX - geometry.centerX)) < 1e-6, "\(label)")
+                    #expect(abs((notch.midX - rect.minX) - (rect.maxX - notch.midX)) < 1e-6, "\(label)")
                     #expect(abs(rect.maxY - screen.frame.maxY) < 1e-6, "\(label)")
                     // The outline: each row's extent is mirrored about the center.
                     let path = flattened(IslandShape(spec: spec).path(in: CGRect(origin: .zero, size: spec.size)))
@@ -360,6 +371,51 @@ let morphScreens: [IslandScreen] = hugScreens + [
         }
         #expect(lit.isEmpty, "content under the cutout at \(lit.prefix(5))")
         if progress == 1 { #expect(litOutside > 20, "the wings drew nothing (vacuous)") }
+    }
+
+    /// The mask is what keeps the cutout clear, not the layout: a bar whose side pieces are wider
+    /// than their (tiny) side, so they spill into the cutout, renders nothing there through the
+    /// real `IslandView`. The same content without the mask is checked to light the cutout, so the
+    /// test cannot pass vacuously (deleting `.islandNotchClip` from `IslandView` fails it).
+    @Test(arguments: [4, 12] as [CGFloat])
+    func contentThatSpillsIntoTheCutoutIsMaskedByTheView(side: CGFloat) throws {
+        let screen = defaultBuiltIn
+        let content = IslandContentModel()
+        var arbiter = IslandArbiter()
+        arbiter.post(Activity(id: "privacy.call", kind: .privacy, lifetime: .ongoing, glyph: ActivityGlyph(symbol: "video.fill"),
+                              readout: .text("12:34:56"), title: "FaceTime"), now: t0)
+        content.presentation = arbiter.presentation()
+        let display = IslandDisplayModel(content: content, screen: screen)
+        let geometry = display.geometry
+        let notch = try #require(geometry.notch)
+        let bezel = IslandBezel(side: side, height: notch.height)
+        let mode = IslandMode.bezel(bezel)
+        display.mode = mode
+        let spec = geometry.shape(for: mode)
+        let size = CGSize(width: spec.size.width.rounded(.up), height: spec.size.height.rounded(.up))
+        let hole = IslandNotchCutout.hole(in: spec.size, notch: notch.size).insetBy(dx: 1, dy: 1)
+
+        func lit(_ pixel: (Int, Int) -> RGBA) -> Int {
+            var count = 0
+            for y in 0..<Int(size.height) {
+                for x in 0..<Int(size.width)
+                where hole.contains(CGPoint(x: CGFloat(x) + 0.5, y: CGFloat(y) + 0.5)) && max(pixel(x, y).r, pixel(x, y).g, pixel(x, y).b) > 24 {
+                    count += 1
+                }
+            }
+            return count
+        }
+        // The bar's content alone, as laid out: its pieces reach into the cutout.
+        let bare = IslandBezelContent(face: content.bezelFace, line: content.bezelLine, bezel: bezel, notchWidth: notch.width,
+                                      action: nil, meter: nil, glyphs: nil, onOpenDetails: nil)
+            .frame(width: spec.size.width, height: spec.size.height, alignment: .top)
+        let bareLit = lit(try Self.render(bare, size: size))
+        #expect(bareLit > 0, "the content does not reach the cutout (vacuous)")
+        // The real view: the same content, masked.
+        let stage = IslandStage(mode: mode, shape: spec, shown: true)
+        let view = IslandView(display: display, stage: stage).frame(width: size.width, height: size.height, alignment: .top)
+        let maskedLit = lit(try Self.render(view, size: size))
+        #expect(maskedLit == 0, "content drawn under the cutout (\(maskedLit) lit; unmasked \(bareLit))")
     }
 
     struct RGBA { var r: UInt8, g: UInt8, b: UInt8, a: UInt8 }

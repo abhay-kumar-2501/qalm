@@ -19,7 +19,7 @@ public enum APIKeyCheckResult: Sendable, Equatable {
         case .badFormat: "That doesn't look like an Anthropic key. Keys start with sk-ant-."
         case .works: "Key works"
         case .rejected: "Anthropic rejected this key"
-        case .busy: "Anthropic is busy, try again later"
+        case .busy: "Anthropic is busy. Try again later."
         case .unreachable: "Couldn't reach Anthropic — check your connection"
         }
     }

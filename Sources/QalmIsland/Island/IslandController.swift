@@ -613,13 +613,26 @@ public struct IslandDiagnostics: Sendable, Equatable {
         guard let entry = displays[id] else { return }
         // Unpinned: the event's bar, or one the hover dwell opened while it showed. Closing it
         // with the pointer still inside keeps hover from reopening it until the pointer leaves.
+        // Decided before the window list is read: a click on the bar always ends it, whatever
+        // that read finds.
         if isAutoBezelActive, entry.model.mode.isBezel, !entry.pointer.isPinned {
             endAutoBezel()
             entry.pointer.escape()
             render()
             return
         }
-        entry.pointer.clicked()
+        refreshBeforeOpening(id)
+        displays[id]?.pointer.clicked()
+    }
+
+    /// Hover and a click may open the bar or the card: the window list is read first, so it opens
+    /// at a width that leaves clear an item or indicator that came without any event (C1), and
+    /// the hover and click rules (`hoverMayOpen`, `clickOpensCard`) are planned on that read.
+    private func refreshBeforeOpening(_ id: UInt32) {
+        guard isRunning, !isSuspended, displays[id]?.pointer.isOpen == false else { return }
+        let before = spans
+        refreshSpans()
+        if spans != before { render() }
     }
 
     /// Hover and a click may open the bar or the card: the window list is read first, so it opens

@@ -29,6 +29,13 @@ public enum SettingsPane: String, Sendable, CaseIterable {
 public enum OnboardingStep: Int, Sendable, CaseIterable {
     case welcome, accessibility, screenRecording, apiKey, shortcuts, hud, launchAtLogin   // `hud` ("Your cockpit") is new
 
+    /// "Step number of total" for the footer, counting only the steps the user is shown: the
+    /// Accessibility step is left out when it is granted, unless this is that step. Pure.
+    public func position(accessibilityGranted: Bool) -> (number: Int, total: Int) {
+        let shown = Self.allCases.filter { $0 != .accessibility || !accessibilityGranted || $0 == self }
+        return ((shown.firstIndex(of: self) ?? 0) + 1, shown.count)
+    }
+
     /// The step `offset` steps from `self`, clamped, passing over the Accessibility step when it
     /// is already granted (nothing to do there). Pure.
     public func moved(by offset: Int, accessibilityGranted: Bool) -> OnboardingStep {
