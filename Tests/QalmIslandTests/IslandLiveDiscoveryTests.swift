@@ -17,7 +17,7 @@ import Testing
     /// Room on both sides of the notch for wings.
     func makeRoom() {
         h.system.addStatusItem(x: 1001)
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)
     }
 
     /// Discovery lands: the catalogue appears and the probes' first values are delivered.
@@ -269,7 +269,7 @@ import Testing
 
     @Test func theReadoutStaysInTheWingsWhileTheNoticeIsOnlyABadge() throws {
         h.system.addStatusItem(x: 1001)
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)
         let controller = h.makeController()
         controller.fallbackText = "41°"
         controller.start()

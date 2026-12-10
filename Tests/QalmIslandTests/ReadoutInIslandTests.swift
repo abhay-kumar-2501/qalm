@@ -188,7 +188,7 @@ import Testing
     let h = IslandHarness()
 
     @Test func spansAreMeasuredAgainAfterTheReadoutHides() {
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)
         h.system.addStatusItem(x: 825 + 8, width: 179)       // the readout, crowding the right of the notch
         let controller = h.makeController()
         controller.start()
@@ -213,7 +213,7 @@ import Testing
 
     @Test func withTheReadoutInTheIslandLiveActivitiesGetEqualWings() {
         h.system.accessibilityTrusted = true
-        h.system.menuEdge = IslandMenuEdge(maxX: 450, cgY: 0)          // Finder or Safari menus
+        h.system.menuEdge = IslandMenuTitles(maxX: 450, cgY: 0)          // Finder or Safari menus
         h.system.addStatusItem(x: 825 + 120, width: 60)                // first status item, readout not among them
         let controller = h.makeController()
         controller.start()

@@ -205,14 +205,14 @@ let morphScreens: [IslandScreen] = hugScreens + [
         let face = IslandWingContent(left: 18, right: 40, compactRight: 30, bar: false)
         return [
             .closed,
-            IslandPlanner.liveWings(face, menuSpan: nil),                                 // compact wings
-            IslandPlanner.liveWings(face, menuSpan: 60),                                  // shrunk by the menus
+            IslandPlanner.liveWings(face, leftSpan: nil, rightSpan: nil),                                 // compact wings
+            IslandPlanner.liveWings(face, leftSpan: 70, rightSpan: nil),                                  // shrunk by the menus
             .wings(IslandWings(left: IslandPlanner.liveWingMinimum, right: IslandPlanner.liveWingMinimum, strip: 0)),
             .wings(wing: 60, strip: IslandConstants.barStrip),                            // live levels
             .below(ear: IslandConstants.peekTopRadius),
-            .bezel(IslandPlanner.bezel(notch: notch, frame: geometry.frame, menuSpan: nil, statusSpan: nil)),   // event bar
-            .bezel(IslandPlanner.bezel(notch: notch, frame: geometry.frame, menuSpan: 400, statusSpan: 90)),    // hover bar
-            .expanded(height: 160, side: IslandConstants.bezelDefaultSide),               // the card
+            .bezel(IslandPlanner.bezel(notch: notch, frame: geometry.frame, leftSpan: nil, rightSpan: nil)),   // event bar
+            .bezel(IslandPlanner.bezel(notch: notch, frame: geometry.frame, leftSpan: 400, rightSpan: 90)),    // hover bar
+            .expanded(height: 160, side: 180),               // the card
             .expanded(height: IslandConstants.expandedMaxHeight),
             .expanded(height: 160, side: 120, neck: 40),                                  // the card shrunk around an indicator
         ]

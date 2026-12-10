@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import QalmCore
@@ -191,11 +192,17 @@ enum MenuBarOccupancy {
         return max(0, leftmost - notch.maxX)
     }
 
-    /// Left free span: the notch's left edge minus the right edge of the frontmost app's last menu
-    /// title (AppKit x). Nil (unknown) when the title could not be read.
-    static func leftSpan(notch: CGRect, lastMenuTitleMaxX: CGFloat?) -> CGFloat? {
-        guard let maxX = lastMenuTitleMaxX else { return nil }
-        return max(0, notch.minX - maxX)
+    /// The free spans the frontmost app's menu titles leave beside the notch (x only, any
+    /// coordinates the notch shares). A title is on the side of the notch's centerline its middle
+    /// is on: `left` runs from the last title left of the notch to the notch, `right` from the
+    /// notch to the first title macOS moved past it (nil: no title there). Titles not read
+    /// (`titles` nil: no Accessibility, a failed read) count as reaching the notch: left 0, so
+    /// with the one width rule nothing beside the notch can cover a menu it could not see.
+    static func menuSpans(notch: CGRect, titles: [CGRect]?) -> (left: CGFloat, right: CGFloat?) {
+        guard let titles else { return (0, nil) }
+        let left = titles.filter { $0.midX < notch.midX }.map(\.maxX).max()
+        let right = titles.filter { $0.midX >= notch.midX }.map(\.minX).min()
+        return (left.map { max(0, notch.minX - $0) } ?? notch.minX, right.map { max(0, $0 - notch.maxX) })
     }
 
     // MARK: Full screen (6.3)
@@ -303,31 +310,40 @@ enum MenuBarPresence {
     }
 
     /// "Automatically hide and show the menu bar: Always" (the global `_HIHideMenuBar` default),
-    /// read only.
-    static func userAutoHidesMenuBar() -> Bool {
-        UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)?["_HIHideMenuBar"] as? Bool ?? false
+    /// read only and only this key (never a copy of the whole global domain). Called off the main
+    /// thread by `IslandWindowListReader`, which caches it until it may have changed.
+    nonisolated static func userAutoHidesMenuBar() -> Bool {
+        (CFPreferencesCopyAppValue("_HIHideMenuBar" as CFString, kCFPreferencesAnyApplication) as? Bool) ?? false
     }
 }
 
-/// Reads the shared signal live (`CGWindowListCopyWindowInfo`, one read per call). Called only
+/// Reads the shared signal from the shared window list (`IslandWindowListReader`). Called only
 /// on events (a visibility check, a Space change); nothing polls.
 @MainActor protocol MenuBarPresenceReading: AnyObject {
+    /// Reads the window list off the main thread, then calls `ready` on main; the answers below
+    /// come from that read.
+    func refresh(_ ready: @escaping @MainActor @Sendable () -> Void)
     /// Whether the menu bar is hidden (for any reason) on the display whose AppKit frame is `displayFrame`.
     func isMenuBarHidden(displayFrame: CGRect) -> Bool
 }
 
 @MainActor final class LiveMenuBarPresence: MenuBarPresenceReading {
-    private let system = LiveIslandSystem()
+    private let reader = IslandWindowListReader.shared
     /// How many live presence readers this process has made; the test harness asserts it never moves.
     private(set) static var created = 0
 
     init() { Self.created += 1 }
 
-    /// Whether the bar is off screen right now: the readout asks about its own item, so an
-    /// auto-hidden bar that is showing counts as shown (the item can be crowded then).
+    func refresh(_ ready: @escaping @MainActor @Sendable () -> Void) {
+        reader.refresh { _ in ready() }
+    }
+
+    /// Whether the bar is off screen as of the last read: the readout asks about its own item, so
+    /// an auto-hidden bar that is showing counts as shown (the item can be crowded then).
     func isMenuBarHidden(displayFrame: CGRect) -> Bool {
-        let displayCG = MenuBarOccupancy.cgRect(fromAppKit: displayFrame, primaryHeight: system.primaryScreenHeight)
-        return MenuBarPresence.state(windows: system.windowList(), displayCG: displayCG, frontmostPID: system.frontmostPID,
+        let displayCG = MenuBarOccupancy.cgRect(fromAppKit: displayFrame, primaryHeight: LiveIslandSystem.primaryScreenHeight())
+        return MenuBarPresence.state(windows: reader.windows, displayCG: displayCG,
+                                     frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
                                      autoHides: false).isHidden
     }
 }
@@ -473,29 +489,23 @@ enum IslandPlanner {
     /// The narrowest a live activity's wing gets when the menus reach toward the notch: the icon alone.
     static let liveWingMinimum: CGFloat = 36
 
-    /// A live activity on a shown menu bar (round 4, the user's correction): always two equal wings
-    /// along the bezel, merged with the notch, never closed or under it. `menuSpan` (nil without
-    /// Accessibility: the default width) is the free span left of the notch up to the frontmost
-    /// app's last menu title (0 when the menus run past the notch); it only shrinks both wings
-    /// equally, down to `liveWingMinimum`. Status items and privacy indicators are never covered
-    /// (design spec 6): `statusLeft` and `statusRight` (the never-cover spans, nil: nothing to keep
-    /// clear) cap both wings, and with under `liveWingMinimum` left the Island stays the notch,
-    /// its content on click. Full screen, an auto-hidden bar, urgent notices and idle faces keep
-    /// `collapsedMode`.
-    static func liveWings(_ content: IslandWingContent, menuSpan: CGFloat?, statusLeft: CGFloat? = nil,
-                          statusRight: CGFloat? = nil) -> IslandMode {
+    /// A live activity on a shown menu bar (round 4): two equal wings along the bezel, merged with
+    /// the notch, never under it. Nothing beside the notch is ever covered: not a menu title of
+    /// the frontmost app, a status item or a privacy indicator. `leftSpan` and `rightSpan` are
+    /// the free spans to the nearest of those on each side (nil: nothing to keep clear there);
+    /// both cap ONE width used for both wings (the one width rule), and with under
+    /// `liveWingMinimum` left the Island stays the notch, its content on click. Full screen, an
+    /// auto-hidden bar, urgent notices and idle faces keep `collapsedMode`.
+    static func liveWings(_ content: IslandWingContent, leftSpan: CGFloat?, rightSpan: CGFloat?) -> IslandMode {
         let ear = IslandConstants.peekTopRadius
         let strip = content.bar ? IslandConstants.barStrip : 0
         let full = wing(max(content.left, content.trailingWidth(compact: false)))
         let compact = wing(max(content.left, content.trailingWidth(compact: true)))
         let needed = full <= liveWingRange.upperBound ? full : compact
         let wanted = min(max(needed, liveWingRange.lowerBound), liveWingRange.upperBound)
-        // The hard cap: what must never be covered, less the ear, the same on both sides.
-        let hard = [room(statusLeft), room(statusRight)].compactMap { $0 }.min().map { ($0 - ear).rounded(.down) }
-        if let hard, hard < liveWingMinimum { return .closed }
-        var width = symmetricSide(desired: wanted, leftLimit: room(menuSpan).map { $0 - ear }, rightLimit: nil,
-                                  floor: liveWingMinimum)
-        if let hard { width = min(width, hard) }
+        let width = symmetricSide(desired: wanted, leftLimit: room(leftSpan).map { $0 - ear },
+                                  rightLimit: room(rightSpan).map { $0 - ear })
+        if width < liveWingMinimum { return .closed }
         if content.right > 0, full <= width {
             return .wings(IslandWings(left: width, right: width, strip: strip, layout: .split))
         }
@@ -512,18 +522,14 @@ enum IslandPlanner {
                                   padding: padding))
     }
 
-    /// The bezel-expanded bar (the details along the bezel): both sides equal, as far as the
-    /// default reach (`bezelDefaultSide`; up to `bezelMaximumSide` once the menus are measured),
-    /// clamped by the free span left of the notch up to the frontmost app's last menu title
-    /// (`menuSpan`, Accessibility; nil: not known) and by the free span right of it up to the first
-    /// status item (`statusSpan`; nil: not known), never under `liveWingMinimum`, and never past
+    /// The bezel-expanded bar (the details along the bezel): both sides equal, as far as
+    /// `bezelMaximumSide`, clamped by the free spans to the nearest menu title, status item or
+    /// indicator on each side (`leftSpan`, `rightSpan`; nil: nothing to keep clear), never under
+    /// `liveWingMinimum` (the controller shows the bar only where that much is free), and never past
     /// either edge of the display. Height: the notch's plus `bezelExtraHeight`.
-    static func bezel(notch: CGRect, frame: CGRect, menuSpan: CGFloat?, statusSpan: CGFloat?,
-                      statusLeft: CGFloat? = nil) -> IslandBezel {
-        let desired = menuSpan == nil ? IslandConstants.bezelDefaultSide : IslandConstants.bezelMaximumSide
-        let left = [room(menuSpan), room(statusLeft)].compactMap { $0 }.min()
-        var side = symmetricSide(desired: desired, leftLimit: left, rightLimit: room(statusSpan),
-                                 floor: liveWingMinimum)
+    static func bezel(notch: CGRect, frame: CGRect, leftSpan: CGFloat?, rightSpan: CGFloat?) -> IslandBezel {
+        var side = symmetricSide(desired: IslandConstants.bezelMaximumSide, leftLimit: room(leftSpan),
+                                 rightLimit: room(rightSpan), floor: liveWingMinimum)
         side = max(0, min(side, notch.minX - frame.minX, frame.maxX - notch.maxX).rounded(.down))
         return IslandBezel(side: side, height: notch.height + IslandConstants.bezelExtraHeight)
     }
