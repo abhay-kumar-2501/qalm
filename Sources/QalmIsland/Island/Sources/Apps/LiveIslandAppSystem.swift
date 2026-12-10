@@ -1,20 +1,43 @@
 import AppKit
 import CoreAudio
 import Darwin
+import Synchronization
 import UniformTypeIdentifiers
 import QalmCore
 
 /// `IslandAppSystem` over public system calls: Core Audio process objects, NSRunningApplication, `proc_pidpath`, `sysctl`
 /// (KERN_PROC_PID for the parent PID), LaunchServices via NSWorkspace, and Info.plist reads.
-/// Called only when an audio process is first seen (results are cached by `IslandAppDirectory`).
-@MainActor final class LiveIslandAppSystem: IslandAppSystem {
+/// Called off the main thread by `IslandAppDirectory` (on its background queue), only when an
+/// audio process is first seen or `audio.clients` changes (results are cached there).
+final class LiveIslandAppSystem: IslandAppSystem {
     /// Apps that open http and https and view HTML (real browsers, not link pickers), refreshed
     /// at most hourly.
-    private var browsers: (paths: Set<String>, at: Date)?
+    private let browsers = Mutex<(paths: Set<String>, at: Date)?>(nil)
     /// How many live systems this process has made; the test harness asserts it never moves.
-    private(set) static var created = 0
+    @MainActor private(set) static var created = 0
+    /// The bundle ID of each Core Audio process object, keyed by object and the PID it had when
+    /// read (the PID is read every time: a recycled object ID with another PID is read afresh).
+    /// Dropped with the object, on a failed list read, and when coreaudiod restarts.
+    private let audioBundles = Mutex<[AudioObjectID: (pid: pid_t, bundleID: String?)]>([:])
+    nonisolated(unsafe) private var restartListener: AudioObjectPropertyListenerBlock?   // set once in init
 
-    init() { Self.created += 1 }
+    @MainActor init() {
+        Self.created += 1
+        // coreaudiod restarted: every object ID may mean something else now.
+        var address = CoreAudioProperty.address(kAudioHardwarePropertyServiceRestarted)
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.audioBundles.withLock { $0.removeAll() }
+        }
+        restartListener = listener
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.global(qos: .utility), listener)
+    }
+
+    deinit {
+        guard let restartListener else { return }
+        var address = CoreAudioProperty.address(kAudioHardwarePropertyServiceRestarted)
+        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address,
+                                               DispatchQueue.global(qos: .utility), restartListener)
+    }
 
     func process(pid: Int32) -> IslandRunningProcess? {
         if let app = NSRunningApplication(processIdentifier: pid) {
@@ -68,13 +91,15 @@ import QalmCore
     }
 
     func isBrowser(appPath: String) -> Bool {
-        if let browsers, Date().timeIntervalSince(browsers.at) < 3600 { return browsers.paths.contains(appPath) }
+        if let known = browsers.withLock({ $0 }), Date().timeIntervalSince(known.at) < 3600 {
+            return known.paths.contains(appPath)
+        }
         let workspace = NSWorkspace.shared
         func paths(_ urls: [URL]) -> Set<String> { Set(urls.map(\.path)) }
         var found = paths(workspace.urlsForApplications(toOpen: URL(string: "https://example.com")!))
         found.formIntersection(paths(workspace.urlsForApplications(toOpen: URL(string: "http://example.com")!)))
         found.formIntersection(paths(workspace.urlsForApplications(toOpen: UTType.html)))
-        browsers = (found, Date())
+        browsers.withLock { $0 = (found, Date()) }
         return found.contains(appPath)
     }
 
@@ -83,21 +108,35 @@ import QalmCore
         let system = AudioObjectID(kAudioObjectSystemObject)
         var address = CoreAudioProperty.address(kAudioHardwarePropertyProcessObjectList)
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return nil }
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else {
+            audioBundles.withLock { $0.removeAll() }
+            return nil
+        }
         let all = CoreAudioProperty.objects(system, kAudioHardwarePropertyProcessObjectList)
-        if size > 0, all.isEmpty { return nil }
+        if size > 0, all.isEmpty {
+            audioBundles.withLock { $0.removeAll() }
+            return nil
+        }
+        let listed = Set(all)
+        audioBundles.withLock { cache in cache = cache.filter { listed.contains($0.key) } }
         return all.compactMap { process in
             let input = (CoreAudioProperty.value(process, kAudioProcessPropertyIsRunningInput, UInt32(0)) ?? 0) != 0
             let output = (CoreAudioProperty.value(process, kAudioProcessPropertyIsRunningOutput, UInt32(0)) ?? 0) != 0
             guard input || output else { return nil }
             let pid = CoreAudioProperty.value(process, kAudioProcessPropertyPID, pid_t(0)) ?? 0
-            let bundleID = CoreAudioProperty.string(process, kAudioProcessPropertyBundleID).flatMap { $0.isEmpty ? nil : $0 }
+            let bundleID: String?
+            if let known = audioBundles.withLock({ $0[process] }), known.pid == pid {
+                bundleID = known.bundleID
+            } else {
+                bundleID = CoreAudioProperty.string(process, kAudioProcessPropertyBundleID).flatMap { $0.isEmpty ? nil : $0 }
+                audioBundles.withLock { $0[process] = (pid, bundleID) }
+            }
             guard pid > 0 || bundleID != nil else { return nil }
             return IslandAudioProcess(pid: pid > 0 ? pid : nil, bundleID: bundleID, input: input, output: output)
         }
     }
 
-    func observeTermination(_ handler: @escaping @MainActor (Int32) -> Void) -> ObservationToken? {
+    @MainActor func observeTermination(_ handler: @escaping @MainActor (Int32) -> Void) -> ObservationToken? {
         let center = NSWorkspace.shared.notificationCenter
         let token = center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil,
                                        queue: .main) { note in

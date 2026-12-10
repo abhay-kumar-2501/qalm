@@ -116,9 +116,10 @@ import Testing
         controller.stop()
     }
 
-    /// The hover dwell opens the bar: the window list is read first, so the bar opens at a width
-    /// that leaves an item that came without an event clear.
-    @Test func theBarOpensAtAFreshWidthOnHover() throws {
+    /// A click or the hover dwell opens the bar: the window list is read first, so the bar opens
+    /// at a width that leaves an item that came without an event clear.
+    @Test(arguments: [false, true])
+    func theBarOpensAtAFreshWidth(hover: Bool) throws {
         let h = IslandHarness()
         let controller = h.makeController()
         controller.start()
@@ -126,8 +127,12 @@ import Testing
         let surface = h.surfaces.live[0]
         let notch = try #require(surface.display.geometry.notch)
         h.system.addStatusItem(x: notch.maxX + 90)
-        surface.events.entered()
-        h.scheduler.advance(by: IslandConstants.hoverDwell)
+        if hover {
+            surface.events.entered()
+            h.scheduler.advance(by: IslandConstants.hoverDwell)
+        } else {
+            surface.events.clicked()
+        }
         guard case .bezel(let bar) = surface.display.mode else {
             Issue.record("expected the bar, got \(surface.display.mode)")
             return

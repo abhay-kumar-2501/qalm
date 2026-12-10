@@ -732,7 +732,7 @@ final class FakeArtworkFetcher: IslandArtworkFetching {
         #expect(content.left == 22)
         #expect(content.smallLeft == IslandSymbolView.side(IslandConstants.tightGlyphSize))   // the tight wing is unchanged
         // The planned wings come from the face alone: the cover arriving or going changes nothing.
-        guard case .wings(let wings) = IslandPlanner.liveWings(content, menuSpan: nil) else {
+        guard case .wings(let wings) = IslandPlanner.liveWings(content, leftSpan: nil, rightSpan: nil) else {
             Issue.record("expected wings")
             return
         }

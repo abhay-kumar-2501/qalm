@@ -320,7 +320,7 @@ import Testing
         let h = IslandHarness()
         h.settings.set(.levelsPlacement, .nextToHUD)
         h.system.addStatusItem(x: 1001)
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)
         let presenter = LevelsPillSpy()
         let feature = IslandFeature(context: h.context, dependencies: .init(
             island: h.islandDependencies, makeReadout: { _ in nil },
@@ -342,7 +342,7 @@ import Testing
         h.settings.set(.levelsPlacement, .nextToHUD)
         h.settings.set(.levelsPlacementMigrated, true)                     // chosen after the migration
         h.system.addStatusItem(x: 1001)
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)
         let controller = h.makeController()
         controller.start()
         h.hub.publish("audio.output.volume", .number(40))

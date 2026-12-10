@@ -234,7 +234,7 @@ import Testing
     /// re-presented and the face keeps its id), the value and level move.
     @Test func rapidLevelRepeatsUpdateInPlace() throws {
         let h = IslandHarness()
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)      // room measured on both sides
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)      // room measured on both sides
         h.system.addStatusItem(x: 1001)
         let controller = h.makeController()
         controller.start()

@@ -52,6 +52,8 @@ enum IslandConstants {
     static let indicatorSettleReads: [Double] = [0.25, 0.75]
     /// A shape change within this long of the last window-list read uses that read.
     static let spansReadInterval: Double = 0.1
+    /// The pointer entering the Island re-reads the window list at most this often (hover).
+    static let openReadInterval: Double = 0.5
     /// Gap between the symbol and the value when both share one wing.
     static let symbolGap: CGFloat = 5
     /// Longest text a wing shows (round 2 E#9): longer values are cut at the source, a multi-field
@@ -90,9 +92,7 @@ enum IslandConstants {
 
     // MARK: Bezel-expanded (the details along the top edge)
 
-    /// Each side's reach past the notch when nothing measured limits it (no Accessibility read of
-    /// the menus); with a measured menu span it may reach `bezelMaximumSide`.
-    static let bezelDefaultSide: CGFloat = 180
+    /// Each side's reach past the notch when nothing beside it limits it.
     static let bezelMaximumSide: CGFloat = 200
     /// How much taller than the notch the bar is (at most 8 pt, so it stays a bezel, not a card).
     static let bezelExtraHeight: CGFloat = 6
@@ -141,9 +141,10 @@ enum IslandConstants {
     /// this long after the last one: a trailing one-shot, cancelled on suspend and stop.
     static let statusItemsSettle: Double = 0.15
     /// While the Island shows a shape the menu bar's spans size (wings, the bar, the card), the
-    /// window list is read again this often, so an indicator or status item that
-    /// came without any event qalm sees is given way to (C1). Never while the Island is closed, on
-    /// the strip or the pill, in full screen, with an auto-hidden menu bar, or while suspended.
+    /// window list is read again (off the main thread) when no read has happened for this long, so
+    /// an indicator that comes without any event qalm sees (screen recording, location) is given
+    /// way to (C1). Everything with an event (an app, a Space, a mic or camera, a status item
+    /// moving) is read on that event. Never while closed.
     static let liveRecheckInterval: Double = 2
 
     // MARK: Motion

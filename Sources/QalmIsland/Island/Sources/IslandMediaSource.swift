@@ -78,6 +78,7 @@ import QalmCore
     /// Players playing since the pending debounce was armed (each must still play when it fires).
     private var pendingSet: Set<String> = []
     private var pendingToken: ObservationToken?
+    private var changesToken: ObservationToken?
     /// While the shown player is silent: marks it paused, then ends it when the grace runs out.
     private var graceToken: ObservationToken?
     /// The shown player was re-posted as paused.
@@ -150,6 +151,8 @@ import QalmCore
     }
 
     override func start() {
+        // An off-main audio or app read landed: who plays may be known now.
+        changesToken = apps.observeChanges { [weak self] in self?.evaluate() }
         // The system's Now Playing runs while this source is installed; web audio takes its details
         // only from a browser (this directory's role, from LaunchServices).
         if let nowPlaying = env.nowPlaying {
@@ -167,6 +170,7 @@ import QalmCore
 
     override func willUninstall() {
         env.nowPlaying?.follow(nil)
+        changesToken = nil
         env.nowPlaying?.setActive(false)
         pendingToken = nil
         graceToken = nil
