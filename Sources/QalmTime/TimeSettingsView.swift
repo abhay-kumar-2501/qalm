@@ -31,9 +31,6 @@ struct TimeSettingsView: View {
     @State private var shortBreak: Int
     @State private var longBreak: Int
     @State private var longBreakEvery: Int
-    @State private var calendarOn: Bool
-    @State private var status: PermissionStatus
-    @State private var statusToken: ObservationToken?
 
     init(settings: any SettingsStoring, permissions: any PermissionChecking, sound: any SoundPlaying) {
         self.settings = settings
@@ -44,8 +41,6 @@ struct TimeSettingsView: View {
         _shortBreak = State(initialValue: settings.get(.pomodoroShortBreakMinutes))
         _longBreak = State(initialValue: settings.get(.pomodoroLongBreakMinutes))
         _longBreakEvery = State(initialValue: settings.get(.pomodoroLongBreakEvery))
-        _calendarOn = State(initialValue: settings.get(.timeCalendarActivity))
-        _status = State(initialValue: permissions.status(.calendar))
     }
 
     var body: some View {
@@ -67,33 +62,9 @@ struct TimeSettingsView: View {
             } footer: {
                 Text("Type pomodoro in the command bar to start. The Island shows focus or break with a countdown.")
             }
-            Section {
-                Toggle("Show the next meeting on the Island", isOn: $calendarOn)
-                    .onChange(of: calendarOn) { _, new in
-                        settings.set(.timeCalendarActivity, new)
-                        status = permissions.status(.calendar)
-                    }
-                if CalendarSettingsCopy.showsSettingsButton(status: status) {
-                    Button("Open System Settings") { permissions.openSystemSettings(for: .calendar) }
-                }
-            } header: {
-                Text("Calendar")
-            } footer: {
-                Text(CalendarSettingsCopy.explanation(status: status, enabled: calendarOn))
-            }
+            CalendarActivitySection(settings: settings, permissions: permissions)
         }
         .formStyle(.grouped)
-        .onAppear {
-            status = permissions.status(.calendar)
-            // Watch the permission only while this pane is on screen.
-            statusToken = permissions.observe { permission, new in
-                if permission == .calendar { status = new }
-            }
-        }
-        .onDisappear {
-            statusToken?.cancel()
-            statusToken = nil
-        }
     }
 
     private var soundRow: some View {
@@ -120,5 +91,51 @@ struct TimeSettingsView: View {
             }
         }
         .onChange(of: value.wrappedValue) { _, new in write(new) }
+    }
+}
+
+/// The calendar switch and its permission state. A `Section`, so it sits in any grouped `Form`: the
+/// Time pane, and the Island-only app's Settings (`TimeFeature.calendarSettingsSection`).
+struct CalendarActivitySection: View {
+    let settings: any SettingsStoring
+    let permissions: any PermissionChecking
+    @State private var calendarOn: Bool
+    @State private var status: PermissionStatus
+    @State private var statusToken: ObservationToken?
+
+    init(settings: any SettingsStoring, permissions: any PermissionChecking) {
+        self.settings = settings
+        self.permissions = permissions
+        _calendarOn = State(initialValue: settings.get(.timeCalendarActivity))
+        _status = State(initialValue: permissions.status(.calendar))
+    }
+
+    var body: some View {
+        Section {
+            Toggle("Show the next meeting on the Island", isOn: $calendarOn)
+                .onChange(of: calendarOn) { _, new in
+                    settings.set(.timeCalendarActivity, new)
+                    status = permissions.status(.calendar)
+                }
+                .onAppear {
+                    status = permissions.status(.calendar)
+                    // Watch the permission only while this section is on screen.
+                    statusToken?.cancel()
+                    statusToken = permissions.observe { permission, new in
+                        if permission == .calendar { status = new }
+                    }
+                }
+                .onDisappear {
+                    statusToken?.cancel()
+                    statusToken = nil
+                }
+            if CalendarSettingsCopy.showsSettingsButton(status: status) {
+                Button("Open System Settings") { permissions.openSystemSettings(for: .calendar) }
+            }
+        } header: {
+            Text("Calendar")
+        } footer: {
+            Text(CalendarSettingsCopy.explanation(status: status, enabled: calendarOn))
+        }
     }
 }

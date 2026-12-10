@@ -123,6 +123,36 @@ enum IslandKinds {
         }
     }
 
+    /// Who serves a kind of activity. The one place that says it: the switch is exhaustive (no
+    /// `default`), so a new `ActivityKind` does not compile until someone decides, and a test checks
+    /// every `.sensorSource` kind's metrics against `IslandSensorNeeds` (the Island-only sensor profile).
+    enum Provider: Equatable {
+        /// One of the Island's own sources (`IslandSystemSources`), reading hub metrics.
+        case sensorSource
+        /// Posted by QalmTime (timers, calendar); no sensors.
+        case qalmTime
+        /// Posted by qalm's core (`Notices`); no sensors.
+        case core
+        /// Posted by another feature module (not in the Island-only app); no sensors of the Island's.
+        case otherFeature(String)
+    }
+
+    static func provider(_ kind: ActivityKind) -> Provider {
+        switch kind {
+        case .power, .audio, .brightness, .privacy, .nowPlaying, .bluetooth, .focus: .sensorSource
+        case .timer, .calendar: .qalmTime
+        case .notice: .core
+        case .claude: .otherFeature("QalmClaude")
+        case .autopilot: .otherFeature("QalmAutopilot")
+        case .automation: .otherFeature("QalmAutomations")
+        case .clipboard: .otherFeature("QalmClipboard")
+        case .windowSnap: .otherFeature("QalmWindows")
+        case .capture: .otherFeature("QalmCapture")
+        case .keepAwake: .otherFeature("QalmControl")
+        case .network: .otherFeature("QalmTelemetry")
+        }
+    }
+
     /// Kinds that can never be switched off.
     static func isAlwaysOn(_ kind: ActivityKind) -> Bool { kind == .notice }
 }

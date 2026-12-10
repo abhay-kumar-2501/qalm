@@ -805,27 +805,113 @@ private func mirrored(_ path: CGPath, rule: CGPathFillRule = .winding, _ rng: in
         #expect((again.fromValue as? Float) == 1)
     }
 
-    /// Reduce Motion interrupted: the new dissolve starts from what is on screen (the model takes
-    /// the presented shape and opacity first), at 120 Hz, with no pop back to the old end state.
-    @Test func anInterruptedDissolveStartsFromThePresentedState() throws {
+    /// Reduce Motion: a dissolve is never interrupted. Targets arriving during it keep only the latest,
+    /// which dissolves in when the first settles: one follow-up, then nothing pends.
+    @Test func aRunningDissolveIsNeverInterruptedAndTheLatestTargetFollows() throws {
         let geometry = pill
-        let driver = driver(geometry, at: geometry.morphState(for: .below(ear: 0)))
+        let open = geometry.morphState(for: .below(ear: 0))
+        let driver = driver(geometry, at: open)
         driver.morph(to: .pillSeed, reduceMotion: true, opacity: 0)
-        for layer in [driver.layers.fill, driver.layers.mask] {
-            let fade = try #require(layer.animation(forKey: IslandMorphLayers.transitionKey) as? CATransition)
-            #expect(isFull(fade.preferredFrameRateRange))
-        }
-        scheduler.advance(by: 0.1)
+        let first = try #require(driver.layers.fill.animation(forKey: IslandMorphLayers.transitionKey) as? CATransition)
+        scheduler.advance(by: 0.05)
+        let mid = geometry.morphState(for: .below(ear: 10))
+        driver.morph(to: mid, reduceMotion: true, opacity: 1)
+        driver.morph(to: open, reduceMotion: true, opacity: 1)
+        // Untouched: same transition, same end shape, one timer.
+        #expect(driver.layers.fill.animation(forKey: IslandMorphLayers.transitionKey) === first)
+        #expect(driver.layers.fill.path == IslandOutline.path(.pillSeed, concave: false))
+        #expect(scheduler.pending == 1)
+        scheduler.advance(by: IslandMotion.crossFade - 0.05)    // the first settles; the follow-up starts
+        let second = try #require(driver.layers.fill.animation(forKey: IslandMorphLayers.transitionKey) as? CATransition)
+        #expect(second !== first && second.beginTime > first.beginTime && isFull(second.preferredFrameRateRange))
+        #expect(driver.layers.fill.path == IslandOutline.path(open, concave: false))
+        #expect(driver.layers.fill.opacity == 1 && scheduler.pending == 1)
+        scheduler.advance(by: IslandMotion.crossFade)
+        #expect(!driver.isAnimating && scheduler.pending == 0 && driver.layers.fill.animationKeys() == nil)
+    }
+
+    /// A spring morph arriving during a dissolve replaces it and the waiting target: the queued shape
+    /// never runs, and nothing else follows.
+    @Test func aSpringMorphDuringADissolveDropsTheWaitingTarget() {
+        let geometry = pill
+        let open = geometry.morphState(for: .below(ear: 0))
+        let mid = geometry.morphState(for: .below(ear: 10))
+        let driver = driver(geometry, at: open)
+        driver.morph(to: .pillSeed, reduceMotion: true, opacity: 0)
+        var started: [String] = []
+        driver.morph(to: mid, reduceMotion: true, opacity: 1, onStart: { started.append("mid") })
+        #expect(started.isEmpty)
+        driver.morph(to: open, reduceMotion: false, opacity: 1, onStart: { started.append("open") })
+        #expect(started == ["open"])
+        scheduler.advance(by: 2)
+        #expect(started == ["open"])                               // the waiting mid never ran
+        #expect(driver.timeline.target == open && driver.layers.fill.path == IslandOutline.path(open, concave: false))
+        #expect(!driver.isAnimating && scheduler.pending == 0)
+    }
+
+    /// While a target waits behind a dissolve, what is shown with the shape (the content and the hover
+    /// area) is held; it follows together with the dissolve that starts, and only the latest runs.
+    @Test func contentAndHoverWaitForTheQueuedDissolve() {
+        let geometry = pill
+        let open = geometry.morphState(for: .below(ear: 0))
+        let mid = geometry.morphState(for: .below(ear: 10))
+        let driver = driver(geometry, at: open)
+        var started: [String] = []
+        driver.morph(to: .pillSeed, reduceMotion: true, opacity: 0, onStart: { started.append("seed") })
+        #expect(started == ["seed"])                               // nothing waits: it starts at once
+        scheduler.advance(by: 0.05)
+        driver.morph(to: mid, reduceMotion: true, opacity: 1, onStart: { started.append("mid") })
+        driver.morph(to: open, reduceMotion: true, opacity: 1, onStart: { started.append("open") })
+        #expect(started == ["seed"])                               // content still matches the current shape
+        #expect(driver.layers.fill.path == IslandOutline.path(.pillSeed, concave: false))
+        scheduler.advance(by: IslandMotion.crossFade - 0.05)       // the first settles; the latest starts
+        #expect(started == ["seed", "open"])
+        #expect(driver.layers.fill.path == IslandOutline.path(open, concave: false))
+        scheduler.advance(by: IslandMotion.crossFade)
+        #expect(started == ["seed", "open"] && scheduler.pending == 0)
+    }
+
+    /// A dissolve that interrupts a spring morph starts from the shape on screen (the model takes the
+    /// presented shape first), fill and mask both.
+    @Test func aDissolveInterruptingAMorphStartsFromThePresentedShape() throws {
+        let geometry = pill
+        let open = geometry.morphState(for: .below(ear: 0))
+        let driver = driver(geometry, at: open)
+        driver.morph(to: .pillSeed, reduceMotion: false)
+        scheduler.advance(by: 0.05)
         let midway = IslandOutline.path(IslandMorphState(halfWidth: 60, height: 28, ear: 0, bottomRadius: 14, neckInset: 0,
                                                          neckHeight: 0), concave: false)
-        var frozen: [CGPath?] = []
-        driver.layers.presentedPath = { layer in frozen.append(layer.path); return midway }
-        driver.layers.presentedOpacity = { _ in 0.6 }
-        driver.morph(to: geometry.morphState(for: .below(ear: 0)), reduceMotion: true, opacity: 1)
-        #expect(frozen.count == 2)                                 // fill and mask, read before replacing
-        let back = try #require(driver.layers.fill.animation(forKey: IslandMorphLayers.fadeKey) as? CABasicAnimation)
-        #expect((back.fromValue as? Float) == 0.6)
-        #expect(driver.layers.fill.path == IslandOutline.path(geometry.morphState(for: .below(ear: 0)), concave: false))
+        var read = 0
+        driver.layers.presentedPath = { _ in read += 1; return midway }
+        driver.morph(to: open, reduceMotion: true)
+        #expect(read == 2)                                         // fill and mask, read before replacing
+        #expect(driver.layers.fill.animation(forKey: IslandMorphLayers.morphKey) == nil)
+    }
+
+    /// Reduce Motion: the grown panel is on whole pixels and centered on the anchor, like the
+    /// spring path's, at every display scale.
+    @Test(arguments: [1, 2, 3] as [CGFloat])
+    func theReduceMotionPanelIsOnWholePixelsAndCentered(scale: CGFloat) {
+        var screen = notchedScreen(width: 1512, height: 982, notchMinX: 663, notchWidth: 185, safeTop: 32, band: 33)
+        screen.scale = scale
+        let geometry = IslandGeometry(screen: screen)
+        let anchor = geometry.morphAnchor
+        let driver = driver(geometry, at: geometry.morphState(for: .closed))
+        let forms = IslandMorphFrameTests.forms(geometry)
+        var rng = SeededGenerator(seed: 0xD15 &+ UInt64(scale))
+        for _ in 0..<40 {
+            let target = geometry.morphState(for: forms.randomElement(using: &rng)!)
+            driver.jump(to: geometry.morphState(for: .closed), geometry: geometry)
+            let before = driver.panelFrame
+            driver.morph(to: target, reduceMotion: true)
+            let frame = driver.panelFrame
+            guard frame != before else { continue }                 // it already held the target
+            for edge in [frame.minX, frame.maxX, frame.minY, frame.maxY] {
+                #expect(abs(edge * scale - (edge * scale).rounded()) < 1e-6, "\(edge) at \(scale)x")
+            }
+            #expect(abs(frame.midX - anchor.x) < 1e-9 && frame.maxY == anchor.y)
+            #expect(frame.contains(target.rect(anchor: anchor)))
+        }
     }
 
     /// The panel's frame and the layers it draws change in one commit, the frame first, so the

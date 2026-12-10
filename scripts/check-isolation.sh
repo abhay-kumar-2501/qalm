@@ -130,9 +130,9 @@ run_checks() {
     "I6 Process( in an Autopilot target outside the enumerated runner files" \
     '(^|[^A-Za-z0-9_])Process\(' \
     inside Sources/QalmAutopilot Sources/QalmAutopilotTools Sources/QalmAutopilotUI
-  # I7: no new login or launch items. Login item lives in Sources/qalm/Models.swift
-  # (SMAppService.mainApp); Components.swift only opens the Login Items settings pane.
-  EXCL="Sources/qalm/Models.swift Sources/qalm/Components.swift"; EXRE=""
+  # I7: no new login or launch items. The login item (SMAppService.mainApp) and its toggle, which
+  # opens the Login Items settings pane, live in Sources/QalmCore/UI/LoginItem.swift.
+  EXCL="Sources/QalmCore/UI/LoginItem.swift"; EXRE=""
   check "I7 login or launch item outside the existing login-item code" \
     'SMAppService|LaunchAgents|LaunchDaemons|launchctl' anywhere
   EXCL=""; EXRE=""
@@ -295,8 +295,9 @@ expect_pass "I6 Process( allowed outside Autopilot" Sources/QalmCore/Planted.swi
 for tok in 'SMAppService.mainApp.register()' 'let d = "~/Library/LaunchAgents"' 'let d = "/Library/LaunchDaemons"' 'run("launchctl", "load")'; do
   expect_fail "I7:$tok" Sources/QalmCore/Planted.swift "$tok"
 done
-expect_pass "I7 allowed in Models.swift" Sources/qalm/Models.swift 'SMAppService.mainApp.register()'
-expect_pass "I7 allowed in Components.swift" Sources/qalm/Components.swift 'SMAppService.openSystemSettingsLoginItems()'
+expect_pass "I7 allowed in LoginItem.swift" Sources/QalmCore/UI/LoginItem.swift 'SMAppService.mainApp.register()'
+expect_pass "I7 settings pane allowed in LoginItem.swift" Sources/QalmCore/UI/LoginItem.swift 'SMAppService.openSystemSettingsLoginItems()'
+expect_fail "I7 not allowed in the old Models.swift" Sources/qalm/Models.swift 'SMAppService.mainApp.register()'
 for tok in 'try await Task.sleep(for: d)' 'Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in }' \
            'DispatchQueue.main.asyncAfter(deadline: t) {}' 'let t: DispatchSourceTimer = s'; do
   expect_fail "I9b:$tok" Sources/QalmAutopilot/Orchestrator/Planted.swift "$tok"
