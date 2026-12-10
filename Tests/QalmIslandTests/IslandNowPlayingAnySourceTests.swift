@@ -302,7 +302,7 @@ final class FakeCommandSender: IslandMediaCommandSending {
         typealias S = IslandSystemNowPlaying
         #expect(S.command(for: .playPause, commands: [0, 1], playing: true) == .pause)
         #expect(S.command(for: .playPause, commands: [0, 1], playing: false) == .play)
-        #expect(S.command(for: .playPause, commands: [2], playing: true) == .togglePlayPause)
+        #expect(S.command(for: .playPause, commands: [2], playing: true) == .pause)      // never the toggle
         #expect(S.command(for: .playPause, commands: [4, 5], playing: true) == nil)
         #expect(S.command(for: .next, commands: [4], playing: true) == .nextTrack)
         #expect(S.command(for: .previous, commands: [4], playing: true) == nil)
@@ -412,6 +412,61 @@ final class FakeCommandSender: IslandMediaCommandSending {
         await press(.next, count: 6)
         #expect(details.sendFailed)                                // the third in a row
         #expect(details.controls(for: F.chrome).isEmpty)
+    }
+
+    @Test func playPauseIsNeverAToggleSoALateCompletionAndTheRetryLandOnTheIntendedState() async throws {
+        runner.result = IslandMusicArtTests.spotifyFields()
+        _ = try await working(F.full(F.spotify, commands: [2, 4, 5]))     // only the toggle is listed
+        details.follow(F.spotify)
+        sender.unusable = true                                           // the adapter's send fails (it may still complete late)
+        details.perform(.playPause, for: F.spotify)                       // playing: the press asks for pause
+        await settle { runner.calls.contains { $0.script.contains("to pause") } }
+        await drain()
+        // The player, which applies explicit commands idempotently: the adapter completes late, then the retry.
+        var playing = true
+        for request in sender.requests {
+            if case .command(.pause) = request { playing = false } else if case .command(.play) = request { playing = true }
+            if case .command(.togglePlayPause) = request { Issue.record("a toggle was sent") }
+        }
+        for call in runner.calls where call.script.contains("to pause") || call.script.contains("to play") {
+            playing = call.script.contains("to play")
+        }
+        #expect(sender.requests == [.command(.pause)])
+        #expect(runner.calls.allSatisfy { !$0.script.contains("playpause") })
+        #expect(playing == false)                                         // the intended state
+    }
+
+    /// Latched while the AppleScript route has no details yet: the press waits for them.
+    func latchedWithoutScriptDetails() async throws {
+        runner.outcome = .failed                                          // nothing readable yet
+        _ = try await working(F.full(F.spotify))
+        details.follow(F.spotify)
+        sender.unusable = true
+        details.perform(.next, for: F.spotify)
+        await settle { details.sendFailed && details.followed == F.spotify }
+        await drain()
+        #expect(!runner.calls.contains { $0.script.contains("next track") })
+    }
+
+    @Test func aDeferredRetryRunsOnceWhenTheDetailsArriveInTime() async throws {
+        try await latchedWithoutScriptDetails()
+        scheduler.advance(by: IslandNowPlayingDetails.optimisticSeconds - 1)
+        runner.result = IslandMusicArtTests.spotifyFields()
+        details.playerChanged(reportedState: nil)
+        await settle { runner.calls.contains { $0.script.contains("next track") } }
+        details.playerChanged(reportedState: nil)                         // another read: no second send
+        await drain()
+        #expect(runner.calls.filter { $0.script.contains("next track") }.count == 1)
+    }
+
+    @Test func aDeferredRetryIsDroppedOnceItsTimeIsUp() async throws {
+        try await latchedWithoutScriptDetails()
+        scheduler.advance(by: IslandNowPlayingDetails.optimisticSeconds)
+        runner.result = IslandMusicArtTests.spotifyFields()
+        details.playerChanged(reportedState: nil)
+        await settle { details.detail(for: F.spotify) != nil }
+        await drain()
+        #expect(!runner.calls.contains { $0.script.contains("next track") })
     }
 
     @Test func anUnusableHelperFallsBackAtOnce() async throws {
@@ -583,6 +638,7 @@ final class FakeCommandSender: IslandMediaCommandSending {
         #expect(IslandNowPlayingParser.text(persian) == persian)
         #expect(IslandNowPlayingParser.text("a\u{202E}b\u{2066}c\u{2069}d") == "a b c d")
         #expect(IslandNowPlayingParser.text("x\u{0007}y") == "x y")
+        #expect(IslandNowPlayingParser.text("a\u{200E}b\u{200F}c\u{061C}d") == "a b c d")
     }
 
     @Test func crashesRestartWithBoundedBackoffThenGiveUp() async throws {
@@ -669,8 +725,8 @@ final class FakeCommandSender: IslandMediaCommandSending {
         let process = paths.process(IslandAdapterPaths.sendArguments(.play))
         #expect(process.environment == IslandAdapterPaths.environment)
         #expect(process.executableURL?.path == "/usr/bin/perl" && process.currentDirectoryURL?.path == "/")
-        #expect(process.standardInput as? FileHandle === FileHandle.nullDevice)
-        #expect(process.standardError as? FileHandle === FileHandle.nullDevice)
+        #expect((process.standardInput as? FileHandle)?.fileDescriptor == FileHandle.nullDevice.fileDescriptor)
+        #expect((process.standardError as? FileHandle)?.fileDescriptor == FileHandle.nullDevice.fileDescriptor)
         #expect(!process.isRunning)
     }
 
@@ -869,7 +925,7 @@ final class FakeCommandSender: IslandMediaCommandSending {
         #expect(details.detail(for: F.spotify) == nil)
         #expect(details.controls(for: "com.apple.Music") == IslandMediaControl.ordered)
         details.perform(.playPause, for: "com.apple.Music")
-        await settle { sender.sent == [.togglePlayPause] }      // only toggle listed: toggle is sent
+        await settle { sender.sent == [.pause] }                // only toggle listed: still the explicit pause
         #expect(runner.calls.isEmpty)
     }
 

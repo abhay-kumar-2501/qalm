@@ -96,14 +96,13 @@ struct IslandSystemNowPlaying: Sendable, Equatable {
         return max(0, value)
     }
 
-    /// The command a play/pause press sends: the explicit one for the intent (so the latest of a
-    /// burst of presses wins), else the toggle; nil when the player offers neither.
+    /// The command a play/pause press sends: always the explicit `play` or `pause` for the state
+    /// the press asks for, never the toggle (a send that timed out but completed late, then
+    /// retried, cannot flip the player twice). nil when the player offers none of the three.
     static func playPauseCommand(commands: Set<Int>?, playing: Bool) -> IslandMediaCommand? {
-        guard let commands else { return nil }
-        let explicit: IslandMediaCommand = playing ? .pause : .play
-        if commands.contains(explicit.rawValue) { return explicit }
-        if commands.contains(IslandMediaCommand.togglePlayPause.rawValue) { return .togglePlayPause }
-        return nil
+        guard let commands, !commands.isDisjoint(with: [IslandMediaCommand.play.rawValue, IslandMediaCommand.pause.rawValue,
+                                                        IslandMediaCommand.togglePlayPause.rawValue]) else { return nil }
+        return playing ? .pause : .play
     }
 
     /// The command behind a button, given what the player has enabled; nil: not offered. Pure.
@@ -248,11 +247,12 @@ struct IslandNowPlayingParser: Sendable {
         return double
     }
 
-    /// Control characters (Cc), line breaks and the bidi controls (U+202A to 202E, U+2066 to 2069)
+    /// Control characters (Cc), line breaks and the bidi controls (U+202A to 202E, U+2066 to 2069, U+200E, U+200F, U+061C)
     /// are replaced; joiners (ZWJ, ZWNJ) stay, emoji sequences and Persian words need them.
     static func isStripped(_ scalar: Unicode.Scalar) -> Bool {
         scalar.properties.generalCategory == .control || CharacterSet.newlines.contains(scalar)
             || (0x202A...0x202E).contains(scalar.value) || (0x2066...0x2069).contains(scalar.value)
+            || scalar.value == 0x200E || scalar.value == 0x200F || scalar.value == 0x061C
     }
 
     /// Display text: trimmed, control characters as spaces, at most `maxTextLength` characters.

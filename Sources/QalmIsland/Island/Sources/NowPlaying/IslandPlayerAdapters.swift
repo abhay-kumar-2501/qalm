@@ -73,16 +73,18 @@ protocol IslandPlayerAdapter: Sendable {
     func parse(_ fields: [IslandScriptField], knownArtworkKey: String?) -> IslandTrackInfo?
     /// The script that runs a transport button (the fallback when the system route cannot);
     /// nil: this player has none. It never launches the player.
-    func commandScript(_ control: IslandMediaControl) -> String?
+    /// Play/pause is never a toggle: `play` is the state to reach (true: play, false: pause), so a
+    /// command that completes late and is then retried cannot flip the player twice.
+    func commandScript(_ control: IslandMediaControl, play: Bool) -> String?
 }
 
 extension IslandPlayerAdapter {
-    func commandScript(_ control: IslandMediaControl) -> String? { nil }
+    func commandScript(_ control: IslandMediaControl, play: Bool) -> String? { nil }
 
     /// `verb` sent to the player only while it runs; returns a one-item list (a success).
-    static func transportScript(bundleID: String, _ control: IslandMediaControl) -> String {
+    static func transportScript(bundleID: String, _ control: IslandMediaControl, play: Bool) -> String {
         let verb = switch control {
-        case .playPause: "playpause"
+        case .playPause: play ? "play" : "pause"
         case .next: "next track"
         case .previous: "previous track"
         }
@@ -112,7 +114,9 @@ struct SpotifyAdapter: IslandPlayerAdapter {
     /// Spotify's image CDN (`i.scdn.co`).
     var artworkHosts: Set<String> { ["scdn.co"] }
 
-    func commandScript(_ control: IslandMediaControl) -> String? { Self.transportScript(bundleID: bundleID, control) }
+    func commandScript(_ control: IslandMediaControl, play: Bool) -> String? {
+        Self.transportScript(bundleID: bundleID, control, play: play)
+    }
 
     func script(knownArtworkKey: String?) -> String {
         """
@@ -158,7 +162,9 @@ struct MusicAdapter: IslandPlayerAdapter {
     /// Music hands over the cover's bytes; nothing is fetched.
     var artworkHosts: Set<String> { [] }
 
-    func commandScript(_ control: IslandMediaControl) -> String? { Self.transportScript(bundleID: bundleID, control) }
+    func commandScript(_ control: IslandMediaControl, play: Bool) -> String? {
+        Self.transportScript(bundleID: bundleID, control, play: play)
+    }
 
     /// The key a persistent ID is cached under.
     static func key(_ persistentID: String) -> String { "music:" + persistentID }

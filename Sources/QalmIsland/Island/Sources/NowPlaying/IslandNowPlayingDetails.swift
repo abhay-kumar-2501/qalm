@@ -501,7 +501,7 @@ import SwiftUI
     /// The AppleScript adapter that may send commands for `key` now.
     private func scriptAdapter(for key: String) -> (any IslandPlayerAdapter)? {
         guard followed == key, permitted == true, let adapter = adapters[key], detail?.bundleID == key,
-              adapter.commandScript(.playPause) != nil else { return nil }
+              adapter.commandScript(.playPause, play: true) != nil else { return nil }
         return adapter
     }
 
@@ -514,7 +514,7 @@ import SwiftUI
             commands?.press(.command(command), for: key, control: control)
             return
         }
-        guard let adapter = scriptAdapter(for: key), let script = adapter.commandScript(control) else { return }
+        guard let adapter = scriptAdapter(for: key), let script = adapter.commandScript(control, play: !playing) else { return }
         if control == .playPause { flip(key, to: !playing) }
         runScript(script, adapter: adapter, key: key, control: control)
     }
@@ -566,7 +566,8 @@ import SwiftUI
     /// the player's details arrive (within `optimisticSeconds`, then it is dropped).
     private func retryOverScripts(_ press: IslandCommandCoalescer.Press) {
         guard let control = press.control else { return }
-        guard let adapter = scriptAdapter(for: press.key), let script = adapter.commandScript(control) else {
+        let target = press.request == .command(.play)             // the state a play/pause press asked for
+        guard let adapter = scriptAdapter(for: press.key), let script = adapter.commandScript(control, play: target) else {
             guard adapters[press.key] != nil, retry == nil else { return }
             retry = press
             retryToken = scheduler?.schedule(after: Self.optimisticSeconds) { [weak self] in
@@ -577,7 +578,7 @@ import SwiftUI
         }
         retry = nil
         retryToken = nil
-        if control == .playPause, let playing = isPlaying(press.key) { flip(press.key, to: !playing) }
+        if control == .playPause { flip(press.key, to: target) }
         runScript(script, adapter: adapter, key: press.key, control: control)
     }
 
