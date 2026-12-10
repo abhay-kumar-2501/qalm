@@ -142,7 +142,8 @@ import QalmCore
     }
 
     /// The app resolver (the environment's, else names by bundle ID from `appName`).
-    lazy var apps: IslandAppDirectory = env.apps ?? IslandAppDirectory(system: IslandNamedAppSystem(appName: env.appName))
+    lazy var apps: IslandAppDirectory = env.apps
+        ?? IslandAppDirectory(system: IslandNamedAppSystem(appName: env.appName), background: .inline)
 
     var subscriptionCount: Int { tokens.count }
 
@@ -607,6 +608,7 @@ import QalmCore
     /// The call shown: its app and start.
     private(set) var call: (key: String, since: Date)?
     private var terminationToken: ObservationToken?
+    private var changesToken: ObservationToken?
 
     override var metrics: (event: Set<MetricID>, passive: Set<MetricID>) {
         ([Self.mic, Self.camera], [Self.clients])
@@ -614,6 +616,10 @@ import QalmCore
 
     override func start() {
         terminationToken = apps.observeTermination { [weak self] pid in self?.appTerminated(pid) }
+        // An off-main audio or app read landed: the holders may have names now.
+        changesToken = apps.observeChanges { [weak self] in
+            self?.sync(announceStart: false, batch: [:], previous: [:], refresh: true)
+        }
         sync(announceStart: false, batch: [:], previous: [:])
     }
 
@@ -623,6 +629,7 @@ import QalmCore
 
     override func willUninstall() {
         terminationToken = nil
+        changesToken = nil
         seenOrder = [:]
         gonePIDs = []
         call = nil

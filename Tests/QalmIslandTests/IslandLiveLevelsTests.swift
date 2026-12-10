@@ -149,7 +149,7 @@ import Testing
     @Test func atDefaultsAVolumeKeyIsShownInTheIslandInSymmetricWings() throws {
         let h = IslandHarness()
         h.system.addStatusItem(x: 1001)
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)
         let controller = h.makeController()
         controller.start()
         h.hub.publish("audio.output.volume", .number(50))

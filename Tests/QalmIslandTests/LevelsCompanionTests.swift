@@ -256,7 +256,7 @@ private let decoy = HUDLocator.Window(bundleID: "com.apple.controlcenter", layer
         let h = IslandHarness()
         h.settings.set(.levelsPlacement, .nextToHUD)
         h.system.addStatusItem(x: 1001)
-        h.system.menuEdge = IslandMenuEdge(maxX: 300, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 300, cgY: 0)
         let controller = h.makeController()
         controller.start()
         let rig = Rig(hub: h.hub, settings: h.settings)

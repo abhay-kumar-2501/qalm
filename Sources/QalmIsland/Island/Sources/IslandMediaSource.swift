@@ -75,6 +75,7 @@ import QalmCore
     /// Players playing since the pending debounce was armed (each must still play when it fires).
     private var pendingSet: Set<String> = []
     private var pendingToken: ObservationToken?
+    private var changesToken: ObservationToken?
     /// While the shown player is silent: marks it paused, then ends it when the grace runs out.
     private var graceToken: ObservationToken?
     /// The shown player was re-posted as paused.
@@ -139,7 +140,11 @@ import QalmCore
         return out.filter { !recording.contains($0.key) }
     }
 
-    override func start() { evaluate() }
+    override func start() {
+        // An off-main audio or app read landed: who plays may be known now.
+        changesToken = apps.observeChanges { [weak self] in self?.evaluate() }
+        evaluate()
+    }
 
     override func resync() { evaluate() }
 
@@ -148,6 +153,7 @@ import QalmCore
     }
 
     override func willUninstall() {
+        changesToken = nil
         pendingToken = nil
         graceToken = nil
         pendingSet = []

@@ -425,8 +425,14 @@ import SwiftUI
         }
     }
 
+    /// Reads the window list off the main thread (the shared reader), then checks on that read.
     private func evaluateVisibility() {
         // With sensors off there is nothing to show, so there is nothing to fit.
+        guard statusItem?.button != nil, !fields.isEmpty, !ladder.isPinnedToIsland else { return }
+        presence.refresh { [weak self] in self?.evaluateVisibilityNow() }
+    }
+
+    private func evaluateVisibilityNow() {
         guard let button = statusItem?.button, !fields.isEmpty, !ladder.isPinnedToIsland else { return }
         lastEvaluation = now()
         let window = button.window

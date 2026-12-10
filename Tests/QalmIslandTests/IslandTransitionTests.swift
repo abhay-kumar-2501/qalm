@@ -207,15 +207,15 @@ import Testing
     }
 
     /// Seen on device: with many menus (PowerPoint) macOS puts the last titles right of the
-    /// notch. Round 4: both wings shrink to the icon-only minimum, still equal and beside the notch.
-    @Test func menusRunningPastTheNotchShrinkTheWingsToTheMinimum() {
-        h.system.menuEdge = IslandMenuEdge(maxX: 900, cgY: 0)     // the last title ends right of the notch
+    /// notch, and the wings covered them. No room on either side: the notch alone.
+    @Test func menusRunningPastTheNotchLeaveTheNotchAlone() {
+        h.system.menuEdge = IslandMenuTitles(maxX: 900, cgY: 0)     // the last title ends right of the notch
         onBattery()
         let controller = h.makeController()
         controller.start()
         plug(true)
         h.scheduler.advance(by: IslandConstants.plugDebounce)
-        #expect(liveWingWidth(surface.display.mode) == IslandPlanner.liveWingMinimum, "\(surface.display.mode)")
+        #expect(surface.display.mode == .closed, "\(surface.display.mode)")
         controller.stop()
     }
 
@@ -351,7 +351,7 @@ import Testing
     /// Round 4: with no room on either side, only an urgent item takes the strip under the notch;
     /// music and a timer keep equal wings at the minimum.
     @Test func onlyUrgentItemsHangUnderTheNotch() {
-        h.system.menuEdge = IslandMenuEdge(maxX: 640, cgY: 0)
+        h.system.menuEdge = IslandMenuTitles(maxX: 640, cgY: 0)
         h.system.addStatusItem(x: 830)
         let controller = h.makeController()
         controller.start()

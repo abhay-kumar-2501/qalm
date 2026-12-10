@@ -1,20 +1,22 @@
 import AppKit
 import CoreAudio
 import Darwin
+import Synchronization
 import UniformTypeIdentifiers
 import QalmCore
 
 /// `IslandAppSystem` over public system calls: Core Audio process objects, NSRunningApplication, `proc_pidpath`, `sysctl`
 /// (KERN_PROC_PID for the parent PID), LaunchServices via NSWorkspace, and Info.plist reads.
-/// Called only when an audio process is first seen (results are cached by `IslandAppDirectory`).
-@MainActor final class LiveIslandAppSystem: IslandAppSystem {
+/// Called off the main thread by `IslandAppDirectory` (on its background queue), only when an
+/// audio process is first seen or `audio.clients` changes (results are cached there).
+final class LiveIslandAppSystem: IslandAppSystem {
     /// Apps that open http and https and view HTML (real browsers, not link pickers), refreshed
     /// at most hourly.
-    private var browsers: (paths: Set<String>, at: Date)?
+    private let browsers = Mutex<(paths: Set<String>, at: Date)?>(nil)
     /// How many live systems this process has made; the test harness asserts it never moves.
-    private(set) static var created = 0
+    @MainActor private(set) static var created = 0
 
-    init() { Self.created += 1 }
+    @MainActor init() { Self.created += 1 }
 
     func process(pid: Int32) -> IslandRunningProcess? {
         if let app = NSRunningApplication(processIdentifier: pid) {
@@ -68,13 +70,15 @@ import QalmCore
     }
 
     func isBrowser(appPath: String) -> Bool {
-        if let browsers, Date().timeIntervalSince(browsers.at) < 3600 { return browsers.paths.contains(appPath) }
+        if let known = browsers.withLock({ $0 }), Date().timeIntervalSince(known.at) < 3600 {
+            return known.paths.contains(appPath)
+        }
         let workspace = NSWorkspace.shared
         func paths(_ urls: [URL]) -> Set<String> { Set(urls.map(\.path)) }
         var found = paths(workspace.urlsForApplications(toOpen: URL(string: "https://example.com")!))
         found.formIntersection(paths(workspace.urlsForApplications(toOpen: URL(string: "http://example.com")!)))
         found.formIntersection(paths(workspace.urlsForApplications(toOpen: UTType.html)))
-        browsers = (found, Date())
+        browsers.withLock { $0 = (found, Date()) }
         return found.contains(appPath)
     }
 
@@ -97,7 +101,7 @@ import QalmCore
         }
     }
 
-    func observeTermination(_ handler: @escaping @MainActor (Int32) -> Void) -> ObservationToken? {
+    @MainActor func observeTermination(_ handler: @escaping @MainActor (Int32) -> Void) -> ObservationToken? {
         let center = NSWorkspace.shared.notificationCenter
         let token = center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil,
                                        queue: .main) { note in

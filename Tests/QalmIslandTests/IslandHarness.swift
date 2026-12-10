@@ -39,8 +39,9 @@ import QalmCore
     /// What Accessibility says about the frontmost app's focused window (nil: not granted).
     var focusedWindowFullScreen: Bool?
     /// The frontmost app's menus end far left of the notch by default (Accessibility granted);
-    /// nil is the unread state (no Accessibility).
-    var menuEdge: IslandMenuEdge? = IslandMenuEdge(maxX: 300, cgY: 0)
+    /// nil is the unread state (a failed read).
+    var menuEdge: IslandMenuTitles? = IslandMenuTitles(maxX: 300, cgY: 0)
+    /// Without Accessibility the menu read answers nil, whatever `menuEdge` says.
     var accessibilityTrusted = true
     private(set) var menuReads = 0
     private var handlers: [Int: @MainActor (IslandSystemEvent) -> Void] = [:]
@@ -48,15 +49,26 @@ import QalmCore
 
     var observerCount: Int { handlers.count }
 
+    /// Off-main window-list reads asked for. The fake's list is always current, as if every read
+    /// had landed at once.
     private(set) var windowReads = 0
-    func windowList() -> [IslandWindowInfo] {
-        windowReads += 1
-        return windows
+    var windowList: [IslandWindowInfo] { windows }
+    func refreshWindowList() { windowReads += 1 }
+
+    /// Holds menu reads until `releaseMenuReads()`, as a slow Accessibility read would.
+    var holdMenuReads = false
+    private var heldMenuReads: [@MainActor () -> Void] = []
+
+    func readMenuTitles(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuTitles?) -> Void) {
+        menuReads += 1
+        let answer = accessibilityTrusted ? menuEdge : nil
+        if holdMenuReads { heldMenuReads.append { completion(answer) } } else { completion(answer) }
     }
 
-    func readMenuEdge(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuEdge?) -> Void) {
-        menuReads += 1
-        completion(menuEdge)
+    func releaseMenuReads() {
+        let held = heldMenuReads
+        heldMenuReads.removeAll()
+        held.forEach { $0() }
     }
 
     func readFocusedWindowFullScreen(pid: Int32, _ completion: @escaping @MainActor @Sendable (Bool?) -> Void) {
@@ -81,6 +93,14 @@ import QalmCore
         windows.append(IslandWindowInfo(number: windows.count + 100, layer: 25,
                                         bounds: CGRect(x: x, y: 0, width: width, height: 33),
                                         ownerPID: 400, ownerName: "Control Center"))
+    }
+}
+
+extension IslandMenuTitles {
+    /// The frontmost app's menus as one last title ending at `maxX` (CG coordinates, 40 pt wide):
+    /// past the notch's centerline it is a title macOS moved to the right of the notch.
+    init(maxX: CGFloat, cgY: CGFloat) {
+        self.init(frames: [CGRect(x: maxX - 40, y: cgY, width: 40, height: 24)])
     }
 }
 
@@ -202,7 +222,8 @@ import QalmCore
                                              notifier: notifier, system: system, surfaces: surfaces,
                                              makeMeter: { AudioLevelMeter(settings: $0, backend: backend,
                                                                           ticker: { ticker.make($0, $1) }) },
-                                             autoBezel: autoBezel, makeAppSystem: { appSystem })
+                                             autoBezel: autoBezel, makeAppSystem: { appSystem },
+                                             appReads: .inline)
     }
 
     func makeController() -> IslandController {

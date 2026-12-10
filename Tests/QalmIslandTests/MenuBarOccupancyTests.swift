@@ -43,10 +43,20 @@ import Testing
         #expect(MenuBarOccupancy.rightSpan(notch: notch, band: band, statusItems: []) == nil)
     }
 
-    @Test func leftSpanFromLastMenuTitle() {
-        #expect(MenuBarOccupancy.leftSpan(notch: notch, lastMenuTitleMaxX: 400) == 246)
-        #expect(MenuBarOccupancy.leftSpan(notch: notch, lastMenuTitleMaxX: 700) == 0)
-        #expect(MenuBarOccupancy.leftSpan(notch: notch, lastMenuTitleMaxX: nil) == nil)
+    @Test func menuSpansFromEveryTitleOnEachSideOfTheNotch() {
+        func title(_ minX: CGFloat, _ maxX: CGFloat) -> CGRect { CGRect(x: minX, y: 0, width: maxX - minX, height: 24) }
+        // Menus ending at 400: the whole of 400...notch is free; nothing past the notch.
+        let short = MenuBarOccupancy.menuSpans(notch: notch, titles: [title(10, 40), title(50, 120), title(360, 400)])
+        #expect(short.left == 246 && short.right == nil)
+        // Menus that macOS moved past the notch: the left reaches it, the right starts 10 pt after it.
+        let overflow = MenuBarOccupancy.menuSpans(notch: notch, titles: [title(10, 40), title(600, 640),
+                                                                           title(notch.maxX + 10, notch.maxX + 60)])
+        #expect(overflow.left == 6 && overflow.right == 10)
+        // A title straddling the notch's left edge leaves no room.
+        #expect(MenuBarOccupancy.menuSpans(notch: notch, titles: [title(600, 700)]).left == 0)
+        // Not read: the menus count as reaching the notch.
+        let unread = MenuBarOccupancy.menuSpans(notch: notch, titles: nil)
+        #expect(unread.left == 0 && unread.right == nil)
     }
 
     @Test func freeRoomIsTheSpanMinusTheMarginAndUnknownIsNone() {

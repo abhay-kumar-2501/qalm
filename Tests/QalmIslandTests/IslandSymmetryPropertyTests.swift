@@ -56,9 +56,20 @@ struct SeededGenerator: RandomNumberGenerator {
 /// a privacy indicator or a system status item, in any state; an app's item only under the
 /// 3-second event bar (`eventBar`).
 @MainActor func expectNeverCovers(_ mode: IslandMode, _ geometry: IslandGeometry, windows: [IslandWindowInfo],
-                                  primaryHeight: CGFloat, eventBar: Bool, _ label: String,
+                                  primaryHeight: CGFloat, eventBar: Bool, menus: IslandMenuTitles? = nil, _ label: String,
                                   sourceLocation: SourceLocation = #_sourceLocation) {
     let parts = geometry.visibleRects(for: mode)
+    // The frontmost app's menu titles, in every state (the event bar too). What lies behind the
+    // notch itself is not on screen (a random fixture may put a title there).
+    for title in menus?.frames ?? [] {
+        let rect = MenuBarOccupancy.appKitRect(fromCG: title, primaryHeight: primaryHeight)
+        for part in parts {
+            let overlap = part.intersection(rect)
+            guard !overlap.isNull, overlap.width > 0, overlap.height > 0 else { continue }
+            let hidden = geometry.notch.map { overlap.minX >= $0.minX - 0.5 && overlap.maxX <= $0.maxX + 0.5 } ?? false
+            #expect(hidden, "\(label): \(mode) covers the menu title at \(rect)", sourceLocation: sourceLocation)
+        }
+    }
     for item in MenuBarOccupancy.statusItems(windows, primaryHeight: primaryHeight) {
         if item.kind == .thirdParty, eventBar { continue }
         if let notch = geometry.notch, item.rect.minX >= notch.minX - 0.5, item.rect.maxX <= notch.maxX + 0.5 { continue }
@@ -98,17 +109,28 @@ struct SeededGenerator: RandomNumberGenerator {
                                             bar: Bool.random(using: &rng), smallLeft: CGFloat.random(in: 8...14, using: &rng))
             let label = "#\(i) w\(width) notch\(notchWidth) menus\(String(describing: menuSpan)) status\(String(describing: statusSpan))"
 
-            let live = IslandPlanner.liveWings(content, menuSpan: menuSpan)
+            // Unread menus (nil) reach the notch, as the controller counts them.
+            let left = menuSpan ?? 0
+            let live = IslandPlanner.liveWings(content, leftSpan: left, rightSpan: statusSpan)
             expectSymmetric(live, geometry, label + " live")
-            if case .wings(let wings) = live { #expect(wings.side >= IslandPlanner.liveWingMinimum, "\(label)") }
-            else { Issue.record("\(label): a live activity always has wings") }
+            let ear = IslandConstants.peekTopRadius
+            let room = [IslandPlanner.room(left), IslandPlanner.room(statusSpan)].compactMap { $0 }.min() ?? .infinity
+            switch live {
+            case .wings(let wings):
+                #expect(wings.side >= IslandPlanner.liveWingMinimum, "\(label)")
+                #expect(wings.side + ear <= room, "\(label): \(wings.side) past the room \(room)")   // never covers
+            case .closed:
+                #expect(room - ear < IslandPlanner.liveWingMinimum, "\(label): closed with \(room) pt free")
+            default:
+                Issue.record("\(label): a live activity is wings or the notch, got \(live)")
+            }
 
             for idle in [false, true] {
                 let measured = IslandPlanner.collapsedMode(content, leftSpan: menuSpan, rightSpan: statusSpan, idle: idle,
                                                            allowsBelow: !idle)
                 expectSymmetric(measured, geometry, label + " measured idle \(idle)")
             }
-            let bezel = IslandPlanner.bezel(notch: notch, frame: geometry.frame, menuSpan: menuSpan, statusSpan: statusSpan)
+            let bezel = IslandPlanner.bezel(notch: notch, frame: geometry.frame, leftSpan: menuSpan, rightSpan: statusSpan)
             #expect(bezel.side >= IslandPlanner.liveWingMinimum, "\(label)")
             #expect(bezel.height <= notch.height + 8)
             expectSymmetric(.bezel(bezel), geometry, label + " bezel")            // also the hover state
@@ -150,7 +172,7 @@ struct SeededGenerator: RandomNumberGenerator {
         h.system.screens = [screen]
         h.system.primaryScreenHeight = screen.frame.height
         h.system.menuBarAutoHides = autoHides
-        h.system.menuEdge = menuEnd.map { IslandMenuEdge(maxX: $0, cgY: 0) }
+        h.system.menuEdge = menuEnd.map { IslandMenuTitles(maxX: $0, cgY: 0) }
         h.system.windows = statusStart.map { [IslandWindowInfo(number: 99, layer: 25, bounds: CGRect(x: $0, y: 0, width: 40, height: 24),
                                                                 ownerPID: 400, ownerName: "Control Center")] } ?? []
         h.system.windows += extraItems
@@ -178,7 +200,15 @@ struct SeededGenerator: RandomNumberGenerator {
         expectSymmetric(mode, geometry, "\(label) \(state) \(activity?.id ?? "idle") readout \(readout)")
         if !fullScreen, !autoHides {
             expectNeverCovers(mode, geometry, windows: h.system.windows, primaryHeight: screen.frame.height,
-                              eventBar: state == .event && mode.isBezel, "\(label) \(state) \(activity?.id ?? "idle")")
+                              eventBar: state == .event && mode.isBezel, menus: h.system.menuEdge,
+                              "\(label) \(state) \(activity?.id ?? "idle")")
+            // Menus not read: nothing beside the notch inside the menu bar, whatever the state.
+            if h.system.menuEdge == nil, let notch = geometry.notch {
+                for part in geometry.visibleRects(for: mode) where overlaps(part, geometry.band) {
+                    #expect(part.minX >= notch.minX - 0.5 && part.maxX <= notch.maxX + 0.5,
+                            "\(label) \(state): \(mode) reaches past the notch with unread menus")
+                }
+            }
         }
         let liveBeside = activity != nil && !fullScreen && !autoHides && geometry.notch != nil
             && controller.content.presentation.primary != nil && !controller.content.collapsedFaceIsIdle
