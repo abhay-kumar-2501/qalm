@@ -85,6 +85,8 @@ import SwiftUI
     @ObservationIgnored private var pendingSeekToken: ObservationToken?
     /// A seek failed: no more seeking this session.
     private(set) var seekFailed = false
+    private var pressFailures = 0
+    private var seekFailures = 0
     @ObservationIgnored private var optimisticToken: ObservationToken?
 
     /// The player followed now (only one with an adapter).
@@ -121,7 +123,7 @@ import SwiftUI
         commands = sender.map { IslandCommandCoalescer(sender: $0) }
         feed?.onUpdate = { [weak self] state, artwork in self?.systemUpdated(state, artwork: artwork) }
         feed?.onStatus = { [weak self] _ in self?.routeChanged() }
-        commands?.onResult = { [weak self] press, ok in self?.sent(press, ok: ok) }
+        commands?.onResult = { [weak self] press, result in self?.sent(press, result: result) }
     }
 
     /// The AppleScript fallback adapters: Spotify and Music. No other app is named anywhere.
@@ -533,26 +535,53 @@ import SwiftUI
         await runner.run(script, bundleID: bundleID)
     }
 
-    /// A send finished. A failure ends the adapter's buttons for the session: Spotify and Music
-    /// fall back to AppleScript (the press is retried there when it can be), any other player
-    /// shows no buttons.
-    private func sent(_ press: IslandCommandCoalescer.Press, ok: Bool) {
-        guard !ok else { return }
-        guard let control = press.control else {
-            // A seek the player refused: the bar goes back to what the player says, and this
-            // session offers no more seeking (the buttons stay).
-            seekFailed = true
-            clearPendingSeek()
+    /// Failures in a row (presses, seeks) before the adapter's route is given up for the session.
+    nonisolated static let failureLimit = 3
+
+    /// A send finished. One refusal or timeout only undoes what that press showed; the adapter's
+    /// buttons end for the session after `failureLimit` failures in a row, or at once when the
+    /// helper cannot be used. Then Spotify and Music fall back to AppleScript (the press is
+    /// retried there), any other player shows no buttons. A success starts the count again.
+    private func sent(_ press: IslandCommandCoalescer.Press, result: IslandSendResult) {
+        guard press.control != nil else {
+            seekSent(result)
             return
         }
+        guard result != .success else {
+            pressFailures = 0
+            return
+        }
+        let control = press.control!
         if control == .playPause { revertOptimistic(press.key) }
-        guard !sendFailed else { return }
-        sendFailed = true
-        routeChanged()
+        pressFailures += 1
+        guard result == .unusable || pressFailures >= Self.failureLimit, !sendFailed else { return }
+        latchSendRoute()
         if let adapter = scriptAdapter(for: press.key), let script = adapter.commandScript(control) {
             if control == .playPause, let playing = isPlaying(press.key) { flip(press.key, to: !playing) }
             runScript(script, adapter: adapter, key: press.key, control: control)
         }
+    }
+
+    /// A seek finished. A refusal sends the bar back to what the player says; the bar stops
+    /// offering seeks after `failureLimit` in a row (or when the helper is unusable).
+    private func seekSent(_ result: IslandSendResult) {
+        guard result != .success else {
+            seekFailures = 0
+            return
+        }
+        clearPendingSeek()
+        seekFailures += 1
+        if result == .unusable { latchSendRoute() }
+        if result == .unusable || seekFailures >= Self.failureLimit { seekFailed = true }
+    }
+
+    /// The adapter's route is over for this session: nothing queued goes to it any more, so a
+    /// press is never sent through both the adapter and AppleScript.
+    private func latchSendRoute() {
+        guard !sendFailed else { return }
+        sendFailed = true
+        commands?.cancelQueued()
+        routeChanged()
     }
 
     private func flip(_ key: String, to playing: Bool) {

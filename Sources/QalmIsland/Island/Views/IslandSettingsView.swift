@@ -271,13 +271,13 @@ struct IslandMenuBarSettingsView: View {
         return model.focusAvailable ? sharing + " In a Focus, clipboard and window snap activities stay quiet." : sharing
     }
 
-    /// The one-line why of the live waveform switch.
     /// The third-party notices shipped in the app (`THIRD_PARTY_NOTICES.md`): the Now Playing
     /// helper's license and credits. nil outside an app bundle (tests, `swift run`).
     static var acknowledgementsURL: URL? {
         Bundle.main.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "md")
     }
 
+    /// The one-line why of the live waveform switch.
     static let waveformFooter = "Moves with the music's real loudness. macOS asks for System Audio Recording once, and shows its recording indicator while live levels are on; qalm still only measures the level on this Mac and never records. Off: a gentle ambient animation."
 
     static let readoutInIslandFooter = "Frees the space beside the notch for live activities. While one is showing, open the Island to see the readout."

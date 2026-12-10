@@ -140,8 +140,6 @@ struct IslandNowPlayingParser: Sendable {
     private(set) var state = IslandSystemNowPlaying()
     /// Lines dropped: too long, not JSON, or not a data object (tests, diagnostics).
     private(set) var droppedLines = 0
-    /// Lines applied.
-    private(set) var appliedLines = 0
 
     init() {}
 
@@ -231,7 +229,6 @@ struct IslandNowPlayingParser: Sendable {
             next.artworkKey = nil
         }
         state = next
-        appliedLines += 1
         return Update(state: next, artwork: artwork)
     }
 
@@ -251,11 +248,18 @@ struct IslandNowPlayingParser: Sendable {
         return double
     }
 
+    /// Control characters (Cc), line breaks and the bidi controls (U+202A to 202E, U+2066 to 2069)
+    /// are replaced; joiners (ZWJ, ZWNJ) stay, emoji sequences and Persian words need them.
+    static func isStripped(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.generalCategory == .control || CharacterSet.newlines.contains(scalar)
+            || (0x202A...0x202E).contains(scalar.value) || (0x2066...0x2069).contains(scalar.value)
+    }
+
     /// Display text: trimmed, control characters as spaces, at most `maxTextLength` characters.
     static func text(_ value: Any?) -> String? {
         guard let raw = value as? String else { return nil }
         let cleaned = String(String.UnicodeScalarView(raw.unicodeScalars.prefix(Self.maxTextLength * 4).map { scalar in
-            CharacterSet.controlCharacters.contains(scalar) || CharacterSet.newlines.contains(scalar) ? " " : scalar
+            Self.isStripped(scalar) ? " " : scalar
         }))
         let trimmed = cleaned.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return nil }

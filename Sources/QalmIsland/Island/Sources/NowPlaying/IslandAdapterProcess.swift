@@ -30,12 +30,14 @@ struct IslandAdapterPaths: Sendable, Equatable {
     /// Blocking work (signature checks, waiting for a send) runs here: never on main or on Swift's
     /// cooperative threads.
     static let queue = DispatchQueue(label: "dev.qalm.island.nowplaying-adapter", qos: .utility)
+    /// Sends wait here, apart from `queue`: a slow send never delays the stream's start, kill or restart.
+    static let sendQueue = DispatchQueue(label: "dev.qalm.island.nowplaying-send", qos: .utility)
     static let frameworkName = "MediaRemoteAdapter.framework"
 
     /// The adapter inside `app` (a `.app` bundle, not translocated), if both pieces are there as
     /// plain files and folders. Pure but for file checks.
     static func locate(app: URL) -> IslandAdapterPaths? {
-        let app = app.standardizedFileURL
+        let app = app.resolvingSymlinksInPath()
         guard app.pathExtension == "app", !app.path.contains("/AppTranslocation/") else { return nil }
         let script = app.appendingPathComponent("Contents/Resources/\(scriptName)")
         let framework = app.appendingPathComponent("Contents/Frameworks/\(frameworkName)")
@@ -48,12 +50,18 @@ struct IslandAdapterPaths: Sendable, Equatable {
         return IslandAdapterPaths(app: app, script: script, framework: framework)
     }
 
-    /// The running app's adapter, checked (signature included). Slow (hashes the bundle): call
-    /// on `queue`, right before a start.
+    /// The check's outcome, kept for the session: the bundle is hashed once, not per press.
+    private static let checked = Mutex<IslandAdapterPaths??>(nil)
+
+    /// The running app's adapter, checked (signature included). Slow the first time (hashes the
+    /// bundle), then remembered for the session: call off main.
     static func checkedForThisApp() -> IslandAdapterPaths? {
         dispatchPrecondition(condition: .notOnQueue(.main))
-        guard let paths = locate(app: Bundle.main.bundleURL), verifySignatures(paths) else { return nil }
-        return paths
+        if let known = checked.withLock({ $0 }) { return known }
+        var result: IslandAdapterPaths?
+        if let paths = locate(app: Bundle.main.bundleURL), verifySignatures(paths) { result = paths }
+        checked.withLock { $0 = .some(result) }
+        return result
     }
 
     /// The app's signature (nested code included: the framework, and the script in its sealed
@@ -119,7 +127,7 @@ final class IslandAdapterProcess: IslandNowPlayingStream, @unchecked Sendable {
             if data.isEmpty { handle.readabilityHandler = nil } else { onData(data) }
         }
         process.terminationHandler = { ended in
-            onExit(IslandStreamExit(status: ended.terminationStatus, signaled: ended.terminationReason == .uncaughtSignal))
+            onExit(IslandStreamExit(status: ended.terminationStatus))
         }
         do {
             try process.run()
@@ -147,12 +155,21 @@ final class IslandAdapterProcess: IslandNowPlayingStream, @unchecked Sendable {
     deinit { terminate() }
 }
 
+/// How a send ended.
+enum IslandSendResult: Sendable, Equatable {
+    /// The adapter exited 0.
+    case success
+    /// The player refused it, or it took too long: one miss, the helper itself is fine.
+    case failed
+    /// The helper cannot be used at all (missing, its signature did not check out, or it did not start).
+    case unusable
+}
+
 /// Sends transport commands and seeks through the adapter's `send` and `seek`: one short perl
 /// process per request, off the main thread, ended after `timeout` (SIGTERM, then SIGKILL) if it
 /// has not finished.
 protocol IslandMediaCommandSending: Sendable {
-    /// True when the adapter reported success (exit 0).
-    func send(_ request: IslandMediaRequest) async -> Bool
+    func send(_ request: IslandMediaRequest) async -> IslandSendResult
 }
 
 struct IslandAdapterCommandSender: IslandMediaCommandSending {
@@ -161,30 +178,30 @@ struct IslandAdapterCommandSender: IslandMediaCommandSending {
     /// Sends this process started (tests assert it never moves).
     nonisolated static let sends = Mutex(0)
 
-    func send(_ request: IslandMediaRequest) async -> Bool {
+    func send(_ request: IslandMediaRequest) async -> IslandSendResult {
         await withCheckedContinuation { continuation in
-            IslandAdapterPaths.queue.async { continuation.resume(returning: Self.run(request)) }
+            IslandAdapterPaths.sendQueue.async { continuation.resume(returning: Self.run(request)) }
         }
     }
 
-    /// Blocking: runs on `IslandAdapterPaths.queue`, never on main or the cooperative pool.
-    private static func run(_ request: IslandMediaRequest) -> Bool {
-        guard let paths = IslandAdapterPaths.checkedForThisApp() else { return false }
+    /// Blocking: runs on `IslandAdapterPaths.sendQueue`, never on main or the cooperative pool.
+    private static func run(_ request: IslandMediaRequest) -> IslandSendResult {
+        guard let paths = IslandAdapterPaths.checkedForThisApp() else { return .unusable }
         sends.withLock { $0 += 1 }
         let process = paths.process(request.arguments)
         process.standardOutput = FileHandle.nullDevice
         let done = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in done.signal() }
-        do { try process.run() } catch { return false }
+        do { try process.run() } catch { return .unusable }
         if done.wait(timeout: .now() + timeout) == .timedOut {
             process.terminate()
             if done.wait(timeout: .now() + IslandAdapterPaths.killSeconds) == .timedOut {
-                kill(process.processIdentifier, SIGKILL)
+                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
                 _ = done.wait(timeout: .now() + IslandAdapterPaths.killSeconds)
             }
-            return false
+            return .failed
         }
-        return process.terminationReason == .exit && process.terminationStatus == 0
+        return process.terminationReason == .exit && process.terminationStatus == 0 ? .success : .failed
     }
 }
 

@@ -19,9 +19,8 @@ import Foundation
     private(set) var inFlight: Press?
     /// At most one queued press and one queued seek, oldest first.
     private(set) var queue: [Press] = []
-    var pending: Press? { queue.first }
     /// Every send's result, in order.
-    var onResult: (@MainActor (Press, Bool) -> Void)?
+    var onResult: (@MainActor (Press, IslandSendResult) -> Void)?
 
     init(sender: any IslandMediaCommandSending) { self.sender = sender }
 
@@ -35,22 +34,25 @@ import Foundation
         if inFlight == nil { next() }
     }
 
+    /// Drops what is queued (not the send in flight): the route failed, so nothing more goes to it.
+    func cancelQueued() { queue.removeAll() }
+
     private func next() {
         guard !queue.isEmpty else { return }
         let press = queue.removeFirst()
         inFlight = press
         let sender = sender
         Task { [weak self] in
-            let ok = await Self.send(sender, press.request)
+            let result = await Self.send(sender, press.request)
             guard let self else { return }
             self.inFlight = nil
-            self.onResult?(press, ok)
+            self.onResult?(press, result)
             self.next()
         }
     }
 
     @concurrent nonisolated private static func send(_ sender: any IslandMediaCommandSending,
-                                                     _ request: IslandMediaRequest) async -> Bool {
+                                                     _ request: IslandMediaRequest) async -> IslandSendResult {
         await sender.send(request)
     }
 }

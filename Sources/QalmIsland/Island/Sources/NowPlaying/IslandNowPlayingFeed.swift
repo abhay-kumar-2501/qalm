@@ -5,8 +5,6 @@ import Synchronization
 /// How the adapter's process ended.
 struct IslandStreamExit: Sendable, Equatable {
     var status: Int32
-    /// Ended by a signal (a crash, or killed) rather than exiting.
-    var signaled: Bool
 }
 
 /// The adapter's long-lived `stream` process (tests pass a fake: no test starts perl).
@@ -69,7 +67,7 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
     private var sawData = false
     private var startupToken: ObservationToken?
     private var restartToken: ObservationToken?
-    private(set) var restarts = 0
+    private var restarts = 0
     /// Streams started this session (tests: never more than 1 + `backoffSeconds.count`).
     private(set) var launches = 0
 
@@ -87,6 +85,7 @@ protocol IslandNowPlayingStream: AnyObject, Sendable {
         guard wanted != self.wanted else { return }
         self.wanted = wanted
         if wanted {
+            restarts = 0                       // a wake starts with a full set of restarts
             if stream == nil, restartToken == nil, !status.isUnavailable { launch() }
         } else {
             stop()

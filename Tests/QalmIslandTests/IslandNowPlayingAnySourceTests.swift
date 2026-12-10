@@ -79,7 +79,7 @@ final class FakeNowPlayingStream: IslandNowPlayingStream, @unchecked Sendable {
 
     func emit(_ text: String) { lock.withLock { onData }?(Data(text.utf8)) }
     func emitLine(_ line: String) { emit(line + "\n") }
-    func exit(_ status: Int32 = 1) { lock.withLock { onExit }?(IslandStreamExit(status: status, signaled: false)) }
+    func exit(_ status: Int32 = 1) { lock.withLock { onExit }?(IslandStreamExit(status: status)) }
 }
 
 /// Makes fresh fake streams (or none: a missing or unsigned helper).
@@ -101,8 +101,8 @@ final class FakeStreamFactory: Sendable {
 
 /// Records sends; each can be held until released, and answers `result`.
 final class FakeCommandSender: IslandMediaCommandSending {
-    private let state = Mutex<(requests: [IslandMediaRequest], result: Bool, hold: Bool, released: Int, onMain: [Bool])>(
-        ([], true, false, 0, []))
+    private let state = Mutex<(requests: [IslandMediaRequest], result: Bool, hold: Bool, released: Int, onMain: [Bool], unusable: Bool)>(
+        ([], true, false, 0, [], false))
     var requests: [IslandMediaRequest] { state.withLock { $0.requests } }
     /// The transport commands sent (seeks left out).
     var sent: [IslandMediaCommand] {
@@ -114,13 +114,18 @@ final class FakeCommandSender: IslandMediaCommandSending {
         get { state.withLock { $0.result } }
         set { state.withLock { $0.result = newValue } }
     }
+    /// The helper itself cannot be used (the signature check failed, it did not start).
+    var unusable: Bool {
+        get { state.withLock { $0.unusable } }
+        set { state.withLock { $0.unusable = newValue } }
+    }
     var hold: Bool {
         get { state.withLock { $0.hold } }
         set { state.withLock { $0.hold = newValue } }
     }
     func release() { state.withLock { $0.released += 1 } }
 
-    func send(_ request: IslandMediaRequest) async -> Bool {
+    func send(_ request: IslandMediaRequest) async -> IslandSendResult {
         let onMain = pthread_main_np() != 0
         let index = state.withLock { s -> Int in
             s.requests.append(request)
@@ -131,7 +136,8 @@ final class FakeCommandSender: IslandMediaCommandSending {
         while state.withLock({ $0.hold && $0.released < index }), ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(5))
         }
-        return result
+        if unusable { return .unusable }
+        return result ? .success : .failed
     }
 }
 
@@ -380,8 +386,62 @@ final class FakeCommandSender: IslandMediaCommandSending {
         #expect(details.isPlaying(F.chrome) == false)
         await settle { details.optimistic == nil }
         #expect(details.isPlaying(F.chrome) == true)               // back to what the stream said
+        #expect(!details.sendFailed)                               // one refusal keeps the buttons
+        #expect(details.controls(for: F.chrome) == [.playPause, .next])
+    }
+
+    /// Presses `control` and waits until `count` sends happened and their results were handled.
+    func press(_ control: IslandMediaControl, count: Int, key: String = F.chrome) async {
+        details.perform(control, for: key)
+        await settle { sender.requests.count >= count }
+        await drain()
+    }
+
+    @Test func threeFailuresInARowFallBackAndASuccessStartsTheCountAgain() async throws {
+        _ = try await working()
+        sender.result = false
+        await press(.next, count: 1)
+        await press(.next, count: 2)
+        #expect(!details.sendFailed && details.controls(for: F.chrome) == [.playPause, .next])
+        sender.result = true
+        await press(.next, count: 3)                               // a success: the count starts again
+        sender.result = false
+        await press(.next, count: 4)
+        await press(.next, count: 5)
+        #expect(!details.sendFailed)                               // two in a row after the success
+        await press(.next, count: 6)
+        #expect(details.sendFailed)                                // the third in a row
+        #expect(details.controls(for: F.chrome).isEmpty)
+    }
+
+    @Test func anUnusableHelperFallsBackAtOnce() async throws {
+        _ = try await working()
+        sender.unusable = true
+        await press(.next, count: 1)
         #expect(details.sendFailed)
-        #expect(details.controls(for: F.chrome).isEmpty)           // a disabled button, gracefully
+    }
+
+    @Test func aFailureLatchesTheRouteWithoutSendingThePressTwice() async throws {
+        runner.result = IslandMusicArtTests.spotifyFields()
+        _ = try await working(F.full(F.spotify))
+        details.follow(F.spotify)
+        sender.result = false
+        await press(.next, count: 1, key: F.spotify)
+        await press(.next, count: 2, key: F.spotify)               // two misses; the third latches
+        #expect(!details.sendFailed)
+        sender.hold = true
+        details.perform(.next, for: F.spotify)
+        await settle { sender.requests.count == 3 }
+        details.perform(.previous, for: F.spotify)                 // queued behind the first
+        await drain()
+        #expect(sender.requests.count == 3)
+        sender.release()                                           // the first one fails: the route latches
+        await settle { details.sendFailed }
+        await drain()
+        #expect(sender.requests.count == 3)                        // the queued press never reached the adapter
+        let next = runner.calls.filter { $0.script.contains("next track") }.count
+        #expect(next == 1)                                         // the failed press went over AppleScript once
+        #expect(runner.calls.filter { $0.script.contains("previous track") }.isEmpty)
     }
 
     @Test func anUnconfirmedFlipRevertsAfterTheSendTimeout() async throws {
@@ -399,7 +459,7 @@ final class FakeCommandSender: IslandMediaCommandSending {
         _ = try await working(F.full(F.spotify))
         details.follow(F.spotify)
         #expect(details.followed == nil)                          // the system route: no scripts
-        sender.result = false
+        sender.unusable = true
         details.perform(.next, for: F.spotify)
         await settle { details.sendFailed && details.followed == F.spotify }
         // Spotify now reads and sends over AppleScript (with its permission).
@@ -480,6 +540,48 @@ final class FakeCommandSender: IslandMediaCommandSending {
         await settle { factory.made.count == 2 && feed.isRunning }
         details.setActive(false)                                  // the Island stopped or qalm quits
         #expect(factory.made[1].terminated == 1 && !feed.isRunning)
+    }
+
+    @Test func aStreamEndedOnPurposeCannotRestartOrPublishAnything() async throws {
+        let stream = try await working()
+        details.setSuspended(true)
+        #expect(stream.terminated == 1)
+        stream.emitLine(F.full(F.chrome, title: "Late"))          // a line and an exit that were already on their way
+        stream.exit(1)
+        await drain()
+        #expect(scheduler.pending == 0 && details.system == nil && factory.made.count == 1)
+        #expect(!feed.isRunning)
+    }
+
+    @Test func aWakeStartsWithAFullSetOfRestarts() async throws {
+        var current = try await working()
+        for (index, _) in IslandNowPlayingFeed.backoffSeconds.enumerated() {
+            current.exit(1)
+            await settle { !feed.isRunning && scheduler.pending == 1 }
+            scheduler.advance(by: IslandNowPlayingFeed.backoffSeconds[index])
+            await settle { factory.made.count == index + 2 && feed.isRunning }
+            current = try #require(factory.last)
+            current.emitLine(F.full(F.chrome))
+            await settle { feed.status == .working }
+        }
+        details.setSuspended(true)
+        details.setSuspended(false)                               // wake
+        await settle { factory.made.count == IslandNowPlayingFeed.backoffSeconds.count + 2 && feed.isRunning }
+        let fresh = try #require(factory.last)
+        fresh.emitLine(F.full(F.chrome))
+        await settle { feed.status == .working }
+        fresh.exit(1)
+        await settle { scheduler.pending == 1 }                    // restarts again instead of giving up
+        #expect(!feed.status.isUnavailable)
+    }
+
+    @Test func joinersAndPersianSurviveWhileBidiControlsAreStripped() {
+        let family = "👨‍👩‍👧‍👦 mix"
+        #expect(IslandNowPlayingParser.text(family) == family)
+        let persian = "می\u{200C}خواهم"                            // a ZWNJ inside the word
+        #expect(IslandNowPlayingParser.text(persian) == persian)
+        #expect(IslandNowPlayingParser.text("a\u{202E}b\u{2066}c\u{2069}d") == "a b c d")
+        #expect(IslandNowPlayingParser.text("x\u{0007}y") == "x y")
     }
 
     @Test func crashesRestartWithBoundedBackoffThenGiveUp() async throws {
@@ -566,6 +668,8 @@ final class FakeCommandSender: IslandMediaCommandSending {
         let process = paths.process(IslandAdapterPaths.sendArguments(.play))
         #expect(process.environment == IslandAdapterPaths.environment)
         #expect(process.executableURL?.path == "/usr/bin/perl" && process.currentDirectoryURL?.path == "/")
+        #expect(process.standardInput as? FileHandle === FileHandle.nullDevice)
+        #expect(process.standardError as? FileHandle === FileHandle.nullDevice)
         #expect(!process.isRunning)
     }
 
@@ -596,10 +700,18 @@ final class FakeCommandSender: IslandMediaCommandSending {
     }
 
     @Test func testsNeverStartTheRealHelper() async throws {
+        let before = IslandAdapterCommandSender.sends.withLock { $0 }
+        // The real sender in a test run: the runner is no app bundle, so the check fails and
+        // nothing is started (no perl).
+        #expect(IslandAdapterPaths.locate(app: Bundle.main.bundleURL) == nil)
+        let result = await IslandAdapterCommandSender().send(.command(.togglePlayPause))
+        #expect(result == .unusable)
+        #expect(await IslandAdapterPaths.makeLiveStream() == nil)
+        // And the details under test use the fake.
         _ = try await working()
         details.perform(.next, for: F.chrome)
         await settle { sender.sent.count == 1 }
-        #expect(IslandAdapterCommandSender.sends.withLock { $0 } == 0)
+        #expect(IslandAdapterCommandSender.sends.withLock { $0 } == before)
     }
 
     // MARK: G1 and G4: the transport buttons
@@ -713,13 +825,17 @@ final class FakeCommandSender: IslandMediaCommandSending {
         #expect(sender.seeks.last == 215_000_000)
     }
 
-    @Test func aRefusedSeekSnapsBackAndStopsOfferingSeeks() async throws {
+    @Test func aRefusedSeekSnapsBackAndThreeInARowStopOfferingSeeks() async throws {
         _ = try await working(F.full(F.chrome, playing: false, commands: [0, 1, 4, 24]))
         sender.result = false
-        details.seek(F.chrome, toFraction: 0.9)
-        await settle { details.seekFailed }
-        #expect(details.pendingSeek == nil && details.progress(for: F.chrome, at: Date())?.elapsed == 12)
-        #expect(!details.canSeek(F.chrome))
+        for n in 1...3 {
+            details.seek(F.chrome, toFraction: 0.9)
+            await settle { sender.seeks.count == n }
+            await drain()
+            #expect(details.pendingSeek == nil && details.progress(for: F.chrome, at: Date())?.elapsed == 12)
+            #expect(details.canSeek(F.chrome) == (n < 3))
+        }
+        #expect(details.seekFailed && !details.sendFailed)
         #expect(details.controls(for: F.chrome) == [.playPause, .next])   // the buttons stay
     }
 
