@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements for the Island-only app (build/island/qalm.app, from scripts/build-app.sh in its island-only mode),
+  signed with the hardened runtime. The minimum the Island needs: a subset of scripts/qalm.entitlements.
+  Contacts and location are left out (nothing in the Island-only app reads them). Never add
+  get-task-allow, cs.allow-dyld-environment-variables, cs.disable-library-validation or other cs.*
+  exceptions: the Now Playing helper runs in /usr/bin/perl, not in this process.
+-->
+<plist version="1.0">
+<dict>
+  <!-- NSAppleScript: asks Music or Spotify what is playing and sends play, pause and skip (the fallback when the Now Playing helper is unavailable) -->
+  <key>com.apple.security.automation.apple-events</key><true/>
+  <!-- EKEventStore: the next calendar event on the Island (QalmTime), only when switched on -->
+  <key>com.apple.security.personal-information.calendars</key><true/>
+</dict>
+</plist>

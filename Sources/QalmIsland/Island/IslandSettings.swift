@@ -156,3 +156,14 @@ enum IslandKinds {
     /// Kinds that can never be switched off.
     static func isAlwaysOn(_ kind: ActivityKind) -> Bool { kind == .notice }
 }
+
+/// Which `island.rightGlyph` the Island acts on. A pinned metric this app may not show (the
+/// Island-only app shows only the Island's own metrics) falls back to the setting's default glyph.
+/// The stored value is never rewritten, so the full app, sharing the settings file, keeps the pin.
+enum IslandPinning {
+    /// - Parameter allowed: the metrics a pin may show; nil allows any.
+    static func effective(_ stored: IslandIdleGlyph, allowed: Set<MetricID>?) -> IslandIdleGlyph {
+        guard let metric = stored.metric, let allowed, !allowed.contains(metric) else { return stored }
+        return SettingKey<IslandIdleGlyph>.islandRightGlyph.defaultValue
+    }
+}

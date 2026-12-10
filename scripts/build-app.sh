@@ -3,6 +3,10 @@
 #
 #   scripts/build-app.sh              build and sign build/qalm.app (hardened runtime, scripts/qalm.entitlements)
 #   scripts/build-app.sh --install    also copy it to /Applications (quits a running copy first)
+#   scripts/build-app.sh --island-only  the Island-only app instead (the qalm-island product): build/island/qalm.app,
+#                        scripts/qalm-island.entitlements and only the usage strings it needs. Same name,
+#                        executable and default bundle id as the full app, so installing one over the
+#                        other keeps the login item and the privacy grants (docs/ENGINEERING.md)
 #
 # Environment:
 #   QALM_SIGN_IDENTITY   code-signing identity (name or SHA-1). If unset, the self-signed identity
@@ -14,35 +18,64 @@
 #   QALM_SWIFT_FLAGS     extra flags for `swift build`; default "-Xswiftc -warnings-as-errors". CI's build step
 #                        passes the same flags, so this step reuses its release build instead of redoing it.
 #   QALM_BUILD           CFBundleVersion, default the git commit count (or 1)
+#   QALM_BUNDLE_ID       CFBundleIdentifier and signing identifier, default dev.qalm.qalm. Review and
+#                        measurement builds use another id (e.g. dev.qalm.island.review) so they never
+#                        share TCC grants, the login item or (with QALM_SETTINGS_DIR) settings with the
+#                        owner's app. --install refuses any id but the default.
 set -eu
 
 INSTALL=0
+ISLAND_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --install) INSTALL=1 ;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    --island-only) ISLAND_ONLY=1 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "Unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
 
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
-APP="$ROOT/build/qalm.app"
+PRODUCTION_ID="dev.qalm.qalm"
+BUNDLE_ID="${QALM_BUNDLE_ID:-$PRODUCTION_ID}"
+printf '%s' "$BUNDLE_ID" | grep -Eq '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' \
+  || { echo "QALM_BUNDLE_ID is not a reverse-DNS bundle id: $BUNDLE_ID" >&2; exit 2; }
+if [ "$INSTALL" -eq 1 ] && [ "$BUNDLE_ID" != "$PRODUCTION_ID" ]; then
+  echo "error: --install only installs $PRODUCTION_ID; a $BUNDLE_ID build stays in build/." >&2
+  exit 2
+fi
+if [ "$ISLAND_ONLY" -eq 1 ]; then
+  PRODUCT="qalm-island"
+  APP="$ROOT/build/island/qalm.app"
+  ENTITLEMENTS="$ROOT/scripts/qalm-island.entitlements"
+else
+  PRODUCT="qalm"
+  APP="$ROOT/build/qalm.app"
+  ENTITLEMENTS="$ROOT/scripts/qalm.entitlements"
+fi
 VERSION="${QALM_VERSION:-0.1.0}"
 BUILD="${QALM_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 
 echo "Building release binary (arm64)..."
 # Same flags as the CI build step (.github/workflows/ci.yml): any difference rebuilds every module.
 FLAGS="${QALM_SWIFT_FLAGS--Xswiftc -warnings-as-errors}"
+if [ "$ISLAND_ONLY" -eq 1 ]; then
+  # Only the Island-only product (CI's build step has already built every target with these flags).
+  # shellcheck disable=SC2086
+  swift build -c release --arch arm64 $FLAGS --product "$PRODUCT"
+else
+  # shellcheck disable=SC2086
+  swift build -c release --arch arm64 $FLAGS
+fi
 # shellcheck disable=SC2086
-swift build -c release --arch arm64 $FLAGS
-# shellcheck disable=SC2086
-BIN="$(swift build -c release --arch arm64 $FLAGS --show-bin-path)/qalm"
+BIN="$(swift build -c release --arch arm64 $FLAGS --show-bin-path)/$PRODUCT"
 [ -x "$BIN" ] || { echo "Build product not found: $BIN" >&2; exit 1; }
 
 echo "Assembling $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+# Both variants' executable is Contents/MacOS/qalm: one process name for pgrep, quit and Activity Monitor.
 cp "$BIN" "$APP/Contents/MacOS/qalm"
 # Drop local symbols before signing (31.5 MB -> 13.7 MB); signing after keeps the signature valid.
 strip -x "$APP/Contents/MacOS/qalm"
@@ -56,12 +89,31 @@ mkdir -p "$APP/Contents/Frameworks"
 mv "$APP/Contents/Frameworks/mediaremote-adapter.pl" "$APP/Contents/Resources/mediaremote-adapter.pl"
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
 
+# Privacy usage strings. The full app: every feature's. The Island-only app: only what it can ask
+# for (Music and Spotify over Apple events, the calendar, the music waveform's audio tap). Bluetooth
+# comes from system_profiler and Core Audio there, which need no permission.
+if [ "$ISLAND_ONLY" -eq 1 ]; then
+  USAGE_STRINGS='  <key>NSAppleEventsUsageDescription</key><string>qalm asks Music or Spotify which song is playing, to show its title and cover in the Island, and sends them play, pause and skip when you use the Island'"'"'s buttons.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>qalm reads your calendar only to show your next event on the Island, and only when you switch that on.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>qalm measures only how loud the playing music is, on this Mac, to draw the Island'"'"'s live waveform, and only if you switch that on. It never records, stores or sends audio.</string>'
+else
+  USAGE_STRINGS='  <key>NSAppleEventsUsageDescription</key><string>qalm sends commands you choose, and steps of Autopilot tasks you start, to Finder, System Events, Notes, Mail, Safari, Music and Spotify. It also asks Music or Spotify which song is playing, to show its title and cover in the Island.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>qalm reads your calendar only when you switch on the calendar activity or run an Autopilot task that needs it.</string>
+  <key>NSRemindersFullAccessUsageDescription</key><string>qalm reads and updates your reminders only when you use a reminders feature or run an Autopilot task that needs them.</string>
+  <key>NSContactsUsageDescription</key><string>qalm looks up contact names only when a feature or an Autopilot task you start needs them.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>qalm measures only how loud the playing music is, on this Mac, to draw the Island'"'"'s live waveform, and only if you switch that on. It never records, stores or sends audio.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>qalm shows the battery level and connection state of your Bluetooth devices.</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>qalm needs location permission only to show the name of the Wi-Fi network you are on, and only if you switch that on.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>qalm reads or changes files on your Desktop only when you run a command or an Autopilot task that works with them.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>qalm reads or changes files in Documents only when you run a command or an Autopilot task that works with them.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>qalm reads or changes files in Downloads only when you run a command or an Autopilot task that works with them.</string>'
+fi
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>dev.qalm.qalm</string>
+  <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleName</key><string>qalm</string>
   <key>CFBundleDisplayName</key><string>qalm</string>
   <key>CFBundleExecutable</key><string>qalm</string>
@@ -74,16 +126,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>LSUIElement</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>qalm sends commands you choose, and steps of Autopilot tasks you start, to Finder, System Events, Notes, Mail, Safari, Music and Spotify. It also asks Music or Spotify which song is playing, to show its title and cover in the Island.</string>
-  <key>NSCalendarsFullAccessUsageDescription</key><string>qalm reads your calendar only when you switch on the calendar activity or run an Autopilot task that needs it.</string>
-  <key>NSRemindersFullAccessUsageDescription</key><string>qalm reads and updates your reminders only when you use a reminders feature or run an Autopilot task that needs them.</string>
-  <key>NSContactsUsageDescription</key><string>qalm looks up contact names only when a feature or an Autopilot task you start needs them.</string>
-  <key>NSAudioCaptureUsageDescription</key><string>qalm measures only how loud the playing music is, on this Mac, to draw the Island's live waveform, and only if you switch that on. It never records, stores or sends audio.</string>
-  <key>NSBluetoothAlwaysUsageDescription</key><string>qalm shows the battery level and connection state of your Bluetooth devices.</string>
-  <key>NSLocationWhenInUseUsageDescription</key><string>qalm needs location permission only to show the name of the Wi-Fi network you are on, and only if you switch that on.</string>
-  <key>NSDesktopFolderUsageDescription</key><string>qalm reads or changes files on your Desktop only when you run a command or an Autopilot task that works with them.</string>
-  <key>NSDocumentsFolderUsageDescription</key><string>qalm reads or changes files in Documents only when you run a command or an Autopilot task that works with them.</string>
-  <key>NSDownloadsFolderUsageDescription</key><string>qalm reads or changes files in Downloads only when you run a command or an Autopilot task that works with them.</string>
+$USAGE_STRINGS
 </dict>
 </plist>
 EOF
@@ -106,7 +149,6 @@ else
     echo "warning: run scripts/make-signing-identity.sh once to keep permissions across rebuilds." >&2
   fi
 fi
-ENTITLEMENTS="$ROOT/scripts/qalm.entitlements"
 plutil -lint "$ENTITLEMENTS" >/dev/null
 # Only a Developer ID identity gets a secure timestamp (needed for notarization). Ad-hoc signatures
 # cannot carry one, and local identities skip it so builds work offline.
@@ -122,7 +164,7 @@ echo "Signing (identity: $IDENTITY [$IDENTITY_SOURCE], hardened runtime)"
 # require the same certificate before it lets perl load it (IslandAdapterPaths.verifySignatures).
 codesign --force --sign "$IDENTITY" --identifier dev.qalm.MediaRemoteAdapter \
   --options runtime "$TIMESTAMP" "$APP/Contents/Frameworks/MediaRemoteAdapter.framework"
-codesign --force --sign "$IDENTITY" --identifier dev.qalm.qalm \
+codesign --force --sign "$IDENTITY" --identifier "$BUNDLE_ID" \
   --options runtime --entitlements "$ENTITLEMENTS" "$TIMESTAMP" "$APP"
 codesign --verify --deep --strict "$APP"
 codesign --verify --strict "$APP/Contents/Frameworks/MediaRemoteAdapter.framework"
@@ -142,8 +184,11 @@ for forbidden in com.apple.security.get-task-allow \
     echo "Signature carries forbidden entitlement $forbidden" >&2; exit 1
   fi
 done
-echo "$SIGNED_ENTITLEMENTS" | grep -q com.apple.security.automation.apple-events \
-  || { echo "Signature is missing the entitlements from $ENTITLEMENTS" >&2; exit 1; }
+# Every entitlement in the chosen file must be in the signature (the file is the variant's own list).
+for key in $(plutil -convert xml1 -o - "$ENTITLEMENTS" | sed -nE 's|.*<key>([^<]+)</key>.*|\1|p'); do
+  echo "$SIGNED_ENTITLEMENTS" | grep -q "$key" \
+    || { echo "Signature is missing $key from $ENTITLEMENTS" >&2; exit 1; }
+done
 
 echo "Checking isolation rules..."
 "$ROOT/scripts/check-isolation.sh"

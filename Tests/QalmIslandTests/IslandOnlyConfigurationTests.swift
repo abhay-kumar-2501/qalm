@@ -149,6 +149,54 @@ import Testing
                 "list only: \(Set(IslandSensorNeeds.metrics).subtracting(union)), subscribed only: \(union.subtracting(IslandSensorNeeds.metrics))")
     }
 
+    /// A metric pinned from Telemetry in the full app (`island.rightGlyph = .metric`) that is not one of
+    /// the Island's own: the Island-only app draws the default glyph and lists no pin, and the stored
+    /// value is left as it is, so the full app still shows the pin when it comes back.
+    @Test func aPinOutsideTheIslandMetricsFallsBackAndIsKept() throws {
+        let foreign: MetricID = "thermal.soc.max"
+        let own: MetricID = "battery.percent"
+        let allowed = try #require(IslandFeature.Configuration.islandOnly.pinnableMetrics)
+        #expect(!allowed.contains(foreign) && allowed.contains(own))
+        #expect(IslandFeature.Configuration.full.pinnableMetrics == nil)
+        #expect(h.hub.descriptor(foreign) != nil && h.hub.descriptor(own) != nil)
+        h.hub.publish(foreign, .number(41.23))
+        h.hub.publish(own, .number(80))
+        h.settings.set(.islandRightGlyph, .metric(foreign))
+
+        // The rule itself: only a pin outside the list changes, to the setting's default.
+        let defaultGlyph = SettingKey<IslandIdleGlyph>.islandRightGlyph.defaultValue
+        #expect(IslandPinning.effective(.metric(foreign), allowed: Set(allowed)) == defaultGlyph)
+        #expect(IslandPinning.effective(.metric(own), allowed: Set(allowed)) == IslandIdleGlyph.metric(own))
+        #expect(IslandPinning.effective(.battery, allowed: Set(allowed)) == IslandIdleGlyph.battery)
+        #expect(IslandPinning.effective(.metric(foreign), allowed: nil) == IslandIdleGlyph.metric(foreign))
+
+        // The Island: nothing pinned is drawn or subscribed; the stored pin is untouched.
+        let only = feature(.islandOnly, built: Built())
+        only.start()
+        #expect(only.controller?.content.pinnedMetric == nil)
+        #expect(h.hub.activeDemand(for: foreign) == nil)
+        #expect(h.settings.get(.islandRightGlyph) == IslandIdleGlyph.metric(foreign))
+
+        // Settings: no pinned row for it, so no Unpin that would rewrite it.
+        let model = IslandSettingsModel(context: h.context, pinnableMetrics: only.settingsView().pinnableMetrics)
+        #expect(model.pinnedMetric == nil)
+
+        // One of the Island's own metrics pinned: shown in both places.
+        h.settings.set(.islandRightGlyph, .metric(own))
+        #expect(model.pinnedMetric == own)
+        #expect(only.controller?.content.pinnedMetric?.text.contains("80") == true)
+        only.stop()
+
+        // The full app still shows the foreign pin.
+        h.settings.set(.islandRightGlyph, .metric(foreign))
+        let full = feature(.full, built: Built())
+        full.start()
+        #expect(full.controller?.content.pinnedMetric?.text.contains("41") == true)
+        #expect(full.settingsView().pinnableMetrics == nil)
+        #expect(IslandSettingsModel(context: h.context).pinnedMetric == foreign)
+        full.stop()
+    }
+
     /// The controller's own subscriptions at defaults (every kind on) stay inside the list.
     @Test func theControllerSubscribesOnlyToListedMetrics() {
         let controller = h.makeController()

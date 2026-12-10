@@ -21,18 +21,25 @@ import SwiftUI
         public var levelsPill: Bool
         /// The Activities switches shown in Settings; nil shows every switchable kind.
         public var activityKinds: [ActivityKind]?
+        /// The metrics a pin (`island.rightGlyph = .metric`) may show; nil allows any. A pin outside
+        /// the list is drawn as the default glyph and hidden from Settings, but never rewritten, so
+        /// the full app still has it.
+        public var pinnableMetrics: [MetricID]?
 
-        public init(menuBarReadout: Bool, levelsPill: Bool, activityKinds: [ActivityKind]?) {
+        public init(menuBarReadout: Bool, levelsPill: Bool, activityKinds: [ActivityKind]?,
+                    pinnableMetrics: [MetricID]? = nil) {
             self.menuBarReadout = menuBarReadout
             self.levelsPill = levelsPill
             self.activityKinds = activityKinds
+            self.pinnableMetrics = pinnableMetrics
         }
 
         /// Everything, as in the full app.
         public static let full = Configuration(menuBarReadout: true, levelsPill: true, activityKinds: nil)
         /// The Island-only app.
         public static let islandOnly = Configuration(menuBarReadout: false, levelsPill: false,
-                                                     activityKinds: [.nowPlaying, .calendar])
+                                                     activityKinds: [.nowPlaying, .calendar],
+                                                     pinnableMetrics: IslandSensorNeeds.metrics)
     }
 
     /// Seams for tests: no real windows, notifications or system observers.
@@ -143,7 +150,9 @@ import SwiftUI
     private func startIsland() {
         guard island == nil else { return }
         readout?.islandCanHost = true
-        let controller = IslandController(context: context, dependencies: deps.island)
+        var islandDeps = deps.island
+        islandDeps.pinnableMetrics = configuration.pinnableMetrics.map(Set.init)
+        let controller = IslandController(context: context, dependencies: islandDeps)
         controller.fallbackWithoutBattery = fallback?.withoutBattery
         controller.fallbackText = fallback?.full
         island = controller
@@ -164,6 +173,9 @@ import SwiftUI
 
     public var commandProviders: [any CommandProvider] { [] }
 
+    /// `island.visible`: the user's own Island on/off, for a host's "Show/Hide Island" menu item.
+    public static var visibilityKey: SettingKey<Bool> { .islandVisible }
+
     public func makeSettingsView() -> AnyView? { AnyView(settingsView()) }
 
     func settingsView() -> IslandMenuBarSettingsView {
@@ -175,6 +187,7 @@ import SwiftUI
         return IslandMenuBarSettingsView(context: context, readoutSection: readoutSection,
                                          showsLevelsPill: configuration.levelsPill,
                                          activityKinds: configuration.activityKinds,
+                                         pinnableMetrics: configuration.pinnableMetrics.map(Set.init),
                                          notifier: deps.island.notifier)
     }
 

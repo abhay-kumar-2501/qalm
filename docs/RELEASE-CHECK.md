@@ -1,5 +1,22 @@
 # qalm release check
 
+## Island-only app
+
+The Island-only app (`scripts/build-app.sh --island-only`, see [ENGINEERING.md](ENGINEERING.md#two-products)) gets these rows in every release check, beside the full app's. The static rows run in CI; the on-device rows need a person at the Mac and the installed build.
+
+| # | Item | How |
+|---|---|---|
+| I1 | Builds and signs | `scripts/build-app.sh --island-only`: hardened runtime, `scripts/qalm-island.entitlements` (Apple events, calendars), 3 usage strings (Apple events, calendars, audio capture). `scripts/check-isolation.sh` OK. |
+| I2 | Static footprint | `scripts/measure-footprint.sh`: executable and bundle size and linked frameworks for both apps, and no symbols of an excluded module in the Island-only executable. CI uploads the table as `footprint-<sha>`. |
+| I3 | Runtime memory and CPU, idle | On device, Island-only installed, after 60 s to settle: `ps -o %cpu=,rss=,time= -p $(pgrep -x qalm)` every 5 s for 120 s. Record CPU (Δtime / 120 s) and max RSS next to the full app's (row 3 above). Expect well under the full app. |
+| I4 | Runtime memory and CPU, active | Same sampling while music plays with the Island open, then during volume and brightness changes. |
+| I5 | The Island shows | Volume, brightness, music (title, art, and play/pause/skip from any player), the next calendar event (Events switch on), charging (plug and unplug), and a Bluetooth connect (headphones). |
+| I6 | No pill under Apple's HUD | Change volume and brightness: only Apple's own pop-up and the Island's wings, never a qalm pill under the pop-up, even with a stored "next to the pop-up" placement. |
+| I7 | Settings | Menu bar icon > Settings…: exactly Island, Events and General. General has Open at login, the version, Reveal Data Folder and Quit qalm, and no reset or remove-all-data. |
+| I8 | Every window closes | The Settings window closes with its ✕ button, Esc and ⌘W. |
+| I9 | Installing over the full app | With the full app installed, Launch at login on and Accessibility, Calendars and Automation (Music, Spotify) granted: back up `~/Library/Application Support/qalm`, install Island-only. Launch at login is still on after a log out and in; no grant is asked again; the other features' settings are still in `settings.json`. Installing the full app back restores everything. |
+| I10 | The Accessibility ask | Without the Accessibility grant (a review bundle id has none): the first time the Island would show its wings but cannot see the app's menus, a small prompt under the notch offers "Allow" and "Not now". Allow opens macOS's own Accessibility prompt; either answer is remembered and it never asks again by itself; Settings > Island > Menus can ask again. |
+
 ## v2 release check (2026-12-01)
 
 Coexistence check ("does qalm play nicely with macOS") before the v2 release. Target Mac: MacBook Air M4, macOS 26.5.2 (25F84), Swift 6.2.3, Command Line Tools only, on AC power (battery 100%, charged). The app had never been installed on this Mac: no `~/Library/Application Support/qalm`, no Keychain item, no `dev.qalm.qalm` preferences before the run.
