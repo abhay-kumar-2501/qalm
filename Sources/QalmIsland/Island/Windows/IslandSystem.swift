@@ -20,6 +20,8 @@ enum IslandSystemEvent: Sendable, Equatable {
     case menuTracking(Bool)
     /// The shared window list (or the auto-hide setting) was read again off the main thread and differs.
     case windowsChanged
+    /// The Accessibility grant may have changed (`com.apple.accessibility.api`): trust is read again.
+    case accessibilityChanged
 }
 
 /// The last frame seen per status bar window, so a notification with an unchanged frame is dropped.
@@ -63,6 +65,11 @@ struct IslandMenuTitles: Sendable, Equatable {
     /// Reads the app's menu titles off the main thread with a 150 ms timeout per call; nil without
     /// Accessibility or on failure (the Island then treats the menus as reaching the notch).
     func readMenuTitles(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuTitles?) -> Void)
+    /// Whether qalm may use Accessibility now (`AXIsProcessTrusted`: a check, never a prompt).
+    var accessibilityTrusted: Bool { get }
+    /// Opens macOS's own Accessibility flow (`AXIsProcessTrustedWithOptions` with the prompt
+    /// option). Only after the person chose "Allow" in the Island's prompt or Settings.
+    func requestAccessibility()
     /// Starts the notification observers; the token removes them.
     func observe(_ handler: @escaping @MainActor (IslandSystemEvent) -> Void) -> ObservationToken
     /// Notification observers installed now (Diagnostics).
@@ -125,6 +132,12 @@ struct IslandMenuTitles: Sendable, Equatable {
         return number.boolValue
     }
 
+    var accessibilityTrusted: Bool { AXIsProcessTrusted() }
+
+    func requestAccessibility() {
+        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    }
+
     func readMenuTitles(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuTitles?) -> Void) {
         // `AXIsProcessTrusted` only checks: it never prompts.
         Self.accessibility.run({ AXIsProcessTrusted() ? LiveIslandSystem.menuTitles(pid: pid) : nil }, then: completion)
@@ -181,6 +194,8 @@ struct IslandMenuTitles: Sendable, Equatable {
         let distributed = DistributedNotificationCenter.default()
         add(distributed, Notification.Name("com.apple.HIToolbox.beginMenuTrackingNotification"), .menuTracking(true))
         add(distributed, Notification.Name("com.apple.HIToolbox.endMenuTrackingNotification"), .menuTracking(false))
+        // A grant or revoke in System Settings, seen at once (no relaunch).
+        add(distributed, Notification.Name("com.apple.accessibility.api"), .accessibilityChanged)
         // The readout widening or narrowing moves every status item left of it: re-measure, only
         // when a status bar window's frame really changed (the controller coalesces bursts).
         let frames = StatusWindowFrames()

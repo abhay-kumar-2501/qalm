@@ -44,6 +44,9 @@ import QalmCore
     /// Without Accessibility the menu read answers nil, whatever `menuEdge` says.
     var accessibilityTrusted = true
     private(set) var menuReads = 0
+    /// The system's own Accessibility flow was asked for (never a real prompt in tests).
+    private(set) var accessibilityRequests = 0
+    func requestAccessibility() { accessibilityRequests += 1 }
     private var handlers: [Int: @MainActor (IslandSystemEvent) -> Void] = [:]
     private var next = 0
 
@@ -180,6 +183,31 @@ extension IslandMenuTitles {
     }
 }
 
+/// The first-time Accessibility prompt: counts and answers on demand; never a window.
+@MainActor final class FakeAccessibilityPrompt: IslandAccessibilityPrompting {
+    private(set) var presented = 0
+    private(set) var dismissed = 0
+    private(set) var isUp = false
+    private var allow: (@MainActor () -> Void)?
+    private var notNow: (@MainActor () -> Void)?
+
+    func present(on geometry: IslandGeometry, allow: @escaping @MainActor () -> Void,
+                 notNow: @escaping @MainActor () -> Void) {
+        presented += 1
+        isUp = true
+        self.allow = allow
+        self.notNow = notNow
+    }
+
+    func dismiss() {
+        dismissed += 1
+        isUp = false
+    }
+
+    func pressAllow() { isUp = false; allow?() }
+    func pressNotNow() { isUp = false; notNow?() }
+}
+
 /// Everything an Island test needs: a fake context, clock, scheduler, system, windows and notifier.
 @MainActor struct IslandHarness {
     let scheduler = ManualScheduler()
@@ -192,6 +220,7 @@ extension IslandMenuTitles {
     let ticker = FakeTicker()
     /// Core Audio's process list and running apps: empty and fake, never the real Mac's.
     let appSystem = FakeAppSystem()
+    let prompt = FakeAccessibilityPrompt()
     let activities: ActivityCenter
     let verbs = VerbRegistry()
     let base: ReadoutContextHarness
@@ -217,9 +246,10 @@ extension IslandMenuTitles {
 
     var islandDependencies: IslandController.Dependencies {
         let scheduler = self.scheduler
-        let backend = tapBackend, ticker = self.ticker, appSystem = self.appSystem
+        let backend = tapBackend, ticker = self.ticker, appSystem = self.appSystem, prompt = self.prompt
         return IslandController.Dependencies(scheduler: scheduler, clock: { t0.addingTimeInterval(scheduler.now) },
                                              notifier: notifier, system: system, surfaces: surfaces,
+                                             accessibilityPrompt: prompt,
                                              makeMeter: { AudioLevelMeter(settings: $0, backend: backend,
                                                                           ticker: { ticker.make($0, $1) }) },
                                              autoBezel: autoBezel, makeAppSystem: { appSystem },

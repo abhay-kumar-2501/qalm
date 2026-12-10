@@ -85,6 +85,7 @@ import SwiftUI
 
     /// The Menus row's button: macOS's own Accessibility prompt the first time, System Settings after.
     func allowAccessibility() { context.permissions.request(.accessibility) }
+    func openAccessibilitySettings() { context.permissions.openSystemSettings(for: .accessibility) }
 
     /// The readouts shown like the system's own: volume (and output, microphone) and brightness.
     static let readoutKinds: [ActivityKind] = [.audio, .brightness]
@@ -193,13 +194,10 @@ struct IslandMenuBarSettingsView: View {
                 }
 
                 Section {
-                    LabeledContent("Accessibility") {
-                        if model.accessibilityTrusted {
-                            Text("Allowed").foregroundStyle(.secondary)
-                        } else {
-                            Button("Open Settings") { model.allowAccessibility() }
-                        }
-                    }
+                    // On asks again (macOS's own flow); off opens System Settings, where it is revoked.
+                    Toggle("Let the Island see app menus", isOn: Binding(
+                        get: { model.accessibilityTrusted },
+                        set: { $0 ? model.allowAccessibility() : model.openAccessibilitySettings() }))
                 } header: {
                     Text("Menus")
                 } footer: {
