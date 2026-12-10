@@ -257,7 +257,7 @@ import Testing
         let line = IslandText.lineHeight(IslandText.messageFont)
         #expect(notice.header == max(IslandConstants.expandedSymbolFrame, title + 2 + 2 * line))
         // No floor under a notice: 8 pt under the band, its rows, 14 pt at the bottom; nothing else.
-        #expect(notice.height == (33 + 8 + notice.header + 6 + 26 + 14).rounded(.up))
+        #expect(notice.height == (33 + 8 + notice.header + 6 + IslandConstants.expandedActionsHeight + 14).rounded(.up))
         #expect(notice.isNotice)
         // Anything else keeps the minimum height.
         let timer = makeLayout(IslandFace(symbol: "timer", tone: .plain, value: .text("4:12"), title: "Tea"), actions: false)

@@ -68,9 +68,11 @@ struct IslandSymbolView: View {
     var body: some View {
         if let battery = face.battery {
             IslandBatteryGlyph(state: battery, height: Self.batteryHeight(size), entrance: face.batteryEntrance)
-        } else if face.showsCover, let bundleID = face.appBundleID,
-                  IslandMusicCover.canDraw(bundleID: bundleID, art: nowPlaying?.detail(for: bundleID)?.art) {
-            IslandMusicCover(bundleID: bundleID, art: nowPlaying?.detail(for: bundleID)?.art, side: Self.coverSide(size))
+        } else if face.showsCover, let key = face.mediaKey,
+                  case let detail = nowPlaying?.detail(for: key), case let app = detail?.bundleID ?? face.appBundleID ?? key,
+                  IslandMusicCover.canDraw(bundleID: app, art: detail?.art) {
+            // The app's icon until a cover is known: for web audio, the browser the system names.
+            IslandMusicCover(bundleID: app, art: detail?.art, side: Self.coverSide(size))
         } else if let bundleID = face.appBundleID, IslandAppIcon.state(for: bundleID).isLoading {
             IslandIconPlaceholder(side: Self.side(size))
         } else if let bundleID = face.appBundleID, let icon = IslandAppIcon.image(for: bundleID) {

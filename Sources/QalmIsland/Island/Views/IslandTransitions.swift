@@ -120,6 +120,8 @@ struct IslandWaveformView: View {
     var playing = true
     /// The playing app's name, for VoiceOver ("Playing <title> by <artist> on <app>").
     var appName: String? = nil
+    /// The track details' key (`IslandFace.mediaKey`: web audio has one but no bundle ID).
+    var detailKey: String? = nil
     @Environment(\.hudRendering) private var rendering
     @Environment(\.islandNowPlaying) private var nowPlaying
 
@@ -186,7 +188,7 @@ struct IslandWaveformView: View {
     }
 
     var body: some View {
-        let detail = nowPlaying?.detail(for: bundleID)
+        let detail = nowPlaying?.detail(for: detailKey ?? bundleID)
         let playing = Self.isPlaying(output: self.playing, reported: detail?.state)
         let mode = Self.barsMode(bundleID == nil ? nil : meter?.state, playing: playing)
         IslandMusicBars(meter: mode == .live ? meter : nil, bundleID: bundleID,

@@ -77,7 +77,7 @@ enum IslandConstants {
     static let expandedSymbolFrame: CGFloat = 32
     static let expandedSymbolSpacing: CGFloat = 10
     static let expandedBarHeight: CGFloat = 10
-    static let expandedActionsHeight: CGFloat = 26
+    static let expandedActionsHeight: CGFloat = 28
     static let expandedGap: CGFloat = 6
     /// One row of another running activity under the primary (B8).
     static let trayRowHeight: CGFloat = 24

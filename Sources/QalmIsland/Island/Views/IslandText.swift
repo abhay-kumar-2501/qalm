@@ -141,6 +141,8 @@ import Foundation
             } else {
                 text += 2 + lineHeight(subtitleFont)
             }
+        } else if face?.waveform == true {
+            text += 2 + lineHeight(subtitleFont)          // music: "artist · app" under the track
         }
         let line = lineHeight(lineFont)
         return IslandExpandedLayout(topInset: topInset, header: max(IslandConstants.expandedSymbolFrame, text),
