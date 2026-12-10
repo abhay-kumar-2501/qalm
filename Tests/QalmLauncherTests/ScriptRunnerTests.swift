@@ -12,6 +12,34 @@ import Testing
                          timeout: timeout, killGrace: killGrace, outputLimit: outputLimit)
     }
 
+    /// Where a test's scripts record every process they start (`echo $$ >> pids`), for `reap`.
+    private func pidsFile(_ dir: URL) -> String { dir.appendingPathComponent("pids").path }
+
+    /// Ends every process the test's scripts recorded, even when the test failed early (a failed
+    /// `#require`, a hang): SIGTERM, then SIGKILL to whatever is still alive after a short bounded
+    /// wait. A script that ignores SIGTERM once ran on for days after a failed run; now none can
+    /// outlive its test. Only shells and `sleep` are signalled, so a reused pid is never hit.
+    private func reap(_ dir: URL) {
+        let text = (try? String(contentsOfFile: pidsFile(dir), encoding: .utf8)) ?? ""
+        let pids = text.split(whereSeparator: \.isNewline)
+            .compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) }
+            .filter { $0 > 1 && Self.isScriptProcess($0) }
+        pids.forEach { kill($0, SIGTERM) }
+        var alive = pids.filter { kill($0, 0) == 0 }
+        for _ in 0..<20 where !alive.isEmpty {             // up to 0.5 s
+            usleep(25_000)
+            alive = alive.filter { kill($0, 0) == 0 }
+        }
+        alive.forEach { kill($0, SIGKILL) }
+    }
+
+    private static func isScriptProcess(_ pid: pid_t) -> Bool {
+        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return false }
+        let name = String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        return ["/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash", "/bin/sleep"].contains(name)
+    }
+
     @Test func runsWithArgumentsWorkingDirectoryAndPath() async throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -39,7 +67,8 @@ import Testing
     @Test func timeoutSendsSIGTERM() async throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let script = try writeScript("#!/bin/sh\nexec sleep 30\n", named: "slow.sh", in: dir)
+        defer { reap(dir) }
+        let script = try writeScript("#!/bin/sh\necho $$ >> '\(pidsFile(dir))'\nexec sleep 30\n", named: "slow.sh", in: dir)
         let start = Date()
         let result = await ProcessScriptRunner().run(request(script, timeout: 0.3, killGrace: 5))
         #expect(result.timedOut)
@@ -51,12 +80,21 @@ import Testing
     @Test func aScriptIgnoringSIGTERMGetsSIGKILLAfterTheGrace() async throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        // Busy loop with shell builtins only, so no child process outlives the test. The ready
-        // file is written after the trap is set: SIGTERM is sent only once the script ignores it
-        // (a fixed timeout raced the shell's start-up on a loaded runner and killed it with 15).
+        defer { reap(dir) }
+        // The script ignores SIGTERM, then becomes `sleep 20` (the ignore survives exec): it holds
+        // no CPU and, if everything else failed, still ends by itself. `reap` ends it with the
+        // test either way. The ready file is written after the trap is set: SIGTERM is sent only
+        // once the script ignores it (a fixed timeout raced the shell's start-up on a loaded
+        // runner and killed it with 15).
         let ready = dir.appendingPathComponent("ready")
-        let script = try writeScript("#!/bin/sh\ntrap '' TERM\necho started\n: > '\(ready.path)'\nwhile :; do :; done\n",
-                                     named: "stubborn.sh", in: dir)
+        let script = try writeScript("""
+        #!/bin/sh
+        echo $$ >> '\(pidsFile(dir))'
+        trap '' TERM
+        echo started
+        : > '\(ready.path)'
+        exec sleep 20
+        """, named: "stubborn.sh", in: dir)
         let runner = ProcessScriptRunner()
         let req = request(script, timeout: 60, killGrace: 0.4)
         let task = Task { await runner.run(req) }
@@ -91,7 +129,8 @@ import Testing
     @Test func cancellingStopsTheProcess() async throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let script = try writeScript("#!/bin/sh\nexec sleep 30\n", named: "wait.sh", in: dir)
+        defer { reap(dir) }
+        let script = try writeScript("#!/bin/sh\necho $$ >> '\(pidsFile(dir))'\nexec sleep 30\n", named: "wait.sh", in: dir)
         let runner = ProcessScriptRunner()
         let req = request(script, timeout: 30)
         let task = Task { await runner.run(req) }
@@ -108,7 +147,16 @@ import Testing
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let pidFile = dir.appendingPathComponent("child.pid")
-        let script = try writeScript("#!/bin/sh\nsleep 60 &\necho $! > '\(pidFile.path)'\nwait\n", named: "kids.sh", in: dir)
+        defer { reap(dir) }
+        let pids = pidsFile(dir)
+        let script = try writeScript("""
+        #!/bin/sh
+        echo $$ >> '\(pids)'
+        sleep 60 &
+        echo $! >> '\(pids)'
+        echo $! > '\(pidFile.path)'
+        wait
+        """, named: "kids.sh", in: dir)
         let runner = ProcessScriptRunner()
         let req = request(script, timeout: 60, killGrace: 1)
         let task = Task { await runner.run(req) }
@@ -124,6 +172,48 @@ import Testing
         #expect(result.stopped)
         var alive = true
         for _ in 0..<80 where alive {                      // up to 2 s for the signal to land and the zombie to be reaped
+            try await Task.sleep(for: .milliseconds(25))
+            alive = kill(childPID, 0) == 0
+        }
+        #expect(!alive)
+    }
+
+    /// The script dies of SIGTERM, so the run ends at once; a child it started that ignores SIGTERM
+    /// must still get SIGKILL after the grace. It used to survive: the job that owed the SIGKILL
+    /// was released as soon as the run ended.
+    @Test func aChildIgnoringSIGTERMIsKilledEvenAfterTheScriptIsGone() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        defer { reap(dir) }
+        let pids = pidsFile(dir)
+        let childFile = dir.appendingPathComponent("child.pid")
+        let ready = dir.appendingPathComponent("ready")
+        // The child ignores SIGTERM, keeps no pipe open (so the run ends with the script) and
+        // becomes `sleep 20`, which ends it by itself if everything else failed.
+        let script = try writeScript("""
+        #!/bin/sh
+        echo $$ >> '\(pids)'
+        (trap '' TERM; : > '\(ready.path)'; exec sleep 20) < /dev/null > /dev/null 2>&1 &
+        echo $! >> '\(pids)'
+        echo $! > '\(childFile.path)'
+        wait
+        """, named: "orphan.sh", in: dir)
+        let runner = ProcessScriptRunner()
+        let req = request(script, timeout: 60, killGrace: 0.5)
+        let task = Task { await runner.run(req) }
+        var childPID: pid_t = 0
+        for _ in 0..<400 where childPID == 0 || !FileManager.default.fileExists(atPath: ready.path) {
+            try await Task.sleep(for: .milliseconds(25))   // up to 10 s for the shells to start
+            childPID = (try? String(contentsOf: childFile, encoding: .utf8))
+                .flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+        }
+        try #require(childPID > 0 && FileManager.default.fileExists(atPath: ready.path))
+        task.cancel()                                      // SIGTERM: the script dies, the child ignores it
+        let result = await task.value
+        #expect(result.stopped)
+        #expect(result.signal == SIGTERM)
+        var alive = true
+        for _ in 0..<160 where alive {                     // up to 4 s: the 0.5 s grace, then SIGKILL
             try await Task.sleep(for: .milliseconds(25))
             alive = kill(childPID, 0) == 0
         }

@@ -29,6 +29,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
         var surfaces: any IslandSurfaceMaking
         /// The live music waveform's meter, made when the Island starts (tests pass a fake backend).
         var makeMeter: @MainActor (any SettingsStoring) -> AudioLevelMeter = { AudioLevelMeter(settings: $0) }
+        /// The music face's optional player adapters (Spotify, Music: title, artist, cover). nil
+        /// (the default, and every test that does not pass fakes): the generic face only.
+        var makeNowPlaying: @MainActor () -> IslandNowPlayingDetails? = { nil }
         /// Events show their details along the bezel for a few seconds (always on in the app; suites
         /// that check the settled wings right after an event turn it off).
         var autoBezel = true
@@ -169,6 +172,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
         self.context = context
         deps = dependencies
         let system = dependencies.system
+        let nowPlaying = dependencies.makeNowPlaying()
+        content.nowPlaying = nowPlaying
         sources = IslandSystemSources(environment: .init(hub: context.sensors, activities: context.activities,
                                                          verbs: context.verbs,
                                                          appName: { system.appName(bundleID: $0) },
@@ -177,7 +182,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
                                                                                    background: dependencies.appReads),
                                                          levelsBesideHUD: { [settings = context.settings] in
                                                              settings.get(.levelsPlacement) == .nextToHUD
-                                                         }))
+                                                         },
+                                                         nowPlaying: nowPlaying))
     }
 
     /// The readout's text while it lives in the right wing (8.2 step 4).
@@ -728,10 +734,13 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// process: the meter runs for it; anything else stops it. Visible: some display draws the
     /// Island open or in wings now. Called on every render and on suspend.
     private func syncMeter() {
-        guard let meter else { return }
         let visible = !isSuspended && displayOrder.contains { id in
             isVisible(id) && displays[id].map { !$0.model.mode.isClosed } == true
         }
+        // The music adapters read nothing while the Island cannot be seen (hidden, locked, asleep,
+        // screen saver); shown again, they follow the player afresh.
+        content.nowPlaying?.setSurfaceVisible(visible)
+        guard let meter else { return }
         if let primary = content.presentation.primary, primary.activity.kind == .nowPlaying, visible,
            let bundleID = IslandMediaSource.bundleID(fromActivityID: primary.id) {
             meter.start(for: AudioPlayerTarget(bundleID: bundleID))
@@ -942,7 +951,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
                 exited: { [weak self] in self?.displays[id]?.pointer.exited() },
                 clicked: { [weak self] in self?.clicked(id) },
                 settledInside: { [weak self] in self?.displays[id]?.pointer.entered(intent: false) },
-                moved: { [weak self] in self?.displays[id]?.pointer.moved() },
+                moved: { [weak self] in self?.displays[id]?.pointer.moved(to: $0) },
                 openDetails: { [weak self] in self?.displays[id]?.pointer.openDetails() },
                 escape: { [weak self] in self?.displays[id]?.pointer.escape() })
             let surface = deps.surfaces.makeSurface(for: model, rendering: context.hud, events: events)

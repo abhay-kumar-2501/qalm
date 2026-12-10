@@ -171,10 +171,11 @@ import Foundation
             }
             return value + CGFloat(badges) * badgeSlot
         }
+        let music = face.showsCover
         // A volume readout's device name follows the glyph in the left wing.
-        let left = IslandSymbolView.width(battery: face.battery != nil)
+        let left = IslandSymbolView.width(battery: face.battery != nil, music: music)
             + (face.wingDevice.map { IslandConstants.symbolGap + deviceWidth($0) } ?? 0)
-        let smallLeft = IslandSymbolView.width(battery: face.battery != nil, size: IslandConstants.tightGlyphSize)
+        let smallLeft = IslandSymbolView.width(battery: face.battery != nil, music: music, size: IslandConstants.tightGlyphSize)
         if face.waveform {
             // A declared width (the bars are drawn at exactly this size), whatever the value says.
             let width = IslandWaveformView.width + CGFloat(badges) * badgeSlot

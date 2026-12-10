@@ -36,6 +36,9 @@ import QalmCore
         /// Island then leaves its volume, output and brightness readouts to that pill, so one
         /// key press never shows two qalm readouts. Keep this rule when merging #92/#94.
         var levelsBesideHUD: @MainActor () -> Bool = { false }
+        /// The shown player's track details from an optional adapter (Spotify, Music): the media
+        /// source tells it which app shows. nil: the generic music face only.
+        var nowPlaying: IslandNowPlayingDetails?
     }
 
     private let env: Environment
