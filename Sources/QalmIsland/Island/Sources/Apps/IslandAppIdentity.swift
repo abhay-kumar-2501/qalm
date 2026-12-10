@@ -357,7 +357,15 @@ struct IslandBundleInfo: Equatable, Sendable {
     }
 
     static func set(_ identity: IslandAppIdentity?, for id: String, until: Date? = nil) {
-        if let identity { byActivity[id] = (identity, until) } else { byActivity.removeValue(forKey: id) }
+        if let identity {
+            byActivity[id] = (identity, until)
+            // The face will draw this app's icon: resolve it off the main thread now, once.
+            if identity.bundlePath == nil, !identity.isSystem, let bundleID = identity.bundleID {
+                IslandAppIcon.prefetch(bundleID)
+            }
+        } else {
+            byActivity.removeValue(forKey: id)
+        }
     }
 
     /// The one call for a face: the app icon of the activity's app, from its bundle path (any

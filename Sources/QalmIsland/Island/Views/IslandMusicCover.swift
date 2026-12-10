@@ -14,7 +14,7 @@ struct IslandMusicCover: View {
 
     /// Something to draw: the cover, or the app's icon.
     static func canDraw(bundleID: String, art: IslandAlbumArt?) -> Bool {
-        art != nil || IslandAppIcon.image(for: bundleID) != nil
+        art != nil || IslandAppIcon.image(for: bundleID) != nil   // while the icon loads, the face draws its placeholder
     }
 
     var body: some View {
@@ -28,6 +28,8 @@ struct IslandMusicCover: View {
                     .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius(side), style: .continuous))
                     .id(IslandCoverSwap.identity(art: art))
                     .transition(.opacity)
+            } else if IslandAppIcon.state(for: bundleID).isLoading {
+                IslandIconPlaceholder(side: side)
             } else if let icon = IslandAppIcon.image(for: bundleID) {
                 Image(nsImage: icon)
                     .resizable()
