@@ -70,6 +70,9 @@ jobs:
       - name: Isolation rules self-test
         run: scripts/check-isolation.sh --self-test
 
+      - name: Install script test
+        run: scripts/test-install-app.sh
+
       # On a cached run a failure here is not final: the clean retry below decides.
       - name: Build (release, warnings as errors)
         id: build

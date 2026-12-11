@@ -187,11 +187,22 @@ struct FakeSecrets: SecretStoring {
     private(set) var fetches: [(from: Date, to: Date)] = []
     private(set) var observeCalls = 0
     private var handlers: [(flag: CancelFlag, call: @MainActor () -> Void)] = []
+    /// When true, `fetchEvents` keeps its answer until `deliverHeld`, like a fetch that is still out.
+    var holdDeliveries = false
+    private(set) var held: [(events: [CalendarEvent], deliver: @MainActor ([CalendarEvent]) -> Void)] = []
 
-    func events(from: Date, to: Date) -> [CalendarEvent] {
+    private func events(from: Date, to: Date) -> [CalendarEvent] {
         fetches.append((from, to))
         return events.filter { $0.start < to && $0.end > from }
     }
+
+    func fetchEvents(from: Date, to: Date, deliver: @escaping @MainActor ([CalendarEvent]) -> Void) {
+        let answer = events(from: from, to: to)
+        if holdDeliveries { held.append((answer, deliver)) } else { deliver(answer) }
+    }
+
+    /// Delivers the held fetch at `index` (the answer as it was when the fetch started).
+    func deliverHeld(_ index: Int) { held[index].deliver(held[index].events) }
 
     func observeChanges(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken {
         observeCalls += 1

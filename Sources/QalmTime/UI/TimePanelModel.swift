@@ -250,6 +250,7 @@ enum TimePanelTab: String, CaseIterable, Identifiable, Sendable {
     /// Re-reads access and the next events (on appear, on store changes, each minute).
     func refreshSchedule() {
         scheduleAccess = controller.scheduleAccess
+        scheduleGeneration += 1   // an answer still out from an earlier call is dropped
         guard isScheduleVisible, scheduleAccess == .granted else {
             calendarToken?.cancel()
             calendarToken = nil
@@ -259,8 +260,14 @@ enum TimePanelTab: String, CaseIterable, Identifiable, Sendable {
         if calendarToken == nil {
             calendarToken = controller.deps.calendar.observeChanges { [weak self] in self?.refreshSchedule() }
         }
-        events = controller.upcomingSchedule()
+        let generation = scheduleGeneration
+        controller.loadUpcomingSchedule { [weak self] loaded in
+            guard let self, generation == self.scheduleGeneration else { return }
+            self.events = loaded
+        }
     }
+
+    private var scheduleGeneration = 0
 
     var holdsCalendarObserver: Bool { calendarToken != nil }
 

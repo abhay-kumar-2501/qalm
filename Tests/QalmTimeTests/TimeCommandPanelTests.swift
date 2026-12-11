@@ -53,7 +53,7 @@ import Testing
         _ = await openAction(try #require(p.items(for: "timer 5m").first))?(context("timer 5m"))
         _ = await openAction(try #require(p.items(for: "stopwatch").first))?(context("stopwatch"))
         _ = await openAction(try #require(p.items(for: "pomodoro").first))?(context("pomodoro"))
-        _ = await openAction(try #require(p.items(for: "schedule").first))?(context("schedule"))
+        _ = await openAction(try #require(await p.itemsAsync(for: "schedule").first))?(context("schedule"))
         #expect(opened.tabs == [.timers, .timers, .stopwatch, .focus, .schedule])
         h.controller.startStopwatch()
         h.controller.startPomodoro()
