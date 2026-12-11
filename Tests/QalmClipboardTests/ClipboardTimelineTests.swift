@@ -190,7 +190,8 @@ struct ClipboardSectionsTests {
         }
         let texts = items.map { $0.preview }
         var sink = 0
-        for query in ["recpt", "type:code deploy", "from:safari invoice"] {
+        // Bounds are about 2.4x the ratio observed on an idle Mac: 12.9, 1.8 and 10.4.
+        for (query, bound) in [("recpt", 31.0), ("type:code deploy", 4.5), ("from:safari invoice", 25.0)] {
             let ratio = CPURatio.measure({ sink &+= ClipboardSearch.rank(items, query: query, chip: .all).count },
                                          against: {
                 var count = 0
@@ -198,8 +199,7 @@ struct ClipboardSectionsTests {
                 sink &+= count
             })
             print("ClipboardSearch ratio \(query): \(ratio)")
-            // TODO: set from the idle ratio once measured (bound = about 2.4x idle); 50 is a first estimate.
-            #expect(ratio < 50.0, "\(query): \(ratio)x the calibration work")
+            #expect(ratio < bound, "\(query): \(ratio)x the calibration work")
         }
         #expect(sink > 0)
     }
