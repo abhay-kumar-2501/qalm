@@ -157,7 +157,8 @@ import Testing
         #expect(h.activity("calendar.next")?.readout == .countdown(until: h.clock.now.addingTimeInterval(400)))
         h.advanceAndFire(340)   // one minute before
         h.advanceAndFire(60)    // the start
-        #expect(h.activity("calendar.next")?.readout == .text("now"))
+        #expect(h.activity("calendar.next")?.readout == .text(TimeController.nowReadout))
+        #expect(TimeController.nowReadout.count <= Activity.maxReadoutCharacters)
         h.advanceAndFire(60)    // a minute after
         #expect(h.activity("calendar.next") == nil)
         #expect(h.scheduler.pending.count == 1)   // only the periodic refetch is left

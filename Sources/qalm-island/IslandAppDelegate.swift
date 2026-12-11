@@ -130,7 +130,7 @@ import QalmTime
         menu.removeAllItems()
         guard let context else { return }
         let visible = context.settings.get(IslandFeature.visibilityKey)
-        menu.addItem(item(visible ? "Hide Island" : "Show Island", #selector(toggleIsland)))
+        menu.addItem(item(visible ? "Hide the Island" : "Show the Island", #selector(toggleIsland)))
         menu.addItem(.separator())
         menu.addItem(item("Settings…", #selector(openSettings), key: ","))
         menu.addItem(NSMenuItem(title: "Quit qalm", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))

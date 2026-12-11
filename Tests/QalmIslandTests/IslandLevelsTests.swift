@@ -206,7 +206,7 @@ import Testing
         #expect(route.readout == .text(IslandLevels.noVolumeText))
         #expect(route.glyph.symbol == "tv")
         #expect(route.subtitle == IslandLevels.noVolumeMessage)
-        #expect(IslandFace(route).value == .text("No level"))
+        #expect(IslandFace(route).value == .text("Fixed"))
         #expect(IslandLevels.noVolumeText.count <= Activity.maxReadoutCharacters)
         // A mute toggle there still shows as mute; an unmute says "no level", never a stale 40 %.
         hub.publish("audio.output.muted", .flag(true))
@@ -258,7 +258,7 @@ import Testing
             }
         }
         faces.append(IslandFace(Activity(id: "x", kind: .audio, lifetime: .ongoing, glyph: ActivityGlyph(symbol: "tv"),
-                                         readout: .text("No level"), title: "LG")).compactForWings())
+                                         readout: .text("Fixed"), title: "LG")).compactForWings())
         for face in faces.dropLast() {
             let content = IslandText.wingContent(face)
             guard case .wings(let wings) = IslandPlanner.collapsedMode(content, leftSpan: 300, rightSpan: 300) else {

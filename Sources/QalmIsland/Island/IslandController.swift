@@ -743,7 +743,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
     // MARK: Accessibility (seeing app menus)
 
     /// Asks once, the first time wings would show if the menus were readable but are not: a small
-    /// prompt under the notch with "Allow" and "Not now". Never during start, never while locked,
+    /// prompt under the notch with "Allow Access…" and "Not Now". Never during start, never while locked,
     /// never again once asked (the answer is the stored flag; Settings can ask again). qalm never
     /// presses either button.
     private func offerAccessibilityIfNeeded() {
@@ -1610,7 +1610,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
     static let keepAwakeActivityID = IslandContentModel.keepAwakeID
 
     /// The quick timer's name: the button and the timer it starts read the same.
-    static let quickTimerTitle = "5-min timer"
+    static let quickTimerTitle = "5-Minute Timer"
 
     /// Registered verbs offered under the tray (only those that exist), plus Settings (B9): the
     /// timer says what it starts (and names the timer the same); keep awake is a toggle whose
@@ -1638,7 +1638,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             verbAction("control.keepAwake", "Keep awake", "cup.and.saucer", [:], isOn: false)
         }
         let navigator = context.navigator
-        actions.append(IslandQuickAction(id: "island.settings", title: "Settings", symbol: "slider.horizontal.3") {
+        actions.append(IslandQuickAction(id: "island.settings", title: "Settings…", symbol: "slider.horizontal.3") {
             navigator.openSettings(.island)
         })
         let key = { (list: [IslandQuickAction]) in

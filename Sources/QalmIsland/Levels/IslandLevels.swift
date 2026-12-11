@@ -23,8 +23,8 @@ enum IslandLevels {
     static let epsilon: Double = 0.0005
     /// The wing text for an output with no volume control (HDMI, some AirPlay): never a number.
     /// Eight characters at most (`Activity.maxReadoutCharacters`).
-    static let noVolumeText = "No level"
-    static let noVolumeMessage = "Volume is set on the device"
+    static let noVolumeText = "Fixed"
+    static let noVolumeMessage = "This device controls its own volume."
 
     static func isMax(_ level: Double) -> Bool { level >= maxLevel }
 
@@ -91,7 +91,7 @@ enum IslandLevels {
 
 extension IslandFace {
     /// What VoiceOver reads for the closed Island: the title and, for a level or a short text
-    /// value, the value ("Volume, 62 percent", "Volume, Muted", "LG HDR 4K, No level"). Counts and
+    /// value, the value ("Volume, 62 percent", "Volume, Muted", "LG HDR 4K, Fixed"). Counts and
     /// timers are left to their own labels.
     var spokenSummary: String {
         guard case .text(let text) = value, !text.isEmpty else { return title }

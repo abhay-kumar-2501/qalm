@@ -406,7 +406,7 @@ import Testing
         controller.start()
         surface.openCard()
         #expect(controller.content.quickActions.map(\.id) == ["time.startTimer", "island.settings"])
-        #expect(controller.content.quickActions.first?.title == "5-min timer")   // says what it starts
+        #expect(controller.content.quickActions.first?.title == "5-Minute Timer")   // says what it starts
         #expect(controller.content.actions.count <= IslandConstants.maxActions)
         controller.stop()
     }
@@ -680,7 +680,7 @@ import Testing
         controller.stop()
     }
 
-    /// Nit: the quick timer names the timer it starts as the button reads, "5-min timer".
+    /// Nit: the quick timer names the timer it starts as the button reads, "5-Minute Timer".
     @Test func theQuickTimerNamesItsTimer() async throws {
         let received = ParamsBox()
         h.verbs.register(Verb(id: "time.startTimer", title: "Timer", feature: .time,
@@ -692,10 +692,10 @@ import Testing
         controller.start()
         surface.openCard()
         let timer = try #require(controller.content.quickActions.first { $0.id == "time.startTimer" })
-        #expect(timer.title == "5-min timer")
+        #expect(timer.title == "5-Minute Timer")
         timer.run()
         for _ in 0..<200 where received.params == nil { try await Task.sleep(nanoseconds: 5_000_000) }
-        #expect(received.params?["name"] == .text("5-min timer"))
+        #expect(received.params?["name"] == .text("5-Minute Timer"))
         controller.stop()
     }
 

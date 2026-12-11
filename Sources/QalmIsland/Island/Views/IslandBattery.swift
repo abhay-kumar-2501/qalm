@@ -67,9 +67,9 @@ struct IslandBatteryState: Sendable, Equatable {
         return timeEstimating ? HUDFormat.estimatingText : nil
     }
 
-    /// "Charging · 26 min to full", "On AC power", "On battery · 3 h 5 min left", with Low Power Mode.
+    /// "Charging · 26 min to full", "On power adapter", "On battery · 3 h 5 min left", with Low Power Mode.
     var stateText: String {
-        var text = charging ? "Charging" : onAC ? (fillFraction >= 1 ? "Charged" : "On AC power") : "On battery"
+        var text = charging ? "Charging" : onAC ? (fillFraction >= 1 ? "Charged" : "On power adapter") : "On battery"
         if let time = timeText {
             if time == HUDFormat.estimatingText { text += " · \(time)" }
             else { text += charging ? " · \(time) to full" : onAC ? "" : " · \(time) left" }

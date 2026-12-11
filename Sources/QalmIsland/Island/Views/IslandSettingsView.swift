@@ -22,7 +22,7 @@ import SwiftUI
     private(set) var accessibilityTrusted: Bool
     @ObservationIgnored private let isTrusted: @MainActor () -> Bool
     private(set) var kinds: [ActivityKind: Bool] = [:]
-    /// `system.focus` exists (open point 5); otherwise "Quiet in Focus" and the Focus switch are hidden.
+    /// `system.focus` exists (open point 5); otherwise "Stay quiet during Focus" and the Focus switch are hidden.
     private(set) var focusAvailable: Bool
     /// Whether qalm may post notifications (alerts and automations fall back to them when the
     /// Island cannot be seen); nil until read, or without a notifier.
@@ -141,7 +141,7 @@ import SwiftUI
         notifications = await notifier.access()
     }
 
-    /// Shows macOS's permission prompt (the user clicked "Allow notifications", N6), so an
+    /// Shows macOS's permission prompt (the user clicked "Allow Notifications…", N6), so an
     /// automation's alert is not stuck waiting for a verb the user runs by hand.
     func allowNotifications() async {
         guard let notifier else { return }
@@ -217,7 +217,7 @@ struct IslandMenuBarSettingsView: View {
             } header: {
                 Text("Island")
             } footer: {
-                Text("While nothing is happening the Island is exactly the notch. It never takes a click meant for the menu bar and never takes focus from your app. Hover opens the details along the top edge only when the menu bar shows and has room (not while a menu is open, or with an auto-hidden or full-screen menu bar); a click always works.")
+                Text("On a display with a notch, the Island looks just like the notch when nothing is happening. It never blocks menu bar clicks or takes focus from your app. Hovering opens details only when the menu bar is showing and has room. Clicking always works.")
             }
 
             if sections.readoutSwitch {
@@ -237,9 +237,9 @@ struct IslandMenuBarSettingsView: View {
                 Section {
                     ForEach(model.shownReadoutKinds, id: \.self, content: kindToggle)
                 } header: {
-                    Text("Readouts")
+                    Text("Volume and brightness")
                 } footer: {
-                    Text("Shown next to the system's own readout. qalm never intercepts the brightness or volume keys and never changes either.")
+                    Text("The Island shows these next to the macOS volume and brightness indicator. qalm never changes them or takes over their keys.")
                 }
 
                 Section("Activities") {
@@ -249,22 +249,22 @@ struct IslandMenuBarSettingsView: View {
                 if sections.menus {
                     Section {
                         // On asks again (macOS's own flow); off opens System Settings, where it is revoked.
-                        Toggle("Let the Island see app menus", isOn: Binding(
+                        Toggle("Accessibility access", isOn: Binding(
                             get: { model.accessibilityTrusted },
                             set: { $0 ? model.allowAccessibility() : model.openAccessibilitySettings() }))
                     } header: {
-                        Text("Menus")
+                        Text("App menus")
                     } footer: {
                         Text(IslandAccessibility.why)
                     }
                 }
 
                 Section {
-                    Toggle("Live music waveform", isOn: binding(model.liveMusicWaveform, model.setLiveMusicWaveform))
+                    Toggle("Show live music waveform", isOn: binding(model.liveMusicWaveform, model.setLiveMusicWaveform))
                         .disabled(!model.isEnabled(.nowPlaying))
                     if let notices = Self.acknowledgementsURL {
-                        LabeledContent("Song details for any app") {
-                            Button("Acknowledgements") { NSWorkspace.shared.open(notices) }
+                        LabeledContent("Open-source credits") {
+                            Button("Show Acknowledgments") { NSWorkspace.shared.open(notices) }
                         }
                     }
                 } footer: {
@@ -275,9 +275,9 @@ struct IslandMenuBarSettingsView: View {
                     Toggle("Hide the Island from screen sharing",
                            isOn: binding(model.hideWhileSharing, model.setHideWhileSharing))
                     if model.focusAvailable {
-                        Toggle("Quiet in Focus", isOn: binding(model.quietInFocus, model.setQuietInFocus))
+                        Toggle("Stay quiet during Focus", isOn: binding(model.quietInFocus, model.setQuietInFocus))
                     }
-                    Toggle("Keep the pill on screen while idle on displays without a notch",
+                    Toggle("Keep the Island visible on displays without a notch",
                            isOn: binding(model.pillWhenIdle, model.setPillWhenIdle))
                 } header: {
                     Text("Behavior")
@@ -292,7 +292,7 @@ struct IslandMenuBarSettingsView: View {
                             case .allowed:
                                 Text("Allowed").foregroundStyle(.secondary)
                             case .notAsked:
-                                Button("Allow notifications") { Task { await model.allowNotifications() } }
+                                Button("Allow Notifications…") { Task { await model.allowNotifications() } }
                             case .denied:
                                 Text("Off").foregroundStyle(.secondary)
                             }
@@ -322,8 +322,9 @@ struct IslandMenuBarSettingsView: View {
 
     /// What the behavior switches do, under the section (not in parentheses in the switches).
     private var behaviorFooter: String {
-        let sharing = "Screen sharing apps are asked to leave the Island out; some ignore this."
-        return model.focusAvailable ? sharing + " In a Focus, clipboard and window snap activities stay quiet." : sharing
+        // Nothing about Focus here: this build has no Focus probe, and what "Stay quiet during
+        // Focus" holds back (clipboard and window snap activity) is not part of this app.
+        "qalm asks screen-sharing apps to leave the Island out, but some apps ignore this."
     }
 
     /// The third-party notices shipped in the app (`THIRD_PARTY_NOTICES.md`): the Now Playing
@@ -333,13 +334,13 @@ struct IslandMenuBarSettingsView: View {
     }
 
     /// The one-line why of the live waveform switch.
-    static let waveformFooter = "Moves with the music's real loudness. macOS asks for System Audio Recording once, and shows its recording indicator while live levels are on; qalm still only measures the level on this Mac and never records. Off: a gentle ambient animation."
+    static let waveformFooter = "The waveform follows how loud the music really is. macOS asks once for System Audio Recording and shows its recording indicator while the live waveform is running. qalm only measures loudness on this Mac and never records. When this is off, the Island shows a gentle animation."
 
     static let readoutInIslandFooter = "Frees the space beside the notch for live activities. While one is showing, open the Island to see the readout."
 
     static func notificationsFooter(_ access: IslandNotificationAccess) -> String {
-        let why = "Alerts and automations notify you when the Island can't be seen."
-        return access == .denied ? why + " Turn notifications on for qalm in System Settings > Notifications." : why
+        let why = "When the Island is hidden, qalm sends notifications for urgent events, such as a finished timer."
+        return access == .denied ? why + " To get them, turn on notifications for qalm in System Settings > Notifications." : why
     }
 
     private func kindToggle(_ kind: ActivityKind) -> some View {

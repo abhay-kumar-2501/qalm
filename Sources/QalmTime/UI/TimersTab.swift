@@ -157,7 +157,7 @@ private struct TimerRow: View {
             }
             .help(timer.isPaused ? "Resume" : "Pause")
             .accessibilityLabel(timer.isPaused ? "Resume \(timer.displayName)" : "Pause \(timer.displayName)")
-            Button("+1 min") { model.addMinute(timer.id) }
+            Button("+1 Min") { model.addMinute(timer.id) }
                 .accessibilityLabel("Add a minute to \(timer.displayName)")
             Button {
                 model.cancel(timer.id)
@@ -191,14 +191,14 @@ private struct FinishedRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(info.name ?? "Timer")
                     .lineLimit(1)
-                Text(info.finishedWhileClosed ? "Finished while qalm was not running" : "Finished · \(TimeText.length(info.total))")
+                Text(info.finishedWhileClosed ? "Finished while qalm was closed" : "Finished · \(TimeText.length(info.total))")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
             Button("Restart") { model.restartFinished(info.id) }
-            Button("+1 min") { model.extendFinished(info.id) }
+            Button("+1 Min") { model.extendFinished(info.id) }
             Button {
                 model.dismissFinished(info.id)
             } label: {
