@@ -2,7 +2,9 @@
 # Builds build/qalm.app from the SwiftPM executable (spec section 8).
 #
 #   scripts/build-app.sh              build and sign build/qalm.app (hardened runtime, scripts/qalm.entitlements)
-#   scripts/build-app.sh --install    also copy it to /Applications (quits a running copy first)
+#   scripts/build-app.sh --install    also install it to /Applications: backs up the support folder first and
+#                        prints where, quits a running copy, then renames the new app over the old one
+#                        (scripts/install-app.sh; QALM_INSTALL_DIR, QALM_SUPPORT_DIR and QALM_BACKUP_DIR override the places)
 #   scripts/build-app.sh --island-only  the Island-only app instead (the qalm-island product): build/island/qalm.app,
 #                        scripts/qalm-island.entitlements and only the usage strings it needs. Same name,
 #                        executable and default bundle id as the full app, so installing one over the
@@ -196,23 +198,8 @@ echo "Checking isolation rules..."
 "$ROOT/scripts/check-isolation.sh"
 
 if [ "$INSTALL" -eq 1 ]; then
-  # Match the installed copy by its executable path, so other processes named qalm (a build in
-  # another folder, a test run) are neither waited for nor quit.
-  INSTALLED_BIN="/Applications/qalm.app/Contents/MacOS/qalm"
-  if pgrep -f "$INSTALLED_BIN" >/dev/null 2>&1; then
-    echo "Quitting running qalm..."
-    osascript -e 'tell application id "dev.qalm.qalm" to quit' >/dev/null 2>&1 || true
-    for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$INSTALLED_BIN" >/dev/null 2>&1 || break; sleep 0.5; done
-    if pgrep -f "$INSTALLED_BIN" >/dev/null 2>&1; then
-      echo "error: qalm is still running, so /Applications/qalm.app was not replaced." >&2
-      echo "error: quit qalm from its menu bar icon, then run this again. The new build is at $APP." >&2
-      exit 1
-    fi
-  fi
-  echo "Installing to /Applications/qalm.app"
-  rm -rf /Applications/qalm.app
-  cp -R "$APP" /Applications/qalm.app
-  echo "/Applications/qalm.app"
+  # Backs up the support folder, quits a running copy, then swaps the new app in (scripts/install-app.sh).
+  "$ROOT/scripts/install-app.sh" "$APP"
 else
   echo "$APP"
 fi

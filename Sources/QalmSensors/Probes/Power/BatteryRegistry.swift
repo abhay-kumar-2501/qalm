@@ -56,3 +56,31 @@ enum BatteryValues {
         return d.filter { !forbiddenKeys.contains($0.key) }
     }
 }
+
+/// Keeps a burst of power-source events down to one read, and drops reads queued before `stopEvents`.
+final class EventGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var epoch = 0
+    private var queued = false
+
+    /// The epoch to pass to `begin`, or nil when a read is already queued (it will see the newest state).
+    func enqueue() -> Int? {
+        lock.withLock {
+            guard !queued else { return nil }
+            queued = true
+            return epoch
+        }
+    }
+
+    /// Call first thing on the queue. False when `stop()` ran since `enqueue`.
+    func begin(_ epoch: Int) -> Bool {
+        lock.withLock {
+            queued = false   // a change during the read queues the next one
+            return epoch == self.epoch
+        }
+    }
+
+    func stop() {
+        lock.withLock { epoch += 1 }
+    }
+}

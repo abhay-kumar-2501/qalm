@@ -2,8 +2,9 @@ import AppKit
 import Foundation
 
 /// Settings persisted as one JSON object at `~/Library/Application Support/qalm/settings.json`.
-/// No `UserDefaults`. Writes are atomic and debounced by 500 ms; `flush()` writes immediately
-/// and runs automatically when the app terminates.
+/// No `UserDefaults`. Writes are atomic and debounced by 500 ms; the encoding and the file write
+/// happen off the main thread, on one serial queue, so saves land in the order they were made.
+/// `flush()` writes immediately (and waits for it) and runs automatically when the app terminates.
 @MainActor public final class SettingsStore: SettingsStoring {
     /// `~/Library/Application Support/qalm`
     public nonisolated static var defaultDirectory: URL {
@@ -19,6 +20,8 @@ import Foundation
     private var cache: [String: any Sendable] = [:]
     private var observers: [String: ObserverList<() -> Void>] = [:]
     private var saveTask: Task<Void, Never>?
+    /// Every write runs here, one at a time, in order.
+    private let writeQueue = DispatchQueue(label: "dev.qalm.settings.write", qos: .utility)
     private var terminationObserver: (any NSObjectProtocol)?
     /// Keys already reported as having an unexpected type, so a bad value logs once, not on every read.
     private var reportedBadKeys: Set<String> = []
@@ -27,6 +30,8 @@ import Foundation
     private let clock: () -> Date
     private let moveFile: (URL, URL) throws -> Void
     private let readFile: (URL) throws -> Data
+    /// Writes the encoded settings. Runs on the write queue (never the main thread).
+    private let writeFile: @Sendable (Data, URL) throws -> Void
     /// `settings.json` was there when this store opened (damaged, unreadable or not). The
     /// launch-time answer to "is this an existing install?": a damaged file is moved aside while
     /// the store opens, so checking the disk afterwards would wrongly say "new".
@@ -58,10 +63,12 @@ import Foundation
     public init(fileURL: URL, log: Log = Log(), debounce: Duration = .milliseconds(500),
                 clock: @escaping () -> Date = Date.init,
                 moveFile: @escaping (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) },
-                readFile: @escaping (URL) throws -> Data = { try Data(contentsOf: $0) }) {
+                readFile: @escaping (URL) throws -> Data = { try Data(contentsOf: $0) },
+                writeFile: @escaping @Sendable (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }) {
         RealDirectoryTrap.trapIfTestTouchesRealDirectory(fileURL.deletingLastPathComponent())
         self.moveFile = moveFile
         self.readFile = readFile
+        self.writeFile = writeFile
         self.fileExistedAtLaunch = FileManager.default.fileExists(atPath: fileURL.path)
         self.fileURL = fileURL
         self.log = log
@@ -160,9 +167,15 @@ import Foundation
     public func discardAllWithoutSaving() {
         saveTask?.cancel()
         saveTask = nil
+        writeQueue.sync {}   // a write already handed to the queue lands before the caller removes the files
         values.removeAll()
         cache.removeAll()
     }
+
+    /// Stops all file writing: a change not yet saved is written now, and a write already handed to the
+    /// queue finishes. Call before deleting the settings folder, so no queued write can put
+    /// `settings.json` back afterwards.
+    public func quiesce() { flush() }
 
     /// The stored value under `name`, whatever its type (for migrations of renamed keys).
     func rawValue(_ name: String) -> JSONValue? { values[name] }
@@ -178,10 +191,13 @@ import Foundation
     /// Writes pending changes now. Does nothing when nothing changed, so quitting qalm without
     /// touching a setting creates no file.
     public func flush() {
-        guard let task = saveTask else { return }
+        guard let task = saveTask else {
+            writeQueue.sync {}   // a write already on its way finishes before quitting
+            return
+        }
         task.cancel()
         saveTask = nil
-        save()
+        save(waiting: true)
     }
 
     public var hasPendingWrite: Bool { saveTask != nil }
@@ -193,6 +209,8 @@ import Foundation
             await task.value
             if saveTask == task { return }   // cancelled task left behind; a later set replaced it
         }
+        // The task only hands the write to the queue: wait for the file to be written.
+        await withCheckedContinuation { continuation in writeQueue.async { continuation.resume() } }
     }
 
     // MARK: Persistence
@@ -379,24 +397,45 @@ import Foundation
         }
     }
 
-    private func save() {
+    /// Writes `values` to disk on `writeQueue`. `waiting` (a flush) returns only when the file is
+    /// written; otherwise the write runs in the background.
+    private func save(waiting: Bool = false) {
         guard !writesBlocked else {
             log.error("Not writing settings.json: the damaged file could not be kept", category: "settings")
             return
         }
+        let dir = fileURL.deletingLastPathComponent()
+        RealDirectoryTrap.trapIfTestTouchesRealDirectory(dir)
+        let snapshot = values, url = fileURL, log = self.log, writeFile = self.writeFile
+        if waiting {
+            if !writeQueue.sync(execute: { Self.write(snapshot, to: url, log: log, writeFile) }) { writeFailed() }
+        } else {
+            writeQueue.async { [weak self] in
+                guard !Self.write(snapshot, to: url, log: log, writeFile) else { return }
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.writeFailed() } }
+            }
+        }
+    }
+
+    private func writeFailed() {
+        saveFailed = true
+        reportSaveFailureIfNeeded()
+    }
+
+    /// Encodes and writes atomically. False (and logged) when it failed.
+    private nonisolated static func write(_ values: [String: JSONValue], to url: URL, log: Log,
+                                          _ writeFile: @Sendable (Data, URL) throws -> Void) -> Bool {
         do {
-            let dir = fileURL.deletingLastPathComponent()
-            RealDirectoryTrap.trapIfTestTouchesRealDirectory(dir)
+            let dir = url.deletingLastPathComponent()
             try FileManager.default.createDirectory(
                 at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(values)
-            try data.write(to: fileURL, options: .atomic)
+            try writeFile(try encoder.encode(values), url)
+            return true
         } catch {
             log.error("Could not write settings.json: \(error.localizedDescription)", category: "settings")
-            saveFailed = true
-            reportSaveFailureIfNeeded()
+            return false
         }
     }
 

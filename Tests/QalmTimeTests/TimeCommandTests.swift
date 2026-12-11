@@ -230,7 +230,7 @@ import Testing
     @Test func scheduleWithoutAccessOffersToGrantAndOnlyAsksOnReturn() async throws {
         let h = TimeHarness()
         let p = provider(h)
-        let items = p.items(for: "schedule")
+        let items = await p.itemsAsync(for: "schedule")
         #expect(items.count == 1)
         #expect(items[0].title == "Allow calendar access to see your schedule")
         #expect(h.permissions.requests.isEmpty)   // showing the row asks nothing
@@ -243,7 +243,7 @@ import Testing
     @Test func scheduleWhenDeniedExplainsAndOpensSettingsOnReturn() async throws {
         let h = TimeHarness()
         h.permissions.statuses[.calendar] = .denied
-        let items = provider(h).items(for: "today")
+        let items = await provider(h).itemsAsync(for: "today")
         #expect(items.count == 1)
         #expect(items[0].title == "Calendar access is off")
         #expect(h.permissions.openedSettings.isEmpty)
@@ -263,7 +263,7 @@ import Testing
             CalendarEvent(id: "a", title: "Standup", start: now.addingTimeInterval(3600), end: now.addingTimeInterval(4500),
                           calendarName: "Work", notes: "https://zoom.us/j/123"),
         ]
-        let items = provider(h).items(for: "schedule")
+        let items = await provider(h).itemsAsync(for: "schedule")
         #expect(items.count == 2)
         #expect(items[0].title.hasSuffix("Standup"))
         #expect(items[0].subtitle == "Work · Join Zoom")
@@ -280,7 +280,7 @@ import Testing
         #expect(h.permissions.requests.isEmpty)
     }
 
-    @Test func scheduleCapsAtTenAndNeverWrites() throws {
+    @Test func scheduleCapsAtTenAndNeverWrites() async throws {
         let h = TimeHarness()
         h.permissions.statuses[.calendar] = .granted
         let now = h.clock.now
@@ -288,13 +288,13 @@ import Testing
             CalendarEvent(id: "e\($0)", title: "E\($0)", start: now.addingTimeInterval(Double($0) * 60 + 60),
                           end: now.addingTimeInterval(Double($0) * 60 + 600))
         }
-        #expect(provider(h).items(for: "schedule").count == 10)
+        #expect(await provider(h).itemsAsync(for: "schedule").count == 10)
     }
 
-    @Test func emptyScheduleSaysSo() {
+    @Test func emptyScheduleSaysSo() async {
         let h = TimeHarness()
         h.permissions.statuses[.calendar] = .granted
-        #expect(titles(provider(h).items(for: "today")) == ["Nothing scheduled today or tomorrow"])
+        #expect(titles(await provider(h).itemsAsync(for: "today")) == ["Nothing scheduled today or tomorrow"])
     }
 
     // MARK: Helpers

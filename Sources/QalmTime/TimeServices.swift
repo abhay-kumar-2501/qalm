@@ -81,7 +81,8 @@ enum CalendarColor {
 /// Read-only calendar access. The live implementation creates its `EKEventStore` on first use,
 /// and the controller calls it only while access is granted (spec 6.6 item 14).
 @MainActor protocol CalendarProviding: AnyObject {
-    func events(from: Date, to: Date) -> [CalendarEvent]
+    /// Fetches off the main thread and calls `deliver` on the main actor with the result.
+    func fetchEvents(from: Date, to: Date, deliver: @escaping @MainActor ([CalendarEvent]) -> Void)
     /// Calls `onChange` when the event store reports changes (`EKEventStoreChanged`).
     func observeChanges(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken
 }
@@ -148,9 +149,16 @@ enum TimeSounds {
     }
 }
 
-/// EventKit behind `CalendarProviding`. No `EKEventStore` exists until `events` or
-/// `observeChanges` is first called, and the controller only calls those with access granted.
-@MainActor final class EventKitCalendar: CalendarProviding {
+/// What `EventKitCalendar` needs from EventKit. Called only on its queue, so the store is created,
+/// read and observed off the main thread.
+protocol CalendarEventSource: AnyObject, Sendable {
+    func events(from: Date, to: Date) -> [CalendarEvent]
+    /// Calls `handler` (on any thread) when the store changes; returns the call that stops it.
+    func addChangeHandler(_ handler: @escaping @Sendable () -> Void) -> @Sendable () -> Void
+}
+
+/// The real `EKEventStore`, created on first use.
+final class EventKitSource: CalendarEventSource, @unchecked Sendable {
     private var store: EKEventStore?
 
     private func ensureStore() -> EKEventStore {
@@ -176,14 +184,105 @@ enum TimeSounds {
         }
     }
 
-    func observeChanges(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken {
-        let store = ensureStore()
+    func addChangeHandler(_ handler: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
         let observer = NotificationCenter.default.addObserver(
-            forName: .EKEventStoreChanged, object: store, queue: .main
-        ) { _ in
-            MainActor.assumeIsolated { onChange() }
-        }
+            forName: .EKEventStoreChanged, object: ensureStore(), queue: nil) { _ in handler() }
         nonisolated(unsafe) let unsafeObserver = observer
-        return ObservationToken { NotificationCenter.default.removeObserver(unsafeObserver) }
+        return { NotificationCenter.default.removeObserver(unsafeObserver) }
+    }
+}
+
+/// Turns a burst of "the store changed" calls into one `fire` after `delay`. The first call starts
+/// the wait; the rest during it are absorbed. Nothing is scheduled while nothing changes.
+@MainActor final class ChangeCoalescer {
+    /// Schedules a block after a delay and returns its cancel. Injectable so tests fire it by hand.
+    typealias Schedule = @MainActor (Duration, @escaping @MainActor () -> Void) -> @MainActor () -> Void
+
+    static let liveSchedule: Schedule = { delay, block in
+        let task = Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            block()
+        }
+        return { task.cancel() }
+    }
+
+    private let delay: Duration
+    private let schedule: Schedule
+    private let fire: @MainActor () -> Void
+    private var cancelPending: (@MainActor () -> Void)?
+    /// Set by `cancel()`: a change hop already queued on the main queue must not start a new wait.
+    private var cancelled = false
+
+    init(delay: Duration = .seconds(1), schedule: @escaping Schedule = ChangeCoalescer.liveSchedule,
+         fire: @escaping @MainActor () -> Void) {
+        self.delay = delay
+        self.schedule = schedule
+        self.fire = fire
+    }
+
+    func noteChange() {
+        guard !cancelled, cancelPending == nil else { return }
+        cancelPending = schedule(delay) { [weak self] in
+            self?.cancelPending = nil
+            self?.fire()
+        }
+    }
+
+    func cancel() {
+        cancelled = true
+        cancelPending?()
+        cancelPending = nil
+    }
+}
+
+/// EventKit behind `CalendarProviding`. Every EventKit call (creating the store, fetching, observing)
+/// runs on one serial queue, never on the main thread; results come back to the main actor, and
+/// bursts of store changes arrive as one call a second later. Nothing exists until `fetchEvents`
+/// or `observeChanges` is first called, and the controller only calls those with
+/// access granted.
+@MainActor final class EventKitCalendar: CalendarProviding {
+    private let source: any CalendarEventSource
+    private let queue = DispatchQueue(label: "dev.qalm.time.eventkit", qos: .utility)
+    private let coalesceDelay: Duration
+    private let coalesceSchedule: ChangeCoalescer.Schedule
+
+    init(source: any CalendarEventSource = EventKitSource(), coalesce: Duration = .seconds(1),
+         schedule: @escaping ChangeCoalescer.Schedule = ChangeCoalescer.liveSchedule) {
+        self.source = source
+        self.coalesceDelay = coalesce
+        self.coalesceSchedule = schedule
+    }
+
+    func fetchEvents(from: Date, to: Date, deliver: @escaping @MainActor ([CalendarEvent]) -> Void) {
+        let source = self.source
+        queue.async {
+            let fetched = source.events(from: from, to: to)
+            DispatchQueue.main.async { MainActor.assumeIsolated { deliver(fetched) } }
+        }
+    }
+
+    /// Only touched on `queue`: the call that removes the store observer once it is installed.
+    private final class Removal: @unchecked Sendable {
+        var remove: (@Sendable () -> Void)?
+    }
+
+    func observeChanges(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken {
+        let coalescer = ChangeCoalescer(delay: coalesceDelay, schedule: coalesceSchedule, fire: onChange)
+        let removal = Removal()
+        let source = self.source
+        queue.async {
+            // Registration and removal run on this one queue, in order, so a cancel never races it.
+            removal.remove = source.addChangeHandler {
+                DispatchQueue.main.async { MainActor.assumeIsolated { coalescer.noteChange() } }
+            }
+        }
+        return ObservationToken { [queue] in
+            queue.async {
+                removal.remove?()
+                removal.remove = nil
+            }
+            performOnMain { coalescer.cancel() }
+        }
     }
 }
