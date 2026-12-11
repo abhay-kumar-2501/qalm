@@ -68,8 +68,8 @@ private final class Collector: @unchecked Sendable {
         await withTaskGroup(of: Void.self) { group in
             for _ in 0..<5 { group.addTask { _ = probe.sample() } }
         }
-        for _ in 0..<5 { await arrived.next() }
-        #expect(recorder.calls == 40)
+        await arrived.next()                               // (a burst of events may share one sample)
+        #expect(recorder.calls >= 4)
         #expect(recorder.maxRunning == 1)
     }
 
@@ -86,5 +86,22 @@ private final class Collector: @unchecked Sendable {
         #expect(recorder.onMain == 0)
         let ids = Set(collector.all.first?.map(\.id) ?? [])
         #expect(ids == ["battery.chargerData", "battery.rawCharge"])
+    }
+
+    @Test func aBurstOfEventsSharesOneQueuedRead() {
+        let gate = EventGate()
+        let first = gate.enqueue()
+        #expect(first != nil)
+        #expect(gate.enqueue() == nil)                     // one is already queued
+        #expect(gate.begin(first!))
+        #expect(gate.enqueue() != nil)                     // a change during the read queues the next
+    }
+
+    @Test func aReadQueuedBeforeStopEmitsNothing() {
+        let gate = EventGate()
+        let epoch = gate.enqueue()!
+        gate.stop()
+        #expect(!gate.begin(epoch))
+        #expect(gate.enqueue() != nil)                     // and a later start works again
     }
 }

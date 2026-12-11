@@ -191,7 +191,7 @@ struct FakeSecrets: SecretStoring {
     var holdDeliveries = false
     private(set) var held: [(events: [CalendarEvent], deliver: @MainActor ([CalendarEvent]) -> Void)] = []
 
-    func events(from: Date, to: Date) -> [CalendarEvent] {
+    private func events(from: Date, to: Date) -> [CalendarEvent] {
         fetches.append((from, to))
         return events.filter { $0.start < to && $0.end > from }
     }

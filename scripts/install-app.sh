@@ -23,8 +23,17 @@ FINAL="$DEST_DIR/qalm.app"
 STAGED="$DEST_DIR/.qalm.app.new.$$"
 PREVIOUS="$DEST_DIR/.qalm.app.old.$$"
 
-cleanup() { rm -rf "$STAGED" "$PREVIOUS"; }
+# On any exit, including an interrupt between the two moves: if the installed app is missing, the
+# set-aside copy goes back, and it is deleted only once the installed app exists.
+cleanup() {
+  rm -rf "$STAGED"
+  if [ ! -e "$FINAL" ] && [ -e "$PREVIOUS" ]; then
+    mv "$PREVIOUS" "$FINAL" || echo "error: the previous app is kept at $PREVIOUS" >&2
+  fi
+  if [ -e "$FINAL" ]; then rm -rf "$PREVIOUS"; fi
+}
 trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 # 1. Backup.
 if [ -d "$SUPPORT_DIR" ]; then

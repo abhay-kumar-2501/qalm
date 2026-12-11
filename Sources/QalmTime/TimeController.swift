@@ -692,12 +692,16 @@ enum ScheduleAccess: Equatable {
         }
     }
 
-    /// The next ten events of today and tomorrow. Empty, with no EventKit call, unless access is granted.
-    func upcomingSchedule() -> [CalendarEvent] {
-        guard scheduleAccess == .granted else { return [] }
+    /// The next ten events of today and tomorrow, delivered on the main actor once EventKit has
+    /// answered off the main thread. Empty, with no EventKit call, unless access is granted.
+    func loadUpcomingSchedule(deliver: @escaping @MainActor ([CalendarEvent]) -> Void) {
+        guard scheduleAccess == .granted else { deliver([]); return }
         let t = now()
         let span = ScheduleList.span(now: t, calendar: deps.calendarSystem)
-        return ScheduleList.select(deps.calendar.events(from: span.from, to: span.to), now: t, calendar: deps.calendarSystem)
+        let system = deps.calendarSystem
+        deps.calendar.fetchEvents(from: span.from, to: span.to) { events in
+            deliver(ScheduleList.select(events, now: t, calendar: system))
+        }
     }
 
     /// User-initiated (a Return on the "Allow calendar access" row): shows the system prompt.

@@ -178,4 +178,60 @@ private final class RecordingSource: CalendarEventSource, @unchecked Sendable {
         h.calendar.deliverHeld(last)
         #expect(h.activity("calendar.next") == nil)
     }
+
+    private func event(_ id: String, in seconds: Double, h: TimeHarness) -> CalendarEvent {
+        let start = h.clock.now.addingTimeInterval(seconds)
+        return CalendarEvent(id: id, title: id, start: start, end: start.addingTimeInterval(1800), calendarName: "Work")
+    }
+
+    @Test func theScheduleIsFetchedThroughTheAsyncPathNotABlockingRead() {
+        let h = TimeHarness()
+        h.permissions.statuses[.calendar] = .granted
+        h.calendar.holdDeliveries = true
+        h.calendar.events = [event("a", in: 600, h: h)]
+        var loaded: [CalendarEvent]?
+        h.controller.loadUpcomingSchedule { loaded = $0 }
+        #expect(loaded == nil)                        // nothing came back until EventKit answers
+        h.calendar.deliverHeld(h.calendar.held.count - 1)
+        #expect(loaded?.map(\.id) == ["a"])
+    }
+
+    @Test func theCommandBarWaitsForTheScheduleWithoutBlocking() async {
+        let h = TimeHarness()
+        h.permissions.statuses[.calendar] = .granted
+        h.calendar.holdDeliveries = true
+        h.calendar.events = [event("a", in: 600, h: h)]
+        let provider = TimeCommandProvider(controller: h.controller)
+        async let items = provider.itemsAsync(for: "schedule")
+        while h.calendar.held.isEmpty { await Task.yield() }     // the fetch is out; the main actor is free
+        h.calendar.deliverHeld(0)
+        #expect(await items.count == 1)
+    }
+
+    @Test func aPanelAnswerThatArrivesAfterANewerRefreshIsDropped() {
+        let h = TimeHarness()
+        h.permissions.statuses[.calendar] = .granted
+        h.calendar.holdDeliveries = true
+        let model = TimePanelModel(controller: h.controller)
+        h.calendar.events = [event("old", in: 600, h: h)]
+        model.setScheduleVisible(true)                 // refresh 1
+        h.calendar.events = [event("new", in: 600, h: h)]
+        model.refreshSchedule()                        // refresh 2
+        #expect(h.calendar.held.count == 2)
+        h.calendar.deliverHeld(1)
+        #expect(model.events.map(\.id) == ["new"])
+        h.calendar.deliverHeld(0)
+        #expect(model.events.map(\.id) == ["new"])
+        model.setScheduleVisible(false)
+    }
+
+    @Test func aChangeHopQueuedBeforeCancelDoesNotStartAWait() {
+        let manual = ManualSchedule()
+        var fired = 0
+        let coalescer = ChangeCoalescer(schedule: manual.schedule) { fired += 1 }
+        coalescer.cancel()
+        coalescer.noteChange()
+        #expect(manual.scheduled == 0)
+        #expect(fired == 0)
+    }
 }

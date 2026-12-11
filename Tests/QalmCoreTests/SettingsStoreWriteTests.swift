@@ -78,4 +78,18 @@ private final class WriteRecorder: @unchecked Sendable {
         #expect(recorder.written.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: fileURL.path))
     }
+
+    @Test func quiescingBeforeRemovingTheFolderLeavesNothingToWriteBack() async {
+        let recorder = WriteRecorder()
+        let store = store(recorder)
+        store.set(key, 1)
+        store.quiesce()                              // the pending change is written now
+        #expect(recorder.written == [1])
+        try? FileManager.default.removeItem(at: directory)
+        store.discardAllWithoutSaving()
+        await store.waitForPendingWrite()
+        store.flush()
+        #expect(recorder.written == [1])             // nothing came after the removal
+        #expect(!FileManager.default.fileExists(atPath: fileURL.path))
+    }
 }

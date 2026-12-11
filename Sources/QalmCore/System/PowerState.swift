@@ -121,6 +121,8 @@ public final class LiveSystemScreenReader: SystemScreenReading {
     private var locked = false
     private var sessionInactive = false
     private var screenSaverActive = false
+    /// The saver's stop notification arrived and no read has seen its engine gone yet.
+    private var saverStoppedSinceStart = false
     private let reader: any SystemScreenReading
     private let offMain: any OffMainRunning
     /// Bumped by every flag set from a notification (not by a read's own result), so a read that
@@ -237,7 +239,8 @@ public final class LiveSystemScreenReader: SystemScreenReading {
         locked = truth.screenLocked
         sessionInactive = !truth.onConsole
         screensAsleep = truth.displaysAsleep
-        screenSaverActive = truth.screenSaverRunning
+        if !truth.screenSaverRunning { saverStoppedSinceStart = false }   // the engine is gone
+        screenSaverActive = saverStoppedSinceStart ? false : truth.screenSaverRunning
         // `systemAsleep` is not read from the system: only willSleep sets it and didWake clears it.
     }
 
@@ -318,17 +321,15 @@ public final class LiveSystemScreenReader: SystemScreenReading {
 
     /// The screen saver started or stopped (what its notifications call; tests call it directly).
     func screenSaverChanged(active: Bool) {
-        if active { hint { screenSaverActive = true } } else {
-            // The saver's engine may still be quitting, so its own stop notification wins over the read.
+        if active {
+            saverStoppedSinceStart = false
+            hint { screenSaverActive = true }
+        } else {
+            // The saver's engine may still be quitting, so its own stop notification wins over any
+            // read until a read sees the engine gone (see `applyTruth`).
+            saverStoppedSinceStart = true
             generation += 1
-            let started = generation
-            let reader = self.reader
-            offMain.run({ reader.read() }, deliver: { [weak self] truth in
-                guard let self else { return }
-                // A newer notification came while the read was out: let a fresh read decide.
-                guard started == self.generation else { self.reconcile(); return }
-                self.update { self.applyTruth(truth); self.screenSaverActive = false }
-            })
+            reconcile()
         }
     }
 

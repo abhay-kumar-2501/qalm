@@ -81,20 +81,10 @@ enum CalendarColor {
 /// Read-only calendar access. The live implementation creates its `EKEventStore` on first use,
 /// and the controller calls it only while access is granted (spec 6.6 item 14).
 @MainActor protocol CalendarProviding: AnyObject {
-    /// Blocks the caller while EventKit answers. Only for the command bar and the panel; the
-    /// calendar activity uses `fetchEvents`.
-    func events(from: Date, to: Date) -> [CalendarEvent]
-    /// Fetches off the main thread and calls `deliver` on the main actor with the result. A fake
-    /// may deliver at once (the default does).
+    /// Fetches off the main thread and calls `deliver` on the main actor with the result.
     func fetchEvents(from: Date, to: Date, deliver: @escaping @MainActor ([CalendarEvent]) -> Void)
     /// Calls `onChange` when the event store reports changes (`EKEventStoreChanged`).
     func observeChanges(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken
-}
-
-extension CalendarProviding {
-    func fetchEvents(from: Date, to: Date, deliver: @escaping @MainActor ([CalendarEvent]) -> Void) {
-        deliver(events(from: from, to: to))
-    }
 }
 
 /// Everything the time controller needs from the outside world, so tests can replace all of it.
@@ -221,6 +211,8 @@ final class EventKitSource: CalendarEventSource, @unchecked Sendable {
     private let schedule: Schedule
     private let fire: @MainActor () -> Void
     private var cancelPending: (@MainActor () -> Void)?
+    /// Set by `cancel()`: a change hop already queued on the main queue must not start a new wait.
+    private var cancelled = false
 
     init(delay: Duration = .seconds(1), schedule: @escaping Schedule = ChangeCoalescer.liveSchedule,
          fire: @escaping @MainActor () -> Void) {
@@ -230,7 +222,7 @@ final class EventKitSource: CalendarEventSource, @unchecked Sendable {
     }
 
     func noteChange() {
-        guard cancelPending == nil else { return }
+        guard !cancelled, cancelPending == nil else { return }
         cancelPending = schedule(delay) { [weak self] in
             self?.cancelPending = nil
             self?.fire()
@@ -238,6 +230,7 @@ final class EventKitSource: CalendarEventSource, @unchecked Sendable {
     }
 
     func cancel() {
+        cancelled = true
         cancelPending?()
         cancelPending = nil
     }
@@ -245,8 +238,8 @@ final class EventKitSource: CalendarEventSource, @unchecked Sendable {
 
 /// EventKit behind `CalendarProviding`. Every EventKit call (creating the store, fetching, observing)
 /// runs on one serial queue, never on the main thread; results come back to the main actor, and
-/// bursts of store changes arrive as one call a second later. Nothing exists until `events`,
-/// `fetchEvents` or `observeChanges` is first called, and the controller only calls those with
+/// bursts of store changes arrive as one call a second later. Nothing exists until `fetchEvents`
+/// or `observeChanges` is first called, and the controller only calls those with
 /// access granted.
 @MainActor final class EventKitCalendar: CalendarProviding {
     private let source: any CalendarEventSource
@@ -259,11 +252,6 @@ final class EventKitSource: CalendarEventSource, @unchecked Sendable {
         self.source = source
         self.coalesceDelay = coalesce
         self.coalesceSchedule = schedule
-    }
-
-    func events(from: Date, to: Date) -> [CalendarEvent] {
-        let source = self.source
-        return queue.sync { source.events(from: from, to: to) }
     }
 
     func fetchEvents(from: Date, to: Date, deliver: @escaping @MainActor ([CalendarEvent]) -> Void) {

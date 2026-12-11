@@ -172,6 +172,11 @@ import Foundation
         cache.removeAll()
     }
 
+    /// Stops all file writing: a change not yet saved is written now, and a write already handed to the
+    /// queue finishes. Call before deleting the settings folder, so no queued write can put
+    /// `settings.json` back afterwards.
+    public func quiesce() { flush() }
+
     /// The stored value under `name`, whatever its type (for migrations of renamed keys).
     func rawValue(_ name: String) -> JSONValue? { values[name] }
 

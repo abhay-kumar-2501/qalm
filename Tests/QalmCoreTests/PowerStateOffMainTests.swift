@@ -137,4 +137,40 @@ private final class RecordingRunner: OffMainRunning, @unchecked Sendable {
         runner.readOldest()()
         #expect(state.isScreenAsleepOrLocked)               // and it agrees: locked
     }
+
+    /// The saver's stop notification wins over reads that still see its engine quitting, in either
+    /// order of delivery.
+    private func saverStop(deliverStopReadFirst: Bool) {
+        let reader = FakeScreenReader()
+        let scheduler = ResyncScheduler()
+        let runner = StepRunner()
+        let workspace = NotificationCenter()
+        let state = lockedState(reader: reader, scheduler: scheduler, runner: runner, workspace: workspace)
+        while runner.count > 0 { runner.readOldest()() }
+        reader.snapshot.screenSaverRunning = true            // the engine runs, then lingers while quitting
+        state.screenSaverChanged(active: true)
+        #expect(state.isScreenAsleepOrLocked)
+
+        workspace.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        let earlyRead = runner.readOldest()                   // R1: sees the saver running
+        state.screenSaverChanged(active: false)              // the stop notification; R2 starts
+        let stopRead = runner.readOldest()                    // R2: the engine is still quitting
+        if deliverStopReadFirst {
+            stopRead()
+            #expect(!state.isScreenAsleepOrLocked)
+            earlyRead()                                       // stale: must not bring the saver back
+        } else {
+            earlyRead()
+            stopRead()
+        }
+        while runner.count > 0 { runner.readOldest()() }      // any follow-up read
+        #expect(!state.isScreenAsleepOrLocked)
+        reader.snapshot.screenSaverRunning = false
+        workspace.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        while runner.count > 0 { runner.readOldest()() }
+        #expect(!state.isScreenAsleepOrLocked)
+    }
+
+    @Test func theSaverStopWinsWhenItsReadIsDeliveredFirst() { saverStop(deliverStopReadFirst: true) }
+    @Test func theSaverStopWinsWhenAnEarlierReadIsDeliveredFirst() { saverStop(deliverStopReadFirst: false) }
 }

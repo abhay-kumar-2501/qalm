@@ -3,7 +3,8 @@
 # /Applications or the real support folder. Run: scripts/test-install-app.sh
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
-T="$(mktemp -d)"
+# A space in the path: every variable in the script must be quoted.
+T="$(mktemp -d "${TMPDIR:-/tmp}/qalm install test.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
@@ -37,4 +38,20 @@ if PATH="$T/bin:$PATH" "$HERE/install-app.sh" "$T/new.app" >/dev/null 2>&1; then
 mv "$T/support.gone" "$T/support"
 if PATH="$T/bin:$PATH" "$HERE/install-app.sh" "$T/new.app" >/dev/null 2>&1; then fail "a failed backup reported success"; fi
 [ "$(cat "$T/apps/qalm.app/Contents/version")" = old ] || fail "app replaced after a failed backup"
+# 5. The swap fails: the second move (new app into place) fails, the old app comes back.
+mv "$T/support.gone" "$T/support" 2>/dev/null || true
+REALMV="$(command -v mv)"
+printf '#!/bin/sh\ncase "$1" in *.qalm.app.new.*) exit 1 ;; esac\nexec "%s" "$@"\n' "$REALMV" > "$T/bin/mv"
+chmod +x "$T/bin/mv"; rm -f "$T/bin/cp"
+if PATH="$T/bin:$PATH" "$HERE/install-app.sh" "$T/new.app" >/dev/null 2>&1; then fail "a failed swap reported success"; fi
+[ "$(cat "$T/apps/qalm.app/Contents/version")" = old ] || fail "old app not restored after a failed swap"
+[ "$(ls -A "$T/apps")" = qalm.app ] || fail "temporary copies left after a failed swap: $(ls -A "$T/apps")"
+
+# 6. Every move after the first fails (so the old app cannot even be put back): the trap must keep
+# the only copy, never delete it.
+printf '#!/bin/sh\nn=0; [ -f "%s/count" ] && n=$(cat "%s/count")\necho $((n + 1)) > "%s/count"\n[ "$n" -ge 1 ] && exit 1\nexec "%s" "$@"\n' "$T" "$T" "$T" "$REALMV" > "$T/bin/mv"
+rm -f "$T/count"
+if PATH="$T/bin:$PATH" "$HERE/install-app.sh" "$T/new.app" >/dev/null 2>&1; then fail "a double failure reported success"; fi
+KEPT="$(ls -d "$T"/apps/.qalm.app.old.* 2>/dev/null | head -1)"
+[ -n "$KEPT" ] && [ "$(cat "$KEPT/Contents/version")" = old ] || fail "the only copy of the old app was deleted"
 echo "install-app tests passed"

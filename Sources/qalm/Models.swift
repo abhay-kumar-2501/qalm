@@ -142,10 +142,13 @@ import ServiceManagement
 
     static func perform(env: ShellEnvironment) {
         let loginItemRemoved = LoginItemModel.unregisterForRemoval()
+        // Settle every settings write first: a debounced write still queued would recreate settings.json
+        // after the folder is deleted.
+        (env.context.settings as? SettingsStore)?.quiesce()
         var outcome = AppDataRemoval.removeAll(directory: env.context.settingsDirectory, secrets: env.context.secrets)
         outcome.loginItemNotRemoved = !loginItemRemoved
         // Only a deleted folder makes it safe to forget settings in memory (so the save-on-quit does
-        // not write the file back). Otherwise they are saved as usual and nothing is half-wiped.
+        // not write the file back; the writes were already settled above). Otherwise they are saved as usual and nothing is half-wiped.
         if outcome.folderRemoved { (env.context.settings as? SettingsStore)?.discardAllWithoutSaving() }
         if !outcome.isComplete || !outcome.movedAsideTo.isEmpty { alert(for: outcome) }
     }

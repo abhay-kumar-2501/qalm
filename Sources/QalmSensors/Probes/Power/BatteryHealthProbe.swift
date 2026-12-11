@@ -25,6 +25,7 @@ final class BatteryHealthProbe: SensorProbe, @unchecked Sendable {
     /// Power-source events are read here, never on the main run loop that delivers them.
     private let queue = DispatchQueue(label: "qalm.sensors.battery.health", qos: .utility)
     private let battery = BatteryRegistryEntry()
+    private let events = EventGate()
     private var runLoopSource: CFRunLoopSource?
     private var emitBox: Unmanaged<EmitBox>?
     var hasEvents: Bool { true }
@@ -211,7 +212,9 @@ final class BatteryHealthProbe: SensorProbe, @unchecked Sendable {
     /// What the IOPS run-loop callback does: it arrives on the main run loop, so it only hops to the
     /// probe's queue, where the registry is read (a fresh handle, so no probe state is shared).
     func powerSourcesChanged(_ emit: @escaping @Sendable ([MetricReading]) -> Void) {
+        guard let epoch = events.enqueue() else { return }   // one is already queued and will read the newest state
         queue.async { [self] in
+            guard events.begin(epoch) else { return }        // stopped meanwhile: emit nothing
             let readings = Self.read(readFresh(Self.keys))
             emit(readings.filter { Self.chargerIDs.contains($0.id) })
         }
@@ -232,6 +235,7 @@ final class BatteryHealthProbe: SensorProbe, @unchecked Sendable {
     }
 
     func stopEvents() {
+        events.stop()
         if let rls = runLoopSource {
             CFRunLoopSourceInvalidate(rls)  // thread-safe; no new callback after this
             runLoopSource = nil
