@@ -314,8 +314,7 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
     /// Each indicator appears beside the notch, mid-bar or far right, and goes away again, while
     /// the Island is settled in wings, in the event bar, the hover bar, the clicked bar or the
     /// card. With an event (mic, camera) no frame after it covers the indicator; without one
-    /// (screen recording, location) the shape is clear within the re-check's longest wait
-    /// (`IslandController.liveRecheckBackoff`, 15 s once nothing has changed for a while; the
+    /// (screen recording, location) the shape is clear within one `liveRecheckInterval` (the
     /// off-main fallback read). Gone again, a settled shape gets its room back.
     @Test func everyIndicatorAppearingAndGoingInEveryFormIsNeverCovered() {
         for indicator in Indicator.allCases {
@@ -359,13 +358,13 @@ func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
             h.activities.post(event)
             for frame in surface.states[before...] { clear(frame.mode, frame.geometry, "frame after the event") }
         } else {
-            h.scheduler.advance(by: IslandController.liveRecheckBackoff.last! + 0.01)
+            h.scheduler.advance(by: IslandConstants.liveRecheckInterval + 0.01)
         }
         clear(surface.display.mode, surface.display.geometry, "appeared")
 
         h.system.windows.removeAll { $0.number == 700 }
         if let event = Self.activity(indicator) { h.activities.end(id: event.id) }
-        h.scheduler.advance(by: IslandController.liveRecheckBackoff.last! + 0.01)
+        h.scheduler.advance(by: IslandConstants.liveRecheckInterval + 0.01)
         clear(surface.display.mode, surface.display.geometry, "gone")
         if state == .settled, Self.activity(indicator) == nil {
             #expect(surface.display.mode == settledMode, "\(label): room given back, \(surface.display.mode)")

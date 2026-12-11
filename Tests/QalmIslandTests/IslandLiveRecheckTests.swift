@@ -5,9 +5,10 @@ import Testing
 @testable import QalmIsland
 
 /// C1 in real time: while the Island shows a shape the menu bar's spans size, the window list is
-/// read again 2 s after the last read (fake clock), backing off to 4, 8 and then every 15 s while
-/// nothing changes, so something macOS puts in the menu bar without any event qalm sees is given
-/// way to, both sides equally; while closed, on the pill or in full screen nothing is read.
+/// read again 2 s after the last read (fake clock) while a shape shows beside the notch, so
+/// something macOS puts in the menu bar without any event qalm sees is given way to, both sides
+/// equally; only the bare notch waiting for room backs off (4, 8, then every 15 s) while nothing
+/// changes; while closed, on the pill or in full screen nothing is read.
 @MainActor @Suite struct IslandLiveRecheckTests {
     static let keepAwake = IslandSymmetryPropertyTests.kinds[4]
     let interval = IslandConstants.liveRecheckInterval
@@ -52,9 +53,9 @@ import Testing
         let rect = geometry.rect(for: surface.display.mode)
         #expect(abs((notch.minX - rect.minX) - (rect.maxX - notch.maxX)) < 1e-6)   // both sides equally
         #expect(rect.maxX <= notch.maxX + 60 - IslandConstants.occupancyMargin)
-        // It keeps reading while the bar is out: the change started the backoff again (2 s), then 4 s.
+        // It keeps reading while the bar is out.
         h.scheduler.advance(by: interval * 3)
-        #expect(h.system.windowReads == reads + 3)
+        #expect(h.system.windowReads == reads + 4)
         controller.stop()
         #expect(controller.diagnostics == .off)
     }
@@ -67,8 +68,8 @@ import Testing
         #expect(!h.surfaces.live[0].display.mode.isClosed)
         h.scheduler.advance(by: interval)
         let reads = h.system.windowReads
-        h.scheduler.advance(by: interval * 2)
-        #expect(h.system.windowReads == reads + 1)                   // live wings: read again, 4 s later
+        h.scheduler.advance(by: interval)
+        #expect(h.system.windowReads == reads + 1)                   // live wings: read every 2 s
         h.activities.end(id: Self.keepAwake.id)
         #expect(h.surfaces.live[0].display.mode.isClosed)
         let closedReads = h.system.windowReads
@@ -220,23 +221,52 @@ import Testing
         }
     }
 
-    // MARK: Backoff (final audit B, item 7)
+    // MARK: Backoff (final audit B, item 7): never-cover wins
 
     let backoff = IslandController.liveRecheckBackoff
 
-    /// Live wings out and the first re-check through: the backoff at its cap.
-    private func atCap(_ h: IslandHarness, _ controller: IslandController) {
+    /// Live wings, then an indicator 30 pt from the notch leaves no room: the bare notch, waiting
+    /// for room (the spans still decide whether wings come back).
+    private func notchOnly(_ h: IslandHarness) throws {
         h.activities.post(Self.keepAwake)
+        let notch = try #require(h.surfaces.live[0].display.geometry.notch)
+        let indicator = privacyIndicator(x: notch.maxX + 30)
+        h.system.windows.append(indicator)
+        h.scheduler.advance(by: interval)
+        #expect(h.surfaces.live[0].display.mode == .closed)
+    }
+
+    /// The bare notch with the backoff at its cap.
+    private func atCap(_ h: IslandHarness, _ controller: IslandController) throws {
+        try notchOnly(h)
         for wait in backoff { h.scheduler.advance(by: wait) }
         #expect(controller.liveRecheckWait == backoff.last)
     }
 
-    @Test func theRecheckBacksOffTo15SecondsWhileNothingChanges() {
-        #expect(backoff == [2, 4, 8, 15])
+    @Test func whileWingsShowTheRecheckStaysAt2Seconds() {
         let h = IslandHarness()
         let controller = h.makeController()
         controller.start()
         h.activities.post(Self.keepAwake)
+        guard case .wings = h.surfaces.live[0].display.mode else {
+            Issue.record("expected wings, got \(h.surfaces.live[0].display.mode)")
+            return
+        }
+        let reads = h.system.windowReads
+        for step in 0..<30 {
+            #expect(controller.liveRecheckWait == interval, "step \(step)")
+            h.scheduler.advance(by: interval)
+        }
+        #expect(h.system.windowReads == reads + 30)                  // 30 unchanged reads, still 2 s apart
+        controller.stop()
+    }
+
+    @Test func theBareNotchBacksOffTo15SecondsWhileNothingChanges() throws {
+        #expect(backoff == [2, 4, 8, 15])
+        let h = IslandHarness()
+        let controller = h.makeController()
+        controller.start()
+        try notchOnly(h)
         for (step, wait) in (backoff + [15, 15]).enumerated() {
             #expect(controller.liveRecheckWait == wait, "step \(step)")
             let reads = h.system.windowReads
@@ -245,40 +275,51 @@ import Testing
             h.scheduler.advance(by: 0.01)
             #expect(h.system.windowReads == reads + 1, "no read at step \(step)")
         }
-        // An hour of charging: 15 s apart, not 2 s.
         let reads = h.system.windowReads
         h.scheduler.advance(by: 3600)
         #expect((reads + 239...reads + 240).contains(h.system.windowReads))
         controller.stop()
     }
 
-    @Test(arguments: ["app", "screen", "activity", "activityEnded"])
-    func eachTriggerStartsTheBackoffAgain(_ trigger: String) {
+    /// A shape coming out beside the notch mid-backoff (the clicked card) is back at 2 s at once.
+    @Test func aShapeBesideTheNotchMidBackoffIsBackAt2Seconds() throws {
+        let h = IslandHarness()
+        let controller = h.makeController()
+        controller.start()
+        try atCap(h, controller)
+        h.surfaces.live[0].events.clicked()                          // no room for the bar: the card
+        #expect(h.surfaces.live[0].display.mode.isExpanded)
+        #expect(controller.liveRecheckWait == interval)
+        let reads = h.system.windowReads
+        h.scheduler.advance(by: interval * 5)
+        #expect(h.system.windowReads == reads + 5)
+        controller.stop()
+    }
+
+    @Test(arguments: ["app", "appLaunched", "screen", "activity", "activityEnded"])
+    func eachTriggerStartsTheBackoffAgain(_ trigger: String) throws {
         let h = IslandHarness()
         let controller = h.makeController()
         controller.start()
         if trigger == "activityEnded" { h.activities.post(IslandSymmetryPropertyTests.kinds[3]) }   // a timer too
-        atCap(h, controller)
+        try atCap(h, controller)
         switch trigger {
         case "app": h.system.send(.appActivated)
+        case "appLaunched": h.system.send(.appsChanged)
         case "screen": h.system.send(.screensChanged)
         case "activity": h.activities.post(IslandSymmetryPropertyTests.kinds[3])               // a timer starts
         default: h.activities.end(id: IslandSymmetryPropertyTests.kinds[3].id)
         }
         #expect(controller.liveRecheckWait == interval, "\(trigger)")
-        // Within 15 s, re-reads at 2, 6 and 14 s after the trigger's settling (not one at 15 s).
-        let reads = h.system.windowReads
-        h.scheduler.advance(by: 15)
-        #expect(h.system.windowReads >= reads + 3, "\(trigger)")
         controller.stop()
     }
 
     /// A re-post that only changes a value (a charging percentage tick) is no change.
-    @Test func aValueTickDoesNotResetTheBackoff() {
+    @Test func aValueTickDoesNotResetTheBackoff() throws {
         let h = IslandHarness()
         let controller = h.makeController()
         controller.start()
-        atCap(h, controller)
+        try atCap(h, controller)
         var tick = Self.keepAwake
         tick.readout = .text("Awake 2")
         h.activities.post(tick)
@@ -291,10 +332,13 @@ import Testing
         let h = IslandHarness()
         let controller = h.makeController()
         controller.start()
-        atCap(h, controller)
+        try atCap(h, controller)
         let notch = try #require(h.surfaces.live[0].display.geometry.notch)
-        h.system.addStatusItem(x: notch.maxX + 150)                  // comes without an event
+        // The indicator moves nearer (no event): still the bare notch, but different spans.
+        h.system.windows.removeAll { $0.number == 700 }
+        h.system.windows.append(privacyIndicator(x: notch.maxX + 20))
         h.scheduler.advance(by: backoff.last!)
+        #expect(h.surfaces.live[0].display.mode == .closed)
         #expect(controller.liveRecheckWait == interval)              // changed: back to 2 s
         h.scheduler.advance(by: interval)
         #expect(controller.liveRecheckWait == backoff[1])            // the same again: 4 s
@@ -305,21 +349,20 @@ import Testing
         let h = IslandHarness()
         let controller = h.makeController()
         controller.start()
-        #expect(controller.liveRecheckWait == nil)                   // closed
-        atCap(h, controller)
+        #expect(controller.liveRecheckWait == nil)                   // closed, nothing to show
+        h.activities.post(Self.keepAwake)
+        #expect(controller.liveRecheckWait == interval)
         h.activities.end(id: Self.keepAwake.id)
         #expect(controller.liveRecheckWait == nil)                   // closed again
         #expect(controller.diagnostics.oneShotsPending == 0)
-        h.activities.post(Self.keepAwake)
-        #expect(controller.liveRecheckWait == interval)              // out again: from the start
         controller.stop()
     }
 
-    @Test func nothingIsLeftPendingAfterStop() {
+    @Test func nothingIsLeftPendingAfterStop() throws {
         let h = IslandHarness()
         let controller = h.makeController()
         controller.start()
-        atCap(h, controller)
+        try atCap(h, controller)
         controller.stop()
         #expect(controller.liveRecheckWait == nil)
         #expect(controller.diagnostics == .off)

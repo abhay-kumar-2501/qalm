@@ -167,6 +167,7 @@ final class IslandPanel: NSPanel {
     /// so the panel is ordered out and straight back in (one turn, nothing drawn in between); the
     /// window server then returns key focus to the active app, which qalm never took.
     func giveUpKey() {
+        allowsKey = false
         guard isKeyWindow else { return }
         let wasVisible = isVisible
         orderOut(nil)
@@ -546,7 +547,9 @@ final class IslandLayerView: NSView {
         guard state != last else { return }
         let previous = last
         last = state
-        defer { syncKey(state) }
+        // Giving the keyboard back reorders the panel: after a morph has settled, never as one starts.
+        var morphs = false
+        defer { syncKey(state, afterMorph: morphs) }
         if var same = previous, same.closable != state.closable {
             same.closable = state.closable
             if same == state {
@@ -589,11 +592,17 @@ final class IslandLayerView: NSView {
             panel.orderFrontRegardless()
         }
         let panel = self.panel
-        var leave: (@MainActor () -> Void)?
-        if !state.shown { leave = { @MainActor in panel.orderOut(nil) } }
+        morphs = true
+        let leaves = !state.shown
+        // The clicked card closing: the keyboard goes back once the shape has settled (a newer
+        // morph replaces this callback, and its own state decides again).
+        let settled: @MainActor () -> Void = { [weak self] in
+            if leaves { panel.orderOut(nil) }
+            self?.giveUpKeyIfNotKeyable()
+        }
         // Content and hover area follow the shape: with the shape, or, under Reduce Motion while a
         // dissolve still runs, with the dissolve that waits for it.
-        driver.morph(to: target, reduceMotion: reduceMotion, opacity: opacity, settled: leave, onStart: { [weak self] in
+        driver.morph(to: target, reduceMotion: reduceMotion, opacity: opacity, settled: settled, onStart: { [weak self] in
             self?.present(mode: state.mode, shape: shape, shown: state.shown, animated: true, band: geometry.bandHeight,
                           close: close)
         })
@@ -608,21 +617,28 @@ final class IslandLayerView: NSView {
         root.neck = shape.neck
         root.band = shape.neck == nil ? 0 : band
         root.closeFrame = close?.frame
+        // The root view accepts first responder only once its ✕ is set (a morph sets it as it starts).
+        if close != nil, panel.isKeyWindow, panel.firstResponder !== root { panel.makeFirstResponder(root) }
     }
 
     /// The clicked card takes the keyboard (the panel is non-activating: qalm is not activated);
-    /// anything else gives it back.
-    private func syncKey(_ state: IslandSurfaceState) {
-        let keyable = Self.isKeyable(state)
-        if keyable {
+    /// anything else stops taking it at once (`allowsKey`) and gives it back: right away when
+    /// nothing morphs, else once the morph has settled.
+    private func syncKey(_ state: IslandSurfaceState, afterMorph: Bool) {
+        if Self.isKeyable(state) {
             panel.allowsKey = true
             guard panel.isVisible, !panel.isKeyWindow else { return }
             panel.makeKey()
             panel.makeFirstResponder(root)
         } else {
-            panel.giveUpKey()
             panel.allowsKey = false
+            if !afterMorph { panel.giveUpKey() }
         }
+    }
+
+    private func giveUpKeyIfNotKeyable() {
+        guard let last, !Self.isKeyable(last) else { return }
+        panel.giveUpKey()
     }
 
     func tearDown() {

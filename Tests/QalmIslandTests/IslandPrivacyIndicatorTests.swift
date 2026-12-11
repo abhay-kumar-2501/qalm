@@ -229,8 +229,8 @@ import Testing
     }
 
     /// The only reads left are the off-main fallback for indicators that come without an event
-    /// (screen recording, location), backing off from `liveRecheckInterval` while quiet (C1). An event reads at
-    /// once and pushes the fallback back a whole wait.
+    /// (screen recording, location): one per quiet `liveRecheckInterval` (C1). An event reads at
+    /// once and pushes the fallback back a whole interval.
     @Test func theIndicatorGoingAwayGivesTheRoomBackAndOnlyTheRecheckReads() {
         let h = IslandHarness()
         h.system.windows += [appItem(x: 1000), privacyIndicator(x: 900)]
@@ -247,13 +247,11 @@ import Testing
         #expect(wide.width > narrow.width)
         let reads = h.system.windowReads
         h.scheduler.advance(by: 30)
-        // Backing off while nothing changes: 2, 4, 8, then 15 s apart (at 2, 6, 14 and 29 s).
-        #expect(h.system.windowReads == reads + 4)
+        #expect(h.system.windowReads == reads + Int(30 / IslandConstants.liveRecheckInterval))
         let quiet = h.system.windowReads
         h.system.send(.appsChanged)                                  // an event: read at once
         #expect(h.system.windowReads == quiet + 1)
-        let wait = IslandController.liveRecheckBackoff.last!         // not a reset: the wait stays
-        h.scheduler.advance(by: wait - 0.1)
+        h.scheduler.advance(by: IslandConstants.liveRecheckInterval - 0.1)
         #expect(h.system.windowReads == quiet + 1)                   // no fallback read right after it
         h.scheduler.advance(by: 0.1)
         #expect(h.system.windowReads == quiet + 2)

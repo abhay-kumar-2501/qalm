@@ -4,18 +4,9 @@ import QalmCore
 import Testing
 @testable import QalmIsland
 
-/// Who has focus, for the clicked card's focus return: never the real Mac's, and every activation
-/// is recorded instead of made.
-@MainActor final class FakeIslandFocus: IslandFocusRestoring {
-    var frontmostOtherPID: Int32? = 4242
-    var isOwnAppActive = false
-    private(set) var activated: [Int32] = []
-    func activate(pid: Int32) { activated.append(pid) }
-}
-
 /// The clicked (pinned) card is the one Island state that may take the keyboard: it shows a ✕,
-/// and Esc, ⌘W and the ✕ close it, focus going back to the app in front at the click. The hover
-/// card, the bar and the wings never take the keyboard and never activate anything. Headless:
+/// and Esc, ⌘W and the ✕ close it and give up the keyboard, nothing more (no app is activated).
+/// The hover card, the bar and the wings never take the keyboard and never activate anything. Headless:
 /// fake surfaces, and real panels that are never ordered in.
 @MainActor @Suite struct IslandClickedCardTests {
     static let keepAwake = IslandSymmetryPropertyTests.kinds[4]
@@ -224,54 +215,28 @@ import Testing
         controller.stop()
     }
 
-    // MARK: Focus
+    // MARK: Focus: closing activates nothing
 
-    @Test func focusGoesBackToTheRecordedAppIfQalmBecameActive() {
+    /// The Island has no seam that activates an app: closing the card only gives up the keyboard.
+    @Test func theControllerHasNoAppActivationSeam() {
+        let labels = Mirror(reflecting: h.islandDependencies).children.compactMap(\.label).map { $0.lowercased() }
+        #expect(!labels.contains { $0.contains("focus") || $0.contains("activat") }, "\(labels)")
+    }
+
+    /// The person clicks one of qalm's own windows (Settings) while the card is pinned: the card
+    /// closes as for any other app, and nothing switches them back.
+    @Test func clickingAQalmWindowWhileThePinnedCardShowsIsNotReversed() {
         let controller = started()
-        h.focus.frontmostOtherPID = 4242
-        h.focus.isOwnAppActive = false
         surface.openCard()
         #expect(closable)
-        h.focus.frontmostOtherPID = nil                             // qalm came in front somehow
-        h.focus.isOwnAppActive = true
-        surface.events.escape()
-        #expect(h.focus.activated == [4242])
-        controller.stop()
-    }
-
-    @Test func nothingIsActivatedWhenQalmNeverBecameActive() {
-        let controller = started()
-        surface.openCard()
-        surface.events.close()                                      // the non-activating panel's case
-        #expect(!expanded)
-        #expect(h.focus.activated.isEmpty)
-        controller.stop()
-    }
-
-    @Test func nothingIsActivatedWhenQalmWasAlreadyActiveAtTheClick() {
-        let controller = started()
-        h.focus.frontmostOtherPID = nil
-        h.focus.isOwnAppActive = true                               // qalm's own window was in front
-        surface.openCard()
-        surface.events.close()
-        #expect(h.focus.activated.isEmpty)
-        controller.stop()
-    }
-
-    @Test func hoverNeverActivatesAnything() {
-        h.system.menuEdge = nil                                     // hover opens the card itself
-        let controller = started()
-        h.focus.isOwnAppActive = true
-        surface.events.entered()
-        h.scheduler.advance(by: IslandConstants.hoverDwell)
-        #expect(expanded)
-        surface.events.exited()
-        h.scheduler.advance(by: IslandConstants.collapseDelay)
-        #expect(!expanded)
-        surface.events.entered()
-        h.scheduler.advance(by: IslandConstants.hoverDwell)
-        surface.events.escape()
-        #expect(h.focus.activated.isEmpty)
+        let own = ProcessInfo.processInfo.processIdentifier
+        h.system.frontmostPID = own
+        h.system.send(.appActivated)
+        #expect(!expanded && !closable)
+        #expect(h.system.frontmostPID == own)                        // still where they went
+        #expect(h.system.watchedPIDs.last == own)                    // the Island follows their switch
+        h.scheduler.advance(by: 30)
+        #expect(h.system.frontmostPID == own)
         controller.stop()
     }
 
@@ -287,7 +252,6 @@ import Testing
         surface.events.exited()
         h.scheduler.advance(by: IslandConstants.pinTimeout)
         #expect(!expanded && !closable)
-        #expect(h.focus.activated.isEmpty)
         controller.stop()
         #expect(controller.diagnostics == .off)
     }
