@@ -226,6 +226,10 @@ import Testing
                        secondary: [("Reveal in Finder", { _ in .dismiss }), ("Delete", { _ in .dismiss })],
                        secondaryInfo: [CommandActionInfo(), CommandActionInfo(symbol: "trash", shortcut: ["⌘", "⌫"], role: .destructive)])
         let bar = makeBar([FixedProvider(id: "launcher.files", items: [file])], usage: usage)
+        // The pane opens by itself 120 ms after a file row is selected (a wall-clock dwell). On a busy
+        // Mac that elapses mid-test and the entry reads "Hide details". This test is about the
+        // entries, not the pane, so the pane stays closed.
+        bar.detailPaneMode = .never
         bar.queryChanged("rep")
         await drainMainActor()
         let entries = bar.actionEntries(for: file, row: 0)
