@@ -48,6 +48,10 @@ enum ScheduleAccess: Equatable {
     private var signatures: [String: String] = [:]
     private var events: [CalendarEvent] = []
     private var eventsFetchedAt: Date?
+    /// Bumped whenever a fetch starts or the calendar is cleared; a result from an older one is dropped.
+    private var fetchGeneration = 0
+    /// True while `fetchEvents` is being called, so a fetch that answers at once is told from one that answers later.
+    private var fetchAnsweredInline = false
     private var firedSoon: Set<CalendarWindow.SoonMark> = []
     private var changeObservers: [Int: @MainActor () -> Void] = [:]
     private var nextObserverID = 0
@@ -111,6 +115,7 @@ enum ScheduleAccess: Equatable {
         signatures = [:]
         events = []
         eventsFetchedAt = nil
+        fetchGeneration += 1
         firedSoon = []
         finished = []
         context.verbs.unregisterAll(for: .time)
@@ -564,11 +569,29 @@ enum ScheduleAccess: Equatable {
         }
         let stale = eventsFetchedAt.map { t.timeIntervalSince($0) >= Self.calendarRefetchInterval } ?? true
         if refetch || stale {
-            events = deps.calendar.events(from: t.addingTimeInterval(-120), to: t.addingTimeInterval(Self.calendarWindow))
             eventsFetchedAt = t
-            let known = Set(events.map(\.id))
-            firedSoon = firedSoon.filter { known.contains($0.eventID) }
+            fetchGeneration += 1
+            let generation = fetchGeneration
+            fetchAnsweredInline = true
+            deps.calendar.fetchEvents(from: t.addingTimeInterval(-120), to: t.addingTimeInterval(Self.calendarWindow)) { [weak self] fetched in
+                guard let self, generation == self.fetchGeneration, self.calendarActive else { return }
+                self.events = fetched
+                let known = Set(fetched.map(\.id))
+                self.firedSoon = self.firedSoon.filter { known.contains($0.eventID) }
+                // An answer that came later than the call: show it and re-arm now. (One that came at
+                // once is followed by the rest of `syncCalendar` and the caller's `rearm`.)
+                guard !self.fetchAnsweredInline else { return }
+                let now = self.now()
+                self.presentCalendar(now)
+                self.rearm(now)
+            }
+            fetchAnsweredInline = false
         }
+        presentCalendar(t)
+    }
+
+    /// Posts or ends the `calendar.next` and `calendar.soon` activities for the events in hand.
+    private func presentCalendar(_ t: Date) {
         let activeID = "calendar.next"
         if let event = CalendarWindow.active(events, now: t) {
             let signature = "\(event.id)|\(t >= event.start ? "now" : "soon")"
@@ -594,6 +617,7 @@ enum ScheduleAccess: Equatable {
         if posted.contains("calendar.soon") { end("calendar.soon") }
         events = []
         eventsFetchedAt = nil
+        fetchGeneration += 1
         firedSoon = []
     }
 

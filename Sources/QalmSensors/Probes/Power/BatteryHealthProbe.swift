@@ -19,10 +19,19 @@ final class BatteryHealthProbe: SensorProbe, @unchecked Sendable {
                        "DesignCycleCount9C", "BatteryData", "PermanentFailureStatus", "BatteryCellDisconnectCount",
                        "DeviceName", "ChargerData", "NotChargingReason"]
 
+    /// Reads the registry keys on a fresh handle, so the event path shares no state with `sample()`.
+    /// Injected so tests can record which thread the read runs on.
+    private let readFresh: @Sendable ([String]) -> [String: Any]
+    /// Power-source events are read here, never on the main run loop that delivers them.
+    private let queue = DispatchQueue(label: "qalm.sensors.battery.health", qos: .utility)
     private let battery = BatteryRegistryEntry()
     private var runLoopSource: CFRunLoopSource?
     private var emitBox: Unmanaged<EmitBox>?
     var hasEvents: Bool { true }
+
+    init(readFresh: @escaping @Sendable ([String]) -> [String: Any] = { BatteryRegistryEntry().read($0) }) {
+        self.readFresh = readFresh
+    }
 
     func discover() -> [MetricDescriptor] {
         guard battery.exists else { return [] }
@@ -189,21 +198,33 @@ final class BatteryHealthProbe: SensorProbe, @unchecked Sendable {
 
     private final class EmitBox {
         let emit: @Sendable ([MetricReading]) -> Void
-        init(_ emit: @escaping @Sendable ([MetricReading]) -> Void) { self.emit = emit }
+        let probe: BatteryHealthProbe
+        init(_ emit: @escaping @Sendable ([MetricReading]) -> Void, _ probe: BatteryHealthProbe) {
+            self.emit = emit
+            self.probe = probe
+        }
+    }
+
+    /// The charger leaves; only these change with the power source.
+    private static let chargerIDs: Set<MetricID> = ["battery.chargerData", "battery.notChargingReason", "battery.rawCharge"]
+
+    /// What the IOPS run-loop callback does: it arrives on the main run loop, so it only hops to the
+    /// probe's queue, where the registry is read (a fresh handle, so no probe state is shared).
+    func powerSourcesChanged(_ emit: @escaping @Sendable ([MetricReading]) -> Void) {
+        queue.async { [self] in
+            let readings = Self.read(readFresh(Self.keys))
+            emit(readings.filter { Self.chargerIDs.contains($0.id) })
+        }
     }
 
     func startEvents(_ emit: @escaping @Sendable ([MetricReading]) -> Void) {
         guard emitBox == nil else { return }
-        let box = Unmanaged.passRetained(EmitBox(emit))
+        let box = Unmanaged.passRetained(EmitBox(emit, self))
         emitBox = box
         if let rls = IOPSNotificationCreateRunLoopSource({ context in
             guard let context else { return }
             let box = Unmanaged<EmitBox>.fromOpaque(context).takeUnretainedValue()
-            // Runs on the main run loop: a fresh registry handle, so no probe state is shared
-            // across threads. Only the charger leaves change with the power source.
-            let ids: Set<MetricID> = ["battery.chargerData", "battery.notChargingReason", "battery.rawCharge"]
-            let readings = BatteryHealthProbe.read(BatteryRegistryEntry().read(BatteryHealthProbe.keys))
-            box.emit(readings.filter { ids.contains($0.id) })
+            box.probe.powerSourcesChanged(box.emit)
         }, box.toOpaque())?.takeRetainedValue() {
             CFRunLoopAddSource(CFRunLoopGetMain(), rls, .commonModes)
             runLoopSource = rls

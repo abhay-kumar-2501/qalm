@@ -16,11 +16,31 @@ final class PowerSourcesProbe: SensorProbe, @unchecked Sendable {
         "power.lowPowerMode",
     ]
 
+    /// The system reads behind `sample()`. Injected so tests can record which thread each one runs on.
+    struct Reads: Sendable {
+        var battery: @Sendable () -> [String: Any]?
+        var adapter: @Sendable () -> [String: Any]?
+        var providing: @Sendable () -> String?
+        var lowPower: @Sendable () -> Bool
+
+        static let live = Reads(battery: { PowerSourcesProbe.batteryDescription() },
+                                adapter: { PowerSourcesProbe.adapterDetails() },
+                                providing: { PowerSourcesProbe.providingType() },
+                                lowPower: { ProcessInfo.processInfo.isLowPowerModeEnabled })
+    }
+
+    private let reads: Reads
+    /// Power-source events are sampled here, never on the main run loop that delivers them.
+    private let queue = DispatchQueue(label: "qalm.sensors.power.sources", qos: .utility)
+    /// One sample at a time, whether it comes from the hub's lane or from an event.
+    private let sampleLock = NSLock()
     private var runLoopSource: CFRunLoopSource?
     private var lowPowerObserver: (any NSObjectProtocol)?
     private var emitBox: Unmanaged<EmitBox>?
 
     var hasEvents: Bool { true }
+
+    init(reads: Reads = .live) { self.reads = reads }
 
     func discover() -> [MetricDescriptor] {
         let src = MetricSource.publicAPI("IOPSCopyPowerSourcesInfo")
@@ -54,8 +74,16 @@ final class PowerSourcesProbe: SensorProbe, @unchecked Sendable {
     static let timeRemainingNotCharging = "Not charging"
 
     func sample() -> [MetricReading] {
-        Self.read(battery: Self.batteryDescription(), adapter: Self.adapterDetails(),
-                  providing: Self.providingType(), lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+        sampleLock.withLock {
+            Self.read(battery: reads.battery(), adapter: reads.adapter(),
+                      providing: reads.providing(), lowPower: reads.lowPower())
+        }
+    }
+
+    /// What the IOPS run-loop callback does: it arrives on the main run loop, so it only hops to the
+    /// probe's queue, where the sample is taken.
+    func powerSourcesChanged(_ emit: @escaping @Sendable ([MetricReading]) -> Void) {
+        queue.async { [self] in emit(sample()) }
     }
 
     /// Pure conversion from the IOPS dictionaries, unit-tested with recorded fixtures.
@@ -126,7 +154,7 @@ final class PowerSourcesProbe: SensorProbe, @unchecked Sendable {
         if let rls = IOPSNotificationCreateRunLoopSource({ context in
             guard let context else { return }
             let box = Unmanaged<EmitBox>.fromOpaque(context).takeUnretainedValue()
-            box.emit(box.probe.sample())
+            box.probe.powerSourcesChanged(box.emit)
         }, box.toOpaque())?.takeRetainedValue() {
             CFRunLoopAddSource(CFRunLoopGetMain(), rls, .commonModes)
             runLoopSource = rls

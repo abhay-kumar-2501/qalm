@@ -37,12 +37,32 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
 }
 
 /// Reads the real screen state. A small seam so tests never touch the session or the displays.
-@MainActor public protocol SystemScreenReading: AnyObject {
+/// `PowerState` calls it off the main thread.
+public protocol SystemScreenReading: AnyObject, Sendable {
     func read() -> SystemScreenSnapshot
 }
 
+/// Runs a system read somewhere other than the main thread and hands the result back on it.
+/// Results arrive in the order the reads were started. Tests run both steps inline.
+public protocol OffMainRunning: Sendable {
+    func run<T: Sendable>(_ work: @escaping @Sendable () -> T, deliver: @escaping @MainActor @Sendable (T) -> Void)
+}
+
+/// The live runner: one serial utility queue, results delivered on the main queue.
+public final class LiveOffMainRunner: OffMainRunning {
+    private let queue = DispatchQueue(label: "dev.qalm.power-state.reads", qos: .utility)
+    public init() {}
+
+    public func run<T: Sendable>(_ work: @escaping @Sendable () -> T, deliver: @escaping @MainActor @Sendable (T) -> Void) {
+        queue.async {
+            let value = work()
+            DispatchQueue.main.async { MainActor.assumeIsolated { deliver(value) } }
+        }
+    }
+}
+
 /// The live reader: the login session dictionary, the main display and the screen saver engine.
-@MainActor public final class LiveSystemScreenReader: SystemScreenReading {
+public final class LiveSystemScreenReader: SystemScreenReading {
     public init() {}
 
     public func read() -> SystemScreenSnapshot {
@@ -76,6 +96,9 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
     }
 
     static let recheckInterval: Duration = .seconds(5)
+    /// After an unlock or wake notification that the system does not confirm yet, look again soon
+    /// instead of waiting a full `recheckInterval`.
+    static let followUpInterval: Duration = .milliseconds(300)
 
     /// Schedules a block after a delay and returns its cancel. Injectable so tests fire it by hand.
     public typealias Recheck = @MainActor (Duration, @escaping @MainActor () -> Void) -> @MainActor () -> Void
@@ -99,6 +122,11 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
     private var sessionInactive = false
     private var screenSaverActive = false
     private let reader: any SystemScreenReading
+    private let offMain: any OffMainRunning
+    /// Bumped by every flag set from a notification (not by a read's own result), so a read that
+    /// started before one is known to be stale.
+    private var generation = 0
+    private var readsInFlight = 0
     private let recheck: Recheck
     private var cancelRecheck: (@MainActor () -> Void)?
     private let appCenter: NotificationCenter
@@ -114,20 +142,24 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
     /// read the real session or displays.
     public init(reader: any SystemScreenReading = LiveSystemScreenReader(),
                 recheck: @escaping Recheck = PowerState.liveRecheck,
+                offMain: any OffMainRunning = LiveOffMainRunner(),
                 appCenter: NotificationCenter = .default,
                 workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
                 distributedCenter: NotificationCenter = DistributedNotificationCenter.default()) {
         self.reader = reader
         self.recheck = recheck
+        self.offMain = offMain
         self.appCenter = appCenter
         self.workspaceCenter = workspaceCenter
         self.distributedCenter = distributedCenter
-        source = Self.readPowerSource()
         isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
         thermalState = ProcessInfo.processInfo.thermalState
         isOnBuiltInDisplayOnly = Self.readBuiltInOnly()
-        applyTruth(reader.read())
         installObservers()
+        // The power source and the screen state are read off the main thread; the defaults hold
+        // for the moment before the answers arrive.
+        refreshSource()
+        reconcile()
         keepRecheckArmed()
     }
 
@@ -165,15 +197,40 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
     /// when the flags say asleep or locked (a plain app switch reads nothing).
     private func activated() {
         guard flagsSayAsleepOrLocked else { return }
+        generation += 1
         systemAsleep = false
         reconcile()
     }
 
-    /// Re-derives the screen state from the system instead of trusting the flag history.
-    /// Called on every "off" edge, on activation and on wake, and by the re-check.
-    func reconcile() {
-        let truth = reader.read()
+    /// Re-derives the screen state from the system instead of trusting the flag history. The read
+    /// runs off the main thread. Called on every "off" edge, on activation and on wake, and by the
+    /// re-check. `followUp`: the call comes from an unlock or wake notification, so if the system
+    /// still says asleep or locked, look again after `followUpInterval`, not `recheckInterval`.
+    func reconcile(followUp: Bool = false) {
+        let started = generation
+        readsInFlight += 1
+        let reader = self.reader
+        offMain.run({ reader.read() }, deliver: { [weak self] truth in
+            self?.reconciled(truth, startedAt: started, followUp: followUp)
+        })
+    }
+
+    private func reconciled(_ truth: SystemScreenSnapshot, startedAt started: Int, followUp: Bool) {
+        readsInFlight -= 1
+        // A hint arrived while this read was out, so it may predate it: read again. (A newer read
+        // already out will do that itself.)
+        guard started == generation else {
+            if readsInFlight == 0 { reconcile(followUp: followUp) }
+            return
+        }
         update { applyTruth(truth) }
+        guard followUp, flagsSayAsleepOrLocked else { return }
+        cancelRecheck?()
+        cancelRecheck = recheck(Self.followUpInterval) { [weak self] in
+            guard let self else { return }
+            self.cancelRecheck = nil
+            self.reconcile()
+        }
     }
 
     private func applyTruth(_ truth: SystemScreenSnapshot) {
@@ -186,6 +243,7 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
 
     /// An "on" edge (locked, asleep, saver started): trust it as a hint until the next re-check.
     private func hint(_ change: () -> Void) {
+        generation += 1
         update(change)
     }
 
@@ -206,13 +264,17 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
         return ids.prefix(Int(count)).allSatisfy { CGDisplayIsBuiltin($0) != 0 }
     }
 
-    fileprivate func powerSourceChanged() {
-        update { source = Self.readPowerSource() }
+    /// Reads the power source off the main thread (IOPS) and applies it when it arrives.
+    private func refreshSource() {
+        offMain.run({ Self.readPowerSource() }, deliver: { [weak self] value in
+            guard let self else { return }
+            self.update { self.source = value }
+        })
     }
 
     private func installObservers() {
         // Power source (IOKit).
-        powerSourceNotification = PowerSourceNotification { [weak self] in self?.powerSourceChanged() }
+        powerSourceNotification = PowerSourceNotification { [weak self] in self?.refreshSource() }
 
         // Low Power Mode.
         add(appCenter, Notification.Name.NSProcessInfoPowerStateDidChange) { me in
@@ -232,20 +294,22 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
         // Screens, system sleep and fast user switching. Every "off" edge re-reads the real state.
         let ws = workspaceCenter
         add(ws, NSWorkspace.screensDidSleepNotification) { me in me.hint { me.screensAsleep = true } }
-        add(ws, NSWorkspace.screensDidWakeNotification) { me in me.reconcile() }
+        add(ws, NSWorkspace.screensDidWakeNotification) { me in me.reconcile(followUp: true) }
         add(ws, NSWorkspace.willSleepNotification) { me in me.hint { me.systemAsleep = true } }
         add(ws, NSWorkspace.didWakeNotification) { me in
-            me.update { me.systemAsleep = false; me.source = Self.readPowerSource() }
-            me.reconcile()
+            me.generation += 1
+            me.update { me.systemAsleep = false }
+            me.refreshSource()
+            me.reconcile(followUp: true)
         }
         add(ws, NSWorkspace.sessionDidResignActiveNotification) { me in me.hint { me.sessionInactive = true } }
-        add(ws, NSWorkspace.sessionDidBecomeActiveNotification) { me in me.reconcile() }
+        add(ws, NSWorkspace.sessionDidBecomeActiveNotification) { me in me.reconcile(followUp: true) }
         add(ws, NSWorkspace.didActivateApplicationNotification) { me in me.activated() }
 
         // Screen lock.
         let dnc = distributedCenter
         add(dnc, Notification.Name("com.apple.screenIsLocked")) { me in me.hint { me.locked = true } }
-        add(dnc, Notification.Name("com.apple.screenIsUnlocked")) { me in me.reconcile() }
+        add(dnc, Notification.Name("com.apple.screenIsUnlocked")) { me in me.reconcile(followUp: true) }
 
         // Screen saver: counts as asleep, so the Island orders out and live work stops as for a lock.
         add(dnc, Notification.Name(Self.screenSaverDidStart)) { me in me.screenSaverChanged(active: true) }
@@ -256,8 +320,15 @@ public struct SystemScreenSnapshot: Equatable, Sendable {
     func screenSaverChanged(active: Bool) {
         if active { hint { screenSaverActive = true } } else {
             // The saver's engine may still be quitting, so its own stop notification wins over the read.
-            let truth = reader.read()
-            update { applyTruth(truth); screenSaverActive = false }
+            generation += 1
+            let started = generation
+            let reader = self.reader
+            offMain.run({ reader.read() }, deliver: { [weak self] truth in
+                guard let self else { return }
+                // A newer notification came while the read was out: let a fresh read decide.
+                guard started == self.generation else { self.reconcile(); return }
+                self.update { self.applyTruth(truth); self.screenSaverActive = false }
+            })
         }
     }
 
