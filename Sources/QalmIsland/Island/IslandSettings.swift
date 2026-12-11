@@ -26,7 +26,7 @@ enum IslandDisplayMode: String, Codable, Sendable, CaseIterable {
 
     var title: String {
         switch self {
-        case .notch: "Notch"
+        case .notch: "Display with the notch"
         case .main: "Main display"
         case .all: "All displays"
         }
@@ -65,7 +65,7 @@ extension SettingKey where Value == Bool {
 
     /// `island.accessibilityAsked`, default off: the Island asked once to see app menus (shown the
     /// first time wings would show but the menus are unreadable). Set when the prompt shows, so
-    /// "Not now" is remembered and nothing asks again; Settings' toggle can.
+    /// "Not Now" is remembered and nothing asks again; Settings' toggle can.
     static var islandAccessibilityAsked: SettingKey<Bool> { SettingKey("island.accessibilityAsked", default: false) }
 
     /// `island.kind.<kind>`, default on: the per-kind switch of Settings > Island (6.4 rule 11).
@@ -87,9 +87,13 @@ extension SettingKey where Value == IslandDisplayMode {
 /// Focus is listed only when `system.focus` exists.
 /// Accessibility for the Island: why, and where to allow it.
 enum IslandAccessibility {
-    static let why = "With Accessibility, the Island sees where an app's menus end. Without it, it keeps off the menus' side."
-    /// The one line of the first-time prompt.
-    static let promptLine = "So the Island never covers your app menus"
+    static let why = "qalm uses Accessibility access to see where app menus end, so the Island can show more without covering them. Without it, the Island stays closed when it could cover a menu."
+    /// The first-time prompt: a question, one sentence of why, and two buttons. "Allow Access…" ends
+    /// in an ellipsis because macOS's own Accessibility prompt follows.
+    static let promptTitle = "Allow Accessibility Access?"
+    static let promptBody = "qalm uses it to see where app menus end, so the Island can show more without covering them."
+    static let promptNotNow = "Not Now"
+    static let promptAllow = "Allow Access…"
 }
 
 enum IslandKinds {
@@ -103,11 +107,11 @@ enum IslandKinds {
     static func title(_ kind: ActivityKind) -> String {
         switch kind {
         case .power: "Power and charging"
-        case .audio: "Volume, output and microphone"
+        case .audio: "Volume, audio output, and microphone"
         case .brightness: "Brightness"
         case .privacy: "Microphone and camera"
-        case .nowPlaying: "Music and audio playing"
-        case .timer: "Timers and stopwatch"
+        case .nowPlaying: "Music and other audio"
+        case .timer: "Timers"
         case .claude: "Claude"
         case .autopilot: "Background tasks"
         case .automation: "Automations"

@@ -29,14 +29,14 @@ public enum OnboardingProgress {
 
 /// The one-time notice after `settings.json` was found damaged and replaced.
 public enum SettingsDamageNotice {
-    public static let message = "qalm's settings file was damaged; defaults restored."
-    public static let recoveredMessage = "qalm's settings file was damaged; some settings recovered, the rest restored to defaults."
+    public static let message = "qalm's settings file was damaged, so default settings were restored."
+    public static let recoveredMessage = "qalm's settings file was damaged. Some settings were recovered, and the rest were reset to defaults."
 
     /// `reveal` shows the backup in Finder. Nil when the damaged file could not be kept.
     @MainActor public static func make(backup: URL?, recovered: Int = 0, reveal: @escaping @MainActor @Sendable (URL) -> Void) -> Notice {
         Notice(id: "settings.damaged", title: "Settings restored", message: recovered > 0 ? recoveredMessage : message, symbol: "exclamationmark.triangle",
                actions: backup.map { url in
-                   [Notice.Action(id: "settings.revealBackup", title: "Reveal backup", role: .primary) { reveal(url) }]
+                   [Notice.Action(id: "settings.revealBackup", title: "Show Backup", role: .primary) { reveal(url) }]
                } ?? [])
     }
 }

@@ -12,7 +12,7 @@ import SwiftUI
 
     /// What this build of the feature includes. `.full` is the whole app and is the default;
     /// `.islandOnly` is the Island-only app: no menu bar readout, no pill under the system pop-up,
-    /// and only music and timers under Activities (the calendar has one switch, Events, in the host:
+    /// and only music and timers under Activities (the calendar has one switch, Calendar, in the host:
     /// see `follow(_:enabling:in:)`). The Island's own volume and brightness
     /// readouts do not depend on either of the first two.
     public struct Configuration: Sendable, Equatable {
@@ -178,7 +178,7 @@ import SwiftUI
     public static var visibilityKey: SettingKey<Bool> { .islandVisible }
 
     /// Keeps one of the Island's activity kinds on while another module's switch is on, for a host
-    /// where that switch is the only control (Island-only: Events turns the next meeting on, and the
+    /// where that switch is the only control (Island-only: Calendar turns the next event on, and the
     /// Island's own calendar switch is not shown). When `source` is on, now or later,
     /// `island.kind.<kind>` is set on; turning `source` off changes nothing. Cancel the token to stop.
     public static func follow(_ source: SettingKey<Bool>, enabling kind: ActivityKind,

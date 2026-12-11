@@ -54,10 +54,10 @@ import Testing
 
     @Test func calendarCopyExplainsEachState() {
         #expect(CalendarSettingsCopy.explanation(status: .denied, enabled: true).contains("System Settings"))
-        #expect(CalendarSettingsCopy.explanation(status: .denied, enabled: false).contains("cannot read events"))
+        #expect(CalendarSettingsCopy.explanation(status: .denied, enabled: false).contains("calendar access is off"))
         #expect(CalendarSettingsCopy.explanation(status: .notDetermined, enabled: false).contains("never reads your calendar"))
         #expect(CalendarSettingsCopy.explanation(status: .granted, enabled: true).contains("only reads"))
-        #expect(CalendarSettingsCopy.explanation(status: .granted, enabled: false).contains("Switch the activity on"))
+        #expect(CalendarSettingsCopy.explanation(status: .granted, enabled: false).contains("Turn this on"))
         #expect(CalendarSettingsCopy.showsSettingsButton(status: .denied))
         #expect(!CalendarSettingsCopy.showsSettingsButton(status: .granted))
         #expect(!CalendarSettingsCopy.showsSettingsButton(status: .notDetermined))

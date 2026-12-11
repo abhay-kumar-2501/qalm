@@ -19,7 +19,7 @@ import SwiftUI
     }
 
     /// Shown when macOS refuses the change. The cause from macOS goes to the log, not the user.
-    public static let changeFailedMessage = "Couldn't change this. Try again in System Settings > General > Login Items."
+    public static let changeFailedMessage = "qalm couldn't change this setting. Try again in System Settings > General > Login Items."
     private static let log = Logger(subsystem: "dev.qalm.qalm", category: "login-item")
 
     public var isOn: Bool { status == .enabled || status == .requiresApproval }
@@ -45,6 +45,8 @@ import SwiftUI
 }
 
 public struct LoginItemToggle: View {
+    /// Only opens System Settings, so no ellipsis.
+    public static let openSettingsTitle = "Open Login Items"
     @Bindable var model: LoginItemModel
 
     public init(model: LoginItemModel) { self.model = model }
@@ -61,7 +63,7 @@ public struct LoginItemToggle: View {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.orange)
                     }
                     .font(.caption)
-                    Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+                    Button(Self.openSettingsTitle) { SMAppService.openSystemSettingsLoginItems() }
                         .controlSize(.small)
                 }
             }

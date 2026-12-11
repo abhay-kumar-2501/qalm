@@ -55,7 +55,7 @@ import SwiftUI
     }
 }
 
-/// Island (the same pane as the full app, configured `.islandOnly`), Events (the calendar
+/// Island (the same pane as the full app, configured `.islandOnly`), Calendar (the calendar
 /// switch from Time) and General.
 struct IslandSettingsRoot: View {
     static let size = NSSize(width: 560, height: 620)
@@ -69,7 +69,7 @@ struct IslandSettingsRoot: View {
             Tab("Island", systemImage: "capsule") {
                 island
             }
-            Tab("Events", systemImage: "calendar") {
+            Tab("Calendar", systemImage: "calendar") {
                 Form { TimeFeature.calendarSettingsSection(context: context) }
                     .formStyle(.grouped)
             }
@@ -99,10 +99,10 @@ struct IslandGeneralPane: View {
                 LoginItemToggle(model: loginItem)
             }
             Section {
-                LabeledContent("qalm", value: Self.version)
-                Button("Reveal Data Folder") { Self.reveal(directory) }
+                LabeledContent("Version", value: Self.version)
+                Button("Show Data Folder in Finder") { Self.reveal(directory) }
             } footer: {
-                Text("Settings live in the data folder, shared with the full qalm app.")
+                Text("qalm keeps your settings in this folder.")
             }
             Section {
                 Button("Quit qalm") { NSApp.terminate(nil) }

@@ -246,8 +246,8 @@ import Testing
 
     @Test func theNoticeSaysWhenSomeSettingsWereRecovered() {
         let url = URL(fileURLWithPath: "/tmp/b.json")
-        #expect(SettingsDamageNotice.make(backup: url, recovered: 0) { _ in }.message == "qalm's settings file was damaged; defaults restored.")
-        #expect(SettingsDamageNotice.make(backup: url, recovered: 3) { _ in }.message.contains("some settings recovered"))
+        #expect(SettingsDamageNotice.make(backup: url, recovered: 0) { _ in }.message == "qalm's settings file was damaged, so default settings were restored.")
+        #expect(SettingsDamageNotice.make(backup: url, recovered: 3) { _ in }.message.contains("Some settings were recovered"))
     }
 
     final class Revealed: @unchecked Sendable { var url: URL? }
@@ -256,8 +256,8 @@ import Testing
         let backup = URL(fileURLWithPath: "/tmp/settings.corrupt-x.json")
         let revealed = Revealed()
         let notice = SettingsDamageNotice.make(backup: backup) { revealed.url = $0 }
-        #expect(notice.message == "qalm's settings file was damaged; defaults restored.")
-        #expect(notice.actions.map(\.title) == ["Reveal backup"])
+        #expect(notice.message == "qalm's settings file was damaged, so default settings were restored.")
+        #expect(notice.actions.map(\.title) == ["Show Backup"])
         notice.actions[0].run()
         #expect(revealed.url == backup)
         #expect(SettingsDamageNotice.make(backup: nil) { _ in }.actions.isEmpty)

@@ -119,7 +119,7 @@ struct IslandView: View {
     /// The closed Island opens only on a click: say so when there is something to act on.
     private var accessibilityHint: String {
         let hasActions = !(display.content.presentation.primary?.activity.actions.isEmpty ?? true)
-        return hasActions && !display.mode.isExpanded ? "Click for details" : ""
+        return hasActions && !display.mode.isExpanded ? "Shows details." : ""
     }
 
     private var accessibilityText: String {

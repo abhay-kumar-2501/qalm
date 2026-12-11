@@ -73,7 +73,7 @@ import Testing
         b.timeRemaining = 3 * 3600 + 5 * 60
         #expect(b.stateText == "On battery · 3 h 5 min left · Low Power Mode")
         #expect(state(100, ac: true).stateText == "Charged")
-        #expect(state(80, ac: true).stateText == "On AC power")
+        #expect(state(80, ac: true).stateText == "On power adapter")
         #expect(state(80).timeText == nil)
     }
 

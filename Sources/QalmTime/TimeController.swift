@@ -359,11 +359,11 @@ enum ScheduleAccess: Equatable {
             for timer in timers {
                 let body: String
                 if missed {
-                    body = "Finished while qalm was not running"
+                    body = "Finished while qalm was closed"
                 } else if t.timeIntervalSince(timer.end) > Self.lateAfter {
                     body = "Finished at \(Self.clockText(timer.end, now: t))"
                 } else {
-                    body = "Time is up"
+                    body = "Time's up"
                 }
                 notifyOrFallBack(title: timer.displayName, body: body)
             }
@@ -492,7 +492,7 @@ enum ScheduleAccess: Equatable {
                 paused
                     ? ActivityAction(id: "resume", title: "Resume", symbol: "play.fill") { [weak self] in self?.resume(id) }
                     : ActivityAction(id: "pause", title: "Pause", symbol: "pause.fill") { [weak self] in self?.pause(id) },
-                ActivityAction(id: "plusMinute", title: "+1 min", symbol: "plus.circle") { [weak self] in self?.addMinute(id) },
+                ActivityAction(id: "plusMinute", title: "+1 Min", symbol: "plus.circle") { [weak self] in self?.addMinute(id) },
                 ActivityAction(id: "cancel", title: "Cancel", symbol: "xmark") { [weak self] in self?.cancel(id) },
             ])
     }
@@ -535,11 +535,11 @@ enum ScheduleAccess: Equatable {
             glyph: ActivityGlyph(symbol: "bell.fill", tint: .caution),
             readout: .text("00:00"),
             title: info.name ?? "Timer",
-            subtitle: info.finishedWhileClosed ? "Finished while qalm was not running"
+            subtitle: info.finishedWhileClosed ? "Finished while qalm was closed"
                 : info.lateEnd.map { "Finished at \(Self.clockText($0, now: now()))" } ?? "Finished",
             actions: [
                 ActivityAction(id: "restart", title: "Restart", symbol: "arrow.counterclockwise") { [weak self] in self?.restartFinished(id) },
-                ActivityAction(id: "plusMinute", title: "+1 min", symbol: "plus.circle") { [weak self] in self?.extendFinished(id) },
+                ActivityAction(id: "plusMinute", title: "+1 Min", symbol: "plus.circle") { [weak self] in self?.extendFinished(id) },
                 ActivityAction(id: "dismiss", title: "Dismiss", symbol: "xmark") { [weak self] in self?.dismissFinished(id) },
             ])
     }
@@ -657,6 +657,9 @@ enum ScheduleAccess: Equatable {
         reconcile(refetchCalendar: true)
     }
 
+    /// The wing text once the event has started (8 characters at most).
+    static let nowReadout = "Now"
+
     func calendarNextActivity(_ event: CalendarEvent, at t: Date) -> Activity {
         var rows: [(label: String, value: String)] = [
             ("Time", "\(ScheduleList.timeText(event.start, calendar: deps.calendarSystem))–\(ScheduleList.timeText(event.end, calendar: deps.calendarSystem))"),
@@ -669,7 +672,7 @@ enum ScheduleAccess: Equatable {
         return Activity(
             id: "calendar.next", kind: .calendar, lifetime: .ongoing,
             glyph: ActivityGlyph(symbol: "calendar", tint: .accent),
-            readout: t < event.start ? .countdown(until: event.start) : .text("now"),
+            readout: t < event.start ? .countdown(until: event.start) : .text(Self.nowReadout),
             title: event.title, rows: rows,
             actions: [ActivityAction(id: "open", title: "Open", symbol: "arrow.up.right.square") { [weak self] in
                 self?.open(event)

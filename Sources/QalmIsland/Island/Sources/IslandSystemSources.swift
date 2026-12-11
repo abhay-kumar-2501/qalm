@@ -269,6 +269,8 @@ import QalmCore
     static let watts: MetricID = "power.adapter.watts"
     static let adapterName: MetricID = "power.adapter.name"
     static let contract: MetricID = "power.adapter.contract"
+    /// The wing text for a charger whose wattage is unknown (8 characters at most).
+    static let adapterWingText = "Adapter"
     static let voltage: MetricID = "battery.voltage"
     static let amperage: MetricID = "battery.amperage"
     static let timeRemaining: MetricID = "battery.timeRemaining"
@@ -382,7 +384,7 @@ import QalmCore
         if external {
             if let name = SensorValues.text(value(Self.adapterName)) { rows.append(("Adapter", name)) }
             if let wattsText { rows.append(("Rated", wattsText)) }
-            if let contract = SensorValues.text(value(Self.contract)) { rows.append(("Contract", contract)) }
+            if let contract = SensorValues.text(value(Self.contract)) { rows.append(("Supplies", contract)) }
             if SensorValues.flag(value(Self.charging)) == true, let full = timeRemainingText() { rows.append(("Full in", full)) }
         } else if let left = timeRemainingText() {
             rows.append(("Time left", left))
@@ -390,7 +392,7 @@ import QalmCore
         post(Activity(id: "power.plug", kind: .power, lifetime: .transient(seconds: external ? IslandConstants.plugSeconds : IslandConstants.unplugSeconds),
                       glyph: ActivityGlyph(symbol: external ? "bolt.fill" : "battery.75percent",
                                            tint: external ? .accent : .muted),
-                      readout: .text(external ? (wattsText ?? "AC") : "Battery"),
+                      readout: .text(external ? (wattsText ?? Self.adapterWingText) : "Battery"),
                       title: external ? "Charger connected" : "On battery",
                       subtitle: external ? SensorValues.text(value(Self.adapterName)) : nil,
                       rows: rows))
@@ -594,7 +596,7 @@ import QalmCore
             return
         }
         var rows: [(label: String, value: String)] = []
-        if let transport { rows.append(("Transport", transport)) }
+        if let transport { rows.append(("Connection", transport)) }
         if let format = formatText() { rows.append(("Format", format)) }
         post(Activity(id: "audio.route", kind: .audio, lifetime: .transient(seconds: IslandConstants.routeSeconds),
                       glyph: ActivityGlyph(symbol: Self.routeSymbol(transport: transport), tint: .primary),
@@ -783,7 +785,7 @@ import QalmCore
 
     private func muteActions() -> [ActivityAction] {
         guard env.verbs.verb(Self.muteVerb) != nil else { return [] }
-        return [ActivityAction(id: "privacy.mic.mute", title: "Mute mic", symbol: "mic.slash") { [weak self] in
+        return [ActivityAction(id: "privacy.mic.mute", title: "Mute Microphone", symbol: "mic.slash") { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 _ = await self.env.verbs.run(Self.muteVerb, ["muted": .flag(true)], context: VerbContext(initiator: .user))
