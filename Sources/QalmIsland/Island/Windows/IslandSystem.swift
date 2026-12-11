@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import QalmCore
+import Synchronization
 
 /// System events the Island reacts to. No global input monitor: only notifications.
 enum IslandSystemEvent: Sendable, Equatable {
@@ -104,6 +105,10 @@ enum IslandMenuRead: Sendable, Equatable {
     private let reader = IslandWindowListReader.shared
     /// Accessibility reads, one at a time (each call has a timeout), never on main.
     private static let accessibility = IslandBackground.serial("qalm.island.accessibility")
+    /// Each kind of read keeps only the newest request waiting behind the one in flight, so a
+    /// hung front app delays the next read by one timeout, not by every read asked meanwhile.
+    private static let fullScreenReads = IslandLatestReadLane<Bool?>(background: accessibility)
+    private static let menuReads = IslandLatestReadLane<IslandMenuRead>(background: accessibility)
 
     init() { Self.created += 1 }
 
@@ -136,7 +141,11 @@ enum IslandMenuRead: Sendable, Equatable {
     var screensHaveSeparateSpaces: Bool { NSScreen.screensHaveSeparateSpaces }
 
     func readFocusedWindowFullScreen(pid: Int32, _ completion: @escaping @MainActor @Sendable (Bool?) -> Void) {
-        Self.accessibility.run({ AXIsProcessTrusted() ? LiveIslandSystem.focusedWindowFullScreen(pid: pid) : nil }, then: completion)
+        // A superseded read is answered "unknown": the controller has already moved to a newer
+        // read generation, so it drops this answer.
+        Self.fullScreenReads.submit({ AXIsProcessTrusted() ? LiveIslandSystem.focusedWindowFullScreen(pid: pid) : nil }) { outcome in
+            if case .value(let fullScreen) = outcome { completion(fullScreen) } else { completion(nil) }
+        }
     }
 
     /// Runs off the main thread. Reads the focused window, then its `AXFullScreen`.
@@ -160,10 +169,13 @@ enum IslandMenuRead: Sendable, Equatable {
 
     func readMenuTitles(pid: Int32, _ completion: @escaping @MainActor @Sendable (IslandMenuRead) -> Void) {
         // `AXIsProcessTrusted` only checks: it never prompts. Off main, like the read itself.
-        Self.accessibility.run({
+        // A superseded read is answered `.failed`; the controller drops it (a newer read is coming).
+        Self.menuReads.submit({
             guard AXIsProcessTrusted() else { return .untrusted }
             return LiveIslandSystem.menuTitles(pid: pid).map(IslandMenuRead.titles) ?? .failed
-        }, then: completion)
+        }) { outcome in
+            if case .value(let read) = outcome { completion(read) } else { completion(.failed) }
+        }
     }
 
     /// The window-change observer of the frontmost app: created and torn down on the accessibility
@@ -287,11 +299,50 @@ enum IslandMenuRead: Sendable, Equatable {
     }
 }
 
+/// What the AX observer's callback gets as its refcon: retained by the watch for as long as the
+/// observer's run loop source can fire, so a callback can never touch freed memory. `stop()` sets
+/// the flag first, so a callback already on its way does nothing.
+nonisolated final class AppWindowWatchRefcon: @unchecked Sendable {
+    private let onChange: @Sendable () -> Void
+    private let stopped = Mutex(false)
+
+    init(onChange: @escaping @Sendable () -> Void) { self.onChange = onChange }
+
+    var isStopped: Bool { stopped.withLock { $0 } }
+    func stop() { stopped.withLock { $0 = true } }
+
+    /// The callback body: runs `onChange` unless stopped.
+    func fire() {
+        guard !isStopped else { return }
+        onChange()
+    }
+
+    /// The callback's entry from the C refcon (borrowed: the watch holds the retain).
+    static func fire(refcon: UnsafeMutableRawPointer?) {
+        guard let refcon else { return }
+        Unmanaged<AppWindowWatchRefcon>.fromOpaque(refcon).takeUnretainedValue().fire()
+    }
+
+    /// Ends a retained refcon: `removeSource` (the run loop source's removal) and then the release,
+    /// both through `onMain`, in that order. The source fires only on the main run loop, so once it
+    /// is removed there, no callback is running or can start, and only then is the box freed.
+    static func teardown(_ refcon: UnsafeMutableRawPointer, removeSource: @escaping @Sendable () -> Void,
+                         onMain: (@escaping @Sendable () -> Void) -> Void) {
+        nonisolated(unsafe) let refcon = refcon
+        onMain {
+            removeSource()
+            Unmanaged<AppWindowWatchRefcon>.fromOpaque(refcon).release()
+        }
+    }
+}
+
 /// One `AXObserver` for the focused-window and main-window notifications of one app. Touched
-/// only on the accessibility queue (start, stop), apart from the callback, which only calls `onChange`.
+/// only on the accessibility queue (start, stop), apart from the callback (on the main run loop),
+/// which only calls `onChange` through the retained, stoppable refcon.
 nonisolated private final class AppWindowWatch: @unchecked Sendable {
     let onChange: @Sendable () -> Void
     private var observer: AXObserver?
+    private var refcon: UnsafeMutableRawPointer?
     private var stopped = false
 
     init(onChange: @escaping @Sendable () -> Void) { self.onChange = onChange }
@@ -299,26 +350,30 @@ nonisolated private final class AppWindowWatch: @unchecked Sendable {
     func start(pid: pid_t) {
         guard !stopped else { return }
         var created: AXObserver?
-        let callback: AXObserverCallback = { _, _, _, refcon in
-            guard let refcon else { return }
-            Unmanaged<AppWindowWatch>.fromOpaque(refcon).takeUnretainedValue().onChange()
-        }
+        let callback: AXObserverCallback = { _, _, _, refcon in AppWindowWatchRefcon.fire(refcon: refcon) }
         guard AXObserverCreate(pid, callback, &created) == .success, let created else { return }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, IslandConstants.accessibilityTimeout)
-        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        let box = Unmanaged.passRetained(AppWindowWatchRefcon(onChange: onChange)).toOpaque()
         for name in [kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification] {
-            _ = AXObserverAddNotification(created, app, name as CFString, refcon)
+            _ = AXObserverAddNotification(created, app, name as CFString, box)
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .defaultMode)
         observer = created
+        refcon = box
     }
 
     func stop() {
         stopped = true
-        if let observer {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
-        }
-        observer = nil
+        guard let refcon, let observer else { return }
+        self.refcon = nil
+        self.observer = nil
+        Unmanaged<AppWindowWatchRefcon>.fromOpaque(refcon).takeUnretainedValue().stop()
+        nonisolated(unsafe) let source = AXObserverGetRunLoopSource(observer)
+        nonisolated(unsafe) let kept = observer
+        AppWindowWatchRefcon.teardown(refcon, removeSource: {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .defaultMode)
+            _ = kept                       // the observer lives until its source is gone
+        }, onMain: { DispatchQueue.main.async(execute: $0) })
     }
 }

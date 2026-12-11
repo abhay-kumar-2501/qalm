@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import QalmCore
 import Testing
@@ -274,6 +275,11 @@ final class FakeAppSystem: IslandAppSystem, @unchecked Sendable {
     }
 
     @Test func aTwoWayAppWithTheCameraIsACallWithItsStart() throws {
+        let original = IslandAppIcon.resolver, originalRunner = IslandAppIcon.runner
+        defer { IslandAppIcon.resolver = original; IslandAppIcon.runner = originalRunner; IslandAppIcon.reset() }
+        IslandAppIcon.reset()
+        IslandAppIcon.resolver = { _ in .init(image: NSImage(size: NSSize(width: 4, height: 4))) }
+        IslandAppIcon.runner = { work, done in done(work()) }          // inline: no thread, no real LaunchServices
         on(camera: true, "- [20] (in, out)")
         let call = try #require(log.posts("privacy.call").last)
         let start = clock.now
@@ -283,6 +289,8 @@ final class FakeAppSystem: IslandAppSystem, @unchecked Sendable {
         #expect(log.posts("privacy.call.started").count == 1)
         #expect(!current.contains("privacy.mic") && !current.contains("privacy.camera"))
         #expect(IslandAppPresence.identity(forActivityID: "privacy.call")?.bundlePath == "/Applications/Meetly.app")
+        // The icon comes from the off-main lookup keyed by the bundle path (stubbed: nothing real).
+        #expect(IslandAppPresence.iconState(forActivityID: "privacy.call")?.isLoading == false)
         #expect(IslandAppPresence.icon(forActivityID: "privacy.call") != nil)
         expectNoBundleIDs(call)
         #expect(IslandRanking.rank(of: call).rank == IslandRanking.rank(of: islandActivity("privacy.mic", .privacy, .ongoing)).rank)
