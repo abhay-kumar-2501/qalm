@@ -226,11 +226,45 @@ enum SecretFixtures {
 
     // MARK: Budget
 
-    static func elapsed(_ body: () -> Void) -> Duration {
-        let clock = ContinuousClock()
-        let start = clock.now
+    /// Thread CPU time of one run of `body`, in milliseconds.
+    static func cpuMilliseconds(_ body: () -> Void) -> Double {
+        func now() -> Double {
+            var ts = timespec()
+            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts)
+            return Double(ts.tv_sec) * 1000 + Double(ts.tv_nsec) / 1_000_000
+        }
+        let start = now()
         body()
-        return clock.now - start
+        return now() - start
+    }
+
+    /// Fastest-of-`runs` CPU time of `body` divided by the same for `calibration`, with the two
+    /// interleaved on this thread at user-interactive QoS (restored afterwards). Core speed, efficiency
+    /// cores and load slow both down together, so the ratio holds still where absolute time does not.
+    static func cpuRatio(runs: Int = 9, _ body: () -> Void, against calibration: () -> Void) -> Double {
+        var previousQoS = QOS_CLASS_UNSPECIFIED
+        var previousPriority: Int32 = 0
+        pthread_get_qos_class_np(pthread_self(), &previousQoS, &previousPriority)
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
+        defer { if previousQoS != QOS_CLASS_UNSPECIFIED { pthread_set_qos_class_self_np(previousQoS, previousPriority) } }
+        body(); calibration()   // warm up
+        var bestBody = Double.infinity, bestCalibration = Double.infinity
+        for _ in 0..<runs {
+            bestBody = min(bestBody, cpuMilliseconds(body))
+            bestCalibration = min(bestCalibration, cpuMilliseconds(calibration))
+        }
+        return bestBody / max(bestCalibration, 0.000_1)
+    }
+
+    /// A fixed amount of comparable work: one linear pass over 1 MB of text, counting bytes of a few
+    /// classes. The result goes through `sink` so it is not optimized away.
+    nonisolated(unsafe) static var sink = 0
+    static func calibrationWork(_ text: String) {
+        var letters = 0, digits = 0, other = 0
+        for byte in text.utf8 {
+            if byte >= 97 && byte <= 122 { letters += 1 } else if byte >= 48 && byte <= 57 { digits += 1 } else { other += 1 }
+        }
+        sink &+= letters &* 3 &+ digits &* 5 &+ other
     }
 
     @Test func oneMegabyteStaysWithinBudget() {
@@ -240,29 +274,34 @@ enum SecretFixtures {
         var text = ""
         while text.utf8.count < SecretDetector.scanLimit { text += paragraph }
         var result: SecretKind? = .jwt
-        let prose = Self.elapsed { result = SecretDetector.classify(text) }
+        var classified = 0
+        // A regression bar relative to a fixed pass over the same text, measured in the same run on
+        // the same thread, so core speed and load cancel out.
+        let ratio = Self.cpuRatio({ result = SecretDetector.classify(text); classified += 1 },
+                                  against: { Self.calibrationWork(text) })
+        print("SecretDetector 1 MB ratio: \(ratio)")
         #expect(result == nil)
-        // Generous on purpose: a debug build on the shared CI Mac under heavy load. A linear scan of
-        // 1 MB takes milliseconds in release; anything quadratic would take minutes and fail here.
-        #expect(prose < .seconds(5), "classify of 1 MB took \(prose)")
+        #expect(classified > 0)
+        // Observed on an idle Mac (3 runs): 3.2 to 3.6x. The bound is about 2x that, so a 2x slowdown fails.
+        #expect(ratio < 7.0, "classify of 1 MB cost \(ratio)x the calibration pass")
 
         // Adversarial shapes: one giant token, and dashes that keep the PEM search busy.
         let giant = String(repeating: "aB3", count: SecretDetector.scanLimit / 3)
-        #expect(Self.elapsed { _ = SecretDetector.classify(giant) } < .seconds(5))
+        #expect(Self.cpuMilliseconds { _ = SecretDetector.classify(giant) } < 5_000)
         let dashes = String(repeating: "-----BEGIN X-----\n", count: SecretDetector.scanLimit / 18)
-        #expect(Self.elapsed { _ = SecretDetector.redact(dashes) } < .seconds(5))
+        #expect(Self.cpuMilliseconds { _ = SecretDetector.redact(dashes) } < 5_000)
         // Ten megabytes cost no more than the scan limit.
         let huge = String(repeating: text, count: 10)
-        #expect(Self.elapsed { _ = SecretDetector.classify(huge) } < .seconds(5))
+        #expect(Self.cpuMilliseconds { _ = SecretDetector.classify(huge) } < 5_000)
     }
 
     @Test func typicalClipboardTextIsFast() {
         let snippet = "func greet(name: String) -> String {\n    \"Hello, \\(name)!\" // https://example.com/greeting\n}\n"
-        let duration = Self.elapsed {
+        let duration = Self.cpuMilliseconds {
             for _ in 0..<1_000 { _ = SecretDetector.classify(snippet) }
         }
         // 1,000 calls; well under a millisecond each even in a debug build.
-        #expect(duration < .seconds(2), "1,000 small classifications took \(duration)")
+        #expect(duration < 2_000, "1,000 small classifications took \(duration) ms of CPU")
     }
 }
 

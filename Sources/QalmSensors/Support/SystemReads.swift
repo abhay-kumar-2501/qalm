@@ -112,9 +112,15 @@ enum CommandRunner {
     /// Seconds between SIGTERM and SIGKILL.
     static let defaultGrace: TimeInterval = 0.5
 
+    /// How long a tool may take to print `readyMarker` before the real deadline starts (test seam only).
+    static let readyCap: TimeInterval = 30
+
     /// Launches `path` and collects its stdout. nil when it cannot be launched.
+    /// `readyMarker` is for tests: when set, the `timeout` starts counting once the tool has printed
+    /// that text (capped at `readyCap`), so a slow start on a busy Mac cannot eat the deadline.
+    /// Production callers leave it nil and the deadline starts at launch.
     static func execute(_ path: String, _ arguments: [String], timeout: TimeInterval,
-                        grace: TimeInterval = defaultGrace) -> Result? {
+                        grace: TimeInterval = defaultGrace, readyMarker: Data? = nil) -> Result? {
         guard FileManager.default.isExecutableFile(atPath: path) else { return nil }
         var fds: [Int32] = [-1, -1]
         guard pipe(&fds) == 0 else { return nil }
@@ -137,11 +143,17 @@ enum CommandRunner {
         var output = Data()
         var eof = false
         var exited = false
-        let deadline = Watch.now + timeout
+        var deadline = Watch.now + (readyMarker == nil ? timeout : readyCap)
+        var waitingForReady = readyMarker != nil
         func handle(_ event: Watch.Event) {
             switch event {
             case .readable:
-                if drain(readEnd, into: &output) {
+                let ended = drain(readEnd, into: &output)
+                if waitingForReady, let readyMarker, output.range(of: readyMarker) != nil {
+                    waitingForReady = false
+                    deadline = Watch.now + timeout
+                }
+                if ended {
                     eof = true
                     watch.stopReading()   // the pipe stays readable at end of file
                 }
