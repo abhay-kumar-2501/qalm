@@ -25,10 +25,23 @@ import Testing
         return info.kp_proc.p_stat == SZOMB
     }
 
-    /// True when the runner already reaped its direct child (waitpid finds no such child of ours).
-    private func reaped(_ pid: pid_t) -> Bool {
-        var status: Int32 = 0
-        return waitpid(pid, &status, WNOHANG) == -1 && errno == ECHILD
+    /// True once the runner has reaped its direct child: the process table no longer lists it at all
+    /// (a zombie is still listed). The runner reaps within `grace` after SIGKILL; if the child is
+    /// slow to die on a busy Mac, a background thread reaps it the moment it does, so this waits for
+    /// that to happen. Looked up with sysctl rather than waitpid, which would reap the zombie itself.
+    private func reaped(_ pid: pid_t, within limit: TimeInterval = 10) -> Bool {
+        func listed() -> Bool {
+            var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+            var info = kinfo_proc()
+            var size = MemoryLayout<kinfo_proc>.stride
+            return sysctl(&mib, UInt32(mib.count), &info, &size, nil, 0) == 0 && size > 0
+        }
+        let end = uptime() + limit
+        while uptime() < end {
+            if !listed() { return true }
+            usleep(10_000)
+        }
+        return !listed()
     }
 
     /// True once `pid` is gone.

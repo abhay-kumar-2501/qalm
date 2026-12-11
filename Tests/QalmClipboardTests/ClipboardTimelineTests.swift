@@ -207,6 +207,12 @@ struct ClipboardSectionsTests {
 
 /// Fastest-of-9 thread CPU time of `body` over the same for `calibration`, interleaved on this
 /// thread at user-interactive QoS (restored afterwards).
+///
+/// The calibration is repeated within each sample until a sample lasts about as long as `body`. A
+/// 60 KB byte scan alone takes tens of microseconds, so its fastest-of-9 is a single uninterrupted,
+/// cache-hot, full-clock run, while the millisecond-long search is hit by clock changes and cache
+/// eviction in almost every run. On a busy Mac that skewed the ratio upward (33x against 13x idle)
+/// without the code being any slower. Samples of equal length have the same chance of a clean run.
 private enum CPURatio {
     static func milliseconds(_ body: () -> Void) -> Double {
         func now() -> Double {
@@ -226,11 +232,14 @@ private enum CPURatio {
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
         defer { if previousQoS != QOS_CLASS_UNSPECIFIED { pthread_set_qos_class_self_np(previousQoS, previousPriority) } }
         body(); calibration()   // warm up
-        var bestBody = Double.infinity, bestCalibration = Double.infinity
+        let single = max(milliseconds(calibration), 0.000_1)
+        let repeats = max(1, min(500, Int((milliseconds(body) / single).rounded())))
+        func batch() { for _ in 0..<repeats { calibration() } }
+        var bestBody = Double.infinity, bestBatch = Double.infinity
         for _ in 0..<runs {
             bestBody = min(bestBody, milliseconds(body))
-            bestCalibration = min(bestCalibration, milliseconds(calibration))
+            bestBatch = min(bestBatch, milliseconds(batch))
         }
-        return bestBody / max(bestCalibration, 0.000_1)
+        return bestBody / max(bestBatch / Double(repeats), 0.000_1)
     }
 }
