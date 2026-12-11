@@ -7,12 +7,12 @@ enum CalendarSettingsCopy {
         switch status {
         case .granted:
             return enabled
-                ? "Calendar access is on. qalm shows the next event from 10 minutes before it starts. It only reads events."
-                : "Calendar access is on. Switch the activity on to see the next event on the Island."
+                ? "qalm shows your next event on the Island 10 minutes before it starts. It only reads your calendar and never changes it."
+                : "Turn this on to see your next event on the Island."
         case .notDetermined:
-            return "qalm asks for Calendar access when you switch this on. Until then it never reads your calendar."
+            return "qalm asks for calendar access when you turn this on. Until then, it never reads your calendar."
         case .denied:
-            return "Calendar access is off, so qalm cannot read events. Allow it in System Settings, Privacy & Security, Calendars."
+            return "qalm can't show events because calendar access is off. Turn it on in System Settings > Privacy & Security > Calendars."
         }
     }
 
@@ -112,7 +112,7 @@ struct CalendarActivitySection: View {
 
     var body: some View {
         Section {
-            Toggle("Show the next meeting on the Island", isOn: $calendarOn)
+            Toggle("Show your next event on the Island", isOn: $calendarOn)
                 .onChange(of: calendarOn) { _, new in
                     settings.set(.timeCalendarActivity, new)
                     status = permissions.status(.calendar)

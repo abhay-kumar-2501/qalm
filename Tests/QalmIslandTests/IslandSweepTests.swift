@@ -308,7 +308,7 @@ import Testing
         #expect(face(.level(0.62), subtitle: "62%", mark: .up).spokenSummary == "Volume, 62 percent, rising")
         #expect(face(.level(0), subtitle: "Muted").spokenSummary == "Volume, Muted")
         #expect(face(.level(1), subtitle: "100%", mark: .max).spokenSummary == "Volume, 100 percent, maximum")
-        #expect(face(.text("No level")).spokenSummary == "Volume, No level")
+        #expect(face(.text("Fixed")).spokenSummary == "Volume, Fixed")
         #expect(face(.none).spokenSummary == "Volume")
     }
 }

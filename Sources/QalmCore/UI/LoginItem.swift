@@ -19,7 +19,7 @@ import SwiftUI
     }
 
     /// Shown when macOS refuses the change. The cause from macOS goes to the log, not the user.
-    public static let changeFailedMessage = "Couldn't change this. Try again in System Settings > General > Login Items."
+    public static let changeFailedMessage = "qalm couldn't change this setting. Try again in System Settings > General > Login Items."
     private static let log = Logger(subsystem: "dev.qalm.qalm", category: "login-item")
 
     public var isOn: Bool { status == .enabled || status == .requiresApproval }

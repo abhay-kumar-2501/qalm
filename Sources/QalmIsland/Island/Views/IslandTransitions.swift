@@ -154,8 +154,8 @@ struct IslandWaveformView: View {
     /// What VoiceOver reads for the bars: never "live" unless they are.
     static func accessibilityValue(_ mode: IslandMusicBarsMode, lowPower: Bool = false) -> String {
         switch mode {
-        case .live: lowPower ? "Live levels paused for Low Power Mode" : "Live levels"
-        case .ambient: "Ambient animation, not live"
+        case .live: lowPower ? "Live waveform paused in Low Power Mode" : "Live waveform"
+        case .ambient: "Animated, not live"
         case .resting: "Paused"
         }
     }

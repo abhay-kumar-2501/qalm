@@ -450,14 +450,14 @@ import Foundation
 public enum SettingsFileNotice {
     public static let blockedID = "settings.notSaved"
     public static let saveFailedID = "settings.saveFailed"
-    public static let blockedMessage = "qalm couldn't read its settings file, so it's using defaults for now. The file is left as it is, and changes you make won't be saved."
+    public static let blockedMessage = "qalm couldn't read its settings file, so it's using default settings. Changes you make now won't be saved. The file hasn't been changed."
     public static let saveFailedMessage = "qalm couldn't save your settings, so recent changes may be lost when it quits. Check that your Mac has free disk space."
 
     /// The file is there but qalm won't write it this launch (`SettingsStore.writesBlocked`).
     /// `reveal` shows the file in Finder.
     @MainActor public static func blocked(file: URL, reveal: @escaping @MainActor @Sendable (URL) -> Void) -> Notice {
         Notice(id: blockedID, title: "Settings not loaded", message: blockedMessage, symbol: "exclamationmark.triangle",
-               actions: [Notice.Action(id: "settings.revealFile", title: "Show File", role: .primary) { reveal(file) }])
+               actions: [Notice.Action(id: "settings.revealFile", title: "Show in Finder", role: .primary) { reveal(file) }])
     }
 
     /// Writing `settings.json` failed (`SettingsStore.onSaveFailure`).

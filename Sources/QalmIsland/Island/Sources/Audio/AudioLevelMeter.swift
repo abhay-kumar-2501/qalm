@@ -10,7 +10,7 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
 /// measured on device by a Core Audio process tap. Never records, buffers, stores or sends audio.
 ///
 /// - One long-lived tap per play. A tap is made only while music shows on a visible Island
-///   (`start(for:)` and `setIslandVisible(true)`), the "Live music waveform" switch is on,
+///   (`start(for:)` and `setIslandVisible(true)`), the "Show live music waveform" switch is on,
 ///   permission is granted (or the user just asked for it), the Mac is awake and unlocked, and
 ///   the player has an audio process.
 /// - Making and removing a tap is costly for the whole Mac: every create or destroy of the tap's
@@ -94,7 +94,7 @@ typealias AudioLevelTicker = @MainActor (_ interval: Double, _ tick: @escaping @
     private(set) var target: AudioPlayerTarget?
     private(set) var islandVisible = false
 
-    /// The "Live music waveform" switch (`island.liveMusicWaveform`), for a Settings toggle.
+    /// The "Show live music waveform" switch (`island.liveMusicWaveform`), for a Settings toggle.
     var liveWaveformEnabled: Bool {
         get { enabled }
         set { settings.set(.islandLiveMusicWaveform, newValue) }

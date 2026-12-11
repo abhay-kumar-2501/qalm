@@ -320,7 +320,7 @@ import Testing
         h.activities.post(Self.spotify)
         #expect(h.tapBackend.totalCalls == 0)
         #expect(controller.meter?.state == .off)
-        #expect(controller.content.expandedFace?.subtitle == "Ambient animation, not live")
+        #expect(controller.content.expandedFace?.subtitle == "Animated, not live")
         #expect(IslandWaveformView.mode(controller.meter?.state, reduceMotion: false) == .ambient(animated: true))
         controller.stop()
     }

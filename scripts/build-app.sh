@@ -97,9 +97,9 @@ cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.m
 # for (Music and Spotify over Apple events, the calendar, the music waveform's audio tap). Bluetooth
 # comes from system_profiler and Core Audio there, which need no permission.
 if [ "$ISLAND_ONLY" -eq 1 ]; then
-  USAGE_STRINGS='  <key>NSAppleEventsUsageDescription</key><string>qalm asks Music or Spotify which song is playing, to show its title and cover in the Island, and sends them play, pause and skip when you use the Island'"'"'s buttons.</string>
-  <key>NSCalendarsFullAccessUsageDescription</key><string>qalm reads your calendar only to show your next event on the Island, and only when you switch that on.</string>
-  <key>NSAudioCaptureUsageDescription</key><string>qalm measures only how loud the playing music is, on this Mac, to draw the Island'"'"'s live waveform, and only if you switch that on. It never records, stores or sends audio.</string>'
+  USAGE_STRINGS='  <key>NSAppleEventsUsageDescription</key><string>qalm gets the current song from Music or Spotify to show it on the Island, and sends play, pause, and skip when you use the Island'"'"'s controls.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>qalm reads your calendar only to show your next event on the Island, when you turn that on.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>qalm measures how loud your music is to draw the Island'"'"'s live waveform, and never records, saves, or sends audio.</string>'
 else
   USAGE_STRINGS='  <key>NSAppleEventsUsageDescription</key><string>qalm sends commands you choose, and steps of Autopilot tasks you start, to Finder, System Events, Notes, Mail, Safari, Music and Spotify. It also asks Music or Spotify which song is playing, to show its title and cover in the Island.</string>
   <key>NSCalendarsFullAccessUsageDescription</key><string>qalm reads your calendar only when you switch on the calendar activity or run an Autopilot task that needs it.</string>

@@ -422,13 +422,13 @@ struct IslandTrayRow: Identifiable {
     /// The expanded face's line about the waveform (music): live, or what the ambient animation
     /// stands for, so it never passes for live.
     static func waveformStatus(_ state: AudioLevelMeter.State?, awaiting: Bool, enabled: Bool) -> String {
-        guard enabled else { return "Ambient animation, not live" }
+        guard enabled else { return "Animated, not live" }
         switch state ?? .off {
         case .live: return "Live waveform"
-        case .needsPermission: return awaiting ? "Waiting for permission…" : "Ambient animation · Allow live levels"
-        case .denied: return "Ambient animation · Allow in System Settings"
-        case .unavailable(.noSignal): return "Ambient animation · No sound heard yet"
-        case .off, .unavailable: return "Ambient animation, not live"
+        case .needsPermission: return awaiting ? "Waiting for permission…" : "Animated · Allow live waveform"
+        case .denied: return "Animated · Turn on in System Settings"
+        case .unavailable(.noSignal): return "Animated · No sound detected yet"
+        case .off, .unavailable: return "Animated, not live"
         }
     }
 
@@ -511,20 +511,20 @@ struct IslandTrayRow: Identifiable {
         }
     }
 
-    /// The waveform's own buttons under the music face: "Allow live levels" before the first ask
-    /// (the system prompt follows), "Open Settings" and "Try again" after a denial; none otherwise.
+    /// The waveform's own buttons under the music face: "Allow Live Waveform…" before the first ask
+    /// (the system prompt follows), "Open System Settings" and "Try Again" after a denial; none otherwise.
     static func waveformActions(_ meter: AudioLevelMeter) -> [IslandQuickAction] {
         switch meter.state {
         case .needsPermission where !meter.isAwaitingPermission:
-            return [IslandQuickAction(id: "island.waveform.allow", title: "Allow live levels", symbol: "waveform") {
+            return [IslandQuickAction(id: "island.waveform.allow", title: "Allow Live Waveform…", symbol: "waveform") {
                 meter.requestPermission()
             }]
         case .denied:
             return [
-                IslandQuickAction(id: "island.waveform.settings", title: "Open Settings", symbol: nil) {
+                IslandQuickAction(id: "island.waveform.settings", title: "Open System Settings", symbol: nil) {
                     NSWorkspace.shared.open(AudioLevelMeter.privacySettingsURL)
                 },
-                IslandQuickAction(id: "island.waveform.retry", title: "Try again", symbol: nil) { meter.requestPermission() },
+                IslandQuickAction(id: "island.waveform.retry", title: "Try Again", symbol: nil) { meter.requestPermission() },
             ]
         default:
             return []

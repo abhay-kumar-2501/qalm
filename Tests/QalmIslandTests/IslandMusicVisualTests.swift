@@ -218,7 +218,7 @@ import Testing
         view.advance(at: 1.04)
         #expect(view.barHeights.allSatisfy { $0 == IslandWaveformView.minHeight })   // no decay tail
         #expect(view.settleAnimations.isEmpty && view.runningAnimations == 0)
-        #expect(IslandWaveformView.accessibilityValue(.live) == "Live levels")
+        #expect(IslandWaveformView.accessibilityValue(.live) == "Live waveform")
         view.configure(color: .systemGreen, mode: .resting, reduceMotion: true)
         #expect(view.settleAnimations.isEmpty)                    // no spring, the line lands at once
         #expect(view.barHeights.allSatisfy { $0 == IslandWaveformView.restingHeight })
@@ -379,9 +379,9 @@ import Testing
         #expect(IslandWaveformView.barsMode(.live, playing: true) == .live)
         #expect(IslandWaveformView.barsMode(.live, playing: false) == .resting)
         #expect(IslandWaveformView.accessibilityValue(.ambient).contains("not live"))
-        #expect(IslandContentModel.waveformStatus(.denied, awaiting: false, enabled: true).hasPrefix("Ambient"))
-        #expect(IslandContentModel.waveformStatus(.unavailable(.noSignal), awaiting: false, enabled: true).hasPrefix("Ambient"))
-        #expect(IslandContentModel.waveformStatus(.live, awaiting: false, enabled: false).hasPrefix("Ambient"))
+        #expect(IslandContentModel.waveformStatus(.denied, awaiting: false, enabled: true).hasPrefix("Animated"))
+        #expect(IslandContentModel.waveformStatus(.unavailable(.noSignal), awaiting: false, enabled: true).hasPrefix("Animated"))
+        #expect(IslandContentModel.waveformStatus(.live, awaiting: false, enabled: false).hasPrefix("Animated"))
         #expect(IslandContentModel.waveformStatus(.live, awaiting: false, enabled: true) == "Live waveform")
     }
 

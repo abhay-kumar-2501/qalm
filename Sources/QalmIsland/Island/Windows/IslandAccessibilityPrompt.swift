@@ -17,23 +17,26 @@ import SwiftUI
     func dismiss() {}
 }
 
-/// An Island-styled panel under the notch: one line, "Allow" and "Not now". A close button, Esc
-/// and Command-W all mean "Not now". qalm never presses either button.
+/// An Island-styled panel under the notch: a title, a sentence of why, "Not Now" and "Allow Access…".
+/// A close button, Esc and Command-W all mean "Not Now". qalm never presses either button. The
+/// panel is as tall as its content needs (so the sentence fits at any text size) and centered on
+/// the notch, so it stays symmetric under it.
 @MainActor final class LiveIslandAccessibilityPrompt: IslandAccessibilityPrompting {
     private var panel: PromptPanel?
 
     func present(on geometry: IslandGeometry, allow: @escaping @MainActor () -> Void,
                  notNow: @escaping @MainActor () -> Void) {
         dismiss()
-        let size = CGSize(width: 300, height: 104)
-        let centerX = geometry.notch?.midX ?? geometry.frame.midX
-        let top = geometry.frame.maxY - (geometry.notch?.height ?? 24) - 10
-        let frame = CGRect(x: centerX - size.width / 2, y: top - size.height, width: size.width, height: size.height)
-        let panel = PromptPanel(frame: frame)
         let view = IslandAccessibilityPromptView(
             allow: { [weak self] in self?.dismiss(); allow() },
             notNow: { [weak self] in self?.dismiss(); notNow() })
         let host = NSHostingView(rootView: view)
+        let size = IslandAccessibilityPromptView.panelSize(of: host)
+        host.frame = CGRect(origin: .zero, size: size)
+        let centerX = geometry.notch?.midX ?? geometry.frame.midX
+        let top = geometry.frame.maxY - (geometry.notch?.height ?? 24) - 10
+        let frame = CGRect(x: centerX - size.width / 2, y: top - size.height, width: size.width, height: size.height)
+        let panel = PromptPanel(frame: frame)
         // Key only once the pointer is on it (so Esc and Command-W reach it), never at show:
         // nothing the person is typing into loses focus.
         host.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
@@ -73,11 +76,23 @@ struct IslandAccessibilityPromptView: View {
     let allow: () -> Void
     let notNow: () -> Void
 
+    /// The panel's width; its height is whatever the content needs (`panelSize(of:)`).
+    static let width: CGFloat = 320
+    /// Never shorter than this, so the panel keeps its proportions with a short body.
+    static let minimumHeight: CGFloat = 136
+
+    /// The size for a hosting view of this prompt: the fixed width and the height the content
+    /// needs at the current text size, with the minimum as a floor.
+    @MainActor static func panelSize(of host: NSHostingView<IslandAccessibilityPromptView>) -> CGSize {
+        let fit = host.fittingSize
+        return CGSize(width: width, height: max(minimumHeight, fit.height.rounded(.up)))
+    }
+
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
-                Text(IslandAccessibility.promptLine)
-                    .font(.system(size: 13, weight: .medium))
+                Text(IslandAccessibility.promptTitle)
+                    .font(.headline)
                     .foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
@@ -86,15 +101,19 @@ struct IslandAccessibilityPromptView: View {
                     .foregroundStyle(.white.opacity(0.6))
                     .accessibilityLabel("Close")
             }
+            Text(IslandAccessibility.promptBody)
+                .font(.callout)
+                .foregroundStyle(.white.opacity(0.75))
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                Button("Not now", action: notNow).keyboardShortcut(.cancelAction)
-                Button("Allow", action: allow).keyboardShortcut(.defaultAction)
+                Button(IslandAccessibility.promptNotNow, action: notNow).keyboardShortcut(.cancelAction)
+                Button(IslandAccessibility.promptAllow, action: allow).keyboardShortcut(.defaultAction)
             }
             // Command-W closes it like every qalm window.
             Button("", action: notNow).keyboardShortcut("w").frame(width: 0, height: 0).opacity(0)
         }
-        .padding(16)
-        .frame(width: 300)
+        .padding(20)
+        .frame(width: Self.width, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.black))
     }
 }

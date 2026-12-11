@@ -25,7 +25,7 @@ import Testing
         #expect(activity.glyph.symbol == "timer")
         #expect(activity.glyph.progress == 1)
         #expect(activity.readout == .countdown(until: h.clock.now.addingTimeInterval(300)))
-        #expect(activity.actions.map(\.title) == ["Pause", "+1 min", "Cancel"])
+        #expect(activity.actions.map(\.title) == ["Pause", "+1 Min", "Cancel"])
     }
 
     @Test func anUnnamedTimerIsTitledTimer() throws {
@@ -107,7 +107,7 @@ import Testing
         #expect(done.glyph.tint == .caution)
         #expect(done.readout == .text("00:00"))
         #expect(done.title == "tea")
-        #expect(done.actions.map(\.title) == ["Restart", "+1 min", "Dismiss"])
+        #expect(done.actions.map(\.title) == ["Restart", "+1 Min", "Dismiss"])
         #expect(h.sound.played == ["Glass"])
         #expect(h.notifier.notifications.isEmpty)
         #expect(h.controller.book.timers.isEmpty)
@@ -132,7 +132,7 @@ import Testing
         h.advanceAndFire(60)
         let notice = try #require(h.notices.shown.last)
         #expect(notice.title == "tea")
-        #expect(notice.message == "Time is up")
+        #expect(notice.message == "Time's up")
         #expect(h.sound.played == [TimeController.fallbackSound])
     }
 
@@ -145,7 +145,7 @@ import Testing
         h.controller.reconcile(refetchCalendar: true)        // wake
         let notice = try #require(h.notices.shown.last)
         #expect(notice.message == "Finished at \(TimeController.clockText(end, now: h.clock.now))")
-        #expect(notice.message != "Time is up")
+        #expect(notice.message != "Time's up")
         let info = try #require(h.controller.finished.first)
         #expect(info.lateEnd == end)
         let done = h.controller.finishedActivity(info)
@@ -166,7 +166,7 @@ import Testing
         _ = h.controller.startTimer(name: "tea", seconds: 60)
         h.advance(60 + 30)
         h.controller.reconcile()
-        #expect(h.notices.shown.last?.message == "Time is up")
+        #expect(h.notices.shown.last?.message == "Time's up")
     }
 
     @Test func severalTimersFinishingTogetherPlayOneSound() throws {
@@ -283,7 +283,7 @@ import Testing
         let paused = try #require(h.activity("timer.running.\(id)"))
         #expect(paused.readout == .text("Paused"))
         #expect(paused.subtitle == "3:20 left")
-        #expect(paused.actions.map(\.title) == ["Resume", "+1 min", "Cancel"])
+        #expect(paused.actions.map(\.title) == ["Resume", "+1 Min", "Cancel"])
         h.advance(50)
         h.run("resume", on: "timer.running.\(id)")
         let running = try #require(h.activity("timer.running.\(id)"))
@@ -346,7 +346,7 @@ import Testing
         h.settings.set(.timeTimers, book)
         h.controller.start()
         let done = try #require(h.activity("timer.finished.old"))
-        #expect(done.subtitle == "Finished while qalm was not running")
+        #expect(done.subtitle == "Finished while qalm was closed")
         #expect(h.activity("timer.running.later") != nil)
         #expect(h.sound.played.count == 1)
         #expect(h.settings.get(.timeTimers).timers.map(\.id) == ["later"])
@@ -364,7 +364,7 @@ import Testing
         h.settings.set(.timeTimers, book)
         h.controller.start()
         #expect(h.notifier.notifications.map(\.title) == ["old"])
-        #expect(h.notifier.notifications.first?.body == "Finished while qalm was not running")
+        #expect(h.notifier.notifications.first?.body == "Finished while qalm was closed")
     }
 
     @Test func wakeFromSleepFiresWhatPassed() throws {
