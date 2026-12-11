@@ -32,11 +32,28 @@ import QalmCore
     }
 
     func results(for query: CommandQuery) -> AsyncStream<[CommandItem]> {
-        let items = items(for: query.text)
+        let text = query.text
         return AsyncStream { continuation in
-            if !items.isEmpty { continuation.yield(items) }
-            continuation.finish()
+            let task = Task { @MainActor in
+                let items = await self.itemsAsync(for: text)
+                if !items.isEmpty, !Task.isCancelled { continuation.yield(items) }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    /// `items(for:)`, plus the schedule words, which wait for EventKit (off the main thread).
+    func itemsAsync(for text: String) async -> [CommandItem] {
+        guard controller.isRunning, Self.isScheduleWord(text) else { return items(for: text) }
+        let events = await withCheckedContinuation { continuation in
+            controller.loadUpcomingSchedule { continuation.resume(returning: $0) }
+        }
+        return scheduleItems(events: events)
+    }
+
+    private static func isScheduleWord(_ text: String) -> Bool {
+        ["schedule", "today"].contains(text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 
     // MARK: Routing
@@ -82,7 +99,7 @@ import QalmCore
         case "timers": return timersList()
         case "stopwatch": return stopwatchItems()
         case "pomodoro": return pomodoroItems()
-        case "schedule", "today": return scheduleItems()
+        case "schedule", "today": return []   // waits for EventKit: see `itemsAsync(for:)`
         case "clock", "plan": return panelItems()
         default: return hints(for: word)
         }
@@ -242,7 +259,7 @@ import QalmCore
 
     // MARK: schedule
 
-    private func scheduleItems() -> [CommandItem] {
+    private func scheduleItems(events: [CalendarEvent]) -> [CommandItem] {
         let controller = controller
         switch controller.scheduleAccess {
         case .notDetermined:
@@ -260,7 +277,6 @@ import QalmCore
                 action: { _ in controller.openCalendarPrivacySettings(); return .dismiss },
                 secondary: [openInPanel(.schedule)])]
         case .granted:
-            let events = controller.upcomingSchedule()
             if events.isEmpty {
                 return [CommandItem(id: "\(id):schedule.empty", title: "Nothing scheduled today or tomorrow",
                                     subtitle: "Return opens Calendar", icon: .symbol("calendar"), score: 0.95,

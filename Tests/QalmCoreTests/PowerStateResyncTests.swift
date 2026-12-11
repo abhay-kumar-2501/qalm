@@ -3,20 +3,47 @@ import Foundation
 import Testing
 @testable import QalmCore
 
-@MainActor final class FakeScreenReader: SystemScreenReading {
-    var snapshot = SystemScreenSnapshot()
-    private(set) var reads = 0
-    func read() -> SystemScreenSnapshot { reads += 1; return snapshot }
+/// A reader that records how often, and on which thread, it was asked. `PowerState` reads off the
+/// main thread, so the fake is thread-safe.
+final class FakeScreenReader: SystemScreenReading, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _snapshot = SystemScreenSnapshot()
+    private var _reads = 0
+    private var _readsOnMain = 0
+    var snapshot: SystemScreenSnapshot {
+        get { lock.withLock { _snapshot } }
+        set { lock.withLock { _snapshot = newValue } }
+    }
+    var reads: Int { lock.withLock { _reads } }
+    var readsOnMain: Int { lock.withLock { _readsOnMain } }
+    func read() -> SystemScreenSnapshot {
+        lock.withLock {
+            _reads += 1
+            if Thread.isMainThread { _readsOnMain += 1 }
+            return _snapshot
+        }
+    }
+}
+
+/// Runs both steps at once, so a test sees the result of a notification right away.
+final class InlineOffMain: OffMainRunning {
+    func run<T: Sendable>(_ work: @escaping @Sendable () -> T, deliver: @escaping @MainActor @Sendable (T) -> Void) {
+        let value = work()
+        MainActor.assumeIsolated { deliver(value) }
+    }
 }
 
 /// Holds the one armed re-check so tests fire it by hand instead of waiting.
 @MainActor final class ResyncScheduler {
     private(set) var armed: [(delay: Duration, block: @MainActor () -> Void)?] = []
     private(set) var cancelled = 0
+    /// The delay of the most recent re-check armed.
+    private(set) var lastDelay: Duration?
     var armedCount: Int { armed.compactMap { $0 }.count }
     var recheck: PowerState.Recheck {
         { [self] delay, block in
             let index = armed.count
+            lastDelay = delay
             armed.append((delay, block))
             return { [self] in if armed[index] != nil { armed[index] = nil; cancelled += 1 } }
         }
@@ -41,7 +68,7 @@ import Testing
 
     init(reader: FakeScreenReader = FakeScreenReader()) {
         self.reader = reader
-        state = PowerState(reader: reader, recheck: scheduler.recheck, appCenter: app,
+        state = PowerState(reader: reader, recheck: scheduler.recheck, offMain: InlineOffMain(), appCenter: app,
                            workspaceCenter: workspace, distributedCenter: distributed)
     }
 
@@ -56,7 +83,7 @@ import Testing
         let reader = FakeScreenReader()
         reader.snapshot.screenLocked = true
         let scheduler = ResyncScheduler()
-        let state = PowerState(reader: reader, recheck: scheduler.recheck, appCenter: NotificationCenter(),
+        let state = PowerState(reader: reader, recheck: scheduler.recheck, offMain: InlineOffMain(), appCenter: NotificationCenter(),
                                workspaceCenter: NotificationCenter(), distributedCenter: NotificationCenter())
         #expect(state.isScreenAsleepOrLocked)
         #expect(scheduler.armedCount == 1)

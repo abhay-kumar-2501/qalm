@@ -11,6 +11,13 @@ import Testing
                              calendarName: "Work", location: location, notes: notes)
     }
 
+    /// The schedule as `loadUpcomingSchedule` delivers it (the fake answers at once).
+    private func schedule(_ h: TimeHarness) -> [CalendarEvent] {
+        var loaded: [CalendarEvent] = []
+        h.controller.loadUpcomingSchedule { loaded = $0 }
+        return loaded
+    }
+
     // MARK: Opt-in (C14, 6.6 item 14)
 
     @Test func neverAskedMeansNoEventKitCallAtAll() {
@@ -262,9 +269,9 @@ import Testing
     @Test func scheduleReadsNothingWithoutAccess() {
         let h = TimeHarness()
         h.calendar.events = [event("a", in: 300, h: h)]
-        #expect(h.controller.upcomingSchedule().isEmpty)
+        #expect(schedule(h).isEmpty)
         h.permissions.statuses[.calendar] = .denied
-        #expect(h.controller.upcomingSchedule().isEmpty)
+        #expect(schedule(h).isEmpty)
         #expect(!h.calendar.wasTouched)
     }
 
@@ -277,7 +284,7 @@ import Testing
         let outside = CalendarEvent(id: "out", title: "Outside", start: day.addingTimeInterval(2 * 86_400 + 3600),
                                     end: day.addingTimeInterval(2 * 86_400 + 7200))
         h.calendar.events = [inside, outside]
-        #expect(h.controller.upcomingSchedule().map(\.id) == ["in"])
+        #expect(schedule(h).map(\.id) == ["in"])
         #expect(h.calendar.fetches.count == 1)
         #expect(h.calendar.fetches.first?.from == day)
     }
