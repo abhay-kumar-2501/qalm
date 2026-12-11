@@ -311,6 +311,65 @@ import Testing
         default: h.activities.end(id: IslandSymmetryPropertyTests.kinds[3].id)
         }
         #expect(controller.liveRecheckWait == interval, "\(trigger)")
+        // Past the trigger's own settling read (an activation's), exactly one re-check read in 2 s.
+        h.scheduler.advance(by: IslandConstants.spaceSettle)
+        let reads = h.system.windowReads
+        h.scheduler.advance(by: interval)
+        #expect(h.system.windowReads == reads + 1, "\(trigger)")
+        controller.stop()
+    }
+
+    /// A reset while the 15 s re-check is pending replaces it: the next read is 2 s after the
+    /// trigger's read, the backoff runs again from there, and the old 15 s one never fires on its own.
+    @Test func aResetReplacesThePending15SecondRecheck() throws {
+        let h = IslandHarness()
+        let controller = h.makeController()
+        controller.start()
+        try atCap(h, controller)
+        h.scheduler.advance(by: 5)                                    // the old one is due 10 s from here
+        #expect(controller.liveRecheckWait == backoff.last)
+        h.system.send(.appsChanged)                                   // reads at once, resets
+        let reads = h.system.windowReads
+        h.scheduler.advance(by: interval)
+        #expect(h.system.windowReads == reads + 1)                    // at 2 s
+        h.scheduler.advance(by: 14.5 - interval)
+        #expect(h.system.windowReads == reads + 3)                    // at 2, 6 and 14 s; none at 10 s
+        controller.stop()
+    }
+
+    /// Two notched displays, wings on one and the bare notch on the other (either way round): the
+    /// wings keep the re-check at 2 s, whichever display they are on.
+    @Test(arguments: [0, 1])
+    func wingsOnAnyDisplayKeepTheRecheckAt2Seconds(bareDisplay: Int) throws {
+        let h = IslandHarness()
+        var second = notchedScreen(width: 1470, height: 956, notchMinX: 646, notchWidth: 179, safeTop: 32, band: 33,
+                                   origin: CGPoint(x: 1470, y: 0))
+        second.id = 2
+        second.isMain = false
+        h.system.screens = [defaultBuiltIn, second]
+        h.system.addStatusItem(x: 1470 + 1400)                       // the second display's bar is on screen
+        h.settings.set(.islandDisplay, .all)
+        h.system.menuEdge = IslandMenuTitles(maxX: 646 - 69, cgY: 0)
+        let controller = h.makeController()
+        controller.start()
+        h.activities.post(Self.keepAwake)
+        #expect(h.surfaces.live.count == 2)
+        // An indicator 30 pt right of one display's notch: that one is the bare notch.
+        let offset: CGFloat = bareDisplay == 0 ? 0 : 1470
+        h.system.windows.append(privacyIndicator(x: offset + 825 + 30))
+        h.scheduler.advance(by: interval)
+        let modes = h.surfaces.live.map(\.display.mode)
+        #expect(modes[bareDisplay] == .closed, "\(modes)")
+        guard case .wings = modes[1 - bareDisplay] else {
+            Issue.record("expected wings on display \(1 - bareDisplay), got \(modes)")
+            return
+        }
+        let reads = h.system.windowReads
+        for step in 0..<10 {
+            #expect(controller.liveRecheckWait == interval, "step \(step)")
+            h.scheduler.advance(by: interval)
+        }
+        #expect(h.system.windowReads == reads + 10)
         controller.stop()
     }
 

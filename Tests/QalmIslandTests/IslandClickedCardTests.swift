@@ -255,4 +255,77 @@ import Testing
         controller.stop()
         #expect(controller.diagnostics == .off)
     }
+
+    // MARK: One render per click
+
+    /// A click that pins the open hover card lays it out once; a click that opens the bar from
+    /// closed lays it out once too (the pointer's own change).
+    @Test func aClickLaysTheIslandOutOnce() {
+        h.system.menuEdge = nil                                     // hover opens the card itself
+        let controller = started()
+        let closedCount = surface.states.count
+        surface.events.clicked()                                    // closed → open
+        #expect(surface.states.count == closedCount + 1)
+        #expect(expanded && closable)
+        surface.events.clicked()                                    // closes it again
+        surface.events.exited()
+        surface.events.entered()
+        h.scheduler.advance(by: IslandConstants.hoverDwell)
+        #expect(expanded && !closable)                              // the hover card
+        let hoverCount = surface.states.count
+        surface.events.clicked()                                    // pinned in place
+        #expect(surface.states.count == hoverCount + 1)
+        #expect(expanded && closable)
+        controller.stop()
+    }
+
+    @Test func aFirstClickOnTheWingsLaysOutOnce() {
+        let controller = started()
+        let count = surface.states.count
+        surface.events.clicked()                                    // the bar
+        #expect(surface.last?.mode.isBezel == true)
+        #expect(surface.states.count == count + 1)
+        controller.stop()
+    }
+
+    // MARK: The keyboard hand-back
+
+    @MainActor final class FakeKeyTaker: IslandKeyTaking {
+        var allowsKey = false
+        private(set) var log: [String] = []
+        func takeKey() { log.append("take") }
+        func giveUpKey() { log.append("giveUp") }
+    }
+
+    @Test func theKeyboardGoesBackOnlyOnceTheMorphHasSettled() {
+        let panel = FakeKeyTaker()
+        let handoff = IslandKeyHandoff(panel: panel)
+        handoff.applied(keyable: true, morphs: true)                // the clicked card opens
+        #expect(panel.allowsKey && panel.log == ["take"])
+        handoff.applied(keyable: false, morphs: true)               // it closes: the morph starts
+        #expect(!panel.allowsKey)                                   // stops taking keys at once
+        #expect(panel.log == ["take"])                              // but nothing is reordered yet
+        handoff.settled()
+        #expect(panel.log == ["take", "giveUp"])
+    }
+
+    @Test func aStaleSettleForACardPinnedAgainKeepsTheKeyboard() {
+        let panel = FakeKeyTaker()
+        let handoff = IslandKeyHandoff(panel: panel)
+        handoff.applied(keyable: true, morphs: true)
+        handoff.applied(keyable: false, morphs: true)               // closing...
+        handoff.applied(keyable: true, morphs: true)                // ...and pinned again before it settled
+        handoff.settled()                                           // the closing morph's late callback
+        #expect(!panel.log.contains("giveUp"))
+        #expect(panel.allowsKey)
+    }
+
+    @Test func withNoMorphTheKeyboardGoesBackAtOnce() {
+        let panel = FakeKeyTaker()
+        let handoff = IslandKeyHandoff(panel: panel)
+        handoff.applied(keyable: true, morphs: false)
+        handoff.applied(keyable: false, morphs: false)              // hidden, or a jump
+        #expect(panel.log == ["take", "giveUp"])
+        #expect(!panel.allowsKey)
+    }
 }
