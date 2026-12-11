@@ -513,18 +513,24 @@ struct IslandTrayRow: Identifiable {
 
     /// The waveform's own buttons under the music face: "Allow Live Waveform…" before the first ask
     /// (the system prompt follows), "Open System Settings" and "Try Again" after a denial; none otherwise.
+    /// "Allow Live Waveform…" ends in an ellipsis because macOS's permission prompt follows; the
+    /// other two only open System Settings or ask again, so they have none.
+    static let allowWaveformTitle = "Allow Live Waveform…"
+    static let openSettingsTitle = "Open System Settings"
+    static let tryAgainTitle = "Try Again"
+
     static func waveformActions(_ meter: AudioLevelMeter) -> [IslandQuickAction] {
         switch meter.state {
         case .needsPermission where !meter.isAwaitingPermission:
-            return [IslandQuickAction(id: "island.waveform.allow", title: "Allow Live Waveform…", symbol: "waveform") {
+            return [IslandQuickAction(id: "island.waveform.allow", title: Self.allowWaveformTitle, symbol: "waveform") {
                 meter.requestPermission()
             }]
         case .denied:
             return [
-                IslandQuickAction(id: "island.waveform.settings", title: "Open System Settings", symbol: nil) {
+                IslandQuickAction(id: "island.waveform.settings", title: Self.openSettingsTitle, symbol: nil) {
                     NSWorkspace.shared.open(AudioLevelMeter.privacySettingsURL)
                 },
-                IslandQuickAction(id: "island.waveform.retry", title: "Try Again", symbol: nil) { meter.requestPermission() },
+                IslandQuickAction(id: "island.waveform.retry", title: Self.tryAgainTitle, symbol: nil) { meter.requestPermission() },
             ]
         default:
             return []

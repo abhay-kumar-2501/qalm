@@ -269,6 +269,8 @@ import QalmCore
     static let watts: MetricID = "power.adapter.watts"
     static let adapterName: MetricID = "power.adapter.name"
     static let contract: MetricID = "power.adapter.contract"
+    /// The wing text for a charger whose wattage is unknown (8 characters at most).
+    static let adapterWingText = "Adapter"
     static let voltage: MetricID = "battery.voltage"
     static let amperage: MetricID = "battery.amperage"
     static let timeRemaining: MetricID = "battery.timeRemaining"
@@ -382,7 +384,7 @@ import QalmCore
         if external {
             if let name = SensorValues.text(value(Self.adapterName)) { rows.append(("Adapter", name)) }
             if let wattsText { rows.append(("Rated", wattsText)) }
-            if let contract = SensorValues.text(value(Self.contract)) { rows.append(("Charging at", contract)) }
+            if let contract = SensorValues.text(value(Self.contract)) { rows.append(("Supplies", contract)) }
             if SensorValues.flag(value(Self.charging)) == true, let full = timeRemainingText() { rows.append(("Full in", full)) }
         } else if let left = timeRemainingText() {
             rows.append(("Time left", left))
@@ -390,7 +392,7 @@ import QalmCore
         post(Activity(id: "power.plug", kind: .power, lifetime: .transient(seconds: external ? IslandConstants.plugSeconds : IslandConstants.unplugSeconds),
                       glyph: ActivityGlyph(symbol: external ? "bolt.fill" : "battery.75percent",
                                            tint: external ? .accent : .muted),
-                      readout: .text(external ? (wattsText ?? "Adapter") : "Battery"),
+                      readout: .text(external ? (wattsText ?? Self.adapterWingText) : "Battery"),
                       title: external ? "Charger connected" : "On battery",
                       subtitle: external ? SensorValues.text(value(Self.adapterName)) : nil,
                       rows: rows))

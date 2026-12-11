@@ -33,9 +33,7 @@ import SwiftUI
         let host = NSHostingView(rootView: view)
         let size = IslandAccessibilityPromptView.panelSize(of: host)
         host.frame = CGRect(origin: .zero, size: size)
-        let centerX = geometry.notch?.midX ?? geometry.frame.midX
-        let top = geometry.frame.maxY - (geometry.notch?.height ?? 24) - 10
-        let frame = CGRect(x: centerX - size.width / 2, y: top - size.height, width: size.width, height: size.height)
+        let frame = IslandAccessibilityPromptView.panelFrame(on: geometry, size: size)
         let panel = PromptPanel(frame: frame)
         // Key only once the pointer is on it (so Esc and Command-W reach it), never at show:
         // nothing the person is typing into loses focus.
@@ -88,6 +86,13 @@ struct IslandAccessibilityPromptView: View {
         return CGSize(width: width, height: max(minimumHeight, fit.height.rounded(.up)))
     }
 
+    /// Where the panel sits: centered on the notch (the display's middle without one), just under it.
+    static func panelFrame(on geometry: IslandGeometry, size: CGSize) -> CGRect {
+        let centerX = geometry.notch?.midX ?? geometry.frame.midX
+        let top = geometry.frame.maxY - (geometry.notch?.height ?? 24) - 10
+        return CGRect(x: centerX - size.width / 2, y: top - size.height, width: size.width, height: size.height)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
@@ -109,11 +114,13 @@ struct IslandAccessibilityPromptView: View {
                 Button(IslandAccessibility.promptNotNow, action: notNow).keyboardShortcut(.cancelAction)
                 Button(IslandAccessibility.promptAllow, action: allow).keyboardShortcut(.defaultAction)
             }
-            // Command-W closes it like every qalm window.
-            Button("", action: notNow).keyboardShortcut("w").frame(width: 0, height: 0).opacity(0)
         }
         .padding(20)
         .frame(width: Self.width, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.black))
+        .background {
+            RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.black)
+            // Command-W closes it like every qalm window. In the background so it adds no spacing.
+            Button("", action: notNow).keyboardShortcut("w").frame(width: 0, height: 0).opacity(0)
+        }
     }
 }

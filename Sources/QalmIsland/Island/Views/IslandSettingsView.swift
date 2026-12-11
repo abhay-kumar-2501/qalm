@@ -217,7 +217,7 @@ struct IslandMenuBarSettingsView: View {
             } header: {
                 Text("Island")
             } footer: {
-                Text("When nothing is happening, the Island looks just like the notch. It never blocks menu bar clicks or takes focus from your app. Hovering opens details only when the menu bar is showing and has room. Clicking always works.")
+                Text("On a display with a notch, the Island looks just like the notch when nothing is happening. It never blocks menu bar clicks or takes focus from your app. Hovering opens details only when the menu bar is showing and has room. Clicking always works.")
             }
 
             if sections.readoutSwitch {
@@ -334,7 +334,7 @@ struct IslandMenuBarSettingsView: View {
     }
 
     /// The one-line why of the live waveform switch.
-    static let waveformFooter = "The waveform follows how loud the music really is. macOS asks once for System Audio Recording and shows its recording indicator while this is on. qalm only measures loudness on this Mac and never records. When this is off, the Island shows a gentle animation."
+    static let waveformFooter = "The waveform follows how loud the music really is. macOS asks once for System Audio Recording and shows its recording indicator while the live waveform is running. qalm only measures loudness on this Mac and never records. When this is off, the Island shows a gentle animation."
 
     static let readoutInIslandFooter = "Frees the space beside the notch for live activities. While one is showing, open the Island to see the readout."
 

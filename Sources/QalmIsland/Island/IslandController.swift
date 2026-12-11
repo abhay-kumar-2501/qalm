@@ -1638,7 +1638,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             verbAction("control.keepAwake", "Keep awake", "cup.and.saucer", [:], isOn: false)
         }
         let navigator = context.navigator
-        actions.append(IslandQuickAction(id: "island.settings", title: "Settings", symbol: "slider.horizontal.3") {
+        actions.append(IslandQuickAction(id: "island.settings", title: "Settings…", symbol: "slider.horizontal.3") {
             navigator.openSettings(.island)
         })
         let key = { (list: [IslandQuickAction]) in

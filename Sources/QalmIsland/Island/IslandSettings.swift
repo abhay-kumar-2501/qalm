@@ -111,7 +111,7 @@ enum IslandKinds {
         case .brightness: "Brightness"
         case .privacy: "Microphone and camera"
         case .nowPlaying: "Music and other audio"
-        case .timer: "Timers and stopwatch"
+        case .timer: "Timers"
         case .claude: "Claude"
         case .autopilot: "Background tasks"
         case .automation: "Automations"

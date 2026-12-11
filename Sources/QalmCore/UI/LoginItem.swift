@@ -45,6 +45,8 @@ import SwiftUI
 }
 
 public struct LoginItemToggle: View {
+    /// Only opens System Settings, so no ellipsis.
+    public static let openSettingsTitle = "Open Login Items"
     @Bindable var model: LoginItemModel
 
     public init(model: LoginItemModel) { self.model = model }
@@ -61,7 +63,7 @@ public struct LoginItemToggle: View {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.orange)
                     }
                     .font(.caption)
-                    Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+                    Button(Self.openSettingsTitle) { SMAppService.openSystemSettingsLoginItems() }
                         .controlSize(.small)
                 }
             }

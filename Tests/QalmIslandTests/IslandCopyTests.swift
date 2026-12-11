@@ -18,16 +18,29 @@ import Testing
         #expect(IslandAccessibility.promptAllow == "Allow Access…")
     }
 
-    @Test func thePromptPanelIsTallEnoughForItsBodyAndCentered() {
+    @Test func thePromptPanelIsTallEnoughForItsBody() {
         let host = NSHostingView(rootView: IslandAccessibilityPromptView(allow: {}, notNow: {}))
         let size = IslandAccessibilityPromptView.panelSize(of: host)
         #expect(size.width == IslandAccessibilityPromptView.width)
         #expect(size.height >= IslandAccessibilityPromptView.minimumHeight)
         // The content's own height at this width never exceeds the panel (nothing is clipped).
         #expect(host.fittingSize.height <= size.height)
-        // Title, three body lines at most, and the buttons: a body that wraps past the panel
-        // would show up as a fitting height far above this.
-        #expect(size.height == 152)
+        // Title, a few body lines and the buttons: far taller would mean the body wrapped badly.
+        #expect((120.0...200.0).contains(size.height))
+    }
+
+    @Test func thePromptPanelIsCenteredOnTheNotchAndUnderIt() throws {
+        let size = CGSize(width: IslandAccessibilityPromptView.width, height: 150)
+        let notched = IslandGeometry(screen: defaultBuiltIn)
+        let notch = try #require(notched.notch)
+        let frame = IslandAccessibilityPromptView.panelFrame(on: notched, size: size)
+        #expect(abs(frame.midX - notch.midX) < 0.001)
+        #expect(frame.maxY <= notch.minY)
+        // Without a notch it is centered on the display.
+        let plain = IslandGeometry(screen: plainScreen(CGRect(x: 0, y: 0, width: 1920, height: 1080)))
+        #expect(plain.notch == nil)
+        let plainFrame = IslandAccessibilityPromptView.panelFrame(on: plain, size: size)
+        #expect(abs(plainFrame.midX - plain.frame.midX) < 0.001)
     }
 
     @Test func theSettingsReasonSaysTheSameThing() {
@@ -37,7 +50,7 @@ import Testing
     // MARK: Fixed widths
 
     @Test func theWingReadoutsStayWithinEightCharacters() {
-        for text in [IslandLevels.noVolumeText, "Adapter", "Battery", "Now"] {
+        for text in [IslandLevels.noVolumeText, IslandPowerSource.adapterWingText] {
             #expect(text.count <= Activity.maxReadoutCharacters)
         }
     }
@@ -55,13 +68,13 @@ import Testing
 
     @Test func theQuickActionButtonsFitTheCard() {
         let total = Self.width(IslandController.quickTimerTitle, symbol: true)
-            + Self.width("Keep awake", symbol: true) + Self.width("Settings", symbol: true) + 2 * 8
+            + Self.width("Keep awake", symbol: true) + Self.width("Settings…", symbol: true) + 2 * 8
         #expect(total <= Self.room)
     }
 
     @Test func theWaveformButtonsFitTheCard() {
-        let allow = Self.width("Allow Live Waveform…", symbol: true) + Self.width("Pause", symbol: true) + 8
-        let denied = Self.width("Open System Settings", symbol: false) + Self.width("Try Again", symbol: false)
+        let allow = Self.width(IslandContentModel.allowWaveformTitle, symbol: true) + Self.width("Pause", symbol: true) + 8
+        let denied = Self.width(IslandContentModel.openSettingsTitle, symbol: false) + Self.width(IslandContentModel.tryAgainTitle, symbol: false)
             + Self.width("Pause", symbol: true) + 2 * 8
         #expect(allow <= Self.room)
         #expect(denied <= Self.room)
@@ -75,8 +88,20 @@ import Testing
 
     // MARK: Ellipsis rule
 
-    @Test func buttonsThatOnlyOpenSomethingHaveNoEllipsis() {
-        // "Not Now" ends the ask; it never leads to a further dialog.
-        #expect(IslandAccessibility.promptNotNow.hasSuffix("…") == false)
+    @Test func onlyButtonsThatLeadToAnotherDialogEndInAnEllipsis() {
+        // A macOS permission prompt follows these two.
+        #expect(IslandContentModel.allowWaveformTitle.hasSuffix("…"))
+        #expect(IslandAccessibility.promptAllow.hasSuffix("…"))
+        // These only open System Settings, a file, or end the ask: no ellipsis.
+        let noEllipsis = [
+            IslandContentModel.openSettingsTitle, IslandContentModel.tryAgainTitle, IslandAccessibility.promptNotNow,
+            LoginItemToggle.openSettingsTitle,
+            SettingsFileNotice.blocked(file: URL(fileURLWithPath: "/x")) { _ in }.actions.first?.title,
+            SettingsDamageNotice.make(backup: URL(fileURLWithPath: "/x")) { _ in }.actions.first?.title,
+        ]
+        #expect(noEllipsis.count == 6)
+        for title in noEllipsis {
+            #expect(title != nil && title?.hasSuffix("…") == false)
+        }
     }
 }

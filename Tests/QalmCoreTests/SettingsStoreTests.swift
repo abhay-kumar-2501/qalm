@@ -257,7 +257,7 @@ import Testing
         let revealed = Revealed()
         let notice = SettingsDamageNotice.make(backup: backup) { revealed.url = $0 }
         #expect(notice.message == "qalm's settings file was damaged, so default settings were restored.")
-        #expect(notice.actions.map(\.title) == ["Show Backup in Finder"])
+        #expect(notice.actions.map(\.title) == ["Show Backup"])
         notice.actions[0].run()
         #expect(revealed.url == backup)
         #expect(SettingsDamageNotice.make(backup: nil) { _ in }.actions.isEmpty)

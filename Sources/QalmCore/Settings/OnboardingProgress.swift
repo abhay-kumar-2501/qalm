@@ -36,7 +36,7 @@ public enum SettingsDamageNotice {
     @MainActor public static func make(backup: URL?, recovered: Int = 0, reveal: @escaping @MainActor @Sendable (URL) -> Void) -> Notice {
         Notice(id: "settings.damaged", title: "Settings restored", message: recovered > 0 ? recoveredMessage : message, symbol: "exclamationmark.triangle",
                actions: backup.map { url in
-                   [Notice.Action(id: "settings.revealBackup", title: "Show Backup in Finder", role: .primary) { reveal(url) }]
+                   [Notice.Action(id: "settings.revealBackup", title: "Show Backup", role: .primary) { reveal(url) }]
                } ?? [])
     }
 }

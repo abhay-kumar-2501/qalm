@@ -12,7 +12,7 @@ import SwiftUI
 
     /// What this build of the feature includes. `.full` is the whole app and is the default;
     /// `.islandOnly` is the Island-only app: no menu bar readout, no pill under the system pop-up,
-    /// and only music and timers under Activities (the calendar has one switch, Events, in the host:
+    /// and only music and timers under Activities (the calendar has one switch, Calendar, in the host:
     /// see `follow(_:enabling:in:)`). The Island's own volume and brightness
     /// readouts do not depend on either of the first two.
     public struct Configuration: Sendable, Equatable {

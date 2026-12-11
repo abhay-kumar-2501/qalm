@@ -657,6 +657,9 @@ enum ScheduleAccess: Equatable {
         reconcile(refetchCalendar: true)
     }
 
+    /// The wing text once the event has started (8 characters at most).
+    static let nowReadout = "Now"
+
     func calendarNextActivity(_ event: CalendarEvent, at t: Date) -> Activity {
         var rows: [(label: String, value: String)] = [
             ("Time", "\(ScheduleList.timeText(event.start, calendar: deps.calendarSystem))–\(ScheduleList.timeText(event.end, calendar: deps.calendarSystem))"),
@@ -669,7 +672,7 @@ enum ScheduleAccess: Equatable {
         return Activity(
             id: "calendar.next", kind: .calendar, lifetime: .ongoing,
             glyph: ActivityGlyph(symbol: "calendar", tint: .accent),
-            readout: t < event.start ? .countdown(until: event.start) : .text("Now"),
+            readout: t < event.start ? .countdown(until: event.start) : .text(Self.nowReadout),
             title: event.title, rows: rows,
             actions: [ActivityAction(id: "open", title: "Open", symbol: "arrow.up.right.square") { [weak self] in
                 self?.open(event)
