@@ -112,8 +112,19 @@ public struct IslandDiagnostics: Sendable, Equatable {
     private var occupancyRecheck: ObservationToken?
     /// One status-item re-measure after a burst of move/resize notifications (trailing debounce).
     private var statusItemsRemeasure: ObservationToken?
-    /// The next window-list read while the Island is out (`liveRecheckInterval`, C1).
+    /// The next window-list read while the Island is out (`liveRecheckBackoff`, C1).
     private var liveRecheck: ObservationToken?
+    /// Where the re-check is in `liveRecheckBackoff`. Always the first step (2 s) while a shape shows
+    /// beside the notch (wings, the bar, the card): never-cover wins there. Only while nothing shows
+    /// beside it (the bare notch waiting for room) a re-read that finds the same spans moves it on
+    /// (2, 4, 8, then 15 s); an app switch, launch or quit, a display change, a change in what
+    /// shows, or spans that changed put it back to the first step.
+    private var liveRecheckStep = 0
+    /// The backoff was reset: the pending re-check (maybe 15 s away) is re-armed at the first step.
+    private var liveRecheckRestart = false
+    /// The activities shown when the re-check last looked (primary, badges, tray): a new one or one
+    /// gone resets the backoff; a re-post that changes only a value (a charging tick) does not.
+    private var liveRecheckActivities: [String] = []
     /// The frontmost app's focused window is in full screen (`AXFullScreen`), read on events
     /// while the menu bar auto-hides; nil without Accessibility (N1).
     private var frontmostFullScreen: Bool?
@@ -121,7 +132,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
     /// The free spans beside the notch, measured while the menu bar shows. A hidden bar (full
     /// screen, auto-hide) keeps the last spans measured while it showed: the window list then has
     /// no menu bar or status items, and that absence is not "no room".
-    private var spans: [UInt32: Spans] = [:]
+    private var spans: [UInt32: Spans] = [:] {
+        didSet { if spans != oldValue { resetLiveRecheckBackoff() } }
+    }
     /// The re-reads of the window list after a mic, camera or call started or ended
     /// (`IslandConstants.indicatorSettleReads`), while macOS fades its indicator in or out.
     private var indicatorRemeasure: ObservationToken?
@@ -318,6 +331,9 @@ public struct IslandDiagnostics: Sendable, Equatable {
         statusItemsRemeasure = nil
         liveRecheck = nil
         indicatorRemeasure = nil
+        liveRecheckStep = 0
+        liveRecheckRestart = false
+        liveRecheckActivities = []
         frontmostFullScreen = nil
         fullScreenReadGeneration += 1
         spans.removeAll()
@@ -628,7 +644,12 @@ public struct IslandDiagnostics: Sendable, Equatable {
             return
         }
         refreshBeforeOpening(id)
-        displays[id]?.pointer.clicked()
+        guard let pointer = displays[id]?.pointer else { return }
+        let wasExpanded = pointer.isExpanded, wasPinned = pointer.isPinned
+        pointer.clicked()
+        // A click on the hover card pins it in place: the pointer reports no change (its own
+        // `onChange` renders every other click), so it is laid out once here for the ✕ and the keyboard.
+        if wasExpanded, pointer.isExpanded, pointer.isPinned != wasPinned { render() }
     }
 
     /// Hover and a click may open the bar or the card: the window list is read first, so it opens
@@ -704,6 +725,11 @@ public struct IslandDiagnostics: Sendable, Equatable {
         }
         refreshBattery(rerender: false)
         if displays.values.contains(where: { $0.pointer.isExpanded }) { refreshQuickActions() }
+        let shownActivities = ([presentation.primary].compactMap { $0 } + presentation.badges + presentation.trayRows).map(\.id)
+        if shownActivities != liveRecheckActivities {
+            liveRecheckActivities = shownActivities
+            resetLiveRecheckBackoff()
+        }
         for id in displayOrder { layout(id) }
         quietNextLayout = false
         syncReadoutHost()
@@ -785,17 +811,30 @@ public struct IslandDiagnostics: Sendable, Equatable {
     }
 
     /// While `widthFollowsSpans`, the fallback for what comes without any event qalm sees (screen
-    /// recording's or location's indicator): when no read has happened for `liveRecheckInterval`,
-    /// one more off-main read of the shared window list (`.windowsChanged` brings a change back),
-    /// so both sides shrink equally. A read on an event pushes it back. Stops as soon as nothing
-    /// depends on the spans.
+    /// recording's or location's indicator): when no read has happened for the current step of
+    /// `liveRecheckBackoff`, one more off-main read of the shared window list (`.windowsChanged`
+    /// brings a change back), so both sides shrink equally. A read on an event pushes it back.
+    /// Never-cover wins: while a shape shows beside the notch (wings, the bar, the card) the wait
+    /// stays 2 s. Only the bare notch waiting for room backs off while re-reads find the same spans
+    /// (2, 4, 8, then 15 s, capped); an app switch, launch or quit, a display change, a change in
+    /// the activities shown, spans that changed, or a shape appearing beside the notch start again
+    /// at 2 s. Stops as soon as nothing depends on the spans.
     private func syncLiveRecheck() {
         guard isRunning, widthFollowsSpans else {
             liveRecheck = nil
+            liveRecheckStep = 0
+            liveRecheckRestart = false
             return
         }
+        // Something shows beside the notch and could cover what appears without an event: 2 s.
+        if liveRecheckStep != 0, shapeBesideNotch { resetLiveRecheckBackoff() }
+        if liveRecheckRestart {
+            liveRecheckRestart = false
+            liveRecheck = nil
+        }
         guard liveRecheck == nil else { return }
-        let interval = IslandConstants.liveRecheckInterval
+        let backoff = Self.liveRecheckBackoff
+        let interval = backoff[min(liveRecheckStep, backoff.count - 1)]
         let wait = max(0.05, interval - deps.clock().timeIntervalSince(lastSpansRead))
         liveRecheck = deps.scheduler.schedule(after: wait) { [weak self] in
             guard let self else { return }
@@ -804,10 +843,45 @@ public struct IslandDiagnostics: Sendable, Equatable {
             if self.deps.clock().timeIntervalSince(self.lastSpansRead) >= interval - 0.001 {
                 let before = self.spans
                 self.refreshSpans()
+                // A different result has reset the backoff (`spans`); the same one moves it on.
                 if self.spans != before { return self.render() }
+                if !self.shapeBesideNotch {
+                    self.liveRecheckStep = min(self.liveRecheckStep + 1, backoff.count - 1)
+                }
+                self.liveRecheckRestart = false
             }
             self.syncLiveRecheck()
         }
+    }
+
+    /// Some display shows a shape beside its notch that the spans size (wings, the bar, the card):
+    /// an indicator or item that appears without an event could be covered, so the re-check stays
+    /// at `liveRecheckInterval`. False for the bare notch (`widthFollowsSpans` for room only).
+    private var shapeBesideNotch: Bool {
+        !isSuspended && displayOrder.contains { id in
+            guard isVisible(id), !barHidden(id), let entry = displays[id], entry.model.geometry.notch != nil else {
+                return false
+            }
+            switch entry.model.mode {
+            case .bezel, .expanded, .wings: return true
+            case .closed, .below: return false
+            }
+        }
+    }
+
+    /// The re-check's waits while nothing changes: `liveRecheckInterval` (2 s), doubling, capped at 15 s.
+    static let liveRecheckBackoff: [Double] = [IslandConstants.liveRecheckInterval, 4, 8, 15]
+
+    /// Something the spans may follow changed: the next re-check is `liveRecheckInterval` after
+    /// the last read again (re-armed on the next `syncLiveRecheck`).
+    private func resetLiveRecheckBackoff() {
+        liveRecheckStep = 0
+        liveRecheckRestart = true
+    }
+
+    /// The re-check's current wait (tests).
+    var liveRecheckWait: Double? {
+        liveRecheck == nil ? nil : Self.liveRecheckBackoff[min(liveRecheckStep, Self.liveRecheckBackoff.count - 1)]
     }
 
     /// Music plays (the primary, a badge or a tray row) for an app with its own process: the
@@ -858,9 +932,17 @@ public struct IslandDiagnostics: Sendable, Equatable {
         // The pill shows only while something happens (or `island.pillWhenIdle`); the notch is always there.
         let shown = !geometry.usesPill || !mode.isClosed || context.settings.get(.islandPillWhenIdle)
         let visible = isVisible(id)
+        // Only the clicked (pinned) card may take the keyboard and shows the ✕; never the hover
+        // card, the bar or the wings.
+        let closable = visible && shown && mode.isExpanded && entry.pointer.isExpanded && entry.pointer.isPinned
         entry.surface.apply(IslandSurfaceState(visible: visible, mode: mode, shown: shown,
                                                hideWhileSharing: context.settings.get(.islandHideWhileSharing),
-                                               geometry: geometry, animated: !quietNextLayout))
+                                               geometry: geometry, animated: !quietNextLayout, closable: closable))
+    }
+
+    /// Esc, ⌘W or the ✕ on the clicked card (its own panel only; no event monitor).
+    private func closeCard(_ id: UInt32) {
+        displays[id]?.pointer.escape()
     }
 
     /// The mode one display's shape takes now (`layout` applies it).
@@ -903,7 +985,15 @@ public struct IslandDiagnostics: Sendable, Equatable {
             let side = geometry.notch.map { max(bezelPlan(id, geometry: geometry, notch: $0).side, geometry.expandedSide) }
             let layout = content.expandedLayout(topInset: geometry.expandedTopInset,
                                                 shapeWidth: geometry.expandedShapeWidth(side: side), ear: geometry.expandedEar)
-            return .expanded(height: layout.height, side: side, neck: cardNeck(id, side: side ?? geometry.expandedSide))
+            let card = IslandMode.expanded(height: layout.height, side: side,
+                                           neck: cardNeck(id, side: side ?? geometry.expandedSide))
+            // The clicked card's ✕: where the menu bar band beside the notch has no room for it (the
+            // pill, a neck too narrow), the content moves down to leave it a row of its own.
+            guard entry.pointer.isPinned, isVisible(id),
+                  let offset = IslandCardClose.placement(geometry: geometry, mode: card)?.contentOffset, offset > 0
+            else { return card }
+            return .expanded(height: layout.height + offset, side: side,
+                             neck: cardNeck(id, side: side ?? geometry.expandedSide))
         }
         if !isSuspended, let notch = geometry.notch, (bezelAllowed && entry.pointer.isBezel) || autoBezel {
             return .bezel(bezelPlan(id, geometry: geometry, notch: notch, event: !entry.pointer.isBezel))
@@ -1053,7 +1143,8 @@ public struct IslandDiagnostics: Sendable, Equatable {
                 settledInside: { [weak self] in self?.displays[id]?.pointer.entered(intent: false) },
                 moved: { [weak self] in self?.displays[id]?.pointer.moved(to: $0) },
                 openDetails: { [weak self] in self?.displays[id]?.pointer.openDetails() },
-                escape: { [weak self] in self?.displays[id]?.pointer.escape() })
+                escape: { [weak self] in self?.closeCard(id) },
+                close: { [weak self] in self?.closeCard(id) })
             let surface = deps.surfaces.makeSurface(for: model, rendering: context.hud, events: events)
             displays[id] = DisplayEntry(model: model, surface: surface, pointer: pointer)
         }
@@ -1231,6 +1322,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
         switch event {
         case .screensChanged:
             occupancyRecheck = nil
+            resetLiveRecheckBackoff()
             rebuildDisplays()
             refreshOccupancy(readMenu: true)
         case .menuTracking(let tracking):
@@ -1259,6 +1351,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             if !isSuspended { readMenus(pid: deps.system.frontmostPID) }
             return
         case .appActivated:
+            resetLiveRecheckBackoff()
             menuTracking = false
             menuTrackingReset = nil
             displays.values.forEach { $0.pointer.appActivated() }
@@ -1279,6 +1372,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             refreshOccupancy(readMenu: true)
             scheduleOccupancyRecheck()
         case .appsChanged:
+            resetLiveRecheckBackoff()           // an app launched or quit: its items may come and go
             refreshOccupancy(readMenu: false)   // a pending settle read stays as it is
         case .statusItemsChanged:
             scheduleStatusItemsRemeasure()
@@ -1348,6 +1442,7 @@ public struct IslandDiagnostics: Sendable, Equatable {
             occupancyRecheck = nil
             statusItemsRemeasure = nil
             liveRecheck = nil
+            liveRecheckStep = 0
             indicatorRemeasure = nil
             glyphTokens.removeAll()
             batteryTokens.removeAll()
