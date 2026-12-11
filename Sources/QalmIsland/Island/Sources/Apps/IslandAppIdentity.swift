@@ -467,33 +467,30 @@ protocol IslandAppSystem: AnyObject, Sendable {
         if let identity {
             byActivity[id] = (identity, until)
             // The face will draw this app's icon: resolve it off the main thread now, once.
-            if identity.bundlePath == nil, !identity.isSystem, let bundleID = identity.bundleID {
-                IslandAppIcon.prefetch(bundleID)
-            }
+            if !identity.isSystem, let key = iconKey(identity) { IslandAppIcon.prefetch(key) }
         } else {
             byActivity.removeValue(forKey: id)
         }
+        IslandAppIcon.pinned = Set(byActivity.values.compactMap { $0.identity.isSystem ? nil : iconKey($0.identity) })
     }
 
-    /// The one call for a face: the app icon of the activity's app, from its bundle path (any
-    /// app, bundled or not), else its bundle ID; nil for none (draw
-    /// `IslandAppIdentity.fallbackSymbol`) and for macOS daemons.
+    /// What the icon lookup is keyed by: the bundle path (any app, bundled or not), else the bundle ID.
+    private static func iconKey(_ identity: IslandAppIdentity) -> String? { identity.bundlePath ?? identity.bundleID }
+
+    /// The state of the activity's app icon in `IslandAppIcon` (never resolves on the calling
+    /// thread: a miss starts the off-main lookup and reads `.loading`); nil when there is no app
+    /// to draw (draw `IslandAppIdentity.fallbackSymbol`) and for macOS daemons.
+    static func iconState(forActivityID id: String, now: Date = Date()) -> IslandAppIcon.State? {
+        guard let identity = identity(forActivityID: id, now: now), !identity.isSystem,
+              let key = iconKey(identity) else { return nil }
+        return IslandAppIcon.state(for: key)
+    }
+
+    /// The one call for a face: the app icon of the activity's app, once it is known; nil while it
+    /// loads (`iconState`), for none (draw `IslandAppIdentity.fallbackSymbol`) and for macOS daemons.
     static func icon(forActivityID id: String, now: Date = Date()) -> NSImage? {
-        guard let identity = identity(forActivityID: id, now: now), !identity.isSystem else { return nil }
-        if let path = identity.bundlePath { return pathIcon(path) }
-        return identity.bundleID.flatMap { IslandAppIcon.image(for: $0) }
-    }
-
-    private static var icons: [String: NSImage] = [:]
-    private static var iconOrder: [String] = []
-
-    private static func pathIcon(_ path: String) -> NSImage {
-        if let hit = icons[path] { return hit }
-        let image = NSWorkspace.shared.icon(forFile: path)
-        icons[path] = image
-        iconOrder.append(path)
-        if iconOrder.count > 8 { icons.removeValue(forKey: iconOrder.removeFirst()) }
-        return image
+        if case .found(let image) = iconState(forActivityID: id, now: now) { return image }
+        return nil
     }
 }
 

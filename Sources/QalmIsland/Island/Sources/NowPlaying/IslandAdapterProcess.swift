@@ -11,7 +11,14 @@ import Synchronization
 // Hardening:
 // - Only `/usr/bin/perl`, by absolute path, with a clean environment (no PERL5LIB, PERL5OPT,
 //   VERSIONER_* or anything else of qalm's), `/` as the working directory, stdin and stderr
-//   closed. Arguments are fixed; a command is an integer.
+//   closed (the long-running `stream` gets a lifeline pipe instead, below). Arguments are fixed;
+//   a command is an integer.
+// - The long-running `stream` ends with qalm, whatever way qalm ends. perl starts a tiny wrapper
+//   (`watchdogSource`, passed with `-e`; the vendored script is not touched and is still the only
+//   program that runs): it forks a watchdog, then execs `/usr/bin/perl <script> ...` exactly as
+//   before. qalm holds the write end of the pipe that is the helper's stdin; when qalm dies
+//   (a crash or `kill -9` too) the kernel closes it, the watchdog sees the end of file and stops
+//   the helper. Nothing polls: the watchdog sleeps in `select`.
 // - The script and framework only from inside qalm's own bundle, never a translocated copy.
 // - Before every start the app bundle's signature is checked with its nested code (which seals
 //   the script and the framework), and the framework must be signed by the app's own
@@ -90,6 +97,54 @@ struct IslandAdapterPaths: Sendable, Equatable {
     /// perl's arguments for one adapter function.
     func arguments(_ function: [String]) -> [String] { [script.path, framework.path] + function }
 
+    /// The wrapper perl runs (with `-e`) before the adapter, for the long-running stream. It
+    /// forks a watchdog and execs the adapter under the same process ID (so signals and the
+    /// orphan check see the same `perl <script>` command line as without it). The watchdog wakes
+    /// on exactly two events: stdin reaching end of file (qalm is gone: it gets SIGTERM, then
+    /// SIGKILL if it is still there a second later) and its private pipe reaching end of file
+    /// (the adapter ended: the watchdog leaves). Requires a stdin that is a pipe qalm holds.
+    static let watchdogSource = #"""
+    use strict; use warnings; use Fcntl;
+    my $qalm = getppid();
+    pipe(my $alive, my $hold) or exit 70;
+    my $pid = fork();
+    exit 70 unless defined $pid;
+    if ($pid) {
+        close $alive;
+        fcntl($hold, F_SETFD, 0) or exit 70;
+        exec { '/usr/bin/perl' } '/usr/bin/perl', @ARGV;
+        exit 71;
+    }
+    close $hold; close STDOUT;
+    my $adapter = getppid();
+    exit 0 if $adapter <= 1 || $adapter == $qalm;
+    my $gone = !kill(0, $qalm);
+    unless ($gone) {
+        my $rin = '';
+        vec($rin, fileno(STDIN), 1) = 1;
+        vec($rin, fileno($alive), 1) = 1;
+        while (1) {
+            my $rout = $rin;
+            my $n = select($rout, undef, undef, undef);
+            if ($n < 0) { next if $!{EINTR}; last; }
+            exit 0 if vec($rout, fileno($alive), 1);
+            my $got = sysread(STDIN, my $junk, 4096);
+            next if $got;
+            next if !defined $got && $!{EINTR};
+            last;
+        }
+    }
+    exit 0 unless getppid() == $adapter;
+    kill 'TERM', $adapter;
+    my $rin = '';
+    vec($rin, fileno($alive), 1) = 1;
+    if (select($rin, undef, undef, 1) <= 0 && getppid() == $adapter) { kill 'KILL', $adapter; }
+    exit 0;
+    """#
+
+    /// perl's arguments for the long-running stream under the watchdog wrapper.
+    func watchedArguments(_ function: [String]) -> [String] { ["-e", Self.watchdogSource, "--"] + arguments(function) }
+
     /// After SIGTERM, a child still running this long gets SIGKILL.
     static let killSeconds: Double = 1
 
@@ -97,14 +152,15 @@ struct IslandAdapterPaths: Sendable, Equatable {
     static let streamArguments = ["stream", "--debounce=100", "--micros"]
     static func sendArguments(_ command: IslandMediaCommand) -> [String] { IslandMediaRequest.command(command).arguments }
 
-    /// A configured, not yet started perl process.
-    func process(_ function: [String]) -> Process {
+    /// A configured, not yet started perl process. `lifeline`: the read end of a pipe qalm holds
+    /// the write end of; the process then runs under the watchdog wrapper and ends when qalm does.
+    func process(_ function: [String], lifeline: FileHandle? = nil) -> Process {
         let process = Process()
         process.executableURL = Self.perl
-        process.arguments = arguments(function)
+        process.arguments = lifeline == nil ? arguments(function) : watchedArguments(function)
         process.environment = Self.environment
         process.currentDirectoryURL = URL(fileURLWithPath: "/")
-        process.standardInput = FileHandle.nullDevice
+        process.standardInput = lifeline ?? FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         return process
     }
@@ -115,11 +171,17 @@ final class IslandAdapterProcess: IslandNowPlayingStream, @unchecked Sendable {
     private let paths: IslandAdapterPaths
     private let lock = NSLock()
     private var process: Process?
+    /// The write end of the helper's stdin: held for as long as this object lives, so the helper's
+    /// watchdog stops it when qalm ends (the kernel closes it, whatever way qalm ended).
+    private var lifeline: FileHandle?
 
     init(paths: IslandAdapterPaths) { self.paths = paths }
 
     func start(onData: @escaping @Sendable (Data) -> Void, onExit: @escaping @Sendable (IslandStreamExit) -> Void) -> Bool {
-        let process = paths.process(IslandAdapterPaths.streamArguments)
+        let hold = Pipe()
+        // The write end must never reach a child (only the read end is handed over): EOF depends on it.
+        _ = fcntl(hold.fileHandleForWriting.fileDescriptor, F_SETFD, FD_CLOEXEC)
+        let process = paths.process(IslandAdapterPaths.streamArguments, lifeline: hold.fileHandleForReading)
         let output = Pipe()
         process.standardOutput = output
         output.fileHandleForReading.readabilityHandler = { handle in
@@ -135,7 +197,11 @@ final class IslandAdapterProcess: IslandNowPlayingStream, @unchecked Sendable {
             output.fileHandleForReading.readabilityHandler = nil
             return false
         }
-        lock.withLock { self.process = process }
+        try? hold.fileHandleForReading.close()          // the child has its own copy now
+        lock.withLock {
+            self.process = process
+            lifeline = hold.fileHandleForWriting
+        }
         return true
     }
 
@@ -144,7 +210,7 @@ final class IslandAdapterProcess: IslandNowPlayingStream, @unchecked Sendable {
         let process = lock.withLock { () -> Process? in
             defer { self.process = nil }
             return self.process
-        }
+        }                                  // the lifeline stays until this object goes: no early EOF
         guard let process, process.isRunning else { return }
         process.terminate()
         IslandAdapterPaths.queue.asyncAfter(deadline: .now() + IslandAdapterPaths.killSeconds) {

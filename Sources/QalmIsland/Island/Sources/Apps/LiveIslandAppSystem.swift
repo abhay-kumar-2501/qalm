@@ -19,25 +19,24 @@ final class LiveIslandAppSystem: IslandAppSystem {
     /// read (the PID is read every time: a recycled object ID with another PID is read afresh).
     /// Dropped with the object, on a failed list read, and when coreaudiod restarts.
     private let audioBundles = Mutex<[AudioObjectID: (pid: pid_t, bundleID: String?)]>([:])
-    nonisolated(unsafe) private var restartListener: AudioObjectPropertyListenerBlock?   // set once in init
+    /// Hears of coreaudiod restarting; added and removed away from the main thread.
+    nonisolated(unsafe) private var restartListener: IslandAudioRestartListener?   // set once in init
 
-    @MainActor init() {
+    /// `background`: where the listener is added and removed (a serial queue, away from main).
+    /// `registrar`: the Core Audio calls (tests record them). Cheap and non-blocking: the
+    /// registration is queued, not made here.
+    @MainActor init(background: IslandBackground = .serial("qalm.island.apps.audio-listener"),
+                    registrar: IslandAudioRestartRegistrar = .live()) {
         Self.created += 1
-        // coreaudiod restarted: every object ID may mean something else now.
-        var address = CoreAudioProperty.address(kAudioHardwarePropertyServiceRestarted)
-        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+        let listener = IslandAudioRestartListener(registrar: registrar, background: background) { [weak self] in
+            // coreaudiod restarted: every object ID may mean something else now.
             self?.audioBundles.withLock { $0.removeAll() }
         }
         restartListener = listener
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.global(qos: .utility), listener)
+        listener.start()
     }
 
-    deinit {
-        guard let restartListener else { return }
-        var address = CoreAudioProperty.address(kAudioHardwarePropertyServiceRestarted)
-        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address,
-                                               DispatchQueue.global(qos: .utility), restartListener)
-    }
+    deinit { restartListener?.stop() }
 
     func process(pid: Int32) -> IslandRunningProcess? {
         if let app = NSRunningApplication(processIdentifier: pid) {
@@ -153,5 +152,84 @@ final class LiveIslandAppSystem: IslandAppSystem {
         let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
         guard length > 0 else { return nil }
         return String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+}
+
+/// The Core Audio calls behind the restart listener, so tests can see where they run.
+struct IslandAudioRestartRegistrar: Sendable {
+    /// Starts calling `handler` (on a background queue) whenever coreaudiod restarts.
+    var add: @Sendable (_ handler: @escaping @Sendable () -> Void) -> Void
+    /// Stops it (a no-op when nothing was added).
+    var remove: @Sendable () -> Void
+
+    /// `kAudioHardwarePropertyServiceRestarted` on the system object.
+    static func live() -> IslandAudioRestartRegistrar {
+        let registered = RegisteredBlock()
+        return IslandAudioRestartRegistrar(
+            add: { handler in
+                var address = CoreAudioProperty.address(kAudioHardwarePropertyServiceRestarted)
+                let queue = DispatchQueue.global(qos: .utility)
+                let block: AudioObjectPropertyListenerBlock = { _, _ in handler() }
+                registered.block = block
+                AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, block)
+                registered.queue = queue
+            },
+            remove: {
+                guard let block = registered.block, let queue = registered.queue else { return }
+                var address = CoreAudioProperty.address(kAudioHardwarePropertyServiceRestarted)
+                AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, block)
+                registered.block = nil
+                registered.queue = nil
+            })
+    }
+
+    /// What was added, kept so the same block and queue can remove it. Only touched on the
+    /// listener's serial background queue.
+    private final class RegisteredBlock: @unchecked Sendable {
+        var block: AudioObjectPropertyListenerBlock?
+        var queue: DispatchQueue?
+    }
+}
+
+/// Adds the coreaudiod-restart listener and removes it, both on one serial background queue, so
+/// neither the Island's start (init) nor its stop (deinit) waits on Core Audio. Because the add
+/// and the remove share the queue, a stop that arrives while the add is still queued runs after
+/// it, and an add queued after a stop does nothing: the listener is never left behind.
+final class IslandAudioRestartListener: Sendable {
+    private let registrar: IslandAudioRestartRegistrar
+    private let background: IslandBackground
+    private let onRestart: @Sendable () -> Void
+    /// Touched only on `background`; the lock covers a `background` that is not serial (inline in tests).
+    private let state = Mutex<(stopped: Bool, added: Bool)>((false, false))
+
+    init(registrar: IslandAudioRestartRegistrar, background: IslandBackground, onRestart: @escaping @Sendable () -> Void) {
+        self.registrar = registrar
+        self.background = background
+        self.onRestart = onRestart
+    }
+
+    /// Queues the registration (returns at once).
+    func start() {
+        background.perform { [self] in
+            let proceed = state.withLock { s in
+                guard !s.stopped, !s.added else { return false }
+                s.added = true
+                return true
+            }
+            if proceed { registrar.add(onRestart) }
+        }
+    }
+
+    /// Queues the removal (returns at once); safe to call from deinit and more than once.
+    func stop() {
+        background.perform { [self] in
+            let remove = state.withLock { s in
+                let wasAdded = s.added
+                s.stopped = true
+                s.added = false
+                return wasAdded
+            }
+            if remove { registrar.remove() }
+        }
     }
 }
