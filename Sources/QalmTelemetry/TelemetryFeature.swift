@@ -52,7 +52,8 @@ import SwiftUI
         guard windows == nil else { return }
         let context = self.context
         let hub: @MainActor () -> any SensorHubProviding = { context.sensors }
-        let network = NetworkTestModel(runner: runner, hub: hub, confirm: context.confirm, activities: context.activities)
+        let network = NetworkTestModel(runner: runner, hub: hub, confirm: context.confirm, activities: context.activities,
+                                      notices: context.notices)
         let tracker = ChargeTracker(hub: hub, settings: context.settings, activities: context.activities,
                                     openBatterySettings: { Self.openBatterySettings() })
         let specCards = SpecCardController(context: context, pasteboard: pasteboard)
@@ -108,9 +109,9 @@ import SwiftUI
     public func menuItems() -> [NSMenuItem] {
         guard windows != nil else { return [] }
         return [
-            ActionMenuItem(title: "Mac Stats") { [weak self] in self?.windows?.show() },
-            ActionMenuItem(title: "Network Test") { [weak self] in self?.runNetworkTest() },
-            ActionMenuItem(title: "Spec Card") { [weak self] in self?.showSpecCard() },
+            ActionMenuItem(title: "Mac Stats", symbol: "gauge.with.dots.needle.67percent") { [weak self] in self?.windows?.show() },
+            ActionMenuItem(title: "Network Test", symbol: "speedometer") { [weak self] in self?.runNetworkTest() },
+            ActionMenuItem(title: "Spec Card", symbol: "rectangle.on.rectangle") { [weak self] in self?.showSpecCard() },
         ]
     }
 
@@ -175,10 +176,11 @@ import SwiftUI
 @MainActor private final class ActionMenuItem: NSMenuItem {
     private let handler: () -> Void
 
-    init(title: String, handler: @escaping () -> Void) {
+    init(title: String, symbol: String, handler: @escaping () -> Void) {
         self.handler = handler
         super.init(title: title, action: #selector(run), keyEquivalent: "")
         target = self
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }

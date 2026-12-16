@@ -70,7 +70,7 @@ import SwiftUI
         Spec(id: "soc.power.display", title: "Display engine power", unit: .watts, digits: 2, range: 0...10, history: true),
         Spec(id: "soc.power.ane", title: "Neural Engine power", unit: .watts, digits: 2, range: 0...10, history: true),
         Spec(id: "soc.power.other", title: "Other SoC power", unit: .watts, digits: 2, range: 0...10, history: true),
-        Spec(id: "gpu.utilization", title: "GPU utilisation", unit: .percent, range: 0...100, history: true, maxDemand: .fast),
+        Spec(id: "gpu.utilization", title: "GPU utilization", unit: .percent, range: 0...100, history: true, maxDemand: .fast),
         Spec(id: "gpu.renderer", title: "GPU renderer", unit: .percent, range: 0...100, history: true, maxDemand: .fast),
         Spec(id: "gpu.tiler", title: "GPU tiler", unit: .percent, range: 0...100, history: true, maxDemand: .fast),
         Spec(id: "gpu.cores", title: "GPU cores", unit: .count),

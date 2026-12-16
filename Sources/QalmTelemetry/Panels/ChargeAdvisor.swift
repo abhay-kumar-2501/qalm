@@ -26,13 +26,13 @@ public struct ChargeFacts: Sendable, Equatable {
     /// Seconds spent at 100% on the adapter since qalm started sampling.
     public var secondsFullOnAdapter: TimeInterval
     public var batteryCelsius: Double?
-    /// The limit macOS reports, when one is set (unverified leaf, spec 16 point 10).
-    public var chargeLimitPercent: Double?
+    /// Optimized Battery Charging is holding the charge now (the probe's `battery.chargeLimit` text).
+    public var isHoldingCharge: Bool
 
     public init(healthPercent: Double? = nil, cycles: Double? = nil, designCycles: Double? = nil,
                 cellImbalanceMillivolts: Double? = nil, percent: Double? = nil, isCharging: Bool? = nil,
                 onAdapter: Bool? = nil, secondsFullOnAdapter: TimeInterval = 0, batteryCelsius: Double? = nil,
-                chargeLimitPercent: Double? = nil) {
+                isHoldingCharge: Bool = false) {
         self.healthPercent = healthPercent
         self.cycles = cycles
         self.designCycles = designCycles
@@ -42,7 +42,7 @@ public struct ChargeFacts: Sendable, Equatable {
         self.onAdapter = onAdapter
         self.secondsFullOnAdapter = secondsFullOnAdapter
         self.batteryCelsius = batteryCelsius
-        self.chargeLimitPercent = chargeLimitPercent
+        self.isHoldingCharge = isHoldingCharge
     }
 }
 
@@ -91,8 +91,8 @@ public enum ChargeAdvisor {
         if let temperature = f.batteryCelsius, f.isCharging == true, temperature >= 38 {
             lines.append(.init(text: "The battery is \(Int(temperature.rounded())) °C while charging. Warm cells age faster; ease the load or give it some air.", tone: .caution))
         }
-        if let limit = f.chargeLimitPercent {
-            lines.append(.init(text: "macOS is holding charge at \(Int(limit))%.", tone: .normal))
+        if f.isHoldingCharge {
+            lines.append(.init(text: "Optimized Battery Charging is holding the charge for now.", tone: .normal))
         }
         return lines
     }
@@ -198,6 +198,13 @@ public enum PowerSourceReading {
         }
     }
 
+    /// The probe says "Optimized Battery Charging is holding the charge" while it does, and
+    /// "Not engaged" otherwise.
+    static func isHoldingCharge(_ value: MetricValue?) -> Bool {
+        guard case .text(let text)? = value else { return false }
+        return text.lowercased().contains("holding")
+    }
+
     /// The facts the advisor card shows, from what the hub holds now.
     public func facts() -> ChargeFacts {
         let hub = hub()
@@ -211,6 +218,6 @@ public enum PowerSourceReading {
             isCharging: hub.latest("battery.isCharging").map { MetricPresentation.isTruthy($0.value) },
             onAdapter: PowerSourceReading.isOnAdapter(hub.latest("power.source")?.value),
             secondsFullOnAdapter: clock.seconds, batteryCelsius: number("thermal.battery"),
-            chargeLimitPercent: number("battery.chargeLimit"))
+            isHoldingCharge: Self.isHoldingCharge(hub.latest("battery.chargeLimit")?.value))
     }
 }

@@ -32,7 +32,7 @@ final class TrackpadPressureProbe: SensorProbe, @unchecked Sendable {
         _ = available  // the first selector lookup costs a few ms; pay it here, not in sample()
         return [.leaf("trackpad.pressureEvents", "Pressure events (public API)", short: "PRES", unit: .none,
                source: .publicAPI("NSEvent.pressure, NSEvent.stage, NSPressureConfiguration"), maxDemand: .event,
-               note: "The public pressure API is available. It is normalised 0–1 and tied to click stages; it arrives only in qalm's own windows while clicking. Force Touch support is shown in Trackpad")]
+               note: "The public pressure API is available. It is normalized 0–1 and tied to click stages; it arrives only in qalm's own windows while clicking. Force Touch support is shown in Trackpad")]
     }
 
     func sample() -> [MetricReading] {

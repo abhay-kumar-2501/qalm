@@ -2,13 +2,13 @@ import Foundation
 import IOKit
 import QalmCore
 
-/// GPU utilisation and memory from the undocumented `PerformanceStatistics` dictionary of the
+/// GPU utilization and memory from the undocumented `PerformanceStatistics` dictionary of the
 /// `IOAccelerator` entry, and the core count from its `gpu-core-count` key (spec 4.5 "GPU",
 /// class U). Matches Activity Monitor's GPU History.
 final class GPUStatsProbe: SensorProbe, @unchecked Sendable {
     static let id = "gpu.accelerator"
     static let isUndocumented = true
-    static let title = "GPU utilisation (IOAccelerator)"
+    static let title = "GPU utilization (IOAccelerator)"
     static let metricIDs: [MetricID] = [
         "gpu.utilization", "gpu.renderer", "gpu.tiler", "gpu.memoryInUse", "gpu.memoryAllocated", "gpu.cores",
     ]
@@ -44,7 +44,7 @@ final class GPUStatsProbe: SensorProbe, @unchecked Sendable {
         let present = Set(Self.read(stats).map(\.id))
         let src = MetricSource.undocumentedKey("IORegistry IOAccelerator PerformanceStatistics")
         let all: [MetricDescriptor] = [
-            .leaf("gpu.utilization", "GPU utilisation", short: "GPU", unit: .percent, source: src, maxDemand: .fast,
+            .leaf("gpu.utilization", "GPU utilization", short: "GPU", unit: .percent, source: src, maxDemand: .fast,
                   range: 0...100, history: true, note: "Device Utilization %, as Activity Monitor's GPU History"),
             .leaf("gpu.renderer", "GPU renderer", short: "REND", unit: .percent, source: src, maxDemand: .fast,
                   range: 0...100, history: true),

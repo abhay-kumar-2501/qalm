@@ -43,7 +43,7 @@ import SwiftUI
     private func showQuarantineNotice(_ hub: LiveSensorHub) {
         let probes = hub.consumeQuarantineNotice()
         guard !probes.isEmpty else { return }
-        let titles = probes.map { id in hub.probeFactories.first { $0.id == id }?.title ?? id }
+        let titles = probes.map { id in hub.probeFactories.first { $0.id == id }.map { SensorsPaneModel.displayTitle(forProbe: id, fallback: $0.title) } ?? id }
         let navigator = context.navigator
         context.notices.show(Notice(
             id: "sensors.quarantine",
