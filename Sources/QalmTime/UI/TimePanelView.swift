@@ -1,7 +1,7 @@
 import QalmCore
 import SwiftUI
 
-/// The Plan & time panel: a header with the tab picker, the visible tab (only that one exists)
+/// The Plan & Time panel: a header with the tab picker, the visible tab (only that one exists)
 /// and a footer with context and key hints (design spec 2.2).
 struct TimePanelView: View {
     @Bindable var model: TimePanelModel
@@ -31,7 +31,7 @@ struct TimePanelView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Text("Plan & time")
+            Text("Plan & Time")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)

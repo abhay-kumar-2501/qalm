@@ -66,7 +66,7 @@ import Testing
         _ = h.controller.startTimer(name: "a", seconds: 60)
         _ = h.controller.startTimer(name: "b", seconds: 60)
         h.controller.startStopwatch()
-        #expect(await run(h, "time.cancelTimers") == .done("Cancelled 2 timers"))
+        #expect(await run(h, "time.cancelTimers") == .done("Canceled 2 timers"))
         #expect(h.controller.book.timers.isEmpty)
         #expect(h.controller.book.stopwatch != nil)
         #expect(await run(h, "time.cancelTimers") == .done("No timers were running"))

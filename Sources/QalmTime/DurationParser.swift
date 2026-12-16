@@ -7,12 +7,12 @@ struct TimerSpec: Equatable, Sendable {
 }
 
 enum DurationError: Error, Equatable, Sendable {
-    case empty, unrecognised, notPositive, tooLong
+    case empty, unrecognized, notPositive, tooLong
 
     var message: String {
         switch self {
         case .empty: "Type a duration, for example 5m, 1:30 (min:sec) or 1h30m"
-        case .unrecognised: "Not a duration. Try 5m, 1:30 (min:sec), 1h30m, 10s or 90 (minutes)"
+        case .unrecognized: "Not a duration. Try 5m, 1:30 (min:sec), 1h30m, 10s or 90 (minutes)"
         case .notPositive: "A timer must be longer than zero"
         case .tooLong: "A timer can be at most 24 hours"
         }
@@ -33,7 +33,7 @@ enum DurationParser {
         guard !chars.isEmpty else { return .failure(.empty) }
         guard let (seconds, used) = leadingDuration(chars) else {
             if chars.count > 1, chars[0] == "-", chars[1].isASCIIDigit { return .failure(.notPositive) }
-            return .failure(.unrecognised)
+            return .failure(.unrecognized)
         }
         if let problem = validate(seconds: seconds) { return .failure(problem) }
         let rest = String(chars[used...]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -43,7 +43,7 @@ enum DurationParser {
     /// Whole-string variant for verb parameters and tests: no trailing name allowed.
     static func parseDuration(_ text: String) -> Result<Double, DurationError> {
         switch parse(text) {
-        case .success(let spec): spec.name == nil ? .success(spec.seconds) : .failure(.unrecognised)
+        case .success(let spec): spec.name == nil ? .success(spec.seconds) : .failure(.unrecognized)
         case .failure(let error): .failure(error)
         }
     }

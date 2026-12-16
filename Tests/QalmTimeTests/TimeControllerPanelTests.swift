@@ -3,7 +3,7 @@ import QalmCore
 import Testing
 @testable import QalmTime
 
-/// The controller additions the Plan & time panel needs (M1, M3, M4, M6, M7).
+/// The controller additions the Plan & Time panel needs (M1, M3, M4, M6, M7).
 @MainActor @Suite struct TimeControllerPanelTests {
     @Test func observerFiresOnChangesAndStopsWhenCancelled() {
         let h = TimeHarness()
@@ -68,6 +68,16 @@ import Testing
         h.controller.stopPomodoro()
         day = h.settings.get(.timeFocusLedger).day(h.clock.now, calendar: TimeHarness.utc)
         #expect(day.focusSeconds == 700 && day.interrupted == 2 && day.completed == 0)
+    }
+
+    @Test func restartingAPomodoroDuringFocusRecordsTheInterruption() {
+        let h = TimeHarness()
+        h.controller.startPomodoro()
+        h.advance(600)
+        h.controller.startPomodoro()                      // start again, 10 minutes in
+        let day = h.settings.get(.timeFocusLedger).day(h.clock.now, calendar: TimeHarness.utc)
+        #expect(day.focusSeconds == 600 && day.interrupted == 1 && day.completed == 0)
+        #expect(h.controller.book.pomodoro?.phase == .focus)
     }
 
     @Test func recentDurationsAreRemembered() {

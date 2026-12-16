@@ -12,7 +12,7 @@ struct ConditionEnvironment {
     var value: (MetricID) -> MetricValue?
     var now: Date
     var lastRun: Date?
-    var calendar: Calendar = .current
+    var calendar: Calendar = .autoupdatingCurrent
 }
 
 enum ConditionEvaluator {
@@ -101,7 +101,7 @@ struct TemplateResolver {
     /// Formatted leaf text by ID, nil when the leaf has no value.
     var leafText: (MetricID) -> String?
     var now: Date
-    var calendar: Calendar = .current
+    var calendar: Calendar = .autoupdatingCurrent
 
     func resolve(_ text: String) -> String {
         guard text.contains("{") else { return text }
@@ -141,6 +141,7 @@ struct TemplateResolver {
     private static func format(_ date: Date, _ pattern: String, _ calendar: Calendar) -> String {
         let f = DateFormatter()
         f.calendar = calendar
+        f.timeZone = calendar.timeZone   // a formatter does not take the zone from its calendar
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = pattern
         return f.string(from: date)

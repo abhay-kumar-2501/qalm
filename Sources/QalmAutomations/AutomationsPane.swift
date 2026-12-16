@@ -40,6 +40,7 @@ private struct AutomationsList: View {
     @State private var trustRuleID: String?
     @State private var showLog = false
     @State private var message: String?
+    @State private var pendingDelete: Rule?
 
     var body: some View {
         Form {
@@ -63,20 +64,28 @@ private struct AutomationsList: View {
                         RuleRow(engine: engine, rule: rule,
                                 enabled: Binding(get: { rule.enabled }, set: { enable(rule, $0) }),
                                 edit: { editor = EditorRequest(rule: rule) },
-                                delete: { engine.delete(rule.id) })
+                                delete: { pendingDelete = rule })
                     }
                 }
             }
 
             Section {
                 DisclosureGroup(isExpanded: $showLog) {
-                    RunLogView(entries: engine.runLog)
+                    RunLogView(entries: engine.runLog, verbTitle: { engine.verb(for: $0)?.title ?? $0 })
                 } label: {
                     Text("Run log · last \(RunLogEntry.capacity) runs")
                 }
             }
         }
         .formStyle(.grouped)
+        .confirmationDialog(AutomationsPaneText.deleteTitle(pendingDelete), isPresented: Binding(
+            get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }
+        ), presenting: pendingDelete) { rule in
+            Button("Delete", role: .destructive) { engine.delete(rule.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("This can't be undone.")
+        }
         .sheet(item: $editor) { request in
             RuleEditor(engine: engine, rule: request.rule, problems: request.problems) { editor = nil }
         }
@@ -153,10 +162,21 @@ private struct AutomationsList: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try engine.exportData().write(to: url, options: .atomic)
-            message = "Exported \(engine.rules.count) rules."
+            message = AutomationsPaneText.exportedText(engine.rules.count)
         } catch {
             message = "Could not export: \(error.localizedDescription)"
         }
+    }
+}
+
+/// Words the pane builds from data.
+enum AutomationsPaneText {
+    static func deleteTitle(_ rule: Rule?) -> String {
+        "Delete \"\(rule?.name ?? "rule")\"?"
+    }
+
+    static func exportedText(_ count: Int) -> String {
+        "Exported \(count) rule\(count == 1 ? "" : "s")."
     }
 }
 
@@ -190,7 +210,7 @@ private struct RuleRow: View {
 
     private var lastRunText: String {
         guard let run = engine.lastRun(of: rule.id) else { return "Never run" }
-        return "Last run " + run.date.formatted(date: .abbreviated, time: .shortened) + " · " + run.result.rawValue
+        return "Last run " + run.date.formatted(date: .abbreviated, time: .shortened) + " · " + run.result.displayName
     }
 
     private func tint(_ status: RuleStatus) -> HUDTint {
@@ -205,6 +225,8 @@ private struct RuleRow: View {
 
 private struct RunLogView: View {
     let entries: [RunLogEntry]
+    /// The action's name as the editor shows it ("Start a timer", not `time.startTimer`).
+    let verbTitle: @MainActor (String) -> String
 
     var body: some View {
         if entries.isEmpty {
@@ -215,14 +237,14 @@ private struct RunLogView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
                             Text(entry.ruleName)
-                            TagLabel(sentenceCase(entry.result.rawValue), tint: entry.result == .ran ? .normal : .caution)
+                            TagLabel(entry.result.displayName, tint: entry.result == .ran ? .normal : .caution)
                             Spacer()
                             Text(entry.date.formatted(date: .abbreviated, time: .standard))
                                 .font(.caption).foregroundStyle(.tertiary)
                         }
                         Text("Trigger value: \(entry.trigger)").font(.caption).foregroundStyle(.secondary)
                         ForEach(Array(entry.actions.enumerated()), id: \.offset) { _, action in
-                            Text("\(action.outcome.rawValue): \(action.verb)" + (action.detail.map { " (\($0))" } ?? ""))
+                            Text(RunLogLine.action(action, title: verbTitle(action.verb)))
                                 .font(.caption).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -232,6 +254,13 @@ private struct RunLogView: View {
                 }
             }
         }
+    }
+}
+
+/// One action's line in the run log: "Ran: Start a timer (done)".
+enum RunLogLine {
+    static func action(_ action: ActionLogEntry, title: String) -> String {
+        "\(action.outcome.displayName): \(title)" + (action.detail.map { " (\($0))" } ?? "")
     }
 }
 
@@ -262,6 +291,7 @@ private struct TrustSheetView: View {
             .background(.quaternary, in: RoundedRectangle(cornerRadius: NativeMetrics.rowCornerRadius, style: .continuous))
             HStack {
                 Button("Cancel") { done(.cancel) }
+                    .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Ask every time") { done(.askEveryTime) }
                 Button("Trust this rule") { done(.trust) }.buttonStyle(.borderedProminent)
@@ -269,6 +299,10 @@ private struct TrustSheetView: View {
         }
         .padding(20)
         .frame(width: 520)
+        .background {
+            // Command-W closes the sheet like Cancel. It sits in the background so it takes no space.
+            Button("") { done(.cancel) }.keyboardShortcut("w", modifiers: .command).opacity(0).accessibilityHidden(true)
+        }
         .task { sheet = await engine.trustSheet(for: rule) }
     }
 }

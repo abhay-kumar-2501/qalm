@@ -3,14 +3,14 @@ import QalmCore
 import SwiftUI
 
 /// Timers, stopwatch, Pomodoro and My Schedule (spec sections 10.1 and 10.18), plus the
-/// Plan & time panel (design spec section 2).
+/// Plan & Time panel (design spec section 2).
 ///
 /// All logic lives in pure types (`DurationParser`, `TimerBook`, `PomodoroState`,
 /// `CalendarWindow`, `MeetingLinks`, `FocusLedger`) and in `TimeController`; this class only
 /// wires them to the `FeatureModule` lifecycle. Construction starts nothing.
 @MainActor public final class TimeFeature: FeatureModule {
     public static let id: FeatureID = .time
-    /// Opens or closes Plan & time. No default binding (V2-SPEC 2.1 keeps thirteen defaults).
+    /// Opens or closes Plan & Time. No default binding (V2-SPEC 2.1 keeps thirteen defaults).
     static let panelHotkeyID: HotkeyID = "time.panel"
 
     private let context: AppContext
@@ -31,7 +31,7 @@ import SwiftUI
         self.controller = TimeController(context: context, dependencies: dependencies)
         self.panel = TimePanelController(context: context, controller: controller)
         context.hotkeys.declare(
-            HotkeyDescriptor(id: Self.panelHotkeyID, title: "Plan & time", feature: .time, defaultCombo: nil),
+            HotkeyDescriptor(id: Self.panelHotkeyID, title: "Plan & Time", feature: .time, defaultCombo: nil),
             handler: { [weak self] in self?.togglePanel() })
     }
 

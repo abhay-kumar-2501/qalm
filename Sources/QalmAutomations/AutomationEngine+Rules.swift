@@ -97,6 +97,7 @@ extension AutomationEngine {
         }
         if rule.enabled, requiresTrust(rule), rule.confirm == .none, trustVerdict(rule) == .untrusted { rule.enabled = false }
         rules[index] = rule
+        cancelPendingConfirmation(rule.id)   // the question was about the rule as it was
         persist()
         reconcile()
     }
@@ -104,6 +105,7 @@ extension AutomationEngine {
     public func delete(_ id: String) {
         rules.removeAll { $0.id == id }
         runStarts.removeValue(forKey: id)
+        cancelPendingConfirmation(id)
         persist()
         reconcile()
     }
@@ -111,6 +113,7 @@ extension AutomationEngine {
     func disable(_ id: String) {
         guard let index = rules.firstIndex(where: { $0.id == id }) else { return }
         rules[index].enabled = false
+        cancelPendingConfirmation(id)
         persist()
         reconcile()
     }
@@ -126,6 +129,7 @@ extension AutomationEngine {
         guard let index = rules.firstIndex(where: { $0.id == id }) else { return .notFound }
         guard enabled else {
             rules[index].enabled = false
+            cancelPendingConfirmation(id)
             persist()
             reconcile()
             return .enabled

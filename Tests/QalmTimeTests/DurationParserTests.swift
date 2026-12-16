@@ -28,7 +28,7 @@ import Testing
         #expect(spec("1:30")?.seconds == 90)
         #expect(spec("0:45")?.seconds == 45)
         #expect(spec("1:30:00")?.seconds == 5400)
-        #expect(DurationError.unrecognised.message.contains("1:30 (min:sec)"))
+        #expect(DurationError.unrecognized.message.contains("1:30 (min:sec)"))
     }
 
     @Test func commaAndLocaleDecimals() {
@@ -83,20 +83,20 @@ import Testing
     @Test func rejectsGarbage() {
         #expect(error("") == .empty)
         #expect(error("   ") == .empty)
-        #expect(error("tea") == .unrecognised)
-        #expect(error("tea 5m") == .unrecognised)
-        #expect(error("5:75") == .unrecognised)
-        #expect(error("1:75:00") == .unrecognised)
-        #expect(error("5:") == .unrecognised)
-        #expect(error(":30") == .unrecognised)
-        #expect(error("5:00pm") == .unrecognised)
-        #expect(error("1:2:3:4") == .unrecognised)
-        #expect(error("m5") == .unrecognised)
+        #expect(error("tea") == .unrecognized)
+        #expect(error("tea 5m") == .unrecognized)
+        #expect(error("5:75") == .unrecognized)
+        #expect(error("1:75:00") == .unrecognized)
+        #expect(error("5:") == .unrecognized)
+        #expect(error(":30") == .unrecognized)
+        #expect(error("5:00pm") == .unrecognized)
+        #expect(error("1:2:3:4") == .unrecognized)
+        #expect(error("m5") == .unrecognized)
     }
 
     @Test func wholeStringVariantRefusesTrailingText() {
         #expect(DurationParser.parseDuration("5m") == .success(300))
-        #expect(DurationParser.parseDuration("5m tea") == .failure(.unrecognised))
+        #expect(DurationParser.parseDuration("5m tea") == .failure(.unrecognized))
         #expect(DurationParser.parseDuration("0") == .failure(.notPositive))
     }
 

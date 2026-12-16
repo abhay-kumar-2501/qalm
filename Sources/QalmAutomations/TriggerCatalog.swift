@@ -470,7 +470,7 @@ enum Schedule {
     }
 
     /// The next time after `date` that is `time` on one of `days` (any day when empty).
-    static func nextOccurrence(after date: Date, time: String, days: [Int], calendar: Calendar = .current) -> Date? {
+    static func nextOccurrence(after date: Date, time: String, days: [Int], calendar: Calendar = .autoupdatingCurrent) -> Date? {
         guard let hm = hourMinute(time) else { return nil }
         for offset in 0...7 {
             guard let day = calendar.date(byAdding: .day, value: offset, to: date),
