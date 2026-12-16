@@ -2,7 +2,7 @@ import AppKit
 import QalmCore
 import SwiftUI
 
-/// A copied colour (design spec 6.2): a 200 pt swatch (on a checkerboard when translucent),
+/// A copied color (design spec 6.2): a 200 pt swatch (on a checkerboard when translucent),
 /// one row per `ColorFormat` (click or ⌥⌘1…5 copies it), and WCAG contrast against white and
 /// black.
 struct ColorPreview: View {
@@ -39,7 +39,7 @@ struct ColorPreview: View {
         .clipShape(shape)
         .overlay(shape.strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5))
         .accessibilityElement()
-        .accessibilityLabel("Colour swatch")
+        .accessibilityLabel("Color swatch")
         .accessibilityValue(ColorParsing.hexString(color))
     }
 

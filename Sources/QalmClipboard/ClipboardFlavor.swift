@@ -25,7 +25,7 @@ enum ClipboardFlavor: String, Codable, Sendable, CaseIterable {
     /// The "Type" row of the metadata grid.
     var title: String {
         switch self {
-        case .color: "Colour"
+        case .color: "Color"
         case .link: "Link"
         case .email: "Email address"
         case .phone: "Phone number"
@@ -60,7 +60,7 @@ enum ClipboardFlavor: String, Codable, Sendable, CaseIterable {
 
 /// The type chips in the search zone (design spec 6.1).
 enum ClipboardChip: String, CaseIterable, Identifiable, Sendable {
-    case all, text, links, images, files, colours, code
+    case all, text, links, images, files, colors, code
 
     var id: String { rawValue }
 
@@ -71,7 +71,7 @@ enum ClipboardChip: String, CaseIterable, Identifiable, Sendable {
         case .links: "Links"
         case .images: "Images"
         case .files: "Files"
-        case .colours: "Colours"
+        case .colors: "Colors"
         case .code: "Code"
         }
     }
@@ -84,7 +84,7 @@ enum ClipboardChip: String, CaseIterable, Identifiable, Sendable {
         case .links: [.link]
         case .images: [.image]
         case .files: [.files, .path]
-        case .colours: [.color]
+        case .colors: [.color]
         case .code: [.code]
         }
     }

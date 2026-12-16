@@ -346,7 +346,7 @@ struct ClipboardKeyMapTests {
         let m = model(rig)
         m.handle(.nextChip)
         #expect(m.chip == .text)
-        m.chip = .colours
+        m.chip = .colors
         #expect(m.rows.map(\.id) == [added[2].id])
         #expect(m.selectedID == added[2].id)
         m.handle(.previousChip)
@@ -585,5 +585,148 @@ struct ClipboardKeyMapTests {
             #expect(host.fittingSize.width >= ClipboardPanelView.minimumSize.width)
         }
         model.tearDown()
+    }
+}
+
+// MARK: Full text, pinned bytes, "Copy as file", panel writes
+
+@MainActor struct ClipboardFullTextAndFilesTests {
+    private static let longURL = "https://example.com/" + String(repeating: "a", count: 4096) + "?q=1"
+
+    /// The preview stops at 200 characters: open and copy must use the whole link.
+    @Test func openAndCopyOnALongLinkUseTheWholeLink() throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let item = try #require(rig.store.add(text(Self.longURL), source: nil))
+        #expect(item.flavor == .link)
+        #expect(item.preview.count < Self.longURL.count)
+        let model = ClipboardPanelModel(store: rig.store)
+        defer { model.tearDown() }
+        model.selectedID = item.id
+        var opened: [URL] = []
+        var copied: [PasteContent] = []
+        model.handlers.open = { opened.append($0) }
+        model.handlers.copy = { content, _ in copied.append(content) }
+        model.run(.open)
+        model.run(.copyValue)
+        model.run(.copyMarkdownLink)
+        #expect(opened.map(\.absoluteString) == [Self.longURL])
+        #expect(copied.first == .text(Self.longURL))
+        #expect(copied.last == .text(ClipboardActions.markdownLink(url: Self.longURL, title: nil)))
+    }
+
+    /// Pinned items can't be evicted, so they must not count against the history's byte cap.
+    @Test func manyLargePinnedItemsStillLetNewCopiesRecord() throws {
+        var limits = ClipboardStoreLimits()
+        limits.maxTotalBytes = 1000
+        limits.maxPinnedBytes = 100_000
+        let rig = Rig(limits: limits)
+        defer { rig.cleanUp() }
+        for i in 0..<100 {
+            let item = try #require(rig.store.add(text(String(repeating: "p", count: 600) + " \(i)"), source: nil))
+            #expect(rig.store.setPinned(id: item.id, true))
+        }
+        #expect(rig.store.pinnedBytes > limits.maxTotalBytes)
+        #expect(rig.store.add(text("new copy"), source: nil) != nil)
+        #expect(rig.store.items.first?.preview == "new copy")
+        #expect(rig.store.pinnedCount == 100)
+    }
+
+    @Test func pinningStopsAtThePinnedByteBudget() throws {
+        var limits = ClipboardStoreLimits()
+        limits.maxPinnedBytes = 1000
+        let rig = Rig(limits: limits)
+        defer { rig.cleanUp() }
+        let a = try #require(rig.store.add(text(String(repeating: "a", count: 600)), source: nil))
+        let b = try #require(rig.store.add(text(String(repeating: "b", count: 600)), source: nil))
+        #expect(rig.store.setPinned(id: a.id, true))
+        #expect(!rig.store.setPinned(id: b.id, true))
+        let model = ClipboardPanelModel(store: rig.store)
+        defer { model.tearDown() }
+        model.selectedID = b.id
+        model.handle(.togglePin)
+        #expect(model.status == "Pinned items are using all their space. Unpin something first.")
+    }
+
+    @Test func copyAsFileUsesAFreshPrivateFileAndClearHistoryRemovesIt() throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let png = FakePasteboard.pngData()
+        let item = try #require(rig.store.add(CapturedContent(kind: .image, data: png, plain: nil,
+                                                               preview: "Image", detail: "4×3"), source: nil))
+        let first = try #require(rig.store.temporaryImageFile(for: item))
+        let second = try #require(rig.store.temporaryImageFile(for: item))
+        #expect(first != second)                                   // same size, never the same file
+        #expect(first.lastPathComponent == "Image 4x3.png")
+        #expect(try Data(contentsOf: first) == png)
+        #expect(first.path.hasPrefix(rig.store.temporaryDirectory.path))
+        let folder = first.deletingLastPathComponent().path
+        let mode = try FileManager.default.attributesOfItem(atPath: folder)[.posixPermissions] as? Int
+        #expect(mode == 0o700)
+        rig.store.clearUnpinned()
+        #expect(!FileManager.default.fileExists(atPath: first.deletingLastPathComponent().path))
+        #expect(!FileManager.default.fileExists(atPath: second.deletingLastPathComponent().path))
+    }
+
+    /// The file the clipboard points to now survives Clear History and the day-old sweep.
+    @Test func theImageFileOnTheClipboardIsKept() throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let item = try #require(rig.store.add(CapturedContent(kind: .image, data: FakePasteboard.pngData(), plain: nil,
+                                                               preview: "Image", detail: "4×3"), source: nil))
+        let onClipboard = try #require(rig.store.temporaryImageFile(for: item))
+        let other = try #require(rig.store.temporaryImageFile(for: item))
+        let urls = [onClipboard]
+        rig.store.clipboardFileURLs = { urls }
+        rig.store.clearUnpinned()
+        #expect(FileManager.default.fileExists(atPath: onClipboard.path))
+        #expect(!FileManager.default.fileExists(atPath: other.path))
+
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-2 * 86_400)],
+                                              ofItemAtPath: onClipboard.deletingLastPathComponent().path)
+        let relaunched = ClipboardStore(directory: rig.directory)
+        relaunched.clipboardFileURLs = { urls }
+        relaunched.load()
+        #expect(FileManager.default.fileExists(atPath: onClipboard.path))
+    }
+
+    @Test func copiedImageFilesGoAfterADay() throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let item = try #require(rig.store.add(CapturedContent(kind: .image, data: FakePasteboard.pngData(), plain: nil,
+                                                               preview: "Image", detail: "4×3"), source: nil))
+        let old = try #require(rig.store.temporaryImageFile(for: item))
+        let fresh = try #require(rig.store.temporaryImageFile(for: item))
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-2 * 86_400)],
+                                              ofItemAtPath: old.deletingLastPathComponent().path)
+        let relaunched = ClipboardStore(directory: rig.directory)
+        relaunched.load()
+        #expect(!FileManager.default.fileExists(atPath: old.path))
+        #expect(FileManager.default.fileExists(atPath: fresh.path))  // still fresh: kept
+        #expect(relaunched.items.count == 1)                         // the history itself is untouched
+    }
+
+    /// The panel's writes still round-trip after moving to local-only writes.
+    @Test func panelWritesRoundTripOnAPrivatePasteboard() {
+        let board = NSPasteboard(name: NSPasteboard.Name("dev.qalm.tests.clipboard.\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        let system = SystemPasteboard(board)
+        #expect(system.write(.text("hello")) == board.changeCount)
+        #expect(system.string() == "hello")
+        let urls = [URL(fileURLWithPath: "/tmp/a.txt"), URL(fileURLWithPath: "/tmp/b.txt")]
+        _ = system.write(.files(urls))
+        #expect(system.fileURLs() == urls)
+    }
+
+    @Test func aFailedImageSaveSaysSo() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let notice = ClipboardPanelController.writeImage(Data([1, 2, 3]),
+                                                         to: directory.appendingPathComponent("missing/Image.png"))
+        #expect(notice?.id == ClipboardPanelController.saveFailedNoticeID)
+        #expect(notice?.title == "Image not saved")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let saved = ClipboardPanelController.writeImage(Data([1, 2, 3]), to: directory.appendingPathComponent("Image.png"))
+        #expect(saved == nil)
     }
 }

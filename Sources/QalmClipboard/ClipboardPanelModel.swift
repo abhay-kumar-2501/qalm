@@ -251,7 +251,9 @@ struct LinkInfo: Equatable, Sendable {
         case .togglePin:
             guard let item = selectedItem else { return }
             if !store.setPinned(id: item.id, !item.isPinned) {
-                flash("You can pin up to \(store.limits.maxPinned) items.")
+                flash(store.pinnedCount >= store.limits.maxPinned
+                      ? "You can pin up to \(store.limits.maxPinned) items."
+                      : "Pinned items are using all their space. Unpin something first.")
             } else {
                 Haptics.tick(.generic)
             }
@@ -376,7 +378,7 @@ struct LinkInfo: Equatable, Sendable {
         case .editExclusions: handlers.openSettings()
         case .clearHistory: handlers.clearHistory()
         case .copyColor(let format):
-            guard let item, let color = ColorParsing.parse(item.preview) else { return }
+            guard let item, let color = ColorParsing.parse(fullText(of: item)) else { return }
             handlers.copy(.text(format.string(for: color)), "Copied \(format.title)")
         case .open:
             guard let item else { return }
@@ -388,13 +390,13 @@ struct LinkInfo: Equatable, Sendable {
         case .compose, .call:
             if let item, let url = openURL(for: item) { handlers.open(url) }
         case .copyValue:
-            if let item { handlers.copy(.text(item.preview), "Copied") }
+            if let item { handlers.copy(.text(fullText(of: item)), "Copied") }
         case .copyMarkdownLink:
             guard let item else { return }
             let title = linkInfo[item.preview]?.title
-            handlers.copy(.text(ClipboardActions.markdownLink(url: item.preview, title: title)), "Copied Markdown link")
+            handlers.copy(.text(ClipboardActions.markdownLink(url: fullText(of: item), title: title)), "Copied Markdown link")
         case .copyHost:
-            guard let item, let host = URL(string: item.preview)?.host else { return }
+            guard let item, let host = URL(string: fullText(of: item))?.host else { return }
             handlers.copy(.text(host), "Copied \(host)")
         case .copyMinified, .copyPretty:
             guard let item, let text = store.plainText(for: item),
@@ -407,7 +409,10 @@ struct LinkInfo: Equatable, Sendable {
             guard let item else { return }
             handlers.copy(.text(fileURLs(for: item).map(\.path).joined(separator: "\n")), "Copied paths")
         case .copyImageAsFile:
-            guard let item, let url = writeTemporaryImage(item) else { return }
+            guard let item, let url = store.temporaryImageFile(for: item) else {
+                flash("That image could not be copied as a file.")
+                return
+            }
             handlers.copy(.files([url]), "Copied as a file")
         case .saveImage:
             if let item { handlers.saveImage(item) }
@@ -416,14 +421,24 @@ struct LinkInfo: Equatable, Sendable {
         }
     }
 
+    /// The item's whole text, trimmed. The preview is cut at 200 characters and folds runs of
+    /// spaces, so a long link opened or copied from it would be cut short.
+    func fullText(of item: ClipboardItem) -> String {
+        (store.plainText(for: item) ?? item.preview).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     func openURL(for item: ClipboardItem) -> URL? {
-        let text = item.preview.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch item.resolvedFlavor {
+        case .files: return store.fileURLs(for: item).first
+        case .link, .email, .phone, .path: break
+        default: return nil
+        }
+        let text = fullText(of: item)
         switch item.resolvedFlavor {
         case .link: return URL(string: text)
         case .email: return URL(string: text.lowercased().hasPrefix("mailto:") ? text : "mailto:\(text)")
         case .phone: return URL(string: "tel:\(text.filter { $0.isNumber || $0 == "+" })")
         case .path: return URL(fileURLWithPath: ClipboardClassifier.expandedPath(text))
-        case .files: return store.fileURLs(for: item).first
         default: return nil
         }
     }
@@ -431,17 +446,9 @@ struct LinkInfo: Equatable, Sendable {
     func fileURLs(for item: ClipboardItem) -> [URL] {
         switch item.resolvedFlavor {
         case .files: return store.fileURLs(for: item)
-        case .path: return [URL(fileURLWithPath: ClipboardClassifier.expandedPath(item.preview))]
+        case .path: return [URL(fileURLWithPath: ClipboardClassifier.expandedPath(fullText(of: item)))]
         default: return []
         }
-    }
-
-    private func writeTemporaryImage(_ item: ClipboardItem) -> URL? {
-        guard let data = store.data(for: item) else { return nil }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("qalm-clipboard", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent("Image \(item.pixelWidth ?? 0)x\(item.pixelHeight ?? 0).png")
-        return (try? data.write(to: url, options: .atomic)) != nil ? url : nil
     }
 
     // MARK: Loading (owned by this panel session)
@@ -526,7 +533,7 @@ struct LinkInfo: Equatable, Sendable {
     /// this panel session only.
     private func scheduleLinkInfo(for item: ClipboardItem) {
         guard item.resolvedFlavor == .link, linkIconsEnabled(), linkInfo[item.preview] == nil,
-              let url = URL(string: item.preview), url.scheme?.hasPrefix("http") == true else { return }
+              let url = URL(string: fullText(of: item)), url.scheme?.hasPrefix("http") == true else { return }
         let key = item.preview
         linkTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.linkDwell)

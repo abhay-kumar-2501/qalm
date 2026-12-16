@@ -1,4 +1,5 @@
 import AppKit
+import QalmCore
 
 /// The slice of `NSPasteboard` the clipboard feature uses, so tests can substitute a fake.
 @MainActor protocol PasteboardAccess: AnyObject {
@@ -41,18 +42,26 @@ enum PasteboardTypes {
     }
 
     /// Writes one pasteboard item carrying every representation, so the receiving app picks the
-    /// richest type it understands (HTML or RTF in a document, the string in a terminal).
+    /// richest type it understands (HTML or RTF in a document, the string in a terminal). Files
+    /// are one item per file. Local to this Mac: an old history item is not sent to the user's
+    /// other devices through Universal Clipboard.
     func write(_ content: PasteContent) -> Int {
-        pasteboard.clearContents()
+        LocalPasteboard.write(items: Self.items(for: content), to: pasteboard, options: .userCopy)
+    }
+
+    static func items(for content: PasteContent) -> [NSPasteboardItem] {
         if case .files(let urls) = content.primary {
-            pasteboard.writeObjects(urls as [NSURL])
-        } else if let representations = content.representations {
-            let item = NSPasteboardItem()
-            for representation in representations {
-                item.setData(representation.data, forType: NSPasteboard.PasteboardType(representation.type))
+            return urls.map { url in
+                let item = NSPasteboardItem()
+                item.setString(url.absoluteString, forType: .fileURL)
+                return item
             }
-            pasteboard.writeObjects([item])
         }
-        return pasteboard.changeCount
+        guard let representations = content.representations else { return [] }
+        let item = NSPasteboardItem()
+        for representation in representations {
+            item.setData(representation.data, forType: NSPasteboard.PasteboardType(representation.type))
+        }
+        return [item]
     }
 }
