@@ -11,10 +11,15 @@ struct WindowsSettingsView: View {
     let settings: any SettingsStoring
     /// Screen Recording status and the explicit request (only ever called from the button below).
     var permissions: (any PermissionChecking)?
+    /// The shortcut registry, so the Keys list shows what is really bound.
+    var hotkeys: (any HotkeyRegistering)?
     /// The first display of a layout as a mini screen.
     var preview: @MainActor (WindowLayout) -> MiniScreenSpec? = { _ in nil }
 
     @State private var renaming: String?
+    @State private var deleting: String?
+    @State private var shortcutWatch: ObservationToken?
+    @State private var shortcuts = WindowsSettings.ShortcutList(rows: [], unboundCount: 0)
     @State private var draft = ""
     @State private var renameFailed = false
     @State private var snapGhost = SettingKey<Bool>.windowsSnapGhost.defaultValue
@@ -78,13 +83,15 @@ struct WindowsSettingsView: View {
             }
 
             Section {
-                keyNote(["⌃", "⌥", "←"], "Snap left; again for two thirds, then one third")
-                keyNote(["⌃", "⌥", "↩"], "Maximize; again to put the window back")
-                keyNote(["⌃", "⌥", "⇥"], "Switch windows")
+                ForEach(shortcuts.rows, id: \.title) { row in
+                    keyNote([row.keys], row.title)
+                }
             } header: {
                 Text("Keys")
             } footer: {
-                Text("Quarters, thirds, moving between displays, Restore and Arrange window have no shortcut yet. Bind them in Shortcuts, or run them from the command bar as “Window: …” and “Arrange window”.")
+                if shortcuts.unboundCount > 0 {
+                    Text("Other window actions have no working shortcut. Set one in Shortcuts, or run them from the command bar as “Window: …”.")
+                }
             }
         }
         .formStyle(.grouped)
@@ -93,7 +100,22 @@ struct WindowsSettingsView: View {
             thumbnails = settings.get(.windowsThumbnails)
             style = settings.get(.windowsSwitcherStyle)
             refreshPermission()
+            refreshShortcuts()
+            shortcutWatch = hotkeys?.observeStates { _, _ in refreshShortcuts() }
         }
+        .onDisappear { shortcutWatch = nil }
+        .confirmationDialog("Delete this layout?", isPresented: Binding(get: { deleting != nil },
+                                                                         set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible, presenting: deleting) { name in
+            Button("Delete “\(name)”", role: .destructive) { store.delete(name) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("This can’t be undone.")
+        }
+    }
+
+    private func refreshShortcuts() {
+        shortcuts = WindowsSettings.shortcutList(hotkeys?.all ?? [])
     }
 
     private func refreshPermission() {
@@ -133,7 +155,7 @@ struct WindowsSettingsView: View {
                 }
                 iconButton("trash", "Delete \(layout.name)") {
                     if renaming == layout.name { renaming = nil }
-                    store.delete(layout.name)
+                    deleting = layout.name
                 }
             }
         }

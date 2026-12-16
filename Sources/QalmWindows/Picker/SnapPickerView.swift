@@ -62,6 +62,8 @@ struct SnapPickerView: View {
                 .truncationMode(.middle)
             Spacer(minLength: 12)
             displayControl
+            PanelCloseButton()
+                .padding(.trailing, -8)
         }
         .padding(.horizontal, 16)
         .frame(height: Self.titleHeight)

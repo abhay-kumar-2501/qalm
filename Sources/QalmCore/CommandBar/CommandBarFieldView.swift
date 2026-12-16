@@ -62,6 +62,8 @@ struct CommandBarFieldView: View {
             if let chip = CommandBarRules.modeChip(query: model.query) {
                 TagLabel(chip).fixedSize()
             }
+            PanelCloseButton()   // like Esc: fade out, focus back to the user's app
+                .padding(.trailing, -8)
         }
         .padding(.leading, CommandBarLayout.fieldLeadingInset)
         .padding(.trailing, CommandBarLayout.fieldTrailingInset)

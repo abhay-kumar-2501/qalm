@@ -146,6 +146,8 @@ final class SnapGhostContentView: NSView {
 
     private var main: Slot?
     private var borrowed: [Slot] = []
+    /// Extra panels held for delayed ghosts (tests assert none are left behind).
+    var borrowedCount: Int { borrowed.count }
 
     init(screens: any ScreenProviding, showsSizeLabel: @escaping @MainActor () -> Bool,
          reduceMotion: @escaping @MainActor () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }) {
@@ -169,6 +171,8 @@ final class SnapGhostContentView: NSView {
                 try? await Task.sleep(for: .seconds(delay))
                 guard let self, self.borrowed.contains(where: { $0 === slot }) else { return }
                 self.run(slot, from: from, to: to)
+                // Nothing to draw (no plan): finish() will never run, so let the panel go now.
+                if !slot.running { self.borrowed.removeAll { $0 === slot } }
             }
             return
         }

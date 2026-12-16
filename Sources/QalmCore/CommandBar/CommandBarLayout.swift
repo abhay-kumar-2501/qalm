@@ -102,4 +102,22 @@ public enum CommandBarLayout {
         let middle = body > 0 ? divider + body + divider : 0
         return min(fieldHeight + middle + actionBarHeight, maxHeight)
     }
+
+    /// The top edge of the panel for a screen, chosen once when the bar opens (75% up), and low
+    /// enough that even the tallest panel fits above the bottom. Fixed while the results grow
+    /// and shrink, so the search field never jumps.
+    public static func topEdge(visible: CGRect) -> CGFloat {
+        let wanted = visible.minY + visible.height * 0.75
+        return min(max(wanted, visible.minY + min(maxHeight, visible.height)), visible.maxY)
+    }
+
+    /// The panel frame for a top edge and height, kept inside the screen's visible area (below
+    /// the menu bar, above the Dock). Only the height gives: a short screen shrinks the panel
+    /// (the results scroll). The left edge is clamped too, for screens narrower than the panel.
+    public static func fittedFrame(x: CGFloat, top: CGFloat, height: CGFloat, visible: CGRect) -> CGRect {
+        let fitted = min(height, visible.height)
+        let edge = min(max(top, visible.minY + fitted), visible.maxY)
+        let left = max(min(x, visible.maxX - width), visible.minX)
+        return CGRect(x: left, y: edge - fitted, width: width, height: fitted)
+    }
 }

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
 @testable import QalmCore
 
@@ -34,13 +35,13 @@ struct MiniScreenSpecTests {
         (CGRect(x: 0, y: 0.515, width: 1, height: 0.485), "the bottom half"),
         (CGRect(x: 0, y: 0.03, width: 0.5, height: 0.485), "the top-left quarter"),
         (CGRect(x: 0.5, y: 0.515, width: 0.5, height: 0.485), "the bottom-right quarter"),
-        (CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5), "the centre"),
-        (CGRect(x: 1.0 / 3, y: 0.03, width: 1.0 / 3, height: 0.97), "the centre third"),
+        (CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5), "the center"),
+        (CGRect(x: 1.0 / 3, y: 0.03, width: 1.0 / 3, height: 0.97), "the center third"),
         // A Dock on the left or at the bottom shifts the edges a little.
         (CGRect(x: 0.05, y: 0.03, width: 0.475, height: 0.97), "the left half"),
         (CGRect(x: 0, y: 0.03, width: 0.5, height: 0.9), "the left half"),
         (CGRect(x: 0, y: 0.47, width: 1, height: 0.45), "the bottom half"),
-        (CGRect.zero, "the centre"),
+        (CGRect.zero, "the center"),
     ])
     func placementWords(unit: CGRect, words: String) {
         #expect(MiniScreenSpec.placementWords(unit) == words, "\(unit)")
@@ -61,3 +62,47 @@ struct MiniScreenSpecTests {
         #expect(MiniScreenSpec.dimOpacity(percent: -5) == 0)
     }
 }
+
+/// The wallpaper thumbnail cache follows the file, and a failed load is not remembered forever.
+@Suite struct WallpaperThumbnailTests {
+    private static func writePNG(_ url: URL, side: Int) throws {
+        let context = try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        let image = try #require(context.makeImage())
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        #expect(CGImageDestinationFinalize(destination))
+    }
+
+    @Test func aChangedPictureIsDecodedAgain() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("wallpaper-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("w.png")
+        try Self.writePNG(url, side: 64)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: url.path)
+        let cache = WallpaperThumbnails()
+        let first = await cache.thumbnail(path: url.path)
+        #expect(first?.width == 64)
+        try Self.writePNG(url, side: 32)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 2_000_000)], ofItemAtPath: url.path)
+        let second = await cache.thumbnail(path: url.path)
+        #expect(second?.width == 32)
+    }
+
+    @Test func aFailedLoadCanBeTriedAgain() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("wallpaper-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("late.png")
+        let cache = WallpaperThumbnails()
+        #expect(await cache.thumbnail(path: url.path) == nil)
+        try Self.writePNG(url, side: 16)
+        await cache.forgetFailures()
+        #expect(await cache.thumbnail(path: url.path) != nil)
+    }
+}
+

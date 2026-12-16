@@ -38,6 +38,14 @@ import SwiftUI
     private var selectionMoved = false
     /// A provider update asked for a rebuild that has not run yet (see `scheduleRebuild`).
     private var rebuildPending = false
+    /// The running apps' bundle paths (tests replace it).
+    var runningAppPaths: @MainActor () -> Set<String> = {
+        Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.standardizedFileURL.path })
+    }
+    /// Where launch and quit notifications come from (tests use their own).
+    var workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter
+    private(set) var runningAppsFresh = false
+    private var workspaceObservers: [any NSObjectProtocol] = []
     /// Rebuilds run so far (tests assert that provider updates coalesce).
     private(set) var rebuildCount = 0
     private var dwellTask: Task<Void, Never>?
@@ -173,6 +181,17 @@ import SwiftUI
         for provider in providers { start(provider, for: currentQuery) }
     }
 
+    /// Most characters a matching provider sees. A pasted wall of text must not make the file,
+    /// quicklink and live-query providers chew on it per keystroke. Every other provider (Ask
+    /// Claude, scripts, automations) and every action gets the whole query.
+    static let providerQueryLimit = 256
+    static let cappedProviderIDs: Set<String> = ["launcher.files", "launcher.quicklinks", "launcher.livequeries"]
+
+    static func query(_ query: CommandQuery, for providerID: String) -> CommandQuery {
+        guard cappedProviderIDs.contains(providerID), query.text.count > providerQueryLimit else { return query }
+        return CommandQuery(text: String(query.text.prefix(providerQueryLimit)), sequence: query.sequence, once: query.once)
+    }
+
     private func markSnapshotsStale() {
         staleProviderIDs = Set(snapshots.compactMap { $0.value.isEmpty ? nil : $0.key })
         staleTask?.cancel()
@@ -207,7 +226,7 @@ import SwiftUI
     private func start(_ provider: any CommandProvider, for query: CommandQuery) {
         let id = provider.id
         tasks[id]?.cancel()
-        let stream = provider.results(for: query)
+        let stream = provider.results(for: Self.query(query, for: id))
         tasks[id] = Task { [weak self] in
             var yielded = false
             for await items in stream {
@@ -272,9 +291,7 @@ import SwiftUI
             model.selection = 0
         }
         if model.selection >= model.rows.count { model.selection = max(model.rows.count - 1, 0) }
-        if model.rows.contains(where: { $0.resolvedGroup == .apps }) {
-            model.runningAppPaths = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.standardizedFileURL.path })
-        }
+        if model.rows.contains(where: { $0.resolvedGroup == .apps }) { refreshRunningApps() }
         if model.selectedItem?.id != previousID { selectionDidChange() } else { updateDetail() }
         resizePanel()
         // A Return pressed on a stale row runs now that every provider has answered (or the
@@ -285,7 +302,35 @@ import SwiftUI
         }
     }
 
+    /// Running apps, read once per show and again only when an app launches or quits.
+    private func refreshRunningApps() {
+        guard !runningAppsFresh else { return }
+        model.runningAppPaths = runningAppPaths()
+        runningAppsFresh = true
+        guard workspaceObservers.isEmpty else { return }
+        let center = workspaceCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            workspaceObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.runningAppsChanged() }
+            })
+        }
+    }
+
+    private func runningAppsChanged() {
+        runningAppsFresh = false
+        guard isVisible else { return }
+        scheduleRebuild()
+    }
+
+    func stopWatchingRunningApps() {
+        let center = workspaceCenter
+        workspaceObservers.forEach { center.removeObserver($0) }
+        workspaceObservers = []
+        runningAppsFresh = false
+    }
+
     private func didClose() {
+        stopWatchingRunningApps()
         tasks.values.forEach { $0.cancel() }
         tasks.removeAll()
         snapshots.removeAll()
@@ -575,12 +620,12 @@ import SwiftUI
         }
         if let usage, Frecency.isRecordable(item) {
             let pinned = usage.records.first { $0.id == item.id }?.pinned ?? false
-            entries.append(ActionPanelEntry(id: "favourite", title: pinned ? "Remove from favourites" : "Add to favourites",
+            entries.append(ActionPanelEntry(id: "favourite", title: pinned ? "Remove from favorites" : "Add to favorites",
                                             symbol: pinned ? "star.slash" : "star") { [weak self] in
                 guard let self, let usage = self.usage else { return }
                 if !usage.records.contains(where: { $0.id == item.id }) { usage.recordRun(of: item, at: self.now()) }
                 usage.setPinned(!pinned, id: item.id)
-                self.showToast(ActionBarStatus(pinned ? "Removed from favourites" : "Added to favourites", symbol: "star"))
+                self.showToast(ActionBarStatus(pinned ? "Removed from favorites" : "Added to favorites", symbol: "star"))
             })
         }
         return entries
@@ -765,11 +810,10 @@ import SwiftUI
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
         guard let visible = screen?.visibleFrame else { return }
-        let top = visible.minY + visible.height * 0.75
+        let top = CommandBarLayout.topEdge(visible: visible)
         topEdge = top
-        let height = targetHeight
-        panel.setFrame(NSRect(x: visible.midX - CommandBarLayout.width / 2, y: top - height,
-                              width: CommandBarLayout.width, height: height), display: true)
+        panel.setFrame(CommandBarLayout.fittedFrame(x: visible.midX - CommandBarLayout.width / 2, top: top,
+                                                    height: targetHeight, visible: visible), display: true)
     }
 
     /// Panel in (spec 2.4): alpha 0 → 1 in 0.12 s; content scale 0.985 → 1 from the top. The
@@ -820,7 +864,10 @@ import SwiftUI
     private func setHeight(_ height: CGFloat) {
         guard let panel else { return }
         let top = topEdge ?? panel.frame.maxY
-        let frame = NSRect(x: panel.frame.minX, y: top - height, width: CommandBarLayout.width, height: height)
+        let visible = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+        let frame = visible.map { CommandBarLayout.fittedFrame(x: panel.frame.minX, top: top, height: height, visible: $0) }
+            ?? NSRect(x: panel.frame.minX, y: top - height, width: CommandBarLayout.width, height: height)
+        guard frame != panel.frame else { return }
         if reduceMotion {
             panel.setFrame(frame, display: true)
         } else {

@@ -31,6 +31,9 @@ enum SnapAction: String, CaseIterable, Sendable {
         }
     }
 
+    /// The name in the shortcut list: sentence case ("Top left quarter").
+    var shortcutTitle: String { String(title.prefix(1)) + title.dropFirst().lowercased() }
+
     /// v2 defaults (spec 2.1): hold ⌃⌥ and press one key. Only the halves, maximize and center
     /// carry one; quarters, thirds and the display moves are command-bar commands that can be
     /// bound in Settings > Shortcuts.
