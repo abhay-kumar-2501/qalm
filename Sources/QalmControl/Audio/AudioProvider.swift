@@ -118,7 +118,7 @@ import QalmCore
                                action: { _ in Self.surface(controller.stepVolume(up: up), report); return .keepOpen })
         default:
             let digits = argument.hasSuffix("%") ? String(argument.dropLast()) : argument
-            guard let value = Double(digits) else { return nil }
+            guard let value = Double(digits), value.isFinite else { return nil }
             let percent = AudioController.clampPercent(value)
             return CommandItem(id: "\(id):volume.set", title: "Set volume to \(Int(percent.rounded()))%",
                                subtitle: level.map { "Now \($0)%" },

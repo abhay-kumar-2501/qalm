@@ -43,12 +43,18 @@ struct KeepAwakeModule: View {
         .nativeCard()
     }
 
+    /// The range the countdown text counts down. One clock read, and never inverted: a second
+    /// `Date()` can land after `until` (the instant the hold ends), and an inverted range traps.
+    nonisolated static func countdown(until: Date, now: Date = Date()) -> ClosedRange<Date> {
+        now...max(until, now)
+    }
+
     @ViewBuilder private var remaining: some View {
         switch model.keepAwake {
         case .on(_, let until?) where until > Date():
             HStack(spacing: 0) {
                 Text("\(model.endText(until)) · ")
-                Text(timerInterval: Date()...until, countsDown: true)
+                Text(timerInterval: Self.countdown(until: until), countsDown: true)
                 Text(" left")
             }
             .monospacedDigit()
