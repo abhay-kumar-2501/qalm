@@ -1,5 +1,7 @@
 # qalm
 
+> **This project has been stopped.** Development ended on December 16, 2026. The code, open pull requests and docs stay here for reference only. There will be no further updates, fixes or support.
+
 [![CI](https://github.com/abhay-kumar-2501/qalm/actions/workflows/ci.yml/badge.svg)](https://github.com/abhay-kumar-2501/qalm/actions/workflows/ci.yml)
 
 qalm is a native menu bar companion for macOS 26 and later. You press one key and tell your Mac what you need; it finds it, answers it, or does it in the background, and shows you what it did. See [`docs/PRODUCT.md`](docs/PRODUCT.md) for the product brief.
