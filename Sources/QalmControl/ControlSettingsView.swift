@@ -3,6 +3,8 @@ import SwiftUI
 
 /// Live state the Settings pane shows (what qalm currently holds).
 @MainActor @Observable final class ControlSettingsModel {
+    /// The keep-awake switch; its options are greyed out while it is off.
+    var keepAwakeEnabled = true
     var keepAwakeOn = false
     var dimmed = false
     var micMutedByQalm = false
@@ -17,6 +19,21 @@ struct ControlSettingsView: View {
     let keepAwakeOff: @MainActor () -> Void
     let dimOff: @MainActor () -> Void
 
+    /// A time of day the way people write it here: "5pm" with a 12-hour clock, else "17:00".
+    /// The command bar understands both.
+    static func untilExample(locale: Locale = .autoupdatingCurrent) -> String {
+        let format = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: locale) ?? ""
+        return format.contains("a") ? "5pm" : "17:00"
+    }
+
+    static func keepAwakeFooter(locale: Locale = .autoupdatingCurrent) -> String {
+        "Stops your Mac from going to sleep on its own. With \u{201C}Keep the screen on too\u{201D} off, the Mac stays awake but the screen can still turn off. Closing the lid still puts the Mac to sleep, unless it is plugged in with an external screen. Turns off when qalm quits. In the command bar, type: awake, awake 15m, awake until \(untilExample(locale: locale)), or awake off."
+    }
+
+    static let audioFooter = "Muting the mic uses its own mute switch, like Control Center. If a mic has none, qalm turns its level down to zero and puts it back when you unmute. qalm unmutes a mic it muted when you turn this off or quit qalm."
+
+    static let dimFooter = "In the command bar, type: dim 60, dim down, dim up, or dim off. Dimming makes the screen darker than its lowest brightness. It lowers contrast and doesn\u{2019}t save battery. It never goes below 15% of normal brightness, and it\u{2019}s undone when you turn it off, when qalm quits, or if qalm stops unexpectedly."
+
     var body: some View {
         Form {
             Section {
@@ -29,8 +46,11 @@ struct ControlSettingsView: View {
 
             Section {
                 SettingToggle("Keep awake commands", key: .controlKeepAwakeEnabled, settings: settings)
-                SettingToggle("Keep the screen on too", key: .controlKeepAwakeDisplay, settings: settings)
-                BatteryFloorStepper(settings: settings)
+                Group {
+                    SettingToggle("Keep the screen on too", key: .controlKeepAwakeDisplay, settings: settings)
+                    BatteryFloorStepper(settings: settings)
+                }
+                .disabled(!model.keepAwakeEnabled)
                 if model.keepAwakeOn {
                     LabeledContent {
                         Button("Turn Off") { keepAwakeOff() }
@@ -42,7 +62,7 @@ struct ControlSettingsView: View {
             } header: {
                 Text("Keep awake")
             } footer: {
-                Text("Stops your Mac from going to sleep on its own. With \u{201C}Keep the screen on too\u{201D} off, the Mac stays awake but the screen can still turn off. Closing the lid still puts the Mac to sleep, unless it is plugged in with an external screen. Turns off when qalm quits. In the command bar: awake, awake 15m, awake until 17:00, awake off.")
+                Text(Self.keepAwakeFooter())
             }
 
             Section {
@@ -54,7 +74,7 @@ struct ControlSettingsView: View {
             } header: {
                 Text("Audio")
             } footer: {
-                Text("mute mic uses the input's own mute switch, like Control Center. Inputs without one have their gain set to 0 and the old gain is put back on unmute. qalm unmutes a mic it muted when this is switched off or qalm quits.")
+                Text(Self.audioFooter)
             }
 
             Section {
@@ -62,7 +82,7 @@ struct ControlSettingsView: View {
                     SettingToggle("Dim below the lowest brightness", key: .controlDimEnabled, settings: settings)
                     if model.dimmed {
                         LabeledContent {
-                            Button("Dim off") { dimOff() }
+                            Button("Turn Off") { dimOff() }
                         } label: {
                             Label("Dimmed", systemImage: "sun.min")
                                 .foregroundStyle(.orange)
@@ -76,7 +96,7 @@ struct ControlSettingsView: View {
                 Text("Software dimming")
             } footer: {
                 if DimmingFeature.isVerified {
-                    Text("dim 60, dim down, dim up, dim off. Scales pixel values: it lowers contrast and saves no power. Never darker than 15% of normal; undone on dim off, on quit, and by macOS if qalm dies.")
+                    Text(Self.dimFooter)
                 }
             }
         }
@@ -104,7 +124,7 @@ private struct SettingToggle: View {
     }
 }
 
-/// Battery floor for keep awake, 5...50 %.
+/// Battery floor for keep awake, 5...50%.
 private struct BatteryFloorStepper: View {
     let settings: any SettingsStoring
     @State private var value: Int
@@ -117,7 +137,7 @@ private struct BatteryFloorStepper: View {
     var body: some View {
         Stepper(value: $value, in: 5...50, step: 5) {
             LabeledContent("Stop on battery at") {
-                Text("\(value) %")
+                Text("\(value)%")
                     .monospacedDigit()
             }
         }

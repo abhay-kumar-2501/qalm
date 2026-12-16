@@ -94,20 +94,29 @@ enum SystemResult: Equatable, Sendable {
     private let scripts: any ScriptRunning
     private let processes: any ProcessLaunching
     private let notifier: any UserNotifying
+    private let inform: @MainActor (_ title: String, _ message: String) -> Void
     private let settleDelay: Duration
 
+    /// The id of the notice an `.info` result is shown with.
+    static let infoNoticeID = "control.system.info"
+
+    /// `inform` shows information that needs no answer (a notice, which never takes focus);
+    /// without it, information goes to `notifier` like a problem does.
     init(permissions: any PermissionChecking, confirm: any ConfirmationPresenting,
          keystrokes: any KeystrokePosting,
          scripts: any ScriptRunning = AppleScriptRunner(),
          processes: any ProcessLaunching = ProcessLauncher(),
          notifier: (any UserNotifying)? = nil,
+         inform: (@MainActor (_ title: String, _ message: String) -> Void)? = nil,
          settleDelay: Duration = .milliseconds(200)) {
         self.permissions = permissions
         self.confirmer = confirm
         self.keystrokes = keystrokes
         self.scripts = scripts
         self.processes = processes
-        self.notifier = notifier ?? AlertNotifier(permissions: permissions)
+        let notifier = notifier ?? AlertNotifier(permissions: permissions)
+        self.notifier = notifier
+        self.inform = inform ?? { title, message in notifier.report(title: title, message: message, settingsFor: nil) }
         self.settleDelay = settleDelay
     }
 
@@ -117,7 +126,7 @@ enum SystemResult: Equatable, Sendable {
         host.hide()
         switch await perform(action, confirmDestructive: true) {
         case .done, .cancelled: break
-        case .info(let title, let message): notifier.report(title: title, message: message, settingsFor: nil)
+        case .info(let title, let message): inform(title, message)
         case .failed(let title, let message, let permission): notifier.report(title: title, message: message, settingsFor: permission)
         }
     }

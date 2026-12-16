@@ -13,9 +13,13 @@ import Testing
         let processes = MockProcesses()
         let notifier = MockNotifier()
         let host = MockHost()
+        let notices: RecordingNoticePresenter
         init() {
+            let notices = RecordingNoticePresenter()
+            self.notices = notices
             actions = SystemActions(permissions: permissions, confirm: confirm, keystrokes: keys,
                                     scripts: scripts, processes: processes, notifier: notifier,
+                                    inform: { notices.show(Notice(id: SystemActions.infoNoticeID, title: $0, message: $1)) },
                                     settleDelay: .milliseconds(1))
             let host = host
             keys.hostVisibleAtPost = { host.isVisible }
@@ -68,7 +72,21 @@ import Testing
         await rig.actions.run(.emptyTrash, host: rig.host)
         #expect(rig.confirm.requests.isEmpty)
         #expect(rig.scripts.ran.count == 1)
-        #expect(rig.notifier.reports.first?.title == "The Trash is empty")
+        // Information only: a notice, never the modal alert that takes focus from the user's app.
+        #expect(rig.notifier.reports.isEmpty)
+        #expect(rig.notices.shown.map(\.title) == ["The Trash is empty"])
+    }
+
+    @Test func anEmptyTrashFromTheFeatureIsAQuietNotice() async throws {
+        let h = ControlHarness()
+        h.feature.start()
+        h.scripts.outcomes[SystemActions.trashCountScript] = .ok("0")
+        await h.feature.system.run(.emptyTrash, host: h.host)
+        #expect(h.notifier.reports.isEmpty)
+        let notice = try #require(h.notices.shown.last)
+        #expect(notice.id == SystemActions.infoNoticeID)
+        #expect(notice.title == "The Trash is empty")
+        #expect(notice.isInformational)
     }
 
     @Test func deniedAutomationIsReportedBeforeAnyEvent() async {
