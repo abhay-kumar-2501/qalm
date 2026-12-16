@@ -373,6 +373,58 @@ import Testing
         #expect(abs(engine.net ?? 99) < 1.5)
     }
 
+    /// Calibration's return-to-zero check: with `holdsZero` the zero neither follows a relaxing
+    /// finger nor re-zeroes on a steady negative net, so the change stays visible.
+    @Test func holdingTheZeroKeepsARelaxedFingerVisible() {
+        var engine = ScaleEngine()
+        engine.feed(trace(finger: 40, duration: 2))
+        #expect(engine.state == .ready)
+        engine.holdsZero = true
+        engine.feed(trace(finger: 30, from: 2, duration: 4))
+        #expect(engine.state == .ready)
+        #expect(abs((engine.netRaw ?? 0) + 10) < 1.5, "\(String(describing: engine.netRaw))")
+        engine.reset()
+        #expect(engine.holdsZero)                                              // kept, like the model
+    }
+
+    /// While calibrating the model has no limit; past the raw ceiling the state must still carry a
+    /// number the panel can show (formatting `.infinity` used to crash).
+    @Test func calibratingPastTheRawCeilingReportsTheCeiling() {
+        var engine = ScaleEngine(model: .calibrating)
+        engine.feed(trace(finger: 40, item: 600, itemAt: 2, duration: 3))
+        // What the raw ceiling leaves above the finger's zero of about 40.
+        guard case .over(let limit) = engine.state else { Issue.record("\(engine.state)"); return }
+        #expect(limit.isFinite && abs(limit - (ScaleEngine.maxRaw - 40)) <= 3, "\(limit)")
+        #expect(ScaleCopy.status(engine.state).hasPrefix("Over 4"))
+        #expect(ScaleCopy.status(engine.state, unit: .ounces).hasSuffix(" oz. Take it off."))
+    }
+
+    /// "Over" never names more than the pad can weigh: at gain 0.6 with a 150-raw finger the raw
+    /// ceiling leaves (500 − 150) × 0.6 = 210 g, so a 220 g load is "Over 210 g", not "Over 300 g".
+    @Test func overNamesNoMoreThanTheRawCeilingAllows() {
+        let model = ScaleModel.linear(gain: 0.6, limit: 300)
+        var engine = ScaleEngine(model: model)
+        engine.feed(trace(finger: 140, jitter: 0, duration: 2))
+        engine.feed(trace(finger: 140, jitter: 0, item: 220 / 0.6, itemAt: 0, from: 2, duration: 2))
+        guard case .over(let limit) = engine.state else { Issue.record("\(engine.state)"); return }
+        #expect(abs(limit - (ScaleEngine.maxRaw - 140) * 0.6) < 1, "\(limit)")
+        #expect(model.shownLimit == (ScaleEngine.maxRaw - ScaleEngine.maxZeroRaw) * 0.6)      // "up to 210 g"
+        #expect(ScaleModel.uncalibrated.shownLimit == 300)
+        // A calibration at gain 0.6 says "up to 210 g", the most any zero the pad accepts leaves.
+        let record = CalibrationRecord(points: [CalibrationPoint(raw: 50 / 0.6, grams: 50), CalibrationPoint(raw: 100 / 0.6, grams: 100)],
+                                       item: "US nickel", itemGrams: 5, perStep: 10, date: Date(timeIntervalSince1970: 0))
+        #expect(record.model.limit == 300)
+        #expect(abs(record.rangeLimit - 210) < 0.01 && record.rangeLimit <= limit + 0.01, "\(record.rangeLimit)")
+    }
+
+    @Test func formattingAnyValueNeverTraps() {
+        for unit in ScaleUnit.allCases {
+            for value in [Double.infinity, -.infinity, .nan] { #expect(unit.format(value) == "—", "\(unit) \(value)") }
+        }
+        #expect(ScaleUnit.grams.format(1e20) == "1000000 g")
+        #expect(ScaleUnit.grams.format(.greatestFiniteMagnitude) == "1000000 g")
+    }
+
     @Test func aLockIgnoresSmallDriftAndFollowsRealChange() throws {
         var engine = ScaleEngine()
         engine.feed(trace(finger: 40, item: 50, itemAt: 2, duration: 5))

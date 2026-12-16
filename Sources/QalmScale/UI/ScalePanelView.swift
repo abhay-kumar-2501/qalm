@@ -42,17 +42,40 @@ enum ScaleCopy {
     static let accuracy = "Roughly ±5 g, best between 20 and 300 g. Less accurate near the edges. Not for postage, medicine or trade."
     static let notCalibrated = "Not calibrated"
 
-    /// "Calibrated · 9 Dec 2026 · up to 150 g" or "Not calibrated" (readings are then "≈", capped at 300 g).
+    /// "Calibrated · Dec 9, 2026 · up to 300 g" or "Not calibrated" (readings are then "≈", capped at 300 g).
     static func calibrationLine(_ record: CalibrationRecord?, unit: ScaleUnit = .grams) -> String {
         guard let record else { return notCalibrated }
         return "Calibrated · \(date(record.date)) · up to \(unit.format(record.rangeLimit))"
     }
 
+    /// "Dec 9, 2026", in the user's own date style.
     static func date(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_GB")
-        formatter.dateFormat = "d MMM yyyy"
-        return formatter.string(from: date)
+        date.formatted(date: .abbreviated, time: .omitted)
+    }
+
+    /// Settings > Scale: "10 and 20 × US nickel (50 g and 100 g)". A record moved over from the
+    /// previous version names its own load ("10 US nickels (50 g)").
+    static func measuredWith(_ record: CalibrationRecord, unit: ScaleUnit = .grams) -> String {
+        let loads = record.points.map { unit.format($0.grams) }.joined(separator: " and ")
+        guard record.perStep > 1 else { return "\(record.item) (\(loads))" }
+        let counts = record.points.indices.map { "\(record.perStep * ($0 + 1))" }.joined(separator: " and ")
+        return "\(counts) × \(record.item) (\(loads))"
+    }
+
+    /// What VoiceOver says when a calibration step is done: the step, never the raw reading
+    /// (the engine reads raw units, not grams, while calibrating).
+    static func announcement(for flow: CalibrationFlow) -> String? {
+        let noun = flow.coin.plural
+        let n = flow.perStep
+        switch flow.step {
+        case .setup: return nil
+        case .running(.zero): return flow.restartNote
+        case .running(.first): return "Zero set. Pour in \(n) \(noun)."
+        case .running(.second): return "\(n) \(noun) measured. Pour in \(n) more."
+        case .running(.back): return "\(n * 2) \(noun) measured. Take them all out."
+        case .result(.accepted): return "Calibrated."
+        case .result(.failed(let failure)): return failure.message
+        }
     }
 }
 
